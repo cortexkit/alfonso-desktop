@@ -3,7 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const ENTRY: &str = "sign_desktop_approval_bytes";
+/// The raw entry the app uses: one check of the person for one text, or for
+/// two that one press named.
+const ENTRY: &str = "sign_desktop_approval_texts";
+/// The same for one text, which only this crate's own tests and probe use.
+const FOR_ONE: &str = "sign_desktop_approval_bytes";
 
 /// The app's one signer. Core uses a press to authorize one exact operation
 /// before it creates a signing job. Only that job can make the typed inputs
@@ -14,7 +18,12 @@ const SIGNER: &str = "src/source/approval_key/store.rs";
 /// the Credential Vault sign, on a computer without a key store of its own.
 const SIGNING_JOB: &str = "crates/wire/src/grant_approval/signing.rs";
 
-/// The method of that job's input which gives the call.
+/// The same for what the Permissions page's dialog confirms or lifts: its job
+/// is made only from a press that the input gate let through, for the records
+/// that the dialog drew.
+const PAGE_JOB: &str = "crates/wire/src/permission_sign/signing.rs";
+
+/// The method of either job's input which gives the call.
 const VAULT_CALL: &str = "vault_call";
 
 /// The checked card, which puts the call together for [`SIGNING_JOB`].
@@ -68,6 +77,9 @@ fn sign_entry_inventory() {
         [PathBuf::from(SIGNER)],
         "direct references to the raw sign entry outside the approval-key crate"
     );
+    let mut found = Vec::new();
+    references(root, root, FOR_ONE, &mut found);
+    assert!(found.is_empty(), "{FOR_ONE} outside the crate: {found:?}");
 }
 
 /// The one exception stays narrow: the signer's method is private, named in
@@ -107,6 +119,10 @@ fn the_app_signer_is_reached_only_through_cores_signing_jobs() {
         "impl alfonso_core::vault_card_approval::Signer for Signer",
         "impl alfonso_core::fleet_secret_card::paired::Signer for Signer",
         "impl alfonso_core::settings_card_approval::Signer for Signer",
+        "impl alfonso_core::permission_sign::Signer for Signer",
+        // Its job comes only from a press on a card that signed a permission,
+        // for the statement that the same press offered.
+        "impl alfonso_core::second_key::Signer for Signer",
         "impl alfonso_core::wire::setting_status::Signer for Signer",
         "impl grant_approval::Signer for Signer",
     ];
@@ -126,32 +142,53 @@ fn the_app_signer_is_reached_only_through_cores_signing_jobs() {
     assert_eq!(calls, expected);
 }
 
-/// The vault's own signature is reached the same way: only a card's signing
-/// job can make the call, and only the signer's trait for whole cards takes it
-/// from there, once.
+/// The vault's own signature is reached the same way: only the signing job of
+/// a card, or of the Permissions page's dialog, can make the call, and only the
+/// signer's trait for each takes it from there, once.
 #[test]
-fn the_vault_signs_only_for_a_cards_signing_job() {
+fn the_vault_signs_only_for_a_signing_job_of_a_card_or_the_permissions_page() {
     let root = root();
     let mut found = Vec::new();
     references(root, root, VAULT_CALL, &mut found);
     // The rules' own tests check what such a call holds.
-    found.retain(|path| !path.ends_with("grant_approval/tests/vault_tests.rs"));
+    found.retain(|path| {
+        !path.ends_with("grant_approval/tests/vault_tests.rs")
+            && !path.ends_with("permission_sign/tests.rs")
+            && !path.ends_with("permission_sign/tests/press.rs")
+            && !path.ends_with("permission_sign/tests/plugin_press.rs")
+    });
     found.sort_unstable();
     assert_eq!(
         found,
-        [SIGNING_JOB, SIGNABLE, SIGNER].map(PathBuf::from),
+        [SIGNING_JOB, PAGE_JOB, SIGNABLE, SIGNER].map(PathBuf::from),
         "{VAULT_CALL} named elsewhere"
     );
     let source = fs::read_to_string(root.join(SIGNER)).unwrap();
-    let trait_impl = "impl grant_approval::Signer for Signer";
-    let (before, after) = source.split_once(trait_impl).expect("the card's signer");
-    let calls = |source: &str| source.matches(&format!(".{VAULT_CALL}(")).count();
-    assert_eq!((calls(before), calls(after)), (0, 1));
-    // The request itself is made in the wire crate alone.
-    let mut found = Vec::new();
-    references(root, root, "VaultApproverSign", &mut found);
-    assert!(
-        found.iter().all(|path| path.starts_with("crates/wire")),
-        "{found:?}"
+    let mut current = None;
+    let mut calls = Vec::new();
+    for line in source.lines() {
+        if line.starts_with("impl ") {
+            current = Some(line);
+        }
+        if line.contains(&format!(".{VAULT_CALL}(")) {
+            calls.push(current.expect("a call inside a trait"));
+        }
+    }
+    assert_eq!(
+        calls,
+        [
+            "impl grant_approval::Signer for Signer {",
+            "impl alfonso_core::permission_sign::Signer for Signer {",
+        ]
     );
+    // The requests themselves are made in the wire crate alone, that for the
+    // second key too, which asks nobody.
+    for request in ["VaultApproverSign", "VaultApproverTapSign"] {
+        let mut found = Vec::new();
+        references(root, root, request, &mut found);
+        assert!(
+            found.iter().all(|path| path.starts_with("crates/wire")),
+            "{found:?}"
+        );
+    }
 }

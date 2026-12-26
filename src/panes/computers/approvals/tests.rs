@@ -14,7 +14,7 @@ use rune::Runtime;
 
 use super::super::approvals_scenes::{off_view, on_view};
 use super::super::{Storyboard, storyboard};
-use crate::screen_tests::{settle, window_of};
+use crate::screen_tests::{offers, settle, window_of};
 use crate::source::approval_key::{HereView, View};
 use crate::state::App;
 use crate::views::Component;
@@ -43,12 +43,13 @@ enum Ink {
 }
 
 /// One state of the row: the state line, its tone, its controls left to
-/// right with whether each acts, and the note under it.
+/// right with whether each acts, the quiet line under it and the note.
 struct Case {
     name: &'static str,
     status: String,
     ink: Ink,
     controls: Vec<(Slot, &'static str, bool)>,
+    scope: Option<&'static str>,
     note: Option<String>,
 }
 
@@ -58,6 +59,7 @@ fn case(name: &'static str, status: impl Into<String>, ink: Ink) -> Case {
         status: status.into(),
         ink,
         controls: Vec::new(),
+        scope: None,
         note: None,
     }
 }
@@ -65,6 +67,11 @@ fn case(name: &'static str, status: impl Into<String>, ink: Ink) -> Case {
 impl Case {
     fn with(mut self, slot: Slot, label: &'static str, live: bool) -> Self {
         self.controls.push((slot, label, live));
+        self
+    }
+
+    fn quietly(mut self, scope: &'static str) -> Self {
+        self.scope = Some(scope);
         self
     }
 
@@ -232,10 +239,11 @@ fn paired_cases() -> Vec<(View, Case)> {
             },
             case(
                 "registered elsewhere",
-                format!("Needs setting up again: {other} holds another key for this computer."),
+                words::DIFFERENT_KEY,
                 Ink::Warn,
             )
-            .with(Main, words::SET_UP, true),
+            .quietly(words::STAYS_ALLOWED)
+            .with(Main, words::SET_UP_AGAIN, true),
         ),
         (
             View {
@@ -341,11 +349,15 @@ fn here_cases() -> Vec<(HereView, Case)> {
         ),
         (
             here(LocalState::DifferentKey),
-            case("different key", words::DIFFERENT_KEY, Ink::Warn).with(
-                Main,
-                words::CHECK_AGAIN,
-                true,
-            ),
+            case("different key", words::DIFFERENT_KEY, Ink::Warn)
+                .quietly(words::STAYS_ALLOWED)
+                .with(Main, words::SET_UP_AGAIN, true),
+        ),
+        (
+            here(LocalState::KeyGone),
+            case("key gone", words::KEY_GONE, Ink::Warn)
+                .quietly(words::STAYS_ALLOWED)
+                .with(Main, words::SET_UP_AGAIN, true),
         ),
         (
             here(LocalState::KeyUnavailable),
@@ -468,7 +480,7 @@ fn check(rt: &Runtime<App>, row: &str, title: &str, case: &Case, width: f32) {
     let ink = match case.ink {
         Ink::Off => palette.ink_3,
         Ink::On => palette.ok,
-        Ink::Warn => palette.warn,
+        Ink::Warn => palette.page_warning,
     };
     let text = |words: &str| {
         elements
@@ -479,8 +491,19 @@ fn check(rt: &Runtime<App>, row: &str, title: &str, case: &Case, width: f32) {
     assert!(text(title).text_color.is_some(), "{at}: the title");
     let status = text(&case.status);
     assert_eq!(status.text_color, Some(ink), "{at}: the state's tone");
+    if let Some(scope) = case.scope {
+        assert_eq!(
+            text(scope).text_color,
+            Some(palette.ink_3),
+            "{at}: the quiet line"
+        );
+    }
     if let Some(note) = &case.note {
-        assert_eq!(text(note).text_color, Some(palette.warn), "{at}: the note");
+        assert_eq!(
+            text(note).text_color,
+            Some(palette.page_warning),
+            "{at}: the note"
+        );
     }
     // Every control the row may have: drawn as the case says, or not at all.
     let mut drawn = Vec::new();
@@ -492,7 +515,11 @@ fn check(rt: &Runtime<App>, row: &str, title: &str, case: &Case, width: f32) {
             Some((_, label, live)) => {
                 let control = control.unwrap_or_else(|| panic!("{at}: {slot:?} is missing"));
                 assert_eq!(control.role, "button", "{at}: {slot:?}'s role");
-                assert_eq!(control.label.as_deref(), Some(*label), "{at}: {slot:?}");
+                assert!(
+                    offers(control, label),
+                    "{at}: {slot:?}: {:?}",
+                    control.label
+                );
                 assert_eq!(control.focusable, *live, "{at}: {slot:?} and the keyboard");
                 assert_eq!(control.disabled, !*live, "{at}: {slot:?} acts");
                 assert!(
@@ -585,7 +612,11 @@ fn a_busy_row_button_takes_no_focus() {
                     .is_some_and(|key| key.contains("-approvals-") && !key.contains("cancel"))
         })
         .expect("the row's button");
-    assert_eq!(button.label.as_deref(), Some(super::words::SETTING_UP));
+    assert!(
+        offers(&button, super::words::SETTING_UP),
+        "{:?}",
+        button.label
+    );
     assert!(!button.focusable, "a busy button takes the keyboard");
 }
 
@@ -629,6 +660,12 @@ fn a_change_to_an_open_rows_approvals_builds_the_pane_again() {
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(&*super::button_key(pane, row)))
             .and_then(|e| e.label);
-        assert_eq!(label.as_deref(), Some(words::CHECK_AGAIN), "{row}");
+        let again = format!("{}: ", words::CHECK_AGAIN);
+        assert!(
+            label
+                .as_deref()
+                .is_some_and(|label| label.starts_with(&again)),
+            "{row}: {label:?}"
+        );
     }
 }

@@ -7,6 +7,7 @@
 //! that name what they are about.
 
 use super::FolderKind;
+use crate::phrases::and_list;
 pub use crate::wire::projects::kinds::PERSONAL;
 use crate::wire::projects::{Failure, kinds::Kind};
 
@@ -68,7 +69,7 @@ pub fn refusal(
             let (who, runs) = match computers {
                 [] => ("One of your computers".to_owned(), "runs"),
                 [one] => (one.clone(), "runs"),
-                [first @ .., last] => (format!("{} and {last}", first.join(", ")), "run"),
+                several => (and_list(several), "run"),
             };
             format!(
                 "{who} {runs} an older CortexKit that doesn\u{2019}t know projects without a folder. Update CortexKit there, then add the project."

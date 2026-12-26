@@ -202,7 +202,7 @@ fn marked_slider(s: &InWindow, pane: u64, dial: &Dial, pending: bool, track: f32
                 .mt(S6)
         }))
         .children(refused.map(|why| {
-            wrapping(why, SMALL, p.warn)
+            wrapping(why, SMALL, p.page_warning)
                 .key(part_key(pane, REFUSED))
                 .role("status")
                 .label(why)

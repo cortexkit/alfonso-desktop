@@ -34,6 +34,7 @@ fn device(conflict: bool) -> Device {
             their_hub_fingerprint: SERVER.into(),
             their_hub_name: Some("server".into()),
         }),
+        app_version: None,
     }
 }
 

@@ -273,6 +273,47 @@ fn done_turns_the_recording_into_text_through_the_gate_and_it_goes_in_at_the_car
     assert!(caret_in_box(&rt), "the keyboard is back in the box");
 }
 
+/// Turning a recording into text can take a while. Whoever writes in another box
+/// by then goes on writing there, whether the text came or couldn't be made.
+#[test]
+fn what_comes_of_a_recording_leaves_the_keyboard_in_another_box() {
+    use alfonso_core::views::{Component, Extent::Fr, Node, row};
+
+    for outcome in [
+        Outcome::Text("the failing test".into()),
+        Outcome::Ended(End::Failed),
+    ] {
+        let (mut rt, agent, _) = chat();
+        let other = crate::rail::order(&rt.state.model, None)[1].id.clone();
+        rt.update(|s, _| {
+            let group = |id: u64, agent: &str| Node::Group {
+                id,
+                agent: agent.to_owned(),
+                root: Box::new(Node::pane(id + 10, Component::Chat)),
+            };
+            let groups = [group(1, &agent), group(2, &other)];
+            s.set_shown_root(row(groups.map(|group| (group, Fr(1.))).to_vec()));
+        });
+        settle(&mut rt, 3);
+        start(&mut rt, &agent, 11);
+        speak(&mut rt, 2.);
+        press_return(&mut rt, false);
+        let number = recording(&rt, &agent);
+
+        let field = format!("Message {}", rt.state.agent(&other).unwrap().name);
+        let field = labelled(&rt, &field).expect("the other box");
+        click(&mut rt, field);
+        press_text(&mut rt, "Wait");
+        answer(&mut rt, number, outcome.clone(), None);
+        press_text(&mut rt, " for me");
+        assert_eq!(draft(&rt, &other), "Wait for me", "{outcome:?}");
+        match outcome {
+            Outcome::Text(words) => assert_eq!(draft(&rt, &agent), words),
+            Outcome::Ended(end) => assert_eq!(phase(&rt, &agent), Some(Phase::Ended(end))),
+        }
+    }
+}
+
 #[test]
 fn a_recording_under_half_a_second_is_dropped_without_a_word() {
     let (mut rt, agent, pane) = chat();

@@ -146,7 +146,7 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
                     .focusable(true)
                     .cursor(Cursor::Pointer)
                     .tab_index(BODY_TAB),
-                crate::dialog::close,
+                crate::dialog::close_pressed,
             )
         }),
     );

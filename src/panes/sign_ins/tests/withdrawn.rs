@@ -3,18 +3,15 @@
 //! and that nothing is sent from what it no longer does.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 
 use alfonso_core::gate::Gate;
 use alfonso_core::sign_ins::plans::{LET_VAULT_FIND_PLAN, WITHDRAWN};
 use alfonso_core::sign_ins::state::{Effect, Read, ReadKind, WriteBody};
 use alfonso_core::sign_ins::uses::Section;
-use rune::render::write_png;
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
-use super::version_pictures::drawn;
 use super::{
     App, click, focused, key, labelled, pane_key, rect_of, row_key, text, wait, window_of, words,
 };
@@ -230,31 +227,4 @@ fn an_outage_leaves_the_plans_in_sight_but_none_can_be_set_until_a_read_answers(
         [json!({"method":"operator.op","params":
             {"op":"admin.set_plan","v":2,"credential_id":"claude","plan_tier":"pro"}})]
     );
-}
-
-/// The states compared with reference pictures, by the reference
-/// picture's name.
-const DRAWINGS: [(&str, &str); 3] = [
-    ("plan", "sign-ins-plan-withdrawn"),
-    ("manual", "key-cost-withdrawn"),
-    ("remove", "key-cost-withdrawn-remove"),
-];
-
-/// Draws each state at each size into the folder
-/// `ALFONSO_WITHDRAWN_PICTURES` names.
-#[test]
-#[ignore = "draws pictures into the folder ALFONSO_WITHDRAWN_PICTURES names"]
-fn withdrawn_list_pictures() {
-    let folder = PathBuf::from(
-        std::env::var_os("ALFONSO_WITHDRAWN_PICTURES")
-            .expect("ALFONSO_WITHDRAWN_PICTURES names the folder for the pictures"),
-    );
-    std::fs::create_dir_all(&folder).unwrap();
-    for (picture, scene) in DRAWINGS {
-        for size in SIZES {
-            let (_, pixels) = drawn(scene, size);
-            let place = folder.join(format!("{picture}-{}.png", size.0));
-            write_png(&place, size.0 as u32 * 2, size.1 as u32 * 2, &pixels).unwrap();
-        }
-    }
 }

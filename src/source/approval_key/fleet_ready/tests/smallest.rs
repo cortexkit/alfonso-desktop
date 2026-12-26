@@ -285,7 +285,8 @@ fn shoot(rt: &mut Runtime<App>, name: &str) {
 
 /// On a paired computer, in every state of this desktop's readiness there:
 /// the facts name the paired computer, as this one knows it, and then the
-/// computer the card names, though both are called Study computer; the line
+/// computer the card names, though both are called Study computer, which the
+/// start of its id tells from this one; the line
 /// for the state is said whole, and each answer is offered, spoken and
 /// reached. The same with long names.
 #[test]
@@ -307,6 +308,14 @@ fn every_readiness_is_whole_and_in_reach_with_identical_and_long_names() {
                 &mut f.rt,
                 &format!("paired-{names}-{ready:?}").to_lowercase(),
             );
+            // Two computers with one name are told apart by the start of the
+            // paired one's id.
+            let there = if names == "identical" {
+                format!("{there} · {}", &F[..8])
+            } else {
+                there.to_owned()
+            };
+            let there = there.as_str();
             let mut found = Vec::new();
             for (name, value) in [("Computer", there), ("Issued by", served)] {
                 if !fact(&f.rt, name, value) {

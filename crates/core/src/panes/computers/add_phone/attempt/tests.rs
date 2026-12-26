@@ -253,11 +253,11 @@ fn each_refusal_of_the_words_keeps_them_and_says_why() {
         ),
         (
             Refusal::Wait(Some(28_100)),
-            "Wait 29 seconds before confirming again.",
+            "Wait 29 seconds before you verify it\u{2019}s you again.",
         ),
         (
             Refusal::Wait(None),
-            "Wait a moment before confirming again.",
+            "Wait a moment before you verify it\u{2019}s you again.",
         ),
         (Refusal::AppOnly, safety),
         (

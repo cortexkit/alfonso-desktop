@@ -222,6 +222,7 @@ pub(super) fn bound_reason(field: &Field, reason: &str) -> bool {
         .any(Option::is_some)
         && ![words::INTEGER, words::NUMBER, words::NULL, words::ENUM].contains(&reason)
         && !super::units::misread(field, reason)
+        && !crate::typed_number::asks_for_point(reason)
 }
 
 /// The first rule a complete candidate breaks, including nested values.

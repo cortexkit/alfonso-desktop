@@ -3,8 +3,8 @@ use std::rc::Rc;
 use alfonso_core::{
     magic_context::{
         category_words, dreamer,
-        memories::{ListLayout, Row as CardRow},
-        panes::{Kind, Pane},
+        memories::{ListLayout, Paged, Row as CardRow},
+        panes::{Kind, change_there, unknown_memories_words},
     },
     model::Agent,
     views::Component,
@@ -14,13 +14,14 @@ use rune::{
     text_input,
 };
 
-use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CONTROL, S4, S6, S8, S12};
+use super::home::{self, MemoryHome};
+use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CONTROL, S4, S6, S8, S12, TEXT};
 use crate::{
     panes::Drawn,
     shown::Shown,
     state::{
         App, InWindow,
-        magic_context::{PaneFilter, PaneLine, PaneQuery},
+        magic_context::{PaneFilter, PaneLine, PaneQuery, Place},
     },
     ui::{
         MEDIUM, REGULAR, SEMIBOLD, icon,
@@ -39,6 +40,30 @@ const GUTTER: f32 = 12.;
 const CARD_GAP: f32 = 10.;
 /// A first guess at a line's height (a card's), before the list measures it.
 const ROW_ESTIMATE: f32 = 96.;
+
+/// More lines than any memory has: a card that shows its words whole.
+const WHOLE_LINES: usize = 10_000;
+
+/// What each line of a Memories pane's list is drawn from.
+struct MemoryList {
+    key: FilterKey,
+    /// The paired computer it is read from, named with the link, or none.
+    place: Option<String>,
+    /// That computer's name.
+    computer: Option<String>,
+    query: PaneQuery,
+    has_importance: bool,
+    /// The memory shown whole.
+    whole: Option<u64>,
+}
+
+fn pane_lines(s: &App, filter: &PaneFilter) -> Vec<PaneLine> {
+    s.data
+        .magic_context
+        .at(filter.place.as_deref())
+        .map(|held| held.pane_lines(filter))
+        .unwrap_or_default()
+}
 
 fn root(pane: u64) -> String {
     format!("mc-group-memories-{pane}")
@@ -80,41 +105,62 @@ pub(crate) fn group_pane(
         .filter(|id| !id.is_empty());
     // The project as the person knows it: its name in the project list,
     // else its id.
-    let name = project.map(|id| {
-        s.data
-            .projects
-            .registry
-            .as_ref()
-            .and_then(|listing| listing.project(id))
-            .map(|project| project.name.as_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(id)
-    });
-    let body = match (project.zip(name), kind) {
-        (None, _) => label(
-            Pane::new(kind).placement_words().unwrap_or_default(),
-            12.,
-            REGULAR,
-            s.palette.ink_3,
-        )
-        .px(S12)
-        .pt(S8)
-        .wrap(),
-        (Some((project, _)), Kind::Memories) => memories(s, pane, project),
-        (Some((project, name)), Kind::Dreamer) => dreamer(s, pane, project, name),
+    let name = project.map(|id| home::project_name(s, id));
+    // The Fonso can live on a paired computer, which then has its memories
+    // and runs its upkeep.
+    let there = agent
+        .map(|agent| (agent, home::of(s, agent)))
+        .filter(|(_, at)| *at != MemoryHome::Here);
+    let place = there.as_ref().and_then(|(_, at)| at.place());
+    let computer = there.as_ref().map(|(agent, _)| home::computer(s, agent));
+    let computer = computer.as_deref();
+    let held = s.data.magic_context.at(place);
+    let unread = agent.and_then(|agent| home::unread_words(s, agent, kind));
+    let away = matches!(&there, Some((_, MemoryHome::Away { .. })));
+    let said_before = |project: &str| {
+        held.is_some_and(|held| match kind {
+            Kind::Memories => held.project_stats.contains_key(project),
+            Kind::Dreamer => held.dreamer.contains_key(project),
+        })
     };
-    let body = if project.is_some() && s.data.magic_context.read_failed {
-        col().grow(1.).min_h(0.).min_w(0.).child(body).child(
-            label(
-                alfonso_core::magic_context::READ_FAILED,
-                11.,
-                REGULAR,
-                s.palette.ink_3,
-            )
+    let reading = || {
+        super::memories::styled("Reading…", TEXT, s.palette.ink_3)
             .px(S12)
-            .py(3.)
-            .min_w(0.)
+            .pt(S8)
+    };
+    let body = match (project.zip(name), kind) {
+        (None, _) => label(kind.placement_words(), 12., REGULAR, s.palette.ink_3)
+            .px(S12)
+            .pt(S8)
             .wrap(),
+        // Its computer can't be asked now, or hasn't said which chat is the
+        // Fonso's. What it said before stays.
+        (Some((project, _)), _) if away && !said_before(project) => {
+            if unread.is_some() {
+                el()
+            } else {
+                reading()
+            }
+        }
+        (Some(_), _) if held.is_none() => reading(),
+        (Some((project, name)), Kind::Memories) => memories(s, pane, project, name, computer),
+        (Some((project, name)), Kind::Dreamer) => {
+            let held = held.expect("checked above");
+            dreamer(s, held, pane, project, name, computer)
+        }
+    };
+    let failed = held
+        .is_some_and(|held| held.read_failed)
+        .then(|| alfonso_core::magic_context::READ_FAILED.to_owned());
+    let body = if project.is_some()
+        && let Some(failed) = unread.or(failed)
+    {
+        col().grow(1.).min_h(0.).min_w(0.).child(body).child(
+            label(failed, 11., REGULAR, s.palette.ink_3)
+                .px(S12)
+                .py(3.)
+                .min_w(0.)
+                .wrap(),
         )
     } else {
         body
@@ -138,40 +184,64 @@ pub(crate) fn group_pane(
     }
 }
 
-fn memories(s: &InWindow, pane: u64, project: &str) -> El {
+/// A Memories pane's search, filter and list, for `project`, which the
+/// person knows as `name`; `computer` names the paired computer it is read
+/// from, if it is.
+fn memories(s: &InWindow, pane: u64, project: &str, name: &str, computer: Option<&str>) -> El {
     let window = s.id();
-    let held = s.magic();
+    let view = s.magic().view;
     let key: FilterKey = (s.view().id.clone(), pane);
-    let Some(filter) = held
-        .view
+    let filter = view
         .pane_filters
         .get(&key)
-        .filter(|filter| filter.project == project)
+        .filter(|filter| filter.project == project);
+    let Some((filter, held)) =
+        filter.and_then(|filter| Some((filter, s.data.magic_context.at(filter.place.as_deref())?)))
     else {
         return label("Reading…", 12., REGULAR, s.palette.ink_3)
             .px(S12)
             .pt(S8);
     };
-    let lines = Rc::new(held.held.pane_lines(filter));
+    let lines = Rc::new(held.pane_lines(filter));
     let keys = lines.clone();
     let query = filter.query();
     // A card shows how much its memory matters only when some memory
     // listed has an importance, as the Memories place's cards do.
-    let has_importance = held.held.pane_memories.get(&query).is_some_and(|pages| {
+    let has_importance = held.pane_memories.get(&query).is_some_and(|pages| {
         pages
             .values()
-            .flat_map(|page| &page.memories)
+            .flat_map(Paged::rows)
             .any(|memory| memory.importance.is_some())
     });
-    let stats_read = held.held.project_stats.contains_key(project);
+    let said = if held.unknown_projects.contains(project) {
+        Some(unknown_memories_words(name, computer))
+    } else if !held.project_stats.contains_key(project) {
+        // After a failed read the line under the pane says so.
+        (!held.read_failed).then(|| "Reading…".to_owned())
+    } else {
+        lines
+            .is_empty()
+            .then(|| held.pane_without_lines(&query))
+            .flatten()
+            .map(str::to_owned)
+    };
     let note = |words| {
         label(words, 12., REGULAR, s.palette.ink_3)
             .px(GUTTER)
             .pt(S12)
+            .min_w(0.)
+            .wrap()
+    };
+    let list = MemoryList {
+        key: key.clone(),
+        place: filter.place.clone(),
+        query,
+        has_importance,
+        whole: filter.whole,
+        computer: computer.map(str::to_owned),
     };
     let seen = project.to_owned();
     let sight_key = key.clone();
-    let row_key = key.clone();
     let count = lines.len();
     // Below the search and the switch, the list lies on the window's grey
     // ground (`paper`), edge to edge, so its white cards read as cards, as
@@ -186,8 +256,7 @@ fn memories(s: &InWindow, pane: u64, project: &str) -> El {
         .role("list")
         .label("Memories")
         .scroll(ScrollSpec::default())
-        .children((!stats_read).then(|| note("Reading…")))
-        .children((stats_read && lines.is_empty()).then(|| note("No memories")))
+        .children(said.map(note))
         .child(
             col()
                 .w_full()
@@ -203,12 +272,15 @@ fn memories(s: &InWindow, pane: u64, project: &str) -> El {
                         PaneLine::Memory(_, _, id) => {
                             format!("slot-{}", memory_key(pane, *id)).into()
                         }
-                        PaneLine::More(category, _) => {
+                        PaneLine::Reading(category) => {
+                            format!("mc-pane-{pane}-reading-{category}").into()
+                        }
+                        PaneLine::More(category, ..) => {
                             format!("mc-pane-{pane}-more-{category}").into()
                         }
                     },
                     move |s: &App, at| {
-                        let line = memory_line(s, &row_key, &query, &lines[at], has_importance);
+                        let line = memory_line(s, &list, &lines[at]);
                         // The room above each line: a kind starts further
                         // below the one before it than its cards stand
                         // apart, and the list ends with room below.
@@ -216,7 +288,7 @@ fn memories(s: &InWindow, pane: u64, project: &str) -> El {
                             (PaneLine::Category(..), 0) => 10.,
                             (PaneLine::Category(..), _) => 16.,
                             (PaneLine::Memory(..), _) => CARD_GAP,
-                            (PaneLine::More(..), _) => 8.,
+                            (PaneLine::Reading(..) | PaneLine::More(..), _) => 8.,
                         };
                         col()
                             .w_full()
@@ -342,14 +414,15 @@ fn tools(s: &InWindow, key: FilterKey, filter: &PaneFilter) -> El {
 /// One line of a Memories pane's list: a kind's heading, which folds and
 /// unfolds its cards, a memory's card, or a kind's "more" line. The list
 /// wraps each in the row it keys, so a control keeps its own key for Tab.
-fn memory_line(
-    s: &App,
-    key: &FilterKey,
-    query: &PaneQuery,
-    line: &PaneLine,
-    has_importance: bool,
-) -> El {
+fn memory_line(s: &App, list: &MemoryList, line: &PaneLine) -> El {
+    let key = &list.key;
     let pane = key.1;
+    let quiet = |words: String| {
+        label(words, 11., REGULAR, s.palette.ink_3)
+            .px(S4)
+            .min_w(0.)
+            .truncate()
+    };
     match line {
         PaneLine::Category(category, count, open) => {
             let title = category_words(category);
@@ -375,7 +448,7 @@ fn memory_line(
                             .shrink()
                             .truncate(),
                     )
-                    .child(label(count.to_string(), 12., REGULAR, s.palette.ink_4)),
+                    .child(label(count.words(), 12., REGULAR, s.palette.ink_3)),
                 move |s, tx| {
                     if let Some(filter) = s
                         .windows
@@ -390,58 +463,80 @@ fn memory_line(
                 },
             )
         }
-        PaneLine::More(category, _) => {
-            let count = s
-                .data
-                .magic_context
-                .project_stats
-                .get(&query.project)
-                .and_then(|stats| stats.by_category.get(category));
-            let words = count.map_or_else(
-                || "Reading more memories…".into(),
-                |count| {
-                    alfonso_core::magic_context::more_in_category(
-                        query.status().category_count(count),
-                    )
-                },
-            );
-            label(words, 11., REGULAR, s.palette.ink_3)
-                .px(S4)
-                .min_w(0.)
-                .truncate()
-        }
+        PaneLine::Reading(_) => quiet("Reading…".into()),
+        PaneLine::More(_, _, count) => quiet(count.more_words()),
         PaneLine::Memory(category, at, id) => {
             let Some(memory) = s
                 .data
                 .magic_context
-                .pane_memories
-                .get(query)
-                .and_then(|pages| pages.get(category))
-                .and_then(|page| page.memories.get(*at))
+                .at(list.place.as_deref())
+                .and_then(|held| held.pane_memories.get(&list.query)?.get(category))
+                .and_then(|page| page.rows().get(*at))
             else {
                 return el();
             };
             // The same card the Memories place draws, in one column.
-            let model = CardRow::new(memory, ListLayout::Place);
-            let project = query.project.clone();
+            let mut model = CardRow::new(memory, ListLayout::Place);
             let id = *id;
-            let control = super::memories::card_face(s, &model, has_importance, None, false)
+            let whole = list.whole == Some(id);
+            if whole {
+                model.words = &memory.content;
+                model.max_lines = WHOLE_LINES;
+            }
+            let control = super::memories::card_face(s, &model, list.has_importance, None, whole)
                 .key(memory_key(pane, id))
                 .role("button")
                 .label(model.words)
                 .focusable(true)
                 .cursor(Cursor::Pointer);
-            pressable(control, move |s, tx| {
-                super::dreamer::open_memory(s, project.clone(), id, tx)
-            })
+            let control = if list.place.is_some() {
+                control.expanded(whole)
+            } else {
+                control
+            };
+            let (project, filter) = (list.query.project.clone(), key.clone());
+            let card = pressable(control, move |s, tx| {
+                open_card(s, &filter, project.clone(), id, tx)
+            });
+            match (whole, &list.computer) {
+                (true, Some(computer)) => col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S6)
+                    .child(card)
+                    .child(quiet(change_there(computer))),
+                _ => card,
+            }
         }
     }
 }
 
+/// Opens memory `id` of a pane's list: on the Memories page, or for one on a
+/// paired computer, which that page doesn't show, whole in the list itself.
+/// Another press folds it again.
+fn open_card(s: &mut App, key: &FilterKey, project: String, id: u64, tx: &mut Tx) {
+    let filters = &s.windows.get(tx.window_key()).magic.pane_filters;
+    if filters.get(key).is_none_or(|filter| filter.place.is_none()) {
+        super::dreamer::open_memory(s, project, id, tx);
+        return;
+    }
+    let filters = &mut s.windows.get_mut(tx.window_key()).magic.pane_filters;
+    if let Some(filter) = filters.get_mut(key) {
+        filter.whole = (filter.whole != Some(id)).then_some(id);
+    }
+}
+
 /// A Dreamer pane: the dreamer's notice and tasks for `project`, which the
-/// person knows as `name`.
-fn dreamer(s: &App, pane: u64, project: &str, name: &str) -> El {
-    let held = &s.data.magic_context;
+/// person knows as `name`, as `held` has them. `computer` names the paired
+/// computer it is read from, if it is.
+fn dreamer(
+    s: &App,
+    held: &Place,
+    pane: u64,
+    project: &str,
+    name: &str,
+    computer: Option<&str>,
+) -> El {
     let note = |words: String| {
         label(words, 12., REGULAR, s.palette.ink_3)
             .px(S12)
@@ -480,11 +575,12 @@ fn dreamer(s: &App, pane: u64, project: &str, name: &str) -> El {
                 s,
                 Some(status),
                 &format!("mc-pane-{pane}-dreamer-settings"),
+                computer,
             )
             .pt(3.),
         )
     } else {
-        body.child(tasks(s, pane, project, status.tasks.len()))
+        body.child(tasks(s, held, pane, project))
     };
     col()
         .key(format!("mc-group-dreamer-{pane}"))
@@ -496,9 +592,11 @@ fn dreamer(s: &App, pane: u64, project: &str, name: &str) -> El {
         .child(body)
 }
 
-/// The `count` task rows of a Dreamer pane on `project`, one line each.
-fn tasks(s: &App, pane: u64, project: &str, count: usize) -> El {
-    let project = project.to_owned();
+/// The task rows of a Dreamer pane on `project`, one line each, as `held`
+/// has them.
+fn tasks(s: &App, held: &Place, pane: u64, project: &str) -> El {
+    let status = held.dreamer.get(project).cloned();
+    let count = status.as_ref().map_or(0, |status| status.tasks.len());
     col()
         .w_full()
         .min_w(0.)
@@ -508,11 +606,8 @@ fn tasks(s: &App, pane: u64, project: &str, count: usize) -> El {
             24.,
             move |_: &App, at| format!("mc-pane-{pane}-task-{at}").into(),
             move |s: &App, at| {
-                let task = s
-                    .data
-                    .magic_context
-                    .dreamer
-                    .get(&project)
+                let task = status
+                    .as_ref()
                     .and_then(|status| dreamer::compact_tasks(status).nth(at));
                 let Some(task) = task else { return el() };
                 let note = task.state.words().map_or_else(
@@ -581,10 +676,7 @@ pub(crate) fn group_key(
     if tx.focused() == Some(search_key(pane).as_str()) {
         return false;
     }
-    let rows = s
-        .data
-        .magic_context
-        .pane_lines(filter)
+    let rows = pane_lines(s, filter)
         .into_iter()
         .filter_map(|line| match line {
             PaneLine::Memory(_, _, id) => Some((memory_key(pane, id), id)),
@@ -597,7 +689,7 @@ pub(crate) fn group_key(
     if ev.key == Key::Enter
         && let Some(at) = at
     {
-        super::dreamer::open_memory(s, project.to_owned(), rows[at].1, tx);
+        open_card(s, &key, project.to_owned(), rows[at].1, tx);
         return true;
     }
     if ev.key == Key::Enter && tx.focus_within(&root(pane)) {
@@ -618,10 +710,10 @@ pub(super) fn group_tab(s: &App, reverse: bool, tx: &mut Tx) -> bool {
     let Some(pane) = *s.windows.get(tx.window_key()).focused_pane else {
         return false;
     };
-    let Some((_, _, project)) = s
+    let Some((.., project)) = s
         .magic_context_panes(tx.window_key())
         .into_iter()
-        .find(|(id, kind, _)| *id == pane && *kind == Component::Memories)
+        .find(|(id, kind, ..)| *id == pane && *kind == Component::Memories)
     else {
         return false;
     };
@@ -644,14 +736,12 @@ pub(super) fn group_tab(s: &App, reverse: bool, tx: &mut Tx) -> bool {
     let mut keys = vec![search_key(pane), status.clone()];
     let first_row = keys.len();
     keys.extend(
-        s.data
-            .magic_context
-            .pane_lines(filter)
+        pane_lines(s, filter)
             .into_iter()
             .filter_map(|line| match line {
                 PaneLine::Category(category, ..) => Some(category_key(pane, &category)),
                 PaneLine::Memory(_, _, id) => Some(memory_key(pane, id)),
-                PaneLine::More(..) => None,
+                PaneLine::Reading(..) | PaneLine::More(..) => None,
             }),
     );
     let at = keys.iter().position(|key| {

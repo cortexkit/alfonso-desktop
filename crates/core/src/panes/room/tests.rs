@@ -381,3 +381,27 @@ fn a_post_number_leads_to_its_row_or_to_reading_earlier_posts() {
         "the room's start is held"
     );
 }
+
+/// A screen reader hears each row of a room as who, when and the start of
+/// what was said, also where the page shows the name and the time once for
+/// several posts.
+#[test]
+fn a_posts_row_says_who_when_and_what() {
+    let held = read(vec![
+        post(1, NOON, "alf", "Plan: **ship it**\nToday.", None),
+        post(2, NOON + 60_000, "alf", "Done.", None),
+    ]);
+    let rows = rows_of(&held, NOON, &|_| None, crate::clock::Zone::Utc);
+    let spoken: Vec<String> = posts(&rows)
+        .into_iter()
+        .map(|post| post.spoken(crate::clock::Zone::Utc))
+        .collect();
+    let at = |ms| crate::model::clock(ms, crate::clock::Zone::Utc);
+    assert_eq!(
+        spoken,
+        [
+            format!("Alma, {}: Plan: ship it", at(NOON)),
+            format!("Alma, {}: Done.", at(NOON + 60_000)),
+        ]
+    );
+}

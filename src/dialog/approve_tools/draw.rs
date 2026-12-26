@@ -228,7 +228,9 @@ fn cancel(s: &InWindow, waiting: bool) -> FootAction {
         if waiting {
             button.opacity(UNPRESSABLE)
         } else {
-            button.press_on_return().on_press(crate::dialog::close)
+            button
+                .press_on_return()
+                .on_press(crate::dialog::close_pressed)
         }
     })
 }
@@ -760,7 +762,11 @@ fn why(s: &App, shown: &Row) -> El {
     let p = &s.palette;
     text(shown.why())
         .font(LABEL)
-        .color(if shown.changed { p.warn } else { p.ink_3 })
+        .color(if shown.changed {
+            p.page_warning
+        } else {
+            p.ink_3
+        })
         .nowrap()
         .shrink_by(0.)
         .a11y_hidden()

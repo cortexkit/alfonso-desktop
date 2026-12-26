@@ -78,9 +78,22 @@ impl Request {
 
     pub async fn call(&self, consumer: &SubcConsumer) -> Result<Vec<u8>, CallError> {
         let (target, identity, body) = super::request(self.op, &self.params);
-        // A press permits one call. In particular a Prefrontal refusal does
-        // not let us resubmit a persona change without another press.
-        consumer.call(target, identity, body, self.options()).await
+        let options = self.options();
+        if matches!(self.op, Op::CoreAgentConfigure | Op::CoreAgentSwitchHarness) {
+            return super::change_move::retry(options.timeout, None, |timeout| {
+                consumer.call(
+                    target.clone(),
+                    identity.clone(),
+                    body.clone(),
+                    CallOptions {
+                        timeout,
+                        ..options.clone()
+                    },
+                )
+            })
+            .await;
+        }
+        consumer.call(target, identity, body, options).await
     }
 }
 
@@ -283,6 +296,10 @@ pub struct OpenWork {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Refused(String),
+    /// The service refused because this computer couldn't ask the person
+    /// (`operator_presence_unavailable` with a reason that couldn't ask,
+    /// not a timeout, a queue or a decline).
+    CannotAsk,
     /// No answer came, or one this app can't read: the change may have been
     /// made.
     Unanswered,
@@ -292,7 +309,18 @@ pub enum Failure {
 
 impl Failure {
     pub fn cannot_ask(&self) -> bool {
-        matches!(self, Self::Refused(code) if code == super::projects::PRESENCE_UNAVAILABLE)
+        matches!(self, Self::CannotAsk)
+    }
+
+    /// The code this failure carries for a presence refusal, with
+    /// [`Failure::CannotAsk`] named by `operator_presence_unavailable` so
+    /// wording callers give it the service's setup advice as before.
+    pub fn presence_code(&self) -> Option<&str> {
+        match self {
+            Self::CannotAsk => Some(super::projects::PRESENCE_UNAVAILABLE),
+            Self::Refused(code) => Some(code.as_str()),
+            _ => None,
+        }
     }
 
     /// Whether no service answered, so Try again sends the same request.
@@ -350,6 +378,9 @@ pub fn reply<T: DeserializeOwned>(
         Ok(bytes) => bytes,
         Err(CallError::Module(refusal)) => {
             log_line!("{}: {}: {}", op.name(), refusal.code, refusal.message);
+            if super::projects::cannot_ask(&refusal.code, refusal.detail.as_ref()) {
+                return Err(Failure::CannotAsk);
+            }
             return Err(Failure::Refused(refusal.code));
         }
         Err(error) => {

@@ -24,6 +24,7 @@ use alfonso_core::panes::reader::{
 };
 use alfonso_core::panes::reader_timing::ReadAsked;
 use alfonso_core::panes::review_send;
+use alfonso_core::spoken;
 use alfonso_core::wire::artifacts::{Content, Kind, Listing, Review, Row};
 use alfonso_core::wire::reviews::{Detail, MarkState, Note};
 use rune::{
@@ -171,8 +172,12 @@ impl Views {
                     all.pdfs.push(pdf.clone());
                 }
             }
-            all.review = all.review.clone().or_else(|| wants.review.clone());
-            all.changes = all.changes.clone().or_else(|| wants.changes.clone());
+            for review in &wants.reviews {
+                all.add_review(review);
+            }
+            for (review, round) in &wants.changes {
+                all.add_changes(review, *round);
+            }
         }
     }
 
@@ -340,7 +345,7 @@ pub(crate) fn pressed(s: &App, key: &str, id: &str) -> bool {
         .rows
         .iter()
         .find(|row| row.id == id)
-        .and_then(rules::Ahead::of)
+        .and_then(|row| rules::Ahead::of(row))
     else {
         return false;
     };
@@ -355,7 +360,7 @@ pub(crate) fn pressed(s: &App, key: &str, id: &str) -> bool {
 
 /// The rows of the list a reader pane reads beside, and where the one it
 /// shows stands among them. None for the design sample, which lists none.
-fn listed(s: &App, which: impl Which, agent: Option<&str>) -> Option<(Vec<Row>, usize)> {
+fn listed(s: &App, which: impl Which, agent: Option<&str>) -> Option<(Vec<Arc<Row>>, usize)> {
     if s.sample() {
         return None;
     }
@@ -382,7 +387,8 @@ fn read_around(s: &App, rows: &[&Row], at: usize) -> bool {
 }
 
 /// What the reader panes of every window need read, together, in the order
-/// the windows were registered.
+/// the windows were registered, and the reviews whose notes stand beside a
+/// document open in one of them.
 pub(crate) fn wanted(s: &App) -> Wants {
     let mut all = Wants::default();
     for window in s.windows.ids() {
@@ -392,6 +398,9 @@ pub(crate) fn wanted(s: &App) -> Wants {
             .panes
             .reader
             .add_wanted(&shown, &mut all);
+        if let Some(review) = super::document::notes::review_in_sight(s, window) {
+            all.add_review(review);
+        }
     }
     all
 }
@@ -600,7 +609,7 @@ fn scroll_key(pane: u64) -> String {
 }
 
 /// The row the reader shows: the one picked in the list of its own view.
-fn picked(s: &App, which: impl Which, agent: Option<&str>) -> Option<Row> {
+fn picked(s: &App, which: impl Which, agent: Option<&str>) -> Option<Arc<Row>> {
     let key = artifacts::list_key(s, which, agent);
     let mut sample = Listing::default();
     sample.read = true;
@@ -613,7 +622,8 @@ fn picked(s: &App, which: impl Which, agent: Option<&str>) -> Option<Row> {
 /// The id of the review a reader whose list is `agent`'s shows in the
 /// window `which`, while the row picked there is a review.
 pub(crate) fn picked_review(s: &App, which: impl Which, agent: Option<&str>) -> Option<String> {
-    picked(s, which, agent)?.review.map(|review| review.id)
+    let row = picked(s, which, agent)?;
+    row.review.as_ref().map(|review| review.id.clone())
 }
 
 /// The selected row can show its own file or a review's selected version.
@@ -684,7 +694,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
     // Every way of picking a row comes to this draw: what it reads ahead
     // follows the row it shows.
     if let Some((rows, at)) = listed(s, s.id(), agent) {
-        read_around(s, &rows.iter().collect::<Vec<_>>(), at);
+        read_around(s, &rows.iter().map(|row| &**row).collect::<Vec<_>>(), at);
     }
     page::keep_none(s, s.id(), pane);
     let p = &s.palette;
@@ -692,7 +702,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
     let mut shown = None;
     let body = match rules::body(&picked) {
         Body::Review(review) => {
-            wants.review = Some(review.id.clone());
+            wants.add_review(&review.id);
             let drawn = review_body(s, pane, agent, &picked, &review.id, &mut wants);
             let body = drawn.body;
             shown = Some((drawn.meta, drawn.bar));
@@ -1019,10 +1029,17 @@ fn stored(
             }
             _ => say(rules::READING, p),
         },
-        Shown::Markdown(document) => super::document::file_markdown(s, document, |s, href, tx| {
-            super::document::open_link(s, href, None, None, tx);
-        })
-        .key(format!("reader-markdown-{artifact}")),
+        Shown::Markdown(document) => {
+            let id = artifact.to_owned();
+            super::document::file_markdown(s, document, move |s, href, tx| {
+                let origin = alfonso_core::panes::words::LinkOrigin {
+                    computer: s.data.artifact_computer(&id).map(str::to_owned),
+                    ..Default::default()
+                };
+                super::document::open_link(s, href, origin, None, tx);
+            })
+            .key(format!("reader-markdown-{artifact}"))
+        }
         Shown::Code(code) => el()
             .key(format!("reader-code-{artifact}"))
             .w_full()
@@ -1127,7 +1144,7 @@ pub(crate) fn hints(
     agent: Option<&str>,
 ) -> alfonso_core::pane_keys::Hints {
     use alfonso_core::pane_keys::reader;
-    let Some(review) = picked(s, which, agent).and_then(|row| row.review) else {
+    let Some(review) = picked(s, which, agent).and_then(|row| row.review.clone()) else {
         return reader(false, false, false);
     };
     let detail = s
@@ -1237,11 +1254,13 @@ fn review_body(
             base,
             head,
         } => {
-            wants.changes = round.map(|round| (held_id.to_owned(), round));
+            if let Some(round) = round {
+                wants.add_changes(held_id, round);
+            }
             diff_files(
                 pane,
                 held_id,
-                rules::diff_files(&files, &base, &head, held),
+                rules::diff_files(&files, &base, &head, round, held),
                 s,
             )
         }
@@ -1262,7 +1281,7 @@ fn review_body(
         .gap(S10)
         .children(strip.map(|strip| version_strip(pane, &id, strip, p)))
         .children(older_version.map(|line| words(line, 12., REGULAR, p.ink_2).min_w(0.).wrap()))
-        .children(older_copy.map(|line| words(line, 12., REGULAR, p.warn).min_w(0.).wrap()))
+        .children(older_copy.map(|line| words(line, 12., REGULAR, p.page_warning).min_w(0.).wrap()))
         .child(document)
         .child(el().pt(S6).child(caption(&notes_caption, p)))
         .children(empty.map(|line| note(line, p)))
@@ -1461,6 +1480,11 @@ fn note_card(s: &InWindow, pane: u64, review: &str, on: Option<&OnReview>, card:
         NoteTone::Quiet => p.ink_3,
     };
     let (review, id) = (review.to_owned(), held.id.clone());
+    // Several notes can stand on one place, so each goes on with its words.
+    let about = match said.as_deref().or(quoted.as_deref()) {
+        Some(said) => format!("{place}. {said}"),
+        None => place.clone(),
+    };
     let replying = s
         .window()
         .panes
@@ -1473,7 +1497,7 @@ fn note_card(s: &InWindow, pane: u64, review: &str, on: Option<&OnReview>, card:
         None => format!("{place}. {state}"),
     };
     let state = match (mark, on) {
-        (Some(mark), Some(on)) => drafts::mark_line(pane, on, &id, mark, p),
+        (Some(mark), Some(on)) => drafts::mark_line(pane, on, &id, &about, mark, p),
         _ => words(state, 11.5, SEMIBOLD, tone).nowrap(),
     };
     let actions = on.filter(|_| !replying && !actions.is_empty()).map(|on| {
@@ -1486,7 +1510,7 @@ fn note_card(s: &InWindow, pane: u64, review: &str, on: Option<&OnReview>, card:
                 note_button(action.label, p)
                     .key(key.clone())
                     .role("button")
-                    .label(action.label)
+                    .label(spoken::about_text(action.label, &about))
                     .focusable(false)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -1583,7 +1607,7 @@ pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut 
         Key::Enter => "enter",
         _ => return false,
     };
-    let Some(review) = picked(s, tx.window_key(), agent).and_then(|row| row.review) else {
+    let Some(review) = picked(s, tx.window_key(), agent).and_then(|row| row.review.clone()) else {
         return false;
     };
     let Some(detail) = s

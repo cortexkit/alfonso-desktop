@@ -26,7 +26,7 @@ fn outgoing(rt: &mut Runtime<App>, agent: &str, session: &str, state: SendState)
             Vec::new(),
             s.model.now,
             false,
-            &s.data.transcripts,
+            None,
         );
         sent.state = state;
         kept.replace(sent.id.clone());
@@ -142,6 +142,67 @@ fn the_persons_own_retry_goes_at_once_under_the_same_id() {
         assert_eq!(admitted(&mut rt), [Press::Direct], "{by:?}");
         retried_once(&rt, &id, SESSION);
     }
+}
+
+/// Only the runner that a message went to can tell that it has it already, so
+/// a message that may have arrived offers no Send again on another one, nor
+/// while nobody knows which one it is. It stays to be deleted.
+#[test]
+fn a_message_that_may_have_arrived_offers_send_again_only_on_its_own_runner() {
+    use alfonso_core::wire::{SnapshotEvent, sessions};
+
+    let (mut rt, agent, id) = lost();
+    let who = agent.clone();
+    let watch = move |rt: &mut Runtime<App>, runner: Option<&str>| {
+        let rows = runner.map(|runner| {
+            vec![sessions::Row {
+                harness: HARNESS.into(),
+                session: SESSION.into(),
+                runner: Some(runner.into()),
+                liveness: Some("active".into()),
+                registered_at_ms: Some(12),
+                role: None,
+            }]
+        });
+        rt.update(|s, _| {
+            let notice = sessions::Notice::Resync { sessions: rows };
+            let event = SnapshotEvent::Notice(notice, Vec::new());
+            s.data.apply_context_sessions(&who, event);
+            s.show_sent();
+        });
+        settle(rt, 3);
+    };
+    let says = |rt: &Runtime<App>, words: &str| crate::screen_tests::top_of(rt, words).is_some();
+    let changed = "This Fonso\u{2019}s chat has changed since you sent this.";
+    let offers = |rt: &Runtime<App>, does: &str| {
+        let control = format!("sent-{does}-{id}");
+        rect_of(rt, &control).is_some()
+    };
+
+    watch(&mut rt, Some("runner-a"));
+    let message = id.clone();
+    rt.update(move |s, _| {
+        let mut sent = s.data.outbox.sent.iter_mut();
+        let sent = sent.find(|sent| sent.id == message).unwrap();
+        *sent = sent.clone().with_runner(Some("runner-a"));
+        s.show_sent();
+    });
+    settle(&mut rt, 3);
+    assert!(offers(&rt, "retry") && !says(&rt, changed));
+
+    watch(&mut rt, Some("runner-b"));
+    assert!(!offers(&rt, "retry"), "Send again would do nothing");
+    assert!(offers(&rt, "delete"));
+    assert!(says(&rt, changed), "nothing says why");
+
+    // The list of sessions is read again: nobody knows the runner.
+    watch(&mut rt, None);
+    assert!(!offers(&rt, "retry") && offers(&rt, "delete"));
+    assert!(!says(&rt, changed), "that isn't known");
+
+    watch(&mut rt, Some("runner-a"));
+    press(&mut rt, &agent, &format!("sent-retry-{id}"), By::Pointer);
+    retried_once(&rt, &id, SESSION);
 }
 
 #[test]
@@ -273,7 +334,7 @@ fn another_message_arriving_leaves_the_retry_to_go_once() {
                 Vec::new(),
                 s.model.now,
                 false,
-                &s.data.transcripts,
+                None,
             );
             s.data.outbox.sent.push(other);
         });
@@ -295,9 +356,7 @@ fn queued() -> (Runtime<App>, String, String) {
     let id = outgoing(&mut rt, &agent, SESSION, SendState::Taken);
     let entry = queue_entry(&id);
     rt.update(move |s, tx| {
-        s.data
-            .transcripts
-            .apply_test(&chat_key(), Update::Queued(vec![entry]));
+        s.data.chat_waits(&chat_key(), &[entry]);
         tx.scroll_to_bottom_instant("chat-2");
     });
     settle(&mut rt, 3);
@@ -311,11 +370,9 @@ fn queued() -> (Runtime<App>, String, String) {
 
 /// The runner's queue entry for message `id`, from the recorded page.
 fn queue_entry(id: &str) -> alfonso_core::wire::transcript::QueuedSend {
-    let page = alfonso_core::wire::transcript::page(include_bytes!(
+    let mut entry = crate::chat::scenes::queued(include_bytes!(
         "../../../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
-    ))
-    .unwrap();
-    let mut entry = page.queued.into_iter().next().unwrap();
+    ));
     entry.client_message_id = id.to_owned();
     entry
 }
@@ -374,9 +431,7 @@ fn a_drawn_send_now_does_not_act_after_the_runner_withdraws_the_offer() {
         let entry = id.clone();
         rt.update(move |s, tx| {
             if withdraw {
-                s.data
-                    .transcripts
-                    .apply_test(&chat_key(), Update::Queued(Vec::new()));
+                s.data.chat_waits(&chat_key(), &[]);
             }
             s.sent_act(
                 2,
@@ -435,16 +490,8 @@ fn send_now_ends_when_its_message_or_queue_entry_is_replaced_while_waiting() {
                 });
             } else {
                 let key = chat_key();
-                arrive(s, |s| {
-                    s.data
-                        .transcripts
-                        .apply_test(&key, Update::Queued(Vec::new()))
-                });
-                arrive(s, |s| {
-                    s.data
-                        .transcripts
-                        .apply_test(&key, Update::Queued(vec![queue_entry(&changed)]))
-                });
+                arrive(s, |s| s.data.chat_waits(&key, &[]));
+                arrive(s, |s| s.data.chat_waits(&key, &[queue_entry(&changed)]));
             }
         });
         ended_before_the_answer(&mut rt);
@@ -459,13 +506,10 @@ fn send_now_ends_when_its_message_or_queue_entry_is_replaced_while_waiting() {
 fn send_now_drawn_before_the_runner_withdrew_the_message_asks_nothing_and_sends_nothing() {
     use crate::chat::items::Does;
     let (mut rt, agent, id) = queued();
-    let before = held(&rt, &id);
     let (who, message) = (agent.clone(), id.clone());
     rt.update(move |s, tx| {
         let shown = s.data.chat_at(&who);
-        s.data
-            .transcripts
-            .apply_test(&chat_key(), Update::Queued(Vec::new()));
+        s.data.chat_waits(&chat_key(), &[]);
         s.sent_act(
             2,
             &who,
@@ -481,7 +525,10 @@ fn send_now_drawn_before_the_runner_withdrew_the_message_asks_nothing_and_sends_
         "asked to promote a message the runner no longer offers"
     );
     assert!(admitted(&mut rt).is_empty());
-    untouched(&rt, &agent, &before);
+    // The message no longer waits: it is on its way into the chat, which has it.
+    assert!(rt.state.data.outbox.get(&id).is_none());
+    let chat = rt.state.data.held_chat_list(&chat_key()).unwrap();
+    assert!(chat.held().entry(&id).is_some(), "the message is gone");
 }
 
 #[test]

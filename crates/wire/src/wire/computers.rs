@@ -33,6 +33,8 @@
 //! again; turning one off narrows access and asks nothing.
 
 use std::{
+    cell::OnceCell,
+    ops::{Deref, DerefMut},
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
@@ -42,9 +44,12 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::Value;
-use subc_client_rs::{CallError, SubcConsumer, SubscribeOptions};
+use subc_client_rs::{CallError, CallOptions, SubcConsumer, SubscribeOptions};
 use tokio::sync::mpsc;
 
+use crate::computer_labels::{Known, Names};
+
+use super::computer_ids::Ids;
 use super::{Op, SnapshotEvent, SnapshotWatch, call_options, request};
 
 pub mod introductions;
@@ -262,6 +267,23 @@ pub struct Device {
     pub hub_conflict: Option<HubConflict>,
     /// The one computer that introduced this pairing, if the service says so.
     pub introduced_by: Option<IntroducedBy>,
+    /// The version the device said it runs (`app_version`), kept by
+    /// Callosum from what it last named. Only what the app says about
+    /// itself: never decide anything by it. None when Callosum doesn't send
+    /// it or sends a malformed member, which never costs the device its row.
+    pub app_version: Option<AppVersion>,
+}
+
+/// The version a paired phone or app says it runs, from the optional
+/// `app_version` member of a device row in `callosum.devices_read` and
+/// `callosum.devices_watch`. Only what the app says about itself: the app
+/// shows it and never compares versions or uses them in a rule or a gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppVersion {
+    pub version: String,
+    pub build: String,
+    /// When Callosum received this version report, in Unix milliseconds.
+    pub seen_ms: i64,
 }
 
 /// How this computer took an Android phone's proof of itself.
@@ -418,6 +440,7 @@ pub fn inventory(bytes: &[u8]) -> Result<(Inventory, Vec<String>), String> {
                 introduced_by: device
                     .get("introduced_by")
                     .and_then(|value| IntroducedBy::deserialize(value).ok()),
+                app_version: app_version(device),
             }),
             _ => {
                 introduction_rows_incomplete = true;
@@ -452,6 +475,27 @@ fn local_network_name(name: String) -> Option<String> {
     let trimmed = name.trim();
     (!trimmed.is_empty() && !name.chars().any(char::is_control))
         .then(|| trimmed.chars().take(100).collect())
+}
+
+/// A device's optional `app_version`. Only a member whose `version` and
+/// `build` are each 1 to 32 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`, `+`
+/// or `-`, beside an integer `seen_ms`, is read; any other value (including
+/// `null` or a non-object) counts as absent.
+fn app_version(device: &Value) -> Option<AppVersion> {
+    fn token(value: Option<&Value>) -> Option<String> {
+        let text = value?.as_str()?;
+        ((1..=32).contains(&text.len())
+            && text.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-')
+            }))
+        .then(|| text.to_owned())
+    }
+    let value = device.get("app_version")?;
+    Some(AppVersion {
+        version: token(value.get("version"))?,
+        build: token(value.get("build"))?,
+        seen_ms: value.get("seen_ms")?.as_i64()?,
+    })
 }
 
 /// What a device's row says of [`Device::pairing_release_build`].
@@ -522,10 +566,85 @@ pub struct UnpairingAdded {
     pub left: Vec<String>,
 }
 
+/// The two lists that say which computers there are, and the names made from
+/// them. [`Computers`] hands them out for writing only through `deref_mut`,
+/// which forgets the names, so they are worked out again once a list changed
+/// and not at every draw.
+#[derive(Default)]
+pub struct Lists {
+    /// The account's other computers.
+    pub read: Option<Result<Candidates, String>>,
+    /// The latest inventory from the devices watch, while the view shows.
+    pub inventory: Option<Inventory>,
+    /// Which machine each of them is, and its name there: read apart from the
+    /// inventory, and also while nothing watches that.
+    pub ids: Option<Ids>,
+    names: OnceCell<Names>,
+}
+
+impl Lists {
+    /// What each computer is called, everywhere in the app. The inventory's
+    /// name goes before the others', since a rename shows there first.
+    pub fn names(&self) -> &Names {
+        self.names.get_or_init(|| {
+            let inventory = self.inventory.as_ref();
+            let ids = self.ids.as_ref();
+            let here = inventory
+                .and_then(|inventory| inventory.fingerprint.as_deref())
+                .or_else(|| Some(ids?.here.as_ref()?.fingerprint.as_str()));
+            // Its id may be missing where its name is known, and then no id
+            // tells it apart.
+            let me = inventory.map(|inventory| Known {
+                id: here.unwrap_or_default(),
+                name: inventory.name.as_deref(),
+                live: true,
+            });
+            let paired = inventory
+                .into_iter()
+                .flat_map(|inventory| &inventory.devices)
+                .filter(|device| !matches!(device.class.as_str(), "phone" | "app" | "sim"))
+                .map(|device| Known {
+                    id: &device.fingerprint,
+                    name: device.name.as_deref(),
+                    live: device
+                        .trust
+                        .as_deref()
+                        .is_none_or(|trust| trust == "verified"),
+                });
+            let listed = self
+                .read
+                .iter()
+                .filter_map(|read| read.as_ref().ok())
+                .flat_map(|list| &list.devices)
+                .map(|row| Known {
+                    id: &row.fingerprint,
+                    name: Some(&row.name),
+                    live: row.state != "unavailable",
+                });
+            let with_both = || ids.into_iter().flat_map(Ids::rows);
+            // The inventory says whether one it lists is still paired.
+            let in_inventory = |id: &str| {
+                let mut devices = inventory.into_iter().flat_map(|held| &held.devices);
+                devices.any(|device| device.fingerprint == id)
+            };
+            let known = with_both().map(|row| Known {
+                id: &row.fingerprint,
+                name: row.name.as_deref(),
+                live: !in_inventory(&row.fingerprint),
+            });
+            Names::new(
+                me.map(|me| me.id).or(here),
+                me.into_iter().chain(paired).chain(known).chain(listed),
+            )
+            .with_machines(with_both().map(|row| (&*row.machine, &*row.fingerprint)))
+        })
+    }
+}
+
 /// What the app has read of the account's computers, and an unpair under way.
 #[derive(Default)]
 pub struct Computers {
-    pub read: Option<Result<Candidates, String>>,
+    lists: Lists,
     /// Candidate notices and reads enter the window through one arrival queue.
     pub candidates_watch: SnapshotWatch<Candidates>,
     reading: bool,
@@ -547,8 +666,6 @@ pub struct Computers {
     pub sharing_failed: Option<(String, String)>,
     /// Renaming this computer.
     pub rename: super::computer_name::Rename,
-    /// The latest inventory from the devices watch, while the view shows.
-    pub inventory: Option<Inventory>,
     /// Connection whose catalog lists the introduction operation and supports
     /// the permission for computer introductions. Older catalogs lack the operation.
     pub introduction_epoch: Option<u64>,
@@ -560,6 +677,21 @@ pub struct Computers {
     wanted: Arc<AtomicI64>,
     /// The devices watch is open or opening.
     watching: bool,
+}
+
+impl Deref for Computers {
+    type Target = Lists;
+
+    fn deref(&self) -> &Lists {
+        &self.lists
+    }
+}
+
+impl DerefMut for Computers {
+    fn deref_mut(&mut self) -> &mut Lists {
+        self.lists.names.take();
+        &mut self.lists
+    }
 }
 
 impl Computers {
@@ -680,6 +812,7 @@ impl Computers {
             | SnapshotEvent::WatchDown(_, None)
             | SnapshotEvent::Stopped
             | SnapshotEvent::WatchStopped(_)
+            | SnapshotEvent::WatchNotOffered(_)
             | SnapshotEvent::Hint(..) => false,
         }
     }
@@ -703,10 +836,11 @@ impl Computers {
         }
     }
 
-    /// Records the unpair of `fingerprint` as under way.
+    /// Records the unpair of `fingerprint` as under way. Why another
+    /// computer's didn't finish stays.
     pub fn begin_unpair(&mut self, fingerprint: &str) {
         self.unpairing = Some(fingerprint.to_string());
-        self.failed = None;
+        self.failed.take_if(|(failed, _)| failed == fingerprint);
     }
 
     /// Records as under way the unpair of the computer `computer` and, after
@@ -761,7 +895,8 @@ impl Computers {
     /// Applies how the unpair of `fingerprint` went, and lets the list be
     /// read again at once.
     pub fn apply_unpair(&mut self, fingerprint: String, result: Result<(), String>) {
-        self.unpairing = None;
+        self.unpairing
+            .take_if(|under_way| *under_way == fingerprint);
         self.asked = None;
         if let Err(reason) = result {
             log_line!("computers: unpairing {fingerprint} did not finish: {reason}");
@@ -974,10 +1109,20 @@ pub async fn send_share(
         enabled,
         |op, params| async move {
             let (target, identity, body) = request(op, &params);
-            super::call(consumer, target, identity, body, call_options()).await
+            super::call(consumer, target, identity, body, sharing_options(enabled)).await
         },
     )
     .await
+}
+
+/// How long a change to a share waits: turning one on asks the person at
+/// this computer first, turning one off doesn't.
+fn sharing_options(enabled: bool) -> CallOptions {
+    if enabled {
+        super::confirmation_options()
+    } else {
+        call_options()
+    }
 }
 
 /// Runs the same sharing request and decoder with a supplied sender.
@@ -1095,6 +1240,14 @@ mod tests {
     use super::*;
     use crate::wire::pairing::fixtures::{answer, case, error};
 
+    /// Turning a share on is a question to the person first (the recorded
+    /// `sharing_refused` is their No); turning one off asks nothing.
+    #[test]
+    fn turning_a_share_on_waits_for_the_person() {
+        assert_eq!(sharing_options(true).timeout.as_secs(), 300);
+        assert_eq!(sharing_options(false).timeout.as_secs(), 20);
+    }
+
     /// The devices sent, in order, and the state after a run in which the
     /// device `fails` can't be unpaired.
     async fn together(fails: &str) -> (Vec<String>, Computers) {
@@ -1132,6 +1285,23 @@ mod tests {
         assert!(!state.unpair_under_way());
         assert_eq!(state.failed, Some(("laptop".into(), "why".into())));
         assert!(state.added_failed.is_empty());
+    }
+
+    /// An answer is for the computer it names: it neither ends another one's
+    /// unpair nor takes away why that one's didn't finish.
+    #[test]
+    fn an_unpair_ends_with_its_own_answer_alone() {
+        let mut state = Computers::default();
+        state.begin_unpair("laptop");
+        state.apply_unpair("laptop".into(), Err("why".into()));
+        state.begin_unpair("server");
+        assert_eq!(state.failed, Some(("laptop".into(), "why".into())));
+        state.apply_unpair("laptop".into(), Ok(()));
+        assert_eq!(state.unpairing.as_deref(), Some("server"));
+        state.apply_unpair("server".into(), Ok(()));
+        assert!(!state.unpair_under_way());
+        state.begin_unpair("laptop");
+        assert_eq!(state.failed, None, "it is being tried again");
     }
 
     /// A device that stays paired doesn't keep the ones after it, and its
@@ -1653,6 +1823,156 @@ mod tests {
         assert!(rows > 0, "the samples list devices");
     }
 
+    fn recorded_device_reply(name: &str) -> Value {
+        let vectors: Value =
+            serde_json::from_str(fixture!("app-version-v1/devices-read.json")).unwrap();
+        vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("recorded case {name}"))["reply"]
+            .clone()
+    }
+
+    fn watched_inventory(body: &Value) -> Inventory {
+        match device_notice(&serde_json::to_vec(body).unwrap()).unwrap() {
+            DeviceEvent::Snapshot(inventory) => inventory,
+            DeviceEvent::Ended(reason) => panic!("a device notice ended the watch: {reason:?}"),
+        }
+    }
+
+    /// Both recorded `callosum.devices_read` replies: the known version is
+    /// read whole, and the phone without one keeps every other fact of its
+    /// row. `callosum.devices_watch` carries the same device objects, and
+    /// either reply shape (bare or `{"result": …}`) reads the same.
+    #[test]
+    fn app_version_reads_both_recorded_replies() {
+        let known_body = recorded_device_reply("known");
+        let unknown_body = recorded_device_reply("unknown");
+
+        let (known, unreadable) = inventory(&serde_json::to_vec(&known_body).unwrap()).unwrap();
+        assert!(unreadable.is_empty());
+        assert_eq!(known.devices.len(), 1);
+        assert_eq!(
+            known.devices[0].app_version,
+            Some(AppVersion {
+                version: "1.1".into(),
+                build: "553".into(),
+                seen_ms: 1_795_876_800_000,
+            })
+        );
+
+        let (unknown, unreadable) = inventory(&serde_json::to_vec(&unknown_body).unwrap()).unwrap();
+        assert!(unreadable.is_empty());
+        assert_eq!(unknown.devices.len(), 1);
+        assert_eq!(unknown.devices[0].app_version, None);
+        assert_eq!(
+            Device {
+                app_version: None,
+                ..known.devices[0].clone()
+            },
+            unknown.devices[0],
+            "the only difference between the two recorded rows is app_version"
+        );
+
+        for body in [&known_body, &unknown_body] {
+            let expected = inventory(&serde_json::to_vec(body).unwrap()).unwrap().0;
+            let wrapped = serde_json::json!({ "result": body });
+            let (from_wrapped, unreadable) =
+                inventory(&serde_json::to_vec(&wrapped).unwrap()).unwrap();
+            assert!(unreadable.is_empty());
+            assert_eq!(from_wrapped, expected, "wrapped result envelope");
+            let from_watch = watched_inventory(body);
+            assert_eq!(from_watch, expected, "devices_watch snapshot");
+        }
+    }
+
+    /// Three kinds of malformed `app_version` each count as absent: the
+    /// device row and the whole inventory decode to what they are without
+    /// the member, with no unreadable line and no incomplete list.
+    #[test]
+    fn app_version_malformed_members_count_as_absent_without_costing_the_row() {
+        let known_body = recorded_device_reply("known");
+        let (unknown_inventory, unknown_unreadable) =
+            inventory(&serde_json::to_vec(&recorded_device_reply("unknown")).unwrap()).unwrap();
+        assert!(unknown_unreadable.is_empty());
+
+        let malformed = [
+            (
+                "a disallowed character in version",
+                serde_json::json!({ "version": "1.1 beta", "build": "553", "seen_ms": 1_795_876_800_000i64 }),
+            ),
+            (
+                "a build longer than 32 characters",
+                serde_json::json!({ "version": "1.1", "build": "b".repeat(33), "seen_ms": 1_795_876_800_000i64 }),
+            ),
+            (
+                "missing seen_ms",
+                serde_json::json!({ "version": "1.1", "build": "553" }),
+            ),
+        ];
+        for (why, member) in malformed {
+            let mut body = known_body.clone();
+            body["devices"][0]["app_version"] = member;
+            let wrapped = serde_json::json!({ "result": body });
+            for (label, bytes) in [
+                ("bare", serde_json::to_vec(&body).unwrap()),
+                ("wrapped", serde_json::to_vec(&wrapped).unwrap()),
+            ] {
+                let (read, unreadable) = inventory(&bytes).unwrap();
+                assert!(unreadable.is_empty(), "{why} ({label}): {unreadable:?}");
+                assert_eq!(
+                    read, unknown_inventory,
+                    "{why} ({label}): row must read as if app_version weren't there"
+                );
+            }
+            let from_watch = watched_inventory(&body);
+            assert_eq!(from_watch, unknown_inventory, "{why} on the watch");
+        }
+    }
+
+    #[test]
+    fn app_version_checks_string_bounds_and_alphabet() {
+        let known_body = recorded_device_reply("known");
+        let longest = "Aa0._+-ZZ99".repeat(3); // 33 characters; trim to 32 below.
+        assert_eq!(longest.len(), 33);
+        let longest32: String = longest.chars().take(32).collect();
+        let valid = [("A", "-"), (longest32.as_str(), "1.0.0-rc_1+build")];
+        for (version, build) in valid {
+            let mut body = known_body.clone();
+            body["devices"][0]["app_version"] =
+                serde_json::json!({ "version": version, "build": build, "seen_ms": 0 });
+            let (read, _) = inventory(&serde_json::to_vec(&body).unwrap()).unwrap();
+            assert_eq!(
+                read.devices[0].app_version,
+                Some(AppVersion {
+                    version: version.into(),
+                    build: build.into(),
+                    seen_ms: 0,
+                }),
+                "{version} / {build}"
+            );
+        }
+
+        for bad in [
+            serde_json::Value::Null,
+            serde_json::json!("1.1"),
+            serde_json::json!({ "version": "", "build": "1", "seen_ms": 1 }),
+            serde_json::json!({ "version": "1.1", "build": "", "seen_ms": 1 }),
+            serde_json::json!({ "version": " 1.1", "build": "1", "seen_ms": 1 }),
+            serde_json::json!({ "version": "1.1é", "build": "1", "seen_ms": 1 }),
+            serde_json::json!({ "version": "1.1", "build": "1", "seen_ms": 1.5 }),
+        ] {
+            let mut body = known_body.clone();
+            body["devices"][0]["app_version"] = bad.clone();
+            let (read, unreadable) = inventory(&serde_json::to_vec(&body).unwrap()).unwrap();
+            assert_eq!(read.devices.len(), 1, "{bad}: row kept");
+            assert_eq!(read.devices[0].app_version, None, "{bad}");
+            assert!(unreadable.is_empty(), "{bad}: no unreadable note");
+        }
+    }
+
     #[test]
     fn computer_watches_report_changed_snapshots_not_driver_state() {
         let mut held = Computers::default();
@@ -1684,6 +2004,201 @@ mod tests {
         assert!(!held.note_wanted());
         assert!(!held.apply_devices(DeviceEvent::Ended(Some("offline".into()))));
         assert!(held.note_wanted(), "a quiet end lets the watcher reopen");
+    }
+
+    /// What each id is called while `inventory` and the account's `list` are
+    /// held.
+    fn labels(held: &Computers, ids: &[&str]) -> Vec<String> {
+        let names = held.names();
+        ids.iter()
+            .map(|id| names.label(id).unwrap_or("-").to_owned())
+            .collect()
+    }
+
+    const ME: &str = "11111111000000000000000000000001";
+    const PAIRED: &str = "22222222000000000000000000000002";
+    const LISTED: &str = "33333333000000000000000000000003";
+
+    fn device(id: &str, class: &str, name: &str) -> Device {
+        Device {
+            fingerprint: id.into(),
+            name: Some(name.into()),
+            class: class.into(),
+            trust: Some("verified".into()),
+            ..Device::default()
+        }
+    }
+
+    fn row(id: &str, name: &str, state: &str) -> Candidate {
+        Candidate {
+            fingerprint: id.into(),
+            name: name.into(),
+            platform: "macos".into(),
+            state: state.into(),
+            online: None,
+            last_seen_ms: None,
+        }
+    }
+
+    fn listing(devices: Vec<Candidate>) -> Candidates {
+        Candidates {
+            registry: "synced".into(),
+            devices,
+            automatic_shares: None,
+        }
+    }
+
+    #[test]
+    fn this_computer_a_paired_one_and_a_listed_one_of_one_name_all_carry_ids() {
+        let mut held = Computers::default();
+        held.apply_devices(DeviceEvent::Snapshot(Inventory {
+            fingerprint: Some(ME.into()),
+            name: Some("MacBook Pro".into()),
+            devices: vec![
+                device(PAIRED, "computer", "MacBook Pro"),
+                // A phone's name takes nothing from a computer's.
+                device("phone", "phone", "Studio"),
+            ],
+            ..Inventory::default()
+        }));
+        held.apply_read(Ok((
+            listing(vec![
+                row(PAIRED, "Its old name", "paired"),
+                row(LISTED, "macbook pro", "available"),
+                row("studio", "Studio", "available"),
+            ]),
+            Vec::new(),
+        )));
+        assert_eq!(
+            labels(&held, &[ME, PAIRED, LISTED, "studio", "phone"]),
+            [
+                "MacBook Pro \u{b7} 11111111",
+                "MacBook Pro \u{b7} 22222222",
+                "macbook pro \u{b7} 33333333",
+                "Studio",
+                "-",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_computer_set_up_again_keeps_its_name_and_the_removed_one_takes_the_id() {
+        let mut held = Computers::default();
+        held.apply_read(Ok((
+            listing(vec![
+                row(PAIRED, "Studio", "unavailable"),
+                row(LISTED, "Studio", "paired"),
+            ]),
+            Vec::new(),
+        )));
+        let expected = ["Studio \u{b7} 22222222", "Studio"];
+        assert_eq!(labels(&held, &[PAIRED, LISTED]), expected);
+        // The same while the inventory still has the old pairing.
+        let mut gone = device(PAIRED, "computer", "Studio");
+        gone.trust = Some("tombstoned".into());
+        held.apply_devices(DeviceEvent::Snapshot(Inventory {
+            devices: vec![gone, device(LISTED, "computer", "Studio")],
+            ..Inventory::default()
+        }));
+        assert_eq!(labels(&held, &[PAIRED, LISTED]), expected);
+    }
+
+    #[test]
+    fn a_rename_changes_the_labels_and_nothing_else_works_them_out_again() {
+        let inventory = |name: &str| Inventory {
+            fingerprint: Some(ME.into()),
+            name: Some(name.into()),
+            devices: vec![device(PAIRED, "computer", "Studio")],
+            ..Inventory::default()
+        };
+        let mut held = Computers::default();
+        held.apply_devices(DeviceEvent::Snapshot(inventory("Desk")));
+        assert_eq!(labels(&held, &[ME, PAIRED]), ["Desk", "Studio"]);
+        let first: *const Names = held.names();
+        held.begin_read();
+        held.begin_unpair(PAIRED);
+        assert!(std::ptr::eq(first, held.names()));
+        assert!(held.lists.names.get().is_some(), "still the ones made");
+        held.apply_devices(DeviceEvent::Snapshot(inventory("Studio")));
+        assert!(
+            held.lists.names.get().is_none(),
+            "made again at the next look"
+        );
+        assert_eq!(
+            labels(&held, &[ME, PAIRED]),
+            ["Studio \u{b7} 11111111", "Studio \u{b7} 22222222"]
+        );
+    }
+
+    /// Birch is paired with this computer and the app isn't connected to it:
+    /// only the read of both ids says which machine it is.
+    #[test]
+    fn a_machine_is_named_from_the_read_of_both_ids_and_follows_a_rename() {
+        use crate::computer_labels::Machines;
+        use crate::wire::computer_ids::Row;
+
+        const MACHINE: &str = "22222222222222222222222222222222";
+        const KEY: &str = "75877bb41d393b5fb8455ce60ecd8dda";
+        const ME: [&str; 2] = [
+            "11111111111111111111111111111111",
+            "8faeadd8c23bc1ef227b41daafb525ba",
+        ];
+        let label = |lists: &Computers, machine: &str, sent: Option<&str>| {
+            Machines::new(lists.names(), []).label(machine, sent)
+        };
+        let row = |machine: &str, fingerprint: &str, name: Option<&str>| Row {
+            machine: machine.into(),
+            fingerprint: fingerprint.into(),
+            name: name.map(str::to_owned),
+        };
+        let ids = |name: Option<&str>| {
+            Some(Ids {
+                here: Some(row(ME[0], ME[1], Some("Willow"))),
+                paired: vec![row(MACHINE, KEY, name)],
+            })
+        };
+        let inventory = |name: Option<&str>| {
+            Some(Inventory {
+                name: Some("Willow".into()),
+                devices: vec![Device {
+                    fingerprint: KEY.into(),
+                    name: name.map(str::to_owned),
+                    class: "computer".into(),
+                    trust: Some("verified".into()),
+                    ..Device::default()
+                }],
+                ..Inventory::default()
+            })
+        };
+        let mut held = Computers::default();
+        assert_eq!(label(&held, MACHINE, None), None, "nothing is read yet");
+        held.inventory = inventory(Some("Birch"));
+        assert_eq!(label(&held, MACHINE, None), None, "which machine is it?");
+        // The ids alone are enough, and name this computer once.
+        held.inventory = None;
+        held.ids = ids(Some("Birch"));
+        assert_eq!(label(&held, MACHINE, None).as_deref(), Some("Birch"));
+        assert_eq!(label(&held, ME[0], None).as_deref(), Some("Willow"));
+        held.inventory = inventory(None);
+        assert_eq!(label(&held, MACHINE, None).as_deref(), Some("Birch"));
+        assert_eq!(label(&held, ME[0], None).as_deref(), Some("Willow"));
+        // A rename shows in the inventory first.
+        held.inventory = inventory(Some("Alder"));
+        assert_eq!(label(&held, MACHINE, None).as_deref(), Some("Alder"));
+        // Without a name there, the other module's stands.
+        held.inventory = inventory(None);
+        held.ids = ids(None);
+        assert_eq!(label(&held, MACHINE, None), None);
+        assert_eq!(
+            label(&held, MACHINE, Some("Birch")).as_deref(),
+            Some("Birch")
+        );
+        // Two of one name each carry the start of their pairing id.
+        held.inventory = inventory(Some("willow"));
+        assert_eq!(
+            label(&held, MACHINE, None).as_deref(),
+            Some("willow \u{b7} 75877bb4")
+        );
     }
 
     #[test]
@@ -1737,7 +2252,7 @@ mod tests {
 
     fn hub_case(id: &str) -> Value {
         let cases: Value =
-            serde_json::from_str(fixture!("hub-conflicts-vectors-v1.1/cases.json")).unwrap();
+            serde_json::from_str(fixture!("hub-conflicts-vectors-v1.2/cases.json")).unwrap();
         cases.get(id).unwrap().clone()
     }
 
@@ -1745,7 +2260,7 @@ mod tests {
     /// other hub.
     fn named_hub_case(id: &str) -> Value {
         let cases: Value =
-            serde_json::from_str(fixture!("hub-conflicts-vectors-v1.1/cases-v1.1.json")).unwrap();
+            serde_json::from_str(fixture!("hub-conflicts-vectors-v1.2/cases-v1.1.json")).unwrap();
         cases.get(id).unwrap().clone()
     }
 
@@ -1804,6 +2319,26 @@ mod tests {
             "Studio must keep the hub it announced"
         );
         assert_eq!(held.unpaired_hub, None);
+    }
+
+    /// Since tag `hub-conflicts-vectors-v1.2`, a computer's row can say when it
+    /// joined the account. Which of two computers follows the other is
+    /// decided by `ck hub join`, so the app reads the reply as before.
+    #[test]
+    fn a_hub_conflict_with_join_times_reads_as_one_without() {
+        let cases: Value =
+            serde_json::from_str(fixture!("hub-conflicts-vectors-v1.2/cases-v1.2.json")).unwrap();
+        let bytes = serde_json::to_vec(&cases["conflict"]).unwrap();
+        let (held, unreadable) = inventory(&bytes).unwrap();
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        let in_conflict: Vec<_> = held
+            .devices
+            .iter()
+            .filter(|device| device.hub_conflict.is_some())
+            .map(|device| device.fingerprint.as_str())
+            .collect();
+        assert_eq!(held.devices.len(), 2);
+        assert_eq!(in_conflict, [STUDIO]);
     }
 
     #[test]
@@ -1896,7 +2431,7 @@ mod tests {
     #[test]
     fn a_local_network_name_only_goes_with_this_computers_refusal() {
         let samples: Value = serde_json::from_str(include_str!(
-            "../../../../fixtures/devices-local-network-v1.1-pretag/cases.json"
+            "../../../../fixtures/devices-local-network-v1.1/cases.json"
         ))
         .unwrap();
         let case = &samples["cases"][0];
@@ -1986,13 +2521,13 @@ mod tests {
         assert_eq!(held.unpaired_hub, None);
     }
 
-    /// Callosum's tagged device rows (`remote-pairing-ops-vectors-v1.1`): a
+    /// Callosum's tagged device rows (`remote-pairing-ops-vectors-v2.0`): a
     /// computer that may confirm phones and apps for this one, and a phone
     /// added from another computer whose vault use is held.
     #[test]
     fn the_tagged_device_rows_carry_remote_pairing_and_the_vault_hold() {
         let vectors: Value = serde_json::from_str(include_str!(
-            "../../../../fixtures/remote-pairing-ops-v1/ops.json"
+            "../../../../fixtures/remote-pairing-ops-v2/ops.json"
         ))
         .unwrap();
         let case = vectors["cases"]

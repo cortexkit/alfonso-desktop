@@ -8,6 +8,7 @@ use subc_client_rs::CatalogList;
 
 use crate::gate::Operation;
 use crate::panes::projects::removal::served::serves;
+use crate::phrases::capitalized;
 use crate::wire::Op;
 use crate::wire::computers::{Device, Proof};
 use crate::wire::phone_code::{Purpose, Refusal, Write};
@@ -32,7 +33,10 @@ pub const NEW_CODE: &str = "New code";
 pub const PAIR_AGAIN: &str = "Pair again";
 
 pub const SCAN: &str = "Open Alfonso on the phone, sign in to the same account and scan this code.";
-pub const NETWORK: &str = "The phone and this computer must be on the same network.";
+/// They find each other over the account, wherever they are. An Alfonso on the
+/// phone from before that needs the same network.
+pub const NETWORK: &str = "Both need to be online. If the phone can\u{2019}t reach this computer, \
+     put them on the same network.";
 pub const MAKING: &str = "Making a code\u{2026}";
 pub const CODE_LABEL: &str = "The code to scan with the phone";
 pub const WORDS: &str = "The four words";
@@ -227,10 +231,10 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<String> {
             "This computer\u{2019}s check was declined. Nothing was added yet.".into()
         }
         Refusal::Wait(Some(ms)) => format!(
-            "Wait {} seconds before confirming again.",
+            "Wait {} seconds before you verify it\u{2019}s you again.",
             ms.div_ceil(1000)
         ),
-        Refusal::Wait(None) => "Wait a moment before confirming again.".into(),
+        Refusal::Wait(None) => "Wait a moment before you verify it\u{2019}s you again.".into(),
         Refusal::AppOnly => {
             "This computer\u{2019}s safety level allows this change only from the Alfonso app."
                 .into()
@@ -454,10 +458,10 @@ pub fn unconfirmed_note(name: Option<&str>, why: Unconfirmed) -> Option<String> 
 }
 
 fn capital(name: &str) -> String {
-    let mut chars = name.chars();
-    match (name == UNNAMED, chars.next()) {
-        (true, Some(first)) => first.to_uppercase().chain(chars).collect(),
-        _ => name.to_owned(),
+    if name == UNNAMED {
+        capitalized(name)
+    } else {
+        name.to_owned()
     }
 }
 

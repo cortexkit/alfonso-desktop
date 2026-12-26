@@ -231,14 +231,17 @@ pub fn hold_end(hold: &DndLayer, now_ms: i64, zone: Zone) -> String {
 }
 
 /// The short and full words kept on the affected Alfonso after a failed write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub change: Change,
     pub why: Failure,
+    /// The fingerprint of the paired computer that refused the change.
+    /// Absent if this computer refused it.
+    pub from: Option<String>,
 }
 
 impl Refused {
-    pub fn mark(self) -> &'static str {
+    pub fn mark(&self) -> &'static str {
         match self.change {
             Change::Set(_) | Change::Sleep(_) => "Not set",
             Change::Clear => "Still on",
@@ -246,12 +249,19 @@ impl Refused {
         }
     }
 
-    pub fn words(self, name: &str) -> String {
+    pub fn words(&self, name: &str) -> String {
+        self.words_on(name, None)
+    }
+
+    pub fn words_on(&self, name: &str, computer: Option<&str>) -> String {
+        use crate::wire::change_move::{Refusal, words};
         let hold = self.change.hold().label();
-        if self.change == Change::Wake && self.why != Failure::OperatorRequired {
-            return format!("{name} may still be asleep. Look at it in the list.");
-        }
         match self.why {
+            Failure::Moving => words(name, &Refusal::Moving, None),
+            Failure::Moved => words(name, &Refusal::Moved { holder: None }, computer),
+            why if self.change == Change::Wake && why != Failure::OperatorRequired => {
+                format!("{name} may still be asleep. Look at it in the list.")
+            }
             Failure::UntilNotInFuture | Failure::InvalidRequest => {
                 format!("{hold} wasn’t set. Try again.")
             }
@@ -272,7 +282,10 @@ impl Refused {
     /// a hold with no deadline is confirmed only by the person's layer with
     /// no deadline, and a timed one only by its own deadline. No layer at all
     /// confirms neither.
-    pub fn resolved_by(self, layers: &[DndLayer]) -> bool {
+    pub fn resolved_by(&self, layers: &[DndLayer]) -> bool {
+        if matches!(self.why, Failure::Moving | Failure::Moved) {
+            return false;
+        }
         match self.change {
             Change::Set(until) => personal_layer(layers).is_some_and(|hold| hold.until_ms == until),
             Change::Clear => personal_layer(layers).is_none(),
@@ -404,14 +417,19 @@ mod tests {
             ),
         ] {
             for change in [Change::Set(Some(1)), Change::Set(None)] {
-                let refused = Refused { change, why };
+                let refused = Refused {
+                    change,
+                    why,
+                    from: None,
+                };
                 assert_eq!(refused.words("Clio"), expected);
                 assert_eq!(refused.mark(), "Not set");
             }
             assert_eq!(
                 Refused {
                     change: Change::Clear,
-                    why
+                    why,
+                    from: None,
                 }
                 .mark(),
                 "Still on"
@@ -441,12 +459,14 @@ mod tests {
             let sleep = Refused {
                 change: Change::Sleep(None),
                 why,
+                from: None,
             };
             assert_eq!(sleep.words("Clio"), expected);
             assert_eq!(sleep.mark(), "Not set");
             let wake = Refused {
                 change: Change::Wake,
                 why,
+                from: None,
             };
             assert_eq!(wake.mark(), "Still asleep");
             assert_eq!(
@@ -466,6 +486,7 @@ mod tests {
             [Change::Sleep(None), Change::Sleep(Some(2000)), Change::Wake].map(|change| Refused {
                 change,
                 why: Failure::Unanswered,
+                from: None,
             });
         for (claim, until_ms, expected) in [
             ("restart", Some(2000), [false, false, true]),
@@ -480,7 +501,9 @@ mod tests {
                 until_ms,
             });
             assert_eq!(
-                failures.map(|refused| refused.resolved_by(std::slice::from_ref(&layer))),
+                failures
+                    .each_ref()
+                    .map(|refused| refused.resolved_by(std::slice::from_ref(&layer))),
                 expected
             );
         }
@@ -496,6 +519,7 @@ mod tests {
             [Change::Set(None), Change::Set(Some(2000)), Change::Clear].map(|change| Refused {
                 change,
                 why: Failure::Unanswered,
+                from: None,
             });
         let layer = |name: &str, until_ms: Option<i64>| DndLayer {
             layer: name.into(),
@@ -518,7 +542,9 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                failures.map(|refused| refused.resolved_by(&layers)),
+                failures
+                    .each_ref()
+                    .map(|refused| refused.resolved_by(&layers)),
                 expected,
                 "{layers:?}"
             );

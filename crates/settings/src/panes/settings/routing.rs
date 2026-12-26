@@ -39,7 +39,16 @@ pub struct Role {
 
 impl Role {
     pub fn of(names: &ModuleNames, module: &str) -> Self {
-        let provider = names.routing();
+        Self::given(names.routing(), names, module)
+    }
+
+    /// The role `module` is drawn in, which stays while the modules are
+    /// listed again. What a press may do goes by [`Self::of`].
+    pub fn drawn(names: &ModuleNames, module: &str) -> Self {
+        Self::given(names.routing_drawn(), names, module)
+    }
+
+    fn given(provider: Option<&str>, names: &ModuleNames, module: &str) -> Self {
         Self {
             provider: provider == Some(module),
             resolved: provider.is_some(),
@@ -761,17 +770,6 @@ impl ListRule {
             Reach::Only(names) => format!("only {}.", self.names(names)),
         }
     }
-}
-
-/// Only the preference list itself names a task for the picker. Other
-/// model settings, including a task's scalar settings, keep their own rules.
-pub fn ladder_consumer(path: &str) -> Option<String> {
-    let key = path.strip_prefix("/consumers/")?.strip_suffix("/ladder")?;
-    let name = unescape(key);
-    (!name.is_empty()
-        && escape(&name) == key
-        && !name.chars().any(|c| c.is_whitespace() || c.is_control()))
-    .then_some(name)
 }
 
 fn unescape(segment: &str) -> String {

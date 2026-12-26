@@ -7,23 +7,28 @@ use std::rc::{Rc, Weak};
 use alfonso_core::gate::Press;
 use alfonso_core::model::Model;
 use alfonso_core::panes::flows::{
-    self as rules, Clocks, Fact, PersonaSwitch, RunRow, Section, Selection, TitleSource, Uninstall,
+    self as rules, Clocks, Fact, PersonaSwitch, RunRow, Section, Selection, Source, TitleSource,
+    Uninstall,
 };
 use alfonso_core::wire::flows::{Flow, Flows, KeyNeeded, Tab};
 use alfonso_core::wire::persona_flows::Override;
-use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, WakeKey, col, row};
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, Tx, WakeKey, col, row, text};
 
 use super::flows::{self, caption, code, dot, line, step_key, viewport};
 use super::sign_ins::{self, FlowKeyButtons};
 use super::{Drawn, GUTTER, note, notice};
 use crate::icons;
 use crate::palette::Palette;
-use crate::shown::Shown;
+use crate::shown::{Shown, ShownBy};
 use crate::source::Data;
+use crate::source::place_writes::Pressed;
+use crate::source::reach::WritePlace;
 use crate::source::screen_reader::Target;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::action::Painted;
-use crate::ui::scale::{CONTROL_REGULAR, GROUP_BELOW, RADIUS_CONTROL, S2, S4, S6, S10, S12};
+use crate::ui::scale::{
+    CONTROL_REGULAR, FLOW_THERE, GROUP_BELOW, RADIUS_CONTROL, S2, S4, S6, S10, S12,
+};
 use crate::ui::{REGULAR, SEMIBOLD, kit};
 use crate::views::Component;
 
@@ -59,12 +64,32 @@ struct Controls {
     uninstall: Weak<Painted<Reviewed>>,
     switch: Weak<Painted<Switch>>,
     revision: u64,
+    /// The flow of a paired computer whose buttons the person last saw. The
+    /// buttons built for a press after that computer's link changed were
+    /// never drawn and do nothing; this one tells the person why.
+    seen: Option<Reviewed>,
+}
+
+impl Controls {
+    /// Notes the flow whose buttons are drawn now, before they're replaced.
+    fn note_seen(&mut self) {
+        let toggle = self.toggle.upgrade().filter(|drawn| drawn.painted());
+        let uninstall = self.uninstall.upgrade().filter(|drawn| drawn.painted());
+        let seen = toggle
+            .map(|drawn| drawn.action.reviewed().clone())
+            .or_else(|| uninstall.map(|drawn| drawn.action.clone()));
+        if let Some(seen) = seen {
+            self.seen = seen.computer().is_some().then_some(seen);
+        }
+    }
 }
 
 struct Confirmation {
     window: WindowId,
     view: String,
     pane: u64,
+    /// The paired computer the readied flow is on; none for this one.
+    computer: Option<String>,
     /// When it lapses, on the clock of the window it was readied in.
     until: f64,
 }
@@ -100,7 +125,9 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         instant: crate::state::opened(),
         zone: s.zone(),
     };
-    let shown = match rules::details_at(held, selection, &s.model, &s.data.module_names, clocks) {
+    let sources = flows::pick_sources(&s.data, s.sample());
+    let (model, modules) = (&s.model, &s.data.module_names);
+    let shown = match rules::details_over(held, &sources, selection, model, modules, clocks) {
         Ok(shown) => shown,
         Err(reason) => return Some(notice(s, pane, Component::FlowDetails, reason.words())),
     };
@@ -115,6 +142,15 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 .min_w(0.)
                 .wrap_anywhere()
         })
+        .children(shown.on.map(|on| {
+            text(on.as_str())
+                .font(FLOW_THERE)
+                .color(p.ink_3)
+                .key(format!("flow-{pane}-computer"))
+                .min_w(0.)
+                .truncate()
+                .help(on)
+        }))
         .children(shown.id.map(|id| code(id, p)))
         .children(shown.purpose.map(|purpose| {
             line(purpose, 12.5, REGULAR, p.ink_2)
@@ -124,6 +160,20 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         }));
     let mut controls = s.window().panes.flow_details.controls.borrow_mut();
     let controls = controls.entry(pane).or_default();
+    controls.note_seen();
+    // The details just drawn name a flow, so its computer is among these.
+    let picked = flows::picked(s, s.id());
+    let source = picked.as_ref().map(|(source, _)| *source);
+    let computer = source.and_then(|source| source.computer);
+    let held = source.map_or(&**held, |source| source.held);
+    let reviewed = || {
+        Reviewed::of(
+            &s.data,
+            &s.model,
+            &source.expect("a flow is drawn"),
+            shown.flow,
+        )
+    };
     let sections = col()
         .w_full()
         .min_w(0.)
@@ -188,7 +238,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                         col().w_full().min_w(0.).gap(3.).children(
                             modules
                                 .into_iter()
-                                .map(|module| calls(s, pane, &shown.flow.id, module)),
+                                .map(|module| calls(s, pane, computer, &shown.flow.id, module)),
                         ),
                     ),
                 Section::Runs { title, rows, empty } => col()
@@ -202,7 +252,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                             .map(|words| line(words, 12., REGULAR, p.ink_2).min_w(0.).wrap()),
                     )
                 }
-                Section::Toggle(control) => toggle::draw(s, pane, controls, shown.flow, control),
+                Section::Toggle(control) => toggle::draw(s, pane, controls, reviewed(), control),
                 Section::Uninstall(control) => {
                     // Readied by a press in another pane or window, it waits
                     // for the confirming press there, and shows at rest here.
@@ -214,13 +264,25 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     let drawn = Painted::bind(
                         &mut controls.uninstall,
                         &mut controls.revision,
-                        Reviewed::of(held, &s.model, shown.flow),
+                        reviewed(),
                         control.label,
                     );
-                    let enabled = held.toggling(&shown.flow.id).is_none();
+                    let enabled = control.enabled && held.toggling(&shown.flow.id).is_none();
                     uninstall(pane, drawn, control, enabled, p)
                 }
                 Section::Kept(words) => line(words, 11.5, REGULAR, p.ink_3)
+                    .min_w(0.)
+                    .wrap_anywhere(),
+                Section::Behind(words) => text(words)
+                    .font(FLOW_THERE)
+                    .color(p.ink_2)
+                    .key(format!("flow-{pane}-behind"))
+                    .min_w(0.)
+                    .wrap_anywhere(),
+                Section::DoThere(words) => text(words)
+                    .font(FLOW_THERE)
+                    .color(p.ink_2)
+                    .key(format!("flow-{pane}-do-there"))
                     .min_w(0.)
                     .wrap_anywhere(),
                 Section::ActionFailed(reason) => {
@@ -231,7 +293,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     let drawn = Painted::bind(
                         &mut controls.switch,
                         &mut controls.revision,
-                        Switch::of(held, &s.model, shown.flow, &control),
+                        Switch::of(reviewed(), &control),
                         if control.busy { "busy" } else { "ready" },
                     );
                     persona(pane, drawn, control, p)
@@ -271,7 +333,7 @@ fn detail_key(pane: u64) -> String {
 
 /// One module the flow may call: its name and how many operations, which
 /// the person opens to read the operations' own names.
-fn calls(s: &App, pane: u64, flow: &str, module: rules::ModuleCalls) -> El {
+fn calls(s: &App, pane: u64, computer: Option<&str>, flow: &str, module: rules::ModuleCalls) -> El {
     let p = &s.palette;
     let glyph = if module.open {
         &icons::CHEVRON_DOWN
@@ -279,13 +341,16 @@ fn calls(s: &App, pane: u64, flow: &str, module: rules::ModuleCalls) -> El {
         &icons::CHEVRON_RIGHT
     };
     let (id, toggled) = (flow.to_owned(), module.module.clone());
+    let computer = computer.map(str::to_owned);
     let line_key = format!("flow-{pane}-calls-{}", module.module);
     col()
         .min_w(0.)
         .child(
             row().child(
                 kit::disclosure(s, &module.summary, glyph, module.open, move |s, _| {
-                    rules::toggle_calls(&mut s.data.flows, &id, &toggled);
+                    s.data.change_flows(computer.as_deref(), |held| {
+                        rules::toggle_calls(held, &id, &toggled);
+                    });
                 })
                 .key(line_key),
             ),
@@ -346,8 +411,15 @@ fn run_row(run: RunRow<'_>, p: &Palette) -> El {
 /// as the owner in Reaches. A press on a button drawn for a copy that has
 /// changed since, such as a new version or title under the same id or a
 /// renamed owner, does nothing; the button drawn after the change acts.
+///
+/// A flow of a paired computer is that computer's over one link: the same id
+/// on another computer, and the same computer over another link, is another
+/// button.
 #[derive(Clone, PartialEq)]
 struct Reviewed {
+    place: WritePlace,
+    /// What the details called that computer.
+    computer_name: String,
     flow: Flow,
     /// Which copy of the flow this is ([`Flows::copy_number`]). One stored
     /// after an attempt to install took its place can read just the same,
@@ -358,8 +430,11 @@ struct Reviewed {
 }
 
 impl Reviewed {
-    fn of(held: &Flows, model: &Model, flow: &Flow) -> Self {
+    fn of(data: &Data, model: &Model, source: &Source<'_>, flow: &Flow) -> Self {
+        let held = source.held;
         Self {
+            place: data.listing_place(source.computer),
+            computer_name: source.name.to_owned(),
             flow: flow.clone(),
             copy: held.copy_number(&flow.id),
             title: rules::title_source(held, flow),
@@ -367,18 +442,109 @@ impl Reviewed {
         }
     }
 
+    fn computer(&self) -> Option<&str> {
+        self.place.computer()
+    }
+
+    /// Whether the computer is reached and called as it was when the button
+    /// was drawn.
+    fn reached(&self, data: &Data) -> bool {
+        let Some(computer) = self.computer() else {
+            return true;
+        };
+        self.place.number().is_some()
+            && data.listing_place(Some(computer)) == self.place
+            && data.flow_computer_name(computer) == self.computer_name
+    }
+
     /// Whether `flow` is this copy, titled from the same source.
-    fn same_copy(&self, held: &Flows, flow: &Flow) -> bool {
-        *flow == self.flow
+    fn same_copy(&self, source: &Source<'_>, flow: &Flow) -> bool {
+        let held = source.held;
+        source.computer == self.computer()
+            && *flow == self.flow
             && held.copy_number(&flow.id) == self.copy
             && rules::title_source(held, flow) == self.title
     }
 
     /// Whether `flow` is this copy, and the details name the same agents
-    /// as they did, by the same names.
-    fn is(&self, held: &Flows, model: &Model, flow: &Flow) -> bool {
-        self.same_copy(held, flow) && shown_names(held, model, flow) == self.names
+    /// as they did, by the same names. Its computer must be reached the same
+    /// way, and have said over that link how the flow stands.
+    fn is(&self, s: &App, source: &Source<'_>, flow: &Flow) -> bool {
+        source.current()
+            && self.reached(&s.data)
+            && self.same_copy(source, flow)
+            && shown_names(source.held, &s.model, flow) == self.names
     }
+
+    /// The ink of a button's label: faint while a paired computer can't take
+    /// the press, which can last, unlike this computer's own short waits.
+    fn label_ink(&self, enabled: bool, p: &Palette) -> Color {
+        if enabled || self.computer().is_none() {
+            p.ink
+        } else {
+            p.ink_3
+        }
+    }
+
+    /// The paired computer and the link the button was drawn for; none for a
+    /// flow of this computer.
+    fn pressed(&self) -> Option<Pressed> {
+        Some(Pressed {
+            computer: self.place.fingerprint()?.to_owned(),
+            number: self.place.number()?,
+            name: self.computer_name.clone(),
+        })
+    }
+
+    /// How the gate counts clicks on one of this flow's buttons, apart from
+    /// a flow of the same id on another computer.
+    fn control(&self, button: &str) -> String {
+        format!(
+            "{button}{}",
+            rules::flow_key(self.computer(), &self.flow.id)
+        )
+    }
+}
+
+/// Says beside the flow why a press on a button drawn as `drawn` sends
+/// nothing: its computer isn't reached any more as it was then. False when
+/// that isn't so, or the details show another flow by now.
+fn says_unreached(s: &mut App, drawn: &Reviewed, which: impl Which) -> bool {
+    let Some(computer) = drawn.computer() else {
+        return false;
+    };
+    let shown = flows::picked(s, which);
+    let Some((source, _)) = shown
+        .filter(|(source, flow)| source.computer == Some(computer) && flow.id == drawn.flow.id)
+    else {
+        return false;
+    };
+    let now = s.data.listing_place(Some(computer));
+    let words = if now.number().is_none() || (now == drawn.place && !source.current()) {
+        rules::not_reached(&drawn.computer_name)
+    } else if !drawn.reached(&s.data) {
+        rules::link_changed(&drawn.computer_name)
+    } else {
+        return false;
+    };
+    let failed = Some((drawn.flow.id.clone(), words));
+    let computer = computer.to_owned();
+    s.data
+        .change_flows(Some(&computer), |held| held.failed = failed);
+    true
+}
+
+/// Says why a press in pane `pane` does nothing when the flow's computer is
+/// reached over another link than the one the button on the screen was drawn
+/// for.
+fn says_replaced(s: &mut App, pane: u64, tx: &Tx) -> bool {
+    let own = &s.windows.get(tx.window_key()).panes.flow_details;
+    let seen = own
+        .controls
+        .borrow()
+        .get(&pane)
+        .and_then(|c| c.seen.clone());
+    seen.is_some_and(|seen| says_unreached(s, &seen, tx.window_key()))
 }
 
 /// The agents the details of `flow` name, with the names the model gives
@@ -396,8 +562,8 @@ fn shown_names(held: &Flows, model: &Model, flow: &Flow) -> Vec<(String, Option<
 /// The same agents with the names the fleet's own list gives them. A
 /// change from the connection lands there before the model is built again
 /// from it.
-fn fleet_names(data: &Data, flow: &Flow) -> Vec<(String, Option<String>)> {
-    rules::named_agents(&data.flows, flow)
+fn fleet_names(data: &Data, held: &Flows, flow: &Flow) -> Vec<(String, Option<String>)> {
+    rules::named_agents(held, flow)
         .into_iter()
         .map(|id| {
             let name = data.fleet.name(&id).map(str::to_owned);
@@ -416,7 +582,8 @@ fn uninstall(
     let (ink, border, fill) = if control.armed {
         (p.sheet, p.ink, Some(p.ink))
     } else {
-        (p.ink, p.ink.alpha(0.25), None)
+        let ink = reviewed.action.label_ink(enabled, p);
+        (ink, p.ink.alpha(0.25), None)
     };
     let revision = reviewed.revision;
     let button = row()
@@ -437,6 +604,8 @@ fn uninstall(
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if reviewed.painted() {
                 press(s, pane, &reviewed.action, tx);
+            } else {
+                says_replaced(s, pane, tx);
             }
         });
     let button = if let Some(fill) = fill {
@@ -450,15 +619,20 @@ fn uninstall(
         .child(line(control.hint, 11.5, REGULAR, p.ink_3).min_w(0.).wrap())
 }
 
-fn picked(s: &App, which: impl Which) -> Option<&Flow> {
-    picked_in(&s.data.flows, &s.model, flows::selection(s, which))
+/// The flow of this computer the window `which` shows the details of. Keys
+/// and a persona's switch are offered for no other.
+fn picked_here(s: &App, which: impl Which) -> Option<&Flow> {
+    flows::picked(s, which)
+        .filter(|(source, _)| source.computer.is_none())
+        .map(|(_, flow)| flow)
 }
 
-/// The flow pane `pane` of `window` shows the details of, while it does.
+/// The flow of this computer that pane `pane` of `window` shows the details
+/// of, while it does.
 pub(in crate::panes) fn flow_in(s: &App, window: WindowId, pane: u64) -> Option<&Flow> {
     s.shown_panes(window)
         .contains(&(pane, Component::FlowDetails))
-        .then(|| picked(s, window))
+        .then(|| picked_here(s, window))
         .flatten()
 }
 
@@ -471,18 +645,10 @@ pub(in crate::panes) fn keys_shown(s: &App, window: WindowId, now: i64) -> Vec<K
         .any(|(_, kind)| *kind == Component::FlowDetails);
     let held = &s.data.flows;
     shown
-        .then(|| picked(s, window))
+        .then(|| picked_here(s, window))
         .flatten()
         .map(|flow| held.keys_needed(&held.scope, &flow.id, now))
         .unwrap_or_default()
-}
-
-/// The flow the details show for `selection`, from `held` and `model`.
-fn picked_in<'a>(held: &'a Flows, model: &Model, selection: Selection<'_>) -> Option<&'a Flow> {
-    if !selection.alone && held.tab == Tab::Templates {
-        return None;
-    }
-    rules::picked(held, model, selection)
 }
 
 fn persona(pane: u64, drawn: Rc<Painted<Switch>>, control: PersonaSwitch, p: &Palette) -> El {
@@ -540,9 +706,9 @@ struct Switch {
 }
 
 impl Switch {
-    fn of(held: &Flows, model: &Model, flow: &Flow, control: &PersonaSwitch) -> Self {
+    fn of(reviewed: Reviewed, control: &PersonaSwitch) -> Self {
         Self {
-            reviewed: Reviewed::of(held, model, flow),
+            reviewed,
             label: control.label.clone(),
             request: control.request.clone(),
             refused: control.refused,
@@ -559,9 +725,11 @@ impl Switch {
     }
 
     /// The flow must still name the same agents and offer the same switch.
-    fn is(&self, held: &Flows, model: &Model, flow: &Flow) -> bool {
-        self.reviewed.is(held, model, flow)
-            && rules::persona_switch(held, flow, model).is_some_and(|control| self.shows(&control))
+    fn is(&self, s: &App, source: &Source<'_>, flow: &Flow) -> bool {
+        source.computer.is_none()
+            && self.reviewed.is(s, source, flow)
+            && rules::persona_switch(source.held, flow, &s.model)
+                .is_some_and(|control| self.shows(&control))
     }
 }
 
@@ -569,7 +737,7 @@ impl Switch {
 /// `flow` name, and for `agent`, the one the switch names, if the details
 /// don't.
 fn switch_names(data: &Data, flow: &Flow, agent: &str) -> Vec<(String, Option<String>)> {
-    let mut names = fleet_names(data, flow);
+    let mut names = fleet_names(data, &data.flows, flow);
     if !names.iter().any(|(id, _)| id == agent) {
         names.push((agent.to_owned(), data.fleet.name(agent).map(str::to_owned)));
     }
@@ -583,7 +751,7 @@ fn switch_names(data: &Data, flow: &Flow, agent: &str) -> Vec<(String, Option<St
 /// ([`crate::source::screen_reader::perform`]).
 fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    if !picked(s, window).is_some_and(|flow| drawn.is(&s.data.flows, &s.model, flow)) {
+    if !flows::picked(s, window).is_some_and(|(source, flow)| drawn.is(s, &source, flow)) {
         return;
     }
     // The run of clicks is counted for this flow's switch alone, so clicks
@@ -609,6 +777,7 @@ fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
     let names = switch_names(&s.data, &drawn.reviewed.flow, &drawn.request.agent);
     let mut seen = (Shown::version(&s.data.flows), Shown::version(&s.data.fleet));
     let arrived = drawn.clone();
+    let sample = s.sample();
     let arrival = move |data: &Data, model: &Model| {
         let held = &data.flows;
         let versions = (Shown::version(held), Shown::version(&data.fleet));
@@ -621,8 +790,8 @@ fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
             alone,
             clock,
         };
-        picked_in(held, model, selection).is_some_and(|flow| {
-            arrived.reviewed.same_copy(held, flow)
+        flows::picked_in(data, sample, model, selection).is_some_and(|(source, flow)| {
+            arrived.reviewed.same_copy(&source, flow)
                 && switch_names(data, flow, &arrived.request.agent) == names
                 && rules::persona_switch(held, flow, model)
                     .is_some_and(|control| arrived.shows(&control))
@@ -636,7 +805,8 @@ fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
                 && state.menu.is_none()
                 && s.shown_panes(owner)
                     .contains(&(pane, Component::FlowDetails))
-                && picked(s, owner).is_some_and(|flow| reviewed.is(&s.data.flows, &s.model, flow)))
+                && flows::picked(s, owner)
+                    .is_some_and(|(source, flow)| reviewed.is(s, &source, flow)))
             .then(|| reviewed.request.operation())
         }
     };
@@ -654,17 +824,19 @@ fn press_persona(s: &mut App, pane: u64, drawn: &Switch, tx: &mut Tx) {
 
 pub(crate) fn hints(s: &App, which: impl Which) -> alfonso_core::pane_keys::Hints {
     use alfonso_core::pane_keys::*;
-    let Some(flow) = picked(s, which) else {
+    let Some((source, flow)) = flows::picked(s, which) else {
         return FLOW_DETAILS;
     };
-    if let Some(control) = rules::persona_switch(&s.data.flows, flow, &s.model).filter(|c| !c.busy)
+    let held = source.held;
+    if let Some(control) = rules::persona_switch(held, flow, &s.model)
+        .filter(|control| !control.busy && source.computer.is_none())
     {
         if control.request.clear {
             FLOW_TURN_ON
         } else {
             FLOW_TURN_OFF
         }
-    } else if rules::uninstallable(flow) && s.data.flows.toggling(&flow.id).is_none() {
+    } else if rules::uninstallable(flow) && source.current() && held.toggling(&flow.id).is_none() {
         FLOW_UNINSTALL
     } else {
         FLOW_DETAILS
@@ -676,10 +848,11 @@ pub(crate) fn add_toggle_hints(
     which: impl Which,
     keys: &mut Vec<(&'static str, &'static str)>,
 ) {
-    let Some(flow) = picked(s, which) else {
+    let Some((source, flow)) = flows::picked(s, which).filter(|(source, _)| source.current())
+    else {
         return;
     };
-    if let Some(control) = rules::toggle_control(&s.data.flows, flow).filter(|c| c.enabled) {
+    if let Some(control) = rules::toggle_control(source.held, flow).filter(|c| c.enabled) {
         keys.insert(
             1.min(keys.len()),
             ("p", rules::toggle_label(control.action)),
@@ -707,15 +880,31 @@ pub(crate) fn expire(s: &mut App, tx: &mut Tx) -> bool {
         && s.view_of(window).id == confirmation.view
         && s.shown_panes(window)
             .contains(&(confirmation.pane, Component::FlowDetails))
-        && picked(s, window).is_some_and(|flow| {
-            rules::armed(&s.data.flows, flow, crate::gate::now(s)) && rules::uninstallable(flow)
+        && flows::picked(s, window).is_some_and(|(source, flow)| {
+            source.computer == confirmation.computer.as_deref()
+                && source.current()
+                && rules::armed(source.held, flow, crate::gate::now(s))
+                && rules::uninstallable(flow)
         });
     if still_shown && tx.clock() < confirmation.until {
         tx.wake_at(confirmation.until);
         return false;
     }
-    s.panes.flow_details.confirmation = None;
-    s.data.flows.armed.take().is_some()
+    let readied = s.panes.flow_details.confirmation.take();
+    let computer = readied.and_then(|readied| readied.computer);
+    let mut ended = false;
+    let armed = match computer.as_deref() {
+        None => s.data.flows.armed.is_some(),
+        Some(computer) => ShownBy::peek(&s.data.flows_there)
+            .get(computer)
+            .is_some_and(|there| there.flows.armed.is_some()),
+    };
+    if armed {
+        s.data.change_flows(computer.as_deref(), |held| {
+            ended = held.armed.take().is_some();
+        });
+    }
+    ended
 }
 
 /// Names a window's one wake for the end of a key's time.
@@ -754,26 +943,40 @@ fn key_deadline(s: &App, window: WindowId, now: i64) -> Option<i64> {
 
 fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
     expire(s, tx);
-    let Some(flow) = picked(s, tx.window_key())
-        .filter(|flow| drawn.is(&s.data.flows, &s.model, flow) && rules::uninstallable(flow))
+    let Some((source, flow)) = flows::picked(s, tx.window_key())
+        .filter(|(source, flow)| drawn.is(s, source, flow) && rules::uninstallable(flow))
     else {
+        says_unreached(s, drawn, tx.window_key());
         return;
     };
-    if s.data.flows.uninstalling.is_some() || s.data.flows.toggling(&flow.id).is_some() {
+    let held = source.held;
+    if held.uninstalling.is_some() || held.toggling(&flow.id).is_some() {
         return;
     }
     let id = flow.id.clone();
+    let computer = source.computer.map(str::to_owned);
     let now = crate::gate::now(s);
     let window = s.windows.id_of(tx.window_key());
+    let selection = flows::selection(s, window);
+    let named = rules::checked_flow(held, &drawn.flow, selection.clock);
+    let summary = match &computer {
+        None => format!("Uninstall {named}"),
+        Some(_) => format!("Uninstall {named} {}", source.on()),
+    };
+    // What the details showed, for the arrivals: the same pick from the
+    // same filter, the pane's place and the clock its names were read on,
+    // and the fleet's names for the agents the details name.
+    let (query, alone, clock) = (selection.query.to_owned(), selection.alone, selection.clock);
+    let names = fleet_names(&s.data, held, &drawn.flow);
     // Readied in another pane or window, the press here readies it afresh
     // here rather than confirming what was shown there.
-    let armed = rules::armed(&s.data.flows, flow, now) && !readied_elsewhere(s, window, pane);
+    let armed = rules::armed(held, flow, now) && !readied_elsewhere(s, window, pane);
     // The run of clicks is counted for this flow's button alone, so clicks
     // on two flows' buttons never make one double click.
     let press = if tx.key_repeat() {
         Press::Refused
     } else {
-        s.press_kind(&format!("uninstall-{id}"), tx)
+        s.press_kind(&drawn.control("uninstall"), tx)
     };
     if !armed {
         if s.windows
@@ -782,13 +985,17 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
             .check_press(press, now)
             .is_ok()
         {
-            s.data.flows.armed = Some((id, now));
-            s.data.flows.failed = None;
+            s.data.disarm_flows();
+            s.data.change_flows(computer.as_deref(), |held| {
+                held.armed = Some((id, now));
+                held.failed = None;
+            });
             let until = tx.clock() + rules::ARMED_FOR.as_secs_f64();
             s.panes.flow_details.confirmation = Some(Confirmation {
                 window,
                 view: s.view_of(tx.window_key()).id.clone(),
                 pane,
+                computer,
                 until,
             });
             tx.wake_at(until);
@@ -799,23 +1006,25 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
         return;
     }
     let reviewed = drawn.clone();
-    s.data.flows.armed = None;
+    let scope = s.data.flows.scope.clone();
+    s.data
+        .change_flows(computer.as_deref(), |held| held.armed = None);
     s.panes.flow_details.confirmation = None;
-    let selection = flows::selection(s, window);
-    let summary = format!(
-        "Uninstall {}",
-        rules::checked_flow(&s.data.flows, &reviewed.flow, selection.clock)
-    );
-    // What the details showed, for the arrivals: the same pick from the
-    // same filter, the pane's place and the clock its names were read on,
-    // and the fleet's names for the agents the details name.
-    let (query, alone, clock) = (selection.query.to_owned(), selection.alone, selection.clock);
-    let names = fleet_names(&s.data, &reviewed.flow);
-    let mut seen = (Shown::version(&s.data.flows), Shown::version(&s.data.fleet));
+    let versions = |data: &Data| {
+        (
+            Shown::version(&data.flows),
+            ShownBy::version(&data.flows_there),
+            Shown::version(&data.fleet),
+        )
+    };
+    let mut seen = versions(&s.data);
     let arrived = reviewed.clone();
+    let sample = s.sample();
     let arrival = move |data: &Data, model: &Model| {
-        let held = &data.flows;
-        let versions = (Shown::version(held), Shown::version(&data.fleet));
+        if !arrived.reached(data) {
+            return false;
+        }
+        let versions = versions(data);
         if versions == seen {
             return true;
         }
@@ -825,11 +1034,14 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
             alone,
             clock,
         };
-        held.uninstalling.is_none()
-            && held.toggling(&arrived.flow.id).is_none()
-            && picked_in(held, model, selection).is_some_and(|flow| {
-                arrived.same_copy(held, flow) && fleet_names(data, flow) == names
-            })
+        flows::picked_in(data, sample, model, selection).is_some_and(|(source, flow)| {
+            let held = source.held;
+            held.uninstalling.is_none()
+                && held.toggling(&arrived.flow.id).is_none()
+                && source.current()
+                && arrived.same_copy(&source, flow)
+                && fleet_names(data, held, flow) == names
+        })
     };
     let current = {
         let reviewed = reviewed.clone();
@@ -837,15 +1049,19 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
             let state = s.windows.get(owner);
             (state.dialog.is_none()
                 && state.menu.is_none()
-                && s.data.flows.uninstalling.is_none()
-                && s.data.flows.toggling(&reviewed.flow.id).is_none()
                 && s.shown_panes(owner)
                     .contains(&(pane, Component::FlowDetails))
-                && picked(s, owner).is_some_and(|flow| reviewed.is(&s.data.flows, &s.model, flow)))
-            .then(|| rules::uninstall_operation(&reviewed.flow.id))
+                && flows::picked(s, owner).is_some_and(|(source, flow)| {
+                    source.held.uninstalling.is_none()
+                        && source.held.toggling(&reviewed.flow.id).is_none()
+                        && reviewed.is(s, &source, flow)
+                }))
+            .then(|| {
+                let operation = rules::uninstall_operation(&reviewed.flow.id);
+                reviewed.place.operation(None, operation)
+            })
         }
     };
-    let target = reviewed.flow.id;
     crate::source::screen_reader::perform(
         s,
         tx,
@@ -854,18 +1070,27 @@ fn press(s: &mut App, pane: u64, drawn: &Reviewed, tx: &mut Tx) {
         press,
         Target::new(current, arrival),
         move |s, _| {
+            let (pressed, target) = (reviewed.pressed(), reviewed.flow.id);
             // A press that readied this Uninstall again while the computer
             // check waited is spent by the write it confirmed.
-            if s.data
-                .flows
-                .armed
-                .as_ref()
+            let held = match computer.as_deref() {
+                None => Some(&*s.data.flows),
+                Some(computer) => s.data.flows_there(computer).map(|there| &there.flows),
+            };
+            if held
+                .and_then(|held| held.armed.as_ref())
                 .is_some_and(|(id, _)| *id == target)
             {
-                s.data.flows.armed = None;
+                s.data
+                    .change_flows(computer.as_deref(), |held| held.armed = None);
                 s.panes.flow_details.confirmation = None;
             }
-            crate::source::place_writes::uninstall(s, target);
+            match pressed {
+                None => crate::source::place_writes::uninstall(s, target),
+                Some(at) => {
+                    crate::source::place_writes::uninstall_there(s, &at, target, scope);
+                }
+            }
         },
     );
 }
@@ -904,7 +1129,7 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
             press(s, pane, &shown.action, tx);
             return true;
         }
-        return false;
+        return says_replaced(s, pane, tx);
     }
     if name == "t" {
         let shown = own

@@ -1,8 +1,7 @@
-//! What an app holds of a chat's calls for wording them in a stretch's
-//! line: the `summary` of each view the chat's calls name, by pin, and each
-//! call's record, or its start record while it has none, by the call's key.
-//! The app's reads of a chat's calls keep them; the chat's
-//! rows take a copy of what they word, so that a draw reads only the chat.
+//! What a chat's calls are worded from in a test: the `summary` of each view that
+//! the calls name, by pin, and each call's record, or its start record while it has
+//! none, by the call's key. An app takes them from the chat's list and from the
+//! views it holds.
 
 use std::collections::BTreeMap;
 
@@ -10,8 +9,7 @@ use crate::tool_display;
 use crate::transcript::CallFacts;
 use serde_json::Value;
 
-/// A chat's held call facts, as the shared chat library words calls from
-/// them ([`super::tools::summarised`]).
+/// What the shared chat library words calls from ([`super::tools::summarised`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeldFacts {
     /// Each served view's `summary`, by pin. A view that serves none is not
@@ -25,8 +23,7 @@ pub struct HeldFacts {
 }
 
 impl HeldFacts {
-    /// Takes each record and start record a `session.tool_records` answer
-    /// serves. A final record stands for good and puts its call's start
+    /// Takes each record and start record a recorded answer serves. A final record stands for good and puts its call's start
     /// record away; a start record is taken only while its call has no
     /// final record. Returns whether anything held changed.
     pub fn take_records(&mut self, records: &tool_display::Records) -> bool {

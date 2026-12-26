@@ -6,7 +6,7 @@ use std::sync::Arc;
 use alfonso_core::{
     context_parts::{self, Body, Entry, EntryBody, Param, Tokens},
     panes::call_dialog::{
-        CallId, Tab,
+        CallId, Tab, has_ended,
         page::{Tree, TreeNode, TreeValue, prop, string},
     },
     panes::call_view::{Change, Part, View},
@@ -14,7 +14,7 @@ use alfonso_core::{
     wire::{
         media, plan_view,
         tool_display::{self, Template},
-        transcript::Message,
+        transcript::{Message, Part as Called},
     },
 };
 use serde_json::{Value, json};
@@ -52,7 +52,18 @@ pub(crate) fn show_not_sent(s: &mut App, name: &str) {
     }
 }
 
-pub(crate) const FOLD_SCENES: &[crate::Scene] = &[("call-tool-fits", |s| show(s, "tool-fits"))];
+/// A step that was tried again without the call the dialog is open on.
+fn show_tried_again(s: &mut App) {
+    show(s, "command-failed");
+    if let Some(Dialog::Call(opened)) = &mut *s.windows.scene_mut().dialog {
+        opened.tried_again = true;
+    }
+}
+
+pub(crate) const FOLD_SCENES: &[crate::Scene] = &[
+    ("call-tool-fits", |s| show(s, "tool-fits")),
+    ("call-tried-again", show_tried_again),
+];
 pub(crate) use file::FILE_SCENES;
 pub(crate) use twins::SCENES as TWIN_SCENES;
 
@@ -249,7 +260,28 @@ pub(crate) fn show(s: &mut App, name: &str) {
     present(s, opened);
 }
 
-fn present(s: &mut App, opened: Opened) {
+/// Whether the call of a scene's part runs. A chat's list says that of a real
+/// call. A scene has only the part, which says it by its status, or by having no
+/// result and no end.
+fn runs(part: &Called) -> bool {
+    match part {
+        Called::Tool {
+            status: Some(status),
+            finished_at_ms: None,
+            ..
+        } => matches!(&**status, "running" | "pending"),
+        Called::Tool {
+            status: None,
+            content: None,
+            started_at_ms: Some(_),
+            ..
+        } => !has_ended(part),
+        _ => false,
+    }
+}
+
+fn present(s: &mut App, mut opened: Opened) {
+    opened.runs = runs(&opened.part);
     if let Some(agent) = &opened.agent {
         s.show_alone(agent.clone());
     }

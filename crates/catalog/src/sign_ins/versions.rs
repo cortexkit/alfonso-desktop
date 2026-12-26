@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::clock::Zone;
 use crate::gate::Operation;
+use crate::phrases::and_list;
 use crate::sign_ins::state::Input;
 use crate::wire::Request;
 use crate::wire::sync::{self, Candidate, Item, ResolveError, same_set};
@@ -506,8 +507,8 @@ fn labels(
 fn uses_sentence(noun: Noun, uses: &[&str]) -> Option<String> {
     let list = match uses {
         [] | [_] => return None,
-        [a, b] => format!("both {a} and {b}"),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        two @ [_, _] => format!("both {}", and_list(two)),
+        several => and_list(several),
     };
     Some(format!("This {} is used for {list}.", noun.singular()))
 }

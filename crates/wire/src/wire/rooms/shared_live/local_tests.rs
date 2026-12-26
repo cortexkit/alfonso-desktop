@@ -99,6 +99,56 @@ fn a_committed_room_post_receipt_is_applied_after_leaving_the_room() {
     assert!(!feed.write_refresh_queued(&row.id));
 }
 
+/// `room` with the post of `saved` in it, written at `written` and taken while
+/// no pane showed the room, and then read afresh as `page`.
+fn read_after_a_taken_post(saved: &Value, written: i64, page: &Value) -> (RoomFeed, RoomWrites) {
+    let room = room_id(saved);
+    let mut writes = RoomWrites::default();
+    let (mut elsewhere, _) = ready_feed("other-room");
+    let mut params = saved["request"]["params"].clone();
+    params["now"] = json!(written);
+    let id = writes.begin_send(&mut elsewhere, Op::CoreRoomPost, params);
+    writes.apply_post_reply(
+        &mut elsewhere,
+        room,
+        &id,
+        post_outcome(Op::CoreRoomPost, Ok(wrapped(&saved["reply"]))),
+    );
+    assert_eq!(writes.pending(room)[0].state, SendState::Taken);
+    let (mut feed, _) = ready_feed(room);
+    let detail = decode_detail(&wrapped(page)).unwrap();
+    feed.apply_detail(&mut writes, room, Ok(detail), None);
+    (feed, writes)
+}
+
+#[test]
+fn a_taken_post_older_than_the_rooms_newest_events_is_let_go() {
+    let saved = lifecycle("committed-post");
+    let page = sample("rooms-operator-v1/channel-read");
+    let page = page.get("reply").unwrap_or(&page);
+    let oldest = decode_detail(&wrapped(page)).unwrap().read.events[0].at;
+    let oldest = oldest.expect("the sample says when");
+    let (_, writes) = read_after_a_taken_post(&saved, oldest - 1, page);
+    assert!(writes.pending(room_id(&saved)).is_empty());
+    // One made later should be among them, and may still be on its way.
+    let (_, writes) = read_after_a_taken_post(&saved, oldest + 1, page);
+    assert_eq!(writes.pending(room_id(&saved)).len(), 1);
+}
+
+#[test]
+fn an_earlier_page_that_holds_a_taken_post_stands_in_for_it() {
+    let saved = lifecycle("committed-post");
+    let page = sample("rooms-operator-v1/channel-read");
+    let mut page = page.get("reply").unwrap_or(&page).clone();
+    let (mut feed, mut writes) = read_after_a_taken_post(&saved, i64::MAX, &page);
+    let room = room_id(&saved);
+    assert_eq!(writes.pending(room).len(), 1);
+    page["events"][0]["eventId"] = saved["reply"]["eventId"].clone();
+    let earlier = decode_detail(&wrapped(&page)).unwrap();
+    feed.apply_older(&mut writes, room, Ok(earlier));
+    assert!(writes.pending(room).is_empty());
+}
+
 #[test]
 fn a_room_receipt_needs_one_new_detail_read_unless_its_watch_event_is_already_known() {
     let saved = lifecycle("committed-post");

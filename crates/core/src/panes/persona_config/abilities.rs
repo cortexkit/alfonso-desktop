@@ -98,11 +98,13 @@ use crate::wire::card_picks::{Section as Lists, Selections, meets, selections};
 mod batch;
 mod changes;
 mod entry;
+mod one_list;
 pub mod search;
 mod unconfirmed;
 pub use batch::{BatchBefore, Checked, batch_refusal_words};
 pub use changes::{CHANGES, ChangesTick, gives};
 pub use entry::{Entry, Field, PLACEHOLDER};
+pub use one_list::{Quiet, quiet};
 pub use search::Searchable;
 pub use unconfirmed::{NOT_CONFIRMED, READ_AGAIN_AFTER, Unconfirmed};
 
@@ -131,24 +133,6 @@ pub fn none_on(name: Option<&str>) -> String {
     format!(
         "No ability is installed on {} yet.",
         plugins::computer(name)
-    )
-}
-
-/// The line under the tab's heading, for the Alfonso named `name`. The
-/// person turns an ability on through a check on this computer, the device
-/// they use, wherever the ability is installed. `changes` says whether any
-/// ability listed may also be allowed to make changes, so that the line
-/// doesn't speak of reading alone.
-pub fn about(name: &str, changes: bool) -> String {
-    if changes {
-        return format!(
-            "Choose what {name} can access. To turn an ability on, {}.",
-            computer_check::VERIFY_MID
-        );
-    }
-    format!(
-        "Choose what {name} may read here. Turning an ability on requires confirmation on this \
-         computer."
     )
 }
 
@@ -578,23 +562,6 @@ impl Abilities {
         true
     }
 
-    /// Opens the lists of `id`, an ability that is on, to change what it
-    /// reaches, or folds them, which drops what was picked there. False
-    /// while a call for it is on its way, or while the list `read` doesn't
-    /// have it as the person last changed it ([`Self::editable`]).
-    pub fn open(&mut self, read: &[Ability], id: &str) -> bool {
-        let Some(ability) = self.editable(read, id) else {
-            return false;
-        };
-        self.staging(ability);
-        if !self.opened.remove(id) {
-            self.opened.insert(id.to_owned());
-        }
-        self.picks.remove(id);
-        self.refused.remove(id);
-        true
-    }
-
     /// What is picked for `ability` over its `choices`: the person's picks
     /// once they picked; until then what it reaches; and with neither, on a
     /// grant made fresh, what the choices pick at first.
@@ -915,6 +882,27 @@ impl Abilities {
     /// Whether a call for any ability is on its way.
     pub fn sending(&self) -> bool {
         !self.sending.is_empty()
+    }
+
+    /// Whether any change waits for Save or for its call's answer.
+    pub fn holds(&self) -> bool {
+        !self.wanted.is_empty()
+            || !self.picks.is_empty()
+            || !self.wanted_changes.is_empty()
+            || self.sending()
+    }
+
+    /// Forgets every change not saved yet, and why the last ones were
+    /// refused. What a call confirmed stays, and so does one on its way.
+    pub fn discard(&mut self) -> bool {
+        let sending = &self.sending;
+        let before =
+            self.wanted.len() + self.picks.len() + self.wanted_changes.len() + self.refused.len();
+        self.wanted.retain(|id, _| sending.contains(id));
+        self.picks.retain(|id, _| sending.contains(id));
+        self.wanted_changes.retain(|id, _| sending.contains(id));
+        self.refused.clear();
+        before != self.wanted.len() + self.picks.len() + self.wanted_changes.len()
     }
 
     /// Whether [`Self::forget_stale`] would forget anything over the list
@@ -1426,19 +1414,27 @@ pub struct AbilityRow {
     pub title: String,
     /// "@cortexkit · version 1.0.0 · It can read."
     pub line: String,
+    /// What it may do alone, the end of that line: "It can read."
+    pub may: &'static str,
     pub check: Check,
     /// Whether a press on the check changes it.
     pub checkable: bool,
     /// Changed in the draft.
     pub changed: bool,
-    /// "Reads: Work · 1", under a row that is on, once its choices are read.
+    /// "Reads: Work · 1": what a row that is on reaches as it is saved, once its
+    /// choices are read. The page says what is chosen in the draft instead; only
+    /// with this does [`Self::source`] say why nothing arrives.
     pub reads: Option<String>,
     /// Why nothing it reads arrives now, under a row that is on, when the
     /// service says. While the row's field shows, it stands under that
     /// instead ([`Field::source`]).
     pub source: Option<String>,
-    /// Whether the reads line opens the lists.
-    pub opens: bool,
+    /// What the person still has to choose before the ability, which is on in
+    /// the draft, can be saved or reaches anything: "Choose which
+    /// calendars\u{2026}".
+    pub asks: Option<String>,
+    /// What is chosen for it, once nothing is missing: "3 calendars".
+    pub chosen: Option<String>,
     /// The lists under the row, while they show.
     pub lists: Option<Vec<PickList>>,
     /// The tick over the lists that lets the Alfonso make changes, under a
@@ -1478,15 +1474,12 @@ pub struct Section {
     pub heading: String,
     /// "1 of 3 on", once the list has answered with an ability in it.
     pub count: Option<String>,
-    pub about: String,
     pub body: Body,
 }
 
 /// The section for the Alfonso's abilities as `read`, with the person's
 /// `draft` on top.
 pub fn section(read: &Read<'_>, draft: &Abilities) -> Section {
-    let changes = |ability: &Ability| ability.changes.is_some();
-    let about = about(read.name, read.list.into_iter().flatten().any(changes));
     let heading = match read.place {
         Place::Paired { name, .. } => on_computer(name),
         Place::Here | Place::Elsewhere => ON_THIS_COMPUTER.to_owned(),
@@ -1494,7 +1487,6 @@ pub fn section(read: &Read<'_>, draft: &Abilities) -> Section {
     let unread = |words: &str| Section {
         heading: heading.clone(),
         count: None,
-        about: about.clone(),
         body: Body::Unread(words.to_owned()),
     };
     if read.place == Place::Elsewhere {
@@ -1511,7 +1503,6 @@ pub fn section(read: &Read<'_>, draft: &Abilities) -> Section {
         return Section {
             heading,
             count: None,
-            about,
             body,
         };
     }
@@ -1527,7 +1518,6 @@ pub fn section(read: &Read<'_>, draft: &Abilities) -> Section {
                 .collect(),
         ),
         heading,
-        about,
     }
 }
 
@@ -1542,17 +1532,21 @@ fn publisher(id: &str) -> Option<&str> {
 /// version and whether it can make changes, as its package says, or, where the
 /// person decides that, as is saved (`may_change`), whatever the tick says.
 fn line(ability: &Ability, may_change: Option<bool>) -> String {
-    let acts = if may_change.unwrap_or(ability.acts) {
-        "It can read and make changes."
-    } else {
-        "It can read."
-    };
+    let acts = may(ability, may_change);
     publisher(&ability.ability)
         .map(str::to_owned)
         .into_iter()
         .chain([format!("version {}", ability.version), acts.to_owned()])
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
+}
+
+fn may(ability: &Ability, may_change: Option<bool>) -> &'static str {
+    if may_change.unwrap_or(ability.acts) {
+        "It can read and make changes."
+    } else {
+        "It can read."
+    }
 }
 
 /// What an ability's lists list, when every list names it the same.
@@ -1665,11 +1659,8 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
             None => words,
         }
     };
-    let changed = draft
-        .change(ability, held)
-        .is_some_and(|change| change.is_ok())
-        || (on.is_some() && on != saved)
-        || draft.changes_edited(ability);
+    let changed = draft.changed(ability, held);
+    let (asks, chosen) = draft.standing(ability, choices);
     // Choices read before it became unavailable may no longer hold, and
     // none is read while it is, so the row says nothing of what it reads.
     let reads = (usable && saved == Some(true) && on == Some(true) && !draft.replaced(ability))
@@ -1790,6 +1781,7 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
         ability: id.clone(),
         changes: draft.changes_tick(ability, read.name, noun(choices), checkable),
         line: line(ability, draft.saved_changes(ability)),
+        may: may(ability, draft.saved_changes(ability)),
         check: match on {
             Some(true) => Check::On,
             Some(false) => Check::Off,
@@ -1801,7 +1793,8 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
         // was staged.
         checkable,
         changed,
-        opens: changeable && reads.is_some() && !sending,
+        asks,
+        chosen,
         reads,
         source,
         lists,

@@ -251,6 +251,9 @@ pub(crate) struct Held {
     /// connection in use says. While that list is only read again the last
     /// answer stands: a review prepared under it must be read back under it.
     pub(super) shared_lists: bool,
+    /// The same for whether a list of it can carry the permissions that its
+    /// ticks give, for the person to sign.
+    pub(super) signed_picks: bool,
     #[cfg(test)]
     pub(super) approval_routes: Option<super::module_catalog::tests::Routes>,
     /// Each project's memory pack and kind, read this visit.
@@ -1050,8 +1053,13 @@ pub(crate) fn poll_at(
     if visible {
         if arriving {
             crate::panes::projects::read_kinds(s);
-            crate::panes::projects::read_list(s);
+            // Coming to the page asks for a list that couldn't be read at
+            // once; while the page stays, its pause decides.
+            Shown::quiet(&mut s.data.projects)
+                .again
+                .at_once(&super::projects::Owed::List);
         }
+        crate::panes::projects::read_list(s);
         projects::poll(s, arriving, now);
         let held = &s.data.cloud_catalog;
         if wanted.directory
@@ -1089,6 +1097,16 @@ pub(crate) fn discovered_updates(
         .flatten()
 }
 
+/// The offers to draw: the last ones that were current, also while they are
+/// read again. Whether one of them may still be acted on is for
+/// [`discovered_updates`] to say at the press.
+pub(crate) fn drawn_updates(
+    s: &App,
+) -> Option<&alfonso_core::panes::catalog::update::service::Projection> {
+    let held = &*s.data.cloud_catalog;
+    held.discovery.drawn().or_else(|| discovered_updates(s))
+}
+
 /// Lets `change` set, replace, invalidate or clear the offers a test or a
 /// picture shows in place of the service's. Neither runs the service's
 /// check, so the stand-in is the projection that check would make, built
@@ -1099,6 +1117,8 @@ pub(crate) fn stand_in_offers(
 ) {
     Shown::apply(&mut s.data.cloud_catalog, |held| {
         change(held.discovery.stand_in_mut());
+        held.discovery
+            .draw_current(held.discovery.stand_in().cloned());
         true
     });
 }
@@ -1131,6 +1151,23 @@ pub(crate) fn stand_in_switch(
             .clone();
         let issue = held.auto_updates.issue();
         held.auto_updates.accepted(issue, &route, setting.as_ref());
+        true
+    });
+}
+
+/// Has the switch's stand-in read again: over a new link, or with a read
+/// that fails.
+#[cfg(test)]
+pub(crate) fn read_switch_again(s: &mut App, new_link: bool) {
+    Shown::apply(&mut s.data.cloud_catalog, |held| {
+        if new_link {
+            let route = held.local.test_route.as_mut().expect("a stand-in's link");
+            route.connection += 1;
+            route.epoch += 1;
+        } else {
+            let issue = held.auto_updates.issue();
+            held.auto_updates.read_failed(issue);
+        }
         true
     });
 }

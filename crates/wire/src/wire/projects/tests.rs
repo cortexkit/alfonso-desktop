@@ -712,7 +712,7 @@ fn projects_folder_conflict_with_live_null_detail_still_reports_conflict() {
 #[test]
 fn operator_prompt_samples_explain_local_but_not_paired_refusals() {
     use subc_control::operator_prompt::ServerDescribeReply;
-    let first = "This computer can't confirm that it is you, so nothing was changed.";
+    let first = "This computer can’t ask you to verify it’s you, so nothing was changed.";
     let failure = Failure::Refusal(PRESENCE_UNAVAILABLE.into());
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/server-describe-operator-prompt-v1");
@@ -754,7 +754,7 @@ fn operator_prompt_samples_explain_local_but_not_paired_refusals() {
         assert_eq!(failure.words_with_prompt(Some(&prompt)), expected);
         assert_eq!(
             presence_refusal("operator_declined", Some(&prompt)).unwrap(),
-            "Not confirmed, so nothing was changed."
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed."
         );
     }
     for reason in ["timeout", "queue_wait", "no_key"] {
@@ -768,19 +768,19 @@ fn projects_every_sampled_refusal_has_its_own_sentence() {
     let codes = [
         (
             "operator_declined",
-            "Not confirmed, so nothing was changed.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
         ),
         (
             "operator_presence_unavailable",
-            "This computer can't confirm that it is you, so nothing was changed.",
+            "This computer can’t ask you to verify it’s you, so nothing was changed.",
         ),
         (
             "operator_confirmation_busy",
-            "Another confirmation is still open. Answer it, then try again.",
+            "Verify it\u{2019}s you is already open for something else. Answer it, then try again.",
         ),
         (
             "operator_approval_stale",
-            "What you confirmed has changed. Check it and try again.",
+            "Something changed in the meantime. Check it and try again.",
         ),
         (
             "root_conflict",

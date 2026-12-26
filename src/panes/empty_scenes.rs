@@ -20,7 +20,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 fn focus(s: &mut App) {
     crate::source::magic_context::NotesScene::empty(s);
     let agent = s.model.agents[0].id.clone();
-    s.model.boards.insert(agent.clone(), Vec::new());
+    s.model.boards.insert(agent.clone(), Default::default());
     s.model.asks.retain(|ask| ask.agent != agent);
     s.model.cache.remove(&agent);
 }

@@ -244,8 +244,9 @@ pub(crate) fn focused_pane(s: &App, which: impl Which) -> Option<u64> {
     area::visit(s, which)?.focused()
 }
 
-/// A new quick session in the window `tx` runs in: a fresh form in its
-/// area, with the keyboard in its message box.
+/// New quick session in the window `tx` runs in: the message written last
+/// there and never sent, or else a blank form, in its area with the keyboard
+/// in its message box.
 pub(crate) fn start(s: &mut App, tx: &mut Tx) {
     let mut opened = None;
     s.cover_page(tx, |s, window| {

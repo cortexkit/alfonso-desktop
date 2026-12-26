@@ -6,6 +6,7 @@ use super::{
     dispatch::{Control, Dispatch, MountedRead, Target},
     place::Destination,
 };
+use crate::phrases::{and_list, capitalized};
 use crate::{
     model,
     wire::{
@@ -27,17 +28,6 @@ pub const IDLE_NOTE: &str = "Background maintenance runs only for the projects l
 pub const UNSCHEDULED_TITLE: &str = "No dreamer task is scheduled for this project yet.";
 pub const UNSCHEDULED_NOTE: &str = "This project is in Maintenance projects. Its tasks show here once Magic Context schedules them.";
 pub const OPEN_SETTINGS: &str = "Open Settings";
-pub const TASK_COLUMNS: [&str; 5] = ["Task", "When", "Next", "Last run", ""];
-pub const RUN_COLUMNS: [&str; 8] = [
-    "Started",
-    "Task",
-    "Outcome",
-    "Took",
-    "Tokens",
-    "Applied",
-    "Written · merged · archived",
-    "",
-];
 pub const CHANGED: &str = "Changed";
 pub const NOT_APPLIED: &str = "Not applied";
 pub const RUN_NOW: &str = "Run now";
@@ -118,11 +108,7 @@ pub fn not_applied_words(dropped: &Dropped, memory: Option<&str>) -> String {
 pub fn task_words(id: &str) -> String {
     let name = id.split_once(':').map_or(id, |(_, name)| name);
     let name = name.replace(['-', '_'], " ");
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => name,
-    }
+    capitalized(&name)
 }
 
 pub fn schedule_words(schedule: &Schedule, local_zone: &str) -> String {
@@ -158,9 +144,8 @@ pub fn schedule_words(schedule: &Schedule, local_zone: &str) -> String {
                     Sat => "Sat",
                     Sun => "Sun",
                 };
-                let (last, first) = days.split_last().expect("there are at least two days");
-                let first = first.iter().map(short).collect::<Vec<_>>().join(", ");
-                format!("{first} and {} at {at}", short(last))
+                let days: Vec<_> = days.iter().map(short).collect();
+                format!("{} at {at}", and_list(&days))
             }
         },
         ScheduleForm::Cron(_) => return "Custom schedule".into(),
@@ -1075,7 +1060,14 @@ mod tests {
             {"projectId":"wait","name":"Waiting"}
         ]}))
         .unwrap();
-        let list = LeftList::new(&listing, "", &BTreeMap::new(), &BTreeMap::new(), false);
+        let list = LeftList::new(
+            &listing,
+            "",
+            &BTreeMap::new(),
+            &Default::default(),
+            &BTreeMap::new(),
+            false,
+        );
         let sight = Sight {
             visible: 0..list.row_count(),
             padding: 0,
@@ -1165,7 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_are_newest_first_and_columns_have_their_titles() {
+    fn runs_are_newest_first_and_say_what_each_did() {
         let mut runs = runs_read(
             "pj-sample",
             Paging {
@@ -1182,20 +1174,6 @@ mod tests {
         runs.reverse();
         newest_first(&mut runs);
         assert_eq!(runs.iter().map(|run| run.id).collect::<Vec<_>>(), [3, 2]);
-        assert_eq!(TASK_COLUMNS, ["Task", "When", "Next", "Last run", ""]);
-        assert_eq!(
-            RUN_COLUMNS,
-            [
-                "Started",
-                "Task",
-                "Outcome",
-                "Took",
-                "Tokens",
-                "Applied",
-                "Written · merged · archived",
-                ""
-            ]
-        );
         let row = RunRow::from(&runs[0]);
         assert_eq!(row.outcome.words(), "Running");
         assert_eq!(

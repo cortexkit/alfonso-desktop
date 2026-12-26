@@ -33,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{FedStore, Secrets};
 
 use super::{
-    ListedComputer, PairingTarget, RuntimeError, RuntimeState,
+    AccountProxyFault, ListedComputer, PairingTarget, RuntimeError, RuntimeState,
     link::{self, Links},
     set_too_old,
 };
@@ -60,6 +60,7 @@ pub(super) struct Reports {
     pub(super) deleted: watch::Sender<bool>,
     pub(super) notices: watch::Sender<u64>,
     pub(super) too_old: watch::Sender<Option<OlderSide>>,
+    pub(super) proxy_fault: watch::Sender<Option<AccountProxyFault>>,
 }
 
 /// How often the app looks whether this computer moved to another network.
@@ -122,6 +123,9 @@ impl Activation {
                         connection: Mutex::new(None),
                         renewal: renewal.terminal_changes(),
                         report: reports.too_old,
+                    },
+                    proxy: ProxyReport {
+                        report: reports.proxy_fault,
                     },
                 };
                 let client = ControlClient::new(&config, &*key, &*key, secrets, &hooks, &stop);
@@ -324,6 +328,38 @@ struct Hooks {
     deleted: watch::Sender<bool>,
     notices: watch::Sender<u64>,
     too_old: TooOld,
+    proxy: ProxyReport,
+}
+
+/// Which way the proxy set on this computer is keeping the account's control
+/// connection down. The library reports a proxy fault after two failed
+/// attempts in a row and another status as soon as an attempt ends another way.
+struct ProxyReport {
+    report: watch::Sender<Option<AccountProxyFault>>,
+}
+
+impl ProxyReport {
+    fn status(&self, status: ControlStatus) {
+        let fault = match status {
+            ControlStatus::ProxyFault(fault) => Some(proxy_fault_kind(fault)),
+            _ => None,
+        };
+        self.report.send_if_modified(|held| {
+            let changed = *held != fault;
+            *held = fault;
+            changed
+        });
+    }
+}
+
+fn proxy_fault_kind(fault: cortexkit_tls::Fault) -> AccountProxyFault {
+    match fault {
+        cortexkit_tls::Fault::ProxyUnreachable => AccountProxyFault::Unreachable,
+        cortexkit_tls::Fault::ProxyRefused => AccountProxyFault::Refused,
+        cortexkit_tls::Fault::ProxyWantsSignIn => AccountProxyFault::WantsSignIn,
+        // `Other` and any fault added later: the proxy can't be used as set.
+        _ => AccountProxyFault::Unusable,
+    }
 }
 
 /// Whether the service and this app share a version of their protocol. Two
@@ -370,6 +406,7 @@ impl ControlHooks for Hooks {
 
     fn status(&self, status: ControlStatus) {
         self.too_old.connection(status);
+        self.proxy.status(status);
     }
 
     fn apply_registry<'life0, 'life1, 'async_trait>(
@@ -558,10 +595,97 @@ mod tests {
                 Some(OlderSide::Them),
             ),
             (None, ControlStatus::Connected, None),
+            (
+                None,
+                ControlStatus::ProxyFault(cortexkit_tls::Fault::ProxyRefused),
+                None,
+            ),
         ] {
             refusal.send_replace(reason.clone());
             too_old.connection(status);
             assert_eq!(*now.borrow(), expected, "{reason:?} {status:?}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_fault_is_reported_until_an_attempt_ends_another_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FedStore::open(dir.path().join("fed.db")).unwrap());
+        let key = Arc::new(DeviceKeypair::generate().unwrap());
+        let (relay, _) = relay_control_channel();
+        let (state, _) = watch::channel(RuntimeState::joined());
+        let links = Arc::new(Links::new(
+            store.clone(),
+            key.clone(),
+            Arc::new(ClientCoordinator::new(store.clone())),
+            (relay, key),
+        ));
+        let mirror = RegistryMirror::new(Arc::new(registry::Store {
+            store: store.clone(),
+            links,
+            state,
+        }));
+        let (too_old_report, _) = watch::channel(None);
+        let (_refusal, renewal) = watch::channel(None);
+        let (proxy_report, mut now) = watch::channel(None);
+        let (deleted, _) = watch::channel(false);
+        let (notices, _) = watch::channel(0);
+        let hooks = Hooks {
+            mirror,
+            deleted,
+            notices,
+            too_old: TooOld {
+                connection: Mutex::new(None),
+                renewal,
+                report: too_old_report,
+            },
+            proxy: ProxyReport {
+                report: proxy_report,
+            },
+        };
+        let cases = [
+            (
+                cortexkit_tls::Fault::ProxyUnreachable,
+                AccountProxyFault::Unreachable,
+                "Alfonso can’t reach the proxy that’s set on this computer.",
+            ),
+            (
+                cortexkit_tls::Fault::ProxyRefused,
+                AccountProxyFault::Refused,
+                "The proxy that’s set on this computer doesn’t let Alfonso reach your account.",
+            ),
+            (
+                cortexkit_tls::Fault::ProxyWantsSignIn,
+                AccountProxyFault::WantsSignIn,
+                "The proxy that’s set on this computer wants a sign-in that Alfonso doesn’t have.",
+            ),
+            (
+                cortexkit_tls::Fault::Other,
+                AccountProxyFault::Unusable,
+                "The proxy that’s set on this computer can’t be used. Check it in this computer’s network settings.",
+            ),
+        ];
+        for (fault, kind, words) in cases {
+            hooks.status(ControlStatus::ProxyFault(fault));
+            assert_eq!(*now.borrow(), Some(kind));
+            assert_eq!(crate::desktop::proxy_fault_words(kind), words);
+            let _ = now.borrow_and_update();
+            hooks.status(ControlStatus::ProxyFault(fault));
+            assert!(!now.has_changed().unwrap(), "same fault wakes nobody");
+
+            hooks.status(ControlStatus::Unreachable);
+            assert_eq!(*now.borrow(), None, "another failure ends the proxy report");
+        }
+        for status in [
+            ControlStatus::Connected,
+            ControlStatus::Refused,
+            ControlStatus::WaitingForApproval,
+        ] {
+            hooks.status(ControlStatus::ProxyFault(
+                cortexkit_tls::Fault::ProxyUnreachable,
+            ));
+            hooks.status(status);
+            assert_eq!(*now.borrow(), None, "{status:?} ends the proxy report");
         }
     }
 

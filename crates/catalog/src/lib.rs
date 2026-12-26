@@ -37,7 +37,7 @@ use alfonso_settings::app_update;
 #[allow(unused_imports)]
 use alfonso_wire::{
     approval_registration, clock, code_text, gate, github_relay, hold, log, log_line, model,
-    module_name, module_names, permission_words, times, vault_view, wire,
+    module_name, module_names, permission_sign, permission_words, phrases, times, vault_view, wire,
 };
 
 pub mod connect;

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::{
-    Axis, Child, Direction, Dragged, Edges, Extent, GROUP_MARGIN, Landing, Least, MAX_GROUPS, Node,
+    Axis, Child, Direction, Dragged, Edges, GROUP_MARGIN, Landing, Least, MAX_GROUPS, Node,
     UNMEASURED, edges, fitted, grid,
 };
 
@@ -248,30 +248,6 @@ pub fn focus_toward(
     match from.filter(|id| placed.panes.contains_key(id)) {
         Some(from) => nearest_pane(&placed.panes, from, direction),
         None => root.panes().first().map(|(id, _)| *id),
-    }
-}
-
-/// Records the lengths a split measured without changing fixed sizes into
-/// shares or saving placeholders the split never measured.
-pub fn take_sizes(node: &mut Node, path: &str, held: &Held<'_>) {
-    match node {
-        Node::Pane { .. } => {}
-        Node::Group { root, .. } => take_sizes(root, &format!("{path}.g"), held),
-        Node::Split { children, .. } => {
-            if let Some(sizes) = held(path).filter(|sizes| sizes.len() == children.len()) {
-                for (child, size) in children.iter_mut().zip(sizes) {
-                    if size >= 1. && size != UNMEASURED {
-                        child.size = match child.size {
-                            Extent::Px(_) => Extent::Px(size),
-                            Extent::Fr(_) => Extent::Fr(size),
-                        };
-                    }
-                }
-            }
-            for (i, child) in children.iter_mut().enumerate() {
-                take_sizes(&mut child.node, &format!("{path}.{i}"), held);
-            }
-        }
     }
 }
 
@@ -621,7 +597,7 @@ impl Zoom {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::{Component, focus};
+    use crate::views::{Component, Extent, focus};
 
     /// Where the Focus view's panes sit in a 1440 x 868 view, with the
     /// middle column's split holding `middle`, if anything.

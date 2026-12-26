@@ -146,12 +146,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32; 2]) -> Fra
         Some(room) => posts::room_body(s, PANE, room, body_height, Some(&opened.request)),
         None => {
             let feed = s.data.room_feed(&opened.request.room);
-            match rules::unreadable(
-                &s.data.rooms,
-                false,
-                feed,
-                s.data.room_feed_refused(&opened.request.room),
-            ) {
+            match rules::unreadable(&s.data.rooms, false, feed) {
                 Some(note) => unreadable(s, note, opened.request.fallback.as_deref()),
                 None => unreadable(s, alfonso_core::panes::room::READING, None),
             }
@@ -223,19 +218,19 @@ pub(crate) fn unreadable(s: &App, note: &str, fallback: Option<&str>) -> El {
                 .fill(p.sheet)
                 .border(1., p.rule)
                 .border_layout()
-                .child(
-                    Markdown::new(text.to_owned())
+                .child({
+                    let markdown = Markdown::new(text.to_owned())
                         .html_as_text(true)
-                        .link_menu(false)
                         .style(crate::ui::markdown_style(s))
                         .selectable(true)
                         .tasks_read_only()
-                        .wrap_anywhere(true)
-                        .on_link_tx(|s: &mut App, href, tx| {
-                            crate::panes::document::open_link(s, href, None, None, tx);
-                        })
-                        .build(&s.kit),
-                )
+                        .wrap_anywhere(true);
+                    let open = |s: &mut App, href: &str, tx: &mut Tx| {
+                        let origin = Default::default();
+                        crate::panes::document::open_link(s, href, origin, None, tx);
+                    };
+                    crate::ui::links::linked_alone(s, markdown, text, None, open).build(&s.kit)
+                })
         }))
 }
 

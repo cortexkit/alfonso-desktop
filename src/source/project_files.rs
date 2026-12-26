@@ -150,8 +150,8 @@ pub(crate) struct Saved {
     latest: Option<SourcesRead>,
     /// Whether that read is still on its way.
     out: bool,
-    /// What the latest read that answered gave: its pairs, or the kind of
-    /// its failure. `None` until one answered.
+    /// The pairs the last good read gave or, while none was good, the kind of
+    /// the latest one's failure. `None` until one answered.
     answer: Option<Result<Vec<SavedPair>, Class>>,
     /// A read asked before this poll can't stand for the pairs now: a write
     /// into one of the computer's folders settled since, or the person
@@ -160,8 +160,8 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
-    /// The pairs the latest answered read gave; none until one answered, or
-    /// when it failed.
+    /// The pairs the last good read gave. A later read that fails leaves
+    /// them: it doesn't say that they changed.
     pub(crate) fn pairs(&self) -> Option<&[SavedPair]> {
         match &self.answer {
             Some(Ok(pairs)) => Some(pairs),
@@ -169,7 +169,7 @@ impl Saved {
         }
     }
 
-    /// Why the latest answered read failed, when it did.
+    /// Why the latest answered read failed, while none was good.
     pub(crate) fn failed(&self) -> Option<Class> {
         match &self.answer {
             Some(Err(class)) => Some(*class),
@@ -346,7 +346,10 @@ impl Held {
             saved.latest = None;
             return true;
         }
-        saved.answer = Some(project_files::pairs(result).map_err(|failure| Class::of(&failure)));
+        let answer = project_files::pairs(result).map_err(|failure| Class::of(&failure));
+        if answer.is_ok() || saved.pairs().is_none() {
+            saved.answer = Some(answer);
+        }
         true
     }
 

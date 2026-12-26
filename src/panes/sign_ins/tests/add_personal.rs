@@ -877,6 +877,27 @@ fn cancelling_goes_through_the_gate_and_leaving_lets_the_sign_in_go() {
     assert!(opened_pages(&rt).is_empty());
 }
 
+/// Once its page was opened, closing the dialog puts the sign-in away: above
+/// the list it says what it says in the dialog, and takes no pasted address.
+#[test]
+fn one_in_the_browser_goes_on_without_the_dialog() {
+    let mut rt = window();
+    let opening = open_setup(&mut rt);
+    fill(&mut rt, opening);
+    press(&mut rt, setup::CONTINUE);
+    answer(&mut rt, last_start(), &recorded()["reply"]["body"]);
+    press(&mut rt, session::PAGE);
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, "Escape closed the dialog", |rt| !shown(rt));
+    rt.frame(0.);
+    assert!(phase(&rt).is_some());
+    assert_eq!(writes(), [WriteKind::Start]);
+    assert!(shows(&rt, personal::BROWSER_STEP));
+    assert!(rect_of(&rt, session::SECRET).is_none());
+    press(&mut rt, session::CLOSE);
+    assert_eq!(writes(), [WriteKind::Start, WriteKind::Cancel]);
+}
+
 /// Slack's first sign-in is made from Catalog: Add says so in place of
 /// Continue, which stays off, and neither Continue nor Return sends or
 /// opens anything.

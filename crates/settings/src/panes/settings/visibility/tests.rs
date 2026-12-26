@@ -6,9 +6,7 @@ use crate::input::Keys;
 use crate::panes::settings::levels::{Half, Reads, test_data};
 use crate::panes::settings::review::test_plans::{Synthetic, row};
 use crate::panes::settings::review::{LevelReview, Owner, PlanAnswer, Waiting};
-use crate::panes::settings::{
-    MODULES_HEADING, foot, form_sections, setting_count, step_nav, validation,
-};
+use crate::panes::settings::{MODULES_HEADING, foot, form_sections, step_nav, validation};
 use crate::wire::settings::{EditAction, Level, decode_modules, decode_schema};
 
 const HERE: Owner = Owner(1);
@@ -105,12 +103,11 @@ fn visibility_matches_components_and_module_ids_not_titles_or_prefixes() {
 }
 
 #[test]
-fn visibility_projects_before_grouping_and_counts_without_rewriting_the_schema() {
+fn visibility_projects_before_grouping_without_rewriting_the_schema() {
     let state = fixture();
     let original = state.schemas["aft"].as_ref().unwrap();
     let hidden = Visibility::default();
     let visible = hidden.schema(original).unwrap();
-    assert_eq!(setting_count(&visible), "2 settings");
     assert_eq!(
         form_sections(&visible.fields)
             .iter()
@@ -125,7 +122,11 @@ fn visibility_projects_before_grouping_and_counts_without_rewriting_the_schema()
         "the module still supplies its default"
     );
     let restored = Visibility::new(true).schema(original).unwrap();
-    assert_eq!(setting_count(&restored), "4 settings");
+    let rows: usize = form_sections(&restored.fields)
+        .iter()
+        .map(|section| section.fields.len())
+        .sum();
+    assert_eq!(rows, 4, "both hidden settings are back");
     assert!(editing::known_field(&restored, LIMIT).is_some());
     assert_eq!(visible.schema_digest, restored.schema_digest);
     assert_eq!(visible.raw, restored.raw);

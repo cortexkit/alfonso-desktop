@@ -13,7 +13,7 @@ use super::{
     number, send, surface, words,
 };
 use crate::icons;
-use crate::panes::ask_dialog::{Dialog, Opened, SERIF, replaced, vault_home::Read};
+use crate::panes::ask_dialog::{Dialog, Opened, SERIF, replaced, sight, vault_home::Read};
 use crate::source::approval_key::owner::{Seat, Surface};
 use crate::state::{App, InWindow, WindowId, now_ms};
 use crate::ui::scale::{CLEAR, S4, S6, S10};
@@ -129,13 +129,11 @@ fn paired_choices(s: &App, which: WindowId, record: &Card) -> Option<Vec<Choice>
     use alfonso_core::panes::approval_key::CardStage;
     let paired = paired(s, which, record)?;
     let statement = access::access(record.vault.as_ref());
-    // The request must still wait there, and the Allow signed here must
-    // carry a time before its end.
+    // The signed envelope is dated on the filing computer, where the
+    // request must still be open.
     let clock = s.data.approvals.clock_of(&record.id);
-    let latest = clock
-        .their_time(s.model.now)
-        .max(clock.issued_at(s.model.now));
-    let allow = statement.is_some_and(|statement| statement.expires_at_ms > latest)
+    let allow = statement
+        .is_some_and(|statement| statement.expires_at_ms > clock.their_time(s.model.now))
         && record
             .options
             .iter()
@@ -275,6 +273,9 @@ pub(in crate::panes::ask_dialog) fn pressed(s: &mut App, index: usize, press: Pr
     let Some(&choice) = choices(s, which, opened, record, false).get(index) else {
         return;
     };
+    if !matches!(choice, Choice::Decline | Choice::SetUp) && !sight::whole(s, which, opened) {
+        return;
+    }
     let control = send::option_key(index);
     let when = now_ms().max(s.model.now);
     let when = opened.card_clock(s).their_time(when);
@@ -441,7 +442,7 @@ pub(super) fn draw(
                                 .min_w(0.)
                                 .items_start()
                                 .gap(9.)
-                                .child(words(s, "·", BODY, p.ink_4))
+                                .child(words(s, "·", BODY, p.faint_words()))
                                 .child(
                                     styled(s, opened, CodeSlot::Grant(index), line, BODY, p.ink)
                                         .grow(1.),
@@ -516,7 +517,16 @@ pub(super) fn draw(
         let standing = (!gone)
             .then(|| paired_line(s, s.id(), record, notice.is_some()))
             .flatten();
+        let vault_note = s.data.approval_keys.vault_notes.contains_key(&record.id);
         let notice = match standing {
+            Some((line, true)) if vault_note => {
+                // A held vault's line quotes its clear command in backticks;
+                // style and offer it for copying as the Computers row does.
+                let selectable = !s.windows.get(s.id()).gate.looks_only();
+                Some(crate::ui::refusal_text(&line, selectable, |plain| {
+                    words(s, plain, SMALL, p.danger)
+                }))
+            }
             Some((line, true)) => Some(words(s, &line, SMALL, p.danger)),
             Some((line, false)) if notice.is_none() || paired_summary(s, s.id(), record) => {
                 Some(words(s, &line, SMALL, p.ink_2))
@@ -665,26 +675,7 @@ fn fact(s: &App, glyph: &'static rune::Icon, line: &str) -> El {
 
 pub(super) fn computer_name(s: &App, member: &str) -> Option<String> {
     let id = member.strip_prefix("fed-computer:")?;
-    let computers = &s.data.computers;
-    if let Some(name) = computers.inventory.as_ref().and_then(|inventory| {
-        inventory
-            .devices
-            .iter()
-            .find(|device| device.fingerprint == id && device.class == "computer")?
-            .name
-            .clone()
-    }) {
-        return Some(name);
-    }
-    computers
-        .read
-        .as_ref()?
-        .as_ref()
-        .ok()?
-        .devices
-        .iter()
-        .find(|device| device.fingerprint == id && device.state == "paired")
-        .map(|device| device.name.clone())
+    s.data.computer_label(id).map(str::to_owned)
 }
 
 fn button(s: &InWindow, opened: &Opened, record: &Card, choice: Choice, index: usize) -> El {
@@ -697,6 +688,14 @@ fn button(s: &InWindow, opened: &Opened, record: &Card, choice: Choice, index: u
         && (choice != Choice::Approve
             || face.is_some()
             || opened.vault_check_ready(&s.panes.ask_dialog, s.model.now));
+    // Whatever allows the request waits until the end of the card was in
+    // sight. Setting approvals up allows nothing yet.
+    let unread =
+        enabled && !matches!(choice, Choice::Decline | Choice::SetUp) && opened.sight.waits();
+    if unread {
+        opened.sight.waits_at(index);
+    }
+    let enabled = enabled && !unread;
     let this_answer = sending
         && opened.approval_sending.is_some_and(|(at, round)| {
             round == record.round
@@ -742,7 +741,7 @@ fn button(s: &InWindow, opened: &Opened, record: &Card, choice: Choice, index: u
     let button = row()
         .key(send::option_key(index))
         .role("button")
-        .label(a11y)
+        .label(a11y.clone())
         .focusable(enabled)
         // Return on the focused answer answers as its number key does.
         .press_on_return()
@@ -780,6 +779,8 @@ fn button(s: &InWindow, opened: &Opened, record: &Card, choice: Choice, index: u
         .on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx));
     if enabled || this_answer {
         button
+    } else if unread {
+        sight::quiet(button, &a11y).opacity(0.4)
     } else {
         button.opacity(0.4)
     }

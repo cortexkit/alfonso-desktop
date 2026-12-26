@@ -210,7 +210,7 @@ fn a_dimension_pick_closes_the_menu_and_asks_once_for_the_new_pair() {
 #[test]
 fn plans_asks_for_both_reads_until_due_and_never_while_hidden() {
     let (shown, hidden) = visibility();
-    let mut held = Analytics::default();
+    let mut held = Analytics::this_computer();
     held.tab = Tab::Plans;
     let at = Local::now();
     let clock = Instant::now();

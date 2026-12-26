@@ -31,10 +31,17 @@ fn simulation(change: impl FnOnce(&mut Value)) -> Value {
     reply
 }
 
-/// The one job asked about, with its whole body.
+/// The one job that was asked about since the last look. A value that was just
+/// moved is asked about once it stands still, by the real clock.
 #[track_caller]
 fn job(rt: &mut Runtime<App>) -> (WindowId, u64, Value) {
+    let began = std::time::Instant::now();
     let mut jobs = sent(rt).jobs;
+    while jobs.is_empty() && began.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.frame(0.02);
+        jobs = sent(rt).jobs;
+    }
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     jobs.remove(0)
 }
@@ -184,6 +191,7 @@ fn a_job_is_tried_at_the_served_judgment_with_the_draft() {
         "A job of difficulty 80 goes to GPT-6.2 Sol (OpenAI)"
     ));
     simulated(&mut rt, window, number, Ok(simulation(|_| {})));
+    rt.update(|s, _| wire::rested(s));
     asked["iq"] = json!(100);
     let (_, number, body) = job(&mut rt);
     assert_eq!(body, asked, "the newest value wins");

@@ -11,10 +11,11 @@ use super::{
     ConfirmationFacts, Current, Intent, Refusal, Rules,
     checks::{ChoiceFacts, OpenFacts},
     slots::State,
+    under_way::Parts,
 };
 use crate::{
     gate::Gate,
-    signable::{Single, Unsigned},
+    signable::{Signable, Single, Unsigned},
     wire::{Op, paired_approval::local::LocalPlan, vault_cards::secret_approve_request},
 };
 
@@ -205,25 +206,50 @@ impl AnswerRequest {
     /// its vault asks the person itself about the unsigned envelope.
     fn asks_vault(reservation: Reservation, issued_at_ms: i64) -> Option<Self> {
         let review = &reservation.choice.allow()?.review;
-        let params = Self::choice(&reservation.facts, review.allow_choice());
+        let (vault, params) = Self::unsigned_params(&reservation.facts, review, issued_at_ms)?;
+        Some(Self {
+            reservation,
+            vault,
+            params,
+        })
+    }
+
+    /// What [`Self::asks_vault`] sends for `review`.
+    pub(super) fn unsigned_params(
+        facts: &OpenFacts,
+        review: &Signable,
+        issued_at_ms: i64,
+    ) -> Option<Parts> {
+        let params = Self::choice(facts, review.allow_choice());
         let envelope = review.unsigned_envelope(issued_at_ms)?;
-        let request = secret_approve_request(&envelope, &reservation.facts.key.id).ok()?;
+        let request = secret_approve_request(&envelope, &facts.key.id).ok()?;
         let vault = VaultParams {
             op: request.op,
             params: request.params,
             requests: review.vault_requests(),
         };
-        Some(Self {
-            reservation,
-            vault: Some(vault),
-            params,
-        })
+        Some((Some(vault), params))
     }
 
     /// The answer that allows the whole card with its one signature.
     fn allows(reservation: Reservation, unsigned: Unsigned, signature: &[u8]) -> Self {
         let review = &reservation.choice.allow().expect("only Allow signs").review;
-        let mut params = Self::choice(&reservation.facts, review.allow_choice());
+        let (vault, params) = Self::signed_params(&reservation.facts, review, unsigned, signature);
+        Self {
+            reservation,
+            vault,
+            params,
+        }
+    }
+
+    /// What [`Self::allows`] sends for `review`.
+    pub(super) fn signed_params(
+        facts: &OpenFacts,
+        review: &Signable,
+        unsigned: Unsigned,
+        signature: &[u8],
+    ) -> Parts {
+        let mut params = Self::choice(facts, review.allow_choice());
         let Unsigned {
             fingerprint,
             digests,
@@ -259,11 +285,7 @@ impl AnswerRequest {
             // The vault alone takes this signature.
             (None, Single::Vault) => {}
         }
-        Self {
-            reservation,
-            vault,
-            params,
-        }
+        (vault, params)
     }
 
     fn choice(facts: &OpenFacts, choice: &str) -> Value {
@@ -352,15 +374,15 @@ impl Rules {
         let Some(allow) = reservation.choice.allow() else {
             return Ok(Started::Ready(AnswerRequest::declines(reservation)));
         };
-        let issued_at_ms = current.issued_at(&reservation.facts.key.id);
+        let envelope_issued_at_ms = current.vault_issued_at(&reservation.facts.key.id);
         if allow.binding.is_none() {
-            return AnswerRequest::asks_vault(reservation, issued_at_ms)
+            return AnswerRequest::asks_vault(reservation, envelope_issued_at_ms)
                 .map(Started::Ready)
                 .ok_or(Refusal::Unavailable);
         }
         let unsigned = allow
             .review
-            .unsigned(allow.key(), issued_at_ms)
+            .unsigned(allow.key(), envelope_issued_at_ms)
             .ok_or(Refusal::Unavailable)?;
         Ok(Started::Sign(SigningJob {
             reservation,

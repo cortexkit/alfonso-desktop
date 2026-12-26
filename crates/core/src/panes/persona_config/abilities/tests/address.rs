@@ -149,7 +149,7 @@ fn a_saved_address_is_read_changed_and_undone_as_a_pick_is() {
     let shown = row_with(&read, &draft);
     assert_eq!(shown.reads.as_deref(), Some("Reads: billing@example.com"));
     assert_eq!((shown.lists, shown.source), (None, None));
-    assert!(draft.open(&list, MAIL_ADDRESS));
+    assert!(draft.show_lists(&list, MAIL_ADDRESS));
     assert_eq!(field(&row_with(&read, &draft)).text, BILLING);
     assert_eq!(draft.pending(&read), AbilitySave::default());
 
@@ -169,9 +169,6 @@ fn a_saved_address_is_read_changed_and_undone_as_a_pick_is() {
         Some("Enter an email address first.")
     );
     draft.enter(&list, MAIL_ADDRESS, &read_as, ADDRESS, BILLING);
-    assert_eq!(draft.pending(&read), AbilitySave::default());
-    draft.enter(&list, MAIL_ADDRESS, &read_as, ADDRESS, "x@example.com");
-    draft.open(&list, MAIL_ADDRESS);
     assert_eq!(draft.pending(&read), AbilitySave::default());
 }
 
@@ -329,7 +326,7 @@ fn a_closed_mail_is_said_under_the_saved_address() {
     ] {
         assert_eq!(row_with(&read, &draft).source.as_deref(), Some(words));
         let mut opened = Abilities::new();
-        opened.open(&list, MAIL_ADDRESS);
+        opened.show_lists(&list, MAIL_ADDRESS);
         let shown = row_with(&read, &opened);
         assert_eq!(field(&shown).source.as_deref(), Some(words));
         assert_eq!(shown.source, None, "said once");

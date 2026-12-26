@@ -105,6 +105,23 @@ pub(super) fn follow(recovering: &mut BTreeMap<Slot, Recovery>, found: &Found, a
     );
 }
 
+/// Follows each answer from before the app started whose card is served again
+/// unchanged, as one whose delivery isn't finished: every window that shows
+/// the card offers Check again for it.
+pub(super) fn take_back(driver: &mut Driver, current: &Current<'_, Zone>) {
+    for slot in driver.rules.take_back(current) {
+        if let Some(card) = current.approvals.cards.get(&slot.1) {
+            let recovery = Recovery {
+                attempt: next_number(),
+                card: card.clone(),
+                read: None,
+                round: None,
+            };
+            driver.recovering.insert(slot, recovery);
+        }
+    }
+}
+
 /// Finishes each card read that came back, with the owners in `owners` as
 /// they are now, starts the one read each newly uncertain answer gets by
 /// itself, and lets go of every answer whose slot no longer leaves it in
@@ -136,9 +153,8 @@ pub(super) fn reads(
         {
             continue;
         }
-        // At most once for each uncertain answer. With the route the answer
-        // went over gone, the rules use the read up without sending it, and
-        // the answer is unconfirmed from here on.
+        // At most once for each uncertain answer. While its computer isn't
+        // connected nothing is sent and the read stays due.
         if let Some(read) = driver
             .rules
             .begin_automatic_status(owners, now, &slot.0, &slot.1)
@@ -163,7 +179,9 @@ pub(super) fn reads(
                 true
             }
             Some(SlotPhase::Unconfirmed | SlotPhase::Unfinished) => {
-                if recovery.read.is_some() {
+                // Check again isn't offered where its press could read
+                // nothing.
+                if recovery.read.is_some() || !rules.status_reaches(owners, &slot.0, &slot.1) {
                     recovery.round = None;
                 } else if recovery.round.is_none() {
                     recovery.round = Some(next_number());
@@ -178,8 +196,8 @@ pub(super) fn reads(
 }
 
 /// Works out which windows offer Check again: each whose review shows the
-/// very card of an unconfirmed answer with no read under way. A window
-/// keeps the number its offer was drawn under until the answer becomes
+/// very card of an unconfirmed answer with no read under way, while a read
+/// could go out. A window keeps the number its offer was drawn under until the answer becomes
 /// unconfirmed anew, or that window's dialog was opened, covered or left
 /// again since.
 pub(super) fn offer(driver: &mut Driver) {
@@ -228,7 +246,7 @@ pub(super) fn offer(driver: &mut Driver) {
 }
 
 /// What the review held in `window` draws, with Check again where that
-/// window offers it, and "Checking" while a read Check again asked for is
+/// window offers it, and "Checking" exactly while a read for its answer is
 /// under way, which the rules' phase alone doesn't say.
 ///
 /// The slot is the filing computer's and the id's, so a request filed anew
@@ -247,9 +265,15 @@ pub(super) fn dressed(mut drawn: Drawn, window: u64, held: &Held, driver: &Drive
         drawn.check_again = None;
         return drawn;
     }
-    let reading = recovery.is_some_and(|recovery| recovery.read.is_some());
-    if reading && drawn.status == Some(Status::Unconfirmed) {
-        drawn.status = Some(Status::Checking);
+    match recovery.map(|recovery| recovery.read.is_some()) {
+        Some(true) if drawn.status == Some(Status::Unconfirmed) => {
+            drawn.status = Some(Status::Checking);
+        }
+        // The read is still due: the card's computer isn't connected.
+        Some(false) if drawn.status == Some(Status::Checking) => {
+            drawn.status = Some(Status::Unconfirmed);
+        }
+        _ => {}
     }
     drawn.check_again = driver.offers.get(&window).map(|offer| offer.control);
     drawn
@@ -293,12 +317,13 @@ fn offered(s: &App, which: WindowId, press: Press, control: &CheckAgain) -> bool
 }
 
 /// A press of Check again drawn as `control` in the window `which`: one
-/// more card read for its unconfirmed answer, over the route that answer
-/// went on. Where the vault may have granted and Approvals was told nothing,
-/// it instead sends the very bytes of that delivery again: the vault answers
-/// them as it did before, and then the answer goes. With that route gone
-/// nothing is sent and the answer stays unconfirmed. While the read is under
-/// way no window offers Check again.
+/// more card read for its unconfirmed answer, over the connection there is
+/// now to the computer that answer went to. Where the vault may have granted
+/// and Approvals was told nothing, it instead sends the very bytes of that
+/// delivery again: the vault answers them as it did before, and then the
+/// answer goes. With that computer gone since the button was drawn nothing is
+/// sent and the answer stays unconfirmed. While the read is under way no
+/// window offers Check again.
 pub(crate) fn check_again(s: &mut App, which: WindowId, press: Press, control: CheckAgain) {
     if !offered(s, which, press, &control) {
         return;

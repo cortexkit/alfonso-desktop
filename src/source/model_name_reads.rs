@@ -25,27 +25,22 @@ pub(super) struct Reads {
 
 impl Data {
     /// The same inputs serve the catalog request and the line it names.
-    pub(crate) fn chat_model_inputs(
-        &self,
-        agent: &str,
-    ) -> (Option<&Selection>, Option<&NextModel>) {
+    pub(crate) fn chat_model_inputs(&self, agent: &str) -> (Option<&Selection>, Option<NextModel>) {
         let hosted = self
             .details_of(agent)
             .and_then(|details| details.head.as_ref())
             .map(|(_, selection)| selection);
         let reader = self
             .chat_of(agent)
-            .and_then(|key| self.transcript(&key))
-            .and_then(|chat| chat.model.as_ref());
+            .and_then(|key| self.chat_now(&key)?.model.clone());
         (hosted, reader)
     }
 
     /// The fallback round in force on `agent`'s chat, as its session's facts
     /// last said, whatever plan it stands in for.
-    pub(crate) fn chat_fallback_round(&self, agent: &str) -> Option<&FallbackRound> {
+    pub(crate) fn chat_fallback_round(&self, agent: &str) -> Option<FallbackRound> {
         self.chat_of(agent)
-            .and_then(|key| self.transcript(&key))
-            .and_then(|chat| chat.fallback.as_ref())
+            .and_then(|key| self.chat_now(&key)?.fallback.clone())
     }
 
     pub(crate) fn begin_model_names(
@@ -88,11 +83,14 @@ pub(crate) fn wanted(s: &App, which: impl Which) -> Vec<String> {
         };
         if let Some(row) = s.agent(agent) {
             let (hosted, reader) = s.data.chat_model_inputs(agent);
+            let reader = reader.as_ref();
             ids.extend(model_dialog::chat_model_id(hosted, reader, &row.model));
             // While another model answers for the plan's, the line names it
             // and its explanation names the plan's model.
             let round = s.data.chat_fallback_round(agent);
-            if let Some(round) = model_dialog::shown_round(hosted, reader, &row.model, round) {
+            if let Some(round) =
+                model_dialog::shown_round(hosted, reader, &row.model, round.as_ref())
+            {
                 for id in [&round.answered, &round.requested] {
                     if !ids.contains(id) {
                         ids.push(id.clone());

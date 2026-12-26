@@ -3,7 +3,9 @@
 
 use std::time::Instant;
 
-use alfonso_core::panes::catalog::update::service::{DiscoveryStamp, Freshness, Projection};
+use alfonso_core::panes::catalog::update::service::{
+    Coverage, DiscoveryStamp, Freshness, Projection,
+};
 use alfonso_core::panes::catalog::update_schedule::{ReadDisposition, Schedule, Section, Ticket};
 use alfonso_core::wire::Op;
 use alfonso_core::wire::projects::kinds::{self, Answer, Installed};
@@ -20,6 +22,10 @@ pub(super) struct Driver {
     accepted_read: u64,
     projection: Option<Projection>,
     projection_current: bool,
+    /// The last projection whose offers were current, as it was read then.
+    /// It stays drawn while the offers are read again, which happens with
+    /// every check and every change to what is installed.
+    drawn: Option<Projection>,
     polled_at: Option<Instant>,
     /// The offers a test or a picture shows in place of the service's, as
     /// neither runs the service's check. The live check never reads or
@@ -109,6 +115,7 @@ impl Driver {
                 };
                 self.projection = snapshot.map(|one| Projection::from_read(one, stamp, freshness));
                 self.projection_current = choices_current;
+                self.draw_current(self.projection.clone());
             }
         }
         disposition
@@ -116,6 +123,19 @@ impl Driver {
 
     pub(super) fn projection(&self) -> Option<&Projection> {
         self.projection.as_ref()
+    }
+
+    /// Remembers `projection` as the one to draw, if its offers are current.
+    pub(super) fn draw_current(&mut self, projection: Option<Projection>) {
+        if let Some(projection) = projection
+            && projection.coverage() != Coverage::Unknown
+        {
+            self.drawn = Some(projection);
+        }
+    }
+
+    pub(super) fn drawn(&self) -> Option<&Projection> {
+        self.drawn.as_ref()
     }
 
     pub(super) fn stand_in(&self) -> Option<&Projection> {

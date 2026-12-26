@@ -808,7 +808,7 @@ impl State {
     }
 
     fn held_elsewhere(&self) -> bool {
-        self.panel().is_some()
+        self.sign_in_open()
             || self.personal_start_pending()
             || self
                 .creation()
@@ -1095,6 +1095,7 @@ impl State {
             media,
         });
         let id = self.next_id();
+        self.let_go_of_failure();
         let form = self.flows.form.as_mut()?;
         form.name = name;
         form.media = media;

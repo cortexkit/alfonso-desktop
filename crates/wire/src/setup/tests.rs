@@ -6,6 +6,7 @@ use crate::doctor::Completion;
 
 mod first_install;
 mod later_members;
+mod service_0_25_37;
 
 const SAMPLES: [(&str, &str); 27] = [
     ("bad-args", fixture!("ck-setup-stream-v1/bad-args.jsonl")),
@@ -156,6 +157,12 @@ fn setup_reads_every_line_of_the_v1_7_samples() {
     assert_whole_folder_reads("ck-setup-stream-v1", 48);
 }
 
+/// The recordings of CortexKit service 0.25.37 read whole too.
+#[test]
+fn setup_reads_every_line_of_the_0_25_37_samples() {
+    assert_whole_folder_reads("ck-setup-stream-v1-0.25.37-pretag", 62);
+}
+
 /// An older `ck` stays installed on a computer until it is updated, and the app
 /// can run that installed `ck` for setup. Its v1.1 streams still read whole.
 #[test]
@@ -249,6 +256,8 @@ fn setup_stream_reads_each_event_as_the_contract_defines_it() {
             text: "downloading".into(),
             done_bytes: None,
             total_bytes: None,
+            reason: None,
+            command: None,
         })
     );
     // A finished part carries no byte counts at all.
@@ -260,6 +269,8 @@ fn setup_stream_reads_each_event_as_the_contract_defines_it() {
             text: "installed, running".into(),
             done_bytes: None,
             total_bytes: None,
+            reason: None,
+            command: None,
         })
     );
     assert_eq!(
@@ -597,6 +608,258 @@ fn only_a_first_install_runs_the_packed_ck_and_no_other_setup_bootstraps() {
         command(false, Entry::RunAgain, None),
         (Ck::Installed, argv(&["setup", "--stream"]))
     );
+}
+
+#[test]
+fn operator_prompt_entry_runs_only_that_part_with_the_installed_ck() {
+    let argv = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        args(Entry::OperatorPrompt, None),
+        argv(&["setup", "operator-prompt", "--stream"])
+    );
+    assert_eq!(Entry::OperatorPrompt.name(), "operator_prompt");
+    // Even inside Alfonso Setup this part belongs to the CortexKit already
+    // installed, never to the packed `ck`.
+    for setup_program in [true, false] {
+        assert_eq!(
+            command(setup_program, Entry::OperatorPrompt, None),
+            (
+                Ck::Installed,
+                argv(&["setup", "operator-prompt", "--stream"])
+            )
+        );
+    }
+}
+
+// All five standalone `ck setup operator-prompt --stream` recordings from the
+// pinned 0.25.39-pretag set (`fixtures/ck-setup-stream-v1-0.25.39-pretag/`),
+// read through the app's own line reader (`decode_line`) and `SetupState`.
+const ALONE_CASES: &[(&str, &str, PartState, &str, bool)] = &[
+    (
+        "operator-prompt-alone-done",
+        "done",
+        PartState::Done,
+        "CortexKit can ask whether it's you.",
+        true,
+    ),
+    (
+        "operator-prompt-alone-limited",
+        "limited",
+        PartState::Limited,
+        "Linux didn't allow it, so nobody can confirm anything on this computer yet. CortexKit itself works.",
+        true,
+    ),
+    (
+        "operator-prompt-alone-needs-administrator",
+        "needs-administrator",
+        PartState::Limited,
+        "Only an administrator of this computer can allow this. Ask one to do it.",
+        true,
+    ),
+    (
+        "operator-prompt-alone-not-now",
+        "not_now",
+        PartState::NotNow,
+        "Not set up yet.",
+        true,
+    ),
+    (
+        "operator-prompt-alone-nothing-missing",
+        "nothing-missing",
+        PartState::Done,
+        "Everything is set up here already.",
+        false,
+    ),
+];
+
+fn alone_lines(name: &str) -> Vec<String> {
+    let text = match name {
+        "operator-prompt-alone-done" => {
+            fixture!("ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-done.jsonl")
+        }
+        "operator-prompt-alone-limited" => {
+            fixture!("ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-limited.jsonl")
+        }
+        "operator-prompt-alone-needs-administrator" => fixture!(
+            "ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-needs-administrator.jsonl"
+        ),
+        "operator-prompt-alone-not-now" => {
+            fixture!("ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-not-now.jsonl")
+        }
+        "operator-prompt-alone-nothing-missing" => fixture!(
+            "ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-nothing-missing.jsonl"
+        ),
+        _ => unreachable!("unknown standalone sample {name}"),
+    };
+    text.lines().map(str::to_owned).collect()
+}
+
+fn replay_alone(lines: &[String]) -> SetupState {
+    let mut state = SetupState::default();
+    for (i, line) in lines.iter().enumerate() {
+        let decoded = decode_line(line.as_bytes()).unwrap();
+        assert!(!matches!(decoded.event, Event::Unknown { .. }));
+        assert!(
+            decoded.unreadable_fields.is_empty(),
+            "line {i}: unread fields {:?}",
+            decoded.unreadable_fields
+        );
+        state.apply(Ok(decoded));
+    }
+    state
+}
+
+#[test]
+fn all_five_standalone_0_25_39_samples_read_through_the_reader() {
+    for (name, label, part_state, text, asks) in ALONE_CASES {
+        let lines = alone_lines(name);
+        let mut state = SetupState::default();
+        for (i, line) in lines.iter().enumerate() {
+            let decoded = decode_line(line.as_bytes()).unwrap();
+            assert!(
+                !matches!(decoded.event, Event::Unknown { .. }),
+                "{label}: unknown event"
+            );
+            assert!(
+                decoded.unreadable_fields.is_empty(),
+                "{label}: unread fields {:?}",
+                decoded.unreadable_fields
+            );
+            state.apply(Ok(decoded));
+            if i == 2 {
+                assert_eq!(
+                    matches!(state.open(), Some(Open::Question(q)) if q.kind == QuestionKind::OperatorPrompt),
+                    *asks,
+                    "{label}: question open after plan"
+                );
+            }
+        }
+        assert_eq!(state.parts.len(), 1, "{label}");
+        assert_eq!(
+            state.plan.as_ref().map(|p| p.parts.len()),
+            Some(1),
+            "{label}"
+        );
+        assert_eq!(state.parts[0].plan.component, "operator_prompt", "{label}");
+        assert_eq!(state.parts[0].state, Some(part_state.clone()), "{label}");
+        assert_eq!(state.parts[0].text.as_deref(), Some(*text), "{label}");
+        assert_eq!(state.outcome(), Some(Outcome::Finished), "{label}");
+        assert!(
+            matches!(state.run.completion, Completion::Ended { exit_code: 0, .. }),
+            "{label}: every part ending exits 0"
+        );
+        assert!(state.failed_part().is_none(), "{label}");
+        assert!(state.open().is_none() && state.prompt.is_none(), "{label}");
+        assert_eq!(state.last_seq(), lines.len() as u64, "{label}");
+        assert_eq!(
+            state.start.as_ref().map(|s| &s.mode),
+            Some(&Mode::OperatorPrompt),
+            "{label}"
+        );
+        assert_eq!(
+            state.parts[0].reason.as_deref(),
+            if *part_state == PartState::Limited && *label == "needs-administrator" {
+                Some("needs_administrator")
+            } else {
+                None
+            },
+            "{label}: only needs-administrator carries reason"
+        );
+        assert_eq!(
+            state.parts[0].command.is_some(),
+            *label == "needs-administrator",
+            "{label}: only needs-administrator carries command"
+        );
+    }
+}
+
+#[test]
+fn needs_administrator_command_keeps_its_exact_lines_and_absent_command_is_none() {
+    let raw = fixture!(
+        "ck-setup-stream-v1-0.25.39-pretag/operator-prompt-alone-needs-administrator.jsonl"
+    );
+    let lines: Vec<String> = raw.lines().map(str::to_owned).collect();
+    let state = replay_alone(&lines);
+    let part = &state.parts[0];
+    let command = part.command.as_deref().expect("command on part");
+    let line_count = command.split('\n').count();
+    assert!(
+        (10..=40).contains(&line_count),
+        "command has {line_count} lines, expected 10..=40"
+    );
+    assert_eq!(command.split('\n').next(), Some("sudo /bin/sh -c '"));
+    assert!(command.contains("\nEND_OF_RULE\nmv -f \"$rule.new.$$\" \"$rule\"\n"));
+    assert!(command.ends_with("\n'"));
+    assert_eq!(
+        part.text.as_deref(),
+        Some("Only an administrator of this computer can allow this. Ask one to do it.")
+    );
+    // Reader's string equals the producer JSON member verbatim, escapes resolved.
+    let raw_part: serde_json::Value = lines
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["type"] == "part" && v["state"] == "limited")
+        .unwrap();
+    assert_eq!(Some(command), raw_part["command"].as_str());
+    assert_eq!(raw_part["reason"].as_str(), Some("needs_administrator"));
+
+    // Missing `command` (and explicit null) still read as a clean `limited` part.
+    for variant in ["absent", "null"] {
+        let modified: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+                if v["type"] == "part" && v["state"] == "limited" {
+                    if variant == "absent" {
+                        v.as_object_mut().unwrap().remove("command");
+                    } else {
+                        v["command"] = serde_json::Value::Null;
+                    }
+                }
+                v.to_string()
+            })
+            .collect();
+        let state = replay_alone(&modified);
+        let part = &state.parts[0];
+        assert_eq!(part.state, Some(PartState::Limited), "{variant}");
+        assert_eq!(
+            part.reason.as_deref(),
+            Some("needs_administrator"),
+            "{variant}"
+        );
+        assert_eq!(part.command, None, "{variant}");
+        assert_eq!(
+            part.text.as_deref(),
+            Some("Only an administrator of this computer can allow this. Ask one to do it."),
+            "{variant}"
+        );
+        assert_eq!(state.outcome(), Some(Outcome::Finished), "{variant}");
+    }
+}
+
+/// Old `ck` refusing `--stream`: exit 2 with nothing on stdout is TooOld;
+/// a process ending with no `end` and not an old `ck` is `Unknown`.
+#[test]
+fn an_operator_prompt_alone_refusal_and_old_ck_follow_the_stream_rules() {
+    let lines = alone_lines("operator-prompt-alone-done");
+    let mut state = SetupState::default();
+    for line in &lines[..3] {
+        state.apply(decode_line(line.as_bytes()));
+    }
+    let id = match state.open() {
+        Some(Open::Question(q)) => q.id.clone(),
+        other => panic!("expected question, got {other:?}"),
+    };
+    assert!(state.answered(&id));
+    assert!(state.open().is_none());
+
+    let mut old = SetupState::default();
+    old.process_ended(Some(2));
+    assert_eq!(old.run.completion, Completion::TooOld);
+
+    let mut silent = SetupState::default();
+    silent.process_ended(Some(1));
+    assert!(matches!(silent.run.completion, Completion::Unknown { .. }));
 }
 
 fn line_json(input: &Input<'_>) -> serde_json::Value {

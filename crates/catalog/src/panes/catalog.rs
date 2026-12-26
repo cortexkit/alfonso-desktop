@@ -4,6 +4,7 @@
 //! (summaries, names) are plain text, drawn as given.
 
 use crate::panes::empty::Empty;
+use crate::phrases::{and_list, or_list};
 use crate::wire::cloud_catalog::browse::{AbilityFacts, Kind, Package, Plugin};
 use crate::wire::cloud_catalog::directory::Entry;
 use crate::wire::profile::Savviness;
@@ -11,6 +12,7 @@ use crate::wire::projects::kinds::{Answer, Installed, Kind as ProjectKind, Local
 use crate::wire::projects::review::PendingError;
 
 pub mod add_server;
+pub mod ask_for_access;
 pub mod in_use;
 pub mod install;
 pub mod local_only;
@@ -31,6 +33,14 @@ pub const SEARCH: &str = "Search the catalog";
 pub const READING: &str = "Reading the catalog\u{2026}";
 pub const OFFLINE: &str =
     "The catalog can\u{2019}t be reached right now. Everything installed keeps working.";
+/// In place of the person's own personas while they have never been read.
+pub const PERSONAS_UNREAD: &str = "Your own personas couldn\u{2019}t be read.";
+/// In place of the MCP servers, and under a server's Sign in again that can't
+/// be pressed, while the module that keeps them doesn't answer.
+pub const CONNECTIONS_OFFLINE: &str = concat!(
+    crate::module_name!(PLEXUS),
+    " can\u{2019}t be reached right now."
+);
 pub const TRY_AGAIN: &str = "Try again";
 pub const PICK: &str = "Pick a package to see it in full.";
 pub const MORE: &str = "More: the open MCP directory";
@@ -308,7 +318,7 @@ pub fn used(installed: &Installed) -> String {
         return "Installed".into();
     }
     let users: Vec<&str> = users.iter().map(String::as_str).collect();
-    format!("Used by {}", joined(&users, "and"))
+    format!("Used by {}", and_list(&users))
 }
 
 /// The last line of a package's row: its kind, then whether it is
@@ -430,16 +440,6 @@ fn system_words(platforms: &[String]) -> Vec<&'static str> {
         .collect()
 }
 
-/// `words` as one phrase, with `last` ("and", "or") before the last of
-/// them: "macOS, Windows and Linux".
-fn joined(words: &[&str], last: &str) -> String {
-    match words.split_last() {
-        None => String::new(),
-        Some((one, [])) => (*one).to_owned(),
-        Some((one, rest)) => format!("{} {last} {one}", rest.join(", ")),
-    }
-}
-
 /// The systems an ability works on, in the reader's words: "macOS only",
 /// "macOS and Linux", "macOS, Windows and Linux". Empty when it names none
 /// the app knows.
@@ -447,7 +447,7 @@ pub fn systems(platforms: &[String]) -> String {
     let words = system_words(platforms);
     match words.as_slice() {
         [one] => format!("{one} only"),
-        _ => joined(&words, "and"),
+        _ => and_list(&words),
     }
 }
 
@@ -543,8 +543,8 @@ fn elsewhere_on(facts: &AbilityFacts, system: &str) -> Option<String> {
     (!works_on(facts, system) && !words.is_empty()).then(|| {
         format!(
             "It works only on {}. Install it from a computer that runs {}.",
-            joined(&words, "and"),
-            joined(&words, "or")
+            and_list(&words),
+            or_list(&words)
         )
     })
 }
@@ -600,13 +600,7 @@ pub fn serves(package: &Package, kinds: Option<&[ProjectKind]>) -> Option<String
         .iter()
         .map(|domain| crate::wire::projects::kinds::kind_title(domain, kinds))
         .collect();
-    let (last, rest) = names.split_last()?;
-    let joined = if rest.is_empty() {
-        last.clone()
-    } else {
-        format!("{} and {last}", rest.join(", "))
-    };
-    Some(format!("{joined} projects"))
+    (!names.is_empty()).then(|| format!("{} projects", and_list(&names)))
 }
 
 /// What the side says of a directory entry's sign-in, for one that signs
@@ -714,7 +708,7 @@ pub mod approval {
     /// still needs approval: each Review… covers one computer, and the
     /// person confirms it here.
     pub const EACH_COMPUTER: &str =
-        "Each approval covers one computer. You can confirm it on this device.";
+        "Each approval covers one computer. You verify it\u{2019}s you on this device.";
 
     pub fn here_label(name: Option<&str>) -> String {
         match name {
@@ -769,11 +763,11 @@ pub mod approval {
     }
 
     /// The warning's body for a package not published by CortexKit: "The
-    /// publisher is @example. You’ll confirm on this device." Whichever
+    /// publisher is @example. This computer asks you to verify it’s you." Whichever
     /// computer the approval is for, the person confirms it on the device
     /// they review it on.
     pub fn not_ours_body(outside: &Outside, root: &str) -> String {
-        let confirm = "You\u{2019}ll confirm on this device.";
+        let confirm = "This computer asks you to verify it\u{2019}s you.";
         if outside.package == root {
             format!("The publisher is {}. {confirm}", outside.scope)
         } else {
@@ -810,16 +804,8 @@ pub mod approval {
 
         /// Its kind: "Persona".
         pub fn kind(&self) -> String {
-            capitalized(self.noun.word())
+            crate::phrases::capitalized(self.noun.word())
         }
-    }
-
-    fn capitalized(word: &str) -> String {
-        let mut letters = word.chars();
-        letters
-            .next()
-            .map(|first| first.to_uppercase().chain(letters).collect())
-            .unwrap_or_default()
     }
 
     /// One block of the review, in the order the dialog draws them.
@@ -1113,7 +1099,7 @@ pub mod approval {
                 .collect()
         }
 
-        const PUBLISHER: &str = "callout: Not published by CortexKit: The publisher is @example. You\u{2019}ll confirm on this device.";
+        const PUBLISHER: &str = "callout: Not published by CortexKit: The publisher is @example. This computer asks you to verify it\u{2019}s you.";
 
         /// The approved `review` picture: the persona needs no approval, its
         /// flow does, and the note covers that flow's version alone.
@@ -1218,7 +1204,7 @@ pub mod approval {
             let said = said(&layout(&shown, &[v1(SKILL)], words::THIS_COMPUTER));
             assert_eq!(
                 said[1],
-                "callout: Not published by CortexKit: The publisher is @example. You\u{2019}ll confirm on this device."
+                "callout: Not published by CortexKit: The publisher is @example. This computer asks you to verify it\u{2019}s you."
             );
             assert_eq!(said[2], "caption: Needs approval on this computer");
             assert_eq!(

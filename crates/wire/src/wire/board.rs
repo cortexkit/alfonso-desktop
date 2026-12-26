@@ -16,12 +16,12 @@ use serde_json::Value;
 
 use super::conn::Conn;
 use super::{Op, describe_core, full_read_options, retry_wait};
-use crate::model::{Item, ItemState, Lane, Wait, WaitEnd, WaitRoot};
+use crate::model::{Item, ItemState, Lane, Shared, Wait, WaitEnd, WaitRoot};
 
 /// Boards read so far, by the agent they belong to.
 #[derive(Default)]
 pub struct Boards {
-    pub by_agent: HashMap<String, Vec<Lane>>,
+    pub by_agent: HashMap<String, Shared<Vec<Lane>>>,
     /// Why an agent's board could not be read.
     pub failed: HashMap<String, String>,
     /// The version of each board held, for a re-check that costs no lanes
@@ -80,7 +80,7 @@ impl Boards {
                 self.failed.remove(&agent);
                 self.failures.remove(&agent);
                 self.versions.insert(agent.clone(), version);
-                self.by_agent.insert(agent, lanes);
+                self.by_agent.insert(agent, lanes.into());
                 None
             }
             Err(reason) => {
@@ -272,6 +272,9 @@ fn root(value: Value, lane: &str, id: &str) -> Option<WaitRoot> {
             kept: false,
         },
         ("peer", _, Some(agent)) => WaitEnd::Peer { agent },
+        // Nobody has to answer these, so the first step says enough. A board
+        // has many of them, and each is read again at every change.
+        ("work" | "flow" | "consult" | "external", ..) => return None,
         (kind, ..) => {
             crate::log_line!("board: item {lane}/{id}: passed over a chain's end of kind {kind}");
             return None;

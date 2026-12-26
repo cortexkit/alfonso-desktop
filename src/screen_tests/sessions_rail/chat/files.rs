@@ -61,25 +61,47 @@ pub(in super::super) fn put_recorded_picture(
     let (exact, edited) = (file.clone(), chat.clone());
     rig.rt.update(move |s, _| {
         let chats = &mut s.data.quick_sessions.chats;
-        chats.draft_mut(1, &edited).files = vec![exact];
+        chats.draft_mut(1, &edited).files.staged = vec![exact];
         chats.edited(1, &edited);
     });
     file
 }
 
-/// Drops the file at `path` on the chat's box.
+/// Drops the file at `path` on the chat's box, and waits until it is ready.
 fn drop_on_box(rt: &mut Runtime<App>, path: PathBuf) {
+    let_go_on_box(rt, path);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while waits(rt) {
+        assert!(std::time::Instant::now() < end, "the file is never ready");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        settle(rt, 1);
+    }
+}
+
+/// Drops the file at `path` on the chat's box.
+fn let_go_on_box(rt: &mut Runtime<App>, path: PathBuf) {
     let rect = crate::screen_tests::rect_of(rt, &prompt(rt)).expect("the box drawn");
     rt.drop_files(vec![path], Some((rect[0] + 40., rect[1] + 30.)));
     settle(rt, 3);
 }
+
+/// Whether the box waits for a file that isn't ready.
+fn waits(rt: &Runtime<App>) -> bool {
+    let visit = crate::source::quick_sessions::area::visit(&rt.state, FIRST).expect("a session");
+    let chats = &rt.state.data.quick_sessions.chats;
+    chats
+        .draft(1, &visit.shown.chat)
+        .is_some_and(chats::QuickDraft::waits_for_file)
+}
+
+use crate::screen_tests::is_named;
 
 /// What window 1's box over `chat` holds of its files.
 fn box_files(rig: &Rig, chat: &QuickChatKey) -> Vec<alfonso_core::attachments::Staged> {
     rig.host()
         .chats
         .draft(1, chat)
-        .map(|draft| draft.files.clone())
+        .map(|draft| draft.files.staged.clone())
         .unwrap_or_default()
 }
 
@@ -141,6 +163,69 @@ fn a_picture_goes_up_in_its_steps_then_with_its_message_under_one_press() {
         );
         // Every step went under the one press's one authorization.
         assert_eq!(crate::gate::take_authorized().len(), 1, "{runner:?}");
+    }
+}
+
+/// A photo has its square in the box as soon as it is dropped, however long its
+/// file takes to be read, and the window goes on meanwhile. Until it is ready,
+/// Send says what it waits for, and Return leaves the words where they are.
+#[test]
+fn a_dropped_photo_stands_in_the_box_at_once_and_the_message_waits_for_it() {
+    let Chat { mut rig, a, chat } = opened(Runner::ModelRunner, Archive::ChatV2);
+    a.take_captured();
+    rig.rt.state.chat_files.hold_work_back();
+    let_go_on_box(&mut rig.rt, file("picture.png", &picture()));
+    type_words(&mut rig.rt, &chat, "What's on this picture?");
+    settle_gate(&mut rig.rt);
+    // First the file is read, then it is prepared.
+    for step in ["read", "prepared"] {
+        assert!(is_named(&rig.rt, "Remove picture.png"), "{step}");
+        assert!(box_files(&rig, &chat).is_empty(), "{step}");
+        assert!(!is_named(&rig.rt, "Send"), "{step}");
+        assert!(is_named(&rig.rt, "Waiting for a file"), "{step}");
+        click_key(&mut rig.rt, SEND);
+        crate::screen_tests::physical_return(&mut rig.rt);
+        rig.settle();
+        assert!(writes(&a).is_empty(), "{step}: it went without the photo");
+        assert_eq!(
+            super::box_words(&rig, &chat).as_deref(),
+            Some("What's on this picture?"),
+            "{step}"
+        );
+        rig.rt.state.chat_files.do_held_back(0);
+        settle(&mut rig.rt, 3);
+    }
+    assert_eq!(rig.rt.state.chat_files.held_back(), 0);
+    assert_eq!(box_files(&rig, &chat).len(), 1);
+    assert!(is_named(&rig.rt, "Remove picture.png"));
+    assert!(!is_named(&rig.rt, "Waiting for a file"));
+    assert!(is_named(&rig.rt, "Send"));
+}
+
+/// A file that was taken out before it was ready never comes, whether it was
+/// still being read or already being prepared.
+#[test]
+fn a_photo_taken_out_before_it_is_ready_never_joins_the_message() {
+    for done in [0, 1] {
+        let Chat { mut rig, chat, .. } = opened(Runner::ModelRunner, Archive::ChatV2);
+        rig.rt.state.chat_files.hold_work_back();
+        let_go_on_box(&mut rig.rt, file("picture.png", &picture()));
+        for _ in 0..done {
+            rig.rt.state.chat_files.do_held_back(0);
+            settle(&mut rig.rt, 3);
+        }
+        let square =
+            crate::screen_tests::labelled(&rig.rt, "Remove picture.png").expect("its square");
+        crate::screen_tests::click(&mut rig.rt, square);
+        settle(&mut rig.rt, 2);
+        assert!(!is_named(&rig.rt, "Remove picture.png"), "{done}");
+        assert!(is_named(&rig.rt, "Send"), "{done}: Send still waits");
+        while rig.rt.state.chat_files.held_back() > 0 {
+            rig.rt.state.chat_files.do_held_back(0);
+            settle(&mut rig.rt, 3);
+        }
+        assert!(box_files(&rig, &chat).is_empty(), "{done}: it came later");
+        assert!(!is_named(&rig.rt, "Remove picture.png"), "{done}");
     }
 }
 
@@ -218,6 +303,6 @@ fn a_link_change_between_upload_steps_writes_nothing_more() {
     let draft = rig.host().chats.draft(1, &chat).unwrap();
     assert_eq!(draft.outcome, Some(Outcome::PossiblyReceived));
     assert!(draft.possibly_received());
-    assert_eq!(draft.files.len(), 1, "the file left the box");
+    assert_eq!(draft.files.staged.len(), 1, "the file left the box");
     assert!(!rig.host().chats.sending(1, &chat));
 }

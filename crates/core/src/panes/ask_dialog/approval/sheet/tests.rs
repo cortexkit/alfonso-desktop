@@ -56,6 +56,10 @@ fn browser_permission() -> Card {
     consent::card(&list["result"]["records"][2]).unwrap()
 }
 
+fn labels<'a>(facts: &[&'a (String, String)]) -> Vec<&'a str> {
+    facts.iter().map(|(label, _)| label.as_str()).collect()
+}
+
 #[test]
 fn new_flow_has_ordered_facts_and_separately_folded_dry_run_and_source() {
     let card = read(fixture_bytes!(
@@ -81,14 +85,8 @@ fn new_flow_has_ordered_facts_and_separately_folded_dry_run_and_source() {
     assert!(!details.open);
     assert!(sheet.question.target.is_none());
     assert_eq!(details.target, Some(("sample-queue v1", Some("flow"))));
-    assert_eq!(
-        details
-            .facts
-            .iter()
-            .map(|(key, _)| key.as_str())
-            .collect::<Vec<_>>(),
-        ["Code hash", "Flow", "Version", "Author"]
-    );
+    assert_eq!(labels(&details.in_sight), ["Flow", "Author"]);
+    assert_eq!(labels(&details.facts), ["Code hash", "Version"]);
     assert!(matches!(
         details.dry_run,
         Some(Disclosure {
@@ -428,7 +426,7 @@ fn basals_builtin_grants_update_shows_removed_and_added_web_targets() {
 }
 
 #[test]
-fn permission_has_no_title_and_places_the_target_and_module_before_folded_facts() {
+fn permission_has_no_title_and_places_the_target_and_module_before_its_facts() {
     let card = consent::tests::app_control_card();
     let ask = crate::live::tests_approval(&card);
     let sheet = view(&card, &ask, &Folds::default());
@@ -442,9 +440,9 @@ fn permission_has_no_title_and_places_the_target_and_module_before_folded_facts(
     assert!(sheet.details.is_none());
     let browser = browser_permission();
     let ask = crate::live::tests_approval(&browser);
-    let folded = view(&browser, &ask, &Folds::default()).details.unwrap();
-    assert!(!folded.open);
-    assert_eq!(folded.facts[0].0, "Origin");
+    let details = view(&browser, &ask, &Folds::default()).details.unwrap();
+    assert_eq!(details.in_sight[0].0, "Origin");
+    assert!(details.facts.is_empty());
 }
 
 /// Cingulate's browser consent card, an ordinary card, with a dry run and
@@ -508,7 +506,7 @@ fn an_ordinary_card_shows_its_dry_run_folded_after_its_first_lines_and_its_sourc
     assert!(!source.open);
     assert_eq!(source.label, "Source (Python)");
     assert_eq!(source.content.text, "print(page.text)");
-    assert_eq!(details.facts[0].0, "Origin");
+    assert_eq!(details.in_sight[0].0, "Origin");
 }
 
 /// A source alone is enough to give an ordinary card with no facts its
@@ -543,6 +541,82 @@ fn typed_card_has_a_caption_and_its_field_in_the_foot() {
     assert_eq!(sheet.question.title, Some(card.title.as_str()));
     assert_eq!(sheet.question.prompt, card.prompt);
     assert_eq!(sheet.foot.field, Some("Sudo password"));
+}
+
+/// The recorded cards that ask for a password, a passphrase or a sign-in for
+/// a command: what the answer turns on stands in sight, the command first,
+/// and nothing is folded away.
+#[test]
+fn a_card_for_a_command_shows_the_command_first_and_folds_nothing_away() {
+    let cards: [(&str, &[u8], &[&str]); 4] = [
+        (
+            "/usr/bin/sudo -S -k -- id",
+            fixture_bytes!("local-secret-cards-served-v1.3/sudo-typed-desktop-get-pending.json"),
+            &[
+                "Folder",
+                "The Fonso says",
+                "The Fonso expects",
+                "The Fonso says it can be undone",
+            ],
+        ),
+        (
+            "ssh alice@example.test",
+            fixture_bytes!(
+                "local-secret-cards-served-v1.3/ssh-passphrase-desktop-get-pending.json"
+            ),
+            &["Folder"],
+        ),
+        (
+            "ssh alice@example.test",
+            fixture_bytes!("local-secret-cards-served-v1.3/ssh-agent-desktop-get-pending.json"),
+            &["What it allows", "Folder"],
+        ),
+        (
+            "git-remote-https origin https://example.test/org/repo.git",
+            fixture_bytes!("local-secret-cards-served-v1.3/git-push-desktop-get-pending.json"),
+            &["How it works", "Folder", "The Fonso says"],
+        ),
+    ];
+    for (command, bytes, rest) in cards {
+        let card = read(bytes);
+        let ask = crate::live::tests_approval(&card);
+        let details = view(&card, &ask, &Folds::default()).details.unwrap();
+        assert_eq!(details.in_sight[0], &(COMMAND.into(), command.into()));
+        assert_eq!(labels(&details.in_sight[1..]), rest, "{command}");
+        assert!(details.facts.is_empty() && details.source.is_none());
+    }
+}
+
+/// Only a hash, a version and a moment are folded away, by what they are and
+/// not by what a module calls them.
+#[test]
+fn a_fact_is_folded_away_by_its_value_and_never_by_its_label() {
+    let folded = |label: &str, value: &str| only_names(&(label.into(), value.into()));
+    for (label, value) in [
+        (
+            "Code hash",
+            "573f4326786897de505ecf9557d8622f1cad3c6e3fe0a27083ba17064739f2eb",
+        ),
+        ("Version", "4"),
+        ("Disabled at", "2026-05-01 00:00 UTC"),
+        ("Run", "2026-05-01T00:00:00Z"),
+    ] {
+        assert!(folded(label, value), "{label}: {value}");
+    }
+    for (label, value) in [
+        ("Code hash", "rm -rf /example"),
+        ("Version", "rm -rf /example"),
+        ("Run", "make install"),
+        (
+            "Disabled at",
+            "2026-05-01, after which every Fonso may read it",
+        ),
+        ("Port", "22"),
+        ("Maximum cost", "$1.68"),
+        ("Ops", ""),
+    ] {
+        assert!(!folded(label, value), "{label}: {value}");
+    }
 }
 
 #[test]
@@ -686,7 +760,8 @@ fn a_stored_key_beside_a_need_keeps_its_request() {
             .any(|s| matches!(s, Section::Connect(n) if n.len() == 1))
     );
     assert!(sheet.question.explanation.is_some());
-    assert!(sheet.details.is_none());
+    let details = sheet.details.expect("what is installed, and whose it is");
+    assert_eq!(labels(&details.in_sight), ["Flow", "Author"]);
 }
 
 /// The pinned browser card, which carries a short preview, with its preview
@@ -699,76 +774,30 @@ fn previewed(text: Option<String>) -> Card {
     card
 }
 
-fn preview_section<'a>(sheet: &'a Sheet<'_>) -> (&'a str, &'a str, Option<&'static str>) {
-    let [
-        Section::Preview {
-            caption,
-            text,
-            fold,
-        },
-    ] = &sheet.sections[..]
-    else {
+fn preview_section<'a>(sheet: &'a Sheet<'_>) -> (&'a str, &'a str) {
+    let [Section::Preview { caption, text }] = &sheet.sections[..] else {
         panic!("the preview should be the card's one section");
     };
-    (*caption, &**text, *fold)
+    (caption, text)
 }
 
+/// Allowing the card sends this text, so none of it is folded away.
 #[test]
-fn a_short_preview_shows_whole_with_nothing_to_fold() {
-    let card = previewed(None);
-    let ask = crate::live::tests_approval(&card);
-    let sheet = view(&card, &ask, &Folds::default());
-    assert_eq!(
-        preview_section(&sheet),
-        ("Page preview", "Documentation index", None)
-    );
-    let details = sheet.details.unwrap();
-    assert!(
-        details.preview.is_none(),
-        "a plain card shows its preview above the answers, not again in Details"
-    );
-}
-
-#[test]
-fn a_long_preview_shows_its_first_part_until_show_all() {
-    let long = "word ".repeat(100);
-    let card = previewed(Some(long.clone()));
-    let ask = crate::live::tests_approval(&card);
-    let folded = view(&card, &ask, &Folds::default());
-    let (_, text, fold) = preview_section(&folded);
-    assert_eq!(text, format!("{}\u{2026}", &long[..PREVIEW_EXCERPT_CHARS]));
-    assert_eq!(fold, Some("Show all"));
-    let open = Folds {
-        preview: true,
-        ..Folds::default()
-    };
-    let opened = view(&card, &ask, &open);
-    assert_eq!(
-        preview_section(&opened),
-        ("Page preview", long.as_str(), Some("Show less"))
-    );
-}
-
-#[test]
-fn the_excerpt_cuts_after_280_characters_and_never_inside_one() {
-    let a = |count| "a".repeat(count);
-    assert_eq!(preview_excerpt(&a(279)), None);
-    assert_eq!(preview_excerpt(&a(280)), None);
-    assert_eq!(preview_excerpt(&a(281)), Some(a(280).as_str()));
-    // Characters, not bytes: each "é" here is one character of two bytes.
-    let accented = "\u{e9}".repeat(281);
-    assert_eq!(
-        preview_excerpt(&accented),
-        Some("\u{e9}".repeat(280).as_str())
-    );
-    assert_eq!(preview_excerpt(&"\u{e9}".repeat(280)), None);
-    // An "e" and its combining accent are two characters drawn as one; a cut
-    // that would fall between them falls before both.
-    let combined = format!("{}e\u{301}b", a(279));
-    assert_eq!(preview_excerpt(&combined), Some(a(279).as_str()));
-    // A family emoji is five characters joined into one picture.
-    let family = format!("{}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", a(278));
-    assert_eq!(preview_excerpt(&family), Some(a(278).as_str()));
+fn what_a_card_will_send_shows_whole_however_long_it_is() {
+    let long = "word ".repeat(1000);
+    for (text, shown) in [
+        (None, "Documentation index"),
+        (Some(long.clone()), long.as_str()),
+    ] {
+        let card = previewed(text);
+        let ask = crate::live::tests_approval(&card);
+        let sheet = view(&card, &ask, &Folds::default());
+        assert_eq!(preview_section(&sheet), ("Page preview", shown));
+        assert!(
+            sheet.details.unwrap().preview.is_none(),
+            "a plain card shows its preview above the answers, not again in Details"
+        );
+    }
 }
 
 /// A package card is laid out in sections; like the phone, it keeps its

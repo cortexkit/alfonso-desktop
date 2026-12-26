@@ -14,6 +14,7 @@ mod draw;
 mod job;
 mod scenes;
 
+use alfonso_core::computer_labels::Called;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -27,12 +28,14 @@ use alfonso_core::panes::projects::folders::{
     root::{self, First, Parent, Root, Step, Then},
     vault::Rechecked,
 };
+use alfonso_core::panes::projects::paired::cannot_confirm;
 use alfonso_core::wire::{
     Op, outbox,
     projects::{
         Pending, Write,
-        folder_jobs::{Answer, FailReason, JobState, Lost},
+        folder_jobs::{Answer, FailReason, JobState, Lost, Unconfirmed},
     },
+    settings::lifecycle::OperatorPrompt,
 };
 use rune::{FileDialogOptions, TextEdit, Tx};
 use tokio::task::AbortHandle;
@@ -223,13 +226,9 @@ pub(super) fn computer_label(s: &App, form: &Form) -> String {
     match form.picked() {
         None => s
             .data
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| inventory.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(|name| s.data.display_computer_name(name))
+            .computer_names()
+            .here()
+            .map(Called::label)
             .map_or_else(|| Known::new(s).here().to_owned(), str::to_owned),
         Some(picked) => picked.label.clone(),
     }
@@ -457,9 +456,21 @@ fn refused(s: &mut App, key: &str, refusal: Refusal) {
         return;
     };
     let label = computer_label(s, form);
+    let there = form.picked().is_some();
+    let prompt = match refusal {
+        Refusal::NotConfirmed(Unconfirmed::CannotAsk) if !there => {
+            s.wake_for_poll();
+            s.data.operator_prompt_after_refusal(true).cloned()
+        }
+        _ => None,
+    };
     let form = s.panes.projects.form.as_mut().expect("checked the form");
     form.new.draft.refused(refusal);
     form.new.note = match refusal {
+        Refusal::NotConfirmed(why) => {
+            let there = there.then_some(label.as_str());
+            Some(not_confirmed(why, there, prompt.as_ref()))
+        }
         Refusal::GitMissing => Some(draft::git_missing(&label)),
         Refusal::KeyConflict => Some(Note {
             title: draft::KEY_CONFLICT.into(),
@@ -471,6 +482,33 @@ fn refused(s: &mut App, key: &str, refusal: Refusal) {
     super::paired::touch(&mut s.panes.projects);
     if refusal == Refusal::WorkspaceFolderMissing {
         refresh_root(s);
+    }
+}
+
+/// Why nobody confirmed the folder, for the form that asked for it: on this
+/// computer, or on the paired one named `there`, whose own words say which
+/// computer couldn't ask. `prompt` is this computer's advice for when it can't,
+/// and stands on a line of its own.
+fn not_confirmed(why: Unconfirmed, there: Option<&str>, prompt: Option<&OperatorPrompt>) -> Note {
+    let (title, body) = match (why, there) {
+        (Unconfirmed::CannotAsk | Unconfirmed::NoKey, Some(computer)) => {
+            (cannot_confirm(computer, why == Unconfirmed::NoKey), None)
+        }
+        _ => {
+            let first = why.words(None).into_owned();
+            let whole = why.words(prompt);
+            let advice = whole
+                .strip_prefix(first.as_str())
+                .unwrap_or_default()
+                .trim();
+            let advice = (!advice.is_empty()).then(|| advice.to_owned());
+            (first, advice)
+        }
+    };
+    Note {
+        title,
+        body,
+        warning: true,
     }
 }
 

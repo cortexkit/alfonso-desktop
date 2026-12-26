@@ -19,7 +19,6 @@ serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 serde_jcs.workspace = true
 sha2.workspace = true
 subc-client-rs.workspace = true
-subc-protocol.workspace = true
 subc-control.workspace = true
 tokio.workspace = true
 
@@ -30,4 +29,5 @@ test-support = ["alfonso-analytics/test-support", "alfonso-wire/test-support"]
 [dev-dependencies]
 alfonso-wire = { path = "../wire", features = ["test-support"] }
 alfonso-analytics = { path = "../analytics", features = ["test-support"] }
+subc-protocol.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

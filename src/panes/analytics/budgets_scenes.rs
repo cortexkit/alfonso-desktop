@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::Scene;
 use crate::panes::settings::{SpendingPicture, spending_scene};
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budgets_scenes_tests.rs"]
 pub(super) mod tests;
 use crate::shown::Shown;

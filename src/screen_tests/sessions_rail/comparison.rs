@@ -9,7 +9,8 @@
 //!   pages long on each computer; - `fonsos`: the Fonso rail, its menus and its
 //!   keys, as they were; - `design`: the list's boxes, written for
 //!   `crates/design-check`; - `parity`: a quick session's Chat beside a Fonso's
-//!   with the same messages, part by part; - `bounds`: a session's window at three
+//!   with the same messages, part by part; - `opens`: what every press in the two
+//!   opens; - `bounds`: a session's window at three
 //!   window sizes, in each state it can stand in: no gap, nothing cut, one line for
 //!   a running turn.
 
@@ -31,6 +32,7 @@ mod empty;
 mod fonsos;
 mod ledger;
 mod local;
+mod opens;
 mod parity;
 mod quick_change;
 mod quick_chat;

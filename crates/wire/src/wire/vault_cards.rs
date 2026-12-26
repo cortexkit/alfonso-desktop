@@ -21,7 +21,8 @@ pub mod home;
 pub use access::{Access, AccessGrant, AccessKind, AccessPrincipal, GrantKind};
 pub(super) use access::{FEATURE as ACCESS_FEATURE, access_approve_request};
 
-pub(super) const UNREADABLE: &str = "This approval can't be read here, so it can only be declined.";
+/// Why an approval card this app can't read here can only be declined here.
+pub const UNREADABLE: &str = "This approval can't be read here, so it can only be declined.";
 const MISMATCH: &str =
     "This approval doesn't match what the vault asked, so it can only be declined.";
 
@@ -163,20 +164,6 @@ pub struct ConnectNeed {
     pub connect_ref: String,
     /// The name the flow uses for the secret it gets from the connection.
     pub name: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ManifestStatement {
-    pub proposal_id: String,
-    pub agent_id: String,
-    pub app_slug: String,
-    pub repo: String,
-    pub installation_permissions: Vec<(String, String)>,
-    pub manifest_version: u64,
-    pub manifest_sha256: String,
-    pub prior_version: Option<u64>,
-    pub prior_sha256: Option<String>,
-    pub expires_at_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -396,10 +383,6 @@ pub enum VaultCard {
         flow: FlowIdentity,
         items: Vec<Statement>,
     },
-    ManifestBinding {
-        statement_b64url: String,
-        statement: ManifestStatement,
-    },
     Access(Box<Access>),
     /// Kept apart from [`VaultCard::SecretUse`], so no path that grants a
     /// secret-use card's statements takes a fleet card's by mistake.
@@ -521,17 +504,6 @@ fn flow(value: &Value) -> Read<FlowIdentity> {
     })
 }
 
-fn permissions(value: &Value) -> Read<Vec<(String, String)>> {
-    object(value)?
-        .iter()
-        .map(|(name, level)| {
-            let level = text(level)?;
-            require(matches!(level.as_str(), "read" | "write" | "admin"))?;
-            Ok((name.clone(), level))
-        })
-        .collect()
-}
-
 /// A request and its expected reply identities. Sending and retrying it belong
 /// to the caller; building it never contacts the vault.
 #[derive(Clone, Debug)]
@@ -547,9 +519,10 @@ impl ApprovalRequest {
         self.access_kind.as_ref()
     }
 
-    /// Approvals use the ordinary call deadline, not the longer list deadline.
+    /// The vault answers an approval or a delete only once the person has
+    /// confirmed it on this computer.
     pub fn options(&self) -> subc_client_rs::CallOptions {
-        super::call_options()
+        super::confirmation_options()
     }
 
     pub fn reply(&self, body: &[u8]) -> Result<ApprovalReply, ApprovalError> {
@@ -641,16 +614,6 @@ fn secret_request(
     })
 }
 
-pub fn manifest_approve_request(envelope_b64url: &str) -> Read<ApprovalRequest> {
-    let envelope = statement_json(envelope_b64url)?;
-    Ok(ApprovalRequest {
-        op: super::Op::VaultManifestApprove,
-        params: serde_json::json!({"envelope_b64url": envelope_b64url}),
-        ids: vec![text(&envelope["proposal_id"])?],
-        access_kind: None,
-    })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalOutcome {
     Granted,
@@ -666,11 +629,6 @@ pub struct ApprovalResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalReply {
     Secrets(Vec<ApprovalResult>),
-    Manifest {
-        proposal_id: String,
-        manifest_sha256: String,
-        version: u64,
-    },
     Access,
     /// Every item of a batch was applied.
     Batch,
@@ -769,7 +727,7 @@ pub(crate) fn signed_reply(ids: &[String], body: &[u8]) -> SignedReply {
 }
 
 /// Whether an error reply says that trying again later can help.
-fn says_transient(body: &[u8]) -> bool {
+pub(super) fn says_transient(body: &[u8]) -> bool {
     let value: Value = serde_json::from_slice(body).unwrap_or_default();
     let reply = value.get("result").unwrap_or(&value);
     reply["error"]["class"] == "transient"
@@ -833,20 +791,6 @@ fn approval_reply(
                 require(results.len() == ids.len())?;
                 Ok(ApprovalReply::Secrets(results))
             }
-            super::Op::VaultManifestApprove => {
-                keys(
-                    value,
-                    &["proposal_id", "manifest_sha256", "version", "status"],
-                    &[],
-                )?;
-                let proposal_id = text(&value["proposal_id"])?;
-                require(value["status"] == "approved" && ids == [proposal_id.clone()])?;
-                Ok(ApprovalReply::Manifest {
-                    proposal_id,
-                    manifest_sha256: hex_text(&value["manifest_sha256"], 64)?,
-                    version: unsigned(&value["version"])?,
-                })
-            }
             super::Op::VaultAccessApprove => {
                 access::approved(value, ids, access_kind.ok_or(UNREADABLE)?)
             }
@@ -862,88 +806,6 @@ fn approval_reply(
         }
     };
     read().map_err(|_| unreadable())
-}
-
-fn manifest_statement(encoded: &str) -> Read<ManifestStatement> {
-    let value = statement_json(encoded)?;
-    keys(
-        &value,
-        &[
-            "v",
-            "proposal_id",
-            "agent_id",
-            "app_slug",
-            "repo",
-            "installation_permissions",
-            "manifest_version",
-            "manifest_sha256",
-            "prior_version",
-            "prior_sha256",
-            "expires_at_ms",
-        ],
-        &[],
-    )?;
-    require(value["v"] == "ck-manifest-binding-statement/v1")?;
-    let prior_version = nullable(&value["prior_version"], unsigned)?;
-    let prior_sha256 = nullable(&value["prior_sha256"], |v| hex_text(v, 64))?;
-    let manifest_version = unsigned(&value["manifest_version"])?;
-    require(
-        prior_version.is_some() == prior_sha256.is_some()
-            && prior_version.unwrap_or(0).checked_add(1) == Some(manifest_version),
-    )?;
-    Ok(ManifestStatement {
-        proposal_id: text(&value["proposal_id"])?,
-        agent_id: text(&value["agent_id"])?,
-        app_slug: text(&value["app_slug"])?,
-        repo: text(&value["repo"])?,
-        installation_permissions: permissions(&value["installation_permissions"])?,
-        manifest_version,
-        manifest_sha256: hex_text(&value["manifest_sha256"], 64)?,
-        prior_version,
-        prior_sha256,
-        expires_at_ms: integer(&value["expires_at_ms"])?,
-    })
-}
-
-fn manifest_card(card: &Value) -> Read<VaultCard> {
-    let payload = &card["manifestBinding"];
-    keys(
-        payload,
-        &[
-            "statement_b64url",
-            "statement_sha256",
-            "agent_id",
-            "app_slug",
-            "repo",
-            "installation_permissions",
-        ],
-        &[],
-    )?;
-    let statement_b64url = text(&payload["statement_b64url"])?;
-    let statement = manifest_statement(&statement_b64url)?;
-    if statement_sha256(&statement_b64url)? != text(&payload["statement_sha256"])? {
-        return Err(MISMATCH.into());
-    }
-    // These are only consistency checks. The UI receives the decoded facts,
-    // never the independently served copies that could describe another grant.
-    if text(&payload["agent_id"])? != statement.agent_id
-        || text(&payload["app_slug"])? != statement.app_slug
-        || text(&payload["repo"])? != statement.repo
-        || {
-            let mut served = permissions(&payload["installation_permissions"])?;
-            let mut signed = statement.installation_permissions.clone();
-            served.sort();
-            signed.sort();
-            served != signed
-        }
-        || integer(&card["expiresAtMs"])? != statement.expires_at_ms
-    {
-        return Err(MISMATCH.into());
-    }
-    Ok(VaultCard::ManifestBinding {
-        statement_b64url,
-        statement,
-    })
 }
 
 fn secret_items(
@@ -1005,33 +867,18 @@ fn statement_items(
 /// here must belong to the same record as the card ID and choices.
 pub fn vault_card(card: &Value) -> Option<Read<VaultCard>> {
     let secret = card.get("secretUse").is_some();
-    let manifest = card.get("manifestBinding").is_some();
     let access = card.get("vaultAccess").is_some();
     let flow_secrets = card
         .get("flowInstall")
         .and_then(|f| f.get("secrets"))
         .is_some();
     let kind = card["kind"].as_str();
-    if !secret
-        && !manifest
-        && !access
-        && !flow_secrets
-        && !matches!(
-            kind,
-            Some("secret_use" | "manifest_binding" | "vault_access")
-        )
-    {
+    if !secret && !access && !flow_secrets && !matches!(kind, Some("secret_use" | "vault_access")) {
         return None;
     }
     Some(
         (|| {
-            require(
-                usize::from(secret)
-                    + usize::from(manifest)
-                    + usize::from(flow_secrets)
-                    + usize::from(access)
-                    == 1,
-            )?;
+            require(usize::from(secret) + usize::from(flow_secrets) + usize::from(access) == 1)?;
             match kind {
                 // A card marked as a fleet filing is read only as one: a
                 // fleet statement, or a computer, never reads as a legacy
@@ -1055,7 +902,6 @@ pub fn vault_card(card: &Value) -> Option<Read<VaultCard>> {
                     let items = secret_items(card, &payload["secrets"], Some(&flow))?;
                     Ok(VaultCard::FlowSecrets { flow, items })
                 }
-                Some("manifest_binding") if manifest => manifest_card(card),
                 Some("vault_access") if access => access::card(card),
                 _ => Err(UNREADABLE.into()),
             }
@@ -1907,7 +1753,7 @@ mod tests {
     use sha2::{Digest as _, Sha256};
     use std::path::PathBuf;
 
-    const SETS: [(&str, &str, usize); 8] = [
+    const SETS: [(&str, &str, usize); 7] = [
         (
             "desktop-dev-cards-v1",
             "ed3252b746318af2f32833288b17c1480da7a89dac8dd1de25d978aed395fcce",
@@ -1927,11 +1773,6 @@ mod tests {
             "cingulate-flow-install-secrets-v2",
             "173b9192c4b3fb3e48371251c0bdfa1161b714643a0b0246e3346bf7aeb4b054",
             7,
-        ),
-        (
-            "cingulate-manifest-binding-v1",
-            "be66298539e3a61a2f853bbc808f5182f0b5738f69be0b99de8aa8a1472a9539",
-            19,
         ),
         (
             "cingulate-secret-statements-v3",
@@ -2046,16 +1887,6 @@ mod tests {
                 );
                 vault_approval::use_envelope(&statements, duration, issued, &confirm).unwrap()
             }
-            VaultCard::ManifestBinding {
-                statement_b64url,
-                statement,
-            } => vault_approval::binding_envelope(
-                &statement.proposal_id,
-                statement_b64url,
-                issued,
-                &confirm,
-            )
-            .unwrap(),
             VaultCard::Access(access) => vault_approval::access_envelope(
                 &access.request_id,
                 &access.statement_b64url,
@@ -2085,6 +1916,11 @@ mod tests {
                 let mut cards = Vec::new();
                 visit_cards(&sample, &mut cards);
                 for value in cards {
+                    // Older development sets also contain cards of kinds this
+                    // app no longer asks for or reads, so they are not counted.
+                    if value["kind"] == "manifest_binding" {
+                        continue;
+                    }
                     count += 1;
                     let card = consent::card(value).unwrap();
                     let payload = card
@@ -2130,16 +1966,6 @@ mod tests {
                     statement_sha256(&access.statement_b64url).unwrap()
                 );
             }
-            VaultCard::ManifestBinding {
-                statement_b64url,
-                statement,
-            } => {
-                assert_eq!(envelope["proposal_id"], statement.proposal_id);
-                assert_eq!(
-                    envelope["statement_sha256"],
-                    statement_sha256(statement_b64url).unwrap()
-                );
-            }
             VaultCard::SecretUse { items } | VaultCard::FlowSecrets { items, .. } => {
                 for item in envelope["items"].as_array().unwrap() {
                     let statement = items
@@ -2158,64 +1984,9 @@ mod tests {
     }
 
     #[test]
-    fn vault_manifest_digest_is_required() {
-        let mut card = desktop_card("manifest-binding");
-        card["manifestBinding"]["statement_sha256"] = "0".repeat(64).into();
-        assert!(
-            vault_card(&card).unwrap().is_err(),
-            "a different digest must block approval"
-        );
-    }
-
-    #[test]
-    fn vault_manifest_served_facts_must_match() {
-        let mut card = desktop_card("manifest-binding");
-        card["manifestBinding"]["repo"] = "someone/else".into();
-        assert!(
-            vault_card(&card).unwrap().is_err(),
-            "a different repository must block approval"
-        );
-    }
-
-    #[test]
-    fn vault_manifest_checks_every_served_fact_and_exact_expiry() {
-        for change in [
-            (|v: &mut Value| v["manifestBinding"]["agent_id"] = "someone else".into())
-                as fn(&mut Value),
-            |v| v["manifestBinding"]["app_slug"] = "another-bot".into(),
-            |v| v["manifestBinding"]["installation_permissions"]["contents"] = "admin".into(),
-            |v| v["expiresAtMs"] = 1794441700124_i64.into(),
-            |v| v["expiresAtMs"] = 1794441700122_i64.into(),
-        ] {
-            let mut card = desktop_card("manifest-binding");
-            change(&mut card);
-            assert!(vault_card(&card).unwrap().is_err());
-        }
-        let mut card = desktop_card("manifest-binding");
-        let mut statement = statement_json(
-            card["manifestBinding"]["statement_b64url"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        statement["prior_version"] = Value::Null;
-        statement["prior_sha256"] = Value::Null;
-        statement["manifest_version"] = 1.into();
-        let text = encoded(&statement);
-        card["manifestBinding"]["statement_sha256"] = statement_sha256(&text).unwrap().into();
-        card["manifestBinding"]["statement_b64url"] = text.into();
-        let VaultCard::ManifestBinding { statement, .. } = vault_card(&card).unwrap().unwrap()
-        else {
-            panic!("manifest card")
-        };
-        assert_eq!(statement.prior_version, None);
-        assert_eq!(statement.prior_sha256, None);
-    }
-
-    #[test]
     fn vault_unreadable_card_cannot_grant() {
-        let mut value = desktop_card("manifest-binding");
-        value["manifestBinding"]["statement_b64url"] = "not a statement".into();
+        let mut value = desktop_card("secret-use");
+        value["secretUse"]["items"][0]["statement_b64url"] = "not a statement".into();
         let card = consent::card(&value).unwrap();
         assert!(matches!(card.vault, Some(Err(_))));
         assert!(
@@ -2224,17 +1995,6 @@ mod tests {
         );
         assert!(consent::AnswerRequest::new(&card, "allow", vec![]).is_err());
         assert!(consent::AnswerRequest::new(&card, "decline", vec![]).is_ok());
-    }
-
-    #[test]
-    fn vault_phone_refuses_the_pinned_manifest_mismatch() {
-        let value = sample(
-            "cingulate-manifest-binding-v1",
-            "phone-refuse-mismatch.json",
-        );
-        let card = &value["reply"]["result"];
-        assert!(vault_card(card).unwrap().is_err());
-        assert!(!consent::card(card).unwrap().can_grant());
     }
 
     #[test]
@@ -3143,7 +2903,7 @@ mod tests {
     }
 
     #[test]
-    fn vault_noncanonical_statements_and_manifest_version_jumps_are_refused() {
+    fn vault_noncanonical_statements_are_refused() {
         let mut card = desktop_card("secret-use");
         let bytes = URL_SAFE_NO_PAD
             .decode(
@@ -3160,32 +2920,16 @@ mod tests {
                 URL_SAFE_NO_PAD.encode(bytes).into();
             assert!(vault_card(&card).unwrap().is_err());
         }
-        let mut card = desktop_card("manifest-binding");
-        let mut value = statement_json(
-            card["manifestBinding"]["statement_b64url"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        value["manifest_version"] = 31.into();
-        let encoded = encoded(&value);
-        card["manifestBinding"]["statement_sha256"] = statement_sha256(&encoded).unwrap().into();
-        card["manifestBinding"]["statement_b64url"] = encoded.into();
-        assert!(vault_card(&card).unwrap().is_err());
     }
 
     #[test]
     fn vault_requests_and_replies_match_the_vault_samples() {
-        for name in ["agent", "flow", "manifest"] {
+        for name in ["agent", "flow"] {
             let sample = sample("desktop-dev-approval-vectors-v1", &format!("{name}.json"));
             let envelope = sample["request"]["params"]["envelope_b64url"]
                 .as_str()
                 .unwrap();
-            let request = if name == "manifest" {
-                manifest_approve_request(envelope).unwrap()
-            } else {
-                secret_approve_request(envelope, "card-1").unwrap()
-            };
+            let request = secret_approve_request(envelope, "card-1").unwrap();
             let (target, _, body) = super::super::request(request.op, &request.params);
             assert_eq!(request.op.module(), "claustrum");
             assert!(
@@ -3197,26 +2941,20 @@ mod tests {
             );
             assert_eq!(
                 request.options().timeout,
-                std::time::Duration::from_secs(20)
+                std::time::Duration::from_secs(300),
+                "the vault may wait 290 seconds for the person"
             );
             for reply in [
                 sample["reply"].clone(),
                 serde_json::json!({"result": sample["reply"]}),
             ] {
                 let decoded = request.reply(&serde_json::to_vec(&reply).unwrap()).unwrap();
-                if name == "manifest" {
-                    assert!(matches!(
-                        decoded,
-                        ApprovalReply::Manifest { version: 29, .. }
-                    ));
-                } else {
-                    let ApprovalReply::Secrets(results) = decoded else {
-                        panic!("secret reply")
-                    };
-                    assert_eq!(results.len(), 1);
-                    assert_eq!(results[0].request_id, request.ids[0]);
-                    assert_eq!(results[0].outcome, ApprovalOutcome::Granted);
-                }
+                let ApprovalReply::Secrets(results) = decoded else {
+                    panic!("secret reply")
+                };
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].request_id, request.ids[0]);
+                assert_eq!(results[0].outcome, ApprovalOutcome::Granted);
             }
         }
     }
@@ -3261,17 +2999,6 @@ mod tests {
                 assert_eq!(error.message, "The vault refused this approval.");
             }
         }
-        let manifest = self::sample("desktop-dev-approval-vectors-v1", "manifest.json");
-        let request = manifest_approve_request(
-            manifest["request"]["params"]["envelope_b64url"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        let error = request
-            .reply(br#"{"result":{"error":{"class":"permanent","code":"not_found"}}}"#)
-            .unwrap_err();
-        assert_eq!(error.code.as_deref(), Some("not_found"));
     }
 
     #[test]

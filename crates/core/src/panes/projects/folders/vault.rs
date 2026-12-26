@@ -807,10 +807,9 @@ impl State {
     pub fn connection_offer<'a>(
         &self,
         state: &'a connect_github::State,
-        offered: bool,
     ) -> Option<connect_github::Words<'a>> {
         match self {
-            Self::NoAccounts => state.new_project(offered),
+            Self::NoAccounts => state.new_project(),
             _ => None,
         }
     }

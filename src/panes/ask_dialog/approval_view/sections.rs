@@ -34,9 +34,6 @@ const CONTROL_LABEL_SIZE: f32 = 12.;
 
 /// What a card will send, as the card shows it.
 pub(in crate::panes) const PREVIEW_TEXT: &str = "approval-preview-text";
-/// The control that shows all of what a card will send, or only its first
-/// part again.
-pub(in crate::panes) const PREVIEW_MORE: &str = "approval-preview-show-all";
 /// An automation install's key uses, under their caption.
 pub(in crate::panes) const KEY_ACCESS: &str = "approval-key-access";
 /// The box that has lasting access cover the Fonso's workers, too.
@@ -88,9 +85,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                 p,
             ),
         ),
-        Section::Capabilities(title, rows) => {
-            block(s, title, card(facts(s, "approval-capability", rows), p))
-        }
+        Section::Capabilities(title, rows) => block(
+            s,
+            title,
+            card(facts(s, "approval-capability", rows.iter()), p),
+        ),
         Section::Text {
             caption: title,
             text,
@@ -146,38 +145,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
         Section::Preview {
             caption: title,
             text,
-            fold,
-        } => {
-            let open = opened.approval_folds.preview;
-            block(
-                s,
-                title,
-                card(
-                    col()
-                        .gap(S6)
-                        .child(words(s, &text, BODY, p.ink).key(PREVIEW_TEXT))
-                        .children(fold.map(|fold| {
-                            row()
-                                .key(PREVIEW_MORE)
-                                .self_start()
-                                .role("button")
-                                .label_static(fold)
-                                .expanded(open)
-                                .focusable(true)
-                                .tab_index(DETAILS_TAB + 4)
-                                .cursor(Cursor::Pointer)
-                                .child(rune::text(fold).font(scale::LABEL).color(p.ink).nowrap())
-                                .on_press(move |s: &mut App| {
-                                    on_press(s, window, |opened| {
-                                        opened.approval_folds.preview =
-                                            !opened.approval_folds.preview;
-                                    })
-                                })
-                        })),
-                    p,
-                ),
-            )
-        }
+        } => block(
+            s,
+            title,
+            card(words(s, text, BODY, p.ink).key(PREVIEW_TEXT), p),
+        ),
         Section::Request {
             caption: title,
             index,
@@ -344,29 +316,6 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                 )
         }
         Section::Picks(shown) => super::picks::draw(s, opened, shown),
-        Section::Binding(binding) => col()
-            .gap(INSET)
-            .child(card(
-                col()
-                    .gap(S4)
-                    .child(vault_agent(s, &binding.agent))
-                    .child(words(s, &binding.repo, BODY, p.ink).key("vault-binding-repo"))
-                    .child(words(s, &approval::bot_line(&binding.bot), SMALL, p.ink_3)),
-                p,
-            ))
-            .child(block(
-                s,
-                approval::BOT_PERMISSIONS,
-                card(
-                    col().gap(S2).children(
-                        binding
-                            .permissions
-                            .iter()
-                            .map(|permission| words(s, permission, SMALL, p.ink)),
-                    ),
-                    p,
-                ),
-            )),
     }
 }
 
@@ -427,17 +376,25 @@ pub(super) fn block(s: &App, title: &str, body: El) -> El {
         .child(body)
 }
 
-fn facts(s: &App, key: &str, rows: &[(String, String)]) -> El {
+fn facts<'a>(s: &App, key: &str, rows: impl IntoIterator<Item = &'a (String, String)>) -> El {
     let p = &s.palette;
     col()
         .w_full()
         .min_w(0.)
         .gap(S8)
-        .children(rows.iter().enumerate().map(|(i, (name, value))| {
-            let style = if name == "Code hash" {
+        .children(rows.into_iter().enumerate().map(|(i, (name, value))| {
+            let command = name == sheet::COMMAND;
+            let style = if command || name == "Code hash" {
                 scale::CODE_SMALL
             } else {
                 BODY
+            };
+            // A command reads in the order it runs in.
+            let value: std::borrow::Cow<str> = if command {
+                let lines = value.lines().map(alfonso_core::visible_text::confirmation);
+                lines.collect::<Vec<_>>().join("\n").into()
+            } else {
+                value.into()
             };
             row()
                 .key(format!("{key}-{i}"))
@@ -451,21 +408,39 @@ fn facts(s: &App, key: &str, rows: &[(String, String)]) -> El {
                         .min_w(0.)
                         .grow(1.)
                         .shrink()
-                        .child(words(s, value, style, p.ink)),
+                        .child(words(s, &value, style, p.ink)),
                 )
         }))
 }
 
+/// What the answer turns on, in sight, and under it, folded, what only names
+/// the card, with its source.
 pub(super) fn details(s: &InWindow, details: sheet::Details<'_>) -> El {
+    let p = &s.palette;
+    let in_sight = (!details.in_sight.is_empty()).then(|| {
+        let rows = facts(s, "ask-fact", details.in_sight.iter().copied());
+        panel(p).child(col().key(FACTS).px(INSET).py(S12).child(rows))
+    });
+    let folded = !details.facts.is_empty()
+        || details.target.is_some()
+        || details.module.is_some()
+        || details.preview.is_some()
+        || details.dry_run.is_some()
+        || details.source.is_some();
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(INSET)
+        .children(in_sight)
+        .children(folded.then(|| fold(s, details)))
+}
+
+/// The facts of a card that stand in sight.
+pub(in crate::panes) const FACTS: &str = "approval-facts";
+
+fn fold(s: &InWindow, details: sheet::Details<'_>) -> El {
     let window = s.id();
     let p = &s.palette;
-    if details.in_sight {
-        return panel(p).child(col().key("approval-facts").px(INSET).py(S12).child(facts(
-            s,
-            "ask-fact",
-            details.facts,
-        )));
-    }
     let open = details.open;
     let mut box_ = panel(p).child(disclosure(
         s,
@@ -490,7 +465,9 @@ pub(super) fn details(s: &InWindow, details: sheet::Details<'_>) -> El {
                 .px(INSET)
                 .py(S12)
                 .gap(S8)
-                .children((!details.facts.is_empty()).then(|| facts(s, "ask-fact", details.facts)))
+                .children(
+                    (!details.facts.is_empty()).then(|| facts(s, "ask-folded-fact", details.facts)),
+                )
                 .children(about),
             p,
         ));
@@ -573,7 +550,11 @@ fn dry_run(s: &App, run: &DryRun) -> El {
             .gap(S8)
             .child(words(s, summary, BODY, p.ink))
             .children(would.iter().map(|line| words(s, line, BODY, p.ink)))
-            .children(problems.iter().map(|line| words(s, line, BODY, p.warn))),
+            .children(
+                problems
+                    .iter()
+                    .map(|line| words(s, line, BODY, p.page_warning)),
+            ),
     }
     .key("approval-dry-run-text")
 }
@@ -606,7 +587,7 @@ fn dry_run_text(s: &App, run: &DryRun) -> El {
                 text.push('\n');
                 let start = text.len();
                 text.push_str(line);
-                spans.push(Span::new(start, text.len()).color(p.warn));
+                spans.push(Span::new(start, text.len()).color(p.page_warning));
             }
             words(s, &text, BODY, p.ink).spans(spans)
         }
@@ -919,12 +900,15 @@ pub(super) fn durations(
                             .fill(if chip.picked { p.sheet } else { p.paper })
                             .border(1., if chip.picked { p.rule_2 } else { p.paper })
                             .border_layout()
-                            .child(label(
-                                chip.label,
-                                CONTROL_LABEL_SIZE,
-                                if chip.picked { MEDIUM } else { REGULAR },
-                                p.ink,
-                            ))
+                            .child(
+                                label(
+                                    chip.label,
+                                    CONTROL_LABEL_SIZE,
+                                    if chip.picked { MEDIUM } else { REGULAR },
+                                    p.ink,
+                                )
+                                .min_w(duration_label_width(chip.label)),
+                            )
                             .on_press(move |s: &mut App| {
                                 send::pick_duration(s, window, Some(chip.duration))
                             })
@@ -936,6 +920,17 @@ pub(super) fn durations(
         // their own.
         .mb(S8)
     })
+}
+
+/// A choice boldens when picked, without shifting the other durations.
+fn duration_label_width(label: &str) -> f32 {
+    [REGULAR, MEDIUM]
+        .map(|weight| {
+            rune::text::measure(label, &[], TextStyle::new(CONTROL_LABEL_SIZE, weight), None).0
+        })
+        .into_iter()
+        .fold(0., f32::max)
+        .ceil()
 }
 
 /// The box under the durations. A press, or Space while it holds the
@@ -1030,7 +1025,7 @@ pub(super) fn foot(
         let ink = if matches!(stopped, Stopped::NothingAllowed(reason) | Stopped::Unanswered(reason)
             if alfonso_core::wire::busy_write(reason))
         {
-            p.warn
+            p.page_warning
         } else {
             p.ink
         };
@@ -1039,7 +1034,7 @@ pub(super) fn foot(
             .gap(S6)
             .child(words(s, &stopped.message(), SMALL, ink).key("vault-stopped-message"))
             .children(foot.retry.map(|title| {
-                row()
+                let retry = row()
                     .key(VAULT_RETRY)
                     .role("button")
                     .label_static(title)
@@ -1053,8 +1048,13 @@ pub(super) fn foot(
                     .border(1., p.neutral_rule)
                     .border_layout()
                     .cursor(Cursor::Pointer)
-                    .child(label(title, CONTROL_LABEL_SIZE, SEMIBOLD, p.ink))
-                    .on_press(send::retry_vault)
+                    .child(label(title, CONTROL_LABEL_SIZE, SEMIBOLD, p.ink));
+                // It goes on with an Allow, so it waits as one does.
+                if opened.sight.waits() {
+                    sight::quiet(retry, title).opacity(0.4)
+                } else {
+                    retry.on_press(send::retry_vault)
+                }
             }))
     });
     let danger = foot.danger.map(|danger| {
@@ -1114,19 +1114,17 @@ pub(super) fn foot(
             .key("approval-status")
             .role("status")
     });
-    // What a first Approve says stands above the answers it is about, in
-    // the room its first line took, so no step moves them.
+    // Keep what a first Approve says in the same room below the answers
+    // when the words change from the offer to the step it runs.
     let first = opened
         .paired_target
         .borrow()
         .as_ref()
         .is_some_and(|there| matches!(there.stage, CardStage::First(_)));
-    let (above, notice) = if first {
-        (notice, None)
-    } else {
-        (None, notice)
-    };
-    let above = above.map(|line| {
+    let notice = notice.map(|line| {
+        if !first {
+            return line;
+        }
         let row = foot.ordinary.first().map(|row| send::option_key(row.index));
         let room = row.and_then(|key| rune::memo::layout_size(&key));
         match room {
@@ -1143,7 +1141,6 @@ pub(super) fn foot(
         && access.is_none()
         && !has_answers
         && elsewhere.is_none()
-        && above.is_none()
         && notice.is_none();
     if no_foot {
         return col().key(FOOT);
@@ -1158,7 +1155,6 @@ pub(super) fn foot(
         )
         .children(elsewhere)
         .children((has_answers && !only_decline).then(|| caption(s, sheet::YOUR_ANSWER)))
-        .children(above)
         .children(access)
         .children(
             foot.ordinary
@@ -1246,8 +1242,13 @@ pub(super) fn answer(
     subdued: bool,
 ) -> El {
     let index = choice.index;
-    answer_look(s, opened, choice, after, subdued)
-        .on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx))
+    let active = matches!(choice.state, ChoiceState::Ready | ChoiceState::Readied);
+    let look = answer_look(s, opened, choice, after, subdued);
+    if active {
+        look.on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx))
+    } else {
+        look
+    }
 }
 
 /// How [`answer`] draws it, without its press: a row that is a button, numbered after the `after` answers
@@ -1280,7 +1281,12 @@ pub(super) fn answer_look(
         Effect::Decline => &icons::CIRCLE_X,
         Effect::Other => &icons::CIRCLE_DASHED,
     };
-    let number = rules::option_number(index + after);
+    let place = if super::folds_choices(s, opened) {
+        approval::place_of(&opened.taken, index)
+    } else {
+        index
+    };
+    let number = rules::option_number(place + after);
     let tag = rules::option_tag(option, readied);
     // A choice that waits says why in place of its detail. So does one that
     // gives a lasting permission: what gets signed stands there, never the
@@ -1314,7 +1320,7 @@ pub(super) fn answer_look(
     }
     if sending {
         let _ = write!(a11y, ", {}", rules::SENDING_ANSWER);
-    } else if quiet {
+    } else if quiet && !choice.unread {
         a11y.push_str(", unavailable");
     } else if let Some(tag) = tag {
         let _ = write!(a11y, ", {tag}");
@@ -1342,7 +1348,7 @@ pub(super) fn answer_look(
     let button = answer_box(p, rule)
         .key(send::option_key(index))
         .role("button")
-        .label(a11y)
+        .label(a11y.clone())
         .focusable(!quiet && !sending)
         // Rune gives Return to a focused button only when it asks for it;
         // with the keyboard on an answer, Return answers as its number
@@ -1400,7 +1406,19 @@ pub(super) fn answer_look(
         .children(tag.filter(|_| !sending).map(|tag| {
             label(tag, CONTROL_LABEL_SIZE, MEDIUM, p.ink).key(format!("option-{}-tag", index + 1))
         }))
-        .children((tag.is_none() && !sending && !quiet).then(|| super::number(number, p)));
+        .children((tag.is_none() && !sending).then(|| {
+            let number = super::number(number, p);
+            if quiet {
+                number.opacity(0.).a11y_hidden()
+            } else {
+                number
+            }
+        }));
+    let button = if choice.unread {
+        sight::quiet(button, &a11y)
+    } else {
+        button
+    };
     if quiet && !reason {
         button.opacity(0.4)
     } else {

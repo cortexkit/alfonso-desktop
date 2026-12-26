@@ -46,8 +46,7 @@ pub(in crate::panes::call_view) fn check(part: &transcript::Part, view: &View) {
     }
     // A completed lookup or launch can report on work that is still running.
     // In that case the heading must also say that its subject has not ended.
-    if call_dialog::outcome(part).is_some_and(|outcome| !outcome.running)
-        && head.outcome.as_ref().is_none_or(|outcome| !outcome.running)
+    if call_dialog::has_ended(part) && head.outcome.as_ref().is_none_or(|outcome| !outcome.running)
     {
         assert!(
             !view.parts.iter().any(|part| matches!(

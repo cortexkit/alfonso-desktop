@@ -250,7 +250,6 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::ChooseModel(_)
         | Dialog::PlanChange(_)
         | Dialog::PersonaConfig(_)
-        | Dialog::OwnBot(_)
         | Dialog::StopEverything(_)
         | Dialog::Confirm(_)
         | Dialog::RemoveRegistration(_)
@@ -270,6 +269,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::Step(_)
         | Dialog::Call(_)
         | Dialog::Conversation(_)
+        | Dialog::CallWords(_)
         | Dialog::Words(_)
         | Dialog::Room(_)
         | Dialog::Details(_)
@@ -280,9 +280,9 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::ApproveTools(_)
         | Dialog::PermissionReview(_)
         | Dialog::PermissionConfirm(_)
+        | Dialog::LinkQuestion(_)
         | Dialog::PermissionNote(_)
         | Dialog::DeleteHistory(_)
-        | Dialog::EmailRule(_)
         | Dialog::Versions(_)
         | Dialog::AccountPick(_)
         | Dialog::PersonaEditor(_)
@@ -1132,8 +1132,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// Forgets the page of each reader pane that left what the window draws:
 /// closed, on a page not showing, turned to another component, hidden by
-/// zoom, or under the notice that stands in for every pane while no module
-/// answers.
+/// zoom, or under the notice that stands in for every pane while Alfonso
+/// waits to open itself again. A page that takes the whole window keeps them
+/// for when it goes.
 fn forget_readers_out_of_view(s: &App, which: impl Which) {
     let host = Shown::peek(&s.windows.get(which).native_pages);
     if host.panes.borrow().is_empty() {
@@ -1840,6 +1841,11 @@ mod tests {
             concat!("webview2-", "com"),
             concat!("tao", "-webview"),
         ];
+        // Each as the manifest and as the code writes it.
+        let names: Vec<String> = names
+            .iter()
+            .flat_map(|name| [(*name).to_owned(), name.replace('-', "_")])
+            .collect();
         let read = |path: &Path| fs::read_to_string(path).unwrap();
         let manifest = read(&root.join("Cargo.toml"));
         assert!(
@@ -1852,9 +1858,7 @@ mod tests {
             let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
             for word in words {
                 assert!(
-                    !names
-                        .iter()
-                        .any(|name| name.replace('-', "_") == word || *name == word),
+                    !names.iter().any(|name| name == word),
                     "direct page engine dependency {word} in {}",
                     path.display()
                 );

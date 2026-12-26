@@ -49,6 +49,23 @@ fn served(chat: &QuickChatKey) -> bool {
     SERVED.contains(&(chat.runner(), chat.harness()))
 }
 
+/// The harness of `chat`, where one of those programs serves it.
+pub(super) fn harness(chat: &QuickChatKey) -> Option<&'static str> {
+    let named = (chat.runner(), chat.harness());
+    SERVED
+        .iter()
+        .find(|pair| **pair == named)
+        .map(|pair| pair.1)
+}
+
+/// The program that serves the chats of `harness`.
+pub(super) fn runner_of(harness: &str) -> Option<&'static str> {
+    SERVED
+        .iter()
+        .find(|pair| pair.1 == harness)
+        .map(|pair| pair.0)
+}
+
 /// Whether the row held for `shown` names its chat, wherever the row came
 /// from. This proves nothing by itself: nothing is read or sent on it.
 pub(super) fn named(engine: &Sessions, shown: &ShownChat) -> bool {
@@ -138,6 +155,17 @@ impl Proofs {
 /// What the pass watches for the windows as they stand.
 pub(super) fn watched(s: &App) -> Vec<ShownChat> {
     shown(s)
+}
+
+/// The computers of the sessions the windows show now, leaving out the window
+/// numbered `closing`.
+pub(super) fn in_sight(s: &App, closing: Option<u64>) -> BTreeSet<OwnerKey> {
+    s.windows
+        .numbered()
+        .filter(|(number, _)| closing != Some(*number))
+        .filter_map(|(_, window)| Shown::peek(&window.quick_visit).as_ref())
+        .map(|visit| visit.shown.row.owner.clone())
+        .collect()
 }
 
 /// The computers whose list and watch are held for a session some window

@@ -59,7 +59,8 @@ pub fn take_watch(state: &mut SettingsState, event: WatchEvent) -> bool {
     }
 }
 
-/// Install a successful schema without letting a failed read erase it.
+/// Install a successful schema without letting a failed read erase it. Among
+/// failed reads the last one says why.
 /// A new digest rechecks even drafts whose level is not on screen.
 pub fn take_schema(
     state: &mut SettingsState,
@@ -77,7 +78,8 @@ pub fn replace_schema(
     read: Result<Schema, String>,
 ) -> (bool, Option<Schema>) {
     let previous = state.schemas.get(&module);
-    if previous == Some(&read) || (previous.is_some() && read.is_err()) {
+    let kept = previous.is_some_and(Result::is_ok) && read.is_err();
+    if previous == Some(&read) || kept {
         return (false, None);
     }
     let replaced = matches!((previous, &read), (Some(Ok(old)), Ok(new)) if old.schema_digest != new.schema_digest);

@@ -176,20 +176,24 @@ pub enum State {
     /// The program can't tell without using it.
     CheckedWhenUsed,
     NotKnown,
-    /// Subconscious couldn't verify the installed program, so no file is
-    /// offered for it.
+    /// Nobody can tell: Subconscious couldn't verify the installed program,
+    /// and the module doesn't know what macOS allows it.
+    CantBeChecked,
+    /// The permission is missing, and Subconscious couldn't verify the
+    /// installed program, so no file is offered for it.
     CantBeSetUp,
 }
 
 /// The order in which a row takes the state of its permissions, after the
 /// ones that are off.
-const ORDER: [State; 7] = [
+const ORDER: [State; 8] = [
     State::Checking,
     State::AfterRestart,
     State::NotAsked,
     State::NotAvailable,
     State::CheckedWhenUsed,
     State::NotKnown,
+    State::CantBeChecked,
     State::CantBeSetUp,
 ];
 
@@ -250,6 +254,7 @@ impl State {
             Self::NotAvailable => "Not available on this Mac",
             Self::CheckedWhenUsed => "Checked when used",
             Self::NotKnown => "Not known",
+            Self::CantBeChecked => "Can\u{2019}t be checked",
             Self::CantBeSetUp => "Can\u{2019}t be set up",
         }
     }
@@ -264,7 +269,8 @@ impl State {
             | Self::NotAsked
             | Self::NotAvailable
             | Self::CheckedWhenUsed
-            | Self::NotKnown => Tone::Neutral,
+            | Self::NotKnown
+            | Self::CantBeChecked => Tone::Neutral,
         }
     }
 
@@ -342,10 +348,18 @@ fn row(feature: Feature, reading: &Reading, presses: &Presses, major: i64) -> Op
         }
         let verified = VerifiedRow::of(module, row).filter(|row| !presses.unverified.contains(row));
         let source = Source {
-            state: match &verified {
-                None => State::CantBeSetUp,
-                Some(_) if !reading.was_checked() => State::Checking,
-                Some(_) => State::answered(row.permission, reading.answer(module, row)),
+            state: if reading.was_checked() {
+                let answered = State::answered(row.permission, reading.answer(module, row));
+                match answered {
+                    State::Allowed | State::AfterRestart => answered,
+                    State::CheckedWhenUsed | State::NotKnown if verified.is_none() => {
+                        State::CantBeChecked
+                    }
+                    _ if verified.is_none() => State::CantBeSetUp,
+                    _ => answered,
+                }
+            } else {
+                State::Checking
             },
             program: row.program.as_str(),
             verified,
@@ -412,6 +426,9 @@ fn line(
                 "Browser and Computer Use restarts by itself when no Fonso is using it.".into(),
             ),
             State::NotAvailable => Some("A rule on this Mac doesn\u{2019}t allow it.".into()),
+            State::CantBeChecked => Some(format!(
+                "CortexKit couldn\u{2019}t verify {program} on this Mac. That\u{2019}s normal for a development build."
+            )),
             State::CantBeSetUp => Some(format!(
                 "CortexKit couldn\u{2019}t verify {program} on this Mac. Run the check on the CortexKit page."
             )),

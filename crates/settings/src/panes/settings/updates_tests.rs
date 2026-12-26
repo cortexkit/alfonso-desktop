@@ -623,3 +623,26 @@ fn an_untitled_package_says_its_name_once() {
     );
     assert_eq!(shown.rows[0].detail, "9.0.2 \u{2192} 9.0.3");
 }
+
+/// A check that runs or fails leaves what the last one found, and the words
+/// for a check stand only until the first answer.
+#[test]
+fn a_section_takes_only_what_is_new() {
+    let known = Section::Known(1);
+    let partial = Section::Incomplete(2);
+    for mut held in [known.clone(), partial.clone()] {
+        let before = held.clone();
+        for now in [Section::Checking, Section::Unavailable, before.clone()] {
+            assert!(!held.take(now));
+            assert_eq!(held, before);
+        }
+    }
+    let mut held = Section::Checking;
+    assert!(held.take(Section::Unavailable));
+    assert!(!held.take(Section::Checking), "words that come and go");
+    assert_eq!(held, Section::Unavailable);
+    assert!(held.take(known.clone()));
+    assert!(held.take(partial.clone()));
+    assert!(held.take(known.clone()));
+    assert_eq!(held, known);
+}

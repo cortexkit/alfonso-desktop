@@ -496,6 +496,38 @@ fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
     let models = at.and_then(|(owner, harness)| lists.models(owner, harness));
     let failed = at.is_some_and(|(owner, harness)| lists.models_failed(owner, harness));
     let names = &s.data.model_names;
+    if let Some((owner, harness)) = at {
+        let computer = forms::model_computer(s, owner);
+        if let Some(models) = models
+            && let Some(mut notice) = models.empty_notice(harness, computer.as_deref())
+        {
+            if computer.is_none()
+                && models.no_empty_reason()
+                && let Some(program) = alfonso_core::panes::harness_install::hire_line(
+                    &s.data.harness_programs.programs,
+                    harness,
+                )
+            {
+                notice.words = program.line.words;
+                notice.open = None;
+            }
+            let open = notice.open;
+            return col()
+                .w_full()
+                .min_w(0.)
+                .gap(S6)
+                .child(crate::dialog::empty_models::words(s, notice))
+                .children(open.map(|page| {
+                    action::compact(s, page.label(), None, true, move |s, tx| {
+                        if !tx.key_repeat() {
+                            crate::dialog::empty_models::open(s, page, tx);
+                        }
+                    })
+                    .key("quick-empty-models-open")
+                    .press_on_return()
+                }));
+        }
+    }
     let picked = picks
         .model
         .as_ref()
@@ -560,12 +592,17 @@ impl Field {
             .is_some_and(|menu| menu.anchored_to(self.key))
             || picker::open_from(s, s.id(), self.key);
         let by_key = open.clone();
+        let value = if self.key == COMPUTER {
+            crate::ui::computer_spoken(s, &self.value)
+        } else {
+            self.value.clone()
+        };
         let field = row()
             .key(self.key)
             .role("button")
             .label(match &self.beside {
-                Some(beside) => format!("{}, {}, {beside}", self.label, self.value),
-                None => format!("{}, {}", self.label, self.value),
+                Some(beside) => format!("{}, {value}, {beside}", self.label),
+                None => format!("{}, {value}", self.label),
             })
             .w_full()
             .min_w(0.)
@@ -592,13 +629,19 @@ impl Field {
                     .gap(FIELD_GAP)
                     .center_y()
                     .child(
-                        text(self.value)
-                            .font(if self.mono { CODE } else { BODY })
-                            .color(ink)
-                            .min_w(0.)
-                            .shrink()
-                            .truncate()
-                            .a11y_hidden(),
+                        if self.key == COMPUTER {
+                            crate::ui::computer_name(s, &self.value, |part| {
+                                text(part).font(BODY).color(ink)
+                            })
+                        } else {
+                            text(self.value)
+                                .font(if self.mono { CODE } else { BODY })
+                                .color(ink)
+                                .min_w(0.)
+                                .shrink()
+                                .truncate()
+                        }
+                        .a11y_hidden(),
                     )
                     .children(self.beside.map(|beside| {
                         text(beside)
@@ -687,12 +730,14 @@ fn computer_menu(s: &App, id: OpenDraftId) -> Option<menu::Opened> {
     let items = computers
         .into_iter()
         .map(|choice| {
+            let whole = crate::ui::computer_spoken(s, &choice.label);
             Item::action(choice.label, move |s, tx| {
                 if let Some(owner) = &choice.owner {
                     forms::pick_computer(s, id, owner);
                 }
                 tx.instant();
             })
+            .named(whole)
         })
         .collect();
     Some(
@@ -1273,7 +1318,7 @@ fn composer(s: &InWindow, id: OpenDraftId, form: &Form, short: bool) -> El {
     let note = if forms::sending(s, id) {
         SENDING
     } else {
-        TEXT_ONLY
+        form.lacks().unwrap_or(TEXT_ONLY)
     };
     col()
         .key(COMPOSER)

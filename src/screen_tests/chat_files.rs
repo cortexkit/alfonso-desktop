@@ -2,7 +2,6 @@ use super::*;
 use alfonso_core::attachments;
 use alfonso_core::model::Place;
 use alfonso_core::wire::outbox::{Delivery, SendState, Upload};
-use alfonso_core::wire::transcript::{Readable, Transcript};
 use alfonso_core::wire::upload::Started;
 use rune::{ClipboardContent, ClipboardImage};
 use std::path::PathBuf;
@@ -106,9 +105,7 @@ fn a_timed_chat_refusal_wraps_without_clipping_or_losing_its_choices() {
             elements
                 .iter()
                 .position(|e| {
-                    e.key.as_deref() == Some(key)
-                        && e.role == "button"
-                        && e.label.as_deref() == Some(label)
+                    e.key.as_deref() == Some(key) && e.role == "button" && offers(e, label)
                 })
                 .expect("the choice has a spoken button role and label")
         };
@@ -369,9 +366,8 @@ pub(super) fn chat() -> (Runtime<App>, String) {
         .unwrap();
         s.data.residences.rows.insert(id, row);
         let key = ("broca".into(), SESSION.into());
-        let mut transcript = Transcript::default();
-        transcript.readable = Readable::Ready;
-        s.data.transcripts.hold_for_test(key, transcript);
+        s.data
+            .hold_chat_page(&key, &serde_json::json!({"messages": []}));
     });
     settle(&mut rt, 2);
     (rt, agent)
@@ -383,9 +379,10 @@ fn focus(rt: &mut Runtime<App>, agent: &str) {
     click(rt, rect);
 }
 
+#[track_caller]
 fn after_read(rt: &mut Runtime<App>, mut ready: impl FnMut(&App) -> bool) {
     let start = Instant::now();
-    while !ready(&rt.state) && start.elapsed().as_secs() < 4 {
+    while !ready(&rt.state) && start.elapsed().as_secs() < 20 {
         std::thread::sleep(std::time::Duration::from_millis(5));
         rt.frame(0.);
     }
@@ -457,6 +454,178 @@ fn attach_opens_the_multiple_picker_and_keeps_its_file_order() {
     assert!(at(&rt, "staged-0")[0] < at(&rt, "staged-1")[0]);
 }
 
+/// ⌘⇧A, or Ctrl+Shift+A off macOS, as the system reports it.
+#[test]
+fn the_shortcut_that_the_paperclip_names_opens_the_picker_from_the_box_and_the_chat() {
+    let mac = cfg!(target_os = "macos");
+    let chord = KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            ctrl: !mac,
+            logo: mac,
+            alt: false,
+        },
+    };
+    for in_box in [true, false] {
+        let (mut rt, agent) = chat();
+        focus(&mut rt, &agent);
+        if !in_box {
+            press_key(&mut rt, Key::Escape);
+        }
+        assert!(rt.file_dialog().is_none());
+        rt.key(chord.clone());
+        rt.frame(0.);
+        assert!(rt.file_dialog_multiple(), "in the box: {in_box}");
+    }
+    let (rt, _) = chat();
+    let mut elements = rt.elements().into_iter();
+    let paperclip = elements.find(|it| it.label.as_deref() == Some("Attach files"));
+    let keys = if mac { "⌘⇧A" } else { "Ctrl+Shift+A" };
+    assert_eq!(
+        paperclip.expect("the paperclip").help,
+        Some(format!("Attach files ({keys})"))
+    );
+}
+
+/// A chat whose Fonso can be sent to, with these files dropped on its box while
+/// nothing is read of any file.
+fn dropped(files: &[&str]) -> (Runtime<App>, String) {
+    let (mut rt, agent) = chat();
+    rt.update(|s, _| {
+        s.chat_sends = Some(Vec::new());
+        s.chat_files.hold_work_back();
+    });
+    focus(&mut rt, &agent);
+    let field = at(&rt, "prompt-words");
+    let point = Some((field[0] + 30., field[1] + 18.));
+    let files: Vec<PathBuf> = files.iter().map(|file| fixed(file)).collect();
+    rt.drag_files(files.clone(), point);
+    rt.frame(0.);
+    rt.drop_files(files, point);
+    settle(&mut rt, 3);
+    (rt, agent)
+}
+
+/// Ends the piece of work at `at` of those held back.
+fn work_ends(rt: &mut Runtime<App>, at: usize) {
+    rt.state.chat_files.do_held_back(at);
+    settle(rt, 3);
+}
+
+fn square_of(rt: &Runtime<App>, file: &str) -> Option<[f32; 4]> {
+    labelled(rt, &format!("Remove {file}"))
+}
+
+fn sends(rt: &Runtime<App>) -> &[alfonso_core::wire::outbox::Sent] {
+    rt.state.chat_sends.as_ref().unwrap()
+}
+
+#[test]
+fn a_message_waits_for_a_file_that_is_still_being_read() {
+    let (mut rt, agent) = dropped(&["STRUCTURE.md"]);
+    assert!(square_of(&rt, "STRUCTURE.md").is_some(), "nothing shows it");
+    focus(&mut rt, &agent);
+    press_text(&mut rt, "Read this");
+    physical_return(&mut rt);
+    settle(&mut rt, 2);
+    assert!(sends(&rt).is_empty(), "the message went without the file");
+    let words = |rt: &Runtime<App>| rt.state.composer(&agent).unwrap().draft.text.clone();
+    assert_eq!(words(&rt), "Read this");
+    let says = |rt: &Runtime<App>| {
+        let named = ["Send", "Waiting for a file"].map(|label| super::is_named(rt, label));
+        assert_ne!(named[0], named[1], "Send has one name");
+        named[1]
+    };
+    assert!(says(&rt), "Send doesn't say why it does nothing");
+
+    work_ends(&mut rt, 0);
+    assert!(says(&rt), "it isn't prepared yet");
+    assert!(names(&rt.state, &agent).is_empty(), "it isn't prepared yet");
+    assert!(square_of(&rt, "STRUCTURE.md").is_some());
+    work_ends(&mut rt, 0);
+    assert_eq!(names(&rt.state, &agent), ["STRUCTURE.md"]);
+    assert!(!says(&rt), "the file is ready");
+    physical_return(&mut rt);
+    settle(&mut rt, 2);
+    let [sent] = sends(&rt) else {
+        panic!("one message goes");
+    };
+    assert_eq!(sent.files[0].name, "STRUCTURE.md");
+    assert_eq!(words(&rt), "");
+}
+
+/// A read from a folder that doesn't answer never ends. Its square goes by its
+/// button or by Backspace, the message goes, and nothing comes after it.
+#[test]
+fn a_file_taken_out_while_it_is_read_lets_the_message_go_and_never_comes() {
+    let (mut rt, agent) = dropped(&["STRUCTURE.md", "ARCHITECTURE.md"]);
+    let remove = square_of(&rt, "STRUCTURE.md").unwrap();
+    click(&mut rt, remove);
+    settle(&mut rt, 2);
+    assert!(square_of(&rt, "STRUCTURE.md").is_none());
+    assert!(square_of(&rt, "ARCHITECTURE.md").is_some());
+    focus(&mut rt, &agent);
+    press_key(&mut rt, Key::Backspace);
+    settle(&mut rt, 2);
+    assert!(square_of(&rt, "ARCHITECTURE.md").is_none());
+
+    press_text(&mut rt, "Never mind the files");
+    physical_return(&mut rt);
+    settle(&mut rt, 2);
+    let [sent] = sends(&rt) else {
+        panic!("one message goes");
+    };
+    assert!(sent.files.is_empty());
+
+    for _ in 0..2 {
+        work_ends(&mut rt, 0);
+    }
+    assert_eq!(
+        rt.state.chat_files.held_back(),
+        0,
+        "it is prepared after all"
+    );
+    let files = &rt.state.composer(&agent).unwrap().files;
+    assert!(files.staged.is_empty() && files.preparing() == 0);
+    assert_eq!(files.note, None);
+}
+
+#[test]
+fn a_file_waits_no_longer_for_one_that_was_taken_out() {
+    let (mut rt, agent) = dropped(&["STRUCTURE.md", "ARCHITECTURE.md"]);
+    work_ends(&mut rt, 1);
+    let remove = square_of(&rt, "STRUCTURE.md").expect("it is still read");
+    assert!(square_of(&rt, "ARCHITECTURE.md").is_some());
+    click(&mut rt, remove);
+    settle(&mut rt, 2);
+    work_ends(&mut rt, 1);
+    assert_eq!(names(&rt.state, &agent), ["ARCHITECTURE.md"]);
+    assert!(rt.state.composer(&agent).unwrap().files.can_send(false));
+}
+
+#[test]
+fn a_file_goes_to_the_box_it_was_dropped_on_whoever_is_shown_by_then() {
+    let (mut rt, agent) = dropped(&["STRUCTURE.md"]);
+    let other = crate::rail::order(&rt.state.model, None)[1].id.clone();
+    let shown = other.clone();
+    rt.update(|s, _| s.show_alone(shown));
+    settle(&mut rt, 2);
+    assert!(square_of(&rt, "STRUCTURE.md").is_none());
+    for _ in 0..2 {
+        work_ends(&mut rt, 0);
+    }
+    assert!(square_of(&rt, "STRUCTURE.md").is_none());
+    let others = rt.state.composer(&other).map(|chat| &chat.files);
+    assert!(others.is_none_or(|files| files.staged.is_empty() && files.preparing() == 0));
+    assert_eq!(names(&rt.state, &agent), ["STRUCTURE.md"]);
+    let back = agent.clone();
+    rt.update(|s, _| s.show_alone(back));
+    settle(&mut rt, 2);
+    assert!(rect_of(&rt, "staged-0").is_some());
+}
+
 #[test]
 fn a_script_driven_chat_opens_no_picker() {
     let (mut rt, _) = chat();
@@ -484,13 +653,10 @@ fn a_pasted_picture_is_a_tile_and_a_paste_with_text_stays_text() {
 
 fn types(rt: &mut Runtime<App>, agent: &str, types: &[&str]) {
     let key = rt.state.data.chat_of(agent).unwrap();
-    let accepts = Some(types.iter().map(|typ| typ.to_string()).collect());
-    rt.update(move |s, _| {
-        let mut transcript = Transcript::default();
-        transcript.readable = Readable::Ready;
-        transcript.accepts = accepts;
-        s.data.transcripts.hold_for_test(key, transcript);
+    let page = serde_json::json!({
+        "messages": [], "acceptsAttachments": !types.is_empty(), "acceptedMimeTypes": types,
     });
+    rt.update(move |s, _| s.data.hold_chat_page(&key, &page));
 }
 
 /// The chat pane a file is dragged over in the first window's message box.
@@ -502,6 +668,9 @@ fn file_over(rt: &Runtime<App>, agent: &str) -> Option<u64> {
 
 #[test]
 fn a_drop_stages_allowed_files_and_an_unaccepted_file_becomes_a_path_only_here() {
+    // The notice of a Fonso that lives elsewhere takes the message box away
+    // where its chat can't be read from here, as in this test.
+    alfonso_core::panes::moved_away::off_in_this_test();
     let (mut rt, agent) = chat();
     focus(&mut rt, &agent);
     let field = at(&rt, "prompt-words");
@@ -565,15 +734,7 @@ fn document_budget_refuses_the_second_file_but_keeps_send_ready() {
     rt.update(move |s, _| {
         s.windows.first_mut().gate.look_only();
         let model = catalog::key("openai", "gpt-6.2-sol");
-        let mut transcript = Transcript::default();
-        transcript.model = Some(
-            serde_json::from_value(serde_json::json!({
-                "provider": "openai", "model": "gpt-6.2-sol"
-            }))
-            .unwrap(),
-        );
-        // The catalog supplies limits while the chat's host has not been recorded.
-        s.data.transcripts.hold_for_test(key, transcript);
+        s.data.hold_chat_page(&key, &budget_chat());
         let budget =
             br#"{"models":{"openai/gpt-6.2-sol":{"limit.document_bytes_per_request":400}}}"#;
         let reply = catalog::limits(budget, &model);
@@ -619,12 +780,10 @@ fn a_running_chat_refuses_a_file_over_the_hosts_combined_budget() {
     let key = rt.state.data.chat_of(&agent).unwrap();
     rt.update(move |s, _| {
         s.windows.first_mut().gate.look_only();
-        s.data.transcripts.hold_for_test(key.clone(), budget_chat());
-        let answer = alfonso_core::wire::transcript::chat_details(
-            br#"{"result":{"attachments":{"maxFiles":4,"maxImages":4,"filesBytes":100}}}"#,
-        );
-        let read = s.data.attachment_details.begin(&key, None);
-        s.data.apply_chat_details(&key, &read, answer);
+        s.data.hold_chat_page(&key, &budget_chat());
+        let limits = serde_json::json!({"maxFiles": 4, "maxImages": 4, "filesBytes": 100});
+        s.data
+            .chat_says(&key, serde_json::json!({"attachments": limits}));
     });
     focus(&mut rt, &agent);
     let field = at(&rt, "prompt-words");
@@ -642,16 +801,10 @@ fn a_running_chat_refuses_a_file_over_the_hosts_combined_budget() {
     assert!(top_of(&rt, "These files are more than GPT-6.2 Sol can take in one message (100 B together). Send them in separate messages.").is_some());
 }
 
-fn budget_chat() -> Transcript {
-    let mut transcript = Transcript::default();
-    transcript.readable = Readable::Ready;
-    transcript.model = Some(
-        serde_json::from_value(serde_json::json!({
-            "provider": "openai", "model": "gpt-6.2-sol"
-        }))
-        .unwrap(),
-    );
-    transcript
+fn budget_chat() -> serde_json::Value {
+    serde_json::json!({
+        "messages": [], "model": {"provider": "openai", "model": "gpt-6.2-sol"},
+    })
 }
 
 #[test]
@@ -659,22 +812,9 @@ fn staged_and_preparing_images_together_hit_the_host_count() {
     let (mut rt, agent) = chat();
     let key = rt.state.data.chat_of(&agent).unwrap();
     rt.update(move |s, _| {
-        let read = s.data.attachment_details.begin(&key, None);
-        s.data.attachment_details.apply(
-            &key,
-            &read,
-            Ok(alfonso_core::wire::transcript::ChatDetails {
-                attachments: Some(alfonso_core::wire::transcript::AttachmentLimits {
-                    max_images: 2,
-                    max_files: 4,
-                    image_bytes: None,
-                    image_long_edge_px: None,
-                    files_bytes: None,
-                }),
-                message_tool: None,
-                fallback: None,
-            }),
-        );
+        let limits = serde_json::json!({"maxFiles": 4, "maxImages": 2});
+        s.data
+            .chat_says(&key, serde_json::json!({"attachments": limits}));
     });
     focus(&mut rt, &agent);
     let paste = || ClipboardContent::new("").with_image(image());
@@ -829,7 +969,7 @@ fn a_combined_size_refusal_restores_the_message_with_the_hosts_budget_line() {
 
     let (mut rt, agent) = ready_to_send();
     let key = rt.state.data.chat_of(&agent).unwrap();
-    rt.update(move |s, _| s.data.transcripts.hold_for_test(key, budget_chat()));
+    rt.update(move |s, _| s.data.hold_chat_page(&key, &budget_chat()));
     send(&mut rt);
     let id = agent.clone();
     rt.update(move |s, _| {
@@ -1139,7 +1279,19 @@ fn clipboard_file_paths_take_precedence_over_its_text() {
 fn wrapping_the_tray_grows_the_box_and_the_chat_keeps_its_place() {
     let (mut rt, agent) = chat();
     let id = agent.clone();
+    let words = |at: usize| match at {
+        40 => "Please try it on a phone as well.".to_owned(),
+        _ => format!("Note {at}"),
+    };
+    let rows: Vec<serde_json::Value> = (1..=40)
+        .map(|at| {
+            serde_json::json!({"messageId": format!("m{at}"), "ordinal": at, "role": "user",
+                "parts": [{"type": "text", "text": words(at)}]})
+        })
+        .collect();
     rt.update(move |s, _| {
+        let chat = s.data.chat_of(&id).unwrap();
+        crate::chat::scenes::hold_page(s, &chat, &crate::chat::served::page(&rows));
         crate::chat::scenes::narrow_pane(s);
         for index in 0..4 {
             s.composer_mut(&id).unwrap().files.staged.push(

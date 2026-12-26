@@ -21,6 +21,8 @@ pub use choices::*;
 pub use pack::*;
 
 pub const TITLE: &str = "Projects & Workspaces";
+/// What every place that needs the list of projects says without it.
+pub const LIST_UNREAD: &str = "The list of projects can't be read right now.";
 /// What the side beside the list says while nothing is picked.
 pub const PICK_ONE: &str = "Pick a project or a workspace to see it in full.";
 

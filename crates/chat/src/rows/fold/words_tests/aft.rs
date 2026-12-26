@@ -7,17 +7,7 @@ fn calls() -> (Vec<Entry>, HeldFacts) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/phone-reader-aft-read-side-v2");
     let read = |file: &str| std::fs::read(path.join(file)).unwrap();
-    let messages = page(&read("01-page.json")).unwrap();
-    assert!(messages.unreadable.is_empty());
-    let (items, _) = recorded_items(&messages.messages, "Alma", 0, Zone::Utc);
-    let entries: Vec<_> = items
-        .into_iter()
-        .flat_map(|item| match item {
-            Item::Work { entries, .. } => entries,
-            _ => vec![],
-        })
-        .filter(|e| matches!(e, Entry::Call(_)))
-        .collect();
+    let entries = calls_of(&read("01-page.json"));
     assert_eq!(entries.len(), 32);
     let views = tool_display::views(&read("02-views.json")).unwrap();
     assert!(views.skipped.is_empty());

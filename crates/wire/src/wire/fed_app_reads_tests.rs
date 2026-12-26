@@ -116,6 +116,9 @@ async fn every_paired_desktop_reply_reads_whole() {
         &mut results,
     );
 
+    // The samples also hold `ask.resolve_user_ask`, which isn't read here: this
+    // app dismisses a question only with the operation that names the revision
+    // it showed.
     for (file, op, text) in [
         (
             fixture!("fed-app-reads-v1/ask.persist_answer.json"),
@@ -126,11 +129,6 @@ async fn every_paired_desktop_reply_reads_whole() {
             fixture!("fed-app-reads-v1/ask.request_clarification.json"),
             Op::CoreAskClarify,
             "ask.request_clarification",
-        ),
-        (
-            fixture!("fed-app-reads-v1/ask.resolve_user_ask.json"),
-            Op::CoreAskDismiss,
-            "ask.resolve_user_ask",
         ),
     ] {
         let taken = sample(file);
@@ -323,7 +321,7 @@ async fn every_paired_desktop_reply_reads_whole() {
             }
         );
     }
-    assert_eq!(results.len(), 23, "one result per sample");
+    assert_eq!(results.len(), 22, "one result per sample");
     let failed: Vec<_> = results
         .iter()
         .filter(|(_, outcome)| outcome.is_err())

@@ -25,7 +25,7 @@ pub(super) fn panel(s: &InWindow, pane: u64, id: &str) -> Option<El> {
     let state = &s.data.remote_pairing;
     let p = &s.palette;
     let armed = s.panes.computers.match_armed.is_some();
-    let target_name = super::display_name(s, &adding.target_name);
+    let target_name = super::called(s, &adding.target);
     let frame = col()
         .key(format!("computers-{pane}-add-panel"))
         .min_w(0.)
@@ -145,22 +145,31 @@ fn button(shown: Button, armed: bool, pane: u64, p: &Palette) -> El {
     })
 }
 
-pub(super) fn hold_control(s: &InWindow, pane: u64, label: &'static str, target: Access) -> El {
-    let window = s.id();
-    let p = &s.palette;
+/// How far the hold on `target`'s button is, if it is held now.
+fn held(s: &InWindow, target: &Access) -> Option<f32> {
     let key = target.key();
-    let progress = s.windows.get(window).holds.progress(&key).or_else(|| {
+    s.windows.get(s.id()).holds.progress(&key).or_else(|| {
         s.panes
             .computers
             .preview_hold
             .as_ref()
             .and_then(|(id, progress)| (*id == key).then_some(*progress))
-    });
-    let label = if progress.is_some() {
+    })
+}
+
+/// The words on `target`'s button: `label`, or what to do while it is held.
+pub(super) fn hold_words(s: &InWindow, label: &'static str, target: &Access) -> &'static str {
+    if held(s, target).is_some() {
         access::KEEP_HOLDING
     } else {
         label
-    };
+    }
+}
+
+pub(super) fn hold_control(s: &InWindow, pane: u64, label: &'static str, target: Access) -> El {
+    let p = &s.palette;
+    let progress = held(s, &target);
+    let label = hold_words(s, label, &target);
     row()
         .key(target.button(pane))
         .role("button")

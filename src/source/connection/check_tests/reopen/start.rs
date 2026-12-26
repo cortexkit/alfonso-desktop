@@ -102,7 +102,7 @@ impl Desk {
         assert!(!self.quits(), "{name}: the app quits");
         assert!(daemon.held().requests(OPEN).is_empty(), "{name}");
         self.press(None);
-        assert!(self.quits(), "{name}: the button does nothing");
+        self.reopens(name);
         assert_eq!(
             crate::gate::take_authorized(),
             [Operation::open_installed()],
@@ -122,18 +122,17 @@ fn one_press_of_start_cortexkit_also_opens_the_installed_copy_once() {
         assert!(!desk.quits(), "{name}: the app quit before an answer");
         comes_up(&daemon);
         desk.reports(Started::Yes);
-        // Both windows draw the page for a frame, where no button takes a
-        // press any more.
-        desk.checked(2);
-        assert!(desk.quits(), "{name}: the page needs another press");
+        // Neither window has a button for another press.
+        desk.answered(2);
         for window in [None, Some(SECOND)] {
-            desk.click(window, DOCTOR);
-            desk.press(window);
+            desk.on(window, |rt| {
+                rt.frame(0.);
+                rt.frame(0.);
+                assert!(rect_of(rt, PRIMARY).is_none(), "{name}");
+                assert!(rect_of(rt, DOCTOR).is_none(), "{name}");
+            });
         }
-        assert!(
-            desk.rt.state.windows.iter().all(|at| at.dialog.is_none()),
-            "{name}: the page took a press"
-        );
+        desk.reopens(name);
         assert!(crate::gate::take_authorized().is_empty(), "{name}");
         assert!(launched(&desk.quit(daemon.file())), "{name}");
         only_request(&daemon);
@@ -158,8 +157,8 @@ fn try_again_after_a_failed_start_covers_the_installed_copy_as_well() {
         desk.start(None);
         comes_up(&daemon);
         desk.reports(Started::Yes);
-        desk.checked(2);
-        assert!(desk.quits(), "{ended:?}");
+        desk.answered(2);
+        desk.reopens("another try");
         assert!(launched(&desk.quit(daemon.file())), "{ended:?}");
         only_request(&daemon);
     }
@@ -179,8 +178,8 @@ fn a_connection_lost_before_the_answer_leaves_the_press_as_it_was() {
     desk.draw();
     assert!(!desk.quits());
     desk.time_is_up();
-    desk.checked(3);
-    assert!(desk.quits());
+    desk.answered(3);
+    desk.reopens("the next answer");
     assert!(launched(&desk.quit(daemon.file())));
     only_request(&daemon);
 }
@@ -236,8 +235,8 @@ fn whatever_ends_what_the_press_covers_leaves_the_page_to_its_own_press() {
     desk.rt.frame(119.);
     comes_up(&daemon);
     desk.time_is_up();
-    desk.checked(2);
-    assert!(desk.quits());
+    desk.answered(2);
+    desk.reopens("in time");
 }
 
 /// The doctor can be opened from the command list while CortexKit starts, and
@@ -267,8 +266,8 @@ fn a_quit_that_did_not_happen_uses_the_press_up() {
     desk.start(None);
     comes_up(&daemon);
     desk.reports(Started::Yes);
-    desk.checked(2);
-    assert!(desk.quits());
+    desk.answered(2);
+    desk.reopens("the first answer");
     desk.rt.shell_request = None;
     for _ in 0..3 {
         desk.rt.frame(1. / 60.);

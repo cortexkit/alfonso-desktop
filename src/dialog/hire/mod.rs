@@ -5,7 +5,9 @@
 //! Alfonso is in charge of starts filled, so one press on Hire hires; nothing
 //! is made before it. The dialog then shows the steps as Prefrontal reports
 //! them. Closing it doesn't stop the hire, and Try again sends the very
-//! request that failed, so Prefrontal carries the same hire on.
+//! request that failed, so Prefrontal carries the same hire on. Prefrontal
+//! may also carry a failed hire on by itself, which the fleet says and the
+//! steps then follow ([`follow_start`]).
 //!
 //! The Made of row reads what the picked persona would make the Alfonso of
 //! (`agent.configuration` by persona), once for each persona picked, and
@@ -28,6 +30,7 @@ use std::time::Duration;
 use alfonso_core::gate::{EXPIRY, Operation};
 use alfonso_core::model::Agent;
 use alfonso_core::panes::details_dialog::Reading;
+use alfonso_core::panes::hire::follow::Heard;
 use alfonso_core::panes::hire::proposal::Stage;
 use alfonso_core::panes::hire::start::{
     CHECK_EXPIRED, CHECKING, PairedFolderRead, PairedFolderReview, PairedPlacement,
@@ -42,7 +45,7 @@ use alfonso_core::wire::agent_configuration::{Configuration, NOT_INSTALLED};
 use alfonso_core::wire::agent_details::{PersonaChoice, PersonaSource, Request};
 use alfonso_core::wire::harness_switch::ModelRef;
 use alfonso_core::wire::head_model::Selection;
-use alfonso_core::wire::hire::{Persona, Placement, Proposed};
+use alfonso_core::wire::hire::{Hired, Persona, Placement, Proposed};
 use alfonso_core::wire::import_run::NewAvatar;
 use alfonso_core::wire::outbox;
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
@@ -60,15 +63,17 @@ use crate::state::{App, InWindow, Which, WindowId};
 pub(crate) mod avatar;
 mod draw;
 pub(crate) mod elsewhere;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod elsewhere_tests;
 pub(crate) mod faces;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
+mod follow_tests;
+#[cfg(all(test, tests_in = "dialogs"))]
 mod persona_tests;
 pub(crate) mod scenes;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod start_tests;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 pub(crate) const PURPOSE: &str = "hire-purpose";
@@ -133,9 +138,10 @@ pub struct Opened {
     /// command list's box and take Esc back to the projects. None for a
     /// form opened anywhere else.
     steps: Option<Box<Flow>>,
-    /// The workspace or project the press on Hire makes before the hire,
-    /// while it isn't made yet. After a write failed it holds what is left
-    /// to make, under the same request keys.
+    /// The workspace or project the press on Hire makes before the hire, or
+    /// the project's move into a workspace, while it isn't made yet. After a
+    /// write failed it holds what is left to make, under the same request
+    /// keys.
     place: Option<Box<PlaceWrites>>,
     /// The creature picker open in the Avatar row.
     choosing: Option<Box<crate::dialog::avatar_picker::Choosing>>,
@@ -150,6 +156,7 @@ pub struct Opened {
     /// How a press is checked and followed, for every hire but a new one on
     /// this computer, which goes at once.
     dispatch: Option<Box<Dispatch>>,
+    model_retry: Option<(String, std::time::Instant)>,
 }
 
 /// The answers a form opens with when a choice on the start page gave them.
@@ -340,6 +347,7 @@ impl Opened {
             there: None,
             computer_set: false,
             dispatch: None,
+            model_retry: None,
         }
     }
 
@@ -404,8 +412,7 @@ impl Opened {
     }
 
     fn listed_computer<'a>(&self, s: &'a App) -> Option<&'a str> {
-        s.data
-            .paired_computer_name(&self.there.as_ref()?.fingerprint)
+        s.data.computer_label(&self.there.as_ref()?.fingerprint)
     }
 
     pub(crate) fn stale(&self, s: &App) -> Option<&'static str> {
@@ -500,6 +507,10 @@ impl Opened {
         &self.purpose.text
     }
 
+    pub(crate) fn name_text(&self) -> &str {
+        &self.name.text
+    }
+
     /// Whether the form shows, rather than the personas or the steps of
     /// the hire.
     pub(crate) fn on_form(&self) -> bool {
@@ -581,8 +592,10 @@ fn project_folders(s: &App, id: &str) -> Folders {
 }
 
 /// Whether a window holds a hire form waiting on the registry for its
-/// project's folders, which the Projects place's read then fetches.
+/// project's folders, which the Projects place's read then fetches: also one
+/// that says they can't be read, for as long as no list was read at all.
 pub(crate) fn wants_registry(s: &App) -> bool {
+    let none = s.data.projects.registry.is_none();
     s.windows.iter().any(|window| {
         let covered = window.covered_dialogs.iter().map(|(dialog, _)| dialog);
         window
@@ -592,10 +605,14 @@ pub(crate) fn wants_registry(s: &App) -> bool {
             .chain(covered)
             .any(|dialog| {
                 matches!(dialog, Dialog::Hire(opened)
-                    if !opened.is_paired()
-                        && opened.stale(s).is_none()
-                        && opened.form.place.in_project()
-                        && opened.form.place.folders == Folders::Reading)
+                if !opened.is_paired()
+                    && opened.stale(s).is_none()
+                    && opened.form.place.in_project()
+                    && match opened.form.place.folders {
+                        Folders::Reading => true,
+                        Folders::Unread => none,
+                        _ => false,
+                    })
             })
     })
 }
@@ -629,9 +646,44 @@ fn heads_runner(s: &App, head: Option<&Head>) -> (usize, Option<ModelRef>) {
 }
 
 fn show(s: &mut App, opened: Opened, tx: &mut Tx) {
+    *s.windows.get_mut(tx.window_key()).hire_away = None;
     s.open_dialog(tx.window_key(), Dialog::Hire(Box::new(opened)));
     crate::ui::focus_when_shown(tx, PURPOSE);
     tx.instant();
+}
+
+pub(crate) fn resume(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(mut opened) = s.windows.get_mut(tx.window_key()).hire_away.take() else {
+        return false;
+    };
+    opened.form.resume_models();
+    if let Some(flow) = opened.steps.as_mut() {
+        flow.personas.resume_read();
+    }
+    opened.model_retry = None;
+    opened.opening = outbox::new_id();
+    s.open_dialog(tx.window_key(), Dialog::Hire(opened));
+    crate::ui::focus_when_shown(tx, PURPOSE);
+    s.wake_for_poll();
+    tx.instant();
+    true
+}
+
+fn open_model_settings(s: &mut App, page: alfonso_core::panes::empty_models::Open, tx: &mut Tx) {
+    let which = tx.window_key();
+    if tx.key_repeat()
+        || !editable(s, which).is_some_and(|opened| {
+            opened.model_settings()
+                && opened.empty_models(s).and_then(|notice| notice.open) == Some(page)
+        })
+    {
+        return;
+    }
+    if let Some(Dialog::Hire(opened)) = s.windows.get_mut(which).dialog.take() {
+        s.close_dialog(which);
+        *s.windows.get_mut(which).hire_away = Some(opened);
+        super::empty_models::open(s, page, tx);
+    }
 }
 
 /// Shows `opened` as the last of New Alfonso's steps `flow` in the window
@@ -649,12 +701,18 @@ pub(crate) fn show_in_steps(
     crate::ui::focus_when_shown(tx, PURPOSE);
 }
 
-/// Opens the form for a hire into project `id`. Opening sends nothing but
-/// the reads of what the form offers.
+/// Opens the form for a hire into project `id`, or first the question of
+/// which workspace the project goes into when it belongs to none: Prefrontal
+/// hires only into a workspace. Opening sends nothing but the reads of what
+/// the form offers.
 pub(crate) fn open_project(s: &mut App, id: &str, tx: &mut Tx) {
     let Some(place) = project_place(s, id) else {
         return;
     };
+    if steps::asks_workspace_for(s, id) {
+        let name = project(s, id).map(|project| project.name.clone());
+        return steps::begin_for_project(s, id, &name.unwrap_or_default(), tx);
+    }
     let (harness, model) = heads_runner(s, place.head.as_ref());
     let opened = Opened::new(s, place, harness, model);
     show(s, opened, tx);
@@ -759,7 +817,7 @@ pub(crate) fn open_reviewed_change(
             None,
         ),
         WritePlace::Paired { fingerprint, .. } => {
-            let computer = s.data.paired_computer_name(fingerprint);
+            let computer = s.data.computer_label(fingerprint);
             let form = Form::changing_paired(
                 &review.key.id,
                 proposed,
@@ -935,6 +993,48 @@ impl Opened {
             &s.data.harness_programs.programs,
             self.form.harness(),
         )
+    }
+
+    fn empty_models(&self, s: &App) -> Option<alfonso_core::panes::empty_models::Notice> {
+        if self.program_before_models(s) {
+            return None;
+        }
+        self.form.empty_models(self.is_paired().then(|| {
+            self.computer_name()
+                .or_else(|| self.listed_computer(s))
+                .unwrap_or("the paired computer")
+        }))
+    }
+
+    fn program_before_models(&self, s: &App) -> bool {
+        self.form
+            .offers_listed()
+            .is_some_and(|list| list.models.is_empty() && list.empty_reason.is_none())
+            && self.program_line(s).is_some()
+    }
+
+    fn model_settings(&self) -> bool {
+        self.steps.is_some()
+            && self.changed.is_none()
+            && self.dispatch.is_none()
+            && self.choosing.is_none()
+            && matches!(self.page, Page::Form)
+    }
+
+    fn finish_models(
+        &mut self,
+        harness: &str,
+        result: Result<source::Choices, String>,
+        now: std::time::Instant,
+        tx: &mut Tx,
+    ) -> bool {
+        use alfonso_core::panes::empty_models::RETRY;
+        let changed = self.form.finish_models(harness, result);
+        if self.form.harness() == harness && self.form.pending_models() {
+            self.model_retry = Some((harness.into(), now + RETRY));
+            tx.wake_after(RETRY);
+        }
+        changed
     }
 
     fn material(&self) -> Material {
@@ -1897,11 +1997,87 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+/// Takes what the fleet says of the Fonso whose hire failed at a step: that
+/// Prefrontal tries again, or that the Fonso runs. That it runs is taken as
+/// the answer it stands for, on the one path every answer takes, so all that
+/// follows a hire happens once. Ends the follows no open dialog needs.
+fn follow_start(s: &mut App, which: WindowId, tx: &mut Tx) -> bool {
+    end_follows(s);
+    let Some((opening, agent, news)) = opened(s, which).and_then(|opened| {
+        let follow = s.data.hire_follows.of(opened.opening())?;
+        Some((
+            opened.opening().to_owned(),
+            follow.agent().to_owned(),
+            follow.news().cloned(),
+        ))
+    }) else {
+        return false;
+    };
+    let held = opened(s, which).expect("the dialog that hired");
+    let Page::Making(making) = &held.page else {
+        return false;
+    };
+    // Tried on a copy, since taking the window's own is a write, which
+    // builds the window again.
+    let mut told = making.clone();
+    match told.hear(&agent, news.as_ref()) {
+        Heard::Nothing => false,
+        Heard::Changed => {
+            opened_mut(s, which).expect("the dialog that hired").page = Page::Making(told);
+            true
+        }
+        Heard::Runs => {
+            let request = making.request().clone();
+            let held = opened_mut(s, which).expect("the dialog that hired");
+            // A press on Try again that still waits for its folder check
+            // has nothing left to send.
+            cancel_check(held);
+            if let Some(dispatch) = &mut held.dispatch {
+                dispatch.retry_note = None;
+            }
+            let reply = Reply {
+                opening,
+                answer: Answer::Hired(request, Ok(Hired::Started { agent })),
+            };
+            crate::panes::ask_dialog::proposal::answer_received(&mut s.data, &reply);
+            answered(s, which, reply, tx);
+            // Try again, which the failed step gave the keyboard to, is gone.
+            if opened(s, which).is_some() {
+                crate::ui::focus_when_shown(tx, CLOSE);
+            }
+            true
+        }
+    }
+}
+
+/// A follow ends with its dialog, or once the dialog's steps have settled.
+fn end_follows(s: &mut App) {
+    let ended: Vec<String> = s
+        .data
+        .hire_follows
+        .openings()
+        .filter(|opening| {
+            !s.windows.ids().into_iter().any(|window| {
+                held_opening(s, window, opening).is_some_and(
+                    |held| matches!(&held.page, Page::Making(making) if making.listens()),
+                )
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    if !ended.is_empty() {
+        s.data
+            .hire_follows
+            .retain(|opening| !ended.iter().any(|gone| gone == opening));
+    }
+}
+
 /// Starts the wizard's early persona read or the open form's reads, and
 /// takes the avatar's picture once drawn.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
-    let review_changed = maintain_changed(s, which) | elsewhere::maintain(s, which);
+    let review_changed =
+        maintain_changed(s, which) | elsewhere::maintain(s, which) | follow_start(s, which, tx);
     if elsewhere::show_hired(s, which, tx) {
         return true;
     }
@@ -1925,6 +2101,18 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if opened.stale(s).is_some() || matches!(opened.page, Page::Making(_)) {
         return drawn;
     }
+    if matches!(opened.page, Page::Form)
+        && opened.choosing.is_none()
+        && opened.form.pending_models()
+        && let Some((harness, due)) = &opened.model_retry
+        && harness == opened.form.harness()
+        && *due <= crate::gate::now(s)
+    {
+        let opened = opened_mut(s, which).expect("the form reading models");
+        opened.model_retry = None;
+        opened.form.reread_models();
+    }
+    let opened = self::opened(s, which).expect("the form being polled");
     if opened.is_paired() {
         return poll_paired(s, which) | drawn;
     }
@@ -2086,6 +2274,7 @@ pub(super) fn covered_sender(s: &App, opening: &str) -> Option<WindowId> {
 }
 
 fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> bool {
+    let now = crate::gate::now(s);
     let Some((opening, _)) = reply.opening.split_once('/') else {
         return false;
     };
@@ -2139,7 +2328,7 @@ fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> b
             opened.sync_preview();
         }
         (PairedRead::Models(wanted), Answer::Models(harness, result)) if wanted == harness => {
-            return opened.form.finish_models(&harness, result);
+            return opened.finish_models(&harness, result, now, tx);
         }
         (PairedRead::Preview(target), Answer::Preview(id, result)) if target.id == id => {
             let result = result.and_then(|read| {
@@ -2158,19 +2347,22 @@ fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> b
     true
 }
 
-/// The words for a refusal of making the project with no folder that the
-/// hire in the window `which` goes into, as New Alfonso makes one; `None`
-/// for any other refusal, or any other place.
-fn no_folder_refusal(
+/// The words, by names the app holds, for a refusal of what makes the place
+/// the hire in the window `which` goes into: a project with no folder, or a
+/// project's move into a workspace. `None` for any other refusal, or any
+/// other place.
+fn place_refusal(
     s: &App,
     which: WindowId,
     failure: &alfonso_core::wire::projects::Failure,
 ) -> Option<String> {
     let opened = opened(s, which)?;
-    let Step::Hire(_, steps_rules::Spot::NewProject { name, folder: None }) =
-        opened.steps()?.rules.step()
-    else {
-        return None;
+    let name = match opened.steps()?.rules.step() {
+        Step::Hire(_, steps_rules::Spot::NewProject { name, folder: None }) => name,
+        Step::Hire(_, steps_rules::Spot::Unplaced { .. }) => {
+            return Some(crate::panes::projects::move_refused(s, failure));
+        }
+        _ => return None,
     };
     let id = opened
         .place
@@ -2251,6 +2443,7 @@ fn changed_hired(
 
 /// A reply to what the dialog in the window `which` read or sent.
 pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> bool {
+    let now = crate::gate::now(s);
     if crate::source::start::owns(s, &reply) {
         return crate::source::start::answered(s, reply);
     }
@@ -2307,11 +2500,11 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
         }
         answer => answer,
     };
-    // A refusal of making a project with no folder names whom and what it
-    // is about, by names the app holds, so it is worded before the form is
-    // taken to change.
-    let no_folder_words = match &answer {
-        Answer::Placed(_, Err(failure)) => no_folder_refusal(s, which, failure),
+    // A refusal of making a project with no folder, or of moving one into a
+    // workspace, names whom and what it is about, by names the app holds, so
+    // it is worded before the form is taken to change.
+    let named_words = match &answer {
+        Answer::Placed(_, Err(failure)) => place_refusal(s, which, failure),
         _ => None,
     };
     // A dialog over the form, such as the choice of its model, doesn't keep
@@ -2332,7 +2525,7 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
     let opened = held_opening_mut(s, which, &reply.opening).expect("the form receiving its answer");
     match answer {
         Answer::Models(harness, result) => {
-            opened.form.finish_models(&harness, result);
+            opened.finish_models(&harness, result, now, tx);
         }
         Answer::Preview(persona, result) => {
             opened.form.finish_preview(&persona, result);
@@ -2356,7 +2549,7 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                     // write failed and what was made, and its next press
                     // makes only what is left, under the same keys.
                     let words = match opened.steps.as_deref().map(|flow| flow.rules.step()) {
-                        Some(Step::Hire(space, spot)) => match &no_folder_words {
+                        Some(Step::Hire(space, spot)) => match &named_words {
                             Some(words) => steps_rules::place_refused_in(
                                 &pending, &failure, words, space, spot,
                             ),
@@ -2434,6 +2627,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     draw::frame(s, opened)
 }
 
+#[cfg(tests_in = "dialogs")]
 #[cfg(test)]
 mod paired_form_tests {
     use super::*;

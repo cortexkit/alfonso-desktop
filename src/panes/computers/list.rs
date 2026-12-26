@@ -8,13 +8,14 @@ use alfonso_core::wire::computers::Candidate;
 use rune::{Cursor, El, GrowthSpec, TextStyle, col, el, row, text};
 
 use super::{
-    Storyboard, computer_detail, cursor, disclose, display_name, local_name, narrow, pane_key,
-    remote, toggle_removed,
+    Storyboard, computer_detail, cursor, disclose, local_name, narrow, pane_key, remote,
+    toggle_removed,
 };
 use crate::dialog::frame_text;
 use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, COPY};
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
+use crate::ui::computer_name;
 use crate::ui::scale::{CONTROL_CHIP, RADIUS_CONTROL, S4, S6, S8, S10, S12};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, key_cap, pressable};
 
@@ -155,13 +156,7 @@ pub(super) fn rows(
                     };
                     let item = match entry {
                         Entry::Here(here) => col()
-                            .child(head.draw(
-                                s,
-                                display_name(s, &here.name),
-                                &here.name,
-                                here.summary,
-                                None,
-                            ))
+                            .child(head.draw(s, &here.name, &here.whole, here.summary, None))
                             .children(local_network.then(|| super::local_network::line(s, pane)))
                             .children(open.then(|| {
                                 detail_column()
@@ -253,11 +248,7 @@ impl Head<'_> {
             )
             .child(status_mark(mark, p).a11y_hidden())
             .child(
-                super::line(name, 13., SEMIBOLD, ink)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate()
-                    .help(full),
+                computer_name(s, name, |words| super::line(words, 13., SEMIBOLD, ink)).help(full),
             )
             .child(
                 super::line(summary, 12., REGULAR, p.ink_3)
@@ -411,19 +402,17 @@ fn account_row(
     let device = rules::details(s.data.computers.inventory.as_ref(), head.id);
     let has_link = s.panes.computers.linked.contains(head.id)
         || (s.panes.computers.storyboard == Some(Storyboard::Joined) && computer.state == "paired");
-    let name = display_name(s, &computer.name);
-    let alias;
-    let named = if name == computer.name {
-        computer
-    } else {
-        alias = Candidate {
-            name: name.into(),
-            ..computer.clone()
-        };
-        &alias
+    let names = s.data.computers.names();
+    let called = names.of(head.id);
+    let (name, whole) = called.map_or((rules::UNNAMED, rules::UNNAMED), |called| {
+        (called.label(), called.whole())
+    });
+    let named = Candidate {
+        name: name.into(),
+        ..computer.clone()
     };
     let mut card = rules::card(
-        named,
+        &named,
         device,
         head.open,
         local_name(s),
@@ -441,12 +430,11 @@ fn account_row(
     } else {
         card.summary
     };
-    let header = head.draw(s, &card.name, &computer.name, &summary, Some(card.mark));
+    let header = head.draw(s, &card.name, whole, &summary, Some(card.mark));
     col().child(header).children(card.detail.map(|detail| {
         let body = || {
             detail_column().children(
-                (name != computer.name)
-                    .then(|| fact("Name", computer.name.clone(), false, &s.palette)),
+                (name != whole).then(|| fact("Name", whole.to_owned(), false, &s.palette)),
             )
         };
         if let Some(note) = pairing_rules::offline_note(
@@ -500,6 +488,7 @@ fn account_row(
                     narrow,
                     approval_room,
                 ))
+                .children(super::introductions::still_paired(s, computer))
                 .children(panel)
         };
         body.children(

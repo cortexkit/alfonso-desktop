@@ -89,7 +89,7 @@ fn program(s: &App, stdio: &Stdio, window: WindowId) -> El {
         window,
         keys::PROGRAM.to_owned(),
     )
-    .placeholder(words::PROGRAM_EXAMPLE, p.ink_4);
+    .placeholder(words::PROGRAM_EXAMPLE, p.ink_3);
     let wrong_command = wrong(
         s,
         stdio,
@@ -189,7 +189,7 @@ fn working_folder(s: &App, stdio: &Stdio, window: WindowId) -> El {
         window,
         keys::WORKING_FOLDER.to_owned(),
     )
-    .placeholder(words::OPTIONAL, s.palette.ink_4);
+    .placeholder(words::OPTIONAL, s.palette.ink_3);
     let choose = button(
         s,
         keys::CHOOSE_FOLDER,
@@ -339,7 +339,7 @@ fn variable(
                 }
             },
         )
-        .placeholder(word.to_owned(), s.palette.ink_4);
+        .placeholder(word.to_owned(), s.palette.ink_3);
         row()
             .min_w(VALUE_LEAST)
             .grow(1.)
@@ -399,7 +399,7 @@ fn variable(
 fn secret(s: &App, fields: &Fields, number: usize, keeps: bool) -> El {
     let id = fields.id;
     let p = &s.palette;
-    let ink = if keeps { p.ink } else { p.ink_4 };
+    let ink = if keeps { p.ink } else { p.faint_words() };
     let tick = if fields.secret {
         row().size(MARK, MARK).center().child(
             row()
@@ -466,7 +466,7 @@ fn sandbox(s: &App, stdio: &Stdio) -> El {
             let title = sandbox.picked().map(|access| {
                 let title = strong(s, choices::title(access)).key("add-server-sandbox");
                 if gone {
-                    title.color(s.palette.ink_4)
+                    title.color(s.palette.faint_words())
                 } else {
                     title
                 }

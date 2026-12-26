@@ -159,15 +159,21 @@ impl Editor {
         true
     }
 
+    /// The computer reported what the device may use, as it does first of all
+    /// over a new connection. So a report also stands in for the read a
+    /// conflict asked for and didn't get, and has a check of the changes that
+    /// failed asked for once more: neither is asked for again by itself.
     pub fn report(&mut self, body: Access) {
-        self.read_failed = false;
-        if self.install(body) {
-            if self.confirmed() {
-                self.clear();
-            } else if self.uncertain.is_none() && !self.busy() {
-                self.invalidate_preview();
-                self.rebase();
-            }
+        let unread = std::mem::take(&mut self.read_failed) && self.refresh.take().is_some();
+        let news = self.install(body);
+        if news && self.confirmed() {
+            self.clear();
+        } else if (news || unread || self.preview_failed)
+            && self.uncertain.is_none()
+            && !self.busy()
+        {
+            self.invalidate_preview();
+            self.rebase();
         }
     }
 

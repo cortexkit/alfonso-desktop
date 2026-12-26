@@ -129,6 +129,47 @@ fn opens(seen: &CallsSeen) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The two computers are paired and this app is in no account: the open row
+/// says why nothing of that computer shows, and its button opens the account
+/// card's own steps, which sends nothing.
+#[test]
+fn a_paired_computers_row_leads_an_app_outside_the_account_into_it() {
+    let seen = CallsSeen::default();
+    let mut rt = pairing_window(&seen, "paired", Some(APP));
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Right);
+    settle(&mut rt, 2);
+    let unpaired =
+        format!("This app isn't paired with {NAME}, so it can't show its chats and approvals.");
+    assert!(shows(&rt, &unpaired));
+    let words = format!(
+        "Alfonso on {HERE} isn't in your account yet, so it can't show {NAME}'s chats and \
+         approvals."
+    );
+    let state = |rt: &mut Runtime<App>, state: RuntimeState| {
+        rt.update(|s, _| {
+            s.panes.computers.account = Driver::for_test(state);
+        });
+        settle(rt, 2);
+    };
+    state(&mut rt, RuntimeState::Starting);
+    assert!(!shows(&rt, &words), "the account isn't read yet");
+    state(&mut rt, RuntimeState::NotJoined { reason: None });
+    assert!(shows(&rt, &words) && !shows(&rt, &unpaired));
+    let sent = seen.ops().len();
+    let button = rt.elements().into_iter().find(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.contains("-row-join-")
+    });
+    let button = button.expect("the row's button");
+    assert_eq!(button.label.as_deref(), Some("Join your account"));
+    click(&mut rt, button.rect);
+    settle(&mut rt, 2);
+    assert!(labelled(&rt, "Passkey").is_some(), "the ways to sign in");
+    assert!(!shows(&rt, &words), "the card shows the joining");
+    assert_eq!(seen.ops().len(), sent);
+}
+
 #[test]
 fn pair_asks_this_computer_to_open_the_attempt_for_the_apps_own_key_and_logs_each_step() {
     let seen = CallsSeen::default();

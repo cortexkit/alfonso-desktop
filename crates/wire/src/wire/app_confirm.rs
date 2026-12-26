@@ -28,14 +28,16 @@ pub(crate) fn approve_review(computer: &str, check_code: &str) -> AppConfirmActi
     }
 }
 
-/// A bot permission is for the fixed set in the verified card, not for
-/// every computer and not necessarily for the computer that filed it.
+/// A permission is for the fixed set in the verified card, not for every
+/// computer and not necessarily for the computer that filed it. Only the
+/// lifting of a "no" can be for every one.
 pub fn approve_bot_permissions(facts: &ConfirmationFacts) -> AppConfirmAction {
     let targets = match facts.targets() {
         ConfirmationTargets::Names(names) => AppConfirmTargets::Names(names.to_vec()),
         ConfirmationTargets::Count(count) => AppConfirmTargets::Count {
             count: count.try_into().expect("at most 64 checked computers"),
         },
+        ConfirmationTargets::Every => AppConfirmTargets::EveryComputer,
     };
     AppConfirmAction::ApproveGrant {
         targets,

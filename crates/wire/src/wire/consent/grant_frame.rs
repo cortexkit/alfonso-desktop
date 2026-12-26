@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     grant_review::{
-        ALTERNATIVES, ANSWER_REQUESTER, CarrierEvidence, Choices, GrantReview, RECORDS,
+        ALTERNATIVES, CarrierEvidence, Choices, GrantReview, RECORDS, from_answerable_service,
         has_decline, has_exact_carrier,
     },
     signable::Signable,
@@ -120,7 +120,7 @@ impl GrantFrame {
             Err(failure) => {
                 let decline_only = wire.as_ref().is_some_and(|wire| {
                     wire.identity.state == "pending"
-                        && outer["requesterLabel"] == ANSWER_REQUESTER
+                        && from_answerable_service(outer)
                         && has_exact_carrier(outer)
                         && has_decline(outer)
                         && wire

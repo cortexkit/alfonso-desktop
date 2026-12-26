@@ -9,12 +9,13 @@ use alfonso_core::wire::commands::{
 };
 use alfonso_core::wire::summarizer::Summarizer;
 use alfonso_core::wire::transcript::Key as ChatKey;
-use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx, WakeKey};
 use rune_kit::ComboboxState;
 use serde_json::{Map, Value};
 
-use super::one_holder::{By, Held};
+use super::one_holder::{By, Held, Landed};
 use super::{Dialog, SURFACE};
+use crate::shared_clock;
 use crate::source::command_reads;
 use crate::state::{App, Which, command_hold::Input};
 
@@ -26,6 +27,9 @@ mod tests;
 
 pub(crate) const RUN: &str = "command-run";
 const RETRY: &str = "command-try-again";
+
+/// The wake after the last typed letter, one for a window.
+const SETTLED: WakeKey = WakeKey::new(0x434d_4453_4554_544c);
 
 pub struct Opened {
     at: crate::source::reach::ChatAt,
@@ -144,13 +148,25 @@ pub(crate) fn open(
     agent: &str,
     return_focus: Option<String>,
 ) -> bool {
-    if s.data.waiting_to_write(agent) {
-        return false;
+    open_with_rest(s, by, chat, (module, id), agent, return_focus, None).is_some()
+}
+
+/// A slash argument fills a new sheet only. An existing sheet keeps its draft.
+pub(crate) fn open_with_rest(
+    s: &mut App,
+    by: By<'_>,
+    chat: &ChatKey,
+    (module, id): (&str, &str),
+    agent: &str,
+    return_focus: Option<String>,
+    rest: Option<&str>,
+) -> Option<Landed> {
+    if s.data.out_of_hand(agent) {
+        return None;
     }
     s.open_held(&held(chat, module, id), by, |s| {
-        sheet(s, chat, module, id, agent, return_focus)
+        sheet(s, chat, (module, id), agent, return_focus, rest)
     })
-    .is_some()
 }
 
 /// A new sheet for command `id` of `module` on `chat`, its settings at
@@ -158,10 +174,10 @@ pub(crate) fn open(
 fn sheet(
     s: &mut App,
     chat: &ChatKey,
-    module: &str,
-    id: &str,
+    (module, id): (&str, &str),
     agent: &str,
     return_focus: Option<String>,
+    rest: Option<&str>,
 ) -> Option<Dialog> {
     let (subject, listed) = command_reads::known(s, chat)?;
     let listed = listed
@@ -171,21 +187,15 @@ fn sheet(
     let name = s
         .agent(agent)
         .map_or_else(|| agent.to_owned(), |agent| agent.name.clone());
-    let revision = s
-        .data
-        .transcripts
-        .of(chat)
-        .map(|transcript| transcript.revision());
+    let revision = Some(s.data.chat_list_revision(chat));
     let mut opened = Opened {
         at: s.data.chat_at(agent),
         chat: chat.clone(),
-        params: rules::params(&subject, module, &command),
+        params: None,
         subject: subject.clone(),
         module: module.into(),
-        fields: command
-            .args
-            .iter()
-            .map(commands::given_default)
+        fields: rules::initial_settings(&command.args, rest)
+            .into_iter()
             .map(Field::new)
             .collect(),
         command,
@@ -199,6 +209,8 @@ fn sheet(
         earlier_run: None,
         picture_progress: None,
     };
+    opened.settle();
+    let wanted = opened.wanted();
     // Keep the last preview while the new read is on its way, but do not run on it.
     let all = &mut s.data.commands.all;
     all.refresh_list(&subject);
@@ -207,7 +219,7 @@ fn sheet(
         all,
         opened.params.as_ref(),
         &mut opened.shown,
-        &Ok(Map::new()),
+        &wanted,
         !opened.fields.is_empty(),
     );
     Some(Dialog::CommandSheet(Box::new(opened)))
@@ -237,22 +249,24 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> (Option<AppPreviewRequest>, bool
     ) {
         return (None, false);
     }
+    let clock = shared_clock::now(s, tx);
     let Some(Dialog::CommandSheet(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog else {
         return (None, false);
     };
-    let revision = s
-        .data
-        .transcripts
-        .of(&opened.chat)
-        .map(|transcript| transcript.revision());
+    let revision = Some(s.data.chat_list_revision(&opened.chat));
     let mut changed = revision != opened.revision;
     if changed {
         opened.revision = revision;
         s.data.commands.all.invalidate(&opened.subject);
     }
-    if opened.settle_at.is_some_and(|at| tx.clock() >= at) {
-        opened.settle();
-        changed = true;
+    match opened.settle_at {
+        Some(at) if clock.seconds() >= at => {
+            opened.settle();
+            changed = true;
+        }
+        // A sheet that came from another window has no wake here yet.
+        Some(at) => tx.wake_at_key(SETTLED, clock.wake(at)),
+        None => {}
     }
     let wanted = opened.wanted();
     let _ = rules::select_preview(
@@ -267,13 +281,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> (Option<AppPreviewRequest>, bool
 
 fn edited(s: &mut App, typing: bool, tx: &mut Tx) {
     s.cancel_command_hold(tx.window_key());
+    let clock = shared_clock::now(s, tx);
     let Some(opened) = opened_mut(s, tx.window_key()) else {
         return;
     };
     if typing {
-        let at = tx.clock() + rules::SETTLE.as_secs_f64();
+        let at = clock.seconds() + rules::SETTLE.as_secs_f64();
         opened.settle_at = Some(at);
-        tx.wake_at(at);
+        tx.wake_at_key(SETTLED, clock.wake(at));
     } else {
         opened.settle();
     }

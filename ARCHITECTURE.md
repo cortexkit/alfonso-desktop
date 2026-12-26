@@ -44,7 +44,7 @@ The app has one connection, over `subc-client-rs`, and finds the daemon only thr
 
 Subscribing succeeds before the module has looked at the request, so a refusal arrives only as how the stream ended. Every watch loop checks that (`ended` in `crates/wire/src/wire/mod.rs`). A read that failed is asked for again after a pause that grows (`AskAgain`), never at the next poll, because everything that arrives runs the polls again.
 
-A chat reads its newest page from Occipital and then watches for what is newer. `alfonso-chat` decides what to ask for, and how live words become stored messages; the app only carries that out.
+Chats come as one finished list from Chat Views, for Fonsos, quick sessions, workers and runs alike. The app joins no streams of its own.
 
 ## Writes
 
@@ -90,7 +90,7 @@ The window is drawn with the Rune UI framework, from CortexKit's fork (`github.c
 | `docs/writes.md` | Every control that changes something: what its press authorises, and what happens when the answer is lost |
 | `docs/connection.md` | Recognition of this copy, reconnecting, watches, file transfers, reads that failed |
 | `docs/chats.md` | How a chat is read, kept and drawn; the pictures of chats and questions |
-| `docs/pages.md` | The first page, several windows, the rail's list, Runs |
+| `docs/pages.md` | A Fonso's details, the first page, several windows, the rail's list, Runs |
 | `docs/systems.md` | Alfonso Setup, the icon, what Linux needs, HTML pages, PDF previews |
 | `docs/where.md` | The files of each feature, the tests by area, the saved files |
 

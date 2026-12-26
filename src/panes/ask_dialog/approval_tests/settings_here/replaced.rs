@@ -31,6 +31,32 @@ fn withdraw(w: &mut Window, id: &str) {
     send(w, None, json!({"elicitationId": id, "state": "withdrawn"}));
 }
 
+/// The card is over although nobody answered it. Its changes stand in the
+/// settings files and still wait, so the page must not read as a "no", nor as
+/// the end of them. A card with an end promises nothing of the kind.
+#[test]
+fn a_card_without_an_end_that_ended_unanswered_says_that_its_changes_wait() {
+    use alfonso_core::settings_card_approval::ENDED_UNANSWERED;
+    for (with, line, other) in [
+        (
+            json!({"expiresAtMs": null, "state": "expired"}),
+            ENDED_UNANSWERED,
+            NO_LONGER_WAITING,
+        ),
+        (
+            json!({"state": "expired"}),
+            NO_LONGER_WAITING,
+            ENDED_UNANSWERED,
+        ),
+    ] {
+        let mut w = window(CheckOutcome::Approved, true, None);
+        send(&mut w, None, with);
+        assert!(w.says(line) && !w.says(other));
+        number(&mut w.rt, "1");
+        assert_eq!((w.planned(), w.sent.borrow().len()), (0, 0));
+    }
+}
+
 fn replace(w: &mut Window, id: &str, replaces: &[&str]) {
     let with = json!({"elicitationId": id, "replaces": replaces, "prompt": format!("Now {id}?")});
     send(w, None, with);

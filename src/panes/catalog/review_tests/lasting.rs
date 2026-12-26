@@ -39,6 +39,9 @@ fn words(rt: &Runtime<App>, end: &str) -> bool {
         .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.ends_with(end)))
 }
 
+/// The end of the sentence that Install signs.
+const SIGNED: &str = " may use Linear \u{b7} on studio and laptop \u{b7} Until you revoke it";
+
 /// The words of the sign that this computer checks it's the person.
 fn check(rt: &Runtime<App>) -> Option<ElementInfo> {
     rt.elements()
@@ -50,7 +53,7 @@ fn check(rt: &Runtime<App>) -> Option<ElementInfo> {
 fn install_waits_while_what_the_ticks_sign_is_prepared() {
     for size in [(1440., 900.), (980., 640.)] {
         let mut rt = scene("catalog-review-lasting", size);
-        assert!(words(&rt, " may use Linear \u{b7} on studio and laptop"));
+        assert!(words(&rt, SIGNED));
         assert!(element(&rt, signs::SIGNS).is_some());
         let install = element(&rt, INSTALL).expect("Install");
         assert!(install.focusable);
@@ -68,7 +71,7 @@ fn install_waits_while_what_the_ticks_sign_is_prepared() {
         let third = ticks(&rt)[2].rect;
         click(&mut rt, third);
         settle(&mut rt, 3);
-        assert!(words(&rt, " may use Linear \u{b7} on studio and laptop"));
+        assert!(words(&rt, SIGNED));
         assert!(!element(&rt, INSTALL).expect("Install").focusable);
         press_return(&mut rt, false);
         settle(&mut rt, 2);

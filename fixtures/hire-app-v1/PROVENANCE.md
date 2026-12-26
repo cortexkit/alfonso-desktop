@@ -1,7 +1,7 @@
 # Where these files come from
 
-Copied byte for byte from Prefrontal's `test-vectors/hire-app-v1/` at
-tag `hire-app-v1.8`, commit `8c1e9ca1d2b945c5e558780f4ab25d6f25a1f479`.
+Copied byte for byte from Prefrontal's `test-vectors/hire-app-v1/` at the
+tag `hire-app-v1.13`, commit `7406063cb13e00ccbc707ceff8b902b36cf4f70f`.
 The SHA-256 of `SHA256SUMS` is
-`7b9a6e811e30558bc54aa9827daf2b83b25cfbf4d007735adad3d61c7171d56c`.
+`3ceae8cf783c0652876beb5124adec6966541b932c616ac68454bc298339960b`.
 The producer's README is outside the manifest and checked separately.

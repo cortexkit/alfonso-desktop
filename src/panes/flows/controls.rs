@@ -18,7 +18,7 @@ pub(super) fn scope_key(pane: u64) -> String {
 pub(super) fn pick_tab(s: &mut App, pane: u64, tab: Tab, tx: &mut Tx) {
     if s.data.flows.tab != tab {
         s.data.flows.tab = tab;
-        s.data.flows.armed = None;
+        s.data.disarm_flows();
         clear_end(s);
         tx.scroll_to_y(list_key(pane), 0.);
     }
@@ -144,7 +144,7 @@ fn search(s: &InWindow, pane: u64, tab: Tab) -> El {
         .key(search_key(pane))
         .label(label)
         .single_line()
-        .placeholder(label, p.ink_4)
+        .placeholder(label, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .min_w(0.)
@@ -241,6 +241,7 @@ pub(super) fn scope_picker(s: &App, pane: u64) -> picker::Opened {
 /// Reads the list for `scope`, unless it is read for it already.
 fn pick_scope(s: &mut App, pane: u64, scope: Scope, tx: &mut Tx) {
     if s.data.flows.scope != scope {
+        s.data.disarm_flows();
         rules::change_scope(&mut s.data.flows, scope);
         clear_end(s);
         tx.scroll_to_y(list_key(pane), 0.);

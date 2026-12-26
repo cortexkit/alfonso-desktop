@@ -1,6 +1,6 @@
 //! The Questions row, driven through the real row as the person drives it:
-//! Change…, the box, the slider by keyboard, pointer and screen reader,
-//! Inherit from Settings, Cancel and Save. A stand-in
+//! the box, the slider by keyboard, pointer and screen reader, Settings' level,
+//! Cancel and Save. A stand-in
 //! Prefrontal answers the configuration reads and records each
 //! `agent.configure`, which are counted apart from the reads.
 
@@ -18,14 +18,12 @@ use subc_client_rs::CallError;
 
 use super::*;
 use crate::dialog::details::scenes;
-use crate::dialog::details::tests::{Calls, default_reply, press, sent, show, text, window};
+use crate::dialog::details::tests::{
+    Calls, default_reply, element, press, sent, show, text, window,
+};
 use crate::screen_tests::{rect_of, settle};
 
 mod paired;
-/// The row's states drawn for the comparison with the reference pictures. Its
-/// file sits with the Details dialog's other tests.
-#[path = "../tests/questions_pictures.rs"]
-mod pictures;
 
 /// How the stand-in answers the next `agent.configure`.
 pub(super) enum Answer {
@@ -154,8 +152,18 @@ pub(super) fn editor(rt: &Runtime<App>) -> &Editor {
     questions(rt).editor.as_ref().expect("the editor is open")
 }
 
+/// What the box shows as typed or chosen here; the number of Settings behind an
+/// empty one is [`followed_number`].
 pub(super) fn box_text(rt: &Runtime<App>) -> String {
-    editor(rt).field.text.clone()
+    element(rt, |e| e.key.as_deref() == Some(FIELD))
+        .expect("the box is drawn")
+        .text
+        .unwrap_or_default()
+}
+
+/// The number of Settings that stands in the box, if one does.
+fn followed_number(rt: &Runtime<App>) -> Option<String> {
+    element(rt, |e| e.key.as_deref() == Some(FOLLOWED))?.text
 }
 
 pub(super) fn staged(rt: &Runtime<App>) -> Option<Change> {
@@ -178,12 +186,10 @@ pub(super) fn slider() -> String {
     level::slider_key(LEVEL)
 }
 
-/// Where the knob's centre stands on the slider at `value`: the knob is as
-/// wide as twice the slider's inset at each end.
+/// Where the knob's centre stands at `value`: the knob is 18 points across.
 fn on_slider(rt: &Runtime<App>, value: f32) -> (f32, f32) {
     let [x, y, w, h] = rect_of(rt, &slider()).expect("the slider is drawn");
-    let knob = 18.;
-    (x + knob / 2. + value * (w - knob), y + h / 2.)
+    (x + 9. + value * (w - 18.), y + h / 2.)
 }
 
 /// A pointer picks the stop at `at` in the stops: pressed on the track
@@ -207,6 +213,15 @@ pub(super) fn tap(rt: &mut Runtime<App>, key: Key) {
 pub(super) fn focus(rt: &mut Runtime<App>, key: &str) {
     assert!(rt.accessibility_action(key, Action::Focus, None), "{key}");
     settle(rt, 2);
+}
+
+/// Whether the slider stands at `number`. None is the level of Settings.
+pub(super) fn says(rt: &Runtime<App>, number: Option<&str>) -> bool {
+    use alfonso_core::panes::details_dialog::window::FROM_SETTINGS;
+    match number {
+        Some(number) => spoken(rt).as_deref() == Some(number),
+        None => text(rt, FROM_SETTINGS),
+    }
 }
 
 /// What a screen reader says the slider is at.
@@ -256,23 +271,20 @@ pub(super) fn change_of(params: &Value) -> Value {
 #[test]
 fn the_row_follows_purpose_and_says_the_saved_choice_without_guessing() {
     let (rt, _, calls, _) = ready(Server::holding(3, None));
-    assert!(text(
-        &rt,
-        "If you don\u{2019}t answer: Inherit from Settings"
-    ));
+    assert!(says(&rt, None));
     let [_, purpose, ..] = rect_of(&rt, "details-purpose-row").unwrap();
     let [_, row, ..] = rect_of(&rt, ROW).unwrap();
     let [_, persona, ..] = rect_of(&rt, "details-persona-row").unwrap();
     assert!(
-        purpose < row && row < persona,
-        "Questions comes after Purpose"
+        purpose < persona && persona < row,
+        "Questions comes after who the Fonso is"
     );
-    assert!(rect_of(&rt, CHANGE).is_some());
+    assert!(rect_of(&rt, FIELD).is_some());
     assert!(configures(&calls).is_empty());
     drop(rt);
 
     let (rt, _, _, _) = ready(Server::holding(3, Some(json!(0.372))));
-    assert!(text(&rt, "If you don\u{2019}t answer: 0.372"));
+    assert!(says(&rt, Some("0.372")));
     drop(rt);
 
     // A service that says nothing of support: no row, and no change.
@@ -296,9 +308,12 @@ fn the_row_follows_purpose_and_says_the_saved_choice_without_guessing() {
             .read
             .is_some()
     );
-    assert!(text(&rt, "Made of"), "the rest of the details stay");
+    assert!(
+        crate::dialog::details::tests::made_of_shown(&rt),
+        "the rest of the details stay"
+    );
     assert!(rect_of(&rt, ROW).is_none());
-    assert!(rect_of(&rt, CHANGE).is_none());
+    assert!(rect_of(&rt, FIELD).is_none());
     assert!(configures(&calls).is_empty());
 }
 
@@ -306,63 +321,101 @@ fn the_row_follows_purpose_and_says_the_saved_choice_without_guessing() {
 fn opening_and_moving_focus_read_and_send_nothing_more() {
     let (mut rt, _, calls, _) = ready(Server::holding(3, Some(json!(0.3))));
     let before = reads(&calls);
-    press(&mut rt, CHANGE);
+    let card = rect_of(&rt, ROW);
+    press(&mut rt, FIELD);
     assert_eq!(box_text(&rt), "0.3");
     assert_eq!(staged(&rt), None, "an untouched editor stages nothing");
+    assert!(!questions(&rt).editing());
+    assert_eq!(rect_of(&rt, ROW), card, "nothing comes up to save");
     focus(&mut rt, &slider());
+    assert!(
+        questions(&rt).editor.is_none(),
+        "the box left untouched holds nothing"
+    );
     focus(&mut rt, INHERIT);
     focus(&mut rt, FIELD);
     settle(&mut rt, 4);
     assert_eq!(reads(&calls), before);
     assert!(configures(&calls).is_empty());
-    assert!(questions(&rt).editing());
+    // Escape leaves the box before it closes anything.
+    tap(&mut rt, Key::Escape);
+    assert!(questions(&rt).editor.is_none());
+    assert_eq!(box_text(&rt), "0.3");
+}
+
+/// A number saved elsewhere while the keyboard rests in the untouched box is
+/// the one that typing goes on from.
+#[test]
+fn an_untouched_box_follows_a_newer_read() {
+    let (mut rt, agent, _, held) = ready(Server::holding(3, Some(json!(0.3))));
+    focus(&mut rt, FIELD);
+    {
+        let mut held = held.borrow_mut();
+        held.revision = 4;
+        held.level = Some(json!(0.6));
+    }
+    let hint = Hint {
+        agent: agent.clone(),
+        kind: HintKind::Changed,
+        revision: Some(4),
+    };
+    rt.update(|s, _| configurations::hinted(&mut s.data, &hint));
+    until(&mut rt, "the read at revision 4", |rt| {
+        held_revision(&rt.state, &agent) == Some(4)
+    });
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.6");
+    tap(&mut rt, Key::Text("5".into()));
+    assert_eq!(box_text(&rt), "0.65");
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.65"))));
 }
 
 #[test]
-fn keys_and_a_screen_reader_go_from_the_exact_number_to_the_next_stop() {
+fn keys_and_a_screen_reader_go_on_from_the_exact_number() {
     let (mut rt, _, calls, _) = ready(Server::holding(3, Some(json!(0.372))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     focus(&mut rt, &slider());
     assert_eq!(box_text(&rt), "0.372", "focus moves nothing");
     tap(&mut rt, Key::Right);
     assert_eq!(box_text(&rt), "0.4");
     tap(&mut rt, Key::Right);
-    assert_eq!(box_text(&rt), "0.9");
+    assert_eq!(box_text(&rt), "0.45");
     tap(&mut rt, Key::Left);
     tap(&mut rt, Key::Left);
-    assert_eq!(box_text(&rt), "0");
+    assert_eq!(box_text(&rt), "0.35");
     tap(&mut rt, Key::PageUp);
-    assert_eq!(box_text(&rt), "0.4", "a page key moves one stop");
+    tap(&mut rt, Key::PageUp);
+    assert_eq!(box_text(&rt), "0.9", "a page key goes to the next stop");
     assert!(rt.accessibility_action(&slider(), Action::Increment, None));
     settle(&mut rt, 3);
-    assert_eq!(box_text(&rt), "0.9");
+    assert_eq!(box_text(&rt), "0.95");
     assert!(rt.accessibility_action(&slider(), Action::Decrement, None));
     settle(&mut rt, 3);
-    assert_eq!(staged(&rt), Some(Change::Set(level("0.4"))));
-    assert_eq!(spoken(&rt).as_deref(), Some("0.4"));
-    // A value a screen reader sets goes to the stop nearest it.
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.9"))));
+    assert_eq!(spoken(&rt).as_deref(), Some("0.9"));
+    // A value a screen reader sets is that very number.
     assert!(rt.accessibility_action(
         &slider(),
         Action::SetValue,
         Some(ActionData::NumericValue(0.7))
     ));
     settle(&mut rt, 3);
-    assert_eq!(box_text(&rt), "0.9");
+    assert_eq!(box_text(&rt), "0.7");
     tap(&mut rt, Key::End);
     assert_eq!(box_text(&rt), "1");
     tap(&mut rt, Key::Right);
-    assert_eq!(box_text(&rt), "1", "no stop above 1");
+    assert_eq!(box_text(&rt), "1", "nothing above 1");
     tap(&mut rt, Key::Home);
     assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
     tap(&mut rt, Key::Left);
-    assert_eq!(box_text(&rt), "0", "no stop below 0");
+    assert_eq!(box_text(&rt), "0", "nothing below 0");
     assert!(configures(&calls).is_empty(), "nothing is sent before Save");
 }
 
 #[test]
 fn each_stop_sets_its_number_and_save_sends_it_once() {
     let (mut rt, agent, calls, server) = ready(Server::holding(3, Some(json!(0.372))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     // Partial typing gives way to a stop.
     tap(&mut rt, Key::Text("5".into()));
     assert_eq!(box_text(&rt), "0.3725");
@@ -388,7 +441,7 @@ fn each_stop_sets_its_number_and_save_sends_it_once() {
     );
     assert_eq!(crate::gate::take_authorized().len(), 1);
     until(&mut rt, "the saved number shown", |rt| {
-        text(rt, "If you don\u{2019}t answer: 0.9")
+        says(rt, Some("0.9"))
     });
     assert!(!questions(&rt).editing());
     assert_eq!(reads(&calls), reads_before + 1, "a success reads once");
@@ -400,7 +453,7 @@ fn each_stop_sets_its_number_and_save_sends_it_once() {
 #[test]
 fn typed_text_stays_as_typed_and_only_a_whole_number_in_range_can_save() {
     let (mut rt, _, calls, _) = ready(Server::holding(2, None));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     assert_eq!(box_text(&rt), "");
     for (typed, change) in [
         ("0.", Some(Change::Set(Level::MIN))),
@@ -454,11 +507,8 @@ fn typed_text_stays_as_typed_and_only_a_whole_number_in_range_can_save() {
 #[test]
 fn following_settings_reads_as_such_and_always_wait_saves_a_numeric_zero() {
     let (mut rt, _, calls, _) = ready(Server::holding(0, None));
-    press(&mut rt, CHANGE);
-    assert!(text(
-        &rt,
-        "If you don\u{2019}t answer: Inherit from Settings"
-    ));
+    focus(&mut rt, FIELD);
+    assert!(says(&rt, None));
     assert_eq!(spoken(&rt).as_deref(), Some(level::INHERIT));
     assert!(rect_of(&rt, FIELD).is_some(), "the box stays for typing");
     let nothing_yet = drawn(
@@ -467,18 +517,18 @@ fn following_settings_reads_as_such_and_always_wait_saves_a_numeric_zero() {
         rt.state.windows.first_id(),
     );
     assert!(nothing_yet.is_none(), "nothing to save yet");
-    // The first step up from following Settings is the stop above the
-    // lower end the slider rests at.
+    // The first step up from following Settings goes on from the lower end
+    // the slider rests at.
     focus(&mut rt, &slider());
     tap(&mut rt, Key::Right);
-    assert_eq!(box_text(&rt), "0.4");
+    assert_eq!(box_text(&rt), "0.05");
     press(&mut rt, INHERIT);
     assert_eq!(box_text(&rt), "");
-    assert_eq!(staged(&rt), Some(Change::Inherit));
-    // Already following Settings: Inherit from Settings has nothing to
-    // stage, and Save nothing to send.
-    press(&mut rt, SAVE);
-    assert!(configures(&calls).is_empty());
+    assert!(
+        !questions(&rt).editing(),
+        "it follows Settings already: nothing to save"
+    );
+    assert!(rect_of(&rt, SAVE).is_none());
     pick(&mut rt, 0);
     assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
     press(&mut rt, SAVE);
@@ -494,24 +544,21 @@ fn following_settings_reads_as_such_and_always_wait_saves_a_numeric_zero() {
 #[test]
 fn removing_an_override_sends_null_and_cancel_or_escape_change_nothing() {
     let (mut rt, _, calls, _) = ready(Server::holding(4, Some(json!(0.5))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 2);
     press(&mut rt, CANCEL);
     assert!(!questions(&rt).editing());
-    assert!(text(&rt, "If you don\u{2019}t answer: 0.5"));
-    press(&mut rt, CHANGE);
+    assert!(says(&rt, Some("0.5")));
+    focus(&mut rt, FIELD);
     assert_eq!(box_text(&rt), "0.5", "a cancelled draft is gone");
     pick(&mut rt, 1);
     tap(&mut rt, Key::Escape);
     assert!(!questions(&rt).editing());
     assert!(configures(&calls).is_empty());
 
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     press(&mut rt, INHERIT);
-    assert!(text(
-        &rt,
-        "If you don\u{2019}t answer: Inherit from Settings"
-    ));
+    assert!(says(&rt, None));
     press(&mut rt, SAVE);
     let sent = configures(&calls);
     let [params] = sent.as_slice() else {
@@ -521,33 +568,108 @@ fn removing_an_override_sends_null_and_cancel_or_escape_change_nothing() {
         params["changes"],
         json!([{"kind": "autonomy", "level": null}])
     );
-    until(&mut rt, "the row follows Settings", |rt| {
-        text(rt, "If you don\u{2019}t answer: Inherit from Settings")
+    until(&mut rt, "the row follows Settings", |rt| says(rt, None));
+}
+
+/// A press on the slider stages where it lands, moves nothing under the
+/// pointer, and sends nothing before Save.
+#[test]
+fn a_press_on_the_slider_stages_its_stop_until_save() {
+    let (mut rt, _, calls, _) = ready(Server::holding(1, None));
+    let place = rect_of(&rt, &slider());
+    assert!(!questions(&rt).editing());
+    pick(&mut rt, 1);
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.4"))));
+    assert_eq!(rect_of(&rt, &slider()), place, "the card grows downwards");
+    assert_eq!(box_text(&rt), "0.4");
+    assert!(configures(&calls).is_empty());
+    press(&mut rt, CANCEL);
+    assert!(says(&rt, None));
+    assert_eq!(box_text(&rt), "");
+    pick(&mut rt, 1);
+    press(&mut rt, SAVE);
+    assert_eq!(
+        configures(&calls).iter().map(change_of).collect::<Vec<_>>(),
+        [json!({"kind": "autonomy", "level": 0.4})]
+    );
+}
+
+fn follows(rt: &Runtime<App>) -> Option<DraftKey> {
+    followed(&rt.state, rt.state.windows.id_of(crate::state::FIRST))
+}
+
+/// A Fonso that follows Settings shows the level that holds there, in the box
+/// and on the slider; a new answer moves it, and a key goes on from it. Its own
+/// number needs no Settings.
+#[test]
+fn the_card_stands_at_the_level_that_settings_give() {
+    let (mut rt, _, calls, _) = ready(Server::holding(1, None));
+    assert_eq!(followed_number(&rt), None, "unread");
+    assert_eq!(spoken(&rt).as_deref(), Some("Inherit from Settings"));
+    assert!(follows(&rt).is_some(), "asked for");
+
+    for (level, says, number) in [
+        (0.4, "From Settings, 0.4", "0.4"),
+        (0.55, "From Settings, 0.55", "0.55"),
+    ] {
+        rt.update(|s, _| settings_say(s, crate::state::FIRST, level));
+        settle(&mut rt, 3);
+        assert_eq!(spoken(&rt).as_deref(), Some(says));
+        assert_eq!(followed_number(&rt).as_deref(), Some(number));
+        assert_eq!(box_text(&rt), "", "nobody takes it for its own");
+    }
+    focus(&mut rt, &slider());
+    tap(&mut rt, Key::Right);
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.6"))));
+    assert_eq!(box_text(&rt), "0.6");
+    assert_eq!(followed_number(&rt), None);
+    assert!(configures(&calls).is_empty());
+
+    let (rt, _, _, _) = ready(Server::holding(1, Some(json!(0.4))));
+    assert_eq!(follows(&rt), None);
+}
+
+/// Another computer has settings of its own, which nobody reads here.
+#[test]
+fn the_card_names_no_level_of_settings_for_a_fonso_on_another_computer() {
+    let (mut rt, agent, _, _) = ready(Server::holding(1, None));
+    rt.update(|s, _| settings_say(s, crate::state::FIRST, 0.4));
+    settle(&mut rt, 3);
+    assert_eq!(followed_number(&rt).as_deref(), Some("0.4"));
+    const BOX: &str = "0123456789abcdef0123456789abcdef";
+    rt.update(|s, _| {
+        s.data
+            .links
+            .stand_in(&[("workshop", BOX)], [("workshop".to_owned(), None)]);
+        let place = crate::source::reach::tests::elsewhere(&agent, BOX, "Workshop");
+        s.data.places.by_agent.insert(agent.clone(), place);
+        s.data.decide_for_test(&agent);
     });
+    settle(&mut rt, 3);
+    assert_eq!(follows(&rt), None);
+    assert_eq!(followed_number(&rt), None);
 }
 
 #[test]
-fn a_pointer_settles_on_the_nearest_stop_only_when_it_lets_go() {
+fn a_pointer_moves_freely_catches_at_a_stop_and_settles_only_when_it_lets_go() {
     let (mut rt, _, calls, _) = ready(Server::holding(1, Some(json!(0.372))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     let at = |rt: &Runtime<App>, value: f32| on_slider(rt, value);
-    // A click on the knob that never moves it keeps the exact number.
-    let (kx, ky) = at(&rt, 0.372);
-    rt.pointer_move(kx, ky);
-    rt.pointer_down(kx, ky);
-    rt.pointer_up(kx, ky);
-    settle(&mut rt, 3);
     assert_eq!(box_text(&rt), "0.372");
-    assert_eq!(staged(&rt), None);
-    // A press on the track goes to the stop nearest it; nothing is settled
-    // until release.
+    // A press on the track puts the knob there; nothing is settled until
+    // release.
     let (tx_, ty) = at(&rt, 0.8);
     rt.pointer_move(tx_, ty);
     rt.pointer_down(tx_, ty);
     settle(&mut rt, 2);
     assert_eq!(staged(&rt), None, "a held pointer stages nothing");
-    assert_eq!(editor(&rt).preview, Some(level("0.9")));
-    rt.pointer_up(tx_, ty);
+    assert_eq!(editor(&rt).preview, Some(level("0.8")));
+    let (near, _) = at(&rt, 0.885);
+    rt.pointer_move(near, ty);
+    settle(&mut rt, 2);
+    assert_eq!(editor(&rt).preview, Some(level("0.9")), "near a stop");
+    assert_eq!(box_text(&rt), "0.9", "the box shows where it is held");
+    rt.pointer_up(near, ty);
     settle(&mut rt, 3);
     assert_eq!(box_text(&rt), "0.9");
     assert_eq!(staged(&rt), Some(Change::Set(level("0.9"))));
@@ -558,7 +680,7 @@ fn a_pointer_settles_on_the_nearest_stop_only_when_it_lets_go() {
     rt.pointer_down(dx, dy);
     rt.pointer_move(lx, dy);
     settle(&mut rt, 2);
-    assert_eq!(editor(&rt).preview, Some(level("0.4")));
+    assert_eq!(editor(&rt).preview, Some(level("0.5")));
     rt.key(KeyEvent::from(Key::Escape));
     settle(&mut rt, 2);
     rt.pointer_up(lx, dy);
@@ -576,7 +698,7 @@ fn a_refused_save_keeps_its_reason_and_a_conflict_reads_again() {
         "message": "echo key-1234 level 0.9",
     })));
     let (mut rt, agent, calls, held) = ready(server);
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 2);
     let reads_before = reads(&calls);
     press(&mut rt, SAVE);
@@ -636,7 +758,7 @@ fn a_read_that_already_holds_the_draft_leaves_nothing_to_save() {
         "detail": {"currentRevision": 2},
     })));
     let (mut rt, agent, calls, held) = ready(server);
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     press(&mut rt, INHERIT);
     {
         let mut held = held.borrow_mut();
@@ -648,9 +770,9 @@ fn a_read_that_already_holds_the_draft_leaves_nothing_to_save() {
         held_revision(&rt.state, &agent) == Some(2)
     });
     settle(&mut rt, 3);
-    assert_eq!(staged(&rt), Some(Change::Inherit));
-    press(&mut rt, SAVE);
-    assert_eq!(configures(&calls).len(), 1, "inheritance is already saved");
+    assert!(!questions(&rt).editing(), "it follows Settings already");
+    assert!(rect_of(&rt, SAVE).is_none());
+    assert_eq!(configures(&calls).len(), 1);
 }
 
 #[test]
@@ -658,7 +780,7 @@ fn a_retry_reuses_its_key_and_an_old_answer_never_settles_it() {
     let mut server = Server::holding(5, None);
     server.answers.push_back(Answer::Unreadable);
     let (mut rt, _, calls, held) = ready(server);
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     let reads_before = reads(&calls);
     let mut first = None;
@@ -717,10 +839,10 @@ fn a_retry_reuses_its_key_and_an_old_answer_never_settles_it() {
     // A changed operation gets a new key, even at the same revision: null
     // and zero differ.
     held.borrow_mut().answers.push_back(Answer::Unreadable);
-    until(&mut rt, "Change\u{2026} offered again", |rt| {
-        rect_of(rt, CHANGE).is_some()
+    until(&mut rt, "the box takes typing again", |rt| {
+        rect_of(rt, FIELD).is_some()
     });
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 0);
     assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
     press(&mut rt, SAVE);
@@ -788,7 +910,7 @@ fn held_press(s: &mut App, tx: &mut Tx) {
 #[test]
 fn a_press_held_while_the_number_changed_and_came_back_sends_nothing() {
     let (mut rt, _, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     let held = held_save(&rt);
     pick(&mut rt, 2);
@@ -803,7 +925,7 @@ fn a_press_held_while_the_number_changed_and_came_back_sends_nothing() {
 #[test]
 fn a_stale_read_keeps_the_draft_and_offers_no_change() {
     let (mut rt, agent, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 2);
     let held = held_save(&rt);
     // The watch ends: the read is the last good one, not a current one.
@@ -821,20 +943,14 @@ fn a_stale_read_keeps_the_draft_and_offers_no_change() {
     settle(&mut rt, 3);
     assert!(configures(&calls).is_empty());
     press(&mut rt, CANCEL);
-    assert!(
-        text(&rt, "If you don\u{2019}t answer: 0.3"),
-        "the last value read"
-    );
-    assert!(
-        rect_of(&rt, CHANGE).is_none(),
-        "no Change\u{2026} while stale"
-    );
+    assert!(says(&rt, Some("0.3")), "the last value read");
+    assert!(rect_of(&rt, FIELD).is_none(), "no typing while stale");
 }
 
 #[test]
 fn a_window_driven_by_a_script_sends_nothing() {
     let (mut rt, _, calls, _) = ready(Server::holding(2, None));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     rt.update(|s, _| s.windows.first_mut().gate.look_only());
     press(&mut rt, SAVE);
@@ -857,14 +973,14 @@ fn two_windows_each_send_only_over_the_read_their_press_was_drawn_on() {
     rt.with_window(&b, |w| {
         w.update(|s, tx| crate::dialog::details::open(s, &id, tx));
         until(w, "the second window's row", |w| {
-            rect_of(w, CHANGE).is_some()
+            rect_of(w, FIELD).is_some()
         });
-        press(w, CHANGE);
+        focus(w, FIELD);
         pick(w, 2);
     })
     .expect("the second window is open");
     let in_b = held_save_in(&rt, rt.state.windows.id_of(Some(b.as_str())));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     press(&mut rt, SAVE);
     until(&mut rt, "the first window's save read back", |rt| {
@@ -898,7 +1014,7 @@ fn two_windows_each_send_only_over_the_read_their_press_was_drawn_on() {
 #[test]
 fn a_reconnect_keeps_the_draft_but_its_old_connection_never_sends() {
     let (mut rt, agent, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 2);
     let held = held_save(&rt);
     rt.update(|s, _| {
@@ -916,7 +1032,7 @@ fn a_reconnect_keeps_the_draft_but_its_old_connection_never_sends() {
     );
     // Opened again over the new connection, a fresh press sends.
     press(&mut rt, CANCEL);
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 2);
     press(&mut rt, SAVE);
     assert_eq!(configures(&calls).len(), 1);
@@ -925,7 +1041,7 @@ fn a_reconnect_keeps_the_draft_but_its_old_connection_never_sends() {
 #[test]
 fn a_success_that_lands_after_the_details_reopened_reads_once_and_changes_no_draft() {
     let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     let reads_before = reads(&calls);
     let id = agent.clone();
@@ -937,7 +1053,7 @@ fn a_success_that_lands_after_the_details_reopened_reads_once_and_changes_no_dra
         crate::dialog::details::open(s, &id, tx);
     });
     until(&mut rt, "the saved number read back", |rt| {
-        text(rt, "If you don\u{2019}t answer: 0.4")
+        says(rt, Some("0.4"))
     });
     settle(&mut rt, 4);
     assert!(!questions(&rt).editing());
@@ -979,7 +1095,7 @@ fn deliver(rt: &mut Runtime<App>, held: crate::source::agent_dialogs::Reply) {
 #[test]
 fn a_late_success_keeps_a_newer_choice_for_a_fresh_save_over_the_new_read() {
     let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     let reads_before = reads(&calls);
     let held = save_and_hold(&mut rt);
@@ -1014,7 +1130,7 @@ fn a_late_success_keeps_a_newer_choice_for_a_fresh_save_over_the_new_read() {
 #[test]
 fn a_late_success_keeps_typing_not_yet_counted_and_a_pointer_on_the_knob() {
     let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     let held = save_and_hold(&mut rt);
     // The answer lands in the same turn as text typed into the box, before
@@ -1050,7 +1166,7 @@ fn a_late_success_keeps_typing_not_yet_counted_and_a_pointer_on_the_knob() {
     until(&mut rt, "the second save's read", |rt| {
         held_revision(&rt.state, &agent) == Some(4) && !questions(rt).editing()
     });
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 1);
     let held = save_and_hold(&mut rt);
     let number = editor(&rt).number;

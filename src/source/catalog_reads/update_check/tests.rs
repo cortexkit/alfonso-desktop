@@ -193,9 +193,22 @@ impl Desktop {
         &self.app.data.updates.as_ref().unwrap().facts
     }
 
+    /// What the service's check says now is `catalog`, last good at
+    /// `checked_at`. The page shows an answer at once, and nothing of a check
+    /// that runs, fails or lost its place once anything stood there.
     fn section(&self, catalog: Section<Vec<PackageUpdate>>, checked_at: Option<i64>) {
-        assert_eq!(self.facts().catalog, catalog);
-        assert_eq!(self.facts().checked_at, checked_at);
+        assert_eq!(
+            catalog::update_page::verdict(&self.app),
+            (catalog.clone(), checked_at)
+        );
+        match &catalog {
+            Section::Known(_) | Section::Incomplete(_) => {
+                assert_eq!(self.facts().catalog, catalog);
+                assert_eq!(self.facts().checked_at, checked_at);
+            }
+            Section::Checking | Section::Unavailable | Section::Failed(_) => {}
+            Section::CutOff(_) => panic!("only this computer's own update is cut off"),
+        }
     }
 
     fn counts(&self, checks: usize, inventories: usize, public: usize) {
@@ -386,13 +399,9 @@ fn a_reported_resync_withdraws_known_as_checking_before_inbox_delivery() {
     let due = d.held().check_wake.as_ref().unwrap().deadline;
 
     d.quiet().local.report_notice_for_test(1);
-    assert!(catalog::refresh_updates(&mut d.app));
-    assert_eq!(
-        d.facts().catalog,
-        Section::Checking,
-        "a reported resync is already waiting for a fresh inventory read"
-    );
-    assert_eq!(d.facts().checked_at, None);
+    assert!(!catalog::refresh_updates(&mut d.app));
+    // A reported resync is already waiting for a fresh inventory read.
+    d.section(Section::Checking, None);
     assert!(catalog::discovered_updates(&d.app).is_none());
     let version = Shown::version(&d.app.data.updates);
     assert!(!catalog::refresh_updates(&mut d.app));
@@ -423,7 +432,7 @@ fn reported_watch_loss_does_not_appear_as_an_ordinary_resync() {
         let mut d = Desktop::new();
         d.verify_empty();
         d.quiet().local.report_continuity_loss_for_test(1);
-        assert!(catalog::refresh_updates(&mut d.app));
+        assert!(!catalog::refresh_updates(&mut d.app));
         d.section(Section::Unavailable, None);
         assert!(catalog::discovered_updates(&d.app).is_none());
         d.watch_seen(1, event);
@@ -646,7 +655,7 @@ fn inactive_source_withdraws_known_and_discards_the_press() {
         let wake = d.held().check_wake.as_ref().unwrap().token.clone();
         d.app.data.sign_ins_transport_epoch = epoch;
         d.quiet().check_eligible = allowed;
-        assert!(catalog::refresh_updates(&mut d.app));
+        assert!(!catalog::refresh_updates(&mut d.app));
         d.section(Section::Unavailable, None);
         d.press();
         d.now += Duration::from_secs(600);
@@ -1234,7 +1243,7 @@ fn a_verified_partial_check_offers_only_its_choices_and_no_checked_time() {
 
     // A notice that the inventory changed withdraws the offer at once.
     d.quiet().local.report_notice_for_test(1);
-    assert!(catalog::refresh_updates(&mut d.app));
+    assert!(!catalog::refresh_updates(&mut d.app));
     d.section(Section::Checking, None);
     assert!(catalog::discovered_updates(&d.app).is_none());
     let record = recording(CHECK, "manual-watch");
@@ -1249,7 +1258,9 @@ fn a_verified_partial_check_offers_only_its_choices_and_no_checked_time() {
     d.section(Section::Checking, None);
     d.step();
     d.section(Section::Unavailable, None);
-    assert!(!catalog_only(d.facts()).title_entry());
+    // A read that says nothing of a check says nothing against the offer
+    // either: it stands until a check finds something else.
+    assert!(catalog_only(d.facts()).title_entry());
     d.counts(1, 3, 0);
 }
 
@@ -1297,7 +1308,8 @@ fn a_verified_partial_check_with_no_choice_shows_only_its_warning() {
 
 /// Whatever withdraws a complete check withdraws a partial one: a later
 /// check that failed or was refused, an interrupted watch, or a watch that
-/// lost its place. None of them leaves an update to review.
+/// lost its place. The check then vouches for no update any more, while the
+/// page and the title bar go on showing the last one it found.
 #[test]
 fn a_partial_check_withdraws_its_offer_when_lost_refused_or_interrupted() {
     for how in ["failed", "refused", "interrupted", "lost"] {
@@ -1328,14 +1340,58 @@ fn a_partial_check_withdraws_its_offer_when_lost_refused_or_interrupted() {
             }
             _ => {
                 d.quiet().local.report_continuity_loss_for_test(1);
-                assert!(catalog::refresh_updates(&mut d.app));
+                assert!(!catalog::refresh_updates(&mut d.app));
                 (1, 2)
             }
         };
         d.section(Section::Unavailable, None);
-        assert!(!catalog_only(d.facts()).title_entry(), "{how}");
+        assert!(catalog_only(d.facts()).title_entry(), "{how}");
         d.counts(calls.0, calls.1, 0);
     }
+}
+
+/// Everything that looks for updates again leaves the last answer standing:
+/// the check on its timer, a change of what is installed, a watch that ends
+/// and opens again, a new link, a check that fails or is refused. The title
+/// bar's entry and the page's rows would go and come back with each otherwise.
+#[test]
+fn looking_for_updates_again_leaves_the_last_answer_standing() {
+    let mut d = Desktop::new();
+    d.verify_with(&recording(CHECK, "complete-with-offer")["reply"]);
+    let shown = d.facts().clone();
+    assert_eq!(shown.catalog, Section::Known(vec![maintained()]));
+    assert_eq!(shown.checked_at, Some(700));
+    assert!(catalog_only(&shown).title_entry());
+    let stands = |d: &Desktop, what: &str| assert_eq!(d.facts(), &shown, "{what}");
+
+    d.quiet().local.report_notice_for_test(1);
+    catalog::refresh_updates(&mut d.app);
+    stands(&d, "a notice was reported");
+    d.record("complete-with-offer");
+    d.watch_seen(1, local::WatchEvent::Cursor("manual".into()));
+    d.step();
+    stands(&d, "the inventory is read again");
+    d.watch(local::WatchEvent::Interrupted);
+    d.step();
+    stands(&d, "the watch ended");
+
+    d.app.data.software.0 = Report::Unavailable;
+    catalog::refresh_updates(&mut d.app);
+    stands(&d, "the software reports ended");
+    d.app.data.software.0 = Report::Opening;
+    catalog::refresh_updates(&mut d.app);
+    stands(&d, "the software reports open again");
+
+    d.app.data.sign_ins_transport_epoch = Some(0);
+    d.step();
+    stands(&d, "the link is gone");
+    d.app.data.sign_ins_transport_epoch = Some(21);
+    d.quiet().local.test_live_epoch = Some(21);
+    d.step();
+    stands(&d, "the link is back");
+    d.watch(local::WatchEvent::Refused(installed_watch::Refusal::Denied));
+    d.step();
+    stands(&d, "the watch is refused");
 }
 
 mod switch;

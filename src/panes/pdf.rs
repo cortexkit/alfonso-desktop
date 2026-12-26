@@ -426,6 +426,7 @@ fn key(s: &mut App, place: Place, key: u64, event: &KeyEvent, tx: &mut Tx) -> bo
         ..Mods::default()
     };
     let plain = event.mods == Mods::default();
+    let sign = crate::ui::typed::sign(event);
     let action: Box<dyn FnOnce(&mut View) -> bool> = match &event.key {
         Key::Up if plain => Box::new(|view: &mut View| view.scroll_by(0., -LINE)),
         Key::Down if plain => Box::new(|view: &mut View| view.scroll_by(0., LINE)),
@@ -435,12 +436,12 @@ fn key(s: &mut App, place: Place, key: u64, event: &KeyEvent, tx: &mut Tx) -> bo
         Key::End if plain => Box::new(|view: &mut View| moves(view, View::end)),
         Key::Left if event.mods == shift => Box::new(|view: &mut View| view.scroll_by(-LINE, 0.)),
         Key::Right if event.mods == shift => Box::new(|view: &mut View| view.scroll_by(LINE, 0.)),
-        // "+" takes Shift on most keyboards.
-        Key::Text(text) if (plain || event.mods == shift) && text == "+" => Box::new(View::zoom_in),
-        Key::Text(text) if plain && text == "=" => Box::new(View::zoom_in),
-        Key::Text(text) if plain && (text == "-" || text == "\u{2212}") => Box::new(View::zoom_out),
-        Key::Text(text) if plain && text == "0" => Box::new(View::fit),
-        _ => return false,
+        _ => match sign {
+            Some("+" | "=") => Box::new(View::zoom_in),
+            Some("-" | "\u{2212}") => Box::new(View::zoom_out),
+            Some("0") => Box::new(View::fit),
+            _ => return false,
+        },
     };
     change(s, place, key, tx, action)
 }

@@ -1,5 +1,6 @@
 use super::super::{
-    Display, PinView, Read, live_frame, notice_records_tests::template_document, tests::tree_json,
+    Display, PinView, Read,
+    tests::{template_document, tree_json},
 };
 use super::*;
 use crate::wire::transcript::{self, ExactMessage};
@@ -33,9 +34,7 @@ fn view<'a>(display: &'a mut ToolDisplay, call: &Call) -> &'a mut View {
 
 fn load() -> (ToolDisplay, Key, Message, Call) {
     let chat = ("broca".into(), "alfonso:head".into());
-    let message = transcript::page(&phone("01-page"))
-        .unwrap()
-        .messages
+    let message = transcript::page_messages(&phone("01-page"))
         .into_iter()
         .find(|m| m.message_id == "m2")
         .unwrap();
@@ -66,10 +65,6 @@ fn identity(display: &ToolDisplay, chat: &Key, message: &Message) -> Identity {
     display
         .page_read_identity(chat, message, &message.parts[0])
         .unwrap()
-}
-
-fn calls() -> LiveFrame {
-    live_frame(br#"{"callKeys":["ck_other","ck_tests","ck_tests"]}"#).unwrap()
 }
 
 fn one(reads: &mut Opening, now: Instant) -> Ticket {
@@ -160,47 +155,32 @@ fn each_declared_name_uses_the_recorded_request_and_leaves_once() {
 }
 
 #[test]
-fn only_matching_call_notices_coalesce_before_and_during_dispatch() {
+fn changes_of_the_call_coalesce_before_and_during_dispatch() {
     let (mut display, chat, stored, call) = load();
     only_output(&mut display, &call);
     let now = Instant::now();
     let mut reads = Opening::new(identity(&display, &chat, &stored), now);
     for _ in 0..2 {
-        reads.observe(&chat, &calls(), now);
+        reads.call_changed(now);
     }
     let ticket = one(&mut reads, now);
-    reads.observe(&(chat.0.clone(), "another chat".into()), &calls(), now);
-    reads.observe(&("another harness".into(), chat.1.clone()), &calls(), now);
-    for frame in [
-        live_frame(br#"{"callKeys":[]}"#).unwrap(),
-        live_frame(br#"{"callKeys":["ck_other"]}"#).unwrap(),
-        live_frame(&serde_json::to_vec(&json!({"pins":[call.pin]})).unwrap()).unwrap(),
-        live_frame(br#"{"callKey":"ck_tests","liveSeq":22}"#).unwrap(),
-        LiveFrame::Ignored,
-    ] {
-        reads.observe(&chat, &frame, now);
-    }
     assert!(reads.landed(ticket, Ok(br#"{"result":null}"#.to_vec()), now));
     assert_eq!(
         reads.values["output"],
         json!({"status":"ready","value":null})
     );
-    assert_eq!(
-        reads.next_due(),
-        None,
-        "no other frame requests a named read"
-    );
+    assert_eq!(reads.next_due(), None, "nothing else requests a named read");
 
     for _ in 0..2 {
-        reads.observe(&chat, &calls(), now);
+        reads.call_changed(now);
     }
     let ticket = one(&mut reads, now);
     for _ in 0..2 {
-        reads.observe(&chat, &calls(), now);
+        reads.call_changed(now);
     }
     assert!(
         reads.due(now).is_empty(),
-        "the notice must wait for the in-flight answer"
+        "the change must wait for the in-flight answer"
     );
     let landed = now + Duration::from_secs(3);
     assert!(!reads.landed(ticket, Ok(br#"{"result":null}"#.to_vec()), landed));
@@ -210,7 +190,7 @@ fn only_matching_call_notices_coalesce_before_and_during_dispatch() {
     assert_eq!(
         reads.next_due(),
         None,
-        "the notices schedule exactly one follow-up"
+        "the changes schedule exactly one follow-up"
     );
 }
 
@@ -232,7 +212,7 @@ fn unavailable_retries_from_landing_on_a_capped_backoff() {
 }
 
 #[test]
-fn a_notice_expedites_unavailable_reads_without_resetting_their_streak() {
+fn a_change_expedites_unavailable_reads_without_resetting_their_streak() {
     let (mut display, chat, stored, call) = load();
     only_output(&mut display, &call);
     let now = Instant::now();
@@ -240,10 +220,10 @@ fn a_notice_expedites_unavailable_reads_without_resetting_their_streak() {
     let read = one(&mut reads, now);
     reads.landed(read, Err(refusal("07-provider-unavailable")), now);
     let next = now + Duration::from_secs(1);
-    reads.observe(&chat, &calls(), next);
+    reads.call_changed(next);
     assert_eq!(reads.next_due(), Some(next));
     let read = one(&mut reads, next);
-    reads.observe(&chat, &calls(), next);
+    reads.call_changed(next);
     let landed = next + Duration::from_secs(1);
     reads.landed(read, Err(refusal("07-provider-unavailable")), landed);
     let read = one(&mut reads, landed);
@@ -254,11 +234,11 @@ fn a_notice_expedites_unavailable_reads_without_resetting_their_streak() {
         Ok(br#"{"result":null}"#.to_vec()),
         Err(refusal("05-ids-absent")),
     ] {
-        reads.observe(&chat, &calls(), landed);
+        reads.call_changed(landed);
         let read = one(&mut reads, landed);
         assert!(reads.landed(read, reply, landed));
         assert_eq!(reads.next_due(), None);
-        reads.observe(&chat, &calls(), landed);
+        reads.call_changed(landed);
         let read = one(&mut reads, landed);
         assert!(reads.landed(read, Err(refusal("07-provider-unavailable")), landed));
         assert_eq!(reads.next_due(), Some(landed + Duration::from_secs(2)));
@@ -266,7 +246,7 @@ fn a_notice_expedites_unavailable_reads_without_resetting_their_streak() {
 }
 
 #[test]
-fn ids_absent_waits_for_a_notice_but_permanent_failures_never_retry() {
+fn ids_absent_waits_for_a_change_but_permanent_failures_never_retry() {
     let (mut display, chat, stored, call) = load();
     only_output(&mut display, &call);
     let now = Instant::now();
@@ -279,9 +259,9 @@ fn ids_absent_waits_for_a_notice_but_permanent_failures_never_retry() {
         json!({"status":"failed","code":"read_ids_absent"})
     );
     assert_eq!(reads.next_due(), None);
-    reads.observe(&chat, &calls(), now);
+    reads.call_changed(now);
     let read = one(&mut reads, now);
-    reads.observe(&chat, &calls(), now);
+    reads.call_changed(now);
     reads.landed(read, Err(refusal("05-ids-absent")), now);
     assert_eq!(
         reads.next_due(),
@@ -298,7 +278,7 @@ fn ids_absent_waits_for_a_notice_but_permanent_failures_never_retry() {
     ] {
         let mut reads = Opening::new(id.clone(), now);
         let read = one(&mut reads, now);
-        reads.observe(&chat, &calls(), now);
+        reads.call_changed(now);
         let mut error: Value = serde_json::from_slice(&phone(sample)).unwrap();
         if code == "other_module_error" {
             error["code"] = code.into();
@@ -309,7 +289,7 @@ fn ids_absent_waits_for_a_notice_but_permanent_failures_never_retry() {
             reads.values["output"],
             json!({"status":"failed","code":code})
         );
-        reads.observe(&chat, &calls(), now);
+        reads.call_changed(now);
         assert_eq!(reads.next_due(), None, "{code} must stay final");
         assert!(reads.due(now + Duration::from_secs(60)).is_empty());
     }
@@ -383,7 +363,7 @@ fn a_page_evaluates_pending_ready_and_refused_from_its_opening() {
     let ticket = one(&mut reads, now);
     reads.landed(ticket, Ok(phone("02-read-record-ids")), now);
     check(&reads, "ready");
-    reads.observe(&chat, &calls(), now);
+    reads.call_changed(now);
     let ticket = one(&mut reads, now);
     reads.landed(ticket, Err(refusal("08-provider-refused")), now);
     check(&reads, "failed");

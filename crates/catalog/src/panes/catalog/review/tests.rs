@@ -62,6 +62,9 @@ fn file(name: &str) -> &'static str {
         "compare.json" => fixture!("catalog-review-v2/compare.json"),
         "cto-pair.json" => fixture!("catalog-review-v2/cto-pair.json"),
         "hire.json" => fixture!("catalog-review-v2/hire.json"),
+        "lifted-dependency.json" => {
+            fixture!("catalog-hire-v1.8/lifted-dependency.json")
+        }
         "hire-github-skills.json" => fixture!("catalog-review-v2/hire-github-skills.json"),
         "in-use.json" => fixture!("catalog-review-v2/in-use.json"),
         "incomplete.json" => fixture!("catalog-review-v2/incomplete.json"),

@@ -371,7 +371,7 @@ fn cancel_button(s: &InWindow, token: OpeningToken) -> FootAction {
             action::button(p, CANCEL, Weight::Plain, Size::Form, true)
                 .key(key(token, "cancel"))
                 .tab_index(BODY_TAB),
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         ),
         width,
     )

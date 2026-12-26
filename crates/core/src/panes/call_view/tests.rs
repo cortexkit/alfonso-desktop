@@ -23,6 +23,19 @@ fn tool(extra: Value) -> transcript::Part {
     serde_json::from_value(base).unwrap()
 }
 
+/// Whether the call of this part runs, for the parts here, which say in one way
+/// or another when it doesn't.
+fn runs(part: &transcript::Part) -> bool {
+    let has_result = matches!(
+        part,
+        transcript::Part::Tool {
+            content: Some(_),
+            ..
+        }
+    );
+    !has_result && !crate::panes::call_dialog::has_ended(part)
+}
+
 fn choose_with(
     part: &transcript::Part,
     record: Option<&Record>,
@@ -58,6 +71,8 @@ fn choose_with_live(
             detail,
             now: 300_000,
             reading_whole: false,
+            runs: runs(part),
+            counted: false,
             page_reading: false,
             name_of: &|_| None,
         },
@@ -106,7 +121,7 @@ fn codemode_adapts_shortened_page_input_and_prefers_exact_object_arguments() {
         }}))
         .unwrap()
     };
-    let page = transcript::page(&reply(
+    let messages = transcript::page_messages(&reply(
         json!({
             "type":"tool", "tool":"codemode", "callKey":"program",
             "schemaPin":"tp1:codemode:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1",
@@ -114,8 +129,7 @@ fn codemode_adapts_shortened_page_input_and_prefers_exact_object_arguments() {
             "input":{"code": PREVIEW, "description": TITLE}, "inputTruncatedFields":["/code"]
         }),
         false,
-    ))
-    .unwrap();
+    ));
     let exact = transcript::exact_message(
         &reply(
             json!({
@@ -131,7 +145,7 @@ fn codemode_adapts_shortened_page_input_and_prefers_exact_object_arguments() {
         message: "m".into(),
         part: 0,
     };
-    let part = &page.messages[0].parts[0];
+    let part = &messages[0].parts[0];
     for (read, expected, line_count) in [
         (ExactRead::Reading, PREVIEW, "2 lines"),
         (ExactRead::answered(Ok(exact)), WHOLE, "3 lines"),
@@ -147,6 +161,9 @@ fn codemode_adapts_shortened_page_input_and_prefers_exact_object_arguments() {
                 now: 0,
                 zone: crate::clock::Zone::Local,
                 reading_whole: false,
+                // It has ended; its result is left out to look at the input alone.
+                runs: false,
+                counted: false,
                 page_reading: false,
                 name_of: &|_| None,
             },
@@ -298,6 +315,8 @@ fn nothing_is_built_while_the_page_reads_are_due_even_with_an_adapter() {
             detail: None,
             now: 300_000,
             reading_whole: false,
+            runs: runs(&bash),
+            counted: false,
             page_reading: true,
             name_of: &|_| None,
         },
@@ -625,7 +644,7 @@ fn running_command_from_record_and_from_launch_shows_no_output() {
         None,
     );
     for view in [made, text] {
-        assert_eq!(outcome(&view), ("4 min", Tone::Muted, true));
+        assert_eq!(outcome(&view), ("4 m 00 s", Tone::Muted, true));
         assert_eq!(outputs(&view), [COMMAND]);
         assert!(view.parts.iter().any(|p| matches!(p, Part::State { words, .. } if words == "Running in the background on a build server.")));
     }
@@ -701,14 +720,13 @@ fn fold_keeps_head_and_tail_and_counts_only_the_lines_between() {
 
 #[test]
 fn reported_commands_draw_each_pinned_notice_and_call_out_a_cut_preview() {
-    let samples = wake::decode_records(include_bytes!("../../../../../fixtures/phone-reader-notice-records-aft-v6/02-wake-records-with-notices.json")).unwrap();
-    let cards = samples.notices.unwrap();
+    let cards = wake::decode_notices(include_bytes!("../../../../../fixtures/phone-reader-notice-records-aft-v6/02-wake-records-with-notices.json")).unwrap();
     for (id, label, tone) in [
         ("msg_2", "Exit 0", Tone::Muted),
         ("msg_3", "Exit 1", Tone::Danger),
         ("msg_4", "Stopped", Tone::Danger),
         ("msg_5", "Timed out", Tone::Danger),
-        ("msg_6", "2 min", Tone::Muted),
+        ("msg_6", "1 m 35 s", Tone::Muted),
         ("msg_7", "Exit 0", Tone::Muted),
     ] {
         let card = &cards[id];
@@ -737,7 +755,7 @@ fn reported_commands_draw_each_pinned_notice_and_call_out_a_cut_preview() {
     .unwrap();
     let card = samples["ck_one"][0].notice_record.as_ref().unwrap();
     let view = aft::reported(card).unwrap();
-    assert_eq!(outcome(&view), ("20 min", Tone::Muted, true));
+    assert_eq!(outcome(&view), ("20 m 00 s", Tone::Muted, true));
     assert_eq!(outputs(&view), [card.data["command"].as_str().unwrap()]);
 }
 
@@ -952,6 +970,8 @@ fn choose_reading(part: &transcript::Part, reading_whole: bool) -> Body {
             detail: None,
             now: 300_000,
             reading_whole,
+            runs: runs(part),
+            counted: false,
             page_reading: false,
             name_of: &|_| None,
         },
@@ -1042,6 +1062,8 @@ fn a_call_waits_for_its_provider_page_before_its_plain_fields() {
                 detail: None,
                 now: 300_000,
                 reading_whole: false,
+                runs: runs(&part),
+                counted: false,
                 page_reading,
                 name_of: &|_| None,
             },

@@ -117,3 +117,35 @@ fn a_card_read_again_later_redraws_nothing_until_a_clock_is_set() {
     assert!(version(&w) > before);
     assert!(!listed(&w.rt));
 }
+
+/// The time that the pages show moves once a minute. A card that was filed
+/// since then takes it along: by the older time the card would lie in the
+/// future, and its Allow would be missing until the next minute.
+#[test]
+fn a_card_filed_since_the_last_minute_brings_the_time_with_it() {
+    for skew in [-10 * MINUTE, 0, 10 * MINUTE] {
+        let (mut w, events) = paired_at(NOW + skew);
+        let late = 20_000;
+        w.rt.update(move |s, _| s.test_clock.as_ref().unwrap().set(NOW + late));
+        let theirs = NOW + skew + late;
+        let mut card = record(theirs, 5 * MINUTE + 2_000);
+        card["elicitationId"] = json!("new-card");
+        card["createdAtMs"] = json!(theirs);
+        events
+            .send(bytes(
+                &json!({"type": "changed", "card": card, "cursor": 1}),
+            ))
+            .unwrap();
+        w.until("the new card", |rt| {
+            rt.state.data.approvals.cards.contains_key("new-card")
+        });
+        let s = &w.rt.state;
+        let filed = s.data.approvals.cards["new-card"].created_at;
+        let shown = s
+            .data
+            .approvals
+            .clock_of("new-card")
+            .their_time(s.model.now);
+        assert!(filed <= shown, "{skew}: filed {} ms ahead", filed - shown);
+    }
+}

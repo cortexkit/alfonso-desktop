@@ -12,62 +12,18 @@ use super::*;
 const REPLY: &str = "The sample shelf is ready.";
 const AT: usize = 1;
 
-/// Keep the stored page fixed: a later page refresh must not be what
-/// makes either chunk visible. Both runners share the plain display feed.
+/// The words of a reply come one after the other while it is written.
 #[test]
 fn a_quick_reply_grows_on_screen_before_storage() {
-    use alfonso_core::wire::{residence::Activity, transcript::WatchSeq};
-
     for runner in RUNNERS {
         let Chat { mut rig, chat, a } = opened(runner, Archive::ChatV1);
-        let stored = rig
-            .host()
-            .chats
-            .transcripts
-            .of(&chat)
-            .unwrap()
-            .messages
-            .len();
-        running(&mut rig, &chat, "streaming");
-        let mut watch = WatchSeq::default();
-        for (frame, expected) in [
-            (json!({"seq":1,"frame":{"kind":"display_gap"}}), None),
-            (
-                json!({"seq":2,"frames":[{"seq":2,"frame":{"kind":"display","sessionID":chat.session(),"messageID":"pending","partType":"text","chunk":"Glass"}}]}),
-                Some("Glass"),
-            ),
-            (
-                json!({"seq":3,"frames":[{"seq":3,"frame":{"kind":"display","sessionID":chat.session(),"messageID":"pending","partType":"text","chunk":" shelf."}}]}),
-                Some("Glass shelf."),
-            ),
-        ] {
-            let admitted = watch.receive(&serde_json::to_vec(&frame).unwrap()).unwrap();
-            assert!(!admitted.recover);
-            let key = chat.clone();
-            rig.rt.update(move |s, _| {
-                s.data
-                    .quick_sessions
-                    .chats
-                    .transcripts
-                    .update(&key, |store, pair| {
-                        store.apply_test(pair, Update::Activity(Activity::Busy));
-                        store.apply_test(pair, Update::Display(admitted.notice.unwrap()));
-                    })
-                    .unwrap();
+        running(&mut rig, &a, &chat, "streaming");
+        for words in ["Glass ", "Glass shelf. "] {
+            a.tells(|list| {
+                list.writes(&json!({"messageId": "pending", "role": "assistant",
+                    "parts": [{"type": "text", "text": words}]}))
             });
-            if let Some(words) = expected {
-                until_drawn(&mut rig, words);
-                assert_eq!(
-                    rig.host()
-                        .chats
-                        .transcripts
-                        .of(&chat)
-                        .unwrap()
-                        .messages
-                        .len(),
-                    stored
-                );
-            }
+            until_drawn(&mut rig, words.trim_end());
         }
         assert!(!drawn_text(&rig.rt, "Glass"));
         assert!(writes(&a).is_empty());
@@ -98,6 +54,7 @@ fn a_reply_marked_as_text_is_the_answer() {
 #[test]
 fn an_unmarked_reply_whose_turn_sent_no_say_is_the_answer() {
     let opened = opened_with(|page| {
+        page["result"]["turnEnds"] = json!(["g4a77f6d497a3e1d1.6"]);
         page["result"]["turnSaid"] = json!({"g4a77f6d497a3e1d1.6": false});
     });
     assert_eq!(shown_as(&opened.rig, &opened.chat, REPLY), Some("answer"));

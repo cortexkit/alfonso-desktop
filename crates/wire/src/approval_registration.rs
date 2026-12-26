@@ -40,7 +40,9 @@ mod summary;
 pub use binding::{GrantBinding, PairingIdentity, PairingStamp};
 use binding::{PairedRead, PairedRegistration, ProvenPairedRead};
 pub use lifetime::Cleanup;
-pub use local::{LocalAction, LocalBinding, LocalNote, LocalState, LocalTarget, PreparedLocal};
+pub use local::{
+    LocalAction, LocalBinding, LocalNote, LocalState, LocalTarget, PreparedLocal, SigningKey,
+};
 pub use permission::{Permission, PermissionNote, PreparedSetupAgain};
 pub(crate) use route::ConnectionIdentity;
 pub use route::{LiveRoute, LiveRoutes, RouteGeneration};
@@ -787,6 +789,12 @@ impl Rules {
         self.keys_seen = true;
     }
 
+    /// Whether this computer's key store was looked at and holds no approval
+    /// key.
+    pub fn no_approval_key(&self) -> bool {
+        self.keys_seen && self.keys.approval == Slot::Missing
+    }
+
     pub fn connected_devices(&self, computer: &str) -> Option<ConnectedDevices> {
         let record = self.records.get(computer)?;
         if record.waiting_for_store
@@ -1460,9 +1468,12 @@ impl Rules {
                 record.reset_devices();
                 Vault::None
             }
-            // The wire code cannot distinguish a hold from a vault that does
-            // not expose the call. Neither warrants an automatic retry.
-            Err(Failure::Refused(PhoneKeysRefusal::NotExposed)) => Vault::Held,
+            // A named hold is an answer, and a plain `fed_not_exposed` from an
+            // older computer is still read as one. Neither warrants an
+            // automatic retry; only a new set-up press asks the vault again.
+            Err(Failure::Refused(PhoneKeysRefusal::NotExposed | PhoneKeysRefusal::VaultHeld)) => {
+                Vault::Held
+            }
             Err(Failure::Refused(PhoneKeysRefusal::OutcomeUnknown)) => Vault::OutcomeUnknown,
             Err(error) => Vault::Failed(error),
         };

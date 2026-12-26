@@ -38,6 +38,15 @@ pub(super) fn viewport(pane: u64) -> String {
     format!("status-processes-{pane}")
 }
 
+/// Whether the list holds more rows than it shows at once, so that it scrolls
+/// and takes the keyboard.
+pub(super) fn scrolls(reads: Option<&WindowReads<WindowId>>) -> bool {
+    reads
+        .filter(|reads| reads.processes_notice.is_none())
+        .and_then(|reads| reads.processes.value.as_ref())
+        .is_some_and(|held| held.processes.len() > SHOWN)
+}
+
 /// The section, from the window's reads of the open module: a line saying
 /// it is being read until the first reply, and in place of the rows the
 /// daemon's word when it doesn't report processes.

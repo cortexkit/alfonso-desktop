@@ -11,7 +11,8 @@
 
 use super::{Promote, Promoted, SendState, Sent, released_words};
 use crate::clock::Zone;
-use crate::wire::transcript::{Key, ModelList, Transcript, computer_label};
+use crate::phrases::capitalized;
+use crate::wire::transcript::{ModelList, computer_label};
 use crate::wire::unsent::{
     COULDNT_BE_SENT, MAY_NOT_HAVE_ARRIVED, POSTS_TWICE, SENDING, TRY_NOW, waiting_line,
 };
@@ -131,41 +132,26 @@ pub struct Computers<'a, F> {
     pub serving: Option<&'a str>,
 }
 
-/// Standing in the chat being shown, using its latest queue for the reason
-/// an accepted message has not started yet.
-pub fn standing_in_chat<'a>(
+/// How a message stands in its chat. `behind` is the turn it waits for, and
+/// `waits` says what else it waits for ([`QueuedSend::wait_words`]).
+pub fn standing_behind<'a>(
     sent: &Sent,
-    chat: Option<(&Key, &Transcript)>,
+    (behind, waits): (Option<&Behind>, Option<&'static str>),
     name: &'a str,
     computers: Computers<'a, impl FnOnce() -> Option<&'a str>>,
     clock: impl Fn(i64) -> String,
     read_at: (i64, impl FnOnce() -> i64),
     zone: Zone,
 ) -> Standing {
-    let behind = chat.and_then(|(_, chat)| behind(sent, chat, name));
-    let mut shown = stands(
-        sent,
-        behind.as_ref(),
-        || Some(name),
-        computers,
-        clock,
-        read_at,
-        zone,
-    );
+    let mut shown = stands(sent, behind, || Some(name), computers, clock, read_at, zone);
     // Replace only ordinary accepted wording, never feedback for joining a
     // turn or a Send now press. The queue says nothing about either action.
     if sent.state == SendState::Taken
         && sent.promote == Promote::Not
         && !sent.into_turn
-        && chat.is_some_and(|(key, chat)| {
-            key.0 == sent.harness
-                && key.1 == sent.session
-                && chat.queued.iter().any(|entry| {
-                    entry.client_message_id == sent.id && entry.waits_for_runner_restart()
-                })
-        })
+        && let Some(words) = waits
     {
-        shown.line = "The runner is restarting. Your message will start when it’s ready.".into();
+        shown.line = words.into();
     }
     shown
 }
@@ -257,7 +243,7 @@ fn stands<'a>(
     let not_sent = |reason: &str| {
         let given_back = sent
             .model_list
-            .and_then(|list: ModelList| list.given_back(serving));
+            .map(|list: ModelList| list.given_back(serving));
         format!("Not sent: {}", given_back.as_deref().unwrap_or(reason))
     };
     let send_again_from = |reason: &str| {
@@ -464,12 +450,8 @@ fn offer_try_now(shown: &mut Standing) {
 /// sentence of its own: with a capital and a full stop.
 fn sentence(reason: &str) -> String {
     let reason = reason.trim();
-    let mut chars = reason.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    let mut words: String = first.to_uppercase().chain(chars).collect();
-    if !words.ends_with(['.', '!', '?', '\u{2026}']) {
+    let mut words = capitalized(reason);
+    if !words.is_empty() && !words.ends_with(['.', '!', '?', '\u{2026}']) {
         words.push('.');
     }
     words
@@ -507,15 +489,6 @@ pub fn offers_send_now(sent: &Sent, behind: &Behind) -> bool {
             Promote::Failed { again, .. } => *again,
             Promote::Moving(_) | Promote::Done(_) => false,
         }
-}
-
-/// A message the host took to go after the running turn waits for it. Only
-/// messages the chat still lists as movable can be sent into that turn.
-pub fn behind(sent: &Sent, chat: &Transcript, name: &str) -> Option<Behind> {
-    (!sent.steer && sent.state == SendState::Taken && chat.in_turn()).then(|| Behind {
-        name: name.to_owned(),
-        send_now: chat.promotable_ids().any(|id| id == sent.id),
-    })
 }
 
 fn couldnt_reason<'a>(
@@ -1018,65 +991,6 @@ mod tests {
                     },
                     "{:?}, nothing to wait behind with into_turn: {into_turn}",
                     sent.promote
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn standing_waits_only_when_taken_to_go_after_a_running_turn() {
-        use crate::wire::residence::Activity;
-        use crate::wire::transcript::{Key, QueuedSend, Readable, Sender, Transcripts, Update};
-
-        let mut transcripts = Transcripts::default();
-        let key: Key = ("opencode".into(), "ses_a".into());
-        transcripts.apply_test(&key, Update::Readable(Readable::Ready));
-        transcripts.apply_test(
-            &key,
-            Update::Sender(Sender {
-                modes: vec!["steer".into()],
-                promote: true,
-                ..Sender::default()
-            }),
-        );
-        for (activity, listed, queued_choice) in [
-            (Activity::Idle, false, None),
-            (Activity::Idle, true, None),
-            (Activity::Busy, false, Some(false)),
-            (Activity::Busy, true, Some(true)),
-        ] {
-            transcripts.apply_test(&key, Update::Activity(activity.clone()));
-            transcripts.apply_test(
-                &key,
-                Update::Queued(vec![QueuedSend {
-                    client_message_id: if listed { "client-1" } else { "another-send" }.into(),
-                    state: "queued".into(),
-                    held: None,
-                    awaits: None,
-                    reason: None,
-                    ended_at_ms: None,
-                    runner_code: None,
-                    retry_after_ms: None,
-                    cause: None,
-                }]),
-            );
-            let chat = transcripts.of(&key).unwrap();
-            for (steer, state, expected) in [
-                (false, SendState::Taken, queued_choice),
-                (true, SendState::Taken, None),
-                (false, SendState::Sending, None),
-                (true, SendState::Sending, None),
-            ] {
-                let mut sent = Sent::for_test("Look at the doc", state);
-                sent.steer = steer;
-                assert_eq!(
-                    behind(&sent, chat, "Abel"),
-                    expected.map(|send_now| Behind {
-                        name: "Abel".into(),
-                        send_now,
-                    }),
-                    "{:?}, steer: {steer}, {activity:?}, listed: {listed}",
-                    sent.state
                 );
             }
         }

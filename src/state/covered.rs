@@ -9,13 +9,9 @@
 //! opens the session notes them ([`App::cover_page`]) and the press that
 //! leaves it puts them back ([`App::uncover`]).
 //!
-//! A chat pane the person had scrolled up keeps the messages it stood at,
-//! with nothing followed or read for it: [`App::settle_covered`] notes its
-//! chat, which is then neither cut nor forgotten until the page shows again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use alfonso_core::wire::transcript::Key;
 use rune::Tx;
 
 use super::{App, Which, WindowId};
@@ -213,39 +209,14 @@ impl App {
         }
     }
 
-    /// Before a poll reads anything, keeps every covered window to what its
-    /// page still holds: pane letters shown before the session opened are put
-    /// away, and the chats its scrolled Chat panes go back to are noted, or
-    /// let go once their pane, their session or the copy they stood in has
-    /// gone. Every window's poll does this for all of them, since a covered
-    /// window at rest draws no frame of its own. Returns those chats, of
-    /// every window, until the page that shows each follows it again.
-    pub(super) fn settle_covered(&mut self) -> HashSet<Key> {
+    /// Before a poll reads anything, puts away the pane letters that a covered
+    /// window showed before its session opened. Every window's poll does this for
+    /// all of them, since a covered window at rest draws no frame of its own.
+    pub(super) fn settle_covered(&mut self) {
         for window in self.windows.ids() {
-            if !self.covered(window) {
-                continue;
-            }
-            if *self.windows.get(window).pane_letters {
+            if self.covered(window) && *self.windows.get(window).pane_letters {
                 *self.windows.get_mut(window).pane_letters = false;
             }
-            let page = self.view_of(window).id.clone();
-            let shown: Vec<(String, Key)> = self
-                .shown_chat_panes(window)
-                .into_iter()
-                .filter_map(|(pane, agent, _)| {
-                    let key = self.data.chat_of(agent)?;
-                    self.data.transcripts.of(&key)?;
-                    Some((Subject::Alfonso(agent.to_owned()).viewport(pane), key))
-                })
-                .collect();
-            self.windows
-                .get_mut(window)
-                .chat_retention
-                .keep_covered(page, shown);
         }
-        self.windows
-            .iter()
-            .flat_map(|window| window.chat_retention.covered_chats().cloned())
-            .collect()
     }
 }

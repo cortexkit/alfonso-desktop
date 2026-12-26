@@ -204,7 +204,6 @@ impl Case {
 
     fn facts(&self) -> Facts<'_> {
         Facts {
-            issued_at_ms: self.now,
             served: &self.served,
             live: &self.live,
             paired: &self.computer,
@@ -234,7 +233,7 @@ fn issued(drawn: &Review) -> Issued {
     let (mut gate, now) = window_gate();
     drawn
         .clone()
-        .activate(Some(drawn), true, NOW, NOW, |op| {
+        .activate(Some(drawn), true, NOW, |op| {
             gate.press(op, Press::Direct, now).is_ok()
         })
         .unwrap()
@@ -249,7 +248,7 @@ fn real_assisted_activation_binds_the_exact_envelope_and_hands_off_one_answer() 
     let mut operation = None;
     let issued = drawn
         .clone()
-        .activate(Some(&drawn), true, NOW, NOW, |op| {
+        .activate(Some(&drawn), true, NOW, |op| {
             operation = Some(op.clone());
             gate.press(op, Press::Assistive, now).is_ok()
         })
@@ -346,12 +345,10 @@ fn same_id_replacement_changes_the_review_without_rearming_its_attempt_key() {
     let replacement = review(&other, &facts, NOW).unwrap();
     assert_eq!(replacement.key(), drawn.key());
     let (mut gate, now) = window_gate();
-    let refused = drawn
-        .clone()
-        .activate(Some(&replacement), true, NOW, NOW, |op| {
-            assert!(op.choice.starts_with("1:05:allow"));
-            gate.press(op, Press::Direct, now).is_ok()
-        });
+    let refused = drawn.clone().activate(Some(&replacement), true, NOW, |op| {
+        assert!(op.choice.starts_with("1:05:allow"));
+        gate.press(op, Press::Direct, now).is_ok()
+    });
     assert_eq!(refused.err(), Some(ActivationError::Stale));
     let check = issued(&drawn);
     let sig = sign(&case.signer, check.bytes_to_sign());
@@ -378,7 +375,7 @@ fn off_and_rejected_activations_never_make_an_envelope_or_leave_gate_authority()
     let mut try_press = |current: Option<&Review>, free, clock, press| {
         drawn
             .clone()
-            .activate(current, free, clock, clock, |op| {
+            .activate(current, free, clock, |op| {
                 let result = gate.press(op, press, now);
                 assert!(gate.consume(op, now).is_err());
                 spent.push(op.clone());
@@ -677,7 +674,7 @@ fn paired_allow_deadline_is_checked_at_review_activation_verification_and_handof
     };
     let at_end = drawn
         .clone()
-        .activate(Some(&drawn), true, END - 1, END - 1, offline_gate)
+        .activate(Some(&drawn), true, END - 1, offline_gate)
         .unwrap();
     let bytes = sign(&case.signer, at_end.bytes_to_sign());
     assert_eq!(
@@ -686,7 +683,7 @@ fn paired_allow_deadline_is_checked_at_review_activation_verification_and_handof
     );
     let at_end = drawn
         .clone()
-        .activate(Some(&drawn), true, END - 1, END - 1, offline_gate)
+        .activate(Some(&drawn), true, END - 1, offline_gate)
         .unwrap();
     let signed = at_end.verify(Some(&drawn), &bytes, END - 1).unwrap();
     assert_eq!(

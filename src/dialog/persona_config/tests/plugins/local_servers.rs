@@ -11,7 +11,6 @@ use rune::Runtime;
 use serde_json::{Value, json};
 
 use super::{note, open_page, page_open, switch, wait_for, window};
-use crate::dialog::Dialog;
 use crate::dialog::details::tests::{Calls, press, sent, text};
 use crate::dialog::persona_config::SAVE;
 use crate::screen_tests::settle;
@@ -134,7 +133,7 @@ fn a_local_servers_grant_names_the_digest_the_page_drew() {
     ];
     assert_eq!(sent(&calls, Op::PluginAccessGrant), expected);
     wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+        super::super::page_done(rt)
     });
     let authorized = crate::gate::take_authorized();
     assert_eq!(authorized.len(), 1);
@@ -185,7 +184,9 @@ fn a_press_drawn_before_the_overview_changed_sends_nothing() {
         sent(&calls, Op::PluginAccessGrant),
         [json!({"agent_id": id, "package": FILES, "server_digest": CHANGED})]
     );
-    wait_for(&mut rt, "the details again", |rt| !page_open(rt));
+    wait_for(&mut rt, "the details again", |rt| {
+        super::super::page_done(rt)
+    });
 }
 
 /// Service Connections refuses a grant whose program changed since the

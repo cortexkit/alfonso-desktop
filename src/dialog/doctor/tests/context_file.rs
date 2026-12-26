@@ -3,10 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use alfonso_core::doctor::{FromContext, from_file};
-use alfonso_core::wire::{
-    outbox::{Outbox, SendState, Sent},
-    transcript,
-};
+use alfonso_core::wire::outbox::{Outbox, SendState, Sent};
 
 use super::*;
 use crate::instance::Run;
@@ -35,11 +32,9 @@ impl Drop for Cache {
 }
 
 fn refused_message() -> Sent {
-    let page = transcript::page(include_bytes!(
+    let entry = &crate::chat::scenes::queued(include_bytes!(
         "../../../../fixtures/phone-reader-send-host-refused-v1/02-newest-page.json"
-    ))
-    .unwrap();
-    let entry = &page.queued[0];
+    ));
     let mut sent = Sent::for_test("Can you read this file?", SendState::Taken)
         .with_runner(Some("thalamus-pi"));
     sent.id = entry.client_message_id.clone();

@@ -211,7 +211,7 @@ fn paste(s: &InWindow, opened: &Opened) -> El {
         move |s| super::held_mut(s, window).map(|opened| &mut opened.paste),
         move |s, _| super::paste_typed(s, window),
     )
-    .placeholder(words::PASTE, p.ink_4)
+    .placeholder(words::PASTE, p.ink_3)
     .on_input_paste(
         move |s: &mut App, content: &rune::ClipboardContent, _: &mut Tx| {
             super::pasted(s, window, content.text())
@@ -360,7 +360,7 @@ fn field(
         }
     });
     let editor = match faint {
-        Some(words) => editor.placeholder(words, s.palette.ink_4),
+        Some(words) => editor.placeholder(words, s.palette.ink_3),
         None => editor,
     };
     let said = opened

@@ -28,6 +28,7 @@ use rune::Runtime;
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
+use super::{Held, Session, SourcesRead};
 use crate::panes::projects::{
     TransferControl, bring_review, pick_project_in, press_transfer, show_project_page,
     transfer_control, transfer_keys,
@@ -566,6 +567,38 @@ fn a_new_session_refreshes_saved_pairs_even_when_the_link_and_offers_match() {
         "the replacement session needs its own saved pairs"
     );
     assert_eq!(asked(&here, ProjectFilesSources), 1);
+}
+
+/// The pairs a read gave stand while they are read again and when that
+/// fails. Only a computer whose pairs were never read says that they can't be.
+#[test]
+fn saved_pairs_stand_when_reading_them_again_fails() {
+    let mut held = Held::default();
+    let mut answer = |number, result| {
+        let latest = SourcesRead {
+            number,
+            session: Session {
+                link: None,
+                account: true,
+            },
+            asked: number,
+        };
+        let saved = held
+            .saved
+            .entry((WORKSHOP.to_owned(), FIELD.to_owned()))
+            .or_default();
+        (saved.latest, saved.out) = (Some(latest), true);
+        assert!(held.sources_answered((WORKSHOP, FIELD), number, result, true));
+        held.saved(WORKSHOP, FIELD).unwrap().clone()
+    };
+    let unread = || Err(CallError::NotSent("no reply".into()));
+    let first = answer(1, unread());
+    assert!(first.failed().is_some() && first.pairs().is_none());
+    let read = answer(2, Ok(to_bytes(&sample("sources"))));
+    assert!(!read.pairs().unwrap().is_empty());
+    let after = answer(3, unread());
+    assert_eq!(after.pairs(), read.pairs());
+    assert_eq!(after.failed(), None);
 }
 
 #[test]

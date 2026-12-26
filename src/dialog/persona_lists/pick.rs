@@ -284,7 +284,7 @@ fn back(s: &App) -> FootAction {
     FootAction::fixed(
         crate::ui::pressable(
             action::button(&s.palette, BACK, Weight::Plain, Size::Form, true).tab_index(BODY_TAB),
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         ),
         width,
     )

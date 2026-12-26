@@ -26,11 +26,10 @@ pub(super) fn shown<'a>(s: &'a InWindow, pane: u64) -> Option<Row<'a>> {
         return None;
     }
     let open = open(s, pane);
-    s.data.github_connection.state.sign_ins(
-        connect_github::offered(s),
-        open.is_some(),
-        open == Some(true),
-    )
+    s.data
+        .github_connection
+        .state
+        .sign_ins(open.is_some(), open == Some(true))
 }
 
 fn open(s: &InWindow, pane: u64) -> Option<bool> {
@@ -101,10 +100,11 @@ pub(super) fn draw(s: &InWindow, pane: u64, last: bool, narrow: bool) -> El {
     } else {
         row().center_y().gap(S8)
     };
+    let spoken = format!("{NAME}, {}", face.status);
     let disclose = row()
         .key(header(pane))
         .role("button")
-        .label(format!("{NAME}, {}", face.status))
+        .label(spoken.clone())
         .expanded(opened)
         .focusable(true)
         .focus_on_press()
@@ -155,6 +155,7 @@ pub(super) fn draw(s: &InWindow, pane: u64, last: bool, narrow: bool) -> El {
         });
     col()
         .role("listitem")
+        .label(spoken)
         .min_w(0.)
         .w_full()
         .corners([

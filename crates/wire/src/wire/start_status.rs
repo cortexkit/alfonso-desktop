@@ -9,6 +9,9 @@ pub enum StartStatus {
     Waiting {
         code: Option<String>,
         text: Option<String>,
+        /// The approval card whose answer it waits for, only while that card
+        /// is open.
+        card_id: Option<String>,
         detail: Option<String>,
         retrying: Option<bool>,
     },
@@ -21,7 +24,46 @@ pub enum StartStatus {
 }
 
 pub(super) fn read(value: &Value) -> Result<Option<StartStatus>, serde_json::Error> {
-    Option::deserialize(value)
+    Option::deserialize(value).or_else(|error| {
+        // A state this app doesn't know shows its sentence as a waiting one
+        // does, which is what Prefrontal asks for.
+        let known = matches!(value["state"].as_str(), None | Some("waiting" | "failed"));
+        match value["text"].as_str() {
+            Some(text) if !known => Ok(Some(StartStatus::Waiting {
+                code: value["code"].as_str().map(str::to_owned),
+                text: Some(text.to_owned()),
+                card_id: None,
+                detail: None,
+                retrying: None,
+            })),
+            _ => Err(error),
+        }
+    })
+}
+
+/// What a fleet row says of its Fonso's start.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartNews {
+    /// It hasn't started, and why.
+    Not(StartStatus),
+    /// The row carries no status. Prefrontal takes the status of a held-up
+    /// start away once the Fonso runs, but gives none for some failures
+    /// either, and an older one never gives any.
+    Absent,
+    /// The status itself says that it runs.
+    Runs,
+}
+
+/// Reads a row's `status` member. None for one this app can't read, which
+/// must not be taken for a Fonso that runs.
+pub(super) fn news(value: Option<&Value>) -> Option<StartNews> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Some(StartNews::Absent);
+    };
+    if matches!(value["state"].as_str(), Some("running" | "started")) {
+        return Some(StartNews::Runs);
+    }
+    read(value).ok().flatten().map(StartNews::Not)
 }
 
 pub(super) fn fleet_status<'de, D: Deserializer<'de>>(
@@ -60,6 +102,45 @@ mod tests {
             "fleet didn't keep the recorded chat start failure"
         );
         assert_eq!(detail.status, row.status);
+    }
+
+    /// A Fonso whose persona needs a module: it waits, with the open card or
+    /// after a no without one, and says nothing once the module is allowed.
+    #[test]
+    fn chat_start_status_of_a_fonso_held_for_a_module_reads_as_recorded() {
+        let samples: Value =
+            serde_json::from_str(fixture!("held-for-module-v1/samples.json")).unwrap();
+        let both = |when: &str| {
+            let reply = |of: &str| samples[format!("{of}-{when}")]["reply"]["result"].clone();
+            let row: residence::Residence =
+                serde_json::from_value(reply("fleet")["agents"][0].clone()).unwrap();
+            let details = json!({"result": reply("details")});
+            let (detail, skipped) =
+                details::details(&serde_json::to_vec(&details).unwrap()).unwrap();
+            assert!(skipped.is_empty(), "{skipped:?}");
+            assert_eq!(detail.status, row.status, "{when}");
+            row.status
+        };
+        let waits = |status: Option<StartStatus>| match status {
+            Some(StartStatus::Waiting { code, card_id, .. }) => (code.unwrap(), card_id.is_some()),
+            other => panic!("it waits: {other:?}"),
+        };
+        assert_eq!(
+            waits(both("waiting-for-permission")),
+            ("waiting_for_permission".into(), true)
+        );
+        assert_eq!(waits(both("not-allowed")), ("not_allowed".into(), false));
+        assert_eq!(both("runs-again"), None);
+    }
+
+    #[test]
+    fn chat_start_status_shows_the_words_of_a_state_it_does_not_know() {
+        let status = json!({"state": "postponed", "text": "It starts tomorrow."});
+        assert!(matches!(
+            read(&status).unwrap(),
+            Some(StartStatus::Waiting { text: Some(text), card_id: None, .. })
+                if text == "It starts tomorrow."
+        ));
     }
 
     #[test]

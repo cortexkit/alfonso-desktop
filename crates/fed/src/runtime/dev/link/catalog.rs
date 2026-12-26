@@ -351,13 +351,57 @@ impl CatalogView {
     }
 }
 
+/// Whether a refusal names Connected Devices' vault hold as its reason: code
+/// `fed_not_exposed` with `detail.reason` `"vault_hold"`. Only the final check
+/// before a vault operation starts sends that reason. A computer that sends
+/// plain `fed_not_exposed` without it (an older computer, or one that could not
+/// read the hold from its store) is not known to be holding its vault back.
+pub(super) fn vault_hold(code: &str, detail: Option<&serde_json::Value>) -> bool {
+    code == "fed_not_exposed"
+        && detail
+            .and_then(|detail| detail.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("vault_hold")
+}
+
+/// [`vault_hold`] on a terminal reply's refusal body.
+pub(super) fn vault_hold_reply(reply: &Terminal) -> bool {
+    if reply.kind != CallFrameKind::Error || reply.binary {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&reply.body)
+        .ok()
+        .is_some_and(|body| {
+            let code = body
+                .get("code")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            vault_hold(code, body.get("detail"))
+        })
+}
+
 pub(super) fn checked_error(error: LinkError, offer: Option<&Arc<AtomicBool>>) -> LinkError {
-    let error = match error {
-        LinkError::Refused { ref code, .. } if code == "fed_not_exposed" => {
-            LinkError::OperationNotShared
+    // A vault hold leaves the operation in the catalog (it is withheld only
+    // while held) and refuses this call alone. Reading it as an offer withdrawn
+    // would drop the offer and tell the caller the computer doesn't share the
+    // operation, so it stays the module's refusal with its reason attached.
+    let vault_held = match &error {
+        LinkError::Refused { code, detail, .. } => detail
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            .is_some_and(|detail| vault_hold(code, Some(&detail))),
+        _ => false,
+    };
+    let error = if vault_held {
+        error
+    } else {
+        match error {
+            LinkError::Refused { ref code, .. } if code == "fed_not_exposed" => {
+                LinkError::OperationNotShared
+            }
+            LinkError::ReadNotShared => LinkError::OperationNotShared,
+            error => error,
         }
-        LinkError::ReadNotShared => LinkError::OperationNotShared,
-        error => error,
     };
     if error == LinkError::OperationNotShared
         && let Some(offer) = offer

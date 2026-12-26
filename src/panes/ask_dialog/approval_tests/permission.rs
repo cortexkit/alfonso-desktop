@@ -1378,19 +1378,36 @@ fn a_menu_over_the_review_blocks_the_study_until_it_closes() {
 #[test]
 fn a_held_study_click_cannot_choose_an_answer_on_a_new_opening() {
     let (mut rt, _, out) = inert_window(&served(ONE), None);
-    open_in_dialog(&mut rt, ID);
-    let old = studied(&mut rt);
+    rt.window_focus(true);
+    let open_study = |rt: &mut Runtime<App>| {
+        let chosen = view::Chosen::default();
+        let record = chosen.clone();
+        rt.update(move |s, _| {
+            let which = s.windows.first_id();
+            if s.windows.get(which).dialog.is_some() {
+                s.close_dialog(which);
+            }
+            assert!(open(s, By::Itself(which), ID));
+            let window = s.windows.first_mut();
+            *window.window_active = true;
+            let Some(Dialog::Ask(opened)) = &mut *window.dialog else {
+                panic!("no dialog to study")
+            };
+            // Both sheets begin with the same footer, so the first painted
+            // frame places them at the same height.
+            view::begin_study(opened, record);
+        });
+        settle(rt, 3);
+        chosen
+    };
+    let old = open_study(&mut rt);
     let key = view::choice_key(0);
     let [x, y, w, h] = in_sight(&rt, &key).rect;
     let (x, y) = (x + w / 2., y + h / 2.);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.frame(0.);
-    rt.update(|s, _| {
-        s.close_dialog(s.windows.first_id());
-        assert!(open(s, By::Itself(s.windows.first_id()), ID));
-    });
-    let new = studied(&mut rt);
+    let new = open_study(&mut rt);
     let [left, top, width, height] = in_sight(&rt, &key).rect;
     assert!((left..left + width).contains(&x) && (top..top + height).contains(&y));
     rt.pointer_up(x, y);
@@ -1922,14 +1939,20 @@ fn the_rows_and_computers_are_one_tab_stop_that_the_list_keys_move_within() {
         assert_eq!((list.role, list.focusable), ("list", false), "{case}");
 
         // The first Tab reaches the list on its first row. One round of Tab
-        // then visits Details, the close button and the list once each,
-        // Details straight after the list.
+        // then visits Details, the button that reads on while more of the
+        // review follows, the close button and the list once each, Details
+        // straight after the list.
         tab(&mut rt, false);
         assert_eq!(focused_key(&rt).as_ref(), Some(&items[0]), "{case}");
         let stops = tab_round(&mut rt);
         assert_eq!(
             stops,
-            [view::DETAILS, crate::dialog::CLOSE_BUTTON, view::LIST],
+            [
+                view::DETAILS,
+                crate::panes::ask_dialog::sight::MORE,
+                crate::dialog::CLOSE_BUTTON,
+                view::LIST
+            ],
             "{case}"
         );
 

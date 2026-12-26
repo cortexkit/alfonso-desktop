@@ -35,6 +35,22 @@ pub(crate) use platform::post_startup_failure;
 struct Click {
     key: String,
     run: String,
+    /// The desktop's permission to bring a window forward for this press. Only
+    /// Linux sends one, and Wayland leaves the window behind without it.
+    token: Option<String>,
+}
+
+/// A press on a notification, left for a window: what it opens there, and the
+/// desktop's permission to bring that window forward ([`Click::token`]).
+pub(crate) struct Pressed {
+    opens: Opens,
+    token: Option<String>,
+}
+
+impl From<Opens> for Pressed {
+    fn from(opens: Opens) -> Self {
+        Self { opens, token: None }
+    }
 }
 
 struct Post {
@@ -376,6 +392,8 @@ impl App {
     pub(crate) fn poll_notifications(&mut self, changed: bool, tx: &mut Tx) -> bool {
         // Clicks another window's frame heard and left for this one.
         let left = open::run_clicks(self, tx);
+        let now = crate::shared_clock::now(self, tx);
+        let clock = now.seconds();
         if self.notifications.is_none() || self.live.is_none() {
             return left;
         }
@@ -390,7 +408,6 @@ impl App {
         ) else {
             return left;
         };
-        let clock = tx.clock();
         driver.check_permission(clock, live);
         let permission_changed = *self.notifications_off != driver.policy.off;
         if permission_changed {
@@ -404,7 +421,7 @@ impl App {
         if (first || changed)
             && let Some(due) = driver.policy.lists(&items, clock, &mut driver.platform)
         {
-            tx.wake_at(due);
+            tx.wake_at(now.wake(due));
         }
         let in_front = self.windows.iter().any(|window| *window.window_active);
         driver
@@ -436,11 +453,15 @@ impl App {
         let clicks = driver
             .clicks
             .try_iter()
-            .filter_map(|click| driver.policy.clicked(click))
+            .filter_map(|mut click| {
+                let token = click.token.take();
+                let opens = driver.policy.clicked(click)?;
+                Some(Pressed { opens, token })
+            })
             .collect::<Vec<_>>();
         let clicked = !clicks.is_empty();
-        for target in clicks {
-            open::clicked(self, target);
+        for pressed in clicks {
+            open::clicked(self, pressed);
         }
         // A click left for another window wakes it, as any change does.
         let opened = open::run_clicks(self, tx);

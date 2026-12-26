@@ -1,3 +1,0 @@
-[
-  {"case":"review_expired","request_bytes":"{\"method\":\"catalog.app_install\",\"params\":{\"agent_id\":\"agent_a1f00001\",\"approve\":{\"review_digest\":\"6d7078e27f972d513964446efc55848c32a58873002291dcde0753abe0f77158\",\"selections\":{\"calendar\":[\"cal-personal\",\"also-bound\"],\"digest\":[\"room-updates\"]}},\"package\":\"@cortexkit/alpha-skill\",\"request_key\":\"review-unused\",\"version\":\"1.0.0\"}}","outcome":"error","reply_bytes":"{\"code\":\"review_expired\",\"detail\":null,\"message\":\"start another install with a new request key\"}"}
-]

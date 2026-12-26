@@ -1,9 +1,11 @@
 use super::*;
 use crate::account_login;
 
+mod saved;
+
 const ACCOUNT: &str = "acct-example-0001";
 
-fn facts(place: Place<'static>) -> Facts<'static> {
+fn facts(place: Place<'_>) -> Facts<'_> {
     Facts {
         place,
         run: None,
@@ -12,6 +14,7 @@ fn facts(place: Place<'static>) -> Facts<'static> {
         signed_in_by: Some(Way::GitHub),
         choosing: false,
         folded: false,
+        waiting: WaitingWords::default(),
     }
 }
 
@@ -165,7 +168,12 @@ fn an_emailed_code_says_that_this_computer_has_to_wait() {
         [
             "This computer can\u{2019}t be added yet",
             "You signed in with an emailed code, and a computer needs GitHub, Google, Apple or a \
-             passkey on the same account. An update that takes the code is on its way.",
+             passkey on the same account.",
+            "Connect GitHub to your account: run `ck account link --primary email --secondary \
+             github` in a terminal. If your account has a computer already, this takes 48 hours, \
+             because CortexKit warns your devices first.",
+            "Then leave your account in Alfonso, and sign in again with GitHub.",
+            "[Copy]",
         ]
     );
     assert_eq!(known_way(None, Some(Way::Email)), None);
@@ -682,7 +690,9 @@ fn a_failure_after_an_emailed_code_names_the_way_that_works() {
     };
     let missing = Place::Missing(ACCOUNT);
     assert_eq!(failed("", missing), [STOPPED, anew]);
-    assert_eq!(failed("", Place::Unknown), [STOPPED, EMAILED_CODE]);
+    let unknown = failed("", Place::Unknown);
+    assert_eq!(unknown[..2], [STOPPED, EMAILED_CODE]);
+    assert!(unknown[2].contains(LINK), "it says what helps: {unknown:?}");
     assert_eq!(
         failed(
             fixture!("ck-account-login-made-up/refused-sign_in_timeout.jsonl"),

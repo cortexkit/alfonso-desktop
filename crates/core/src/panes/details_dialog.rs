@@ -21,17 +21,16 @@ pub mod remote_actions;
 pub mod remote_archive;
 mod retire;
 pub mod shown_source;
+pub mod window;
 pub use avatar::*;
 pub use persona::*;
 pub use retire::*;
 
-pub const WIDTH: f32 = 600.;
 pub const NAME: &str = "Name";
 pub const AVATAR: &str = "Avatar";
 pub const PERSONA: &str = "Persona";
 pub const MEMORY: &str = "Memory";
 pub const RENAME: &str = "Rename";
-pub const CHANGE_PERSONA: &str = "Change…";
 pub const RETIRE: &str = "Retire…";
 pub const RETIRE_SUMMARY: &str = "Permanent. It can’t start new sessions, and its name is freed.";
 pub const CANCEL: &str = "Cancel";
@@ -41,9 +40,7 @@ pub const UNANSWERED: &str = "The change may not have been made.";
 pub const NOT_SENT: &str = "The change wasn\u{2019}t sent.";
 pub const NAME_RULES: &str = "1 to 24 characters. No two Fonsos in a workspace share a name.";
 pub const NAME_LENGTH: &str = "Enter a name with 1 to 24 characters.";
-pub const REST_HINT: &str = "Change";
 pub const CONFIRM_HINT: &str = "Save the name";
-pub const MOVE_HINT: &str = "Row";
 pub const BACK_HINT: &str = "Back";
 
 pub fn command_words(name: &str) -> String {
@@ -76,11 +73,7 @@ pub fn persona_subtitle(persona: Option<&Persona>) -> Option<Cow<'static, str>> 
     }
 }
 
-pub fn subtitle(workspace: Option<&str>, computer: Option<&str>, harness: Option<&str>) -> String {
-    seat_subtitle(&Seat::Alfonso, workspace, computer, harness)
-}
-
-/// Where an Alfonso sits, which its details dialog names first.
+/// Where an Alfonso sits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seat {
     Alfonso,
@@ -92,35 +85,16 @@ pub enum Seat {
     Cto,
 }
 
-/// The line under the dialog's title: where it sits, where it lives, and the
-/// harness it runs on.
-pub fn seat_subtitle(
-    seat: &Seat,
-    workspace: Option<&str>,
-    computer: Option<&str>,
-    harness: Option<&str>,
-) -> String {
+/// Where an Alfonso sits, in words.
+pub fn seat_words(seat: &Seat, workspace: Option<&str>) -> String {
     let workspace = workspace.filter(|name| !name.is_empty());
-    let subject = match (seat, workspace) {
+    match (seat, workspace) {
         (Seat::Hire { project }, _) if !project.is_empty() => format!("Hired into {project}"),
         (Seat::Cto, Some(name)) => format!("Workspace head of {name}"),
         (Seat::Cto, None) => "A workspace head".to_owned(),
         (_, Some(name)) => format!("A Fonso in the {name} workspace"),
         (_, None) => "A Fonso".to_owned(),
-    };
-    std::iter::once(subject)
-        .chain(
-            computer
-                .filter(|name| !name.is_empty())
-                .map(|name| format!("lives on {name}")),
-        )
-        .chain(
-            harness
-                .filter(|name| !name.is_empty())
-                .map(crate::model::harness_name),
-        )
-        .collect::<Vec<_>>()
-        .join(" · ")
+    }
 }
 
 /// Like the rail's computer chip, only Fonsos and Projects' claim says where
@@ -436,13 +410,29 @@ impl Rename {
         name: &str,
         prompt: Option<&OperatorPrompt>,
     ) -> (std::borrow::Cow<'static, str>, bool) {
-        if let Some(Failure::Refused(code)) = &self.failure
+        if let Some(code) = self.failure.as_ref().and_then(Failure::presence_code)
             && let Some(words) = presence_refusal(code, prompt)
         {
             return (words, true);
         }
         let (words, error) = self.note(name);
         (words.into(), error)
+    }
+
+    /// Whether the last rename was refused because this computer couldn't
+    /// ask the person (`operator_presence_unavailable` after `cannot_ask`).
+    pub fn cannot_ask(&self) -> bool {
+        self.failure.as_ref().is_some_and(Failure::cannot_ask)
+    }
+
+    /// Drops that cannot-ask refusal once the service can ask again, leaving
+    /// the name typed in the field alone. Returns whether one was dropped.
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.cannot_ask() {
+            return false;
+        }
+        self.failure = None;
+        true
     }
 }
 
@@ -546,22 +536,23 @@ impl Purpose {
 const SAVING: &str = "Saving\u{2026}";
 
 pub fn refusal(failed: &Failure, prefrontal: bool) -> &'static str {
-    let code = match failed {
-        Failure::Refused(code) => code,
+    let code: &str = match failed {
+        Failure::CannotAsk => crate::wire::projects::PRESENCE_UNAVAILABLE,
+        Failure::Refused(code) => code.as_str(),
         Failure::Unanswered => return UNANSWERED,
         Failure::Unsent => return NOT_SENT,
     };
     if !prefrontal && let Some(words) = presence_words(code) {
         return words;
     }
-    match (prefrontal, code.as_str()) {
+    match (prefrontal, code) {
         (false, "name_conflict") => "Another Fonso in this workspace already has that name.",
         (false, "invalid_name") => "That name isn't allowed. Enter a different name.",
         (false, "unknown_agent") => "This Fonso couldn't be found.",
         (false, "gone") => "This Fonso has already been retired.",
         (false, "write_not_permitted") => "This change isn't allowed from here.",
         (false, "operator_approval_stale") => {
-            "What you confirmed has changed. Check it and try again."
+            "Something changed in the meantime. Check it and try again."
         }
         (true, "invalid_request") => "When to change the persona wasn't accepted.",
         (true, "hire_in_progress") => "This Fonso is still being set up. Try again in a moment.",

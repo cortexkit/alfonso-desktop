@@ -481,14 +481,7 @@ fn stranded(s: &InWindow, pane: u64, key: &DraftKey, schema: &Schema) -> Option<
     if lines.len() < 2 {
         return lines.pop();
     }
-    Some(
-        col()
-            .w_full()
-            .min_w(0.)
-            .max_w(SETTINGS_COLUMN_WIDTH)
-            .gap(S8)
-            .children(lines),
-    )
+    Some(col().w_full().min_w(0.).gap(S8).children(lines))
 }
 
 /// One stranded draft in the foot: what `said` tells of it, and Discard for
@@ -541,19 +534,14 @@ pub(super) fn emptied_keys(draft: &DraftKey) -> (String, String) {
 pub(super) const STRANDED: &str = "settings-stranded-summary";
 pub(super) const DISCARD_STRANDED: &str = "settings-discard-stranded";
 
-/// The row of the foot's words and buttons, as wide as the page's column at
-/// most; [`frame_foot`] holds it along the bottom of the page.
+/// The row of the foot's words and buttons; [`frame_foot`] holds it along the
+/// bottom of the page.
 pub(super) fn bar() -> El {
-    row()
-        .w_full()
-        .min_w(0.)
-        .max_w(SETTINGS_COLUMN_WIDTH)
-        .gap(S8)
-        .center_y()
+    row().w_full().min_w(0.).gap(S8).center_y()
 }
 
-/// The foot along the bottom of the page, holding its row centred within
-/// the page's column, `side` from the pane's edges at least.
+/// The foot along the bottom of the page. Its row starts and ends where the
+/// cards over it do, `side` inside the page's column.
 pub(super) fn frame_foot(content: El, side: f32, p: &Palette) -> El {
     row()
         .key("settings-edits")
@@ -565,7 +553,7 @@ pub(super) fn frame_foot(content: El, side: f32, p: &Palette) -> El {
         .fill(p.raised)
         .border_sides([1., 0., 0., 0.], p.rule)
         .border_layout()
-        .child(content)
+        .child(content.max_w(SETTINGS_COLUMN_WIDTH - 2. * side))
 }
 
 /// The small dot that marks changes not approved yet.

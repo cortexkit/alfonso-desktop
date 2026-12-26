@@ -7,6 +7,7 @@
 //! start (`src/linux_startup.rs`); this module holds the list, the packages
 //! they come in and the words, so that all of it is tested without a system.
 
+use crate::phrases::and_list;
 use serde::Serialize;
 
 /// The exit code of a start that ended because a package is missing: "there
@@ -358,11 +359,7 @@ fn json(value: &impl Serialize) -> String {
 /// "a, b and c".
 fn listed(missing: &[Missing]) -> String {
     let names: Vec<_> = missing.iter().map(|missing| missing.name()).collect();
-    match names.split_last() {
-        Some((last, [])) => (*last).to_owned(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
-    }
+    and_list(&names)
 }
 
 #[cfg(test)]

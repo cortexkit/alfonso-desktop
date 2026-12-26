@@ -38,7 +38,7 @@ const JUNIPER: &str = "0000000000000000000000000000000b";
 /// The pinned list with one permission shared by two computers.
 fn applied() -> Value {
     let recorded: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap();
     recorded["reply"].clone()
@@ -49,16 +49,16 @@ fn reply(name: &str) -> Result<Vec<u8>, CallError> {
     let recorded: Value = serde_json::from_str(match name {
         "pending" => {
             include_str!(
-                "../../../fixtures/permissions-fleet-v1.6/served-revoke-all-computers.json"
+                "../../../fixtures/permissions-fleet-v1.7/served-revoke-all-computers.json"
             )
         }
         "revoked" => {
             include_str!(
-                "../../../fixtures/permissions-fleet-v1.6/served-revoke-this-computer.json"
+                "../../../fixtures/permissions-fleet-v1.7/served-revoke-this-computer.json"
             )
         }
         "scope_unsupported" => include_str!(
-            "../../../fixtures/permissions-fleet-v1.6/served-revoke-scope-unsupported.json"
+            "../../../fixtures/permissions-fleet-v1.7/served-revoke-scope-unsupported.json"
         ),
         _ => unreachable!("no recording named {name}"),
     })
@@ -126,7 +126,10 @@ fn element(rt: &Runtime<App>, find: impl Fn(&ElementInfo) -> bool) -> Option<Ele
 /// The row's Revoke…, when it is drawn.
 fn revoke_control(rt: &Runtime<App>) -> Option<ElementInfo> {
     element(rt, |e| {
-        e.role == "button" && e.label.as_deref() == Some("Revoke\u{2026}")
+        e.role == "button"
+            && e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("permission-review-row-"))
     })
 }
 
@@ -243,7 +246,10 @@ fn a_screen_reader_can_choose_here_and_revoke_only_here() {
         // The row's disclosure unfolds its computers and asks nothing.
         let disclosure = element(&rt, |e| {
             e.role == "button"
-                && e.label.as_deref() == Some("1 of 2 computers confirmed, collapsed")
+                && e.label.as_deref().is_some_and(|label| {
+                    label.starts_with("1 of 2 computers confirmed, ")
+                        && label.ends_with(", collapsed")
+                })
         })
         .and_then(|e| e.key)
         .expect("the row's disclosure");
@@ -310,6 +316,7 @@ fn a_covered_review_loses_its_press_if_the_names_change_and_change_back() {
             woke: None,
             reason: None,
             body: Body::Text(Words::whole("Reading a notice.")),
+            origin: Default::default(),
         };
         crate::dialog::words::open(s, page.into(), None, tx);
     });
@@ -871,12 +878,12 @@ fn a_second_windows_review_brings_the_holder_forward_and_never_moves_it() {
         let (mut rt, b) = two_panes();
         let identity = first_identity(&rt);
         let opening = identity.clone();
-        rt.update(move |s, tx| open(s, 2, &opening, tx));
+        rt.update(move |s, tx| open(s, 2, None, &opening, tx));
         settle(&mut rt, 2);
         let (serial, ..) = shown(&rt, None).expect("the main window reviews it");
         answer_raises(activation);
         let opening = identity.clone();
-        in_window(&mut rt, &b, move |s, tx| open(s, 2, &opening, tx));
+        in_window(&mut rt, &b, move |s, tx| open(s, 2, None, &opening, tx));
         assert_eq!(take_raised(), ["main"], "{activation:?}");
         assert!(shown(&rt, Some(b.as_str())).is_none(), "{activation:?}");
         assert_eq!(
@@ -912,7 +919,7 @@ fn a_changed_review_lets_another_window_review_the_replacement() {
     let (mut rt, b) = two_panes();
     let identity = first_identity(&rt);
     let opening = identity.clone();
-    rt.update(move |s, tx| open(s, 2, &opening, tx));
+    rt.update(move |s, tx| open(s, 2, None, &opening, tx));
     settle(&mut rt, 2);
     let (old, ..) = shown(&rt, None).unwrap();
     let mut replaced = applied();
@@ -927,7 +934,7 @@ fn a_changed_review_lets_another_window_review_the_replacement() {
     assert_eq!(replacement.id, identity.id);
 
     let opening = replacement.clone();
-    in_window(&mut rt, &b, move |s, tx| open(s, 2, &opening, tx));
+    in_window(&mut rt, &b, move |s, tx| open(s, 2, None, &opening, tx));
     assert!(take_raised().is_empty(), "nothing holds it elsewhere");
     let (new, scope, changed) = shown(&rt, Some(b.as_str())).expect("B reviews the replacement");
     assert_ne!(new, old);
@@ -955,7 +962,7 @@ fn a_changed_review_lets_another_window_review_the_replacement() {
     );
     in_window(&mut rt, &b, crate::dialog::close);
     let opening = replacement.clone();
-    in_window(&mut rt, &b, move |s, tx| open(s, 2, &opening, tx));
+    in_window(&mut rt, &b, move |s, tx| open(s, 2, None, &opening, tx));
     assert_eq!(
         shown(&rt, Some(b.as_str())).map(|(_, scope, _)| scope),
         Some(RemovalScope::AllComputers),
@@ -1116,7 +1123,7 @@ fn a_shared_revoke_check_holds_only_while_the_same_review_does() {
                 let opening = identity.clone();
                 rt.update(move |s, tx| {
                     crate::dialog::close(s, tx);
-                    open(s, 2, &opening, tx);
+                    open(s, 2, None, &opening, tx);
                 });
             }
             "covered" => rt.update(|s, tx| {
@@ -1127,6 +1134,7 @@ fn a_shared_revoke_check_holds_only_while_the_same_review_does() {
                     woke: None,
                     reason: None,
                     body: Body::Text(Words::whole("Reading a notice.")),
+                    origin: Default::default(),
                 };
                 crate::dialog::words::open(s, page.into(), None, tx);
             }),

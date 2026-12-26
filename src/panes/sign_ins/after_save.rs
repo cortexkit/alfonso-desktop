@@ -65,6 +65,7 @@ pub(super) fn saved(s: &mut App, key: &str, account_id: Option<&str>) {
         .into_iter()
         .find(|&window| add::shown_in(s, window))
     else {
+        alfonso_core::log_line!("sign-ins: a key was saved with Add's dialog gone; nothing asks");
         return;
     };
     start(s, window, key, account_id, false);
@@ -109,7 +110,12 @@ pub(super) fn poll(s: &mut App) -> bool {
     };
     let (window, key, goes_on) = (saved.window, saved.key.clone(), saved.goes_on);
     let in_time = crate::gate::now(s).saturating_duration_since(saved.at) < OPENS_WITHIN;
-    if !in_time || !still_there(s, saved) {
+    if !in_time {
+        alfonso_core::log_line!("sign-ins: no dialog about the saved key came in time");
+        return end(s, window, goes_on);
+    }
+    if let Some(changed) = moved_on(s, saved) {
+        alfonso_core::log_line!("sign-ins: no dialog about the saved key, because {changed}");
         return end(s, window, goes_on);
     }
     let Some(row) = listed(s, &key) else {
@@ -152,23 +158,33 @@ fn asks_cost(s: &App, window: WindowId) -> bool {
     matches!(&*s.windows.get(window).dialog, Some(Dialog::KeyCost(opened)) if opened.asks())
 }
 
-/// Whether the window still is as the person left it at the save.
-fn still_there(s: &App, saved: &Saved) -> bool {
+/// What changed about the window since the save, in words for the log; none
+/// while it still is as the person left it.
+fn moved_on(s: &App, saved: &Saved) -> Option<&'static str> {
     if !s.windows.has(saved.window) {
-        return false;
+        return Some("its window is closed");
     }
     let (window, view) = (s.windows.get(saved.window), s.view_of(saved.window));
     let nothing_open = match &*window.dialog {
         None => !saved.goes_on,
         Some(_) => saved.goes_on && asks_cost(s, saved.window),
     };
-    *window.window_active
-        && !window.gate.looks_only()
-        && view.id == saved.view
-        && view.template_name() == TITLE
-        && nothing_open
-        && window.menu.is_none()
-        && window.pending_command.is_none()
+    let as_it_was = [
+        (*window.window_active, "its window isn't active"),
+        (!window.gate.looks_only(), "a script drives its window"),
+        (
+            view.id == saved.view && view.template_name() == TITLE,
+            "its window shows another page",
+        ),
+        (nothing_open, "a dialog is open"),
+        (
+            window.menu.is_none() && window.pending_command.is_none(),
+            "a menu or a command is open",
+        ),
+    ];
+    as_it_was
+        .into_iter()
+        .find_map(|(holds, changed)| (!holds).then_some(changed))
 }
 
 /// Whether the vault doesn't know how the key is paid and the person can

@@ -128,9 +128,6 @@ type Pick = Rc<dyn Fn(&mut App, usize, &mut Tx)>;
 /// opened, and the typing and highlight that narrow them.
 pub(crate) struct Opened {
     anchor: String,
-    /// What takes the keyboard back when the list closes, where the list
-    /// hangs under a part of its button rather than the button itself.
-    back: Option<String>,
     width: f32,
     align: Align,
     words: Words,
@@ -162,7 +159,6 @@ impl Opened {
     ) -> Self {
         let mut opened = Self {
             anchor: anchor.into(),
-            back: None,
             width: WIDTH,
             align: Align::End,
             words,
@@ -187,12 +183,6 @@ impl Opened {
     /// Lines the list up with its button's start.
     pub(crate) fn align_start(mut self) -> Self {
         self.align = Align::Start;
-        self
-    }
-
-    /// Gives the keyboard back to `key` instead of the button.
-    pub(crate) fn return_to(mut self, key: impl Into<String>) -> Self {
-        self.back = Some(key.into());
         self
     }
 
@@ -302,7 +292,7 @@ fn close(s: &mut App, tx: &mut Tx, give_back: bool) {
     if let Some(opened) = s.windows.get_mut(tx.window_key()).picker.opened.take() {
         tx.instant();
         if give_back {
-            crate::ui::focus(tx, opened.back.unwrap_or(opened.anchor));
+            crate::ui::focus(tx, opened.anchor);
         }
     }
 }

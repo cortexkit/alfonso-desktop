@@ -75,10 +75,15 @@ pub enum LocalState {
     Off,
     /// A fresh read names this desktop's own approval key.
     On,
-    /// A fresh read names another key than the one this desktop holds.
+    /// A fresh read names another key than the one this desktop holds, and
+    /// the vault here doesn't keep that one either.
     DifferentKey,
-    /// This desktop's approval key is missing, locked, half-made or in a form
-    /// it can't use, so a registration can't be matched to it, or set-up
+    /// A fresh read names a key that this desktop's key store, once looked
+    /// at, doesn't hold, and holds none in its place. The vault here doesn't
+    /// keep it either.
+    KeyGone,
+    /// This desktop's approval key is locked, half-made, in a form it can't
+    /// use or not looked for yet, so a registration can't be matched to it, or set-up
     /// can't make it without risking a key something else still relies on.
     KeyUnavailable,
     /// The key store can't check the person right now.
@@ -108,7 +113,7 @@ pub enum LocalNote {
     /// Any other set-up that ended without registering the key.
     NotConfirmed,
     /// Set up again found another key registered than the one it was pressed
-    /// for, so it removed nothing.
+    /// for, so it changed nothing.
     AnotherSince,
 }
 
@@ -138,10 +143,12 @@ impl Seen {
 /// The one press's work that is out.
 enum Work {
     /// Making or repairing the approval key. `disturbed` once a read during
-    /// the work answered differently from the absence the press was drawn on.
+    /// the work answered differently from what the press was drawn on: no key
+    /// registered, or for Set up again the key with the fingerprint `over`.
     Key {
         ticket: Ticket,
         action: KeyAction,
+        over: Option<String>,
         disturbed: bool,
     },
     Register {
@@ -160,7 +167,7 @@ enum Work {
     Delete {
         ticket: Ticket,
     },
-    /// Set up again takes the registration of the key `fingerprint` away.
+    /// Set up again, for the registration of the key `fingerprint`.
     Replace {
         ticket: Ticket,
         fingerprint: String,
@@ -310,6 +317,35 @@ impl LocalBinding {
     }
 }
 
+/// This desktop's registered approval key as the Permissions page signs with
+/// it: the store's or the Credential Vault's. Two are equal only while nothing
+/// about the connection, the read, the key or work on them changed in
+/// between, not even back again.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SigningKey {
+    target: LocalTarget,
+    consumer: Option<ConnectionIdentity>,
+    version: u64,
+    approval_key: ApprovalKey,
+    the_vaults: bool,
+}
+
+impl SigningKey {
+    /// The epoch of this computer's connection that it was read over.
+    pub fn epoch(&self) -> u64 {
+        self.target.epoch
+    }
+
+    pub fn approval_key(&self) -> &ApprovalKey {
+        &self.approval_key
+    }
+
+    /// Whether the Credential Vault keeps the key and has to sign with it.
+    pub fn is_the_vaults(&self) -> bool {
+        self.the_vaults
+    }
+}
+
 /// Where the work of a set-up that a first Allow started stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunStands {
@@ -332,6 +368,9 @@ enum LocalPress {
     KeptTurnOff(String),
     /// Take away the registration with this fingerprint, then have the vault
     /// make and register its key.
+    KeptReplace(String),
+    /// Register the store's key, made first where there is none, over the
+    /// registration with this fingerprint.
     Replace(String),
 }
 
@@ -393,10 +432,15 @@ impl PreparedLocal {
                 target,
                 choice: registered.clone(),
             },
-            LocalPress::Replace(registered) => Operation {
+            LocalPress::KeptReplace(registered) => Operation {
                 kind: "approval_key.vault_replace",
                 target,
                 choice: registered.clone(),
+            },
+            LocalPress::Replace(registered) => Operation {
+                kind: "approval_key.local_replace",
+                target,
+                choice: components([registered.as_str(), &fingerprint(&self.approval)]),
             },
         }
     }
@@ -602,6 +646,9 @@ impl Rules {
         if !self.local.check_available {
             return LocalState::CheckUnavailable;
         }
+        if let Some(state) = self.unknown_state() {
+            return state;
+        }
         match (status, &self.keys.approval) {
             (_, Slot::Blocked(KeyFailure::CheckUnavailable)) => LocalState::CheckUnavailable,
             (LocalStatus::Absent { .. }, Slot::Found(_) | Slot::Missing) => LocalState::Off,
@@ -613,7 +660,8 @@ impl Rules {
             {
                 LocalState::On
             }
-            (LocalStatus::Registered(_), Slot::Found(_)) => LocalState::DifferentKey,
+            // What a key the store was looked at and doesn't hold means is
+            // said above.
             _ => LocalState::KeyUnavailable,
         }
     }
@@ -634,6 +682,26 @@ impl Rules {
             approval_key: self.keys.approval.found()?.clone(),
             computer: registration.computer.clone()?,
             registration,
+        })
+    }
+
+    /// The key that signs what the Permissions page confirms or lifts, while a
+    /// read over the current connection says that it is registered here and
+    /// nothing is being changed.
+    pub fn signing_key(&self) -> Option<SigningKey> {
+        if self.local_state() != Some(LocalState::On) {
+            return None;
+        }
+        let kept = self.kept_key();
+        if kept.is_some() && !vault_kept::vault_key_signs() {
+            return None;
+        }
+        Some(SigningKey {
+            target: self.local.target.clone()?,
+            consumer: self.local.consumer.clone(),
+            version: self.local.version,
+            approval_key: kept.or(self.keys.approval.found())?.clone(),
+            the_vaults: kept.is_some(),
         })
     }
 
@@ -831,7 +899,7 @@ impl Rules {
             LocalPress::SetUp | LocalPress::KeptSetUp => self.prepare_local_setup(),
             LocalPress::Confirm(_) => self.prepare_local_confirm(),
             LocalPress::TurnOff(_) | LocalPress::KeptTurnOff(_) => self.prepare_local_turn_off(),
-            LocalPress::Replace(_) => self.prepare_local_replace(),
+            LocalPress::KeptReplace(_) | LocalPress::Replace(_) => self.prepare_local_replace(),
         };
         if current.as_ref() != Some(&prepared) {
             return Err(SetupError::Stale);
@@ -853,9 +921,9 @@ impl Rules {
         Ok(match (press, approval) {
             (LocalPress::SetUp, Slot::Found(key)) => self.local_register(&target, key, None),
             (LocalPress::SetUp, Slot::HalfMade(public)) => {
-                self.local_key(&target, KeyAction::RepairHalfMade(public))
+                self.local_key(&target, KeyAction::RepairHalfMade(public), None)
             }
-            (LocalPress::SetUp, _) => self.local_key(&target, KeyAction::MakeIfAbsent),
+            (LocalPress::SetUp, _) => self.local_key(&target, KeyAction::MakeIfAbsent, None),
             (LocalPress::Confirm(_), _) => {
                 let challenge = self
                     .local
@@ -873,8 +941,11 @@ impl Rules {
             }
             (LocalPress::KeptSetUp, _) => self.make_kept(&target),
             (LocalPress::KeptTurnOff(_), _) => self.delete_kept(&target),
-            (LocalPress::Replace(fingerprint), _) => {
+            (LocalPress::KeptReplace(fingerprint), _) => {
                 self.replace(&target, fingerprint, ReplaceStep::Looking)
+            }
+            (LocalPress::Replace(fingerprint), _) => {
+                self.replace(&target, fingerprint, ReplaceStep::Before)
             }
         })
     }
@@ -942,25 +1013,35 @@ impl Rules {
     /// afterwards and give the look to [`Self::observe_keys`] first: the
     /// registration goes out only with the key the store returned, only while
     /// that look still shows it, and only while the last read still says no
-    /// key is registered, unchanged since the press. Otherwise it ends here
-    /// with nothing sent. The key appearing in the slot is the work's own
+    /// key is registered, or for Set up again the one its press named,
+    /// unchanged since. Otherwise it ends here with nothing sent. The key appearing in the slot is the work's own
     /// doing and doesn't stop it.
     pub fn local_key_finished(
         &mut self,
         ticket: &Ticket,
         made: Result<MadeKey, KeyFailure>,
     ) -> Option<LocalAction> {
-        let Some(Work::Key { disturbed, .. }) = self.local_work(ticket) else {
+        let Some(Work::Key {
+            disturbed, over, ..
+        }) = self.local_work(ticket)
+        else {
             return None;
         };
-        let disturbed = *disturbed;
+        let (disturbed, over) = (*disturbed, over.clone());
         self.settle_local_work();
         let Ok(MadeKey::Approval(key)) = made else {
             self.local.note = Some(LocalNote::NotConfirmed);
             return None;
         };
         let target = self.local.target.clone()?;
-        if disturbed || !self.local.seen.absent() || self.keys.approval.found() != Some(&key) {
+        if disturbed
+            || !self.registered_as(over.as_deref())
+            || self.keys.approval.found() != Some(&key)
+        {
+            return None;
+        }
+        // The registered key is in the store after all.
+        if over == Some(hex::encode(key.fingerprint())) {
             return None;
         }
         Some(self.local_register(&target, key, None))
@@ -1331,6 +1412,11 @@ impl Rules {
         Some(action)
     }
 
+    /// Registers `key` here. Connected Devices puts it in the place of a key
+    /// registered before, in one step and after one check of the person: with
+    /// a check that fails, the earlier one stays registered. A second key of
+    /// this app, if it ever registers one, has to be registered here as well:
+    /// it ends together with the first one it stands beside.
     fn local_register(
         &mut self,
         target: &LocalTarget,
@@ -1349,11 +1435,17 @@ impl Rules {
         LocalAction::Register(ticket, plan)
     }
 
-    fn local_key(&mut self, target: &LocalTarget, action: KeyAction) -> LocalAction {
+    fn local_key(
+        &mut self,
+        target: &LocalTarget,
+        action: KeyAction,
+        over: Option<String>,
+    ) -> LocalAction {
         let ticket = self.ticket(&target.computer, Some(target.epoch));
         self.local.work = Some(Work::Key {
             ticket: ticket.clone(),
             action,
+            over,
             disturbed: false,
         });
         LocalAction::Key(ticket, action)

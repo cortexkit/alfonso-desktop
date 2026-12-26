@@ -21,6 +21,7 @@ use super::answer_tests::{list_asks, physical, physical_chord, write};
 use super::*;
 use crate::dialog::one_holder::By;
 use crate::panes::document::notes as documents;
+use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
 use crate::source::DocumentNotesReply;
 use crate::state::FIRST;
@@ -86,7 +87,23 @@ impl Rig {
         rounds: Vec<Result<Sent, NotSent>>,
         answers: Vec<Answered>,
     ) -> Self {
-        let mut rt = window_of((1400., 900.));
+        Self::over(
+            window_of((1400., 900.)),
+            scene,
+            [first, second],
+            rounds,
+            answers,
+        )
+    }
+
+    /// [`Self::new`] in the first window of `rt`.
+    fn over(
+        mut rt: Runtime<App>,
+        scene: AskScene,
+        [first, second]: [&[&str]; 2],
+        rounds: Vec<Result<Sent, NotSent>>,
+        answers: Vec<Answered>,
+    ) -> Self {
         let left: Rc<RefCell<Vec<Left>>> = Rc::default();
         let (round_log, answer_log) = (left.clone(), left.clone());
         let mut rounds = VecDeque::from(rounds);
@@ -458,7 +475,8 @@ fn a_refused_round_says_why_and_the_next_answer_goes_without_the_notes() {
 
 /// A computer the Fonso moved away from doesn't know its reviews. The round
 /// is kept as it was built, and the next press sends it to the computer the
-/// Fonso lives on; only that one's answer is final.
+/// Fonso lives on. Nothing is given up while that one can't be asked whether
+/// the review is really gone.
 #[test]
 fn a_round_refused_for_a_move_goes_to_the_new_computer_on_the_next_press() {
     use crate::source::reach::{WritePlace, scene_link};
@@ -490,10 +508,9 @@ fn a_round_refused_for_a_move_goes_to_the_new_computer_on_the_next_press() {
     assert_eq!(there.fingerprint(), Some("shed"));
     assert_eq!(rig.rounds()[0], rig.rounds()[1], "under the same send id");
     rig.land_rounds();
-    assert!(rig.says("This review is gone. Your answer goes without these notes."));
-    assert!(rig.notes(0).unwrap().round.is_none());
-    rig.send();
-    assert_eq!(rig.order(), "aa!");
+    assert_eq!(rig.order(), "aa", "no answer goes without the notes");
+    assert!(!rig.says("Your answer goes without these notes."));
+    assert!(rig.notes(0).unwrap().round.is_some());
 }
 
 /// The question says that the notes went and the answer didn't.
@@ -508,6 +525,22 @@ fn notes_that_went_before_a_refused_answer_are_not_sent_again() {
     rig.send();
     assert_eq!(rig.order(), "a!!");
     assert!(!rig.listed());
+}
+
+/// With no reply the answer may have arrived. The question says so on the
+/// kept answer, and nothing under it says that it isn't sent.
+#[test]
+fn notes_that_went_before_a_lost_answer_say_nothing_of_the_answer() {
+    let lost = Refused {
+        maybe_sent: true,
+        ..Refused::new("Agent Coordination didn\u{2019}t answer in time.")
+    };
+    let mut rig = Rig::plain(vec![taken()], vec![Err(lost)]);
+    rig.send();
+    assert_eq!(rig.order(), "a!");
+    assert!(rig.says(answer::RETRY_DRAFT));
+    assert!(rig.says("Your notes are sent."));
+    assert!(!rig.says(rules::NOTES_SENT));
 }
 
 #[test]
@@ -599,6 +632,40 @@ fn a_round_without_an_answer_gives_the_answer_back_after_a_minute() {
     assert!(rig.says(rules::NOTES_SENT));
     rig.send();
     assert_eq!(rig.order(), "a!");
+}
+
+/// A window opened later has a younger clock than the first one, whose poll
+/// looks at every answer on its way. The first window must not count the
+/// minute that the notes have on its own clock, where it is long over.
+#[test]
+fn an_answer_from_a_second_window_waits_for_its_notes() {
+    let (rt, b) = two_windows();
+    let mut rig = Rig::over(rt, AskScene::Plain, [&["One."], &[]], vec![taken()], vec![]);
+    write(&mut rig.rt, ANSWER, "Yes, print it.");
+    rig.close();
+    rig.pass(90.);
+    rig.hold_rounds(true);
+    let id = rig.id.clone();
+    in_window(&mut rig.rt, &b, move |s, tx| {
+        *s.windows.get_mut(tx.window_key()).gate = Gate::settled(crate::gate::now(s));
+        assert!(super::open(s, By::Press(tx), &id));
+    });
+    rig.rt
+        .with_window(&b, |window| {
+            settle(window, 3);
+            window.frame(1.);
+            let send = rect_of(window, &format!("{OWN_WORDS}-send")).expect("Send");
+            click(window, send);
+            settle(window, 3);
+        })
+        .expect("the second window is open");
+    assert_eq!(rig.order(), "a");
+
+    // The first window's poll, while the round is out.
+    settle(&mut rig.rt, 3);
+    rig.land_rounds();
+    assert_eq!(rig.order(), "a!", "the answer followed its notes");
+    assert!(!rig.listed());
 }
 
 /// A lookup that answers after the chain gave up starts no round.
@@ -736,6 +803,7 @@ fn a_form_takes_the_notes_along() {
         vec![taken()],
         vec![],
     );
+    crate::screen_tests::read_form(&mut rig.rt);
     write(&mut rig.rt, "form/retry_window", "45");
     assert!(rig.says("Send answers with 2 notes"));
     assert!(rig.says(TWO_GO));

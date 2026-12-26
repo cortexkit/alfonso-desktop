@@ -229,10 +229,10 @@ fn group(
 }
 
 fn zoom(s: &mut App, action: Zoom, tx: &mut Tx) {
-    let graph = runs(s).and_then(|r| r.read.as_ref()?.as_ref().ok());
     let Some(Dialog::RunChart(opened)) = &*s.windows.get(tx.window_key()).dialog else {
         return;
     };
+    let graph = runs(s, opened).and_then(|r| r.read.as_ref()?.as_ref().ok());
     let Some(view) = opened.view.get() else {
         return;
     };
@@ -300,7 +300,10 @@ fn drag(s: &mut App, step: Option<usize>, event: &Drag, tx: &mut Tx) {
 }
 
 pub(super) fn pick(s: &mut App, id: &str, tx: &mut Tx) {
-    if let Some(read) = &mut *s.data.run_chart {
+    let Some(chart) = opened(s, tx.window_key()).map(|opened| opened.chart.clone()) else {
+        return;
+    };
+    if let Some(read) = s.data.run_charts.get_mut(&chart) {
         if read.runs.step.as_deref() != Some(id) {
             read.runs.step = Some(id.into());
             if let Some(opened) = opened(s, tx.window_key()) {
@@ -316,7 +319,9 @@ fn key_pick(s: &mut App, action: Pick, tx: &mut Tx) {
     let Some(Dialog::RunChart(opened)) = &*s.windows.get(tx.window_key()).dialog else {
         return;
     };
-    let Some(runs) = runs(s) else { return };
+    let Some(runs) = runs(s, opened) else {
+        return;
+    };
     let Some(graph) = runs.read.as_ref().and_then(|read| read.as_ref().ok()) else {
         return;
     };
@@ -338,14 +343,17 @@ fn key_pick(s: &mut App, action: Pick, tx: &mut Tx) {
 
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let key = &ev.key;
-    if ev.mods != Mods::default()
-        && !(matches!(key, Key::Text(text) if text == "+")
-            && ev.mods
-                == (Mods {
-                    shift: true,
-                    ..Mods::default()
-                }))
-    {
+    let change = match crate::ui::typed::sign(ev) {
+        Some("-") => Some(Zoom::Out),
+        Some("0") => Some(Zoom::Fit),
+        Some("=" | "+") => Some(Zoom::In),
+        _ => None,
+    };
+    if let Some(change) = change {
+        zoom(s, change, tx);
+        return true;
+    }
+    if ev.mods != Mods::default() {
         return false;
     }
     let action = match key {
@@ -360,15 +368,6 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             "l" => Pick::Towards(1, 0),
             "k" => Pick::Towards(0, -1),
             "j" => Pick::Towards(0, 1),
-            "=" | "+" | "-" | "0" => {
-                let action = match letter.as_str() {
-                    "-" => Zoom::Out,
-                    "0" => Zoom::Fit,
-                    _ => Zoom::In,
-                };
-                zoom(s, action, tx);
-                return true;
-            }
             _ => return false,
         },
         _ => return false,

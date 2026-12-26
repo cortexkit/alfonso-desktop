@@ -16,7 +16,7 @@ fn a_revoke_not_confirmed_there_shows_until_that_computers_list_says_it_is_over(
     workshop.replace_reply_when(REVOKE, json!({}), &bytes(&unconfirmed_reply()));
     let mut w = on_workshop(&workshop);
     w.until("what Calendar reads there", |rt| {
-        changeable(rt) && drawn(rt, "Reads: Work \u{b7} 1")
+        changeable(rt) && drawn(rt, "Work \u{b7} 1")
     });
     click_on(&mut w, CALENDAR, "check");
     let mut open = sample("list.none");
@@ -26,7 +26,7 @@ fn a_revoke_not_confirmed_there_shows_until_that_computers_list_says_it_is_over(
     w.until("Calendar's line", |rt| drawn(rt, WORDS));
     w.until("the list read after it", |_| workshop.answered(LIST) == 2);
     w.idle();
-    assert!(!closed(&w.rt), "the page closed over the line");
+    assert!(!all_saved(&w.rt));
     assert!(drawn(&w.rt, WORDS) && drawn(&w.rt, "0 of 3 on"));
     assert!(!drawn(&w.rt, "stays on"));
     assert_eq!(note(&w), None);

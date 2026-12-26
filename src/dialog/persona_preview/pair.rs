@@ -331,7 +331,7 @@ fn done_button(s: &InWindow, serial: u64) -> FootAction {
             action::button(p, DONE, Weight::Plain, Size::Form, true)
                 .key(key(serial, "done"))
                 .tab_index(BODY_TAB),
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         ),
         width,
     )

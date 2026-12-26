@@ -3,14 +3,16 @@
 //! This computer's fleet view leaves out an Alfonso another computer holds,
 //! so the plan that waits for one is read from the holder: one
 //! `fleet.status_watch` per paired computer, over its link, while a window
-//! shows one of the Alfonsos it holds or a plan dialog is open for one.
+//! shows one of the Alfonsos it holds or a plan dialog is open for one, or
+//! while a hire that went there waits to be carried on (`hire_follows`).
 //! Callosum keeps few live watches on a link, so it is one watch for each
 //! computer, never one for each Alfonso. Only each row's waiting plan comes
-//! back ([`HeldPlans`]); the rows' other facts stay with the watch. A plan
-//! from there shows only while the Alfonso is read through a binding on the
-//! very link its watch was opened on, and only while that watch's report is
-//! whole: from the watch's end, whatever ended it, until its next resync is
-//! whole, none does. The watch then opens again after a growing pause.
+//! back ([`HeldPlans`]), and what the row says of a Fonso's start; the rows'
+//! other facts stay with the watch. A plan from there shows only while the
+//! Alfonso is read through a binding on the very link its watch was opened
+//! on, and only while that watch's report is whole: from the watch's end,
+//! whatever ended it, until its next resync is whole, none does. The watch
+//! then opens again after a growing pause.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,11 +23,12 @@ use alfonso_core::wire::conn::{Conn, PairedLink};
 use alfonso_core::wire::plan_change::Waiting;
 use alfonso_core::wire::residence::plans::{HeldPlans, PlansChange};
 use alfonso_core::wire::residence::{self, Reopen};
+use alfonso_core::wire::start_status::StartNews;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use super::{Data, Live};
-use crate::shown::{Change, ShownBy};
+use crate::shown::{Change, Shown, ShownBy};
 
 /// The watch followed on each paired computer, which no draw reads.
 #[derive(Default)]
@@ -40,6 +43,8 @@ struct Followed {
     link: Arc<dyn PairedLink>,
     number: u64,
     task: AbortHandle,
+    /// The Fonsos there that the whole report says haven't started.
+    starts: HashMap<String, StartNews>,
 }
 
 /// The plans each paired computer's whole report says wait there, by
@@ -189,11 +194,61 @@ impl Data {
         self.reconcile_plan_submissions();
     }
 
+    /// Takes what the watch opened as `number` on `computer` said of the
+    /// Fonsos' starts. A `lost` report no longer counts, so nothing is known
+    /// of any of them until the next whole one.
+    fn apply_paired_starts(
+        &mut self,
+        computer: &str,
+        number: u64,
+        lost: bool,
+        said: Vec<(String, Option<StartNews>)>,
+    ) {
+        let Some(followed) = self
+            .paired_follows
+            .by_computer
+            .get_mut(computer)
+            .filter(|followed| followed.number == number)
+        else {
+            return;
+        };
+        if lost {
+            followed.starts.clear();
+            self.hire_follows.tell(Some(computer), |_| Some(None));
+            return;
+        }
+        let said: HashMap<String, Option<StartNews>> = said.into_iter().collect();
+        for (agent, news) in &said {
+            match news {
+                Some(news @ StartNews::Not(_)) => {
+                    followed.starts.insert(agent.clone(), news.clone());
+                }
+                _ => {
+                    followed.starts.remove(agent);
+                }
+            }
+        }
+        self.hire_follows
+            .tell(Some(computer), |agent| said.get(agent).cloned());
+    }
+
+    /// Why `agent` on `computer` hasn't started, as that computer's watch
+    /// last said, while one is open.
+    pub(super) fn paired_start(&self, computer: &str, agent: &str) -> Option<StartNews> {
+        self.paired_follows
+            .by_computer
+            .get(computer)?
+            .starts
+            .get(agent)
+            .cloned()
+    }
+
     /// Stops `computer`'s watch and forgets what it reported.
     fn stop_paired_plans(&mut self, computer: &str) {
         if let Some(followed) = self.paired_follows.by_computer.remove(computer) {
             followed.task.abort();
         }
+        self.hire_follows.tell(Some(computer), |_| Some(None));
         ShownBy::apply(&mut self.paired_plans, |held| held.forget(computer));
         self.reconcile_plan_submissions();
     }
@@ -207,7 +262,8 @@ impl Data {
 
 impl Live {
     /// Follows the fleet of each paired computer that holds one of
-    /// `agents`, over the link that Alfonso is read through, and stops
+    /// `agents`, over the link that Alfonso is read through, and of each
+    /// that a followed hire went to, over its current link, and stops
     /// every other such watch. A computer whose link was replaced gets a
     /// new watch on the new link.
     pub(crate) fn follow_paired_plans<'a>(
@@ -222,6 +278,15 @@ impl Live {
                 computer: Computer::Paired { fingerprint, link },
                 ..
             }) = bindings.binding(agent)
+            {
+                wanted.entry(fingerprint.as_str()).or_insert(link);
+            }
+        }
+        for computer in data.hire_follows.computers() {
+            if let Some(Binding {
+                computer: Computer::Paired { fingerprint, link },
+                ..
+            }) = Shown::peek(&data.computer_bindings).get(computer)
             {
                 wanted.entry(fingerprint.as_str()).or_insert(link);
             }
@@ -259,7 +324,7 @@ impl Live {
         let conn = Conn::Paired {
             fingerprint: computer.clone(),
             link: link.clone(),
-            name: data.paired_computer_name(&computer).map(str::to_owned),
+            name: data.computer_label(&computer).map(str::to_owned),
         };
         let follows = &mut data.paired_follows;
         follows.last_number += 1;
@@ -269,11 +334,20 @@ impl Live {
         let forward = async move {
             let mut held = HeldPlans::default();
             while let Some(update) = rx.recv().await {
-                let Some(change) = held.apply(update) else {
+                let change = held.apply(update);
+                let starts = held.take_starts();
+                if change.is_none() && starts.is_empty() {
                     continue;
-                };
+                }
                 let there = there.clone();
-                if !out.change(move |data| data.apply_paired_plans(&there, number, change)) {
+                let told = out.change(move |data| {
+                    let lost = change == Some(PlansChange::Lost);
+                    data.apply_paired_starts(&there, number, lost, starts);
+                    if let Some(change) = change {
+                        data.apply_paired_plans(&there, number, change);
+                    }
+                });
+                if !told {
                     return;
                 }
             }
@@ -287,6 +361,7 @@ impl Live {
                 link,
                 number,
                 task: task.abort_handle(),
+                starts: HashMap::new(),
             },
         );
     }

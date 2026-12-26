@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use alfonso_core::panes::call_dialog::cache::{Cache, CallAnswer, CallKey};
 use alfonso_core::wire::tool_display::{Call, Read, ToolDisplay};
-use alfonso_core::wire::transcript::{ExactMessage, Key, Message, Part, page};
+use alfonso_core::wire::transcript::{ExactMessage, Key, Message, Part, page_messages};
 use serde_json::{Value, json};
 
 use super::search_titles::stored_query;
@@ -34,7 +34,7 @@ fn other() -> Key {
 }
 
 fn messages() -> Vec<Message> {
-    page(search_set!("00-page.json")).unwrap().messages
+    page_messages(search_set!("00-page.json"))
 }
 
 fn call(key: &str) -> Call {
@@ -87,7 +87,7 @@ fn dialog(on: &Key, reply: Option<&[u8]>) -> ToolDisplay {
     let views_reply = search_set!("01-views.json");
     assert!(display.land_bytes(&views(), Ok(views_reply)).is_empty());
     if let Some(reply) = reply {
-        assert!(display.land_bytes(&records(on), Ok(reply)).is_empty());
+        assert!(display.land_records(on, reply).is_empty());
     }
     display
 }

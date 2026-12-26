@@ -8,6 +8,7 @@
 use alfonso_core::panes::backup::attempt::{Press, Standing};
 use alfonso_core::panes::backup::setup::{self as rules, Body, Button, Card, Limit, Start};
 use alfonso_core::panes::backup::{self as base, ComputerRow, Tone};
+use alfonso_core::panes::computer_check;
 use alfonso_core::wire::backup::THIS_COMPUTER;
 use rune::{Color, El, Tx, col, el, row, text};
 
@@ -18,7 +19,7 @@ use crate::source::backup::{self as source, Peer};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{Size, Weight};
 use crate::ui::kit::{self, Choice as Segment};
-use crate::ui::scale::{BODY, CODE, HEADING, RADIUS_CONTROL, S4, S8, S12, S16, TITLE};
+use crate::ui::scale::{BODY, CODE, HEADING, RADIUS_CONTROL, S4, S8, S12, S16, TEXT, TITLE};
 use crate::views::Component;
 
 pub(super) use rules::State as Status;
@@ -69,21 +70,20 @@ impl<'a> About<'a> {
     }
 
     /// The computer that made the account's first backup, where named.
-    fn first(&self) -> Option<&'a str> {
-        self.standing
-            .setup()?
-            .first_computer
-            .as_ref()?
+    fn first(&self, s: &App) -> Option<String> {
+        rules::labelled(self.standing.setup()?, &s.data.machines())
+            .first_computer?
             .name
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
     }
 
     /// The card as the window `window` shows it; none once backup is on.
     fn face(&self, s: &App, window: WindowId) -> Option<Card> {
         rules::card(
-            self.standing.setup()?,
-            self.standing.known(),
+            &rules::labelled(self.standing.setup()?, &s.data.machines()),
+            rules::Known {
+                prompt: s.data.operator_prompt(),
+                ..self.standing.known_at(crate::gate::now(s))
+            },
             self.computer.is_none(),
             self.name,
             own(s, window).setup_choice.limit,
@@ -92,11 +92,14 @@ impl<'a> About<'a> {
         )
     }
 
+    fn line_words(&self) -> Option<(String, Tone)> {
+        let name = self.computer.map(|_| self.name);
+        self.standing.line(name)
+    }
+
     /// Why the last press changed nothing, or that its answer was lost.
     fn line(&self, s: &App) -> Option<El> {
-        let name = self.computer.map(|_| self.name);
-        self.standing
-            .line(name)
+        self.line_words()
             .map(|(words, tone)| message(s, words, tone).test_id("setup-line"))
     }
 }
@@ -104,13 +107,19 @@ impl<'a> About<'a> {
 pub(super) fn local_card(s: &InWindow, pane: u64) -> Option<El> {
     let about = About::here(s);
     let face = about.face(s, s.id())?;
-    let controls: Vec<El> = face
-        .buttons
-        .iter()
-        .copied()
-        .filter(|&b| b != Button::UnknownComputer)
-        .map(|button| command(s, button, about))
-        .collect();
+    // The `copied` card draws its own buttons and line inside `body`, so
+    // that its paired dialog and this page draw it the same way.
+    let copied = matches!(face.body, Body::Copied(_));
+    let controls: Vec<El> = if copied {
+        Vec::new()
+    } else {
+        face.buttons
+            .iter()
+            .copied()
+            .filter(|&b| b != Button::UnknownComputer)
+            .map(|button| command(s, button, about))
+            .collect()
+    };
     let report = report(s, &face, false);
     Some(
         draw::card("backup-setup")
@@ -124,11 +133,11 @@ pub(super) fn local_card(s: &InWindow, pane: u64) -> Option<El> {
                     .role("heading")
                     .wrap(),
             )
-            .child(body(s, &face, false))
+            .child(body(s, &face, false, about))
             .children(report)
             .children(helper(s, &face))
             .children((!controls.is_empty()).then(|| row().gap(S8).children(controls)))
-            .children(about.line(s))
+            .children((!copied).then(|| about.line(s)).flatten())
             .children(recovery_note(s, &face))
             .children(disclosure(s, &face, false, about)),
     )
@@ -151,7 +160,7 @@ pub(super) struct Other {
 /// backed-up ones only by the fleet's id for it, never by its name.
 pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
     let held = &s.data.backup;
-    let listed = held.computers.as_deref().unwrap_or_default();
+    let listed = super::computers(s).unwrap_or_default();
     let machine_of = |row: &ComputerRow| {
         listed
             .iter()
@@ -159,7 +168,7 @@ pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
             .machine
             .as_ref()
     };
-    let mut rows: Vec<_> = base::computer_rows(listed, s.fleet_model().now, s.zone())
+    let mut rows: Vec<_> = base::computer_rows(&listed, s.fleet_model().now, s.zone())
         .into_iter()
         .map(|mut row| {
             let other = machine_of(&row)
@@ -168,7 +177,8 @@ pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
                         .iter()
                         .find(|(_, peer)| peer.machine.as_ref() == Some(machine))
                 })
-                .and_then(|(computer, peer)| other(computer, peer));
+                .and_then(|(computer, peer)| other(computer, peer))
+                .filter(|_| !row.finish_removal);
             if let Some(other) = &other {
                 row.line = other.line.into();
             }
@@ -187,6 +197,7 @@ pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
             name: peer.name.clone(),
             here: false,
             line: other.line.into(),
+            finish_removal: false,
         };
         Some((row, Some(other)))
     }));
@@ -300,7 +311,7 @@ fn message(s: &App, words: impl Into<String>, tone: Tone) -> El {
     .role("status")
 }
 
-fn body(s: &InWindow, face: &Card, dialog: bool) -> El {
+fn body(s: &InWindow, face: &Card, dialog: bool, about: About) -> El {
     let p = &s.palette;
     let section = || col().w_full().min_w(0.).gap(S8);
     let heading = |words: &str| text(words).font(TITLE).color(p.ink).role("heading").wrap();
@@ -338,7 +349,7 @@ fn body(s: &InWindow, face: &Card, dialog: bool) -> El {
                     )
                     .child(heading(title)),
             )
-            .child(line(*words, p.ink_2)),
+            .child(line(words, p.ink_2)),
         Body::Approval(approval) => section()
             .children(approval.paragraphs.iter().map(|words| line(words, p.ink_2)))
             .children(approval.detail.as_ref().map(|words| line(words, p.ink_3)))
@@ -353,6 +364,7 @@ fn body(s: &InWindow, face: &Card, dialog: bool) -> El {
             .child(message(s, rules::LOOKING, Tone::Quiet))
             .children(failure.as_ref().map(|words| join_failure(s, words))),
         Body::Message(words, tone) => message(s, words, *tone),
+        Body::Copied(copied) => return copied_card(s, face, copied, dialog, about),
     };
     col()
         .w_full()
@@ -365,6 +377,97 @@ fn body(s: &InWindow, face: &Card, dialog: bool) -> El {
 
 fn join_failure(s: &App, words: &str) -> El {
     message(s, words, Tone::Quiet).test_id("setup-join-failure")
+}
+
+/// A `copied` card's body: no intro or rule above its own words. The button
+/// row keeps the standard mark that pressing asks "Verify it's you" beside
+/// it, with that mark also in the button's spoken label.
+fn copied_card(
+    s: &InWindow,
+    face: &Card,
+    copied: &rules::Copied,
+    dialog: bool,
+    about: About,
+) -> El {
+    let p = &s.palette;
+    let mut words = col().w_full().min_w(0.).gap(S8);
+    if let Some(heading) = copied.heading {
+        words = words.child(
+            text(heading)
+                .font(TITLE)
+                .color(p.ink)
+                .role("heading")
+                .wrap(),
+        );
+    }
+    words = words.child(line(&copied.paragraph, p.ink_2));
+
+    let mut controls = row().min_w(0.).gap(S8).center_y();
+    let has_buttons = copied.in_button_place.is_none() && !face.buttons.is_empty();
+    let has_in_place = copied.in_button_place.is_some();
+    if let Some(in_place) = &copied.in_button_place {
+        controls = controls.child(line(in_place, p.ink_2).test_id("setup-copied-elsewhere"));
+    } else {
+        for &button in face.buttons {
+            let command = command(s, button, about);
+            let command = if dialog {
+                command.tab_index(BODY_TAB)
+            } else {
+                command
+            };
+            controls = controls.child(command);
+            if button == Button::OwnBackup {
+                controls = controls.child(check_badge(s));
+            }
+        }
+    }
+
+    let note = about
+        .line_words()
+        .map(|(words, _)| words)
+        .or_else(|| copied.note.clone());
+    // One fixed line slot under the button on this computer's card, even
+    // while there is nothing to say: when the 30 seconds after a "no" end,
+    // neither the button nor the card's height moves.
+    let note_slot = || {
+        text(note.clone().unwrap_or_default())
+            .font(BODY)
+            .color(p.ink_3)
+            .w_full()
+            .min_w(0.)
+            .min_h(BODY.line_px())
+            .wrap()
+            .wrap_anywhere()
+            .role("status")
+            .test_id("setup-line")
+    };
+
+    let mut out = col().w_full().min_w(0.).gap(S12).child(words);
+    if has_buttons || has_in_place {
+        out = out.child(controls);
+    }
+    if about.computer.is_none() || note.is_some() {
+        out = out.child(note_slot());
+    }
+    out
+}
+
+fn check_badge(s: &App) -> El {
+    row()
+        .gap(S4)
+        .center_y()
+        .a11y_hidden()
+        .children(
+            computer_check::badge_has_fingerprint()
+                .then(|| crate::ui::icon(&crate::icons::FINGERPRINT, S16, s.palette.ink_3)),
+        )
+        .child(
+            text(computer_check::badge())
+                .font(TEXT)
+                .color(s.palette.ink_3)
+                .nowrap(),
+        )
+        .test_id("setup-verify-badge")
 }
 
 /// The command that reports a failure nobody can mend on this page, with a
@@ -496,27 +599,37 @@ fn recovery_note(s: &InWindow, face: &Card) -> Option<El> {
 /// Whether `button` acts now: not while a call is out, except the ones that
 /// only show something. One that asks another computer waits, too, until
 /// engram's own list says that this computer is ready.
-fn enabled(button: Button, standing: &Standing) -> bool {
+fn enabled(button: Button, standing: &Standing, now: std::time::Instant) -> bool {
     match button {
         Button::UnknownComputer | Button::Done => true,
         Button::UseBackups | Button::AskAgain => {
-            standing.can_press() && standing.helper().is_some()
+            standing.can_press_at(now) && standing.helper().is_some()
         }
-        _ => standing.can_press(),
+        _ => standing.can_press_at(now),
     }
 }
 
 fn command(s: &App, button: Button, about: About) -> El {
     let computer = about.computer.map(str::to_owned);
     let helper = about.standing.helper().map(str::to_owned);
+    let label = about.standing.label(button, about.first(s).as_deref());
+    let spoken = if button == Button::OwnBackup {
+        format!(
+            "{label}, {}",
+            computer_check::badge_spoken(computer_check::badge())
+        )
+    } else {
+        label.clone()
+    };
     draw::command(
         s,
-        &about.standing.label(button, about.first()),
+        &label,
         weight(button),
         Size::Form,
-        enabled(button, about.standing),
+        enabled(button, about.standing, crate::gate::now(s)),
         move |s, tx| pressed(s, button, computer.as_deref(), helper.as_deref(), tx),
     )
+    .label(spoken)
     .key(id(button))
     .test_id(id(button))
 }
@@ -541,6 +654,7 @@ fn id(button: Button) -> &'static str {
         Button::UseRecoveryKey => "button:setup-use-key",
         Button::UnknownComputer => "button:setup-unknown-computer",
         Button::Done => "button:setup-done",
+        Button::OwnBackup => "button:setup-own-backup",
     }
 }
 
@@ -553,6 +667,7 @@ fn pressed(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&
         | Button::TryAgain
         | Button::UseBackups
         | Button::AskAgain
+        | Button::OwnBackup
         | Button::Cancel => {
             send(s, button, computer, helper, tx);
         }
@@ -580,7 +695,7 @@ fn send(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&str
     let Some((about, face)) = about.and_then(|about| Some((about, about.face(s, window)?))) else {
         return;
     };
-    if !face.buttons.contains(&button) || !enabled(button, about.standing) {
+    if !face.buttons.contains(&button) || !enabled(button, about.standing, crate::gate::now(s)) {
         return;
     }
     let limit = own(s, window).setup_choice.limit.bytes();
@@ -597,6 +712,7 @@ fn send(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&str
                 computer: asked.to_owned(),
             })
         }
+        Button::OwnBackup => Press::Start(Start::Own),
         Button::Cancel => Press::Cancel,
         // A failed try shows no limit to choose, so trying again asks for
         // the one it had.
@@ -670,7 +786,8 @@ fn create_recovery_key(s: &mut App, tx: &mut Tx) {
 /// only picks a row to show: nothing is paired until the person presses
 /// there and compares the code.
 fn pair(s: &mut App, tx: &mut Tx) {
-    let first = About::here(s).first().map(str::to_owned);
+    let setup = s.data.backup.setup.setup();
+    let first = setup.and_then(|setup| setup.first_computer.as_ref()?.name.clone());
     let row = first.and_then(|first| {
         let list = s.data.computers.read.as_ref()?.as_ref().ok()?;
         let mut named = list
@@ -706,12 +823,13 @@ pub(crate) fn dialog(s: &InWindow, opened: &Opened) -> Frame {
     } else {
         rules::unreachable(about.name)
     };
+    let is_copied = matches!(face.body, Body::Copied(_));
     let approval = matches!(&face.body, Body::Approval(_));
     let report = report(s, &face, true);
     let mut foot = Foot::new([]);
     // Joining has a caution that belongs below its buttons. The shared footer
     // only has room beside them, so these buttons stay with the card's words.
-    if !approval {
+    if !approval && !is_copied {
         for button in face
             .buttons
             .iter()
@@ -719,8 +837,8 @@ pub(crate) fn dialog(s: &InWindow, opened: &Opened) -> Frame {
             .filter(|&b| b != Button::UnknownComputer)
         {
             let computer = opened.computer.clone();
-            let label = about.standing.label(button, about.first());
-            let enabled = enabled(button, about.standing);
+            let label = about.standing.label(button, about.first(s).as_deref());
+            let enabled = enabled(button, about.standing, crate::gate::now(s));
             let weight = if enabled {
                 weight(button)
             } else {
@@ -761,7 +879,7 @@ pub(crate) fn dialog(s: &InWindow, opened: &Opened) -> Frame {
             .gap(S12)
             .px(S16)
             .py(S16)
-            .child(body(s, &face, true))
+            .child(body(s, &face, true, about))
             .children(report)
             .children(helper(s, &face))
             .children(approval.then(|| {
@@ -773,7 +891,7 @@ pub(crate) fn dialog(s: &InWindow, opened: &Opened) -> Frame {
                         .map(|button| command(s, button, about).tab_index(BODY_TAB)),
                 )
             }))
-            .children(reachable.then(|| about.line(s)).flatten())
+            .children((reachable && !is_copied).then(|| about.line(s)).flatten())
             .children(recovery_note(s, &face))
             .children(disclosure(s, &face, true, about)),
         foot,

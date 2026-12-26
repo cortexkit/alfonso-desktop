@@ -1,20 +1,21 @@
-//! The configuration page: a head naming the Alfonso and its persona; the strip
-//! of tabs; the shown tab's panel, scrolled, of sections, each a heading over a
-//! card of rows; and a foot with the keys, a note counting the changes or
-//! saying why Save waits, Cancel and Save. After a read that failed, a line
-//! between the strip and the panel says why, with Check again, on every tab and
-//! also before any read answered. The head, the strip and the foot stand still
-//! and the dialog keeps one height, whichever tab is shown.
+//! What the page draws. On the details' pages: the shown tab's panel, scrolled,
+//! of sections, each a heading over a card of rows, and after a read that
+//! failed, a line over it that says why, with Check again, on every tab and also
+//! before any read answered. Before a hire the page is a dialog of its own: a
+//! head naming the hire and its persona, the strip of tabs, the same panel, and
+//! a foot with the keys, a note counting the changes, Use the defaults and Done.
+//! Its head, strip and foot stand still and it keeps one height, whichever tab
+//! is shown.
 
 use std::ops::Range;
 use std::rc::Rc;
 
-use alfonso_core::panes::details_dialog::Memory;
 use alfonso_core::panes::persona_config::abilities;
 use alfonso_core::panes::persona_config::workers::{self, WorkerRow};
 use alfonso_core::panes::persona_config::{
     self as rules, Check, Context, DELIVERIES, Item, Mode, Row, Section, Tab, Tag, Tone,
 };
+use alfonso_core::wire::agent_configuration::Kind;
 use rune::{
     Color, Cursor, El, GrowthSpec, Key, LiveRegion, Mods, ScrollSpec, Span, TextStyle, col, el,
     row, text,
@@ -24,24 +25,27 @@ use rune_kit::SegmentedControl;
 use super::flows::Place;
 use super::grant_batch::CHECK_AGAIN;
 use super::{
-    BACK, CANCEL, CHECK_READ, DEFAULTS, FAILED, Opened, SAVE, control_key, install, list_key,
+    BACK, CHECK_READ, DEFAULTS, FAILED, Opened, SAVE, control_key, install, list_key,
     open_served_by, pick_delivery, toggle, toggle_open, toggle_tool, tool_key, use_defaults,
 };
+use crate::dialog::details::window::cards::{TITLE_LINE, marked};
 use crate::dialog::{BODY_TAB, Foot, Frame, Ground, Head, Hint, Weight, foot_action, frame_text};
 use crate::icons;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
-    CONTROL_REGULAR, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_PANEL, S2, S4, S6, S8, S10, S12, S16, S24,
-    TEXT,
+    CONTROL_REGULAR, DETAILS_PAGE_END, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_PANEL, S2, S4, S6, S8,
+    S10, S12, S16, S24, TEXT,
 };
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
 /// Save's keys: Command and Return on macOS, Control and Enter elsewhere.
-const SAVE_KEYS: &[&str] = if cfg!(target_os = "macos") {
+pub(in crate::dialog) const SAVE_KEYS: &[&str] = if cfg!(target_os = "macos") {
     &["\u{2318}", "Return"]
 } else {
     &["Ctrl", "Enter"]
 };
+/// The words beside Save.
+pub(in crate::dialog) const NOTE: &str = "persona-config-note";
 /// The room between a row's check and its words, which the rule between two
 /// rows and an opened row's tools start after.
 pub(super) const CHECK_ROOM: f32 = 30.;
@@ -100,164 +104,55 @@ pub(super) fn held(control: El, on: bool) -> El {
 /// Choices like Direct, Pinned and Search have no explicit Tab index. Let
 /// their tabs and footers follow the order they are drawn in too, so no
 /// footer button comes between a row's controls.
-pub(super) fn tab_place(opened: &Opened) -> i32 {
-    if matches!(opened.tab, Tab::Tools | Tab::Skills | Tab::Plugins) {
+pub(in crate::dialog) fn tab_place(opened: &Opened) -> i32 {
+    if matches!(opened.tab, Tab::Tools | Tab::Skills) {
         0
     } else {
         BODY_TAB
     }
 }
 
+/// The page before a hire, which opens from the hire form and goes back to it:
+/// nothing exists yet, so what a hire would get is all it shows.
 pub(super) fn frame(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
     let p = &s.palette;
-    let agent = opened.agent.as_deref().and_then(|id| s.agent(id));
-    let name = agent
-        .map(|agent| agent.name.as_str())
-        .or(opened.name.as_deref())
-        .unwrap_or_default();
+    let name = opened.name.as_deref().unwrap_or_default();
     let title = rules::title(name);
     let hire = opened.mode == Mode::Hire;
-    // Both open from the hire form, before the Alfonso exists, and go back
-    // to it.
-    let from_form = matches!(opened.mode, Mode::Hire | Mode::Preview);
-    let preview = opened.mode == Mode::Preview;
     let mut head = Head::new(s, title.clone());
-    head.tile = Some(match agent {
-        Some(agent) => crate::ui::avatar(s, agent, 32.).a11y_hidden(),
-        None => crate::dialog::head_tile(&icons::USER_PLUS, p.picked_wash, p.picked_mark),
-    });
-    head.subtitle = rules::persona_line(opened.persona.as_deref(), from_form);
-    if from_form {
-        head.commands.push(back_button(s));
-    }
-    let failed = super::read_failed(s, opened);
-    let panel = match (&opened.draft, failed) {
-        (Some(_), _) => Some(panel(s, opened, name)),
-        (None, None) => Some(notice(opened.tab, rules::READING, p.ink_3)),
-        (None, Some(_)) => None,
-    };
+    head.tile = Some(crate::dialog::head_tile(
+        &icons::USER_PLUS,
+        p.picked_wash,
+        p.picked_mark,
+    ));
+    head.subtitle = opened.persona.as_deref().map(rules::persona_line);
+    head.commands.push(back_button(s));
     let at = tab_place(opened);
-    let failed = failed.map(|reason| read_failed(s, reason, super::checking_read(s, opened), at));
-    let done = if hire { rules::DONE } else { rules::SAVE };
-    let checking = opened
-        .grant
-        .as_ref()
-        .is_some_and(super::grant_batch::Progress::unresolved);
-    // Nothing is checked on an existing Alfonso's skills: Space picks one of
-    // a skill's three choices there, and presses the rest.
-    let check_hint = if opened.tab == Tab::Skills && opened.mode == Mode::Alfonso {
-        super::skills::CHOOSE_HINT
-    } else {
-        rules::CHECK_HINT
-    };
-    let hints: Vec<Hint> = if preview {
-        vec![(&["Tab"], rules::NEXT_HINT)]
-    } else if checking {
-        vec![(&["Tab"], rules::NEXT_HINT), (&["Space"], check_hint)]
-    } else {
-        vec![
-            (&["Tab"], rules::NEXT_HINT),
-            (&["Space"], check_hint),
-            (SAVE_KEYS, done),
-        ]
-    };
+    let mut hints: Vec<Hint> = vec![(&["Tab"], rules::NEXT_HINT)];
+    if hire {
+        hints.push((&["Space"], rules::CHECK_HINT));
+        hints.push((SAVE_KEYS, rules::DONE));
+    }
     let mut foot = Foot::new(hints);
-    foot.escape_action(if from_form {
-        rules::BACK_HINT
-    } else {
-        rules::CLOSE_HINT
-    });
-    if let Some(draft) = &opened.draft {
-        let plugins = super::plugin_pending(s, opened);
-        let abilities = super::abilities_now(s, opened).pending;
-        let shown = abilities::foot(opened.mode, draft, &opened.save, plugins, &abilities);
-        if let Some((note, warning)) = shown.note {
-            foot.note = Some(note.into_owned());
-            foot.note_ink = Some(if warning { p.danger } else { p.ink_3 });
-            foot.note_key = Some("persona-config-note");
-        }
-        if let Some(why) = super::not_shared(s, opened) {
-            foot.note = Some(why);
-            foot.note_ink = Some(p.danger);
-            foot.note_key = Some("persona-config-note");
-        }
-        if let Some(note) = opened
-            .grant
-            .as_ref()
-            .and_then(|grant| grant.note(s, opened))
-        {
-            foot.note = Some(note);
-            foot.note_ink = Some(p.danger);
-            foot.note_key = Some("persona-config-note");
-        }
-        let sending = opened.save.sending() || plugins.sending || abilities.sending;
-        let done = if hire {
-            rules::DONE
-        } else {
-            shown.label.as_ref()
-        };
-        let first = if hire {
-            foot_button(
-                s,
-                DEFAULTS,
-                rules::USE_DEFAULTS,
-                Weight::Plain,
-                true,
-                at,
-                use_defaults,
-            )
-        } else {
-            foot_button(
-                s,
-                CANCEL,
-                rules::CANCEL,
-                Weight::Plain,
-                true,
-                at,
-                crate::dialog::close,
-            )
-        };
-        // The preview changes nothing: the head's way back to the hire
-        // form, or Esc, is all it offers.
-        if !preview {
-            if checking {
-                let ready = matches!(opened.grant, Some(super::grant_batch::Progress::Unknown(_)));
-                let check = foot_button(
-                    s,
-                    "persona-config-check-grant",
-                    super::grant_batch::CHECK_AGAIN,
-                    Weight::Primary,
-                    ready,
-                    at,
-                    super::grant_batch::check_again,
-                );
-                foot.actions = vec![first, check];
-            } else {
-                // Save acts only on the batch its button shows: a pointer held
-                // on it while that batch changes, even back again, ends on a
-                // retired button and does nothing.
-                let page = crate::shown::Shown::version(&s.window().dialog);
-                let drawn = super::save_drawn(s, opened, page);
-                let (rect, revision) = (drawn.rect.clone(), drawn.revision);
-                // A picture reads nothing, so it has no read to wait for: its
-                // Save looks as it does after one, or after one that failed.
-                // A press on it still sends nothing.
-                let pictured = super::source::pictured(s) && failed.is_none();
-                let can_save = drawn.action.can_save || (shown.can_save && pictured);
-                let save_button = foot_button(
-                    s,
-                    SAVE,
-                    if sending { rules::SAVING } else { done },
-                    Weight::Primary,
-                    can_save,
-                    at,
-                    move |s, tx| super::press_save(s, &drawn, tx),
-                )
-                .bind(|el| el.drawn_rect_into(&rect))
-                .for_review(page, revision, None, None, can_save);
-                foot.actions = vec![first, save_button];
-            }
-        }
+    foot.escape_action(rules::BACK_HINT);
+    if let Some((note, warning)) = note(s, opened) {
+        foot.note = Some(note);
+        foot.note_ink = Some(if warning { p.danger } else { p.ink_3 });
+        foot.note_key = Some(NOTE);
+    }
+    // The preview changes nothing: the head's way back to the hire form, or
+    // Esc, is all it offers.
+    if hire {
+        foot.actions = vec![foot_button(
+            s,
+            DEFAULTS,
+            rules::USE_DEFAULTS,
+            Weight::Plain,
+            true,
+            at,
+            use_defaults,
+        )];
+        foot.actions.extend(save_action(s, opened, at));
     }
     // The head, the strip of tabs and the foot keep their places whatever the
     // shown tab holds: the dialog stands as tall as the window lets a
@@ -272,8 +167,7 @@ pub(super) fn frame(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
         .h(height)
         .min_h(0.)
         .child(super::tab_strip::strip(s, opened, &title))
-        .children(failed)
-        .children(panel);
+        .children(opened.draft.is_some().then(|| panel(s, opened, name)));
     Frame {
         width: rules::WIDTH,
         label: title,
@@ -286,7 +180,123 @@ pub(super) fn frame(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
     }
 }
 
-fn foot_button(
+/// Whether nobody knows yet what the last Save's grant of several abilities
+/// came to.
+fn unresolved(opened: &Opened) -> bool {
+    opened
+        .grant
+        .as_ref()
+        .is_some_and(super::grant_batch::Progress::unresolved)
+}
+
+/// What stands beside Save, and whether it warns: how many changes wait, or
+/// why they can't be saved.
+pub(super) fn note(s: &App, opened: &Opened) -> Option<(String, bool)> {
+    let draft = opened.draft.as_ref()?;
+    let grant = opened
+        .grant
+        .as_ref()
+        .and_then(|grant| grant.note(s, opened));
+    if let Some(why) = grant.or_else(|| super::not_shared(s, opened)) {
+        return Some((why, true));
+    }
+    let plugins = super::plugin_pending(s, opened);
+    let abilities = super::abilities_now(s, opened).pending;
+    abilities::foot(opened.mode, draft, &opened.save, plugins, &abilities)
+        .note
+        .map(|(note, warning)| (note.into_owned(), warning))
+}
+
+/// Save, or Check again while nobody knows what the last Save came to. None
+/// before what the Alfonso is made of was read.
+pub(in crate::dialog) fn save_action(
+    s: &InWindow,
+    opened: &Opened,
+    at: i32,
+) -> Option<crate::dialog::FootAction> {
+    let draft = opened.draft.as_ref()?;
+    if unresolved(opened) {
+        let ready = matches!(opened.grant, Some(super::grant_batch::Progress::Unknown(_)));
+        return Some(foot_button(
+            s,
+            "persona-config-check-grant",
+            super::grant_batch::CHECK_AGAIN,
+            Weight::Primary,
+            ready,
+            at,
+            super::grant_batch::check_again,
+        ));
+    }
+    // Where something still has to be chosen, Save leads to it.
+    if super::missing(s, opened).is_some() {
+        return Some(foot_button(
+            s,
+            SAVE,
+            rules::SAVE,
+            Weight::Primary,
+            true,
+            at,
+            super::show_missing,
+        ));
+    }
+    let plugins = super::plugin_pending(s, opened);
+    let abilities = super::abilities_now(s, opened).pending;
+    let shown = abilities::foot(opened.mode, draft, &opened.save, plugins, &abilities);
+    let sending = opened.save.sending() || plugins.sending || abilities.sending;
+    let done = if opened.mode == Mode::Hire {
+        rules::DONE
+    } else {
+        shown.label.as_ref()
+    };
+    // Save acts only on the batch its button shows: a pointer held on it
+    // while that batch changes, even back again, ends on a retired button
+    // and does nothing.
+    let page = crate::shown::Shown::version(&s.window().dialog);
+    let drawn = super::save_drawn(s, opened, page);
+    let (rect, revision) = (drawn.rect.clone(), drawn.revision);
+    // A picture reads nothing, so it has no read to wait for: its Save
+    // looks as it does after one, or after one that failed. A press on it
+    // still sends nothing.
+    let pictured = super::source::pictured(s) && super::read_failed(s, opened).is_none();
+    let can_save = drawn.action.can_save || (shown.can_save && pictured);
+    Some(
+        foot_button(
+            s,
+            SAVE,
+            if sending { rules::SAVING } else { done },
+            Weight::Primary,
+            can_save,
+            at,
+            move |s, tx| super::press_save(s, &drawn, tx),
+        )
+        .bind(|el| el.drawn_rect_into(&rect))
+        .for_review(page, revision, None, None, can_save),
+    )
+}
+
+/// The shown tab's rows for the details' window, under the line that says
+/// why the last read failed.
+pub(in crate::dialog) fn in_details(s: &InWindow, opened: &Opened) -> Vec<El> {
+    let name = super::flows::name(s, opened).to_owned();
+    let failed = super::read_failed(s, opened);
+    let panel = match (&opened.draft, failed) {
+        (Some(_), _) => Some(panel(s, opened, &name)),
+        (None, None) => Some(notice(opened.tab, rules::READING, s.palette.ink_3)),
+        (None, Some(_)) => None,
+    };
+    let at = tab_place(opened);
+    let search = (opened.tab == Tab::Abilities && panel.is_some())
+        .then(|| super::one_list::search_field(s, opened))
+        .flatten();
+    failed
+        .map(|reason| read_failed(s, reason, super::checking_read(s, opened), at))
+        .into_iter()
+        .chain(search)
+        .chain(panel)
+        .collect()
+}
+
+pub(super) fn foot_button(
     s: &App,
     key: &'static str,
     label: &str,
@@ -335,7 +345,7 @@ fn back_button(s: &App) -> El {
             .cursor(Cursor::Pointer)
             .child(icon(&icons::CHEVRON_LEFT, 14., p.ink_2).a11y_hidden())
             .child(frame_text(rules::HIRE_FORM, 12., 16., MEDIUM, p.ink_2)),
-        crate::dialog::close,
+        crate::dialog::close_pressed,
     )
 }
 
@@ -433,9 +443,14 @@ fn panel(s: &InWindow, opened: &Opened, name: &str) -> El {
         .min_h(0.)
         .grow(1.)
         .shrink()
-        .fill(p.sheet_2)
-        .px(20.)
-        .py(20.)
+        .fill(if opened.inside() {
+            Color::TRANSPARENT
+        } else {
+            p.sheet_2
+        })
+        .px(if opened.inside() { S24 } else { 20. })
+        .pt(if opened.inside() { S2 } else { 20. })
+        .pb(DETAILS_PAGE_END)
         .gap(S24)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |at| {
@@ -462,13 +477,7 @@ fn tab_content(s: &InWindow, opened: &Opened, name: &str) -> Vec<El> {
         Tab::Skills if opened.mode == Mode::Alfonso => super::skills::section(s, opened, name),
         Tab::Tools | Tab::Skills => item_sections(s, opened, name),
         Tab::Workers => worker_roles(s, opened).into_iter().collect(),
-        Tab::Plugins => super::plugin_draw::section(s, opened, name)
-            .into_iter()
-            .collect(),
-        Tab::Abilities => super::ability_draw::section(s, opened)
-            .into_iter()
-            .collect(),
-        Tab::Memory => memory(s, opened).into_iter().collect(),
+        Tab::Abilities => super::one_list::sections(s, opened),
     }
 }
 
@@ -518,7 +527,7 @@ fn item_sections(s: &InWindow, opened: &Opened, name: &str) -> Vec<El> {
     let frozen = super::frozen(s, opened);
     shown
         .into_iter()
-        .map(|section| section_card(s, section, frozen))
+        .map(|section| section_card(s, section, frozen, opened.inside()))
         .collect()
 }
 
@@ -619,7 +628,7 @@ pub(super) fn card(s: &App, rows: impl IntoIterator<Item = El>) -> El {
     card
 }
 
-fn section_card(s: &InWindow, section: Section, frozen: bool) -> El {
+fn section_card(s: &InWindow, section: Section, frozen: bool, inside: bool) -> El {
     let rows = Rc::new(section.rows);
     let keys = rows.clone();
     let count = rows.len();
@@ -643,19 +652,21 @@ fn section_card(s: &InWindow, section: Section, frozen: bool) -> El {
             move |_, at| control_key(&keys[at].item, "slice"),
             move |s, at| {
                 let window = InWindow::new(s, window);
-                item_row(&window, &rows[at], frozen)
+                item_row(&window, &rows[at], frozen, inside)
             },
+            inside,
         ))
 }
 
 /// Tab can only land on a row that has already been built. Keep more than the
 /// visible rows, so a tall row does not send Tab straight to the footer.
-pub(super) fn nearby_rows(
+fn nearby_rows(
     count: usize,
     key: impl Fn(&App, usize) -> String + 'static,
     draw: impl Fn(&App, usize) -> El + 'static,
+    inside: bool,
 ) -> El {
-    col()
+    let rows = col()
         .key("nearby-rows")
         .w_full()
         .min_w(0.)
@@ -674,7 +685,24 @@ pub(super) fn nearby_rows(
                 card_slice(s, place, S16 + CHECK_ROOM, None, draw(s, at))
             },
         )
-        .virtual_overscan(1., 0.75)
+        .virtual_overscan(1., 0.75);
+    rounded(rows, inside)
+}
+
+/// `card` inside the details' window, whose cards are round at every corner,
+/// also where a row paints its own ground.
+pub(super) fn rounded(card: El, inside: bool) -> El {
+    if inside {
+        col()
+            .w_full()
+            .min_w(0.)
+            .shrink_by(0.)
+            .radius(RADIUS_PANEL)
+            .clip_rounded(RADIUS_PANEL)
+            .child(card)
+    } else {
+        card
+    }
 }
 
 /// The chip after a row's title, saying how much the persona wants it.
@@ -751,8 +779,10 @@ pub(super) fn checkbox(
 }
 
 /// One capability or skill. While the page is `frozen`, nothing on it that
-/// would change the Alfonso takes a press.
-fn item_row(s: &InWindow, shown: &Row, frozen: bool) -> El {
+/// would change the Alfonso takes a press. The details' window is narrower than
+/// the page of its own, so there the module that serves a capability stands on
+/// a line under the words.
+fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
     let p = &s.palette;
     let item = shown.item.clone();
     let check = {
@@ -772,7 +802,7 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool) -> El {
     let note = shown.note.as_ref().map(|note| {
         let (ink, glyph) = match note.tone {
             Tone::Danger => (p.danger, &icons::CIRCLE_ALERT),
-            Tone::Warn => (p.warn, &icons::PLUG),
+            Tone::Warn => (p.page_warning, &icons::PLUG),
         };
         row()
             .key(control_key(&shown.item, "note"))
@@ -819,21 +849,26 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool) -> El {
     // full strength under the dimmed words rather than among them.
     let (note_inline, note_below) = if greyed { (None, note) } else { (note, None) };
     let text_side = text_side.children(note_inline);
+    let served = shown
+        .served_by
+        .as_ref()
+        .map(|served| served_by(s, shown, served, frozen));
+    let (served_beside, served_below) = if inside {
+        (None, served)
+    } else {
+        (served, None)
+    };
     let controls = row()
         .gap(S12)
         .center_y()
-        .children(
-            shown
-                .served_by
-                .as_ref()
-                .map(|served| served_by(s, shown, served, frozen)),
-        )
+        .children(served_beside)
         .children(
             shown
                 .delivery
                 .as_ref()
                 .map(|choice| held(delivery(s, shown, choice), frozen)),
         )
+        .children(delivery_room(s, shown).filter(|_| inside))
         .children(
             shown
                 .fixed
@@ -857,7 +892,7 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool) -> El {
     } else {
         p.sheet
     };
-    col()
+    let drawn = col()
         .key(control_key(&shown.item, "row"))
         .w_full()
         .min_w(0.)
@@ -875,10 +910,16 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool) -> El {
                 .child(text_side)
                 .child(controls),
         )
+        .children(served_below.map(|served| served.pl(CHECK_ROOM)))
         .children(note_below.map(|note| note.pl(CHECK_ROOM)))
         .children(
             (!shown.tool_rows.is_empty() || shown.tools_unread).then(|| tools(s, shown, frozen)),
-        )
+        );
+    if inside && shown.changed {
+        marked(s, drawn, TITLE_LINE)
+    } else {
+        drawn
+    }
 }
 
 /// Direct, Pinned and Search; those the item doesn't allow can't be picked.
@@ -897,6 +938,25 @@ fn delivery(s: &App, shown: &Row, choice: &rules::DeliveryChoice) -> El {
         .on_pick(move |s: &mut App, at, tx| pick_delivery(s, &item, at, tx))
         .build(&s.kit)
         .key(control_key(&shown.item, "delivery"))
+}
+
+/// The room those choices will take beside a capability that is off, which has
+/// none yet. Left out, they would push its words into another line as it is
+/// switched on, and every row under it down.
+fn delivery_room(s: &App, shown: &Row) -> Option<El> {
+    let gets_one =
+        shown.item.kind == Kind::Capability && shown.checkable && shown.delivery.is_none();
+    gets_one.then(|| {
+        let choice = rules::DeliveryChoice {
+            picked: None,
+            allowed: [true; DELIVERIES.len()],
+        };
+        delivery(s, shown, &choice)
+            .key(control_key(&shown.item, "delivery-room"))
+            .inert()
+            .a11y_hidden()
+            .opacity(0.)
+    })
 }
 
 /// "Served by" and the module that serves the capability, which opens the
@@ -1069,7 +1129,7 @@ fn tools(s: &App, shown: &Row, frozen: bool) -> El {
 }
 /// The Workers it starts section: the role each kind of worker the Alfonso
 /// starts runs, which the page only shows; a role is picked in the Catalog.
-/// The hire form, before the Alfonso exists, has no section.
+/// Before a hire there is no section.
 fn worker_roles(s: &InWindow, opened: &Opened) -> Option<El> {
     let agent = opened.agent.as_deref()?;
     let read = s
@@ -1089,7 +1149,10 @@ fn worker_roles(s: &InWindow, opened: &Opened) -> Option<El> {
                 None,
                 Some(workers::WORKERS_ABOUT),
             ))
-            .child(card(s, rows.iter().map(|shown| worker_row(s, shown)))),
+            .child(rounded(
+                card(s, rows.iter().map(|shown| worker_row(s, shown))),
+                true,
+            )),
     )
 }
 
@@ -1152,55 +1215,4 @@ fn worker_row(s: &App, shown: &WorkerRow) -> El {
                 .clone()
                 .map(|line| words(line, 12., 17., REGULAR, p.danger)),
         )
-}
-
-/// The Memory section: the memory profile the project gives the Alfonso,
-/// which only the project changes. Drawn from the read the Alfonso's
-/// details made of the project's pack.
-fn memory(s: &InWindow, opened: &Opened) -> Option<El> {
-    let p = &s.palette;
-    let agent = opened.agent.as_deref()?;
-    let (memory, package) = crate::dialog::details::memory_of(s, agent)?;
-    let (title, summary) = match memory {
-        Memory::Notice(notice) => (None, Some(notice.to_owned())),
-        Memory::Pack { words, .. } => (Some(words.title), words.detail),
-    };
-    // The pack's name and version, unless the words above already say them.
-    let package = package.filter(|line| {
-        summary.as_deref() != Some(line.as_str()) && title.as_deref() != Some(line.as_str())
-    });
-    let shown = row()
-        .key("persona-config-memory")
-        .w_full()
-        .min_w(0.)
-        .gap(S12)
-        .px(S16)
-        .py(S12)
-        .items_start()
-        .child(el().pt(1.).child(check_glyph(s, Check::Locked)))
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .gap(S2)
-                .children(title.map(|title| {
-                    frame_text(title, 13., 18., MEDIUM, p.ink)
-                        .min_w(0.)
-                        .shrink()
-                        .truncate()
-                }))
-                .children(summary.map(|summary| words(summary, 12., 17., REGULAR, p.ink_3)))
-                .children(package.map(|package| mono(package, p.ink_3))),
-        )
-        .child(frame_text(rules::FROM_PROJECT, 12., 16., REGULAR, p.ink_3))
-        .child(el().w(16.).a11y_hidden());
-    Some(
-        col()
-            .w_full()
-            .min_w(0.)
-            .gap(S8)
-            .child(heading(s, rules::MEMORY_PROFILE, None, None))
-            .child(card(s, [shown])),
-    )
 }

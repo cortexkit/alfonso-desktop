@@ -3,6 +3,7 @@
 //! bound to the note the dialog shows.
 
 use alfonso_core::{
+    magic_context::dispatch::{EARLIER_CHANGE_WAITS, SHOW_IT, TRY_AGAIN},
     panes::{
         notes::{self, Home, List},
         words::COPY_HINT,
@@ -34,6 +35,8 @@ const ARROWS: f32 = 2. * 28. + 2. * 2. + 2. * 4.;
 pub(crate) const BODY: &str = "note-dialog-body";
 pub(crate) const DISMISS: &str = "note-dialog-dismiss";
 pub(crate) const DELETE: &str = "note-dialog-delete";
+/// Leads to the note an open change was made to.
+pub(crate) const SHOW: &str = "note-dialog-show-open";
 const HINTS: [Hint; 2] = [(&["↑", "↓"], "Pick note"), (&["c"], COPY_HINT)];
 
 pub struct Opened {
@@ -61,11 +64,18 @@ fn shown_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     }
 }
 
+/// Goes on with the same notes read over another link: the commands the
+/// dialog offers are then asked for over it.
+pub(crate) fn follow(s: &mut App, which: WindowId, home: &Home) {
+    let moved =
+        shown(s, which).is_some_and(|opened| opened.home != *home && opened.home.same_notes(home));
+    if moved && let Some(opened) = shown_mut(s, which) {
+        opened.home = home.clone();
+    }
+}
+
 fn listed<'a>(s: &'a App, home: &Home, id: u64) -> Option<&'a Note> {
-    s.panes
-        .notes
-        .lists
-        .get(home)?
+    super::list(s, home)?
         .rows()
         .iter()
         .find(|note| note.id == id)
@@ -150,12 +160,8 @@ fn step(s: &mut App, by: isize, tx: &mut Tx) {
     let Some(opened) = shown(s, tx.window_key()) else {
         return;
     };
-    let Some((_, next)) = s
-        .panes
-        .notes
-        .lists
-        .get(&opened.home)
-        .and_then(|list| list.step(Some(opened.id), by))
+    let Some((_, next)) =
+        super::list(s, &opened.home).and_then(|list| list.step(Some(opened.id), by))
     else {
         return;
     };
@@ -234,16 +240,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, [wide, _]: [f32; 2]) -> Frame 
     let shown = if title.is_empty() { "Note" } else { &title }.to_owned();
     let mut head = Head::new(s, shown.clone()).wrap_title();
     head.subtitle = Some(notes::about(note, s.fleet_model().now, s.zone()));
-    let rows = s
-        .panes
-        .notes
-        .lists
-        .get(&opened.home)
-        .map_or(&[][..], List::rows);
+    let list = super::list(s, &opened.home);
+    let rows = list.map_or(&[][..], List::rows);
+    // As the pane's head counts them: more may follow those read.
+    let count = list.and_then(List::count).unwrap_or_default();
     let position = rows
         .iter()
         .position(|row| row.id == opened.id)
-        .map(|at| (at, format!("{} of {}", at + 1, rows.len())));
+        .map(|at| (at, format!("{} of {count}", at + 1)));
     // The room the head leaves its title: the frame less the head's padding,
     // its gaps, the close button and, with them, the arrows and the count.
     let width = WIDTH.min((wide - 32.).max(0.));
@@ -282,6 +286,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, [wide, _]: [f32; 2]) -> Frame 
     // The head shows the title whole, so the body goes on after it and the
     // first line shows once; a title the head must cut stays in the body.
     let rest = notes::reading(note, whole);
+    // The notes are the Fonso's own, kept beside the chat it writes them in.
+    let origin = alfonso_core::panes::words::LinkOrigin {
+        chat: Some(opened.home.session.chat_key()),
+        ..Default::default()
+    };
     let body = col()
         .key(BODY)
         .w_full()
@@ -300,7 +309,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, [wide, _]: [f32; 2]) -> Frame 
                 .child(crate::panes::document::markdown(
                     s,
                     rest.into_owned(),
-                    |s, href, tx| crate::panes::document::open_link(s, href, None, None, tx),
+                    move |s, href, tx| {
+                        crate::panes::document::open_link(s, href, origin.clone(), None, tx)
+                    },
                 ))
         }));
     Frame {
@@ -343,8 +354,8 @@ fn foot(s: &InWindow, opened: &Opened) -> Foot {
         let mut notice = None;
         let action = foot_action(s, key, label, weight).bind(|control| {
             let (control, said) =
-                super::super::bound_command(s, slot, key, label, params, None, |ready| {
-                    if ready {
+                super::super::bound_command(s, slot, key, label, params, None, |ready, label| {
+                    if ready && label != TRY_AGAIN {
                         control
                     } else {
                         crate::ui::action::pointer_focus(
@@ -353,7 +364,7 @@ fn foot(s: &InWindow, opened: &Opened) -> Foot {
                             weight,
                             crate::ui::action::Size::Form,
                             None,
-                            false,
+                            ready,
                         )
                         .key(key)
                     }
@@ -366,5 +377,27 @@ fn foot(s: &InWindow, opened: &Opened) -> Foot {
             foot.note = notice.map(str::to_owned);
         }
     }
+    // A Dismiss or Delete of another note whose answer was lost holds this
+    // one's back. The foot says so, and leads to that note while the list
+    // still names it.
+    let waits = opened
+        .home
+        .actions(opened.id)
+        .and_then(|(_, buttons)| super::super::waits_for(s, slot, &buttons));
+    if let Some(ids) = waits {
+        foot.note = Some(EARLIER_CHANGE_WAITS.into());
+        let other = ids.first().copied();
+        if let Some(id) = other.filter(|&id| listed(s, &opened.home, id).is_some()) {
+            let show = foot_action(s, SHOW, SHOW_IT, Weight::Plain);
+            foot.actions.insert(
+                0,
+                show.bind(|control| {
+                    let control = control.focusable(true).cursor(Cursor::Pointer);
+                    pressable(control, move |s, tx| go(s, id, tx))
+                }),
+            );
+        }
+    }
+    foot.note_wraps = true;
     foot
 }

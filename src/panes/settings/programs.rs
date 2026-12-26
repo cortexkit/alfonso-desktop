@@ -74,12 +74,20 @@ pub(super) fn part(s: &InWindow, pane: u64, module: &str, width: f32) -> Option<
                     .px(S4)
                     .min_w(0.),
             )
-            .child(col().w_full().min_w(0.).role("list").children(rows)),
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .role("list")
+                    .label(rules::PROGRAMS)
+                    .children(rows),
+            ),
     )
 }
 
 fn card_row(s: &InWindow, pane: u64, width: f32, program: Row) -> El {
     let p = &s.palette;
+    let spoken = format!("{}, {}", program.name, program.facts);
     let words = col()
         .min_w(0.)
         .shrink()
@@ -94,7 +102,11 @@ fn card_row(s: &InWindow, pane: u64, width: f32, program: Row) -> El {
             styled(
                 program.facts,
                 UPDATES_DETAIL,
-                if program.warns { p.warn } else { p.ink_3 },
+                if program.warns {
+                    p.page_warning
+                } else {
+                    p.ink_3
+                },
             )
             .key(format!("settings-program-{pane}-{}-facts", program.harness))
             .min_w(0.)
@@ -129,6 +141,7 @@ fn card_row(s: &InWindow, pane: u64, width: f32, program: Row) -> El {
     };
     content
         .role("listitem")
+        .label(spoken)
         .w_full()
         .min_w(0.)
         .min_h(58.)

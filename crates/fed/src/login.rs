@@ -31,6 +31,38 @@ pub enum DeviceProvider {
     Google,
 }
 
+/// A way to sign in to an account, as a refusal that names them spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginMethod {
+    GitHub,
+    Google,
+    Apple,
+    Passkey,
+    Email,
+}
+
+impl LoginMethod {
+    fn from_wire(name: &str) -> Option<Self> {
+        match name {
+            "github" => Some(Self::GitHub),
+            "google" => Some(Self::Google),
+            "apple" => Some(Self::Apple),
+            "passkey" => Some(Self::Passkey),
+            "email" => Some(Self::Email),
+            _ => None,
+        }
+    }
+}
+
+/// Whether an ordinary sign-in may open a second account for an address that
+/// already has one. Deletion sign-ins never carry this, whatever they are given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SecondAccount {
+    #[default]
+    No,
+    Yes,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DeviceStart {
     pub login_handle: String,
@@ -177,6 +209,13 @@ pub enum LoginError {
         code: Option<String>,
         retry_after: Option<Duration>,
     },
+    /// HTTP 409 `address_has_account`: the address already belongs to an
+    /// account, and this sign-in is over. `methods` names the ways that reach
+    /// that account, without ones this app doesn't know, and is empty when the
+    /// reply left them out or sent them unreadably.
+    AddressHasAccount {
+        methods: Vec<LoginMethod>,
+    },
 }
 
 impl fmt::Display for LoginError {
@@ -186,6 +225,9 @@ impl fmt::Display for LoginError {
             Self::InvalidReply => f.write_str("The account service sent an unreadable reply."),
             Self::RateLimited { .. } => f.write_str("Too many sign-in requests. Try again later."),
             Self::Refused { .. } => f.write_str("The account service refused the sign-in request."),
+            Self::AddressHasAccount { .. } => {
+                f.write_str("This address already has a CortexKit account.")
+            }
         }
     }
 }
@@ -239,8 +281,13 @@ impl LoginClient {
         .await
     }
 
-    pub async fn poll(&self, login_handle: &str) -> Result<LoginOutcome, LoginError> {
-        self.read_outcome(self.poll_request(login_handle)).await
+    pub async fn poll(
+        &self,
+        login_handle: &str,
+        second_account: SecondAccount,
+    ) -> Result<LoginOutcome, LoginError> {
+        self.read_outcome(self.poll_request(login_handle, second_account))
+            .await
     }
 
     /// Poll a deletion sign-in started by [`Self::for_account_deletion`].
@@ -248,12 +295,21 @@ impl LoginClient {
         &self,
         login_handle: &str,
     ) -> Result<LoginOutcome<DeletionSignIn>, LoginError> {
-        self.read_outcome(self.poll_request(login_handle)).await
+        self.read_outcome(self.poll_request(login_handle, SecondAccount::No))
+            .await
     }
 
-    fn poll_request(&self, login_handle: &str) -> RequestBuilder {
-        self.post("/v1/login/poll")
-            .json(&serde_json::json!({ "login_handle": login_handle }))
+    fn poll_request(&self, login_handle: &str, second_account: SecondAccount) -> RequestBuilder {
+        let mut body = serde_json::json!({ "login_handle": login_handle });
+        if let Some(flag) = self.second_account_flag(second_account) {
+            body["second_account"] = flag.into();
+        }
+        self.post("/v1/login/poll").json(&body)
+    }
+
+    /// `second_account` only for an ordinary sign-in that asked to open one.
+    fn second_account_flag(&self, second_account: SecondAccount) -> Option<bool> {
+        (self.intent.is_none() && second_account == SecondAccount::Yes).then_some(true)
     }
 
     pub async fn start_email(&self, email: &str) -> Result<EmailStart, LoginError> {
@@ -284,12 +340,14 @@ impl LoginClient {
         .await
     }
 
-    pub async fn verify(&self, login_handle: &str, code: &str) -> Result<LoginOutcome, LoginError> {
-        self.read_outcome(
-            self.post("/v1/login/verify")
-                .json(&VerifyRequest { login_handle, code }),
-        )
-        .await
+    pub async fn verify(
+        &self,
+        login_handle: &str,
+        code: &str,
+        second_account: SecondAccount,
+    ) -> Result<LoginOutcome, LoginError> {
+        self.verify_request(login_handle, code, second_account)
+            .await
     }
 
     /// Verify the code of a deletion sign-in started by
@@ -299,10 +357,21 @@ impl LoginClient {
         login_handle: &str,
         code: &str,
     ) -> Result<LoginOutcome<DeletionSignIn>, LoginError> {
-        self.read_outcome(
-            self.post("/v1/login/verify")
-                .json(&VerifyRequest { login_handle, code }),
-        )
+        self.verify_request(login_handle, code, SecondAccount::No)
+            .await
+    }
+
+    async fn verify_request<C: Completion>(
+        &self,
+        login_handle: &str,
+        code: &str,
+        second_account: SecondAccount,
+    ) -> Result<LoginOutcome<C>, LoginError> {
+        self.read_outcome(self.post("/v1/login/verify").json(&VerifyRequest {
+            login_handle,
+            code,
+            second_account: self.second_account_flag(second_account),
+        }))
         .await
     }
 
@@ -331,7 +400,18 @@ impl LoginClient {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs);
-        let code = response.json::<Refusal>().await.ok().map(|body| body.error);
+        let body = response.bytes().await.ok();
+        // Only 409 with this exact code is this answer; its `methods` never
+        // turns it into another error. A deletion's sign-in gets it too.
+        if status == StatusCode::CONFLICT
+            && let Some(methods) = body.as_deref().and_then(address_has_account_methods)
+        {
+            return Err(LoginError::AddressHasAccount { methods });
+        }
+        let code = body
+            .as_deref()
+            .and_then(|body| serde_json::from_slice::<Refusal>(body).ok())
+            .map(|body| body.error);
         Err(if status == StatusCode::TOO_MANY_REQUESTS {
             LoginError::RateLimited { code, retry_after }
         } else {
@@ -397,6 +477,29 @@ fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Er
     u64::deserialize(deserializer).map(Duration::from_secs)
 }
 
+/// The ways named by an `address_has_account` refusal body, if this body is
+/// one: names the app doesn't know and repeats are left out, and a missing or
+/// unreadable `methods` is an empty list.
+fn address_has_account_methods(bytes: &[u8]) -> Option<Vec<LoginMethod>> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if value.get("error")?.as_str()? != "address_has_account" {
+        return None;
+    }
+    let mut methods = Vec::new();
+    if let Some(names) = value.get("methods").and_then(serde_json::Value::as_array) {
+        for method in names
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter_map(LoginMethod::from_wire)
+        {
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+    }
+    Some(methods)
+}
+
 /// What a completed sign-in's reply is read as.
 pub trait Completion: Sized {
     fn complete(body: &[u8], received_at: Instant) -> Result<Self, LoginError>;
@@ -423,6 +526,8 @@ impl Completion for DeletionSignIn {
 struct VerifyRequest<'a> {
     login_handle: &'a str,
     code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    second_account: Option<bool>,
 }
 
 #[derive(Deserialize)]

@@ -164,9 +164,15 @@ fn show(s: &mut App, picture: Picture) {
     let unreadable = picture == Picture::Unreadable;
     let drawn = Drawn {
         serial: opened.serial(),
+        record: opened
+            .vault
+            .record_at(opened.taken.vault.as_ref(), now)
+            .map(|record| record.grant_id.clone()),
         allow: (!unreadable).then_some(1),
         decline: unreadable.then_some(2),
         status: unreadable.then_some(Status::DeclineOnly),
+        preparing: false,
+        vault_hold: None,
         check_again: None,
         setup: None,
         setup_again: false,

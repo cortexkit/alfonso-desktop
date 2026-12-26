@@ -92,15 +92,20 @@ impl Desk {
         }
     }
 
-    /// Waits until the check numbered `check` is answered and both windows
-    /// show it.
+    /// Waits until the check numbered `check` is answered.
     #[track_caller]
-    fn checked(&mut self, check: u64) {
+    fn answered(&mut self, check: u64) {
         let (_, timer) = self.timers.recv_timeout(LIMIT).expect("a check should end");
         self.timer = Some(timer);
         frames_until(&mut self.rt, "the page", |s| {
             *s.data.link_try == Some(check) && *s.data.link == Link::Recovery(Recovery::Installed)
         });
+    }
+
+    /// [`Self::answered`], and both windows show the page.
+    #[track_caller]
+    fn checked(&mut self, check: u64) {
+        self.answered(check);
         for window in [None, Some(SECOND)] {
             self.on(window, |rt| {
                 rt.frame(0.);
@@ -151,6 +156,19 @@ impl Desk {
             });
             rt.frame(0.);
         });
+    }
+
+    /// The press that was let through quits the app, once `ck` was asked for a
+    /// version that waits. Here it gives no answer.
+    #[track_caller]
+    fn reopens(&mut self, name: &str) {
+        let until = Instant::now() + LIMIT;
+        while !self.quits() {
+            assert!(Instant::now() < until, "{name}: the app stays open");
+            self.rt.frame(0.);
+            // A test may have closed it.
+            let _ = self.rt.with_window(SECOND, |rt| rt.frame(0.));
+        }
     }
 
     /// Ends the pause before the next check.
@@ -243,7 +261,7 @@ fn one_press_asks_once_for_the_installed_copy_after_the_lock_is_free() {
         let mut desk = Desk::new(daemon.file(), None);
         let free = locked(&daemon, &desk);
         desk.press(window);
-        assert!(desk.quits(), "{name}: the press didn't quit the app");
+        desk.reopens(name);
         assert_eq!(
             crate::gate::take_authorized(),
             [Operation::open_installed()],
@@ -270,14 +288,14 @@ fn a_run_that_never_got_the_lock_opens_the_installed_copy_as_well() {
     let daemon = Daemon::start(ready());
     let mut desk = Desk::new(daemon.file(), None);
     desk.enter(None);
-    assert!(desk.quits());
+    desk.reopens("a key");
     assert!(launched(&desk.quit(daemon.file())));
     only_request(&daemon);
 }
 
 /// Neither the next check's timer, before the quit or after it, nor a move, a
-/// change of the active window, more presses or a window's close takes back a
-/// press that was let through.
+/// change of the active window or a window's close takes back a press that was
+/// let through, and no window has a button for another.
 #[test]
 fn nothing_takes_back_a_press_that_was_let_through() {
     let daemon = Daemon::start(ready());
@@ -294,8 +312,13 @@ fn nothing_takes_back_a_press_that_was_let_through() {
     desk.rt.window_focus(false);
     desk.rt.frame(0.);
     desk.rt.window_focus(true);
-    desk.press(None);
-    desk.press(Some(SECOND));
+    for window in [None, Some(SECOND)] {
+        desk.on(window, |rt| {
+            rt.frame(0.);
+            assert!(rect_of(rt, PRIMARY).is_none());
+        });
+    }
+    desk.reopens("whatever comes between");
     assert!(desk.rt.request_close_window(SECOND));
     assert!(launched(&desk.quit(daemon.file())));
     only_request(&daemon);
@@ -306,6 +329,7 @@ fn nothing_takes_back_a_press_that_was_let_through() {
     let daemon = Daemon::start(ready());
     let mut desk = Desk::new(daemon.file(), None);
     desk.press(None);
+    desk.reopens("a late timer");
     desk.rt.request_quit(QuitReason::User);
     desk.time_is_up();
     let opened = desk
@@ -404,7 +428,7 @@ fn presses_in_two_windows_cancel_each_other() {
     assert!(desk.rt.request_close_window(SECOND));
     assert!(!desk.quits());
     desk.press(None);
-    assert!(desk.quits());
+    desk.reopens("the press");
     assert!(launched(&desk.quit(daemon.file())));
     only_request(&daemon);
 }
@@ -437,7 +461,7 @@ fn a_press_made_as_a_new_answer_comes_in_opens_nothing() {
         let daemon = Daemon::start(ready());
         let mut desk = Desk::new(daemon.file(), None);
         act(&mut desk);
-        assert!(desk.quits());
+        desk.reopens("the press");
         assert!(launched(&desk.quit(daemon.file())));
         only_request(&daemon);
     }
@@ -462,7 +486,7 @@ fn a_press_the_gate_refuses_leaves_the_checks_as_they_were() {
     // A click soon after another at the same place is its second half.
     desk.rt.frame(1.);
     desk.press(None);
-    assert!(desk.quits());
+    desk.reopens("the press");
     assert!(launched(&desk.quit(daemon.file())));
     only_request(&daemon);
 }
@@ -476,7 +500,7 @@ fn a_quit_that_did_not_happen_is_forgotten() {
         let daemon = Daemon::start(ready());
         let mut desk = Desk::new(daemon.file(), None);
         desk.press(pressed_in);
-        assert!(desk.quits());
+        desk.reopens("the press");
         desk.time_is_up();
         assert_eq!(desk.dials.load(Ordering::SeqCst), 1, "held off");
         desk.rt.shell_request = None;
@@ -498,7 +522,7 @@ fn a_refusal_a_lost_answer_and_no_connection_are_final() {
         let daemon = Daemon::start(script);
         let mut desk = Desk::new(daemon.file(), None);
         desk.press(None);
-        assert!(desk.quits());
+        desk.reopens("the press");
         (daemon, desk)
     };
 
@@ -616,7 +640,7 @@ fn a_copy_that_quits() {
         std::thread::sleep(Duration::from_millis(1));
     }
     desk.press(None);
-    assert!(desk.quits());
+    desk.reopens("the press");
     desk.rt.request_quit(QuitReason::User);
     for line in 1..=LINES {
         alfonso_core::log_line!("queued line {line}");

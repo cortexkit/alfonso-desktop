@@ -8,7 +8,9 @@
 
 use std::collections::HashMap;
 
-use crate::wire::context::{Breakdown, HeadItem, Item, MessageState, Origin, PartRef, State};
+use crate::wire::context::{
+    Breakdown, HeadItem, Item, MessageState, Origin, PartRef, State, find_call,
+};
 use crate::wire::transcript::{Message, Part, Role};
 
 /// What a box holds; the map colours and the legend groups by it.
@@ -69,9 +71,19 @@ pub struct Block {
     /// Magic Context has marked the part to be taken out of the context the
     /// next time it reduces it, and it is still there until then.
     pub stamped: bool,
+    /// The two parts of a call's `tokens`, when Magic Context gives both.
+    pub call: Option<CallSize>,
     pub source: Option<Source>,
     /// When its message was written, when known.
     pub at_ms: Option<i64>,
+}
+
+/// What a tool call takes, in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallSize {
+    /// What the model wrote to make it.
+    pub call: u64,
+    pub result: u64,
 }
 
 impl Block {
@@ -88,11 +100,21 @@ impl Block {
 /// What the map is drawn from.
 pub struct Read<'a> {
     pub breakdown: &'a Breakdown,
-    /// The messages read, oldest first, each with its state.
-    pub messages: Vec<(&'a Message, &'a MessageState)>,
+    /// The messages read, oldest first.
+    pub messages: Vec<Live<'a>>,
     /// The read went back to the first live message, so no live message is
     /// left out.
     pub complete: bool,
+}
+
+/// A stored message, with what Magic Context said of it.
+#[derive(Clone)]
+pub struct Live<'a> {
+    pub message: &'a Message,
+    pub state: &'a MessageState,
+    /// For each of the message's parts, which part of the stored message that
+    /// is ([`Messages::stored_parts`](alfonso_chat::list::messages::Messages::stored_parts)).
+    pub stored: &'a [Option<usize>],
 }
 
 /// The kinds of the breakdown's parts that are the conversation's live
@@ -116,21 +138,29 @@ const CONVERSATION: [&str; 6] = [
 pub fn blocks(read: &Read) -> Vec<Block> {
     let mut blocks = head(read.breakdown);
     let mut conversation = 0;
-    for (message, state) in &read.messages {
-        if state.state != State::Raw {
+    for live in &read.messages {
+        if live.state.state != State::Raw {
             continue;
         }
-        for item in state.items.iter().flatten() {
-            let Some(tokens) = item.tokens.filter(|tokens| *tokens > 0) else {
+        for item in live.state.items.iter().flatten() {
+            // Without the size of its result, a call's is unknown.
+            let Some(result) = item.tokens else {
                 continue;
             };
+            let call = item.call_tokens.filter(|_| item.kind == "tool");
+            let tokens = result + call.unwrap_or(0);
+            if tokens == 0 {
+                continue;
+            }
             conversation += tokens;
-            let part = place(message, &item.part_ref);
+            let message = live.message;
+            let part = place(message, live.stored, &item.part_ref);
             blocks.push(Block {
                 kind: kind_of(message, item, part.and_then(|at| message.parts.get(at))),
                 tokens,
                 estimate: item.source == "estimate",
                 stamped: item.state == "stamped",
+                call: call.map(|call| CallSize { call, result }),
                 source: Some(Source::Message {
                     id: message.message_id.clone(),
                     part,
@@ -153,6 +183,7 @@ pub fn blocks(read: &Read) -> Vec<Block> {
                 tokens: counted - conversation,
                 estimate: true,
                 stamped: false,
+                call: None,
                 source: None,
                 at_ms: None,
             });
@@ -164,6 +195,7 @@ pub fn blocks(read: &Read) -> Vec<Block> {
             tokens,
             estimate: false,
             stamped: false,
+            call: None,
             source: None,
             at_ms: None,
         });
@@ -180,6 +212,7 @@ fn head(breakdown: &Breakdown) -> Vec<Block> {
             tokens,
             estimate,
             stamped: false,
+            call: None,
             source,
             at_ms: None,
         })
@@ -252,21 +285,31 @@ fn head_kind(name: &str) -> Kind {
 }
 
 /// The index of the part `at` names among `message`'s parts, when the app
-/// can tell: by its stored index, or by its key on a tool call.
-fn place(message: &Message, at: &PartRef) -> Option<usize> {
+/// can tell: by its number in the stored message, of which `stored` has one for
+/// each part, or by what a tool call is called.
+fn place(message: &Message, stored: &[Option<usize>], at: &PartRef) -> Option<usize> {
     match at {
-        PartRef::Index(index) => Some(*index as usize).filter(|i| *i < message.parts.len()),
-        PartRef::PartKey(key) => message
-            .parts
+        PartRef::Index(index) => stored
             .iter()
-            .position(|part| matches!(part, Part::Tool { part_key: Some(own), .. } if own == key)),
-        PartRef::TextOrdinal(ordinal) => message
-            .parts
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| matches!(part, Part::Text(_)))
-            .nth(*ordinal as usize)
-            .map(|(index, _)| index),
+            .position(|own| own.is_some_and(|own| own as u64 == *index)),
+        PartRef::PartKey(_) => {
+            let calls = message.parts.iter().enumerate();
+            let calls = calls.filter_map(|(index, part)| Some((index, part.call_name()?)));
+            find_call(calls, |(_, call)| (at, *call)).map(|(index, _)| index)
+        }
+        PartRef::TextOrdinal(ordinal) => {
+            let texts = message.parts.iter().enumerate();
+            let (index, _) = texts
+                .filter(|(_, part)| matches!(part, Part::Text(_)))
+                .nth(*ordinal as usize)?;
+            // The chat leaves out blank texts, and those count, too. So the
+            // texts can be counted only where no part above is left out.
+            let above = 0..stored.get(index).copied().flatten()?;
+            above
+                .into_iter()
+                .all(|number| stored.contains(&Some(number)))
+                .then_some(index)
+        }
         PartRef::ContentKey(_) | PartRef::Other => None,
     }
 }
@@ -697,7 +740,15 @@ mod tests {
             .collect();
         let read = Read {
             breakdown: &breakdown,
-            messages: held.iter().zip(&messages).collect(),
+            messages: held
+                .iter()
+                .zip(&messages)
+                .map(|(message, state)| Live {
+                    message,
+                    state,
+                    stored: &[],
+                })
+                .collect(),
             complete: true,
         };
         let blocks = blocks(&read);
@@ -733,6 +784,130 @@ mod tests {
                 .source,
             Some(Source::Compartment("1".into()))
         );
+    }
+
+    /// Magic Context counts a message's parts as they are stored, and the chat
+    /// leaves out those that show nothing, such as a blank text.
+    #[test]
+    fn a_part_is_found_by_its_number_in_the_stored_message() {
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "messageId": "m", "role": "assistant", "parts": [
+                {"type": "reasoning", "text": "Let me see."},
+                {"type": "tool", "tool": "bash", "callId": "c", "partKey": "k"},
+                {"type": "text", "text": "Done."},
+            ],
+        }))
+        .unwrap();
+        let blank_first = [Some(1), Some(2), Some(3)];
+        let find = |stored: &[_], at: PartRef| place(&message, stored, &at);
+        assert_eq!(find(&blank_first, PartRef::Index(0)), None, "the blank one");
+        assert_eq!(find(&blank_first, PartRef::Index(1)), Some(0));
+        assert_eq!(find(&blank_first, PartRef::Index(3)), Some(2));
+        assert_eq!(find(&blank_first, PartRef::PartKey("k".into())), Some(1));
+        // The blank one is a text as well, so this may be it.
+        assert_eq!(find(&blank_first, PartRef::TextOrdinal(0)), None);
+        let whole = [Some(0), Some(1), Some(2)];
+        assert_eq!(find(&whole, PartRef::TextOrdinal(0)), Some(2));
+        assert_eq!(find(&whole, PartRef::Index(3)), None);
+        // Nothing is known of a message that isn't stored yet.
+        let running = [None; 3];
+        assert_eq!(find(&running, PartRef::Index(0)), None);
+        assert_eq!(find(&running, PartRef::TextOrdinal(0)), None);
+    }
+
+    /// Both recorded chats: one reply with three calls at once. Each call is found
+    /// in its own message, whatever its runner calls it, and takes what the model
+    /// wrote and its result together. The messages with the results have no boxes.
+    #[test]
+    fn a_call_and_its_result_are_one_box_on_its_own_message() {
+        for (sample, ids) in [
+            (
+                fixture!("mc-context-states-calls-v1/states-calls-model-runner.json"),
+                ["call_a", "call_b", "call_c"],
+            ),
+            (
+                fixture!("mc-context-states-calls-v1/states-calls-claude-code.json"),
+                ["toolu_01A", "toolu_01B", "toolu_01C"],
+            ),
+        ] {
+            let States::Ready { messages, .. } = states(&wrapped(sample)).unwrap() else {
+                panic!("ready states");
+            };
+            let mut parts = vec![serde_json::json!({"type": "text", "text": "Three at once."})];
+            for (at, id) in ids.iter().enumerate() {
+                let tool = if at == 2 { "grep" } else { "read" };
+                parts.push(
+                    serde_json::json!({"type": "tool", "tool": tool, "callId": id,
+                    "partKey": (at + 1).to_string()}),
+                );
+            }
+            let message: Message = serde_json::from_value(serde_json::json!({
+                "messageId": "calls", "role": "assistant", "parts": parts,
+            }))
+            .unwrap();
+            let breakdown = breakdown(&wrapped(fixture!(
+                "mc-app-read-samples-v18/token-breakdown.json"
+            )))
+            .unwrap();
+            let read = |states: &[MessageState]| {
+                let read = Read {
+                    breakdown: &breakdown,
+                    messages: states
+                        .iter()
+                        .map(|state| Live {
+                            message: &message,
+                            state,
+                            stored: &[Some(0), Some(1), Some(2), Some(3)],
+                        })
+                        .collect(),
+                    complete: true,
+                };
+                let own = blocks(&read).into_iter();
+                own.filter(|block| matches!(block.kind, Kind::Tool(_)))
+                    .map(|block| {
+                        let Some(Source::Message { id, part }) = block.source else {
+                            panic!("a call is in a message");
+                        };
+                        assert_eq!(id, "calls");
+                        (part, block.tokens, block.call, block.stamped)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let of = |call, result| Some(CallSize { call, result });
+            assert_eq!(
+                read(&messages),
+                [
+                    (Some(1), 1_510, of(10, 1_500), false),
+                    (Some(2), 911, of(11, 900), true),
+                    (Some(3), 208, of(8, 200), false),
+                ]
+            );
+            // An older Magic Context says only what the results take.
+            let mut older = messages.clone();
+            let items = |states: &mut Vec<MessageState>| states[0].items.take().unwrap();
+            let kept: Vec<Item> = items(&mut older)
+                .into_iter()
+                .map(|item| Item {
+                    call_tokens: None,
+                    ..item
+                })
+                .collect();
+            older[0].items = Some(kept);
+            let results = read(&older);
+            assert_eq!(results[0], (Some(1), 1_500, None, false));
+            // Once a call is removed, nothing of it is left.
+            let mut removed = messages.clone();
+            let kept: Vec<Item> = items(&mut removed)
+                .into_iter()
+                .map(|item| Item {
+                    call_tokens: item.call_tokens.map(|_| 0),
+                    tokens: Some(0),
+                    ..item
+                })
+                .collect();
+            removed[0].items = Some(kept);
+            assert!(read(&removed).is_empty());
+        }
     }
 
     #[test]
@@ -861,6 +1036,7 @@ mod tests {
             tokens,
             estimate: false,
             stamped: false,
+            call: None,
             source: Some(Source::Message {
                 id: id.into(),
                 part: None,
@@ -873,6 +1049,7 @@ mod tests {
                 tokens: 400,
                 estimate: false,
                 stamped: false,
+                call: None,
                 source: None,
                 at_ms: None,
             },
@@ -915,6 +1092,7 @@ mod tests {
             tokens,
             estimate: false,
             stamped: false,
+            call: None,
             source: None,
             at_ms: None,
         };
@@ -949,6 +1127,7 @@ mod tests {
             tokens: 1,
             estimate: false,
             stamped: false,
+            call: None,
             source,
             at_ms: None,
         };

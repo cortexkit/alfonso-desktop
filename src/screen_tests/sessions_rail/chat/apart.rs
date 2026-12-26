@@ -3,7 +3,7 @@
 //! a computer that can't be reached, a fault elsewhere, and a persona save
 //! that leaves the computer's choices unverified.
 
-use alfonso_core::wire::transcript::{Key as Pair, cache};
+use alfonso_core::wire::transcript::Key as Pair;
 use serde_json::json;
 
 use super::sends::next_id;
@@ -19,27 +19,24 @@ fn pair() -> Pair {
     ("broca".into(), "quick-session-chat".into())
 }
 
-/// The page reads `recorder` carried since last asked, by their params.
-fn page_reads(recorder: &Recorder) -> Vec<Value> {
+/// The watches of a chat's list that `recorder` carried since last asked, by
+/// their params.
+fn lists_opened(recorder: &Recorder) -> Vec<Value> {
     recorder
         .take_captured()
         .into_iter()
-        .filter(|got| got.kind == Kind::Call)
         .map(|got| serde_json::from_slice::<Value>(&got.body).unwrap())
-        .filter(|body| body["method"] == "session.transcript_page")
+        .filter(|body| body["method"] == "session.chat_watch")
         .map(|body| body["params"].clone())
         .collect()
 }
 
-/// The ordinary chat of `pair()`, saying `words`, in the ordinary store.
+/// Holds the ordinary chat of `pair()`, as the recorded page has it.
 pub(in super::super) fn ordinary(rig: &mut Rig) {
+    let page = recorded_page(Runner::ModelRunner, |_| {});
     rig.rt.update(|s, _| {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
-        let frame = std::fs::read(path).unwrap();
-        let page = alfonso_core::wire::transcript::page(&frame).unwrap();
-        crate::shown::ShownBy::quiet(&mut s.data.transcripts)
-            .apply_test(&pair(), alfonso_core::wire::transcript::Update::Page(page));
+        let list = alfonso_chat::list::sample::Sample::of_page(&page);
+        s.data.hold_chat_list(&pair(), &list);
     });
 }
 
@@ -77,32 +74,28 @@ fn two_computers_with_one_pair_and_an_ordinary_chat_stay_apart_and_after_a_resta
     assert_eq!((studio.pair(), desk.pair()), (pair(), pair()));
     assert_ne!(studio, desk);
     rig.until("both chats read", |rig| {
-        let chats = &rig.host().chats;
-        [&studio, &desk].iter().all(|chat| {
-            chats
-                .transcripts
-                .of(chat)
-                .is_some_and(|transcript| !transcript.messages.is_empty())
-        })
+        [&studio, &desk].iter().all(|chat| held(rig, chat) > 0)
     });
     // Each read over its own computer's link alone.
     for recorder in [&a, &b] {
-        let reads = page_reads(recorder);
+        let reads = lists_opened(recorder);
         assert_eq!(reads.len(), 1, "one read over each link");
         assert_eq!(
             (&reads[0]["harness"], &reads[0]["session"]),
             (&json!("broca"), &json!("quick-session-chat"))
         );
     }
-    // Each is drawn from its own subject; the ordinary chat's key holds
-    // neither.
+    // Each is drawn from its own subject and held under a name of its own.
     let subjects = [
         crate::chat::subject::Subject::quick(&studio),
         crate::chat::subject::Subject::quick(&desk),
     ];
     assert_ne!(subjects[0].key(), subjects[1].key());
-    for subject in &subjects {
-        assert!(rig.rt.state.held_chat(subject.key()).is_some());
+    let names = [studio.listed(), desk.listed(), pair()];
+    let once: std::collections::HashSet<_> = names.iter().collect();
+    assert_eq!(once.len(), 3);
+    for name in &names {
+        assert!(rig.rt.state.data.held_chat_list(name).is_some(), "{name:?}");
     }
     assert!(
         rig.rt
@@ -142,33 +135,6 @@ fn two_computers_with_one_pair_and_an_ordinary_chat_stay_apart_and_after_a_resta
         Some("to Desk")
     );
 
-    // Each is saved under a name of its own in the quick chats' folder,
-    // never under the ordinary chat's name, which is its pinned digest. A
-    // chat whose wake records the recording can't answer is kept out of the
-    // cache for this run, so the folder may hold fewer than two.
-    rig.rt.update(|s, _| chats::save(s));
-    let mut ordinary = alfonso_core::wire::transcript::Transcripts::default();
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
-    let page = alfonso_core::wire::transcript::page(&std::fs::read(path).unwrap()).unwrap();
-    ordinary.apply_test(&pair(), alfonso_core::wire::transcript::Update::Page(page));
-    let [(name, _)]: [_; 1] = cache::take_changed(&mut ordinary).try_into().unwrap();
-    assert_eq!(name, "ff6bffd06fd90885211937e4b43702fa.json");
-    let quick_names = [
-        cache::quick_file_name(&studio),
-        cache::quick_file_name(&desk),
-    ];
-    assert_ne!(quick_names[0], quick_names[1]);
-    assert!(!quick_names.contains(&name));
-    let folder = cache::quick_dir(rig.interaction_cache().unwrap());
-    for entry in std::fs::read_dir(&folder).unwrap() {
-        let saved = entry.unwrap().file_name().to_string_lossy().into_owned();
-        assert!(
-            quick_names.contains(&saved),
-            "{saved} in the quick chats' folder"
-        );
-    }
-
     // The app starts again: no words, nothing pressed for and no route
     // comes back, nothing is sent again, and each chat is read again only
     // over its owner's link as it stands now.
@@ -177,7 +143,6 @@ fn two_computers_with_one_pair_and_an_ordinary_chat_stay_apart_and_after_a_resta
         let w2 = s.windows.id(Some("w2")).unwrap();
         crate::source::quick_sessions::area::leave(s, w2);
         s.data.quick_sessions.chats = Chats::default();
-        chats::restore(s);
     });
     let quick = &rig.host().chats;
     assert!(quick.draft(1, &studio).is_none() && quick.draft(w2, &desk).is_none());
@@ -198,8 +163,8 @@ fn two_computers_with_one_pair_and_an_ordinary_chat_stay_apart_and_after_a_resta
     rig.until("Studio's chat followed again", |rig| {
         rig.host().chats.held_route(&studio).is_some()
     });
-    assert_eq!(page_reads(&a).len(), 1);
-    assert!(page_reads(&b).is_empty());
+    assert_eq!(lists_opened(&a).len(), 1);
+    assert!(lists_opened(&b).is_empty());
 }
 
 /// Studio's link goes: the chat is away, keeps its last copy and its words,
@@ -254,7 +219,7 @@ fn check_again_reads_a_chat_whose_own_read_could_not_reach_it() {
         "Check again wrote"
     );
     assert!(carried.iter().any(|got| {
-        serde_json::from_slice::<Value>(&got.body).unwrap()["method"] == "session.transcript_page"
+        serde_json::from_slice::<Value>(&got.body).unwrap()["method"] == "session.chat_watch"
     }));
 }
 
@@ -315,7 +280,7 @@ fn an_unverified_persona_save_never_locks_an_existing_sessions_send_or_stop() {
     until_accepted(&mut rig, &chat, "the message accepted");
     assert_eq!(writes(&a).len(), 1, "an unverified save locked Send");
 
-    running(&mut rig, &chat, "run-quick");
+    running(&mut rig, &a, &chat, "run-quick");
     rig.until("Stop offered", |rig| {
         element(&rig.rt, crate::source::quick_sessions::chats::stop::STOP).is_some()
     });

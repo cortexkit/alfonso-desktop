@@ -486,7 +486,8 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
         ]
     );
     let offers: Vec<CatalogOp> = CatalogOp::details_offers().collect();
-    assert_eq!(offers.len(), DETAILS_OFFERS.len() + 6);
+    // With reading and revoking a paired computer's email permissions.
+    assert_eq!(offers.len(), DETAILS_OFFERS.len() + 2);
     let kinds = PLACEMENT
         .into_iter()
         .chain(FOLDER_APPROVALS)

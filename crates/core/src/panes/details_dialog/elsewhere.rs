@@ -3,16 +3,18 @@
 //! and avatar come from the hub, as for any Alfonso. Each row's change is
 //! either sent from here or left to that computer, as [`taker`] says.
 
+use std::borrow::Cow;
+
 use crate::wire::{Op, Reach};
 
 /// The holding computer, when its place gives it no name.
 pub const ANOTHER_COMPUTER: &str = "another computer";
 
 /// The computer that holds the details' Alfonso, when that isn't this one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Away<'a> {
-    /// The name the Alfonso's place gives that computer, when it gives one.
-    holder: Option<&'a str>,
+    /// What that computer is called, when anything names it.
+    holder: Option<Cow<'a, str>>,
     /// That computer's link hasn't answered yet, so nothing can be read
     /// from it or sent to it.
     pub waiting: bool,
@@ -21,18 +23,34 @@ pub struct Away<'a> {
 impl<'a> Away<'a> {
     pub fn new(holder: Option<&'a str>, waiting: bool) -> Self {
         Self {
-            holder: holder.filter(|name| !name.trim().is_empty()),
+            holder: holder
+                .filter(|name| !name.trim().is_empty())
+                .map(Cow::Borrowed),
+            waiting,
+        }
+    }
+
+    /// The same with a name of its own.
+    pub fn named(holder: Option<String>, waiting: bool) -> Self {
+        Self {
+            holder: holder.map(Cow::Owned),
             waiting,
         }
     }
 
     /// The holding computer's name, or "another computer".
-    pub fn computer(&self) -> &'a str {
-        self.holder.unwrap_or(ANOTHER_COMPUTER)
+    pub fn computer(&self) -> &str {
+        self.holder.as_deref().unwrap_or(ANOTHER_COMPUTER)
+    }
+
+    /// Whether a change for it waits until that computer answers again.
+    pub fn waiting(&self) -> bool {
+        self.waiting
     }
 }
 
-/// The note at the top of the details.
+/// What stands in the place of the setup while nobody knows whether approvals
+/// are set up.
 pub fn note(name: &str, away: &Away<'_>) -> String {
     let computer = away.computer();
     format!(
@@ -68,7 +86,6 @@ pub enum Change {
     Avatar,
     Purpose,
     Persona,
-    MadeOf,
     Harness,
     /// Whom it reports to, which the Place row's Change… changes.
     ReportsTo,
@@ -104,7 +121,7 @@ pub fn taker(change: Change) -> Taker {
         Change::Rename | Change::Avatar => Taker::Hub,
         // Prefrontal serves these to a paired app; the check that confirms
         // a new head runs on the computer that holds the Alfonso.
-        Change::MadeOf | Change::Harness | Change::ReportsTo => Taker::Pairing,
+        Change::Harness | Change::ReportsTo => Taker::Pairing,
         // For a paired holder these follow its offers instead
         // (`remote_actions::Action::ChangePurpose` and `ChangePersona`):
         // this line is what the row says once that computer is known not
@@ -173,21 +190,21 @@ pub fn folders(away: &Away<'_>) -> String {
 /// in place of its flows while the pairing doesn't offer the holding
 /// computer's list of them: what a read it doesn't share says.
 pub fn flows(away: &Away<'_>) -> String {
-    crate::wire::not_shared(away.holder)
+    crate::wire::not_shared(away.holder.as_deref())
 }
 
 /// Under the Place row's tree, before a press on Change…: the check that
 /// confirms a new head is passed on the holding computer.
 pub fn confirm_there(away: &Away<'_>) -> String {
     format!(
-        "A change of whom it reports to is confirmed on {}, not on this computer.",
+        "For a change of whom it reports to, you verify it\u{2019}s you on {}, not on this computer.",
         away.computer()
     )
 }
 
 /// What the Place row says while a change waits for that check.
 pub fn confirming(away: &Away<'_>) -> String {
-    format!("Confirm on {} to continue.", away.computer())
+    format!("Verify it\u{2019}s you on {} to continue.", away.computer())
 }
 
 /// Where one of the details' calls about an Alfonso on another computer
@@ -222,6 +239,7 @@ pub fn route(op: Op) -> Route {
         | Op::CoreSessionList
         | Op::CoreSessionWatch
         | Op::CoreSessionDelete
+        | Op::CoreSessionSetModel
         | Op::CoreSessionPersonas
         | Op::CoreSessionSetPersonas => Route::Nowhere,
         // An Alfonso's purpose and persona, and the personas it may take,
@@ -234,6 +252,7 @@ pub fn route(op: Op) -> Route {
         // A private persona is kept on the computer whose editor the person
         // opened, never on the computer holding the Alfonso Details shows.
         Op::CorePersonaList
+        | Op::CorePersonaListWatch
         | Op::CorePersonaRead
         | Op::CorePersonaRequestStatus
         | Op::CorePersonaSave
@@ -279,10 +298,20 @@ pub fn route(op: Op) -> Route {
         // The Permissions page asks every computer for its own answers, and
         // the question before a deletion names the computer.
         Op::ConsentHistory | Op::ConsentHistoryDelete => Route::Nowhere,
+        // The Flows page names the computer whose automations it reads and
+        // changes; Details sends none of these by the Fonso it shows.
+        Op::BasalFlowOverview
+        | Op::BasalFlowOverviewWatch
+        | Op::BasalFlowDetails
+        | Op::BasalFlowUninstall
+        | Op::BasalFlowDisable
+        | Op::BasalFlowEnable
+        | Op::BasalFlowTemplates => Route::Nowhere,
         // A Catalog review names the computer it approves on; Details
         // never sends one to the computer that holds the Alfonso.
         Op::CatalogReviewPrepare
         | Op::CatalogReviewGet
+        | Op::CatalogReviewPickedGrants
         | Op::CatalogReviewSource
         | Op::CatalogReviewCompare
         | Op::CatalogReviewApply

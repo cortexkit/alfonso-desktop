@@ -551,6 +551,11 @@ pub struct FlowAccess {
 pub struct Growth {
     pub kind: String,
     pub item: String,
+    /// What the operation does, in the words of the service it belongs to.
+    /// Automations adds it to an operation's entry, and only for an app that
+    /// says that it reads it.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 fn read_access<'de, D: Deserializer<'de>>(input: D) -> Result<Option<FlowAccess>, D::Error> {
@@ -563,7 +568,7 @@ fn read_access<'de, D: Deserializer<'de>>(input: D) -> Result<Option<FlowAccess>
         || access
             .growth
             .iter()
-            .any(|g| empty(&g.kind) || empty(&g.item))
+            .any(|g| empty(&g.kind) || empty(&g.item) || g.text.as_deref().is_some_and(empty))
     {
         return Err(serde::de::Error::custom(
             "inconsistent automation access comparison",

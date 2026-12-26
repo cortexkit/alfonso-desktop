@@ -2,9 +2,9 @@
 //! The daemon owns the check and its schedule. A request to refresh can
 //! return the previous report while the next check runs.
 
-use subc_control::{UpdatesStatus, UpgradeCheckIndexState, UpgradeCheckReport};
+use subc_control::{UpdatesStatus, UpgradeCheckIndexState, UpgradeCheckReason, UpgradeCheckReport};
 
-use crate::setup::upgrade::RunState;
+use crate::setup::upgrade::{RECOVERY_NEEDED, RunState};
 
 mod feed;
 pub use feed::{Check, Feed, Report};
@@ -16,6 +16,13 @@ pub use feed::{Check, Feed, Report};
 pub enum Reading<'a> {
     Checking,
     Unavailable,
+    /// The check itself says why it found nothing out, such as that the list
+    /// of updates couldn't be reached.
+    Failed(&'a UpgradeCheckReason),
+    /// The last update or setup was cut off, by a power cut for example. No
+    /// check can say what is new until it is finished. The words are `ck`'s,
+    /// and say what helps.
+    CutOff(&'a str),
     Checked(&'a UpgradeCheckReport),
 }
 
@@ -28,6 +35,16 @@ impl<'a> From<&'a UpdatesStatus> for Reading<'a> {
                 Self::Unavailable
             };
         };
+        if let Some(reason) = &report.index.reason
+            && reason.code == RECOVERY_NEEDED
+        {
+            return Self::CutOff(&reason.message);
+        }
+        if report.index.state != UpgradeCheckIndexState::Ok
+            && let Some(reason) = &report.index.reason
+        {
+            return Self::Failed(reason);
+        }
         let digest = report.plan_digest.as_deref().is_some_and(|s| {
             s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
         });
@@ -81,6 +98,14 @@ mod tests {
         serde_json::from_slice(bytes).unwrap()
     }
 
+    /// The code of the reason that a failed check gives.
+    fn failure(status: &UpdatesStatus) -> &str {
+        match Reading::from(status) {
+            Reading::Failed(reason) => &reason.code,
+            other => panic!("a failed check, not {other:?}"),
+        }
+    }
+
     #[test]
     fn first_check_refresh_lag_and_reopening_use_whole_snapshots() {
         let initial: UpdatesStatusReply =
@@ -117,17 +142,13 @@ mod tests {
         for i in [3, 4] {
             let status = snapshot(i);
             assert_eq!(status.report.as_ref(), Some(&stale));
-            assert_eq!(Reading::from(&status), Reading::Unavailable);
+            assert_eq!(failure(&status), "index_stale");
         }
         assert_eq!(frames[5]["type"], "ERROR");
         assert_eq!(frames[5]["body"]["code"], UPDATES_WATCH_LAGGED);
         assert_ne!(frames[5]["correlation_id"], frames[6]["correlation_id"]);
         let reopened = snapshot(6);
-        assert_eq!(Reading::from(&reopened), Reading::Unavailable);
-        assert_eq!(
-            reopened.report.unwrap().index.reason.unwrap().code,
-            "ck_missing"
-        );
+        assert_eq!(failure(&reopened), "ck_missing");
     }
 
     #[test]
@@ -172,7 +193,7 @@ mod tests {
             fixture_bytes!("updates-v1/ck-index-stale.json").as_slice(),
         ] {
             let reply = UpdatesStatus::new(Some(report(file)), false);
-            assert_eq!(Reading::from(&reply), Reading::Unavailable);
+            assert!(matches!(Reading::from(&reply), Reading::Failed(_)));
             assert!(!Reading::from(&reply).up_to_date());
         }
         let original = current.report.clone().unwrap();
@@ -191,6 +212,21 @@ mod tests {
             current.report = Some(changed);
             assert!(!Reading::from(&current).up_to_date(), "{change}");
         }
+    }
+
+    /// The check after an update was cut off can say nothing about updates,
+    /// but it does say what helps.
+    #[test]
+    fn a_cut_off_update_is_told_from_a_check_that_failed() {
+        let cut_off = report(fixture_bytes!(
+            "ck-upgrade-run-v1/check-recovery-needed.json"
+        ));
+        let status = UpdatesStatus::new(Some(cut_off.clone()), false);
+        assert_eq!(
+            Reading::from(&status),
+            Reading::CutOff(&cut_off.index.reason.as_ref().unwrap().message)
+        );
+        assert!(!Reading::from(&status).up_to_date());
     }
 
     #[test]

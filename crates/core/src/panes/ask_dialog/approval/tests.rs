@@ -75,6 +75,19 @@ fn afts_secret_cards_keep_their_field_and_their_durations() {
 }
 
 #[test]
+fn an_answers_number_is_its_place_from_the_top_of_the_card() {
+    let ask = tests_approval(&app_control_card());
+    let drawn = [false, true].map(|danger| choices(&ask, danger, false).map(|(index, _)| index));
+    let drawn: Vec<_> = drawn.into_iter().flatten().collect();
+    assert_ne!(drawn, [0, 1, 2], "the card lists its folded choice last");
+    for (place, index) in drawn.into_iter().enumerate() {
+        assert_eq!(place_of(&ask, index), place);
+        assert_eq!(at_place(&ask, place), index);
+    }
+    assert_eq!(at_place(&ask, 8), 8, "a number no answer has");
+}
+
+#[test]
 fn a_folded_dangerous_choice_cannot_answer_even_if_it_was_readied() {
     let ask = tests_approval(&app_control_card());
     let (index, _) = choices(&ask, true, false).next().unwrap();

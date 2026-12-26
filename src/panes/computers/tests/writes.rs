@@ -10,6 +10,7 @@ use serde_json::json;
 use subc_client_rs::CallError;
 
 use super::*;
+use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::source::computer_actions::{Calls, Subscriptions, TestSubscription};
 
 mod app_pairing;
@@ -178,7 +179,7 @@ fn key(rt: &mut Runtime<App>, letter: &str) {
 }
 
 fn hit(rt: &mut Runtime<App>, label: &str) {
-    let at = labelled(rt, label).unwrap_or_else(|| panic!("missing button {label}"));
+    let at = offered(rt, label).unwrap_or_else(|| panic!("missing button {label}"));
     click(rt, at);
     settle(rt, 2);
 }
@@ -241,7 +242,7 @@ fn sharing_passes_the_gate_and_sends_once_by_button_or_number() {
             share.needs_review = needs_review;
         });
         settle(&mut rt, 2);
-        assert!(labelled(&rt, words).is_some());
+        assert!(offered(&rt, words).is_some());
         key(&mut rt, "1");
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&calls.0.borrow().last().unwrap().1)
@@ -302,9 +303,9 @@ fn computers_number_key_reaches_the_gate_only_with_its_row_open() {
     rt.update(|s, _| s.windows.first_mut().gate.look_only());
     crate::gate::take_attempted();
     press(&mut rt, Key::Down);
-    assert!(labelled(&rt, "Turn on").is_none());
+    assert!(offered(&rt, "Turn on").is_none());
     press(&mut rt, Key::Enter);
-    assert!(labelled(&rt, "Turn on").is_some());
+    assert!(offered(&rt, "Turn on").is_some());
     assert!(top_of(&rt, "Add phones to Test station").is_some());
     key(&mut rt, "1");
     let attempts = crate::gate::take_attempted();
@@ -312,7 +313,7 @@ fn computers_number_key_reaches_the_gate_only_with_its_row_open() {
     assert_eq!(attempts[0].kind, "callosum.sharing_set");
     assert_eq!(attempts[0].target, format!("{COMPUTER}/vault-test/testing"));
     press(&mut rt, Key::Left);
-    assert!(labelled(&rt, "Turn on").is_none());
+    assert!(offered(&rt, "Turn on").is_none());
     key(&mut rt, "1");
     assert!(
         crate::gate::take_attempted().is_empty(),
@@ -405,7 +406,7 @@ fn pairing_matches_on_two_presses_but_decline_and_cancel_each_send_once() {
                 assert_eq!(calls.ops().len(), 3, "one press confirmed the codes");
                 assert!(labelled(&rt, "Press again: they match").is_some());
                 key(&mut rt, "m");
-                assert!(top_of(&rt, "Confirm on the system prompt if one appears.").is_some());
+                assert!(top_of(&rt, "Verify it\u{2019}s you if this computer asks.").is_some());
                 assert_eq!(calls.0.borrow()[3].2, Some(SYSTEM_DEADLINE));
             }
             "decline" => hit(&mut rt, "They don’t match"),
@@ -415,6 +416,73 @@ fn pairing_matches_on_two_presses_but_decline_and_cancel_each_send_once() {
         assert_eq!(calls.ops().len(), 4);
         calls.expect(3, op, body);
     }
+}
+
+/// The first window's poll looks at the readied button of every window. The
+/// clock of a window opened later is far behind its own, and the button must
+/// stay readied there for the second press.
+#[test]
+fn they_match_stays_readied_in_a_window_opened_later() {
+    let (mut rt, b) = two_windows();
+    let calls = CallsSeen::default();
+    let seen = calls.clone();
+    rt.update(move |s, _| {
+        readings(s);
+        s.computer_call = Some(seen.calls(|op| match op {
+            Op::CallosumRemotePairingConfirm => None,
+            op => answer(op),
+        }));
+    });
+    let now = rt.state.model.now;
+    watch(&mut rt, &calls, vec![code(ATTEMPT, "019 872", now)], false);
+    rt.frame(30.);
+    in_window(&mut rt, &b, |s, tx| {
+        s.open_view_keyed(crate::views::COMPUTERS_PLACE, tx);
+    });
+    let panes = rt.state.view_of(Some(b.as_str())).root.panes();
+    let (pane, _) = panes
+        .into_iter()
+        .find(|(_, component)| *component == Component::Computers)
+        .expect("the second window shows Computers");
+    rt.with_window(&b, |window| {
+        window.window_focus(true);
+        // Coming to the front starts the gate's wait over, so this is after.
+        window.update(move |s, tx| {
+            *s.windows.get_mut(tx.window_key()).gate = Gate::settled(crate::gate::now(s));
+            tx.focus(pane_key(pane), false);
+        });
+        settle(window, 4);
+        press(window, Key::Down);
+        press(window, Key::Right);
+        open_app(window);
+        // By key, so that it doesn't matter where in this window the button is.
+        assert!(offered(window, "They match").is_some(), "no code came");
+        key(window, "m");
+        settle(window, 1);
+        let armed = window.state.panes.computers.match_armed;
+        assert!(
+            labelled(window, "Press again: they match").is_some(),
+            "one press readies it; readied until {armed:?}"
+        );
+    })
+    .expect("the second window is open");
+
+    // The first window's poll.
+    settle(&mut rt, 3);
+    rt.with_window(&b, |window| {
+        settle(window, 1);
+        assert!(
+            labelled(window, "Press again: they match").is_some(),
+            "the first window let it go"
+        );
+        key(window, "m");
+    })
+    .expect("the second window is open");
+    let ops = calls.ops();
+    let confirms = ops
+        .iter()
+        .filter(|op| **op == Op::CallosumRemotePairingConfirm);
+    assert_eq!(confirms.count(), 1, "the second press confirms: {ops:?}");
 }
 
 #[test]
@@ -549,7 +617,7 @@ fn check_again_with_a_known_id_ignores_other_attempts() {
 }
 
 fn pointer_down(rt: &mut Runtime<App>, label: &str) -> (f32, f32) {
-    let [x, y, w, h] = labelled(rt, label).unwrap_or_else(|| panic!("missing hold {label}"));
+    let [x, y, w, h] = offered(rt, label).unwrap_or_else(|| panic!("missing hold {label}"));
     let (x, y) = (x + w / 2., y + h / 2.);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -612,13 +680,13 @@ fn permission_on_needs_a_full_physical_hold_and_shows_the_system_prompt_wait() {
     assert!(rt.state.windows.first().holds.is_holding());
     wait(&mut rt, 1.49);
     assert!(calls.ops().is_empty(), "a hold sent before 1.5 seconds");
-    assert!(labelled(&rt, "Keep holding…").is_some());
+    assert!(offered(&rt, "Keep holding…").is_some());
     wait(&mut rt, 0.15);
     assert_eq!(calls.ops(), [Op::CallosumRemotePairingPermissionSet]);
     calls.expect(0, Op::CallosumRemotePairingPermissionSet, br#"{"method":"callosum.remote_pairing_permission_set","params":{"app":true,"fingerprint":"cccccccccccccccccccccccccccccccc","phone":true}}"#);
     assert_eq!(calls.0.borrow()[0].2, Some(SYSTEM_DEADLINE));
-    assert!(labelled(&rt, "Changing…").is_some());
-    assert!(top_of(&rt, "Confirm on the system prompt if one appears.").is_some());
+    assert!(offered(&rt, "Changing…").is_some());
+    assert!(top_of(&rt, "Verify it\u{2019}s you if this computer asks.").is_some());
     pointer_up(&mut rt, at);
     assert_eq!(calls.ops().len(), 1);
 }
@@ -652,7 +720,7 @@ fn vault_access_requires_the_full_hold_by_pointer_and_v() {
         assert_eq!(calls.ops(), [Op::CallosumVaultHoldClear]);
         calls.expect(0, Op::CallosumVaultHoldClear, br#"{"method":"callosum.vault_hold_clear","params":{"clear":true,"fingerprint":"ffffffffffffffffffffffffffffffff"}}"#);
         assert_eq!(calls.0.borrow()[0].2, Some(SYSTEM_DEADLINE));
-        assert!(top_of(&rt, "Confirm on the system prompt if one appears.").is_some());
+        assert!(top_of(&rt, "Verify it\u{2019}s you if this computer asks.").is_some());
         if let Some(at) = at {
             pointer_up(&mut rt, at);
         } else {
@@ -675,7 +743,13 @@ fn refusal_and_hourly_limit_show_on_their_card_and_never_resend() {
         _ => answer(op),
     });
     hit(&mut rt, "Turn off");
-    assert!(top_of(&rt, "Not changed: the confirmation was cancelled.").is_some());
+    assert!(
+        top_of(
+            &rt,
+            "Not changed: verifying it\u{2019}s you didn\u{2019}t complete."
+        )
+        .is_some()
+    );
     let failed = serde_json::to_vec(&json!({"state":"failed", "attempt_id":ATTEMPT, "reason":"fed_pairing_busy", "retry_after_s":1800})).unwrap();
     watch(&mut rt, &calls, vec![failed], true);
     open_app(&mut rt);
@@ -881,7 +955,7 @@ fn unpair_readied_for_a_computer_that_left_sends_nothing() {
 fn a_sharing_switch_after_the_share_turned_on_turns_it_off() {
     let calls = CallsSeen::default();
     let mut rt = window(&calls, answer);
-    let button = labelled(&rt, "Turn on").expect("the share is off");
+    let button = offered(&rt, "Turn on").expect("the share is off");
     let mut devices = devices_at_start(&rt);
     devices[0].shares.as_mut().unwrap()[0].enabled = true;
     change_under(&mut rt, |s| devices_now(s, devices));
@@ -912,7 +986,7 @@ fn permission_switches_after_the_classes_changed_act_on_the_switch_shown() {
         &format!("computers-{pane}-permit-{COMPUTER}-Desktop app"),
     )
     .unwrap();
-    assert!(labelled(&rt, "Turn off").is_some_and(|at| at == app));
+    assert!(offered(&rt, "Turn off").is_some_and(|at| at == app));
     // Phones may now add devices here and apps may not.
     let mut devices = devices_at_start(&rt);
     devices[0].remote_pairing.as_mut().unwrap().confirm_classes = vec!["phone".into()];
@@ -982,7 +1056,7 @@ fn a_permission_hold_after_the_classes_changed_turns_on_the_class_shown() {
 fn a_vault_hold_after_the_phone_under_it_changed_clears_the_phone_shown() {
     let calls = CallsSeen::default();
     let mut rt = window(&calls, |_| None);
-    let at = labelled(&rt, "Hold to allow vault use").unwrap();
+    let at = offered(&rt, "Hold to allow vault use").unwrap();
     let mut devices = devices_at_start(&rt);
     devices[1].fingerprint = APP.into();
     devices[1].name = Some("Spare handset".into());

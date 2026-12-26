@@ -1,10 +1,9 @@
-use alfonso_core::wire::transcript::{Part, exact_message, page};
+use alfonso_core::wire::transcript::{Part, exact_message, page_messages};
 
 fn replay(short: &[u8], full: &[u8], bytes: u64, failed: bool) {
-    let rows = page(short).unwrap();
-    assert!(rows.unreadable.is_empty());
-    assert_eq!(rows.messages.len(), 4);
-    let row = &rows.messages[1];
+    let rows = page_messages(short);
+    assert_eq!(rows.len(), 4);
+    let row = &rows[1];
     let [
         Part::Tool {
             tool,
@@ -67,10 +66,9 @@ fn shortened_text_is_not_a_failure() {
 /// reach the app byte for byte, still read as a call that succeeded, with the
 /// byte count measuring that text.
 fn replay_own_line(short: &[u8], full: &[u8], kept: &str, note: &str) {
-    let rows = page(short).unwrap();
-    assert!(rows.unreadable.is_empty());
-    assert_eq!(rows.messages.len(), 4);
-    let row = &rows.messages[1];
+    let rows = page_messages(short);
+    assert_eq!(rows.len(), 4);
+    let row = &rows[1];
     assert_eq!(row.ordinal, Some(2));
     let [
         Part::Tool {

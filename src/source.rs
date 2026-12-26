@@ -20,14 +20,13 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use alfonso_chat::refusals::Refusals;
 use alfonso_core::artifacts_list::SeenReviews;
-use alfonso_core::live::{self, Sources};
 use alfonso_core::live_context::Runners;
-use alfonso_core::model::Model;
 use alfonso_core::model::ThreadEntry;
 use alfonso_core::step_log::ExactReads;
 use alfonso_core::wire::artifacts::Artifacts;
-use alfonso_core::wire::ask_calls::{self, AskCalls, Filed};
+use alfonso_core::wire::ask_calls::AskCalls;
 use alfonso_core::wire::asks::{self, Asks, PhotoSend, Refused};
 use alfonso_core::wire::avatars::Genomes;
 use alfonso_core::wire::bindings::{Bindings, ComputerBindings};
@@ -53,20 +52,21 @@ use alfonso_core::wire::sessions::Sessions;
 use alfonso_core::wire::steps::{Steps, history};
 use alfonso_core::wire::stop::Stop;
 use alfonso_core::wire::summarizer::Summarizers;
-use alfonso_core::wire::transcript::{self, Key, Readable, StopFailed, Transcripts};
+use alfonso_core::wire::transcript::{self, Key, Readable, StopFailed};
 use alfonso_core::wire::updates;
 use alfonso_core::wire::user_notices::{self, Action as NoticeAction, Notices};
 use alfonso_core::wire::vault_answer::{Stopped, VaultAnswer};
-use alfonso_core::wire::{Link, Op, connect_daemon, learn_prefrontal, no_daemon};
+use alfonso_core::wire::{Link, Op, connect_daemon, no_daemon};
 use alfonso_core::wire::{REOPEN_AFTER, snapshot};
-use alfonso_core::wire::{notices, wake};
 use rune::Waker;
 use subc_client_rs::{CallError, CatalogList, ConsumerError, SubcConsumer};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::shown::{Shown, ShownBy};
-use crate::snapshot_writer::{Queued, before_a_send};
+use crate::snapshot_writer::{BEFORE_A_SEND, Queued, before_a_send};
+
+pub(crate) use built_model::{Built, model};
 
 pub(crate) mod account_login;
 pub(crate) mod account_reads;
@@ -80,16 +80,26 @@ pub(crate) mod archive;
 pub(crate) mod archive_fleet;
 pub(crate) mod artifact_reads;
 pub(crate) mod backup;
+mod built_model;
 pub(crate) mod cache_history;
 pub(crate) mod cache_reads;
 pub(crate) mod call_dialog;
 pub(crate) mod call_words;
 pub(crate) mod catalog_reads;
 pub(crate) mod chat_files;
+#[allow(
+    dead_code,
+    reason = "No pane draws from a chat's one list yet, so nothing outside the tests shows one"
+)]
+pub(crate) mod chat_list;
+pub(crate) mod chat_messages;
+pub(crate) mod chat_outbox;
+pub(crate) mod chat_stands;
 #[cfg_attr(test, allow(dead_code))]
 mod ck;
 pub(crate) mod command_reads;
 pub(crate) mod computer_actions;
+pub(crate) mod computer_ids;
 pub(crate) mod computer_lists;
 pub(crate) mod computer_pairing;
 pub(crate) mod computer_reads;
@@ -112,7 +122,9 @@ mod feeds;
 pub(crate) mod flow_reads;
 mod gate_names;
 pub(crate) mod harness_programs;
+pub(crate) mod hire_follows;
 pub(crate) mod import049;
+pub(crate) mod link_origin;
 pub(crate) mod links;
 pub(crate) mod magic_context;
 pub(crate) mod main_computer;
@@ -120,6 +132,7 @@ mod map_reads;
 pub(crate) mod media_approvals;
 pub(crate) mod model_name_reads;
 mod module_catalog;
+pub(crate) mod moved_away;
 pub(crate) mod one_step;
 mod owner_lookups;
 pub(crate) mod paired_plans;
@@ -163,8 +176,10 @@ pub(crate) mod status_page;
 mod subjects;
 #[cfg(all(test, tests_in = "source"))]
 mod tests;
+pub(crate) mod unfinished;
 pub(crate) mod update;
 pub(crate) mod voice;
+pub(crate) mod waited_out;
 pub(crate) mod work_reads;
 pub(crate) mod work_row_reads;
 
@@ -197,6 +212,8 @@ pub struct Data {
     pub residences: ShownBy<String, Residences>,
     /// Lets sample screenshots show chat start notices before the app offers them.
     pub(crate) sample_chat_start: Shown<bool>,
+    /// Lets command and summarizer scenes show features not yet offered in live windows.
+    pub(crate) sample_context_commands: Shown<bool>,
     pub(crate) dnd_refused: ShownBy<String, HashMap<String, Vec<alfonso_core::dnd::Refused>>>,
     #[cfg(test)]
     pub(crate) dnd_calls: Option<agent_dialogs::Calls>,
@@ -211,6 +228,9 @@ pub struct Data {
     pub(crate) remote_steps: Shown<cache_history::Feeds>,
     cache_notices: ShownBy<String, HashMap<String, String>>,
     cache_history_answers: Vec<cache_history::Answer>,
+    /// The Alfonsos whose newest stored steps couldn't be read, and when each
+    /// goes again.
+    cache_history_again: alfonso_core::wire::ask_again::AskAgain<String, std::time::Instant>,
     #[cfg(test)]
     pub(crate) cache_history_calls: Option<cache_history::Calls>,
     pub quotas: Shown<Quotas>,
@@ -228,6 +248,24 @@ pub struct Data {
     pub(crate) review_moves: Shown<review_moves::ReviewMoves>,
     /// The account list and the inventory of this computer's paired devices.
     pub computers: Shown<alfonso_core::wire::computers::Computers>,
+    /// What each computer was called at the last look, in a cell of its own:
+    /// nearly every pane names a computer, and only a name that changes may
+    /// have them all drawn again, not each read of the list. Read
+    /// [`Data::computer_names`] instead.
+    computer_names: Shown<alfonso_core::computer_labels::Names>,
+    /// Whether this computer is paired with another of the person's, for what
+    /// a page draws: [`Data::links`] itself marks no pane.
+    pub(crate) has_paired: Shown<bool>,
+    computer_id_reads: computer_ids::Driver,
+    /// The Fonsos that live on another computer whose chat can't be reached
+    /// from here, as the last poll found them ([`moved_away`]).
+    moved_away: ShownBy<String, HashMap<String, moved_away::MovedAway>>,
+    /// Since when each Fonso's computer looks as if it were off, for those
+    /// that nothing in sight says it of yet.
+    moved_away_waits: HashMap<String, std::time::Instant>,
+    /// The chat each Fonso on screen had here, so that it stays there once the
+    /// Fonso lives elsewhere and no list names its session any more.
+    chats_here: HashMap<String, Key>,
     pub(crate) device_access:
         Shown<HashMap<String, alfonso_core::panes::computers::device_access::Editor>>,
     pub(crate) projects: Shown<projects::Held>,
@@ -294,6 +332,11 @@ pub struct Data {
     pub(crate) phone_code: Shown<phone_code::Held>,
     /// The overview and picked details last read from Basal, with the shared pick.
     pub flows: Shown<alfonso_core::wire::flows::Flows>,
+    /// What each paired computer gave of its own flows, by the fingerprint
+    /// of its pairing.
+    pub(crate) flows_there: ShownBy<String, flow_reads::Stores>,
+    /// What the Flows place calls the computers whose flows it lists.
+    pub(crate) flow_computers: Shown<flow_reads::Roster>,
     pub settings: Shown<alfonso_core::panes::settings::state::SettingsState>,
     settings_reads: Shown<settings_reads::Inbox>,
     pub(crate) remote_builds: Shown<settings_reads::eligibility::Read>,
@@ -346,8 +389,9 @@ pub struct Data {
     /// and the numbers that tell one dialog, request or connection from
     /// another. Only the poll reads it.
     pub(crate) media_check: Shown<spending_reads::media_check::Inbox>,
-    /// What Prefrontal has said of the chart the window has open, and its watch.
-    pub(crate) run_chart: Shown<Option<run_chart_reads::Read>>,
+    /// What Prefrontal has said of each run whose chart a window has open,
+    /// and its watch.
+    pub(crate) run_charts: Shown<run_chart_reads::Charts>,
     pub seen_reviews: Shown<SeenReviews>,
     pub rooms: Shown<alfonso_core::wire::rooms::Rooms>,
     room_feeds: ShownBy<String, room_reads::RoomFeeds>,
@@ -357,6 +401,8 @@ pub struct Data {
     pub(crate) room_list_hub: Shown<Option<rooms::shared::HubState>>,
     room_list_refresh: Shown<rooms::ListRefresh>,
     pub room_dismissals: Shown<rooms::Dismissals>,
+    /// The read positions sent, whichever window the rooms were read in.
+    pub(crate) room_marks: rooms::MarkedRead,
     pub(crate) repairing_room: Shown<Option<rooms::Room>>,
     pub seen_rooms: Shown<alfonso_core::panes::rooms::SeenRooms>,
     pub(crate) room_rows_version: Shown<u64>,
@@ -364,10 +410,9 @@ pub struct Data {
     pub room_creations: Shown<Vec<room_writes::CreationReply>>,
     pub asks: Shown<Asks>,
     pub(crate) proposal_operations: Shown<crate::panes::ask_dialog::proposal::Operations>,
-    /// The whole read of the closed ask open in the dialog, by its id, once
-    /// it lands: the ask with how it ended, `None` once prefrontal no longer
-    /// keeps it, or why it couldn't be read.
-    pub closed_ask: Shown<Option<(String, ClosedRead)>>,
+    /// The whole reads of closed asks that arrived, by id, until the poll
+    /// hands each to the dialog that asked for it.
+    pub closed_ask_reads: Shown<Vec<(String, ClosedRead)>>,
     /// What came back from the sends about asks (an answer, a question to
     /// the agent, a dismissal), waiting for the ask dialog to take them.
     pub ask_replies: Shown<Vec<AskReply>>,
@@ -402,6 +447,9 @@ pub struct Data {
     /// The list reads: the one on its way, the one owed after a revoke, and
     /// the connection they go out on.
     pub(crate) permission_reads: permission_reads::Reads,
+    /// What the Permissions page draws of the other computers. Written when
+    /// anything it shows of them changes, their lists included.
+    pub(crate) elsewhere: Shown<permission_reads::elsewhere::Elsewhere>,
     #[cfg(test)]
     pub(crate) permission_calls: Option<permission_reads::ListCalls>,
     pub details: ShownBy<String, AgentDetails>,
@@ -453,6 +501,10 @@ pub struct Data {
     /// Whether CortexKit runs on this computer while the window has no link
     /// to it, and a start the person asked for.
     pub(crate) stack: Shown<stack::Read>,
+    /// What a setup left undone on this computer, as `ck` last listed it.
+    /// Empty before it said anything too, so a page never takes that for
+    /// everything being done.
+    pub(crate) unfinished: Shown<Vec<alfonso_core::stack::Unfinished>>,
     /// What two file checks said of CortexKit on this computer, at startup
     /// and before each status read: whether `ck` and the daemon's service
     /// definition are there ([`alfonso_core::stack::hint`]). Only a hint:
@@ -475,8 +527,6 @@ pub struct Data {
     pub(crate) work_calls: Option<Vec<work_reads::Read>>,
     #[cfg(test)]
     pub(crate) context_part_calls: Option<Vec<crate::dialog::context_part::Recorded>>,
-    #[cfg(test)]
-    pub(crate) step_pages: Option<Vec<Key>>,
     pub metas: ShownBy<SessionRef, Metas>,
     /// What Magic Context's summarizer does for each session a pane shows.
     pub summarizers: ShownBy<SessionRef, Summarizers>,
@@ -490,8 +540,30 @@ pub struct Data {
     context_watch: Shown<context_reads::ContextWatches>,
     pub(crate) magic_context: Shown<crate::state::magic_context::Place>,
     magic_context_driver: magic_context::Driver,
-    /// The chats being followed, and those kept from before.
-    pub transcripts: ShownBy<Key, Transcripts>,
+    /// The chats that no app may read, as a read beside their list, or the list,
+    /// heard it.
+    pub refusals: ShownBy<Key, Refusals>,
+    /// The chats as Chat Views serves them, one list of finished entries each.
+    pub(crate) chat_lists: ShownBy<Key, chat_list::Lists>,
+    /// What every pane draws of them. A pane's rows are its own, so nothing
+    /// that is drawn reads this.
+    pub(crate) chat_drawn: alfonso_chat::list::screens::Screens,
+    /// The person's messages that their chats' lists have, and that a pane
+    /// still draws as unsent, because it doesn't show the entry yet.
+    pub(crate) chat_arrived: Vec<alfonso_core::wire::outbox::Sent>,
+    /// What reads by name said of messages, until the window takes it in.
+    chat_told: Vec<(Key, outbox::Settled, chat_outbox::Named)>,
+    chat_pauses: chat_outbox::Pauses,
+    #[cfg(test)]
+    pub(crate) told_chats: crate::chat::served::told::Chats,
+    /// Why a message that the person deleted is still in its chat, by its name.
+    pub(crate) chat_not_deleted: HashMap<String, String>,
+    /// The refused messages of other devices whose words went once more from here.
+    /// Each stays in its chat until the list says that it was taken back, and
+    /// another press in that moment must not send them twice.
+    pub(crate) chat_words_went: std::collections::HashSet<String>,
+    /// The same chats told as messages, for whoever draws no rows of them.
+    pub(crate) chat_messages: ShownBy<Key, chat_messages::Told>,
     pub(crate) model_names: Shown<alfonso_core::wire::model_names::Names>,
     model_name_reads: model_name_reads::Reads,
     /// The words of the Stats for nerds pane: its three averages, and what
@@ -502,21 +574,18 @@ pub struct Data {
     /// The speed beside the model in a chat's message box, by the computer
     /// the chat runs on and the model.
     pub(crate) chat_speeds: ShownBy<stats_reads::ChatModel, stats_reads::ChatSpeeds>,
-    pub attachment_details: Shown<alfonso_core::wire::transcript::AttachmentDetails>,
     pub catalog: Shown<alfonso_core::wire::catalog::Limits>,
     pub(crate) cache_why: Shown<alfonso_core::wire::cache_why::CacheWhy>,
     #[cfg(test)]
     pub(crate) cache_why_calls: Option<Vec<(SessionRef, Vec<u64>)>>,
     pub chat_thumbs: Shown<alfonso_core::wire::media::Thumbs>,
-    chat_file_sessions: Shown<HashSet<Key>>,
     /// The exact messages read for steps the person opened in a step log,
     /// where the page's copy of a call was shortened.
     pub exact_steps: Shown<ExactReads>,
     pub(crate) call_cache: alfonso_core::panes::call_dialog::cache::Cache,
     pub(crate) call_ahead: alfonso_core::panes::call_dialog::cache::ReadAhead,
-    /// The live watches the open calls' pages share, and the link
-    /// generation their reads belong to.
-    pub(crate) call_live: call_dialog::live::Watches,
+    /// Which link the reads of the open calls' pages belong to.
+    pub(crate) call_link: call_dialog::CallLink,
     /// What the chats' stretch lines in sight read of their calls' views
     /// and records ([`call_words`]).
     pub(crate) call_words: call_words::CallWords,
@@ -535,20 +604,25 @@ pub struct Data {
     /// The messages the person sent from this window that their chats
     /// don't hold yet, and how far each got.
     pub outbox: Shown<Outbox>,
+    /// Messages that are about to leave a second time, under an id the drafts
+    /// file has to hold first. Each is told what to wait for once a window has
+    /// saved ([`crate::state::App::say_goes_again_kept`]).
+    pub(crate) goes_again: Vec<tokio::sync::oneshot::Sender<Option<Queued>>>,
     /// The stop the person last asked for in each chat, and how far it got.
     pub stops: Shown<HashMap<Key, Stop>>,
-    /// The chats whose facts must be read again: a stop named a run that
-    /// was no longer the one running, so what this app holds of the chat's
-    /// run is old.
-    facts_due: Shown<Vec<Key>>,
     /// Which computer each Alfonso is read from: this one, a paired one, or
     /// one whose link has not answered yet.
     pub(crate) bindings: ShownBy<String, Bindings>,
+    /// Those whose computer's link was lost only a moment ago.
+    pub(crate) just_lost: Shown<waited_out::JustLost>,
     /// The links the paired computers' own lists are read through, such as
     /// the asks waiting on the person there, each with its number.
     pub(crate) computer_bindings: Shown<ComputerBindings>,
     computer_lists: computer_lists::ComputerLists,
     paired_follows: paired_plans::Follows,
+    /// The new Fonsos whose hire failed at a step that Prefrontal may still
+    /// carry on by itself.
+    pub(crate) hire_follows: hire_follows::Follows,
     /// What the account says of the paired computers and their links.
     pub(crate) links: links::Links,
     reach: reach::Reach,
@@ -579,6 +653,7 @@ impl Data {
             fleet,
             residences,
             sample_chat_start,
+            sample_context_commands,
             dnd_refused,
             places,
             this_computer,
@@ -596,6 +671,9 @@ impl Data {
             reviews,
             review_moves,
             computers,
+            computer_names,
+            has_paired,
+            moved_away,
             device_access,
             projects,
             project_computers,
@@ -621,6 +699,8 @@ impl Data {
             adds_phones,
             phone_code,
             flows,
+            flows_there,
+            flow_computers,
             settings,
             settings_reads,
             remote_builds,
@@ -640,7 +720,7 @@ impl Data {
             runs_tab,
             spending,
             media_check,
-            run_chart,
+            run_charts,
             seen_reviews,
             rooms,
             room_feeds,
@@ -656,7 +736,7 @@ impl Data {
             room_creations,
             asks,
             proposal_operations,
-            closed_ask,
+            closed_ask_reads,
             ask_replies,
             keep_replies,
             document_notes,
@@ -672,6 +752,7 @@ impl Data {
             permissions,
             answer_history,
             permission_removals,
+            elsewhere,
             details,
             agent_dialogs,
             plan_submissions,
@@ -696,6 +777,7 @@ impl Data {
             update,
             update_outside,
             stack,
+            unfinished,
             stack_hint,
             app_installed,
             open_installed,
@@ -711,16 +793,16 @@ impl Data {
             sessions,
             context_watch,
             magic_context,
-            transcripts,
+            refusals,
+            chat_lists,
+            chat_messages,
             model_names,
             stats,
             stats_details,
             chat_speeds,
-            attachment_details,
             catalog,
             cache_why,
             chat_thumbs,
-            chat_file_sessions,
             exact_steps,
             call_context,
             shells,
@@ -728,8 +810,8 @@ impl Data {
             asks_read,
             outbox,
             stops,
-            facts_due,
             bindings,
+            just_lost,
             computer_bindings,
             quick_session_rails,
         )
@@ -759,6 +841,7 @@ impl Data {
             fleet: Fleet::default().into(),
             residences: Residences::default().into(),
             sample_chat_start: false.into(),
+            sample_context_commands: false.into(),
             dnd_refused: ShownBy::default(),
             #[cfg(test)]
             dnd_calls: None,
@@ -771,6 +854,7 @@ impl Data {
             remote_steps: Default::default(),
             cache_notices: Default::default(),
             cache_history_answers: Vec::new(),
+            cache_history_again: Default::default(),
             #[cfg(test)]
             cache_history_calls: None,
             quotas: Quotas::default().into(),
@@ -783,6 +867,12 @@ impl Data {
             reviews: Default::default(),
             review_moves: Default::default(),
             computers: Default::default(),
+            computer_names: Default::default(),
+            has_paired: Default::default(),
+            computer_id_reads: Default::default(),
+            moved_away: Default::default(),
+            moved_away_waits: HashMap::new(),
+            chats_here: HashMap::new(),
             device_access: Default::default(),
             projects: Default::default(),
             project_computers: Default::default(),
@@ -810,6 +900,8 @@ impl Data {
             adds_phones: Default::default(),
             phone_code: Default::default(),
             flows: Default::default(),
+            flows_there: Default::default(),
+            flow_computers: Default::default(),
             settings: Default::default(),
             settings_reads: Default::default(),
             remote_builds: Default::default(),
@@ -831,7 +923,7 @@ impl Data {
             runs_tab: Default::default(),
             spending: Default::default(),
             media_check: Default::default(),
-            run_chart: None.into(),
+            run_charts: Default::default(),
             seen_reviews: SeenReviews::default().into(),
             rooms: Default::default(),
             room_feeds: Default::default(),
@@ -841,13 +933,14 @@ impl Data {
             room_list_hub: Default::default(),
             room_list_refresh: Default::default(),
             room_dismissals: Default::default(),
+            room_marks: Default::default(),
             repairing_room: Default::default(),
             seen_rooms: Default::default(),
             room_rows_version: 0.into(),
             room_creations: Vec::new().into(),
             asks: Asks::default().into(),
             proposal_operations: Default::default(),
-            closed_ask: None.into(),
+            closed_ask_reads: Vec::new().into(),
             ask_replies: Vec::new().into(),
             keep_replies: Vec::new().into(),
             document_notes: Vec::new().into(),
@@ -865,6 +958,7 @@ impl Data {
             answer_history_reads: Default::default(),
             permission_removals: Default::default(),
             permission_reads: Default::default(),
+            elsewhere: Default::default(),
             #[cfg(test)]
             permission_calls: None,
             details: AgentDetails::default().into(),
@@ -893,6 +987,7 @@ impl Data {
             update: Default::default(),
             update_outside: Default::default(),
             stack: Default::default(),
+            unfinished: Default::default(),
             stack_hint: Default::default(),
             app_installed: Default::default(),
             open_installed: Default::default(),
@@ -906,8 +1001,6 @@ impl Data {
             work_calls: None,
             #[cfg(test)]
             context_part_calls: None,
-            #[cfg(test)]
-            step_pages: None,
             metas: Metas::default().into(),
             summarizers: Summarizers::default().into(),
             map_states: MapStates::default().into(),
@@ -920,38 +1013,48 @@ impl Data {
             context_watch: Default::default(),
             // A module's notice may come with a record of its own, which
             // the chat draws as an arrival.
-            transcripts: Transcripts::with_notice_records(true).into(),
+            refusals: Refusals::default().into(),
+            chat_lists: Default::default(),
+            chat_drawn: Default::default(),
+            chat_arrived: Vec::new(),
+            chat_told: Vec::new(),
+            chat_pauses: Default::default(),
+            #[cfg(test)]
+            told_chats: Default::default(),
+            chat_not_deleted: HashMap::new(),
+            chat_words_went: Default::default(),
+            chat_messages: Default::default(),
             model_names: Default::default(),
             model_name_reads: Default::default(),
             stats: Default::default(),
             stats_details: Default::default(),
             stats_reads: Default::default(),
             chat_speeds: Default::default(),
-            attachment_details: Default::default(),
             catalog: Default::default(),
             cache_why: Default::default(),
             #[cfg(test)]
             cache_why_calls: None,
             chat_thumbs: Default::default(),
-            chat_file_sessions: Default::default(),
             exact_steps: ExactReads::default().into(),
             call_context: None.into(),
             shells: Default::default(),
             call_cache: Default::default(),
             call_ahead: Default::default(),
-            call_live: Default::default(),
+            call_link: Default::default(),
             call_words: Default::default(),
             #[cfg(test)]
             call_dialog_calls: None,
             ask_calls: AskCalls::default().into(),
             asks_read: 0.into(),
             outbox: Outbox::default().into(),
+            goes_again: Vec::new(),
             stops: HashMap::new().into(),
-            facts_due: Vec::new().into(),
             bindings: Bindings::default().into(),
+            just_lost: Default::default(),
             computer_bindings: Default::default(),
             computer_lists: Default::default(),
             paired_follows: Default::default(),
+            hire_follows: Default::default(),
             links: Default::default(),
             reach: Default::default(),
             quick_sessions: Default::default(),
@@ -973,19 +1076,15 @@ impl Data {
 
     /// Takes Occipital's answer to the stop of chat `key` sent under
     /// `request`. A run it no longer had active means this app's idea of
-    /// the chat's run was old, so the chat's facts are read again and Stop
-    /// shows for the run that is running.
+    /// the chat's run was old. The chat's list brings the new one by itself.
     pub(crate) fn stopped(
         &mut self,
         key: &Key,
         request: &str,
         result: Result<transcript::Stopped, StopFailed>,
     ) {
-        let Some(stop) = self.stops.get_mut(key) else {
-            return;
-        };
-        if stop.answer(request, result) == Some(true) {
-            self.facts_due.push(key.clone());
+        if let Some(stop) = self.stops.get_mut(key) {
+            stop.answer(request, result);
         }
     }
 
@@ -996,23 +1095,40 @@ impl Data {
             .flatten()
     }
 
+    /// Whether another runner, the program that hosts a chat, has the chat of
+    /// `sent` now than when it went there. None where that can't be told: the
+    /// list of sessions hasn't answered now, or hadn't then.
+    ///
+    /// Only the runner that a message went to knows whether it has it already,
+    /// so one that may have arrived goes again only on `Some(false)`.
+    pub(crate) fn runner_changed(&self, sent: &outbox::Sent) -> Option<bool> {
+        let sessions = ShownBy::of(&self.sessions, &sent.agent);
+        let now = sessions.runner(&sent.agent, &sent.harness, &sent.session);
+        let is_known = now.is_some() && sent.runner().is_some();
+        let changed = now.flatten().as_deref() != sent.runner();
+        (is_known || !changed).then_some(changed)
+    }
+
     /// The session `agent` lives in, as the key its chat is read by, once
     /// it is known. For an Alfonso read from this computer, Prefrontal's
     /// fleet row says which it is. Entorhinal's list is not asked: it can
     /// hold a worker's chat with no role, newer than the head. For one read
     /// from a paired computer,
     /// that computer's Entorhinal does (`Sessions::head_of`): this
-    /// computer's row may name a session left behind when it moved. While
-    /// its computer's link has not answered, it has none.
+    /// computer's row may name a session left behind when it moved. Before
+    /// its computer's link has first answered, it has none. A Fonso that left
+    /// for a computer the app can't read keeps the chat it had here.
     pub fn chat_of(&self, agent: &str) -> Option<Key> {
         match self.away(agent) {
-            Some(reach::Away::Paired) => self.sessions.head_of(agent),
-            Some(reach::Away::Waiting) => None,
-            None => {
-                let session = self.residence(agent)?.residence.as_ref()?;
-                Some((session.harness.clone(), session.session.clone()?))
-            }
+            Some(reach::Away::Paired | reach::Away::Waiting) => self.sessions.head_of(agent),
+            None => (self.residence_chat(agent)).or_else(|| self.chat_left_here(agent)),
         }
+    }
+
+    /// The session Prefrontal's fleet row here names as the Fonso's.
+    fn residence_chat(&self, agent: &str) -> Option<Key> {
+        let session = self.residence(agent)?.residence.as_ref()?;
+        Some((session.harness.clone(), session.session.clone()?))
     }
 
     /// Whether the chat `sent` went to is still the one its Alfonso's
@@ -1044,9 +1160,7 @@ impl Data {
             (MoveDestination::Paired, reach::WritePlace::Paired { .. }) => true,
             _ => false,
         };
-        destination
-            && !readers.switching
-            && self.transcripts.readable_of(&key) == Some(Readable::Ready)
+        destination && !readers.switching && self.fonso_readable(agent, &key) == Readable::Ready
     }
 
     pub(crate) fn moving_readers(&self, agent: &str) -> outbox::MoveReaders {
@@ -1066,10 +1180,7 @@ impl Data {
         } else {
             self.chat_of(agent).map_or(MoveDestination::Unknown, |key| {
                 let runner = self.chat_runner(agent, &key);
-                let readable = self.transcript_readable(&key);
-                let ready = matches!(readable, Some(Readable::Ready))
-                    || (matches!(readable, None | Some(Readable::Unrecorded))
-                        && runner.as_deref().is_some_and(transcript::hosted_by_runner));
+                let ready = self.fonso_readable(agent, &key) == Readable::Ready;
                 MoveDestination::Local { key, runner, ready }
             })
         };
@@ -1098,7 +1209,9 @@ impl Data {
     }
 }
 
-/// What a closed ask's whole read (`ask.get`) answered.
+/// What a closed ask's whole read (`ask.get`) answered: the ask with how it
+/// ended, `None` once prefrontal no longer keeps it, or why it couldn't be
+/// read.
 pub type ClosedRead =
     Result<Option<(alfonso_core::model::Ask, alfonso_core::model::Closing)>, String>;
 
@@ -1132,6 +1245,7 @@ pub struct AskReply {
 /// the mark as Prefrontal now holds it, or why it didn't take it.
 pub struct KeepReply {
     pub ask: String,
+    pub(crate) from: reach::WritePlace,
     /// Includes the previous Park mark, which can change on another device
     /// without changing the question's revision.
     pub edition: Option<u64>,
@@ -1292,8 +1406,6 @@ pub struct Live {
     connection: connection::Driver,
     /// The connection, once Subconscious has answered.
     consumer: Arc<connection::Slot>,
-    /// The chats this window follows now.
-    followed: HashSet<Key>,
     renew_sessions_at: Option<Instant>,
     account_reads: account_reads::Driver,
     permission_reads: permission_reads::Driver,
@@ -1311,6 +1423,8 @@ pub struct Live {
     /// Stands in for this computer's connection in a test.
     #[cfg(test)]
     here_for_test: OnceLock<alfonso_core::wire::conn::Conn>,
+    #[cfg(test)]
+    ask_deadline_for_test: OnceLock<std::time::Duration>,
 }
 
 #[cfg(test)]
@@ -1332,22 +1446,29 @@ impl Live {
     pub(crate) fn stand_in_here(&self, conn: alfonso_core::wire::conn::Conn) {
         assert!(self.here_for_test.set(conn).is_ok(), "one stand-in");
     }
+
+    pub(crate) fn ask_deadline_for_test(&self, timeout: std::time::Duration) {
+        assert!(
+            self.ask_deadline_for_test.set(timeout).is_ok(),
+            "one deadline"
+        );
+    }
 }
 
 impl Data {
     pub(crate) fn apply_residences(&mut self, update: residence::Update) {
         let before = ShownBy::version(&self.residences);
-        let mut departed = Vec::new();
+        let mut said = residence::Changes::default();
         ShownBy::apply(&mut self.residences, |held| {
-            let changed = held.apply(update);
-            departed = changed.departed;
-            if changed.fleet {
+            said = held.apply(update);
+            if said.fleet {
                 crate::shown::Change::All
             } else {
-                crate::shown::Change::Keys(changed.agents)
+                crate::shown::Change::Keys(std::mem::take(&mut said.agents))
             }
         });
-        for agent in departed {
+        self.tell_hires_here(&said);
+        for agent in said.departed {
             // A paired chat follows the holder's session list instead.
             if self.away(&agent).is_none() {
                 self.leave_chat(&agent);
@@ -1375,35 +1496,6 @@ impl Data {
             *self.module_names = names;
         }
         self.settings_cards_declared();
-    }
-}
-
-impl Data {
-    /// Reserves the chats in `kept`, which covered pages go back to, before
-    /// [`Live::show_chats`] lets go of those no window shows.
-    pub(crate) fn reserve_chats(&mut self, kept: &HashSet<Key>) {
-        for key in kept {
-            ShownBy::quiet(&mut self.transcripts).reserve(key);
-        }
-    }
-
-    /// Ends the reservation of every chat not in `kept`, once the chats in
-    /// sight are followed again: one a page went back to is then cut only as
-    /// any chat on screen is. Returns the chats whose oldest messages went.
-    pub(crate) fn end_reservations(&mut self, kept: &HashSet<Key>) -> Vec<Key> {
-        let ended: Vec<Key> = ShownBy::peek(&self.transcripts)
-            .reserved()
-            .filter(|key| !kept.contains(*key))
-            .cloned()
-            .collect();
-        let mut cuts = Vec::new();
-        for key in ended {
-            if self.update_transcript(&key, |held| held.unreserve(&key)) {
-                self.prune_chat_rows(&key);
-                cuts.push(key);
-            }
-        }
-        cuts
     }
 }
 
@@ -1557,7 +1649,6 @@ impl Live {
             readiness,
             connection,
             consumer,
-            followed: HashSet::new(),
             renew_sessions_at: None,
             account_reads: Default::default(),
             permission_reads: Default::default(),
@@ -1571,6 +1662,8 @@ impl Live {
             received: Default::default(),
             #[cfg(test)]
             here_for_test: OnceLock::new(),
+            #[cfg(test)]
+            ask_deadline_for_test: OnceLock::new(),
         }
     }
 
@@ -1601,184 +1694,14 @@ impl Live {
         self.connection.hold(shown)
     }
 
-    /// Follows the chats in `wanted`, and stops following any other. A
-    /// chat let go is kept with its messages, so going back to it shows it
-    /// at once and reads only what changed since.
-    ///
-    /// `wanted` is every chat to follow; `chats` is the part of it a chat
-    /// pane shows. A message that woke the Alfonso (a notice, a worker's
-    /// result) is held back until the record of that wake is read, so that
-    /// read is made for every followed chat. Call notices are drawn in
-    /// `chats`; ask cards are drawn only in `ask_chats`, the Alfonso chats.
-    /// `waiting` holds the asks that wait on the person now, by id.
-    /// `modal` holds the transcripts the windows' dialogs show.
-    pub fn show_chats(
-        &mut self,
-        data: &mut Data,
-        wanted: &HashSet<Key>,
-        chats: &HashSet<Key>,
-        ask_chats: &HashSet<Key>,
-        waiting: &HashSet<String>,
-        modal: &HashSet<Key>,
-    ) -> Vec<Key> {
-        // Nothing can be read before there is a link; this is called again
-        // on every frame, so the chats are followed as soon as there is.
-        if self.here_conn().is_none() {
-            return Vec::new();
-        }
-        let mut cuts = Vec::new();
-        for key in self.followed.clone().difference(wanted) {
-            // A dialog can still read the session after its pane has gone.
-            // It never starts a follow that wasn't already reading.
-            if modal.contains(key) {
-                continue;
-            }
-            self.followed.remove(key);
-            let (at, cut) = data.update_transcript(key, |held| {
-                let before = held.of(key).map(transcript::Transcript::content_revision);
-                let at = held.release(key);
-                let after = held.of(key).map(transcript::Transcript::content_revision);
-                (at, before != after)
-            });
-            // It goes on being read for a while, so that coming back shows it
-            // as it stands and not as it stood.
-            if let Some(at) = at {
-                let (out, key) = (self.out.clone(), key.clone());
-                self.runtime.spawn(async move {
-                    tokio::time::sleep(transcript::KEEP_FOLLOWING).await;
-                    out.change(move |data| {
-                        data.update_transcript(&key, |held| held.stop_if_still_let_go(&key, at));
-                    });
-                });
-            }
-            if cut {
-                data.prune_chat_rows(key);
-                cuts.push(key.clone());
-            }
-        }
-        for key in wanted {
-            if data.transcripts.is_not_readable(key)
-                || (self.followed.contains(key) && data.transcripts.of(key).is_some())
-            {
-                continue;
-            }
-            // An Alfonso whose computer's link has not answered is read
-            // nowhere yet; its chats are followed once it has.
-            let Some(reached) = self.reach_chat(data, key) else {
-                continue;
-            };
-            self.followed.insert(key.clone());
-            let Some(resume) = data.update_transcript(key, |held| held.acquire(key, true)) else {
-                continue;
-            };
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let (shown, shown_rx) = tokio::sync::watch::channel(true);
-            // The chat's session is read by its known key, with no watch
-            // of Entorhinal's record of which runner holds it.
-            let (attach, bindings) = transcript::bindings(None);
-            let task = self.spawn_reached(
-                data,
-                &reached,
-                transcript::follow_session(
-                    reached.conn.clone(),
-                    key.clone(),
-                    resume,
-                    shown_rx,
-                    bindings,
-                    tx,
-                ),
-            );
-            let generation = data.update_transcript(key, |held| {
-                held.begin_follow(key, transcript::Reading::new(task, shown, attach))
-            });
-            let (out, key, guard) = (self.out.clone(), key.clone(), reached.clone());
-            self.spawn_reached(data, &reached, async move {
-                while let Some(update) = rx.recv().await {
-                    let (key, guard) = (key.clone(), guard.clone());
-                    let sent = out.change_at(move |data, received| {
-                        if !guard.current(data) {
-                            return;
-                        }
-                        data.update_transcript(&key, |held| {
-                            held.apply_update_at(&key, generation, update, received)
-                        });
-                    });
-                    if !sent {
-                        return;
-                    }
-                }
-            });
-        }
-        self.read_beside(data, chats, ask_chats, waiting);
-        cuts
-    }
-
-    /// Reads which ask each `ask` call in `key`'s chat filed, and how each
-    /// of those asks ended once it no longer waits on the person. An ask's
-    /// id and its ending never change, so each is read once. The same read
-    /// of the calls' records says whom each of the chat's replies that name
-    /// no recipient went to.
-    fn read_asks(
+    /// Reads how each of the asks `ended` that `key`'s chat filed did.
+    fn read_endings(
         &self,
         data: &mut Data,
         key: &Key,
         reached: &reach::Reached,
-        waiting: &HashSet<String>,
+        ended: Vec<String>,
     ) {
-        let now = Instant::now();
-        let Some(chat) = data.transcripts.of(key) else {
-            return;
-        };
-        // Ask and reply records share one batch. Only copy the keys due for
-        // a read, not the whole chat's keys on each poll.
-        let mut calls = Vec::new();
-        let mut replies = Vec::new();
-        for part in chat.messages.iter().flat_map(|message| &message.parts) {
-            if let Some(call) = ask_calls::filing(part) {
-                calls.push(call);
-            } else if let Some(call) = ask_calls::unaddressed_reply(part) {
-                replies.push(call);
-            }
-        }
-        // Only the chat's own computer can say which asks have ended. An
-        // unread waiting list would make every ask appear to have ended.
-        let ended: Vec<String> = if data.asks.read_on(reached.conn.paired_fingerprint()) {
-            calls
-                .iter()
-                .filter_map(|call| match data.ask_calls.filed(key, call) {
-                    Some(Filed::Ask(id)) => Some(id),
-                    _ => None,
-                })
-                .filter(|id| !waiting.contains(*id) && data.ask_calls.ending_due(id, now))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if let Some(mut asked) = data
-            .ask_calls
-            .request_with_replies(key, &calls, &replies, now)
-        {
-            data.ask_calls.begin(&asked);
-            let (guard, out) = (reached.clone(), self.out.clone());
-            self.spawn_reached(data, reached, async move {
-                let read = ask_calls::fetch(&guard.conn, &asked).await;
-                let (again, wait) = tokio::sync::oneshot::channel();
-                out.change(move |data| {
-                    if !guard.current(data) {
-                        return;
-                    }
-                    *data.asks_read += 1;
-                    let wait = data
-                        .ask_calls
-                        .drop_stale(&mut asked)
-                        .then(|| data.ask_calls.apply(&asked, read, Instant::now()))
-                        .flatten();
-                    let _ = again.send(wait);
-                });
-                out.wake_after(wait).await;
-            });
-        }
         for id in ended {
             data.ask_calls.begin_ending(key, &id);
             let (guard, out) = (reached.clone(), self.out.clone());
@@ -1797,150 +1720,52 @@ impl Live {
         }
     }
 
-    /// Reads what stands beside the followed chats' messages, where a read
-    /// is due: the record of what woke the Alfonso, what came with a
-    /// call's result, which ask each `ask` call filed, and how an ask that
-    /// no longer waits ended. The data layer says what is due, and allows
-    /// one read of each kind for a chat at a time. Only `ask_chats`, the
-    /// chats that draw ask cards, get the reads that say which ask a call
-    /// filed and how it ended. A chat the person left is read for as well
-    /// while it is kept as if it were shown, because a message that woke the
-    /// Alfonso, and all that follows it, waits for the first of these reads.
-    fn read_beside(
+    /// Reads how the asks ended that the rows of `chats` name, which are drawn
+    /// from their lists. An entry names its ask, so no other read is needed for
+    /// one.
+    pub(crate) fn read_listed_asks<'a>(
         &self,
         data: &mut Data,
-        chats: &HashSet<Key>,
-        ask_chats: &HashSet<Key>,
-        waiting: &HashSet<String>,
+        chats: impl IntoIterator<Item = (&'a Key, Vec<&'a str>)>,
     ) {
-        let accept = data.transcripts.accepts_notice_records();
-        let kept = data.transcripts.kept_whole();
-        for key in self.followed.iter().chain(&kept) {
-            if data.transcripts.is_not_readable(key) {
+        if self.consumer.get().is_none() {
+            return;
+        }
+        let now = Instant::now();
+        for (chat, asks) in chats {
+            let due = asks.into_iter();
+            let due: Vec<String> = due
+                .filter(|ask| data.ask_calls.ending_due(ask, now))
+                .map(str::to_owned)
+                .collect();
+            if due.is_empty() {
                 continue;
             }
-            let Some(reached) = self.reach_chat(data, key) else {
+            let Some(reached) = self.reach_chat(data, chat) else {
                 continue;
             };
-            if let Some(asked) =
-                data.update_transcript(key, |held| held.begin_wakes(key, Instant::now()))
-            {
-                let (guard, out, key) = (reached.clone(), self.out.clone(), key.clone());
-                self.spawn_reached(data, &reached, async move {
-                    let read = wake::read(&guard.conn, &key, &asked.message_ids, accept).await;
-                    out.change(move |data| {
-                        if !guard.current(data) {
-                            return;
-                        }
-                        data.update_transcript(&key, |held| {
-                            held.apply_wakes(&key, &asked, read, Instant::now())
-                        });
-                    });
-                });
-            }
-            if !chats.contains(key) && !kept.contains(key) {
-                continue;
-            }
-            if let Some(calls) = data.transcripts.notices_request(key) {
-                ShownBy::quiet(&mut data.transcripts).begin_notices(key, &calls);
-                let (guard, out, key) = (reached.clone(), self.out.clone(), key.clone());
-                self.spawn_reached(data, &reached, async move {
-                    let read = notices::read(&guard.conn, &key, &calls, accept).await;
-                    out.change(move |data| {
-                        if guard.current(data) {
-                            data.update_transcript(&key, |held| {
-                                held.apply_notices(&key, &calls, read)
-                            });
-                        }
-                    });
-                });
-            }
-            if ask_chats.contains(key) && self.consumer.get().is_some() {
-                self.read_asks(data, key, &reached, waiting);
+            // Only the chat's own computer can say which asks have ended. An
+            // unread waiting list would make every ask appear to have ended.
+            if data.asks.read_on(reached.conn.paired_fingerprint()) {
+                self.read_endings(data, chat, &reached, due);
             }
         }
-    }
-
-    /// Reads history from before what `key`'s chat holds, unless a read of
-    /// it is under way or there is nothing older. With `conversation` the
-    /// read is of Occipital's Simple view, which holds the person's and the
-    /// Alfonso's words to each other and none of the work between them.
-    /// Returns whether a read went out. What it brings arrives as a change,
-    /// which draws the window again.
-    pub fn read_older(&self, data: &mut Data, key: &Key, conversation: bool) -> bool {
-        if conversation {
-            return data
-                .transcripts
-                .simple_request(key)
-                .is_some_and(|asked| self.read_simple(data, key, asked));
-        }
-        if data.transcripts.is_not_readable(key) {
-            return false;
-        }
-        let Some(reached) = self.reach_chat(data, key) else {
-            return false;
-        };
-        let (guard, out, key) = (reached.clone(), self.out.clone(), key.clone());
-        let Some(asked) = data.transcripts.older_request(&key) else {
-            return false;
-        };
-        data.update_transcript(&key, |held| held.begin_older(&key));
-        self.spawn_reached(data, &reached, async move {
-            let read = transcript::fetch_older(&guard.conn, &key, &asked).await;
-            out.change(move |data| {
-                if guard.current(data) {
-                    data.apply_chat_read(&key, read, |data, read| {
-                        data.update_transcript(&key, |held| held.apply_older(&key, &asked, read));
-                    });
-                }
-            });
-        });
-        true
-    }
-
-    /// Starts a read of the Simple view without changing the full follow.
-    pub fn read_simple(
-        &self,
-        data: &mut Data,
-        key: &Key,
-        asked: transcript::SimpleRequest,
-    ) -> bool {
-        if data.transcripts.is_not_readable(key) {
-            return false;
-        }
-        let Some(reached) = self.reach_chat(data, key) else {
-            return false;
-        };
-        data.update_transcript(key, |held| held.begin_simple(key));
-        let (guard, out, key) = (reached.clone(), self.out.clone(), key.clone());
-        self.spawn_reached(data, &reached, async move {
-            let read = transcript::fetch_simple(&guard.conn, &key, &asked).await;
-            out.change(move |data| {
-                if guard.current(data) {
-                    data.apply_chat_read(&key, read, |data, read| {
-                        data.update_transcript(&key, |held| held.apply_simple(&key, &asked, read));
-                    });
-                }
-            });
-        });
-        true
     }
 
     /// Reads closed ask `id` of Alfonso `agent` whole (prefrontal's
-    /// `ask.get`), into [`Data::closed_ask`], from the computer the Alfonso
+    /// `ask.get`), into [`Data::closed_ask_reads`], from the computer the Alfonso
     /// is read from, which keeps its closed asks. False when there is no
     /// link to read it through yet, and nothing is asked.
     pub fn read_closed_ask(&self, data: &mut Data, id: &str, agent: &str) -> bool {
         let Some(reached) = self.reach(data, agent) else {
             return false;
         };
-        *data.closed_ask = None;
         let (guard, out, id) = (reached.clone(), self.out.clone(), id.to_string());
         self.spawn_reached(data, &reached, async move {
             let read = asks::get(&guard.conn, &id).await;
             out.change(move |data| {
                 if guard.current(data) {
-                    *data.closed_ask = Some((id, read));
+                    data.closed_ask_reads.push((id, read));
                 }
             });
         });
@@ -1959,6 +1784,20 @@ impl Live {
         let Some(write) = self.write_for_ask(data, id) else {
             return false;
         };
+        if !data.begin_question_write(id) {
+            return false;
+        }
+        let write = write.with_move_retry();
+        let options = alfonso_core::wire::call_options();
+        #[cfg(test)]
+        let options = subc_client_rs::CallOptions {
+            timeout: self
+                .ask_deadline_for_test
+                .get()
+                .copied()
+                .unwrap_or(options.timeout),
+            ..options
+        };
         let out = self.out.clone();
         self.runtime.spawn(async move {
             // The send is held outside the call's own task, so a call that
@@ -1966,7 +1805,7 @@ impl Live {
             let held = Arc::new(tokio::sync::Mutex::new(send));
             let call = tokio::spawn({
                 let held = held.clone();
-                async move { held.lock().await.deliver(write).await }
+                async move { held.lock().await.deliver_with_options(write, options).await }
             });
             let result = call.await;
             let send = held.lock().await.clone();
@@ -1975,7 +1814,10 @@ impl Live {
                 refused.maybe_sent = send.call_started;
                 Err(refused)
             });
-            out.change(move |data| data.ask_replies.push(AskReply { sent, send, result }));
+            out.change(move |data| {
+                data.finish_question_write(&sent.ask);
+                data.ask_replies.push(AskReply { sent, send, result });
+            });
         });
         true
     }
@@ -1990,16 +1832,23 @@ impl Live {
         ask: String,
         keep: alfonso_core::wire::ask_keep::Keep,
     ) -> bool {
+        let from = data.ask_place(&ask);
         let Some(write) = self.write_for_ask(data, &ask) else {
             return false;
         };
+        if !data.begin_question_write(&ask) {
+            return false;
+        }
+        let write = write.with_move_retry();
         let edition = data.asks.edition_of(&ask);
         let out = self.out.clone();
         self.runtime.spawn(async move {
             let result = alfonso_core::wire::ask_keep::send(&write, &ask, &keep).await;
             out.change(move |data| {
+                data.finish_question_write(&ask);
                 data.keep_replies.push(KeepReply {
                     ask,
+                    from,
                     edition,
                     keep,
                     result,
@@ -2070,6 +1919,9 @@ impl Live {
         };
         if due {
             data.reviews.begin_read(&id);
+            // It is read again after REREAD while its notes show; nothing
+            // else draws a frame then.
+            self.wake_in(reviews::REREAD);
             self.read_review(conn, computer, id);
         }
     }
@@ -2250,31 +2102,35 @@ impl Live {
         });
     }
 
-    /// Hands a fleet card's commit `request`, the one the filing `key` has
+    /// Hands a fleet card's `commit`, the one the filing `key` has
     /// on its way, to this computer's vault, exactly once: never again on
     /// a busy or lost reply. The raw result lands for the ask dialog. False
     /// when there is no connection to hand it to, and nothing left.
     pub(crate) fn send_fleet_commit(
         &self,
         key: alfonso_core::fleet_secret_card::local::AttemptKey,
-        request: &alfonso_core::wire::vault_cards::ApprovalRequest,
+        commit: alfonso_core::fleet_secret_card::local::Commit,
     ) -> bool {
         let Some(consumer) = self.consumer.get().cloned() else {
             return false;
         };
+        let request = commit.request();
         let (target, identity, body) = alfonso_core::wire::request(request.op, &request.params);
         let out = self.out.clone();
         self.runtime.spawn(async move {
             // The vault asks the person to confirm before it answers.
             let call = tokio::spawn(async move {
-                consumer
+                commit.written().await;
+                let reply = consumer
                     .call(
                         target,
                         identity,
                         body,
                         alfonso_core::wire::full_read_options(),
                     )
-                    .await
+                    .await;
+                commit.returned(&reply);
+                reply
             });
             let reply = call
                 .await
@@ -2288,14 +2144,15 @@ impl Live {
     }
 
     /// Hands a fleet card's one choice to Approvals on this computer,
-    /// exactly once, after its vault grant. The raw result lands for the
-    /// ask dialog. False when there is no connection to hand it to, and
-    /// nothing left.
+    /// exactly once, after its vault grant and once that is `granted` on
+    /// disk. The raw result lands for the ask dialog. False when there is no
+    /// connection to hand it to; the choice then never left this app.
     pub(crate) fn send_fleet_choice(
         &self,
         data: &mut Data,
         key: alfonso_core::fleet_secret_card::local::AttemptKey,
         request: alfonso_core::wire::consent::AnswerRequest,
+        granted: alfonso_core::approvals_under_way::Written,
     ) -> bool {
         let origin = data.ask_at(request.id());
         if origin.place.fingerprint().is_some()
@@ -2309,6 +2166,7 @@ impl Live {
         let out = self.out.clone();
         self.runtime.spawn(async move {
             let reply = tokio::spawn(async move {
+                granted.await;
                 alfonso_core::wire::consent::send_fleet_choice(&write, &request).await
             })
             .await
@@ -2448,7 +2306,7 @@ impl Live {
             return;
         };
         let out = self.out.clone();
-        notices.reading_more();
+        let read = notices.reading_more();
         self.runtime.spawn(async move {
             use alfonso_core::wire::{call, describe_core, full_read_options, request};
             let (target, identity, body) = request(
@@ -2459,7 +2317,7 @@ impl Live {
                 Ok(bytes) => user_notices::page(&bytes),
                 Err(error) => Err(describe_core(&error, "the next page of notices", false)),
             };
-            out.change(move |data| data.notices.more(page));
+            out.change(move |data| data.notices.more(read, page));
         });
     }
 
@@ -2494,22 +2352,25 @@ impl Live {
     /// Moves the person's read position in `room` through event `through`,
     /// and shows the counts Prefrontal answers with. Returns whether it was
     /// asked: with no connection it isn't, and the next frame asks again. A
-    /// refusal is logged and the counts stay as they were.
+    /// refusal is logged, the counts stay as they were, and it goes again
+    /// after a pause ([`rooms::MarkedRead`]).
     pub fn mark_read(&self, room: &str, through: u64) -> bool {
         let Some(consumer) = self.consumer.get() else {
             return false;
         };
         let (consumer, out, room) = (consumer.clone(), self.out.clone(), room.to_string());
         self.runtime.spawn(async move {
-            match rooms::mark_room_read(&consumer, &room, through).await {
-                Ok(Some((unread, mentions))) => {
-                    out.change(move |data| data.apply_room_counts(&room, unread, mentions));
-                }
-                Ok(None) => {}
-                Err(reason) => alfonso_core::log_line!(
-                    "rooms: marking {room} read did not go through: {reason}"
-                ),
+            let result = rooms::mark_room_read(&consumer, &room, through).await;
+            if let Err(reason) = &result {
+                alfonso_core::log_line!("rooms: marking {room} read did not go through: {reason}");
             }
+            out.change(move |data| {
+                data.room_marks
+                    .answered(&room, through, result.is_err(), Instant::now());
+                if let Ok(Some((unread, mentions))) = result {
+                    data.apply_room_counts(&room, unread, mentions);
+                }
+            });
         });
         true
     }
@@ -2560,11 +2421,10 @@ impl Live {
         let Some(mut sent) = data.outbox.get(id) else {
             return;
         };
-        let readable = data
-            .transcripts
-            .readable_of(&(sent.harness.clone(), sent.session.clone()));
-        if !sent.sending_after_move() || readable == Some(Readable::Ready) {
-            sent.readable = readable.unwrap_or(Readable::Unrecorded);
+        let chat = (sent.harness.clone(), sent.session.clone());
+        let readable = data.fonso_readable(&sent.agent, &chat);
+        if !sent.sending_after_move() || readable == Readable::Ready {
+            sent.readable = readable;
         }
         let place = data.write_place(&sent.agent);
         let write = (place.fingerprint() == sent.computer.as_deref()
@@ -2583,9 +2443,22 @@ impl Live {
         self.runtime.spawn(async move {
             // A send that stops short may still have left this computer, so
             // it is recorded as one that may have arrived.
+            let (window, first) = (out.clone(), id.clone());
+            let goes_again = move |new, uploads| async move {
+                // The window keeps the new id, then says what to wait for.
+                let (keeps, queued) = tokio::sync::oneshot::channel();
+                window.change(move |data| {
+                    data.outbox.goes_again_as(&first, new, uploads);
+                    data.goes_again.push(keeps);
+                });
+                match tokio::time::timeout(BEFORE_A_SEND, queued).await {
+                    Ok(Ok(queued)) => before_a_send(queued).await,
+                    _ => alfonso_core::log_line!("a message goes again before its new id was kept"),
+                }
+            };
             let delivery = tokio::spawn(async move {
                 before_a_send(kept).await;
-                outbox::deliver(write, sent).await
+                outbox::deliver(write, sent, goes_again).await
             });
             let delivery = match delivery.await {
                 Ok(done) => done,
@@ -2656,67 +2529,6 @@ impl Live {
         });
     }
 
-    /// Reads again the facts of each chat that is due for it
-    /// ([`Data::stopped`]): its newest page for its last run alone.
-    fn read_facts(&self, data: &mut Data) {
-        if data.facts_due.is_empty() || self.here_conn().is_none() {
-            return;
-        }
-        for key in std::mem::take(&mut *data.facts_due) {
-            if data.transcripts.readable_of(&key) != Some(Readable::Ready) {
-                continue;
-            }
-            let Some(reached) = self.reach_chat(data, &key) else {
-                continue;
-            };
-            // The page's fallback round is taken only if no newer facts
-            // arrive while it is read.
-            let Some(mark) = data.transcripts.facts_mark(&key) else {
-                continue;
-            };
-            let (guard, out) = (reached.clone(), self.out.clone());
-            self.spawn_reached(data, &reached, async move {
-                let result = transcript::fetch_facts(&guard.conn, &key).await;
-                out.change_at(move |data, received| {
-                    if guard.current(data) {
-                        data.apply_chat_read(&key, result, |data, result| match result {
-                            Ok(page) => data.update_transcript(&key, |held| {
-                                let round = page.fallback.clone();
-                                held.apply_facts_at(&key, page, received);
-                                held.apply_fallback_read(&mark, round);
-                            }),
-                            Err(reason) => alfonso_core::log_line!(
-                                "transcript: {}: its facts couldn't be read: {reason}",
-                                key.1
-                            ),
-                        });
-                    }
-                });
-            });
-        }
-    }
-
-    /// Stops showing the messages their chats now hold, and brings the
-    /// others to where their chat's list of waiting messages puts them: held
-    /// while the agent's runner restarts, taken by the runner, or ended
-    /// without being delivered, which never reaches the chat. Called
-    /// whenever the data changed, which covers both orders a send's reply
-    /// and its chat's list can arrive in.
-    fn settle_sent(&self, data: &mut Data, files: &mut Shown<crate::chat::files::Files>) {
-        crate::chat::files::Files::settle_arrived(files, data);
-        for (id, entry) in data
-            .outbox
-            .queue_updates_matching(&data.transcripts, |sent| data.sent_computer(sent))
-        {
-            let now = chrono::Utc::now().timestamp_millis();
-            // Try again comes back when the wait the runner named is over,
-            // so the window draws again then.
-            if let Some(wait) = data.outbox.apply_queue_entry(&id, &entry, now) {
-                self.wake_in(wait);
-            }
-        }
-    }
-
     /// Draws the window again after `wait`.
     pub fn wake_in(&self, wait: Duration) {
         self.wake_when(move || tokio::time::sleep(wait));
@@ -2768,8 +2580,10 @@ impl Live {
             // Neither creature drawing nor colour selection reads the
             // pending requests; both use only the genomes already held.
             Shown::quiet(&mut data.genomes).want_missing(&data.fleet);
-            self.settle_sent(data, files);
-            self.read_facts(data);
+            self.tick_chat_lists(data);
+            // After the lists, and after every answer to a send: both orders
+            // come in which a send's reply and its message's entry arrive.
+            self.settle_listed(data, files);
         }
         crate::shown::write_stamp() != before
     }
@@ -2979,9 +2793,6 @@ async fn link(
     let catalog = catalog.map_err(|error| {
         Link::Unavailable(format!("CortexKit did not list its modules: {error}."))
     })?;
-    // Before any read goes out, so the first reads reach Prefrontal under
-    // whichever id Subconscious runs it.
-    learn_prefrontal(&catalog);
     Ok(Linked {
         opened,
         catalog,
@@ -3101,40 +2912,6 @@ fn follow(consumer: Arc<SubcConsumer>, out: &Out) {
         }
     });
     feeds::follow_steps(consumer, out);
-}
-
-/// The model the frame draws, built by the shared data layer.
-pub fn model(data: &Data, now: i64) -> Model {
-    // The same name the rest of a paired computer's approval cards show it
-    // by, for the fleet cards that say which computer's list holds them.
-    let approvals = &data.approvals;
-    let paired_names = approvals
-        .cards
-        .values()
-        .filter(|card| card.fleet.is_some())
-        .filter_map(|card| approvals.computer_of(&card.id))
-        .map(|computer| (computer.to_owned(), data.approval_computer_name(computer)))
-        .collect();
-    live::build(
-        &Sources {
-            fleet: &data.fleet,
-            residences: &data.residences,
-            places: &data.places,
-            steps: &data.steps,
-            stored_steps: &data.stored_steps,
-            boards: &data.boards,
-            asks: &data.asks,
-            approvals: &data.approvals,
-            module_names: &data.module_names,
-            details: &data.details,
-            computers: None,
-            this_computer: data.this_computer.as_deref(),
-            paired_names: &paired_names,
-            holder: &|place| data.links.holder(Some(place)),
-            read_elsewhere: &data.read_elsewhere(),
-        },
-        now,
-    )
 }
 
 impl Data {

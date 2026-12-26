@@ -31,6 +31,8 @@ fn connection(plugin: Option<&str>, credential: Option<&str>, state: Health) -> 
         env_var: None,
         missing_scopes: Vec::new(),
         missing_access: Vec::new(),
+        ask_for_access: None,
+        needs_access: None,
         problem: None,
         state,
     }
@@ -90,6 +92,7 @@ fn a_plugin_matches_only_the_connection_naming_its_package() {
     assert_eq!(
         plugin(&overview, "@cortexkit/plugin-linear"),
         Some(Matched {
+            connection: &overview.connections[1],
             shown: Shown::NotWorking,
             credential: Some("oauth:linear"),
             url: None,
@@ -111,7 +114,7 @@ fn a_plugin_matches_only_the_connection_naming_its_package() {
 #[test]
 fn a_service_behind_a_proxy_that_fails_says_what_to_do() {
     let overview = decode_overview(fixture_bytes!(
-        "connections-app-v1.23-pretag/overview-problems.json"
+        "connections-app-v1.23/overview-problems.json"
     ))
     .unwrap();
     let shown = |package| {
@@ -162,6 +165,11 @@ fn the_sample_matches_the_linear_plugin_and_the_brave_key() {
     assert_eq!(
         plugin(&overview, "@cortexkit/plugin-linear"),
         Some(Matched {
+            connection: overview
+                .connections
+                .iter()
+                .find(|row| row.plugin.as_deref() == Some("@cortexkit/plugin-linear"))
+                .unwrap(),
             shown: Shown::Working,
             credential: None,
             url: None,
@@ -190,6 +198,7 @@ fn of_several_connections_the_most_urgent_shows_and_unknown_ones_are_passed_over
     assert_eq!(
         plugin(&overview, "@a/p"),
         Some(Matched {
+            connection: &overview.connections[3],
             shown: Shown::NeedsSignIn,
             credential: Some("k4"),
             url: None,
@@ -236,6 +245,8 @@ fn a_connection_naming_its_own_credential_is_matched_by_it_alone() {
         env_var: None,
         missing_scopes: Vec::new(),
         missing_access: Vec::new(),
+        ask_for_access: None,
+        needs_access: None,
         problem: None,
         state: Health::AuthRequired,
     }]);

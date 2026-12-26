@@ -17,6 +17,7 @@
 //! they return. There is one run for the whole app, whichever windows show
 //! it.
 
+use crate::computer_labels::Called;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
@@ -677,7 +678,7 @@ impl Held {
             return;
         }
         self.found_out = Some((group.hub.to_owned(), facts.now));
-        let name = group.name(facts.computers).map(str::to_owned);
+        let name = group.name(facts.computers).map(Called::into_label);
         let by_itself = BY_ITSELF && !self.asked.contains(group.hub);
         let next = self.start(group.hub.to_owned(), name, by_itself, None, facts.now);
         done.next.push(next);
@@ -801,7 +802,9 @@ impl Held {
                             .into_iter()
                             .collect();
                     }
-                    session.pressed.clone_from(&session.state.before);
+                    // What the person saw, which an earlier run may have read:
+                    // this one asks again if it reads anything else.
+                    session.pressed.clone_from(&self.before);
                     return Vec::new();
                 }
                 self.join_again(hub, name, now)

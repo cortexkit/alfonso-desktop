@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use alfonso_core::gate::Operation;
+use alfonso_core::gate::{Operation, Press};
 use alfonso_core::hold::{TICK, Tick};
 use alfonso_core::wire::conn::Write;
 use alfonso_core::wire::quick_chat::QuickChatKey;
@@ -108,20 +108,21 @@ pub(crate) fn offered(s: &App, chat: &QuickChatKey) -> Option<String> {
     if !chats.sendable(chat) || !chats.details(chat).is_some_and(|details| details.stops()) {
         return None;
     }
-    let run = chats.transcripts.of(chat)?.stoppable()?;
+    let run = s.data.chat_stoppable(&chat.listed())?;
     let asked = chats.stops.get(chat).filter(|asked| asked.run == run);
     matches!(
         asked.map(|asked| &asked.state),
         None | Some(Asking::Failed { .. })
     )
-    .then(|| run.to_owned())
+    .then_some(run)
 }
 
 /// What the chat says of the stop asked for last, while it is for the run
 /// going on now.
 pub(crate) fn asked<'a>(s: &'a App, chat: &QuickChatKey) -> Option<&'a Asking> {
     let chats = &s.data.quick_sessions.chats;
-    let run = chats.transcripts.of(chat)?.last_run.as_ref()?;
+    let now = s.data.chat_now(&chat.listed())?;
+    let run = now.last_run.as_ref()?;
     chats
         .stops
         .get(chat)
@@ -155,12 +156,17 @@ fn mounted(s: &App, which: impl Which, from: &From) -> bool {
 /// Stop pressed down in window `tx` runs in, on `chat`'s Stop drawn for
 /// `run` in the pane `from` names: the hold starts if that pane is still
 /// mounted, the session's row is proved and the press passes the input gate.
+///
+/// `press` is the kind of press the caller saw. A handler of drags has to
+/// count the pointer's own clicks for it: Rune names the place of a press only
+/// to handlers of presses, and without a place it would pass for one that a
+/// program made, which asks the person to verify it's them.
 pub(crate) fn down(
     s: &mut App,
     chat: &QuickChatKey,
     run: &str,
     from: &From,
-    input: Input,
+    (input, press): (Input, Press),
     tx: &mut Tx,
 ) {
     let which = s.windows.id_of(tx.window_key());
@@ -174,7 +180,6 @@ pub(crate) fn down(
     if s.data.quick_sessions.chats.holding.contains_key(&window) {
         return;
     }
-    let press = s.press_kind(STOP, tx);
     let now = crate::gate::now(s);
     let stop = operation(chat, run);
     let state = s.windows.get_mut(which);

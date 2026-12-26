@@ -24,6 +24,7 @@ use subc_client_rs::CallError;
 use crate::gate::Operation;
 use crate::panes::computer_check::{self, VERIFY, VERIFY_MID};
 use crate::panes::settings::state::SettingsState;
+use crate::phrases::and_list;
 use crate::wire::health::ModuleNames;
 use crate::wire::maybe_sent;
 use crate::wire::settings::safety::{Direction, Entry, Levels, Question, SafetyLevel};
@@ -90,15 +91,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
         format!("1 {one}")
     } else {
         format!("{n} {many}")
-    }
-}
-
-/// Names joined as a sentence says them: "A", "A and B", "A, B and C".
-fn joined(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -205,8 +197,8 @@ pub fn changed_from(from: &str, ago: &str) -> String {
 pub fn partly(changed: &[String], unchanged: &[String], why: &str, level: SafetyLevel) -> String {
     format!(
         "{} changed. {} didn\u{2019}t: {why}. Apply {} again to finish.",
-        joined(changed),
-        joined(unchanged),
+        and_list(changed),
+        and_list(unchanged),
         level.name()
     )
 }
@@ -420,7 +412,9 @@ struct Listed {
 fn plans_match(plans: &[PlanView], listed: &[Listed]) -> bool {
     let mut made = Vec::new();
     for plan in plans {
-        if !plan.can_apply() {
+        // A plan that left out a part that doesn't run, or says nothing is
+        // left to approve, isn't one of the level's plans.
+        if !plan.can_apply() || plan.nothing_to_approve || !plan.waiting_modules.is_empty() {
             return false;
         }
         for field in &plan.fields {
@@ -512,7 +506,7 @@ fn reverse_edits(plans: &[PlanView]) -> Option<Vec<Edit>> {
 /// Whether applying `plan` may open this computer's check: a sealed
 /// install asks unless the plan only tightens rules.
 pub fn plan_asks(plan: &PlanView) -> bool {
-    !plan.unstamped && plan.raw.get("tightening_only").and_then(Value::as_bool) != Some(true)
+    plan.asks()
 }
 
 /// How Subconscious answered one apply. One that may have reached it is
@@ -533,8 +527,7 @@ pub fn apply_answer(result: Result<u64, &CallError>) -> Answer {
 pub fn no_levels(error: &CallError) -> bool {
     matches!(
         error,
-        CallError::Module(body)
-            if matches!(body.code.as_str(), "unknown_control_op" | "unknown_op" | "unsupported_op")
+        CallError::Module(body) if crate::wire::not_offered(&body.code)
     )
 }
 

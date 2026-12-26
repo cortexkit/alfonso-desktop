@@ -1109,3 +1109,108 @@ fn a_cards_plan_names_each_changes_project_and_merges_nothing() {
             .all(|row| !row.spoken.contains("unlisted"))
     );
 }
+
+fn sample_025_40(name: &str) -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/core-0.25.40-pretag/config-settings-v1")
+        .join(name);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_plan_with_a_waiting_part_shows_its_sentence_under_the_changes() {
+    let sentence = "Chat Views is off, so its changed settings wait until it runs again.";
+    let mut view = drawn_view();
+    view["waiting_modules"] =
+        sample_025_40("plan-waiting-module.json")["reply"]["view"]["waiting_modules"].clone();
+    let mut waiting = waiting(view);
+    let (state, names) = drawn_state();
+
+    // The changes that run still lead to their review.
+    assert!(waiting.approval().is_some());
+    assert!(waiting.banner("magic-context", "Magic Context").is_some());
+    assert!(waiting.touches("magic-context"));
+
+    waiting.open_review();
+    let review = waiting.review(&state, &names, &|_| None).unwrap();
+    assert_eq!(review.waiting_parts, [sentence]);
+    assert!(!review.groups.is_empty());
+    assert!(review.undo.is_some());
+    assert!(
+        review
+            .approve
+            .as_ref()
+            .is_some_and(|button| button.operation.is_some())
+    );
+    let digest = waiting.change().unwrap().plan.digest.clone();
+    assert_eq!(waiting.operation(Act::Approve).unwrap().target, digest);
+}
+
+#[test]
+fn nothing_to_approve_offers_only_the_waiting_sentences_and_no_write() {
+    let sentence = "Chat Views is off, so its changed settings wait until it runs again.";
+    let sample_view = sample_025_40("plan-nothing-to-approve.json")["reply"]["view"].clone();
+    let (state, names) = drawn_state();
+
+    for with_files in [false, true] {
+        let mut view = sample_view.clone();
+        if with_files {
+            // Even if a view groups the files that changed, nothing in it is
+            // this review's to approve.
+            view["settings_file_change"] = json!({
+                "label": "A settings file changed",
+                "files": [
+                    file("occipital", "/home/example/cortexkit/occipital.jsonc"),
+                    file("demo", "/home/example/cortexkit/demo.jsonc"),
+                ]
+            });
+        }
+        let mut waiting = waiting(view);
+        assert!(waiting.approval().is_none());
+        assert!(
+            waiting.banner("occipital", "Chat Views").is_none()
+                && waiting.banner("demo", "Demo").is_none()
+        );
+        assert!(!waiting.touches("occipital") && !waiting.touches("demo"));
+
+        waiting.open_review();
+        let review = waiting.review(&state, &names, &|_| None).unwrap();
+        assert_eq!(review.waiting_parts, [sentence]);
+        assert!(review.approve.is_none() && review.undo.is_none());
+        assert!(review.groups.is_empty());
+        assert!(review.notice.is_none() && review.about.is_none());
+        assert!(review.told.is_none() && review.untold.is_none());
+        assert!(review.came_in.is_none() && review.reasons.is_empty());
+        assert!(review.failures.is_empty() && !review.review_again);
+        assert!(review.waiting.is_none());
+
+        assert_eq!(waiting.operation(Act::Approve), None);
+        assert_eq!(waiting.operation(Act::Undo), None);
+        let digest = waiting.change().unwrap().plan.digest.clone();
+        let forged = crate::gate::Operation {
+            kind: "config.apply",
+            target: digest,
+            choice: APPROVE.into(),
+        };
+        assert_eq!(waiting.send(Act::Approve, &forged), None);
+        assert_eq!(waiting.send(Act::Undo, &forged), None);
+        assert!(waiting.sending().is_none());
+    }
+
+    // Before `subc-control` carries `nothing_to_approve` (0.52.23), a live
+    // view of it arrives with no changed fields and neither member. Empty
+    // `fields` alone still keeps Approve away.
+    let mut degraded = sample_view;
+    degraded["settings_file_change"] = card_view()["settings_file_change"].clone();
+    degraded
+        .as_object_mut()
+        .unwrap()
+        .remove("nothing_to_approve");
+    degraded.as_object_mut().unwrap().remove("waiting_modules");
+    let mut waiting = waiting(degraded);
+    assert!(waiting.approval().is_none());
+    waiting.open_review();
+    let review = waiting.review(&state, &names, &|_| None).unwrap();
+    assert!(review.approve.is_none() && review.undo.is_none());
+    assert_eq!(waiting.operation(Act::Approve), None);
+}

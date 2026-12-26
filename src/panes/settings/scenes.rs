@@ -185,6 +185,12 @@ pub(crate) use safety::SAFETY_SCENES;
 pub(crate) use update_all::UPDATE_ALL_SCENES;
 pub(crate) use updates::UPDATES_SCENES;
 
+/// Appearance beside a whole list of modules, each with its name and icon.
+pub(crate) fn appearance_among_modules(s: &mut crate::state::App) {
+    let depth = alfonso_core::panes::settings::depth::Depth::Advanced;
+    capy::open(s, Page::Appearance, depth, true, true);
+}
+
 pub(crate) const STORY_SCENES: &[crate::Scene] = &[
     story!("nav", 0, |s| context(s, Context::Nav)),
     story!("levels", 1, |s| context(s, Context::Levels)),

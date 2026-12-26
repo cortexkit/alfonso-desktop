@@ -1,6 +1,7 @@
 //! Who would get a job, asked by each window on its own.
 
 use super::*;
+use crate::source::routing_page::jobs::REST;
 
 const ATHENA: &str = "prefrontal.athena";
 
@@ -123,7 +124,8 @@ fn a_job_is_asked_for_with_the_pages_draft_and_exactly_its_values() {
 }
 
 /// The slider moves on while a request is out: only its last value is asked
-/// for next, and the answer to the first one never shows.
+/// for next, once it stands still, and the answer to the first one never
+/// shows.
 #[test]
 fn the_newest_values_win_and_one_request_is_out_at_a_time() {
     let (mut s, window, first) = asking();
@@ -133,6 +135,17 @@ fn the_newest_values_win_and_one_request_is_out_at_a_time() {
     }
     good(&mut s, window, first);
     assert_eq!(tried(&s, window).reply, None);
+    assert_eq!(sent(&mut s), [], "it moved a moment ago");
+    pass(&mut s, REST / 2);
+    shows(&mut s, window, job(78));
+    assert_eq!(sent(&mut s), []);
+    shows(&mut s, window, job(80));
+    assert_eq!(sent(&mut s), []);
+    pass(&mut s, REST / 2);
+    assert_eq!(sent(&mut s), [], "still being moved");
+    let page = &s.data.routing_page;
+    assert_eq!(page.jobs_in(page.now.unwrap()), Some(REST / 2));
+    rested(&mut s);
     let (second, query) = one_asked(sent(&mut s));
     assert_eq!(query["iq"], json!(80));
     good(&mut s, window, second);
@@ -422,14 +435,43 @@ fn an_answer_over_the_old_connection_doesnt_count() {
     let (mut s, window, old) = asking();
     connection_reported(&mut s.data, ConnectionState::Dropped);
     connect(&mut s, 2);
-    let (id, _) = page_asked(sent(&mut s));
+    // The page that stands says which settings to ask about.
+    let mut requests = sent(&mut s);
+    let (id, _) = page_asked(vec![requests.remove(0)]);
+    let (new, _) = one_asked(requests);
     good(&mut s, window, old);
     answer_page(&mut s, id, &sample(PAGE));
-    let (new, _) = one_asked(sent(&mut s));
+    assert_eq!(sent(&mut s), []);
     good(&mut s, window, old);
     assert_eq!(tried(&s, window).reply, None);
     good(&mut s, window, new);
     assert_eq!(shown(&s, window), Some(&job(70)));
+}
+
+/// The same job is asked about again over a new connection. The answer that
+/// stood stays the one to the values shown, also when that read fails.
+#[test]
+fn an_answer_stands_while_a_new_connection_is_asked_again() {
+    let (mut s, window, number) = asking();
+    good(&mut s, window, number);
+    let stands = |s: &App| {
+        let tried = tried(s, window);
+        tried.current && !tried.off && !tried.failed && tried.reply.is_some()
+    };
+    assert!(stands(&s));
+    connection_reported(&mut s.data, ConnectionState::Dropped);
+    assert_eq!(sent(&mut s), []);
+    assert!(stands(&s), "the connection is gone");
+    connect(&mut s, 2);
+    let mut requests = sent(&mut s);
+    let (id, _) = page_asked(vec![requests.remove(0)]);
+    let (new, _) = one_asked(requests);
+    assert!(stands(&s), "the page is read and the job asked about again");
+    answer_page(&mut s, id, &sample(PAGE));
+    assert_eq!(sent(&mut s), []);
+    assert!(stands(&s), "the same page");
+    answered(&mut s, window, new, Err(Failure::Unreachable));
+    assert!(stands(&s), "that failed");
 }
 
 /// Routing never answers from other settings than the ones it is asked

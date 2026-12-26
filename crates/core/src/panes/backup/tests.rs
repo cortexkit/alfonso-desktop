@@ -151,6 +151,7 @@ fn backup_can_be_paused_only_while_it_is_on() {
         State::NeedsApproval,
         State::Removed,
         State::KeysLost,
+        State::Copied,
         State::Failed,
     ] {
         let off = with(state);
@@ -264,21 +265,7 @@ fn backup_runs_say_when_the_disk_was_full_and_when_an_upload_steps_aside() {
 }
 
 #[test]
-fn backup_sizes_read_in_short_units() {
-    for (bytes, words) in [
-        (198, "198 B"),
-        (14_000, "14 KB"),
-        (6_200, "6 KB"),
-        (4_100_000, "4.1 MB"),
-        (9_000_000, "9 MB"),
-        (214_000_000, "214 MB"),
-        (999_700_000, "1 GB"),
-        (1_200_000_000, "1.2 GB"),
-        (31_200_000_000, "31.2 GB"),
-        (100_000_000_000, "100 GB"),
-    ] {
-        assert_eq!(size(bytes), words, "{bytes}");
-    }
+fn counts_and_lengths_of_time_read_in_short_words() {
     assert_eq!(of(2_500_000_000, 6_100_000_000), "2.5 of 6.1 GB");
     assert_eq!(count(2_930), "2,930");
     assert_eq!(count(1_204_000), "1,204,000");
@@ -496,6 +483,8 @@ fn backup_groups_put_this_computer_first_and_each_newest_first() {
         restore_points: Some(9),
         state: None,
         machine: None,
+        removed: false,
+        key_change_owed: false,
     };
     let computers = [other, here];
     let groups = groups(&points, Some(&computers), AT, UTC);
@@ -573,18 +562,21 @@ fn backup_computers_card_names_each_with_its_last_backup() {
                 name: "Example computer".into(),
                 here: true,
                 line: "Last backup today at 08:00 · 1 restore point".into(),
+                finish_removal: false,
             },
             ComputerRow {
                 id: computers.items[0].computer.clone(),
                 name: "Computer added 3 Dec 2026".into(),
                 here: false,
                 line: "Last backup 2 days ago · 3 restore points".into(),
+                finish_removal: false,
             },
             ComputerRow {
                 id: computers.items[0].computer.clone(),
                 name: "Another computer".into(),
                 here: false,
                 line: "\u{2014}".into(),
+                finish_removal: false,
             },
         ]
     );
@@ -939,7 +931,7 @@ fn backup_refusals_read_plainly() {
     );
     assert_eq!(
         DIALOG_SAYS,
-        "The files go into this folder. Nothing outside it changes. Restore asks you to verify it\u{2019}s you first."
+        "The files go into this folder. Nothing outside it changes, and CortexKit goes on with the data it has. Restore asks you to verify it\u{2019}s you first."
     );
     assert_eq!(
         jobs::refusal(Action::Restore, &refusal_of("restore-busy")),

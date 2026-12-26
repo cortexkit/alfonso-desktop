@@ -23,10 +23,10 @@ fn text<'a>(value: &'a Value, field: &str) -> &'a str {
 fn windows_rsa_spki_verifies_both_recorded_presence_statements() {
     let v20: Value =
         serde_json::from_slice(fixture!("callosum-desktop-approver-v2/cases.json")).unwrap();
-    let v21: Value =
-        serde_json::from_slice(fixture!("callosum-desktop-approver-v2.1/cases.json")).unwrap();
+    let v26: Value =
+        serde_json::from_slice(fixture!("callosum-desktop-approver-v2.6/cases.json")).unwrap();
     let confirm: Value =
-        serde_json::from_str(text(&v21["approval_key_confirm"]["rsa"], "request")).unwrap();
+        serde_json::from_str(text(&v26["approval_key_confirm"]["rsa"], "request")).unwrap();
     let spki = STANDARD
         .decode(text(&confirm["params"], "approval_key"))
         .unwrap();
@@ -43,7 +43,7 @@ fn windows_rsa_spki_verifies_both_recorded_presence_statements() {
     );
 
     let answer: Value =
-        serde_json::from_str(text(&v21["presence_answer"]["rsa"], "request")).unwrap();
+        serde_json::from_str(text(&v26["presence_answer"]["rsa"], "request")).unwrap();
     for fields in [&v20["presence"]["verified"]["answer"], &answer["params"]] {
         let statement = text(fields, "statement").as_bytes();
         let signature = STANDARD.decode(text(fields, "signature")).unwrap();

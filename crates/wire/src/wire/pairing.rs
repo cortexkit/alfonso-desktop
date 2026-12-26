@@ -335,7 +335,7 @@ pub fn refusal_for(error: &CallError, write: Option<Op>) -> String {
         "fed_pairing_not_pending" => "The code is no longer waiting for an answer.".into(),
         "fed_pairing_not_found" => "This pairing has ended.".into(),
         "fed_operator_confirmation_refused" => {
-            "The confirmation was refused, so nothing was paired.".into()
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was paired.".into()
         }
         "fed_operator_confirmation_backoff" => {
             let wait = refused
@@ -345,10 +345,10 @@ pub fn refusal_for(error: &CallError, write: Option<Op>) -> String {
                 .and_then(Value::as_u64);
             match wait {
                 Some(ms) => format!(
-                    "Wait {} seconds before confirming again.",
+                    "Wait {} seconds before you verify it\u{2019}s you again.",
                     ms.div_ceil(1000)
                 ),
-                None => "Wait a moment before confirming again.".into(),
+                None => "Wait a moment before you verify it\u{2019}s you again.".into(),
             }
         }
         _ if write.is_some() => {
@@ -1004,7 +1004,7 @@ mod tests {
         }
         assert_eq!(
             confirmed(older(&refusals[0])).await,
-            Err("The confirmation was refused, so nothing was paired.".into())
+            Err("Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was paired.".into())
         );
     }
 
@@ -1015,13 +1015,13 @@ mod tests {
         body.detail = Some(serde_json::json!({ "retry_after_ms": 29000 }));
         assert_eq!(
             refusal(&CallError::Module(body)),
-            "Wait 29 seconds before confirming again."
+            "Wait 29 seconds before you verify it\u{2019}s you again."
         );
         let without =
             subc_protocol::ErrorBody::new("fed_operator_confirmation_backoff", "backed off");
         assert_eq!(
             refusal(&CallError::Module(without)),
-            "Wait a moment before confirming again."
+            "Wait a moment before you verify it\u{2019}s you again."
         );
     }
 }

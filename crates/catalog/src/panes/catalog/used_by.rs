@@ -18,10 +18,13 @@ pub const NOT_YET: &str = "This computer doesn\u{2019}t report what uses it yet.
 pub const NOTHING: &str = "Nothing uses it.";
 /// What a plugin's section says when no Fonso can use it, in the rows' words.
 pub const NO_FONSO: &str = "No Fonso enabled";
+/// What a plugin's section adds when only other computers enabled it for its
+/// Fonsos.
+pub const NOT_HERE: &str = "No Fonso can use it on this computer yet.";
 /// The line over a skill's Alfonsos: every Alfonso can load an installed
 /// skill, pinned or not.
-pub const SKILL_FOUND: &str = "Every Fonso can find it through knowhow.";
-pub const SKILL_PIN: &str = "Pin or unpin it on a Fonso\u{2019}s configuration page.";
+pub const SKILL_FOUND: &str = "Every Fonso can look it up.";
+pub const SKILL_PIN: &str = "Pin or unpin it under Skills in a Fonso\u{2019}s details.";
 pub const FLOW_COPIES: &str =
     "Each one runs its own copy, approved on its own card, with its own stored values.";
 
@@ -155,6 +158,14 @@ pub fn after(kind: Kind) -> Option<&'static str> {
     }
 }
 
+/// The line under a plugin's Fonsos while none of them can use it on this
+/// computer: the list names whom any computer enabled it for, and the plugin's
+/// own row, right beside it, counts this computer only (`enabled_here`).
+pub fn not_here(kind: Kind, uses: &[Use], enabled_here: Option<u64>) -> Option<&'static str> {
+    let named = uses.iter().any(|one| one.user.kind == UserKind::Agent);
+    (kind == Kind::Plugin && named && enabled_here == Some(0)).then_some(NOT_HERE)
+}
+
 /// What the section says while it has no groups to draw: still reading,
 /// a read that failed or isn't offered, or nothing using the package of
 /// `kind`, which for a plugin is the rows' "No Fonso enabled".
@@ -178,15 +189,6 @@ pub fn kind_name(domain: &str, kinds: Option<&[ProjectKind]>) -> String {
     )
 }
 
-/// `names` as one phrase: "Alma", "Alma and Mae", "Alma, Mae and Clio".
-pub fn joined(names: &[String]) -> String {
-    match names.split_last() {
-        None => String::new(),
-        Some((one, [])) => one.clone(),
-        Some((one, rest)) => format!("{} and {one}", rest.join(", ")),
-    }
-}
-
 /// How the side says "all of them" for `n` users: "both" for two, "all
 /// three" up to ten, "all 12" past it. One user is named instead.
 pub fn all_of(n: usize) -> String {
@@ -204,14 +206,6 @@ pub fn number(n: usize) -> String {
     WORDS
         .get(n)
         .map_or_else(|| n.to_string(), |word| (*word).to_owned())
-}
-
-/// `words` with its first letter a capital, to start a sentence.
-pub fn sentence(words: &str) -> String {
-    let mut letters = words.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
 }
 
 #[cfg(test)]

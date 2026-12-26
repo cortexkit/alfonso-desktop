@@ -148,10 +148,11 @@ fn without_an_answer_from_ck_the_page_and_its_button_stand() {
         desk.the_page_stands("no answer");
         desk.settle_gates();
         desk.press(None);
-        assert!(desk.quits(), "the button does nothing");
+        assert_eq!(asked.count(), 2, "a version may wait by now");
+        asked.answer(line.as_ref());
+        desk.reopens("the button");
         assert!(launched(&desk.quit(daemon.file())));
         only_request(&daemon);
-        assert_eq!(asked.count(), 1);
     }
 }
 

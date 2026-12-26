@@ -1,6 +1,6 @@
 //! Removing a local amount uses the local draft and its ordinary review.
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 mod tests;
 
 use alfonso_core::{

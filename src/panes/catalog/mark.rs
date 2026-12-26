@@ -81,7 +81,7 @@ pub(super) fn draw(s: &InWindow, kind: Kind, digest: Option<&str>, mark: Mark) -
 
 /// The logo of the package `name`, once the Catalog's list and the picture are
 /// here, in a box of `size`.
-pub(in crate::panes) fn package(s: &InWindow, name: &str, size: f32) -> Option<El> {
+pub(crate) fn package(s: &InWindow, name: &str, size: f32) -> Option<El> {
     let image = picture(s, listed_digest(s, name)?)?;
     Some(logo(&s.palette, image, size, 4.).test_id("package-logo"))
 }

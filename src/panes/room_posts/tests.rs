@@ -296,7 +296,7 @@ fn each_room_post_host_seeks_without_moving_the_other() {
 
     rt.update(move |s, tx| {
         let room = s.picked_room_id(crate::state::FIRST).unwrap().to_owned();
-        open_link(s, left, &room, "#5", tx);
+        open_link(s, left, (&room, None), "#5", tx);
     });
     for _ in 0..12 {
         rt.frame(0.);
@@ -314,8 +314,8 @@ fn each_room_post_host_seeks_without_moving_the_other() {
 
     rt.update(move |s, tx| {
         let room = s.picked_room_id(crate::state::FIRST).unwrap().to_owned();
-        open_link(s, left, &room, "#12", tx);
-        open_link(s, right, &room, "#25", tx);
+        open_link(s, left, (&room, None), "#12", tx);
+        open_link(s, right, (&room, None), "#25", tx);
     });
     for _ in 0..12 {
         rt.frame(0.);
@@ -568,6 +568,59 @@ fn room_keys_scroll_the_windowed_list_and_older_pages_leave_the_reader_in_place(
             .any(|e| { e.key.as_deref() == Some("room-number-101") && e.visible[3] > 1. }),
         "the jump makes a previously unmounted post visible"
     );
+}
+
+/// A read of earlier posts that fails says why under its button. The app's
+/// own next try waits; the person's press on the button doesn't.
+#[test]
+fn earlier_posts_that_cant_be_read_say_why_and_a_press_tries_at_once() {
+    use alfonso_core::wire::rooms::DetailRead;
+
+    const WHY: &str = "Agent Coordination can\u{2019}t be reached right now.";
+    let mut rt = window_of((900., 480.));
+    rt.update(|s, _| {
+        crate::live_room_posts_readings(s);
+        crate::pane_alone(s, Component::Room);
+        sample_history(s, 101, 40);
+        s.windows.first_mut().gate.look_only();
+    });
+    settle(&mut rt, 5);
+    let pane = rt.state.room_posts_shown(crate::state::FIRST)[0];
+    rt.update(|_, tx| tx.focus(crate::holder::pane_key(pane), true));
+    press(&mut rt, Key::Home);
+    // Whether the poll would ask for the page now, which `answer` answers.
+    let read = |rt: &mut rune::Runtime<App>, answer: Result<DetailRead, String>| {
+        let mut asked = false;
+        rt.update(|s, _| {
+            let feed = s.picked_room_feed(crate::state::FIRST);
+            let room = feed.room.clone().unwrap();
+            asked = s.data.replay_earlier_room_page(&room, |_| answer);
+        });
+        settle(rt, 3);
+        asked
+    };
+    assert!(top_of(&rt, WHY).is_none());
+    assert!(read(&mut rt, Err(WHY.into())));
+    let button = rect_of(&rt, "room-earlier").expect("the button stays");
+    assert!(top_of(&rt, WHY).expect("the reason") > button[1]);
+    assert!(!read(&mut rt, Err(WHY.into())), "the app itself waits");
+    crate::screen_tests::click(&mut rt, button);
+    settle(&mut rt, 2);
+    let mut page = None;
+    rt.update(|s, _| {
+        let held = &s.picked_room_feed(crate::state::FIRST).read;
+        let mut older = held.as_ref().unwrap().as_ref().unwrap().clone();
+        for event in &mut older.events {
+            event.seq -= 50;
+        }
+        page = Some(DetailRead {
+            read: older,
+            unreadable: Vec::new(),
+            extras: Default::default(),
+        });
+    });
+    assert!(read(&mut rt, Ok(page.unwrap())), "the press doesn't");
+    assert!(top_of(&rt, WHY).is_none());
 }
 
 #[test]
@@ -864,7 +917,7 @@ fn room_post_ask_id_links_open_the_ask_they_name() {
     // A press on an ask the app doesn't hold opens nothing.
     rt.update(move |s, tx| {
         let room = s.picked_room_id(crate::state::FIRST).unwrap().to_owned();
-        open_link(s, pane, &room, MISSING, tx);
+        open_link(s, pane, (&room, None), MISSING, tx);
     });
     settle(&mut rt, 3);
     assert_eq!(opened(&rt), None, "a missing ask opens nothing");

@@ -670,3 +670,194 @@ fn steps_opened_at_the_hire_form_go_back_to_the_project_and_the_workspace() {
     assert_eq!(flow.back(), Back::ToStep(String::new()));
     assert_eq!(flow.step(), &Step::Workspace);
 }
+
+fn unplaced_notes() -> Spot {
+    Spot::Unplaced {
+        id: "pj-notes".into(),
+        name: "Field Notes".into(),
+    }
+}
+
+/// The steps at the question of which workspace Field Notes goes into.
+fn asking() -> Flow {
+    Flow::asking_workspace("pj-notes", "Field Notes")
+}
+
+/// Only a listed project that belongs to no workspace needs one picked, and
+/// only once the registry listed the workspaces there are.
+#[test]
+fn a_hire_asks_for_a_workspace_only_for_a_listed_project_in_none() {
+    assert!(asks_for_workspace(), "the question is on in tests");
+    let mut list = listing();
+    assert_eq!(unplaced(&list, "pj-notes"), Some("Field Notes"));
+    assert_eq!(unplaced(&list, "pj-atlas"), None);
+    assert_eq!(unplaced(&list, "pj-elsewhere"), None);
+    let notes = list.projects.as_mut().unwrap().last_mut().unwrap();
+    notes.workspace_id = Some(String::new());
+    assert_eq!(unplaced(&list, "pj-notes"), Some("Field Notes"));
+    list.workspaces = None;
+    assert_eq!(unplaced(&list, "pj-notes"), None);
+}
+
+#[test]
+fn the_question_lists_the_workspaces_without_no_workspace_and_makes_the_one_typed() {
+    let flow = asking();
+    assert_eq!(
+        flow.question().as_deref(),
+        Some("Which workspace should Field Notes go into?")
+    );
+    assert_eq!(flow.placeholder(), PICK_WORKSPACE);
+    assert_eq!(flow.crumbs(), [CRUMB, "Field Notes"]);
+    let choices = Choices::Workspaces(workspaces(&listing(), &fleet()));
+    let shown = rows(flow.step(), &choices, "");
+    let labels: Vec<_> = words(&shown)
+        .into_iter()
+        .map(|(_, label, _)| label)
+        .collect();
+    assert_eq!(labels, ["Beehives", "Studio", NEW_WORKSPACE]);
+    assert_eq!(shown[0].entries[1].action, Pick::Space(studio()));
+
+    let typed = rows(flow.step(), &choices, "Garden");
+    assert_eq!(
+        words(&typed),
+        [(
+            None,
+            "Create workspace \u{201c}Garden\u{201d}".into(),
+            Some("Its first project is Field Notes".into())
+        )]
+    );
+    assert_eq!(typed[0].entries[0].action, Pick::Space(garden()));
+    // Neither a workspace's own name nor the words for having none makes one.
+    assert_eq!(rows(flow.step(), &choices, "studio")[0].entries.len(), 1);
+    assert!(rows(flow.step(), &choices, "no workspace").is_empty());
+}
+
+#[test]
+fn a_project_in_no_workspace_goes_through_the_question_to_the_form_and_back() {
+    let mut flow = Flow::new("new");
+    flow.enter_project(Space::Unassigned, "no");
+    flow.enter_workspace_for("pj-notes".into(), "Field Notes".into(), "field");
+    assert_eq!(flow.step(), asking().step());
+    // The workspaces are offered without "No workspace", so it leads nowhere.
+    flow.enter_hire_into(Space::Unassigned, "");
+    assert_eq!(flow.step(), asking().step());
+    assert_eq!(flow.escape("gar"), Escape::Clear);
+    assert_eq!(flow.escape(""), Escape::Back);
+    assert!(flow.backspace_goes_back(""));
+
+    flow.enter_hire_into(garden(), "Garden");
+    assert_eq!(flow.crumbs(), [CRUMB, "Garden (new)", "Field Notes"]);
+    assert_eq!(flow.back(), Back::ToStep("Garden".into()));
+    assert_eq!(flow.step(), asking().step());
+    flow.enter_hire_into(studio(), "stu");
+    assert_eq!(flow.crumbs(), [CRUMB, "Studio", "Field Notes"]);
+    assert_eq!(flow.back(), Back::ToStep("stu".into()));
+    assert_eq!(flow.back(), Back::ToStep("field".into()));
+    assert_eq!(flow.step(), &Step::Project(Space::Unassigned));
+    assert_eq!(flow.back(), Back::ToStep("no".into()));
+    assert_eq!(flow.back(), Back::ToList("new".into()));
+
+    // Steps opened at the question go back through the ones before it.
+    let mut opened = asking();
+    assert_eq!(opened.back(), Back::ToStep(String::new()));
+    assert_eq!(opened.step(), &Step::Project(Space::Unassigned));
+    assert_eq!(opened.back(), Back::ToStep(String::new()));
+    assert_eq!(opened.step(), &Step::Workspace);
+}
+
+/// Once the press moved the project, it is a listed one of its workspace,
+/// and going back shows that workspace's projects.
+#[test]
+fn a_moved_project_belongs_to_its_workspace_from_then_on() {
+    let mut flow = asking();
+    flow.enter_hire_into(garden(), "Garden");
+    flow.made(Some("wk-garden"), "pj-notes");
+    let listed = Space::Listed {
+        id: "wk-garden".into(),
+        name: "Garden".into(),
+    };
+    assert_eq!(
+        flow.step(),
+        &Step::Hire(
+            listed.clone(),
+            Spot::Project {
+                id: "pj-notes".into(),
+                name: "Field Notes".into()
+            }
+        )
+    );
+    flow.back();
+    assert_eq!(flow.step(), &Step::Project(listed));
+}
+
+#[test]
+fn one_press_authorises_the_move_then_the_hire() {
+    let spot = unplaced_notes();
+    let ids = new_ids(&listing(), &studio(), &spot, "x").unwrap();
+    assert_eq!(ids.project, "pj-notes", "a moved project keeps its id");
+    assert_eq!(ids.workspace, None);
+    let place = place_writes(&studio(), &spot, &ids, keys()).unwrap();
+    assert_eq!(place.ops(), [Op::ProjectAssignWorkspace]);
+    let assign = serde_json::json!({
+        "projectId": "pj-notes", "workspaceId": "wk-studio", "requestKey": "workspace-key",
+    });
+    assert_eq!(
+        place.params_of(Op::ProjectAssignWorkspace),
+        Some(&assign),
+        "the move the Projects place makes from its menu"
+    );
+    let pressed = operation(Some(&place), hire());
+    assert_eq!(pressed.kind, KIND);
+    let moved = place.operation().unwrap();
+    assert_eq!(
+        pressed.choice,
+        [moved.kind, &moved.choice, "hire", &hire().choice].join("\n"),
+        "the press names the move first, then the hire"
+    );
+    assert_eq!(
+        place_steps(&studio(), &spot),
+        ["Move Field Notes to Studio"]
+    );
+
+    let ids = new_ids(&listing(), &garden(), &spot, "x").unwrap();
+    assert_eq!(ids.workspace.as_deref(), Some("wk-garden"));
+    let place = place_writes(&garden(), &spot, &ids, keys()).unwrap();
+    assert_eq!(place.ops(), [Op::ProjectAssignWorkspace]);
+    let made = place.params_of(Op::ProjectAssignWorkspace).unwrap();
+    assert_eq!(made["workspaceId"], "wk-garden");
+    assert_eq!(made["workspaceName"], "Garden");
+    assert_eq!(made["requestKey"], "workspace-key");
+    assert_eq!(place_steps(&garden(), &spot), ["Make workspace Garden"]);
+    assert_eq!(place_writes(&Space::Unassigned, &spot, &ids, keys()), None);
+}
+
+#[test]
+fn a_failed_move_says_so_and_that_nobody_was_hired() {
+    let spot = unplaced_notes();
+    let ids = new_ids(&listing(), &garden(), &spot, "x").unwrap();
+    let refused = Failure::Refusal("operator_declined".into());
+    let said = |space: &Space, failure: &Failure| {
+        let place = place_writes(space, &spot, &ids, keys()).unwrap();
+        place_refused(&place, failure, space, &spot)
+    };
+    assert_eq!(
+        said(&studio(), &refused),
+        "Field Notes wasn't moved to Studio. Verifying it’s you didn’t complete, so nothing was \
+         changed. No Fonso was hired."
+    );
+    assert_eq!(
+        said(&garden(), &refused),
+        "Workspace Garden wasn't created. Verifying it’s you didn’t complete, so nothing was \
+         changed. No Fonso was hired."
+    );
+    assert_eq!(
+        said(&studio(), &Failure::Unanswered),
+        "No answer came about moving Field Notes to Studio. The change may not have been made. \
+         Check the list. No Fonso was hired."
+    );
+    assert_eq!(
+        said(&garden(), &Failure::Unanswered),
+        "No answer came about making workspace Garden. The change may not have been made. Check \
+         the list. No Fonso was hired."
+    );
+}

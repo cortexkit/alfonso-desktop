@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::Zone;
+use crate::computer_labels::Machines;
 use crate::wire::settings::{Edit, EditAction};
 use crate::wire::spend_limits::{self as wire, AtLimit, Event, Status, Unread};
 
@@ -52,10 +53,6 @@ pub const WHAT_COUNTS: &str = "Limits on money that is really charged: API keys,
 pub const PERIODS: &str =
     "A day ends at 00:00 and a month on its last day, by this computer\u{2019}s clock.";
 
-/// The quiet line before any limit is set.
-pub const NONE_SET: &str =
-    "No limits are set, so nothing is refused for its cost. To set one, press a row.";
-
 /// Budgets' line before any limit is set, where each row's Edit budget
 /// sets one.
 pub const BUDGETS_NONE_SET: &str =
@@ -68,10 +65,6 @@ pub const NOT_RUNNING: &str = "Spending Tracker isn\u{2019}t running right now, 
 /// The page on a CortexKit whose Spending Tracker has no spend limits.
 pub const TOO_OLD: &str = "This computer\u{2019}s Spending Tracker can\u{2019}t limit spending \
      yet. Update CortexKit to set limits.";
-
-/// Under the sign-ins: subscriptions aren't here, and where they are.
-pub const SUBSCRIPTIONS: &str =
-    "A subscription isn\u{2019}t listed. Its usage limits are on the Usage page.";
 
 /// The one line on the Usage page that points to the spending limits, in the
 /// same quiet look as the line beside them that points there.
@@ -141,6 +134,7 @@ pub fn not_amount(why: money::NotAmount) -> String {
         money::NotAmount::Unreadable => {
             "Type an amount in dollars, such as 12.50, or leave it empty for no limit.".into()
         }
+        money::NotAmount::DecimalComma(pointed) => crate::typed_number::write_with_point(&pointed),
         money::NotAmount::TooLarge => format!(
             "A limit can be at most {}.",
             money::dollars(money::MAX_CENTS)
@@ -219,7 +213,7 @@ impl Cell {
     }
 
     /// The cell's words as one line, also read aloud: "$4.10 of $5.00",
-    /// "$48.30 no limit", "$5.00" or "No limit".
+    /// "$48.30 no limit", "Limit $5.00" or "No limit".
     pub fn words(&self) -> String {
         if self.waiting {
             return WAITING.into();
@@ -229,7 +223,7 @@ impl Cell {
                 format!("{} of {}", money::dollars(spent), money::dollars(limit))
             }
             (Spent::Cents(spent), None) => format!("{} no limit", money::dollars(spent)),
-            (Spent::LimitOnly, Some(limit)) => money::dollars(limit),
+            (Spent::LimitOnly, Some(limit)) => format!("Limit {}", money::dollars(limit)),
             (Spent::LimitOnly, None) => NO_LIMIT_FIELD.into(),
             (Spent::Unavailable, _) => "Amount unavailable".into(),
         }
@@ -573,6 +567,9 @@ pub struct Inputs<'a> {
     pub events: &'a [Event],
     /// The fleet on this computer, in the rail's order.
     pub agents: &'a [Named],
+    /// Every Fonso, also the archived and those on another computer, to name
+    /// one the status lists: it lists whoever spent this month, anywhere.
+    pub every_agent: &'a [Named],
     pub projects: &'a [Named],
     /// The vault's sign-ins that charge per use.
     pub sign_ins: &'a [Named],
@@ -936,7 +933,7 @@ fn crossing(inputs: &Inputs<'_>, event: &Event) -> Crossing {
         }
         (scope, Some(period)) => {
             let who = match scope {
-                "alfonso" => name_in(inputs.agents).unwrap_or_else(|| "A Fonso".into()),
+                "alfonso" => name_in(inputs.every_agent).unwrap_or_else(|| "A Fonso".into()),
                 "project" => name_in(inputs.projects).unwrap_or_else(|| "A project".into()),
                 "sign_in" => name_in(inputs.every_sign_in).unwrap_or_else(|| "A sign-in".into()),
                 _ => String::new(),
@@ -977,6 +974,8 @@ pub struct BudgetInputs<'a> {
     /// The viewer's time zone, such as `Europe/Madrid`, as returned by
     /// `analytics::spend::zone()`. Only a matching zone can show local resets.
     pub viewer_zone: &'a str,
+    /// What each computer is called, by its machine id.
+    pub computers: &'a Machines<'a>,
 }
 
 /// The Spending page in Settings, from what the Spending Tracker said and
@@ -1145,7 +1144,7 @@ fn build(inputs: &Inputs<'_>, budget: Option<&BudgetInputs<'_>>) -> Page {
         inputs.agents,
         status.alfonso.as_ref(),
         &status.skipped.alfonso,
-        &[],
+        inputs.every_agent,
         "Another Fonso",
         |named, listed| build.alfonso(named, listed),
     ));
@@ -1236,7 +1235,7 @@ fn extras(status: &Status, budget: &BudgetInputs<'_>, waiting: (bool, bool), now
             gaps.push(Gap::Total(span));
         }
     }
-    let computers = computers::computers(status, waiting, &mut gaps);
+    let computers = computers::computers(status, budget.computers, waiting, &mut gaps);
     for (section, map, skipped) in [
         (Section::Alfonsos, &status.alfonso, &status.skipped.alfonso),
         (Section::Projects, &status.project, &status.skipped.project),

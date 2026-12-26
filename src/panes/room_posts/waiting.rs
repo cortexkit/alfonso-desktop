@@ -13,6 +13,7 @@ use alfonso_core::wire::unsent;
 use rune::{PointerPress, TextEdit, Tx, WakeKey};
 
 use crate::menu::{Item, Opened};
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::state::App;
 
@@ -65,12 +66,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.windows.get(tx.window_key()).gate.looks_only() {
         return false;
     }
-    let now = tx.clock();
+    let now = shared_clock::now(s, tx);
     let mut changed = false;
     // Again until nothing is due: a try that failed at once, with no link to
     // send it on, starts its next wait from now.
     let next = loop {
-        let retries = Shown::quiet(&mut s.data.room_writes).due_retries(now);
+        let retries = Shown::quiet(&mut s.data.room_writes).due_retries(now.seconds());
         changed |= retries.marked || !retries.due.is_empty();
         if retries.due.is_empty() {
             break retries.next;
@@ -91,7 +92,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         *s.data.room_rows_version += 1;
     }
     keep(s);
-    tx.wake_at_key(WAKE, next.unwrap_or(f64::INFINITY));
+    tx.wake_at_key(WAKE, now.wake(next.unwrap_or(f64::INFINITY)));
     changed
 }
 

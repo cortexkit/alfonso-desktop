@@ -34,10 +34,9 @@ type Asked = Rc<RefCell<Vec<(Value, Option<Reply>)>>>;
 
 /// What a list declared before this app asked for fleet cards to be listed,
 /// written out: such a list hides them.
-const HIDING: [&str; 19] = [
+const HIDING: [&str; 18] = [
     "option-group",
     "secret-use-approval",
-    "manifest-binding-approval",
     "sandbox-escape-approval",
     "vault-access-approval",
     "sandbox-escape-always",
@@ -58,10 +57,9 @@ const HIDING: [&str; 19] = [
 
 /// What the app's own list declares while it answers fleet cards, written
 /// out.
-const DECLARING: [&str; 21] = [
+const DECLARING: [&str; 20] = [
     "option-group",
     "secret-use-approval",
-    "manifest-binding-approval",
     "sandbox-escape-approval",
     "vault-access-approval",
     "sandbox-escape-always",
@@ -332,7 +330,8 @@ fn a_card_listed_twice_takes_no_answer_from_either_record() {
         let delivery = WatchDelivery::listed_for_tests(&pages, Some(EPOCH)).unwrap();
         s.data.apply_approvals_here(delivery, Some(EPOCH));
     });
-    assert_eq!(crate::gate::take_authorized().len(), 1, "its own operation");
+    // The later record was never in sight, so the gate refuses the press.
+    assert!(crate::gate::take_authorized().is_empty());
     assert_eq!((w.handoffs(), w.vault_calls.get()), (0, 0));
     assert!(!w.allow_drawn() && !w.decline_drawn());
 

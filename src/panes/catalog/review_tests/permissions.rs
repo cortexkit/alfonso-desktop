@@ -1116,3 +1116,35 @@ fn a_picked_accounts_sign_in_with_another_account_is_asked_under_its_row() {
     );
     assert!(rect_of(&rt, REPLACE).is_none());
 }
+
+/// Continue waits while another sign-in is open, and says so. Once that one
+/// failed, the same pick goes out.
+#[test]
+fn continue_waits_for_another_sign_in() {
+    use crate::panes::sign_ins::connect_rescope_keys::continue_key;
+    use crate::panes::sign_ins::connect_samples::Accounts;
+    use crate::panes::sign_ins::scenes::goes_on;
+    use alfonso_core::sign_ins::words::ANOTHER_OPEN;
+
+    let mut rt = accounts_window(Accounts::Picked);
+    let go_on = continue_key(&workspace_need(&rt));
+    let waits = |rt: &Runtime<App>| {
+        words(rt)
+            .iter()
+            .filter(|line| *line == ANOTHER_OPEN)
+            .count()
+    };
+    let mut watch = None;
+    rt.update(|s, _| watch = Some(goes_on::another(s)));
+    settle(&mut rt, 3);
+    assert_eq!(waits(&rt), 1);
+    press_key(&mut rt, &go_on);
+    assert!(sign_ins_sent().is_empty());
+
+    let watch = watch.unwrap();
+    rt.update(move |s, _| goes_on::expires(s, &watch));
+    settle(&mut rt, 3);
+    assert_eq!(waits(&rt), 0);
+    press_key(&mut rt, &go_on);
+    assert_eq!(sign_ins_sent().len(), 1);
+}

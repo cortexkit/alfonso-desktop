@@ -1,17 +1,11 @@
-//! Immutable records of what Prefrontal sent in a wake, read before its chat
-//! row becomes visible. Missing records are answers too: a plain row
-//! never swaps.
+//! What Prefrontal sent when it woke an agent, as Chat Views gives it with the
+//! message that did.
 
-use std::{collections::HashMap, time::Duration};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-use super::{notices::NoticeRecord, transcript::Key};
-
-pub const BATCH: usize = 100;
-pub const DEADLINE: Duration = Duration::from_secs(5);
-pub const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Party {
@@ -315,79 +309,36 @@ impl Serialize for WakeRefs {
     }
 }
 
-pub fn params(key: &Key, message_ids: &[String], accept_notice_records: bool) -> Value {
-    let mut params = json!({"harness": key.0, "messageIds": message_ids, "session": key.1});
-    super::notices::opt_in(&mut params, accept_notice_records);
-    params
-}
-
-#[derive(Debug, Default)]
-pub struct Records {
-    pub messages: HashMap<String, WakeRecord>,
-    /// `None` means the reader did not answer for notice records. An empty
-    /// map is an answer: none of the requested messages has a record.
-    pub notices: Option<HashMap<String, NoticeRecord>>,
-}
-
-/// Decodes just the wake records for callers that don't draw notice cards.
+/// The records in a recorded reply that has those of a chat, by message. The
+/// tests of what a wake says and opens read those. One that can't be read is left out.
+#[cfg(any(test, feature = "test-support"))]
 pub fn decode(body: &[u8]) -> Result<HashMap<String, WakeRecord>, String> {
-    Ok(decode_records(body)?.messages)
+    decode_each(body, "messages")
 }
 
-/// The wake records in a reply, by message. Each record is read on its own:
-/// one this app can't read is left out and logged, so its message keeps its
-/// plain row while the others draw their records.
-pub fn decode_records(body: &[u8]) -> Result<Records, String> {
-    #[derive(Deserialize)]
-    struct Raw {
-        messages: HashMap<String, Value>,
-        notices: Option<HashMap<String, Value>>,
-    }
-    let records: Raw = super::decode(body).map_err(|error| error.to_string())?;
-    Ok(Records {
-        messages: decode_each("wake", records.messages),
-        notices: records
-            .notices
-            .map(|notices| decode_each("notice", notices)),
-    })
+/// The modules' own notices beside them, by message.
+#[cfg(any(test, feature = "test-support"))]
+pub fn decode_notices(
+    body: &[u8],
+) -> Result<HashMap<String, super::notices::NoticeRecord>, String> {
+    decode_each(body, "notices")
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn decode_each<T: serde::de::DeserializeOwned>(
-    kind: &str,
-    records: HashMap<String, Value>,
-) -> HashMap<String, T> {
-    records
-        .into_iter()
-        .filter_map(|(message, record)| match serde_json::from_value(record) {
-            Ok(record) => Some((message, record)),
-            Err(error) => {
-                crate::log_line!("{kind} record of {message} left out: {error}");
-                None
-            }
+    body: &[u8],
+    of: &str,
+) -> Result<HashMap<String, T>, String> {
+    let mut reply: Value = super::decode(body).map_err(|error| error.to_string())?;
+    let records = reply[of].take();
+    let records = records.as_object().ok_or("the reply has no records")?;
+    Ok(records
+        .iter()
+        .filter_map(|(message, record)| {
+            let record = serde_json::from_value(record.clone()).ok()?;
+            Some((message.clone(), record))
         })
-        .collect()
-}
-
-#[derive(Debug)]
-pub enum ReadError {
-    NotServed(String),
-    Failed(String),
-}
-
-pub fn not_served(code: &str) -> bool {
-    // These codes say the operation is absent or this app may not use it,
-    // rather than reporting a temporary outage. Modules and the daemon use
-    // different spellings for a denied request.
-    matches!(
-        code,
-        "unknown_method"
-            | "method_not_found"
-            | "not_admitted"
-            | "forbidden"
-            | "not_permitted"
-            | "op_not_permitted"
-            | "capability_forbidden"
-    )
+        .collect())
 }
 
 /// A recorded wake reply, for the tests of whoever reads or shows one.

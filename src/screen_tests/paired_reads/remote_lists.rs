@@ -13,7 +13,9 @@ use crate::source::reach::WritePlace;
 
 mod dismiss;
 mod history;
+mod notes;
 mod receipts;
+mod relinked;
 mod routing;
 mod windows;
 
@@ -285,16 +287,18 @@ fn an_answer_a_dismissal_and_a_keep_go_to_the_computer_that_listed_the_ask() {
     let agent = focus_agent();
     let (mut w, workshop, shed) = two_computers(&asks_of(&agent, "w-"), &asks_of(&agent, "s-"));
     let on_workshop = ids(&asks_of(&agent, "w-"))[0].clone();
-    let on_shed = ids(&asks_of(&agent, "s-"))[0].clone();
+    // One question takes one write at a time, so the keep is of another one.
+    let shed_asks = ids(&asks_of(&agent, "s-"));
+    let (on_shed, kept) = (shed_asks[0].clone(), shed_asks[1].clone());
     w.until("both computers' asks", |rt| {
         let held = |id: &str| rt.state.model.asks.iter().any(|ask| ask.id == id);
-        held(&on_workshop) && held(&on_shed)
+        held(&on_workshop) && held(&on_shed) && held(&kept)
     });
     assert!(matches!(
         w.rt.state.data.ask_place(&on_shed),
         WritePlace::Paired { fingerprint, .. } if fingerprint == SHED
     ));
-    let (answer, dismiss) = (on_shed.clone(), on_workshop.clone());
+    let (answer, dismiss, keep) = (on_shed.clone(), on_workshop.clone(), kept.clone());
     w.rt.update(move |s, _| {
         let send = |op, params| PhotoSend::new(op, params, Vec::new());
         let sent = |ask: &str, closes| AskSend {
@@ -319,7 +323,8 @@ fn an_answer_a_dismissal_and_a_keep_go_to_the_computer_that_listed_the_ask() {
                 asks::checked_dismiss_params(&dismiss, 1, 1),
             ),
         ));
-        assert!(s.keep_for_later(answer.clone(), Keep::Stop));
+        assert!(!s.keep_for_later(answer.clone(), Keep::Stop));
+        assert!(s.keep_for_later(keep, Keep::Stop));
     });
     w.until("the three writes", |_| {
         writes(&shed).len() + writes(&workshop).len() >= 3
@@ -330,7 +335,7 @@ fn an_answer_a_dismissal_and_a_keep_go_to_the_computer_that_listed_the_ask() {
     assert_eq!(
         on_shed_writes,
         [
-            ("ask.keep_for_later".to_owned(), on_shed.clone()),
+            ("ask.keep_for_later".to_owned(), kept),
             ("ask.persist_answer".to_owned(), on_shed.clone()),
         ]
     );

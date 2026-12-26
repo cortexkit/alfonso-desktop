@@ -247,7 +247,9 @@ fn measured_cache(rt: &mut Runtime<App>) {
             cached_estimated: false,
             service_tiers: Default::default(),
         };
-        s.model.cache.insert(agent.clone(), vec![turn(8), turn(1)]);
+        s.model
+            .cache
+            .insert(agent.clone(), vec![turn(8), turn(1)].into());
         s.show_pane_alone(agent, Component::Cache);
     });
 }

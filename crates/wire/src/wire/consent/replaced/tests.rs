@@ -1,6 +1,6 @@
 //! Settings cards that wait without a deadline, and a card that names the
 //! cards it replaces, read from Approvals' own samples
-//! (`fixtures/config-plan-waiting-v1-pretag`) as this computer's list and a
+//! (`fixtures/config-plan-waiting-v1`) as this computer's list and a
 //! paired one's hold them.
 
 use serde_json::json;
@@ -10,11 +10,11 @@ use super::super::*;
 const STUDIO: &str = "studio";
 
 fn waiting() -> Value {
-    serde_json::from_str(fixture!("config-plan-waiting-v1-pretag/waiting-card.json")).unwrap()
+    serde_json::from_str(fixture!("config-plan-waiting-v1/waiting-card.json")).unwrap()
 }
 
 fn replaced() -> Value {
-    serde_json::from_str(fixture!("config-plan-waiting-v1-pretag/replaced-card.json")).unwrap()
+    serde_json::from_str(fixture!("config-plan-waiting-v1/replaced-card.json")).unwrap()
 }
 
 fn bytes(value: &Value) -> Vec<u8> {

@@ -129,7 +129,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         let first = shown.first_control().map(|control| control.target.clone());
         head.subtitle = shown.provider;
         if let Some(note) = shown.note {
-            body = body.child(words(note, 13., REGULAR, p.warn).wrap());
+            body = body.child(words(note, 13., REGULAR, p.page_warning).wrap());
         }
         if let Some(result) = shown.result {
             body = body.child(ended(result, p));
@@ -199,7 +199,7 @@ fn section(caption: &str, gap: f32, p: &Palette) -> El {
 fn draw_limit(shown: DialogLimit, p: &Palette) -> El {
     let mut limit = shown.limit;
     let ink = match limit.bar.tone {
-        rules::Tone::Tight => p.warn,
+        rules::Tone::Tight => p.page_warning,
         tone => tone_ink(tone, p),
     };
     // Keep a short mark at the start of the bar when a reset has just made it empty.
@@ -244,7 +244,7 @@ fn ended(result: ResetResult, p: &Palette) -> El {
     let ink = match result.tone {
         Tone::Done => p.ok,
         Tone::Nothing => p.ink_2,
-        Tone::Warning => p.warn,
+        Tone::Warning => p.page_warning,
         Tone::Failed => p.danger,
     };
     words(result.text, 12., REGULAR, ink)
@@ -416,6 +416,7 @@ fn activate_reset(s: &mut App, pane: u64, target: &Target, tx: &mut Tx) {
     let busy = s.data.saved_resets.account_busy(target)
         || s.windows.get(tx.window_key()).holds.is_holding();
     let now = crate::gate::now(s);
+    let clock = crate::shared_clock::now(s, tx);
     let state = &mut s.panes.quotas;
     match state.confirmation.activate(
         target,
@@ -425,9 +426,9 @@ fn activate_reset(s: &mut App, pane: u64, target: &Target, tx: &mut Tx) {
     ) {
         ResetActivation::Ignored => tx.live_only(),
         ResetActivation::Ready => {
-            let wake = tx.clock() + RESET_READY_FOR.as_secs_f64();
+            let wake = clock.seconds() + RESET_READY_FOR.as_secs_f64();
             state.confirmation_due = Some((wake, now + RESET_READY_FOR));
-            tx.wake_at(wake);
+            tx.wake_at(clock.wake(wake));
         }
         ResetActivation::Submit => {
             state.confirmation_due = None;

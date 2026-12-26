@@ -245,16 +245,6 @@ pub enum TargetsFailure {
     Failed,
 }
 
-/// Whether a refusal says Prefrontal doesn't know the operation at all,
-/// rather than refusing this read of it.
-fn targets_not_offered(code: &str) -> bool {
-    super::not_offered(code)
-        || matches!(
-            code,
-            "unsupported_operation" | "unsupported_op" | "unsupported_method"
-        )
-}
-
 /// `agent.switch_targets`'s answer, in Prefrontal's order. An entry this
 /// app can't read is logged and left out, and the rest still show.
 pub fn targets_reply(result: Result<Vec<u8>, CallError>) -> Result<Vec<Target>, TargetsFailure> {
@@ -265,7 +255,7 @@ pub fn targets_reply(result: Result<Vec<u8>, CallError>) -> Result<Vec<Target>, 
     // A paired computer whose Prefrontal is older doesn't share the read
     // over the pairing at all, which says the same as a refusal of it.
     let older = match &result {
-        Err(CallError::Module(refusal)) => targets_not_offered(&refusal.code),
+        Err(CallError::Module(refusal)) => super::not_offered(&refusal.code),
         Err(error) => super::conn::ReadNotShared::from_call(error).is_some(),
         Ok(_) => false,
     };
@@ -296,6 +286,8 @@ pub struct Started {
 /// Why a move couldn't start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartFailure {
+    /// The Fonso is frozen for a move between computers, not between harnesses.
+    FonsoMoving,
     /// Modules the move needs aren't ready (`move_unavailable` with a
     /// readable list): their ids as Prefrontal lists them, once per missing
     /// operation, and whether trying again soon may work.
@@ -339,6 +331,14 @@ fn move_unavailable(code: &str, detail: Option<&Value>) -> Option<MoveUnavailabl
 /// An accepted start, or why it couldn't start. The dialog needs the missing
 /// modules; the service's own message and individual operations stay in the log.
 pub fn start_reply(result: Result<Vec<u8>, CallError>) -> Result<Started, StartFailure> {
+    if result
+        .as_ref()
+        .err()
+        .and_then(super::change_move::Refusal::from_error)
+        == Some(super::change_move::Refusal::Moving)
+    {
+        return Err(StartFailure::FonsoMoving);
+    }
     let unavailable = if let Err(CallError::Module(refusal)) = &result
         && let Some(detail) = move_unavailable(&refusal.code, refusal.detail.as_ref())
     {
@@ -570,13 +570,13 @@ impl TryFrom<RawStep> for Step {
     }
 }
 
-/// Why a move ended without arriving. The app words `code` itself;
-/// `message` is Prefrontal's and only logged.
+/// Why a move ended without arriving. The app words `code` itself, except
+/// where a part of CortexKit is the reason ([`Stopped::told`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct Stopped {
     pub code: String,
-    /// Prefrontal pairs every code with a sentence, but the app never shows
-    /// it, so a stop without one still reads.
+    /// Prefrontal pairs every code with a sentence. The app needs it for few of
+    /// them, so a stop without one still reads.
     #[serde(default)]
     pub message: Option<String>,
     /// What more Prefrontal knows of the stop. Most stops carry none.
@@ -591,9 +591,27 @@ pub struct StopDetail {
     /// members and no reason still reads.
     #[serde(default)]
     pub reason: Option<String>,
+    /// The part of CortexKit that refused the step or didn't answer; only a
+    /// stop that is about one names it.
+    #[serde(default)]
+    pub module: Option<String>,
+    /// That part's own words, and the code beside them: often technical, so
+    /// they are only logged. Not every such stop has them.
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 impl Stopped {
+    /// Prefrontal's sentence, where a part of CortexKit is the reason of the
+    /// stop. It names that part and says what becomes of the Fonso, which the
+    /// code alone doesn't tell.
+    pub fn told(&self) -> Option<&str> {
+        self.detail.as_ref()?.module.as_ref()?;
+        self.message.as_deref().filter(|told| !told.is_empty())
+    }
+
     /// Whether Prefrontal gave the step up because it made no progress for
     /// an hour, which is how long it waits before it stops a move.
     pub fn stalled(&self) -> bool {
@@ -800,14 +818,19 @@ impl Followed {
             && let Some(stopped) = &record.stopped
             && held.and_then(|held| held.stopped.as_ref()) != Some(stopped)
         {
-            // The code decides the app's words; Prefrontal's sentence is for
-            // the log only.
+            let detail = stopped.detail.as_ref();
+            let own = |member: fn(&StopDetail) -> &Option<String>| {
+                detail.and_then(|detail| member(detail).as_deref())
+            };
             log_line!(
-                "harness move {} {:?}: {}: {}",
+                "harness move {} {:?}: {}: {} [{} {}: {}]",
                 record.switch_id,
                 record.state,
                 stopped.code,
-                stopped.message.as_deref().unwrap_or("")
+                stopped.message.as_deref().unwrap_or(""),
+                own(|detail| &detail.module).unwrap_or("-"),
+                own(|detail| &detail.code).unwrap_or("-"),
+                own(|detail| &detail.message).unwrap_or("-"),
             );
         }
         let changed = !self.read || next != self.record;

@@ -8,13 +8,16 @@
 //! The row looks and reads like the move to another harness in the same
 //! dialog ([`super::harness`]), whose step lines it shares.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use super::harness::{Mark, StepLine, Tone, WAITING};
+use crate::computer_labels::{Called, Machines};
 use crate::gate::Operation;
 use crate::model::Place;
 use crate::panes::approval_key;
 use crate::panes::flows::module_name;
+use crate::phrases::capitalized;
 use crate::wire::agent_details::Request;
 use crate::wire::agent_move::{
     self as wire, ABORT_STUCK, CONTRACT_VIOLATION, Failure, HELD_AS_FORK, Hold, Move,
@@ -65,14 +68,6 @@ impl Here {
     }
 }
 
-/// `place` to start a sentence: "This computer", or a computer's own name.
-fn capital(place: &str) -> String {
-    let mut chars = place.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
 /* -------------------------------------------------------------- picking */
 
 /// A computer the Alfonso may move to, as its tile names it.
@@ -81,16 +76,38 @@ pub struct Tile {
     /// Its 32-hex member id, which the move names it by.
     pub member: String,
     pub name: String,
-    /// "Paired · can take it", or why it can't yet.
+    /// "Paired · can take it", why it can't yet, or that it isn't connected.
     pub line: String,
     /// Greyed when Entorhinal says it can't read the Alfonso's data yet.
     /// That is advice only: the move checks again when it starts.
     pub enabled: bool,
+    /// It could take the Alfonso but isn't connected: a move there waits until
+    /// it is.
+    pub away: bool,
+    /// When a computer that isn't connected was last heard from, under `line`.
+    pub heard: Option<String>,
+    /// The modules that don't run there, by name: what they keep for the
+    /// Alfonso goes along and waits there for them.
+    pub waits_for: Vec<String>,
 }
 
 impl Tile {
-    pub fn spoken(&self) -> String {
-        format!("{}, {}", self.name, self.line)
+    /// The computer isn't connected now, which `words` and `heard` say as its
+    /// row in Computers does. One that can't take the Alfonso keeps its own
+    /// reason.
+    pub fn isnt_connected(&mut self, words: String, heard: Option<String>) {
+        if self.enabled {
+            self.line = words;
+            self.away = true;
+            self.heard = heard;
+        }
+    }
+
+    /// What a screen reader says, with the computer's whole name `whole`.
+    pub fn spoken(&self, whole: &str) -> String {
+        let parts = [Some(whole), Some(&self.line), self.heard.as_deref()];
+        let parts: Vec<&str> = parts.into_iter().flatten().collect();
+        parts.join(", ")
     }
 }
 
@@ -112,8 +129,10 @@ pub fn tiles(
     targets: &Targets,
     this_member: Option<&str>,
     this_name: Option<&str>,
+    computers: &Machines<'_>,
     names: &ModuleNames,
 ) -> Vec<Tile> {
+    let called = called(targets, computers);
     targets
         .targets
         .iter()
@@ -123,19 +142,45 @@ pub fn tiles(
         })
         .map(|target| Tile {
             member: target.box_id.clone(),
-            name: target
-                .name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| NO_NAME.into()),
+            name: tile_name(&called, target),
             line: if target.can_take {
                 CAN_TAKE.into()
             } else {
                 cannot_take(target, names)
             },
             enabled: target.can_take,
+            away: false,
+            heard: None,
+            waits_for: waits_for(target, names),
         })
         .collect()
+}
+
+/// What each computer of `targets` is called, by member id.
+fn called(targets: &Targets, computers: &Machines<'_>) -> BTreeMap<String, Called> {
+    let targets = targets.targets.iter();
+    computers.list(targets.map(|target| (target.box_id.as_str(), target.name.as_deref())))
+}
+
+fn tile_name(called: &BTreeMap<String, Called>, target: &Target) -> String {
+    called
+        .get(&target.box_id)
+        .map_or(NO_NAME, Called::label)
+        .to_owned()
+}
+
+/// The modules a computer that can take the Alfonso doesn't run, by name.
+fn waits_for(target: &Target, names: &ModuleNames) -> Vec<String> {
+    let mut modules: Vec<String> = Vec::new();
+    for reason in target.reasons.iter().filter(|_| target.can_take) {
+        if let TargetReason::WaitsForModule { module } = reason {
+            let name = module_name(names, module);
+            if !modules.contains(&name) {
+                modules.push(name);
+            }
+        }
+    }
+    modules
 }
 
 /// Why a computer can't take the Alfonso yet, from Entorhinal's first reason
@@ -165,11 +210,33 @@ fn cannot_take(target: &Target, names: &ModuleNames) -> String {
 /// What the move does, as the person confirms it.
 pub fn sentence(name: &str, to: &str) -> String {
     format!(
-        "{name} stops here and carries on on {to}. Its chats, memory, notes and settings move \
+        "{name} stops here and continues on {to}. Its chats, memory, notes and settings move \
          with it, and it lives on {to} from then on. It moves only while it’s idle. You’ll \
          be asked to {}.",
         crate::panes::computer_check::VERIFY_MID
     )
+}
+
+/// What a move to the computer `to` means while that isn't connected, said
+/// before the press that starts it.
+fn away_words(name: &str, to: &str) -> String {
+    format!(
+        "{to} isn’t connected. Until it is, {name} can’t answer. You can stop the move at any time."
+    )
+}
+
+/// What stays behind at first on the computer `to`, which doesn't run
+/// `modules`, said before the press that starts the move.
+fn waits_words(name: &str, to: &str, modules: &[String]) -> String {
+    let (services, keep, until) = match modules {
+        [first @ .., last] if !first.is_empty() => (
+            format!("{} and {last}", first.join(", ")),
+            "those services keep",
+            "they do",
+        ),
+        _ => (modules.concat(), "that service keeps", "it does"),
+    };
+    format!("{to} doesn’t run {services}. What {keep} for {name} waits there until {until}.")
 }
 
 /// Words for what keeps an Alfonso busy, after "it can't move now:", for a
@@ -188,6 +255,14 @@ fn busy_words(failure: &Failure, place: &str, names: &ModuleNames) -> String {
             None => "something is still working for it".into(),
         },
     }
+}
+
+/// The computer `to` has no folder for `what`, where the Alfonso works.
+fn folder_missing(what: &str, to: &str) -> String {
+    format!(
+        "{to} has no folder for {what} yet. Choose one there first: open Alfonso on {to}, then \
+         Projects & Workspaces."
+    )
 }
 
 /// Entorhinal's refusal of a start, or no answer, in the app's own words.
@@ -218,7 +293,7 @@ pub fn start_refusal_at(
             .detail_text(member)
             .map(|module| module_name(names, module))
     };
-    let capital = capital(place);
+    let capital = capitalized(place);
     match code {
         "agent_busy" => format!(
             "{name} is busy, so it can’t move now: {}. Try again once it’s idle.",
@@ -236,14 +311,24 @@ pub fn start_refusal_at(
             Some(module) => format!("{module} isn’t ready, so {name} can’t move yet."),
             None => format!("Part of {name} can’t be moved yet."),
         },
+        "project_not_checked_out" => match failure.detail_text("project_name") {
+            Some(project) => folder_missing(&format!("the project {project}"), to),
+            None => folder_missing("its project", to),
+        },
+        "workspace_not_checked_out" => match failure.detail_text("workspace_name") {
+            Some(workspace) => folder_missing(&format!("the workspace {workspace}"), to),
+            None => folder_missing("its workspace", to),
+        },
         "receiver_format_unsupported" => match module("module") {
             Some(module) => format!("{to} can’t read what {module} keeps for {name} yet."),
             None => format!("{to} can’t read all of {name} yet."),
         },
         "live_ref_cap" => format!("{name} has more chats than one move can carry."),
-        "operator_declined" => format!("You didn’t confirm, so {name} didn’t move."),
+        "operator_declined" => {
+            format!("Verifying it’s you didn’t complete, so {name} didn’t move.")
+        }
         "operator_presence_unavailable" => {
-            format!("{capital} couldn’t ask you to confirm, so {name} didn’t move.")
+            format!("{capital} couldn’t ask you to verify it’s you, so {name} didn’t move.")
         }
         "hub_not_ready" => {
             "Your computers aren’t connected to each other yet. Try again in a moment.".into()
@@ -296,6 +381,12 @@ pub struct Picker {
     /// What the choice says about the last start when no refusal does: a
     /// start that was never sent.
     notice: Option<String>,
+    /// A computer listed here wasn't connected at some time since the choice
+    /// opened: the line that says so has its room from then on.
+    away_seen: bool,
+    /// A tile said when its computer was last heard from: each tile has the
+    /// room for that line from then on.
+    heard_seen: bool,
 }
 
 impl Picker {
@@ -332,6 +423,45 @@ impl Picker {
         let here = enabled.iter().position(|&at| at == now)?;
         let next = enabled[here.saturating_add_signed(by).min(enabled.len() - 1)];
         self.pick(tiles, next).then_some(next)
+    }
+
+    /// Notes whether a computer among `tiles` isn't connected, so that the lines
+    /// about it keep their room once they were drawn ([`Self::away_line`],
+    /// [`Self::has_heard_line`]).
+    pub fn note_away(&mut self, tiles: &[Tile]) {
+        self.away_seen |= tiles.iter().any(|tile| tile.away);
+        self.heard_seen |= tiles.iter().any(|tile| tile.heard.is_some());
+    }
+
+    /// Whether each tile has room for when its computer was last heard from,
+    /// also one that has nothing to say there.
+    pub fn has_heard_line(&self, tiles: &[Tile]) -> bool {
+        self.heard_seen || tiles.iter().any(|tile| tile.heard.is_some())
+    }
+
+    /// The line over the button about a picked computer that isn't connected,
+    /// and whether it is said now. While it isn't, its words only hold its
+    /// room, so nothing moves when the computer comes or another tile is
+    /// picked. None as long as every computer listed was connected.
+    pub fn away_line(&self, name: &str, tiles: &[Tile]) -> Option<(String, bool)> {
+        let (_, picked) = self.picked(tiles)?;
+        (self.away_seen || tiles.iter().any(|tile| tile.away))
+            .then(|| (away_words(name, &picked.name), picked.away))
+    }
+
+    /// The line over the button about services that the picked computer
+    /// doesn't run, and whether it is said now. As with [`Self::away_line`],
+    /// the words only hold its room while the picked computer runs them all.
+    pub fn waits_line(&self, name: &str, tiles: &[Tile]) -> Option<(String, bool)> {
+        let waiting = |tile: &&Tile| !tile.waits_for.is_empty();
+        let (_, picked) = self.picked(tiles)?;
+        let said = waiting(&picked);
+        let shown = if said {
+            picked
+        } else {
+            tiles.iter().find(waiting)?
+        };
+        Some((waits_words(name, &shown.name, &shown.waits_for), said))
     }
 
     pub fn sending(&self) -> bool {
@@ -406,6 +536,32 @@ impl Picker {
             None => self.notice.clone(),
         }
     }
+
+    /// Whether the last move start failed because this computer could not ask.
+    pub fn cannot_ask(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|(failure, _)| failure.cannot_ask())
+    }
+
+    /// The first sentence of that refusal, before service advice.
+    pub fn cannot_ask_first(&self, name: &str, here: Here, names: &ModuleNames) -> Option<String> {
+        if !self.cannot_ask() {
+            return None;
+        }
+        self.failure
+            .as_ref()
+            .map(|(failure, to)| start_refusal_at(failure, name, to, here.place, names))
+    }
+
+    /// Drops that cannot-ask refusal once the service can ask again.
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.cannot_ask() {
+            return false;
+        }
+        self.failure = None;
+        true
+    }
 }
 
 /// What a press on Stop the move or Try again left, for one opening of the
@@ -455,8 +611,8 @@ pub struct Follow {
     read_at: Option<Instant>,
     pub presses: Presses,
     /// The computer that holds the Alfonso, when the list's read said it
-    /// lives on another.
-    elsewhere: Option<String>,
+    /// lives on another: its member id and the name that came with it.
+    elsewhere: Option<[Option<String>; 2]>,
     /// The paired computer the followed move started on; none for a move
     /// that started on this computer, which is read here as before.
     origin: Option<Origin>,
@@ -531,7 +687,7 @@ impl Follow {
     }
 
     /// Whether the row shows a move that hasn't ended.
-    fn shows_open(&self) -> bool {
+    pub fn shows_open(&self) -> bool {
         self.following() && self.record.as_ref().is_none_or(Move::open)
     }
 
@@ -540,10 +696,11 @@ impl Follow {
         &self,
         this_member: Option<&str>,
         this_name: Option<&str>,
+        computers: &Machines<'_>,
         names: &ModuleNames,
     ) -> Vec<Tile> {
         match &self.targets {
-            Listing::Read(targets) => tiles(targets, this_member, this_name, names),
+            Listing::Read(targets) => tiles(targets, this_member, this_name, computers, names),
             _ => Vec::new(),
         }
     }
@@ -715,13 +872,8 @@ impl Follow {
             Ok(targets) => Listing::Read(targets),
             Err(failure) => {
                 if failure.code() == Some("held_elsewhere") {
-                    self.elsewhere = Some(
-                        failure
-                            .detail_text("holder_name")
-                            .filter(|name| !name.trim().is_empty())
-                            .unwrap_or(NO_NAME)
-                            .to_owned(),
-                    );
+                    let said = |member| failure.detail_text(member).map(str::to_owned);
+                    self.elsewhere = Some(["holder", "holder_name"].map(said));
                 }
                 Listing::Failed(failure)
             }
@@ -1024,10 +1176,15 @@ pub struct Row<'a> {
     pub here: Here,
     /// This computer's display name, when it has one.
     pub this_name: Option<&'a str>,
+    /// What each computer is called, by its member id.
+    pub computers: Machines<'a>,
     /// This computer's member id, when the places agree on it.
     pub this_member: Option<&'a str>,
     pub place: Option<&'a Place>,
     pub follow: &'a Follow,
+    /// The computer the followed move goes to isn't connected. False while
+    /// that isn't known.
+    pub away: bool,
     pub names: &'a ModuleNames,
 }
 
@@ -1150,7 +1307,10 @@ impl Row<'_> {
         self.follow
             .record
             .as_ref()
-            .and_then(|record| record.peer_name.clone())
+            .and_then(|record| {
+                let peer = record.peer.as_deref().unwrap_or_default();
+                self.computers.label(peer, record.peer_name.as_deref())
+            })
             .or_else(|| self.follow.to.clone())
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| ANOTHER.into())
@@ -1293,22 +1453,25 @@ impl Row<'_> {
         }
     }
 
+    /// The other computer that holds the Alfonso, as the list's read or its
+    /// place says.
+    fn elsewhere_named(&self) -> Option<String> {
+        let said = self.follow.elsewhere.as_ref().map(|[member, name]| {
+            let member = member.as_deref().unwrap_or_default();
+            let named = self.computers.label(member, name.as_deref());
+            named.unwrap_or_else(|| NO_NAME.into())
+        });
+        said.or_else(|| self.holder_named())
+    }
+
     /// The computer the row names at rest.
     fn rest_title(&self) -> String {
-        self.follow
-            .elsewhere
-            .clone()
-            .or_else(|| self.holder_named())
+        self.elsewhere_named()
             .unwrap_or_else(|| self.this_name.unwrap_or(THIS_COMPUTER).to_owned())
     }
 
     fn rest(&self) -> Shown {
-        let elsewhere = self
-            .follow
-            .elsewhere
-            .clone()
-            .or_else(|| self.holder_named());
-        match elsewhere {
+        match self.elsewhere_named() {
             Some(holder) => Shown::Rest {
                 title: holder,
                 line: None,
@@ -1367,6 +1530,13 @@ impl Row<'_> {
             };
         }
         let at = line_at(&record.step, handed);
+        // A module that asks for more time is a wait of its own; any other
+        // hold here says the same less plainly, and only after a while.
+        let waits = self.away
+            && at == Some(2)
+            && record.held().is_none()
+            && record.abort_requested.is_none()
+            && module.is_none();
         let (current, alert) = match record.held() {
             Some(held) => (
                 (
@@ -1375,6 +1545,17 @@ impl Row<'_> {
                     Tone::Failed,
                 ),
                 Some(held_words(held, module.as_deref(), self.name, to)),
+            ),
+            None if waits => (
+                (
+                    Mark::Waiting,
+                    Some(format!(
+                        "It isn’t connected, and {} can’t answer until it is.",
+                        self.name
+                    )),
+                    Tone::Waiting,
+                ),
+                None,
             ),
             None => match &record.hold {
                 Some(hold) if record.abort_requested.is_none() => (
@@ -1403,10 +1584,14 @@ impl Row<'_> {
                 "It can’t be stopped now: {to} has started taking it over. It finishes on {to}."
             )))
         };
+        let mut steps = step_lines(&record.step, handed, current, self.name, to, source);
+        if waits {
+            steps[2].words = format!("Waiting for {to}");
+        }
         Shown::Moving {
             title: format!("Moving to {to}"),
             alert,
-            steps: step_lines(&record.step, handed, current, self.name, to, source),
+            steps,
             action,
             note: failure_note,
         }
@@ -1492,12 +1677,14 @@ pub fn stop_refusal(failure: &Failure, name: &str, here: Here) -> String {
 pub fn stop_refusal_at(failure: &Failure, name: &str, place: &str) -> String {
     match failure.code() {
         None => super::UNANSWERED.into(),
-        Some("operator_declined") => "You didn’t confirm, so nothing changed.".into(),
+        Some("operator_declined") => {
+            "Verifying it’s you didn’t complete, so nothing changed.".into()
+        }
         Some("operator_presence_unavailable") => format!(
-            "{} couldn’t ask you to confirm, so nothing changed.",
-            capital(place)
+            "{} couldn’t ask you to verify it’s you, so nothing changed.",
+            capitalized(place)
         ),
-        Some("unknown_move") => format!("{} has no move of {name} any more.", capital(place)),
+        Some("unknown_move") => format!("{} has no move of {name} any more.", capitalized(place)),
         Some(_) => "The move couldn’t be stopped.".into(),
     }
 }

@@ -42,7 +42,7 @@ fn placed() -> (Runtime<App>, Receiver<OpenRequest>) {
         rect_of(&rt, OPEN_BUTTON).is_some(),
         "no Open Alfonso button after placement"
     );
-    assert!(shows(&rt, OPEN) && shows(&rt, "Return") && shows(&rt, "Esc"));
+    assert!(shows(&rt, OPEN) && shows(&rt, alfonso_core::input::RETURN) && shows(&rt, "Esc"));
     (rt, requests)
 }
 
@@ -113,7 +113,7 @@ fn setup_open_app_return_opens_once_and_quits() {
         crate::gate::take_authorized(),
         [alfonso_core::panes::setup::open_app::operation(1, OPEN),]
     );
-    assert!(shows(&rt, OPENING) && !shows(&rt, "Return") && shows(&rt, "Esc"));
+    assert!(shows(&rt, OPENING) && !shows(&rt, alfonso_core::input::RETURN) && shows(&rt, "Esc"));
 
     press(&mut rt, Key::Enter, Mods::default());
     tap(&mut rt, OPEN_BUTTON);
@@ -161,7 +161,7 @@ fn setup_open_app_retry_uses_the_same_command_and_close_does_not_cancel_it() {
         &mut rt,
         "CortexKit is being installed or updated right now.",
     );
-    assert!(shows(&rt, setup::TRY_AGAIN) && shows(&rt, "Return"));
+    assert!(shows(&rt, setup::TRY_AGAIN) && shows(&rt, alfonso_core::input::RETURN));
 
     press(&mut rt, Key::Enter, Mods::default());
     let retry = requests
@@ -202,7 +202,7 @@ fn setup_open_app_refusal_the_app_doesnt_know_has_only_close() {
     assert!(rect_of(&rt, OPEN_BUTTON).is_none());
     assert!(rect_of(&rt, CLOSE).is_some());
     assert!(!shows(&rt, setup::TRY_AGAIN));
-    assert!(shows(&rt, "Return"));
+    assert!(shows(&rt, alfonso_core::input::RETURN));
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
     assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));

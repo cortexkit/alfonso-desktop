@@ -206,25 +206,25 @@ fn the_profile_reset_beside_the_device_row_is_a_compact_command() {
     assert!(button[1] >= row[1] && button[1] + button[3] <= row[1] + row[3] + 1.);
 }
 
-#[test]
-fn device_access_watches_only_open_visible_rows_and_mounts_only_nearby_uses() {
-    let (mut rt, pane) = window(Story::Long, 800.);
-    wait_for(&mut rt, "View only");
-    let pane_set = [(pane, Component::Computers)];
+fn watched(rt: &Runtime<App>) -> bool {
+    visible_devices(&rt.state).contains(PHONE)
+}
+
+fn wait_until_watched(rt: &mut Runtime<App>) {
     for _ in 0..15 {
-        if visible_devices(&rt.state, crate::state::FIRST, &pane_set).contains(PHONE) {
-            break;
+        if watched(rt) {
+            return;
         }
         rt.frame(0.016);
     }
-    assert!(
-        visible_devices(&rt.state, crate::state::FIRST, &pane_set).contains(PHONE),
-        "the open visible device asks for a watch"
-    );
-    assert!(
-        visible_devices(&rt.state, crate::state::FIRST, &[]).is_empty(),
-        "a different page does not keep a device watch"
-    );
+    panic!("the open visible device asks for no watch");
+}
+
+#[test]
+fn device_access_watches_only_open_visible_rows_and_mounts_only_nearby_uses() {
+    let (mut rt, _) = window(Story::Long, 800.);
+    wait_for(&mut rt, "View only");
+    wait_until_watched(&mut rt);
     let built = rt
         .elements()
         .iter()
@@ -236,10 +236,57 @@ fn device_access_watches_only_open_visible_rows_and_mounts_only_nearby_uses() {
     );
     assert!(top_of(&rt, "Example use 999").is_none());
     press_key(&mut rt, Key::Escape);
-    assert!(
-        visible_devices(&rt.state, crate::state::FIRST, &pane_set).is_empty(),
-        "a closed device doesn't keep its watch"
-    );
+    assert!(!watched(&rt), "a closed device doesn't keep its watch");
+
+    let (mut rt, _) = window(Story::Long, 800.);
+    wait_until_watched(&mut rt);
+    rt.update(|s, _| s.show_view_keyed("Fleet"));
+    assert!(!watched(&rt), "a different page keeps no device watch");
+}
+
+/// Every window's poll sets which devices are followed. Neither a window that
+/// shows none, nor one that closes the same phone's row, may end what the
+/// first window follows: its Save stays off until the phone's computer has
+/// said what else the switches change, and that answer counts only while the
+/// phone is followed.
+#[test]
+fn another_window_never_ends_the_watch_of_an_open_phone() {
+    let (mut rt, pane) = window(Story::Opened, 800.);
+    wait_until_watched(&mut rt);
+    let first = rt.state.windows.first_id();
+    rt.update(crate::windows::new_window);
+    let second = rt.shared_window_keys()[0].to_owned();
+    let in_sight = |s: &App, window: WindowId| {
+        let visible = s.panes.computers.access_visible.borrow();
+        visible.iter().any(|(at, ..)| *at == window)
+    };
+    let disclose = |rt: &mut Runtime<App>, open: Option<&str>| {
+        rt.with_window(&second, |window| {
+            window.update(|s, tx| {
+                let which = tx.window_key();
+                super::super::put_away(s, which, pane, open.map(str::to_owned));
+            });
+            for _ in 0..15 {
+                window.frame(0.016);
+            }
+            let here = window.state.windows.id(window.window_key()).unwrap();
+            in_sight(&window.state, here)
+        })
+        .expect("the second window is open")
+    };
+    assert!(disclose(&mut rt, Some(PHONE)), "both windows show the row");
+    assert!(!disclose(&mut rt, None), "the second window closed it");
+    assert!(in_sight(&rt.state, first));
+    assert!(watched(&rt), "closing it there ended the first one's watch");
+
+    rt.with_window(&second, |window| {
+        window.update(|s, tx| s.open_view_keyed("Fleet", tx));
+        window.frame(0.016);
+    });
+    assert!(watched(&rt), "a window on another page ended the watch");
+
+    press_key(&mut rt, Key::Escape);
+    assert!(!watched(&rt));
 }
 
 #[test]
@@ -254,4 +301,415 @@ fn device_access_builds_only_uses_near_viewport() {
         (1..200).contains(&built),
         "opening the list must not build distant uses: built {built}"
     );
+}
+
+/// What a phone may do, changed and not saved, is lost when Alfonso closes.
+/// The page stays with the switches, so the person can undo them there.
+#[test]
+fn unsaved_switches_hold_a_restart_until_they_are_undone() {
+    use crate::module_health::recovery::restarted::{replaces_view, tests::holds_until};
+    use alfonso_core::app_update::Unfinished;
+
+    let (mut rt, _) = window(Story::Opened, 1000.);
+    wait_for(&mut rt, "Agent Coordination");
+    assert!(crate::unfinished::list(&rt.state).is_empty());
+    press_key(&mut rt, Key::Text(" ".into()));
+    assert!(rt.state.data.device_access[PHONE].draft());
+    assert_eq!(crate::unfinished::list(&rt.state), [Unfinished::Form]);
+    holds_until(&mut rt, Unfinished::Form, |rt| {
+        assert!(!replaces_view(&rt.state, crate::state::FIRST));
+        hit(rt, "Undo changes");
+        assert!(!rt.state.data.device_access[PHONE].draft());
+    });
+}
+
+/// Once the phone is no longer listed nothing shows its switches, so nothing
+/// waits for them.
+#[test]
+fn switches_of_a_phone_that_is_gone_hold_nothing() {
+    let (mut rt, _) = window(Story::Opened, 1000.);
+    wait_for(&mut rt, "Agent Coordination");
+    press_key(&mut rt, Key::Text(" ".into()));
+    assert!(!crate::unfinished::list(&rt.state).is_empty());
+    rt.update(|s, _| {
+        let inventory = s.data.computers.inventory.as_mut().unwrap();
+        inventory
+            .devices
+            .retain(|device| device.fingerprint != PHONE);
+    });
+    assert!(rt.state.data.device_access[PHONE].draft());
+    assert!(crate::unfinished::list(&rt.state).is_empty());
+}
+
+mod versions {
+    use std::collections::BTreeMap;
+
+    use alfonso_core::wire::{
+        computers::{AppVersion, Device, DeviceEvent},
+        device_access::{Access, Class},
+    };
+    use rune::ElementInfo;
+
+    use super::*;
+
+    const V_PHONE: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
+    const V_APP: &str = "bb22bb22bb22bb22bb22bb22bb22bb22";
+    const NO_VER_PHONE: &str = "cc33cc33cc33cc33cc33cc33cc33cc33";
+
+    fn version(version: &str, build: &str) -> AppVersion {
+        AppVersion {
+            version: version.into(),
+            build: build.into(),
+            seen_ms: 1_795_876_800_000,
+        }
+    }
+
+    fn device(
+        id: &str,
+        name: &str,
+        platform: &str,
+        class: &str,
+        app_version: Option<AppVersion>,
+    ) -> Device {
+        Device {
+            fingerprint: id.into(),
+            name: Some(name.into()),
+            platform: Some(platform.into()),
+            class: class.into(),
+            trust: Some("verified".into()),
+            tunnel: "established".into(),
+            carrier: Some("direct".into()),
+            app_version,
+            ..Device::default()
+        }
+    }
+
+    fn computers_pane(rt: &Runtime<App>) -> u64 {
+        rt.state
+            .view_of(crate::state::FIRST)
+            .root
+            .panes()
+            .into_iter()
+            .find(|(_, component)| *component == crate::views::Component::Computers)
+            .unwrap()
+            .0
+    }
+
+    fn versioned_inventory(
+        s: &App,
+        phone_version: AppVersion,
+    ) -> alfonso_core::wire::computers::Inventory {
+        let mut inventory = s.data.computers.inventory.clone().unwrap();
+        // Replace our three devices cleanly so calling this again for a watch
+        // update doesn't leave a second copy of the same fingerprint.
+        inventory.devices.retain(|d| {
+            d.fingerprint != V_PHONE && d.fingerprint != V_APP && d.fingerprint != NO_VER_PHONE
+        });
+        // A paired computer carrying a version must still never show one.
+        for paired in inventory
+            .devices
+            .iter_mut()
+            .filter(|d| d.class == "computer")
+        {
+            paired.app_version = Some(version("9.9", "999"));
+        }
+        inventory.devices.extend([
+            device(V_PHONE, "Ada’s iPhone", "ios", "phone", Some(phone_version)),
+            device(
+                V_APP,
+                "Alfonso on ada-mbp",
+                "macos",
+                "app",
+                Some(version("2.4", "2.4")),
+            ),
+            device(NO_VER_PHONE, "Ada’s Pixel", "android", "phone", None),
+        ]);
+        inventory
+    }
+
+    fn window_with_versions(size: (f32, f32)) -> (Runtime<App>, u64) {
+        let mut rt = window_of(size);
+        rt.update(|s, _| crate::live_computers_scene(s));
+        let pane = computers_pane(&rt);
+        rt.update(|s, _| {
+            let inventory = versioned_inventory(s, version("1.1", "553"));
+            s.data
+                .apply_computer_devices(DeviceEvent::Snapshot(inventory));
+        });
+        crate::screen_tests::settle(&mut rt, 3);
+        (rt, pane)
+    }
+
+    fn head_key(pane: u64, id: &str) -> String {
+        format!("computers-{pane}-device-{id}")
+    }
+
+    fn head_index(elements: &[ElementInfo], pane: u64, id: &str) -> usize {
+        let key = head_key(pane, id);
+        elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing device head {key}"))
+    }
+
+    fn texts_under(elements: &[ElementInfo], root: usize) -> Vec<String> {
+        elements
+            .iter()
+            .enumerate()
+            .filter(|(at, e)| {
+                !e.exiting
+                    && e.text.is_some()
+                    && std::iter::successors(elements[*at].parent, |&up| elements[up].parent)
+                        .any(|up| up == root)
+            })
+            .map(|(_, e)| e.text.clone().unwrap())
+            .collect()
+    }
+
+    fn summary_element(rt: &Runtime<App>, pane: u64, id: &str) -> ElementInfo {
+        let key = summary_key(pane, id);
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing summary {key}"))
+    }
+
+    #[test]
+    fn device_version_shows_on_phone_and_app_rows_and_in_open_details_only_when_named() {
+        let (mut rt, pane) = window_with_versions((1200., 1000.));
+        let p_ink_3 = rt.state.palette.ink_3;
+
+        let elements = rt.elements();
+        let phone_head = head_index(&elements, pane, V_PHONE);
+        assert_eq!(
+            texts_under(&elements, phone_head),
+            ["Ada’s iPhone", "Phone · iOS · Connected · 1.1 (553)"]
+        );
+        assert_eq!(
+            elements[phone_head].label.as_deref(),
+            Some("Ada’s iPhone, Phone · iOS · Connected · 1.1 (553)")
+        );
+        // Quiet style and separator as the summary words beside it: 12 pt
+        // regular in ink_3, in the same single line.
+        let phone_summary = summary_element(&rt, pane, V_PHONE);
+        let style = phone_summary.text_style.as_ref().unwrap();
+        assert_eq!(style.size, 12.);
+        assert_eq!(style.weight, crate::ui::REGULAR);
+        assert_eq!(phone_summary.text_color, Some(p_ink_3));
+
+        // Build equal to version leaves only the version.
+        assert_eq!(
+            texts_under(&elements, head_index(&elements, pane, V_APP)),
+            [
+                "Alfonso on ada-mbp",
+                "Desktop app · macOS · Connected · 2.4"
+            ]
+        );
+        // A phone with no version has nothing after the state: exactly its two usual texts.
+        let plain_elements = &elements;
+        assert_eq!(
+            texts_under(
+                plain_elements,
+                head_index(plain_elements, pane, NO_VER_PHONE)
+            ),
+            ["Ada’s Pixel", "Phone · Android · Connected"]
+        );
+        // A paired computer never shows the version the inventory gave it.
+        assert!(top_of(&rt, "9.9 (999)").is_none());
+        assert!(
+            !elements.iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("9.9") || t.contains("999"))
+                    || e.label.as_deref().is_some_and(|l| l.contains("999"))
+            }),
+            "a paired computer's version leaked into its row"
+        );
+        assert_eq!(
+            top_of(&rt, "Version"),
+            None,
+            "no Version line while rows are closed"
+        );
+
+        // Open the versioned phone: one Version line with its words in the
+        // detail facts' place and style.
+        let phone_rect = rect_of(&rt, &head_key(pane, V_PHONE)).unwrap();
+        click(&mut rt, phone_rect);
+        crate::screen_tests::settle(&mut rt, 3);
+        crate::source::device_access::edit(&mut rt.state.data, V_PHONE, |editor| {
+            editor.report(Access {
+                fingerprint: V_PHONE.into(),
+                name: "Ada’s iPhone".into(),
+                class: Class::Phone,
+                profile: "mobile".into(),
+                customized: false,
+                revision: 1,
+                modules: vec![],
+            })
+        });
+        crate::screen_tests::settle(&mut rt, 3);
+        let label_y = top_of(&rt, "Version").expect("Version label on the open row");
+        let value_y = top_of(&rt, "1.1 (553)").expect("version value on the open row");
+        assert!(
+            (label_y - value_y).abs() <= 1.,
+            "Version label and value share a line"
+        );
+        let elements = rt.elements();
+        let label_at = elements
+            .iter()
+            .position(|e| e.text.as_deref() == Some("Version") && !e.exiting)
+            .unwrap();
+        let value_at = elements
+            .iter()
+            .position(|e| e.text.as_deref() == Some("1.1 (553)") && !e.exiting)
+            .unwrap();
+        assert!(elements[value_at].rect[0] > elements[label_at].rect[0]);
+        assert_eq!(elements[value_at].text_color, Some(rt.state.palette.ink_2));
+
+        // Opening a phone that named no version shows no Version line at all.
+        let plain_rect = rect_of(&rt, &head_key(pane, NO_VER_PHONE)).unwrap();
+        click(&mut rt, plain_rect);
+        crate::screen_tests::settle(&mut rt, 3);
+        assert_eq!(top_of(&rt, "Version"), None);
+        assert_eq!(top_of(&rt, "1.1 (553)"), None);
+        assert!(top_of(&rt, "Phone · iOS · Connected · 1.1 (553)").is_some());
+    }
+
+    #[test]
+    fn a_new_version_from_the_watch_changes_only_that_row() {
+        let (mut rt, pane) = window_with_versions((1200., 1000.));
+        let stamp_before = crate::shown::Shown::version(&rt.state.data.computers);
+
+        // Snapshot of drawn text and labels by element path, to find every
+        // element that differs after the watch notice lands.
+        type DrawnWords = (Option<String>, Option<String>, [f32; 4]);
+
+        fn snapshot(rt: &Runtime<App>) -> BTreeMap<String, DrawnWords> {
+            let mut map = BTreeMap::new();
+            for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+                if e.text.is_some() || e.label.is_some() {
+                    map.entry(e.path).or_insert((e.text, e.label, e.rect));
+                }
+            }
+            map
+        }
+
+        let before = snapshot(&rt);
+        let phone_summary_path = summary_element(&rt, pane, V_PHONE).path;
+        let phone_head_path = {
+            let elements = rt.elements();
+            elements[head_index(&elements, pane, V_PHONE)].path.clone()
+        };
+
+        rt.update(|s, _| {
+            let inventory = versioned_inventory(s, version("1.2", "554"));
+            s.data
+                .apply_computer_devices(DeviceEvent::Snapshot(inventory));
+        });
+        crate::screen_tests::settle(&mut rt, 3);
+
+        assert_ne!(
+            crate::shown::Shown::version(&rt.state.data.computers),
+            stamp_before,
+            "a change only to a version is a visible change, not swallowed"
+        );
+        assert_eq!(top_of(&rt, "Phone · iOS · Connected · 1.1 (553)"), None);
+        assert!(top_of(&rt, "Phone · iOS · Connected · 1.2 (554)").is_some());
+
+        let after = snapshot(&rt);
+        assert_eq!(before.len(), after.len(), "no element came or went");
+        let changed: Vec<&str> = before
+            .iter()
+            .filter_map(|(path, old)| (after.get(path) != Some(old)).then_some(path.as_str()))
+            .collect();
+        assert!(!changed.is_empty(), "the phone's row did change");
+        for path in changed {
+            assert!(
+                path == phone_summary_path || path == phone_head_path,
+                "version change touched an element outside that row: {path}"
+            );
+        }
+
+        // Sending the very same snapshot again writes nothing and rebuilds nothing.
+        let settled_stamp = crate::shown::Shown::version(&rt.state.data.computers);
+        rt.update(|s, _| {
+            let inventory = versioned_inventory(s, version("1.2", "554"));
+            s.data
+                .apply_computer_devices(DeviceEvent::Snapshot(inventory));
+        });
+        crate::screen_tests::settle(&mut rt, 3);
+        assert_eq!(
+            crate::shown::Shown::version(&rt.state.data.computers),
+            settled_stamp,
+            "an unchanged version does not mark the computers cell written"
+        );
+        assert!(top_of(&rt, "Phone · iOS · Connected · 1.2 (554)").is_some());
+    }
+
+    #[test]
+    fn a_devices_version_gives_way_first_before_the_connection_state() {
+        let (mut rt, pane) = window_with_versions((1100., 1000.));
+        let key = summary_key(pane, V_PHONE);
+        let state_len = "Phone · iOS · Connected".len();
+        let full_len = "Phone · iOS · Connected · 1.1 (553)".len();
+
+        assert!(!summary_element(&rt, pane, V_PHONE).text_cut);
+
+        let mut first_cut = None;
+        let mut min_visible_end = full_len;
+        let mut width = 1100.;
+        while width >= 300. {
+            rt.set_viewport((width, 1000.), 1.);
+            crate::screen_tests::settle(&mut rt, 3);
+            let summary = summary_element(&rt, pane, V_PHONE);
+            assert_eq!(
+                summary.text.as_deref(),
+                Some("Phone · iOS · Connected · 1.1 (553)")
+            );
+            if summary.text_cut {
+                let [x, y, w, h] = summary.rect;
+                assert!(w > 0.);
+                // `text_offset_at` maps points on the ellipsis to the end of the
+                // hidden text, so measure the furthest source byte offset reached
+                // on the glyphs drawn before it: a lower bound of the cut point.
+                let mut samples = 0;
+                let mut visible_end = 0;
+                let mut px = x + 0.5;
+                while px < x + w {
+                    if let Some(offset) = rt.text_offset_at(&key, px, y + h / 2.) {
+                        samples += 1;
+                        if offset < full_len {
+                            visible_end = visible_end.max(offset);
+                        }
+                    }
+                    px += 1.;
+                }
+                assert!(samples > 0, "at width {width} summary text was not hit");
+                assert!(
+                    visible_end < full_len,
+                    "at width {width} truncation should cut text"
+                );
+                if first_cut.is_none() {
+                    first_cut = Some(visible_end);
+                    assert!(
+                        visible_end > state_len,
+                        "the first cut (visible end {visible_end}) landed in the state, not the version"
+                    );
+                }
+                min_visible_end = min_visible_end.min(visible_end);
+                if min_visible_end < state_len / 2 {
+                    break;
+                }
+            }
+            width -= 3.;
+        }
+        assert!(
+            first_cut.is_some(),
+            "narrowing the window never cut the summary"
+        );
+        assert!(
+            min_visible_end < state_len / 2,
+            "test reached widths narrow enough to cut deep into the state (min visible end {min_visible_end})"
+        );
+    }
 }

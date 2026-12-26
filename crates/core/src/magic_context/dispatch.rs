@@ -74,8 +74,11 @@ impl MountedRead {
 
     fn matches(&self, change: &WatchChange) -> bool {
         match change {
+            // This computer's watch says nothing about what a paired one
+            // keeps, even for a project both have.
             WatchChange::Memories { level, owner } => {
-                self.for_owner(level, owner)
+                self.place.is_none()
+                    && self.for_owner(level, owner)
                     && matches!(
                         self.op,
                         Op::McMemoriesStats
@@ -87,7 +90,8 @@ impl MountedRead {
                     )
             }
             WatchChange::Dreamer { project } => {
-                self.for_project(project)
+                self.place.is_none()
+                    && self.for_project(project)
                     && matches!(
                         self.op,
                         Op::McDreamerStatus | Op::McDreamerRuns | Op::McDreamerRun
@@ -136,10 +140,9 @@ impl MountedReads {
     fn select(&self, matches: impl Fn(&MountedRead) -> bool) -> Vec<MountedRead> {
         let mut selected: Vec<MountedRead> = Vec::new();
         for read in self.0.iter().filter(|read| matches(read)) {
-            if !selected
-                .iter()
-                .any(|old| old.op == read.op && old.params == read.params)
-            {
+            if !selected.iter().any(|old| {
+                old.op == read.op && old.params == read.params && old.place == read.place
+            }) {
                 selected.push(read.clone());
             }
         }
@@ -263,6 +266,20 @@ fn parse_ids(value: &str) -> Option<Vec<u64>> {
     Some(ids)
 }
 
+/// The memories, or the one note, a request changes; none for a command on
+/// something else.
+fn changed_ids(params: &AppPreviewRequest) -> Vec<u64> {
+    let args = &params.args;
+    match args.get("id").and_then(Value::as_u64) {
+        Some(id) => vec![id],
+        None => args
+            .get("ids")
+            .and_then(Value::as_str)
+            .and_then(parse_ids)
+            .unwrap_or_default(),
+    }
+}
+
 fn memory_verb<'a>(subject: &Subject, id: &'a str) -> Option<&'a str> {
     id.strip_prefix(match subject {
         Subject::Computer {} => "global_memory_",
@@ -294,6 +311,19 @@ pub enum Step {
 
 pub const HOLD: Duration = crate::hold::DURATION;
 
+/// The button that sends a change again whose answer never came.
+pub const TRY_AGAIN: &str = "Try again";
+/// Beside a button that waits because a change to another memory still does.
+pub const OTHER_MEMORY_WAITS: &str = "A change to another memory is still waiting for its answer.";
+/// The same where the change was made to several memories, or to a note.
+pub const EARLIER_CHANGE_WAITS: &str = "An earlier change is still waiting for its answer.";
+/// The link after either line that leads to what the change was made to.
+pub const SHOW_IT: &str = "Show it";
+/// Under the button of an opened memory that was changed elsewhere after it
+/// was opened.
+pub const MEMORY_CHANGED: &str =
+    "This memory changed since you opened it. Look at it once more, then press again.";
+
 /// The ready preview the control actually showed. Input must use this value,
 /// not look up a newer preview when an old handler is invoked.
 #[derive(Clone, Debug, PartialEq)]
@@ -304,6 +334,35 @@ pub struct Control {
     uses: u64,
     version: String,
     pub step: Step,
+    /// The id of the earlier request this sends once more, rather than a new
+    /// one.
+    again: Option<String>,
+}
+
+impl Control {
+    /// What a press on it asks for.
+    pub fn params(&self) -> &AppPreviewRequest {
+        &self.params
+    }
+
+    /// Whether a press sends an earlier request once more.
+    pub fn goes_again(&self) -> bool {
+        self.again.is_some()
+    }
+}
+
+/// A change that was sent and whose answer left open whether it ran. A new
+/// request could make it twice, so its command starts no other run until
+/// the same request, sent again under its own id, is answered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unsettled {
+    /// Sends it again. None while something else than what it changes is in
+    /// sight.
+    pub again: Option<Control>,
+    /// Why it isn't settled.
+    pub words: &'static str,
+    /// The memories, or the note, it changes, by their numbers.
+    pub ids: Vec<u64>,
 }
 
 struct Visible {
@@ -314,6 +373,7 @@ struct Visible {
     words: Option<&'static str>,
 }
 
+#[derive(Clone)]
 struct PendingRun {
     id: String,
     target: Target,
@@ -331,6 +391,9 @@ pub struct Dispatch {
     generation: u64,
     listing: bool,
     runs: Vec<PendingRun>,
+    /// The runs whose answer left open whether they ran, one for each
+    /// command and owner at most. They outlive what is shown.
+    unsettled: Vec<PendingRun>,
 }
 
 impl Dispatch {
@@ -458,6 +521,26 @@ impl Dispatch {
             .as_ref()
     }
 
+    /// The values `command` takes for its choice `key`, each with its label,
+    /// but for the one that changes nothing. Empty until the list is read.
+    pub fn choices(&self, command: &str, key: &str) -> Vec<(String, String)> {
+        self.list()
+            .into_iter()
+            .flat_map(|list| &list.commands)
+            .find(|listed| listed.module == MODULE && listed.command.id == command)
+            .and_then(|listed| listed.command.args.iter().find(|arg| arg.key == key))
+            .into_iter()
+            .flat_map(|arg| {
+                let same = arg.default.as_ref().and_then(Value::as_str);
+                arg.options
+                    .iter()
+                    .flatten()
+                    .filter(move |option| Some(option.value.as_str()) != same)
+            })
+            .map(|option| (option.value.clone(), option.label.clone()))
+            .collect()
+    }
+
     pub fn list_words(&self) -> Option<&'static str> {
         Some(
             self.commands
@@ -503,11 +586,114 @@ impl Dispatch {
             number: visible.number?,
             uses: visible.uses,
             step,
+            again: None,
         })
     }
 
-    fn still_shown(&self, shown: &Control) -> bool {
-        self.control(&shown.params).as_ref() == Some(shown)
+    /// The change that keeps `command` from a new run on what is shown: an
+    /// earlier run of it, for the same owner, whose answer left open whether
+    /// it ran.
+    pub fn unsettled(&self, command: &str) -> Option<Unsettled> {
+        let target = self.target.as_ref()?;
+        let subject = target.subject();
+        let run = self.unsettled.iter().find(|run| {
+            run.control.params.id == command && run.control.params.subject == subject
+        })?;
+        let AttemptState::Refused {
+            failure,
+            try_again: true,
+        } = &self.commands.attempt(&run.id)?.state
+        else {
+            return None;
+        };
+        let here = match (target, &run.target) {
+            // The order in which several were picked changes nothing.
+            (Target::Memory { ids, .. }, Target::Memory { ids: sent, .. }) => {
+                ids.len() == sent.len() && ids.iter().all(|id| sent.contains(id))
+            }
+            // A chat's target doesn't name the note its buttons are for, and
+            // a new link to the chat's computer is still the way to it.
+            (
+                Target::Chat {
+                    project, session, ..
+                },
+                Target::Chat {
+                    project: sent,
+                    session: chat,
+                    ..
+                },
+            ) => {
+                project == sent
+                    && session == chat
+                    && self
+                        .visible
+                        .iter()
+                        .any(|shown| shown.params == run.control.params)
+            }
+            (target, sent) => target == sent,
+        };
+        Some(Unsettled {
+            again: here.then(|| Control {
+                again: Some(run.id.clone()),
+                step: Step::Press,
+                ..run.control.clone()
+            }),
+            words: failure.words(),
+            ids: changed_ids(&run.control.params),
+        })
+    }
+
+    /// Whether `shown` is still what a press would send.
+    pub fn still_shown(&self, shown: &Control) -> bool {
+        let now = if shown.again.is_some() {
+            self.unsettled(&shown.params.id)
+                .and_then(|unsettled| unsettled.again)
+        } else {
+            self.control(&shown.params)
+        };
+        now.as_ref() == Some(shown)
+    }
+
+    /// Lets go of the changes left open to memories that `change` says are
+    /// gone: nothing sent now can change those twice.
+    pub fn forget_gone(&mut self, change: &ColumnChange) {
+        let (gone, ids): (&Subject, &[u64]) = match change {
+            ColumnChange::DeletedMemories { subject, ids } => (subject, ids),
+            ColumnChange::Missing(OpenItem::Memory { subject, id }) => {
+                (subject, std::slice::from_ref(id))
+            }
+            ColumnChange::Missing(_) => return,
+        };
+        self.forget(|target, changed| {
+            matches!(target, Target::Memory { subject, .. } if subject == gone)
+                && changed.iter().all(|id| ids.contains(id))
+        });
+    }
+
+    /// The same for the notes of the chat `session` that `listed`, all of
+    /// its notes, no longer names.
+    /// Returns whether any change was let go.
+    pub fn forget_gone_notes(
+        &mut self,
+        session: &SessionRef,
+        listed: impl Fn(u64) -> bool,
+    ) -> bool {
+        let before = self.unsettled.len();
+        self.forget(|target, changed| {
+            matches!(target, Target::Chat { session: chat, .. } if chat == session)
+                && !changed.iter().any(|&id| listed(id))
+        });
+        before != self.unsettled.len()
+    }
+
+    fn forget(&mut self, gone: impl Fn(&Target, &[u64]) -> bool) {
+        for run in self.unsettled.extract_if(.., |run| {
+            gone(&run.target, &changed_ids(&run.control.params))
+        }) {
+            self.commands
+                .attempts
+                .retain(|attempt| attempt.request.request_id != run.id);
+        }
     }
 
     /// Return one run only for a gated press on the exact current control.
@@ -521,8 +707,12 @@ impl Dispatch {
         if shown.step != Step::Press || !self.still_shown(shown) {
             return None;
         }
-        let request = self.commands.run_request(&shown.params)?;
-        gate.press(&self.operation(&request), press, now).ok()?;
+        let request = match &shown.again {
+            Some(id) => self.commands.try_again_request(id)?,
+            None => self.commands.run_request(&shown.params)?,
+        };
+        gate.press(&self.operation(&request, shown.again.is_some()), press, now)
+            .ok()?;
         self.start_run(shown, request)
     }
 
@@ -540,7 +730,7 @@ impl Dispatch {
             return None;
         }
         let request = self.commands.run_request(&shown.params)?;
-        let number = holds.start(key, self.operation(&request), press, HOLD, gate, now)?;
+        let number = holds.start(key, self.operation(&request, false), press, HOLD, gate, now)?;
         Some(CommandHold {
             number,
             shown: shown.clone(),
@@ -581,10 +771,11 @@ impl Dispatch {
         }
     }
 
-    /// What a press on `request` asks the gate for: the run, and for a
-    /// chat whose commands go to a paired computer, that computer and link.
-    fn operation(&self, request: &AppRunRequest) -> crate::gate::Operation {
-        let mut operation = bound_operation(request, false);
+    /// What a press on `request` asks the gate for: the run, or the same
+    /// request once more (`again`), and for a chat whose commands go to a
+    /// paired computer, that computer and link.
+    fn operation(&self, request: &AppRunRequest, again: bool) -> crate::gate::Operation {
+        let mut operation = bound_operation(request, again);
         if let Some(Target::Chat {
             place: Some(place), ..
         }) = &self.target
@@ -596,20 +787,34 @@ impl Dispatch {
 
     fn start_run(&mut self, shown: &Control, request: AppRunRequest) -> Option<AppRunRequest> {
         let target = self.target.clone()?;
-        let visible = self.visible.iter_mut().find(|c| c.params == shown.params)?;
-        visible.uses += 1;
-        visible.words = None;
+        let mut control = shown.clone();
+        let visible = self.visible.iter_mut().find(|c| c.params == shown.params);
+        if shown.again.is_some() {
+            // What it changes may show other buttons by now, such as Restore
+            // where Archive stood.
+            self.unsettled.retain(|run| run.id != request.request_id);
+            control.uses += 1;
+        } else if visible.is_none() {
+            return None;
+        }
+        if let Some(visible) = visible {
+            visible.uses += 1;
+            visible.words = None;
+        }
         self.commands.begin_run(&request);
         self.runs.push(PendingRun {
             id: request.request_id.clone(),
             target,
-            control: shown.clone(),
+            control,
         });
         Some(request)
     }
 
-    /// Apply a single answer. Only a stale run starts a command read here;
-    /// the request for any subsequent run must come from new input.
+    /// Apply a single answer. A stale run reads its own preview again and the
+    /// one memory it was for, since somebody else changed that. One that
+    /// changed a memory reads the previews of every button the memory shows,
+    /// since each names the version it was read for. The request for any
+    /// subsequent run must come from new input.
     pub fn apply_run(
         &mut self,
         id: &str,
@@ -622,10 +827,22 @@ impl Dispatch {
         };
         let run = self.runs.swap_remove(at);
         let params = &run.control.params;
-        let visible = self
+        let again = run.control.again.is_some();
+        let same_target = self.target.as_ref() == Some(&run.target);
+        // A change sent again may no longer be the one its button would make:
+        // the person can have typed on since. What became of it still shows
+        // at that button.
+        let at = self
             .visible
-            .iter_mut()
-            .find(|c| c.params == *params && c.number == Some(run.control.number));
+            .iter()
+            .position(|c| c.params == *params && (again || c.number == Some(run.control.number)))
+            .or_else(|| {
+                let edits = again && memory_verb(&params.subject, &params.id) == Some("edit");
+                (edits && same_target)
+                    .then(|| self.visible.iter().position(|c| c.params.id == params.id))
+                    .flatten()
+            });
+        let visible = at.and_then(|at| self.visible.get_mut(at));
         self.commands
             .apply_inline_run(id, visible.as_ref().map(|_| params), result);
 
@@ -638,17 +855,30 @@ impl Dispatch {
             update.rereads = mounted.for_hint(&hint);
         }
         let state = self.commands.attempt(id).map(|a| &a.state);
+        let mut changed = false;
         let words = match state {
             // Nothing ran: read the preview again so the next press runs it.
             Some(AttemptState::Stale | AttemptState::NotReady) => {
-                let outcome = if matches!(state, Some(AttemptState::Stale)) {
-                    "preview_stale"
-                } else {
-                    "not_ready"
+                let stale = matches!(state, Some(AttemptState::Stale));
+                // The one memory that somebody else changed.
+                let elsewhere = match run.target {
+                    Target::Memory { ref ids, .. } if stale && ids.len() == 1 => Some(ids[0]),
+                    _ => None,
                 };
+                if elsewhere.is_some() {
+                    update.rereads = mounted.select(|read| {
+                        read.op == Op::McMemoriesGet && read.params["id"].as_u64() == elsewhere
+                    });
+                }
                 if let Some(visible) = visible {
-                    visible.words = Some(commands::outcome_words(outcome));
-                    update.preview = Some(Self::begin_preview(&mut self.commands, visible, now));
+                    let outcome = if stale { "preview_stale" } else { "not_ready" };
+                    visible.words = Some(match elsewhere {
+                        Some(_) => MEMORY_CHANGED,
+                        None => commands::outcome_words(outcome),
+                    });
+                    update
+                        .previews
+                        .push(Self::begin_preview(&mut self.commands, visible, now));
                 }
                 self.commands
                     .attempts
@@ -666,6 +896,7 @@ impl Dispatch {
                     .map_or_else(Vec::new, |hint| mounted.for_hint(&hint));
                 if reply.outcome == "applied" {
                     update.column = run.deleted_memory();
+                    changed = matches!(run.target, Target::Memory { .. }) && same_target;
                     None
                 } else if reply.outcome == "started" {
                     None
@@ -676,21 +907,33 @@ impl Dispatch {
             }
             _ => return update,
         };
+        // Keep unknown outcomes: a new request id could apply the same change
+        // again. Settled attempts need not outlive their controls' messages.
+        let open = matches!(
+            state,
+            Some(AttemptState::Refused {
+                try_again: true,
+                ..
+            })
+        );
         if let Some(visible) = visible {
             visible.words = words;
         }
-        // Keep unknown outcomes: a new request id could apply the same change
-        // again. Settled attempts need not outlive their controls' messages.
-        self.commands.attempts.retain(|attempt| {
-            attempt.request.request_id != id
-                || matches!(
-                    attempt.state,
-                    AttemptState::Refused {
-                        try_again: true,
-                        ..
-                    }
-                )
-        });
+        if open {
+            self.unsettled.push(run);
+        } else {
+            self.commands
+                .attempts
+                .retain(|attempt| attempt.request.request_id != id);
+        }
+        if changed {
+            for visible in self.visible.iter_mut().filter(|c| c.number.is_some()) {
+                visible.words = None;
+                update
+                    .previews
+                    .push(Self::begin_preview(&mut self.commands, visible, now));
+            }
+        }
         update
     }
 }
@@ -710,7 +953,7 @@ pub enum HoldTick {
 /// Only local selection state can change before the new data reads answer.
 #[derive(Default)]
 pub struct RunUpdate {
-    pub preview: Option<PreviewRead>,
+    pub previews: Vec<PreviewRead>,
     pub rereads: Vec<MountedRead>,
     pub column: Option<ColumnChange>,
 }
@@ -1030,9 +1273,7 @@ mod tests {
         let mounted = MountedReads::default();
         let update = r.dispatch.apply_run(&id, reply(stale), &mounted, now);
         assert!(update.rereads.is_empty());
-        let preview = update
-            .preview
-            .expect("a stale run reads exactly one new preview");
+        let preview = only(update.previews);
         assert_eq!(preview.params, params);
         r.record(vec![CommandRead::Preview(preview.clone())]);
         assert_eq!(
@@ -1042,8 +1283,8 @@ mod tests {
         assert!(
             r.dispatch
                 .apply_run(&id, reply(stale), &mounted, now)
-                .preview
-                .is_none()
+                .previews
+                .is_empty()
         );
         assert!(
             r.show(target, std::slice::from_ref(&params), now)
@@ -1066,6 +1307,353 @@ mod tests {
             json!({"ids":"7,4,9"}),
             V2,
         );
+    }
+
+    impl Recording {
+        /// Shows `controls` on `target`, each listed, previewed at `version`
+        /// and ready.
+        fn ready_all(
+            &mut self,
+            target: Target,
+            controls: &[AppPreviewRequest],
+            version: &str,
+            now: Instant,
+        ) {
+            let ids: Vec<_> = controls.iter().map(|params| params.id.as_str()).collect();
+            let mut reads = self.show(target, controls, now);
+            if matches!(reads.first(), Some(CommandRead::List(_))) {
+                let CommandRead::List(list) = only(reads) else {
+                    unreachable!()
+                };
+                let previews = self.dispatch.apply_list(list, Ok(listed(&ids)), now);
+                reads = self.record(previews);
+            }
+            for read in reads {
+                let CommandRead::Preview(read) = read else {
+                    panic!("one list for one target")
+                };
+                self.dispatch
+                    .apply_preview(&read, Ok(Preview::new(version, true)));
+            }
+        }
+    }
+
+    fn lost() -> Result<RunReply, Failure> {
+        Err(Failure::Call {
+            message: "cut off".into(),
+            outcome_unknown: true,
+        })
+    }
+
+    /// The change to memory 2 keeps Archive from memory 3 and says which
+    /// memory it was; back on memory 2 the same request goes out again, once
+    /// a press, and its answer opens the way for all.
+    #[test]
+    fn a_change_left_open_is_sent_again_under_its_own_id_and_holds_back_the_others() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let archive = |id| Commands::memory_archive(&subject, &[id]).unwrap();
+        let command = archive(2).id;
+        let mounted = MountedReads::default();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let first = r.ready(memory(&subject, &[2]), &archive(2), now);
+        let id = r.press(&first, &mut gate, now).unwrap();
+        assert_eq!(r.dispatch.unsettled(&command), None, "still on its way");
+        r.dispatch.apply_run(&id, lost(), &mounted, now);
+
+        r.ready_all(memory(&subject, &[3]), &[archive(3)], V1, now);
+        assert!(r.dispatch.control(&archive(3)).is_none());
+        let other = r.dispatch.unsettled(&command).unwrap();
+        assert_eq!((other.again, other.ids), (None, vec![2]));
+        // Another owner's memories aren't kept waiting.
+        let elsewhere = Commands::memory_archive(&project("pj-two"), &[3]).unwrap();
+        r.ready_all(
+            memory(&project("pj-two"), &[3]),
+            std::slice::from_ref(&elsewhere),
+            V1,
+            now,
+        );
+        assert!(r.dispatch.control(&elsewhere).is_some());
+        assert_eq!(r.dispatch.unsettled(&command), None);
+
+        // Memory 2 again, which by now reads as archived: Restore stands
+        // where Archive did, and the open change is still offered.
+        let restore = Commands::memory_restore(&subject, 2).unwrap();
+        r.ready_all(memory(&subject, &[2]), &[restore], V2, now);
+        let open = r.dispatch.unsettled(&command).unwrap();
+        assert_eq!(
+            open.words,
+            "No answer came back, so it may have run. Try again checks without running it twice."
+        );
+        let again = open.again.unwrap();
+        assert_eq!(again.step, Step::Press);
+        assert_eq!(r.press(&again, &mut gate, now), Some(id.clone()));
+        let sent = |r: &Recording, at: usize| {
+            let runs: Vec<_> = r
+                .sent
+                .iter()
+                .filter(|(op, _)| *op == Op::OccipitalCommandsRun)
+                .collect();
+            runs[at].1.clone()
+        };
+        assert_eq!(sent(&r, 0), sent(&r, 1), "the very same request");
+        assert!(r.press(&again, &mut gate, now).is_none(), "one a press");
+
+        // Still not reached: it goes on being offered.
+        r.dispatch.apply_run(&id, lost(), &mounted, now);
+        assert!(r.press(&again, &mut gate, now).is_none(), "a new button");
+        let again = r.dispatch.unsettled(&command).unwrap().again.unwrap();
+        assert_eq!(r.press(&again, &mut gate, now), Some(id.clone()));
+        let done = reply(fixture!(
+            "mc-user-commands-samples-v4/project-memory-archive-run.json"
+        ));
+        r.dispatch.apply_run(&id, done, &mounted, now);
+        assert_eq!(r.dispatch.unsettled(&command), None);
+        r.ready_all(memory(&subject, &[3]), &[archive(3)], V1, now);
+        assert!(r.dispatch.control(&archive(3)).is_some());
+        assert_eq!(r.count(Op::OccipitalCommandsRun), 3);
+    }
+
+    /// The kinds a memory can be put in are the command's own, whether any
+    /// memory is in them yet or not.
+    #[test]
+    fn a_choice_offers_every_value_the_command_takes_but_the_one_that_keeps() {
+        let now = Instant::now();
+        let mut r = Recording::default();
+        let keep = Commands::observation_promote(3, "base:identity").unwrap();
+        assert!(r.dispatch.choices(&keep.id, "category").is_empty());
+        r.ready_all(Target::Observation(3), std::slice::from_ref(&keep), V1, now);
+        let labels = |r: &Recording, command: &str| -> Vec<String> {
+            let choices = r.dispatch.choices(command, "category");
+            choices.into_iter().map(|(_, label)| label).collect()
+        };
+        assert_eq!(
+            labels(&r, &keep.id),
+            [
+                "Communication",
+                "Preferences",
+                "Boundaries",
+                "Working style",
+                "Identity",
+                "Engineering practice",
+                "Dev environment"
+            ]
+        );
+        let subject = project("pj-one");
+        let edit = Commands::memory_edit(&subject, 2, Some("new"), None, None).unwrap();
+        r.ready_all(memory(&subject, &[2]), std::slice::from_ref(&edit), V1, now);
+        assert_eq!(
+            labels(&r, &edit.id),
+            [
+                "Project rules",
+                "Architecture",
+                "Constraints",
+                "Config values",
+                "Naming"
+            ]
+        );
+        assert_eq!(
+            r.dispatch.choices(&edit.id, "category")[0].0,
+            "swe:project-rules"
+        );
+    }
+
+    /// `unavailable` says that nothing ran, so the button is ready for a new
+    /// request. After a lost answer it goes on sending the first one.
+    #[test]
+    fn unavailable_starts_anew_unless_an_earlier_answer_was_lost() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let params = Commands::memory_archive(&subject, &[2]).unwrap();
+        let refused = |code: &str| {
+            commands::decode::<RunReply>(json!({"code":code,"message":"no"}).to_string().as_bytes())
+        };
+        let mounted = MountedReads::default();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let shown = r.ready(memory(&subject, &[2]), &params, now);
+        let first = r.press(&shown, &mut gate, now).unwrap();
+        r.dispatch
+            .apply_run(&first, refused("unavailable"), &mounted, now);
+        assert_eq!(r.dispatch.unsettled(&params.id), None);
+        assert_eq!(
+            r.dispatch.words(&params),
+            Some("It couldn't be taken right now. Nothing ran.")
+        );
+        let shown = r.dispatch.control(&params).unwrap();
+        let second = r.press(&shown, &mut gate, now).unwrap();
+        assert_ne!(first, second);
+
+        for answer in [
+            lost(),
+            refused("command_unavailable"),
+            refused("unavailable"),
+        ] {
+            r.dispatch.apply_run(&second, answer, &mounted, now);
+            let again = r.dispatch.unsettled(&params.id).unwrap().again.unwrap();
+            assert_eq!(r.press(&again, &mut gate, now), Some(second.clone()));
+        }
+    }
+
+    #[test]
+    fn a_retry_asks_the_gate_for_a_retry_and_a_window_a_script_drives_sends_none() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let params = Commands::memory_archive(&subject, &[2]).unwrap();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let shown = r.ready(memory(&subject, &[2]), &params, now);
+        let id = r.press(&shown, &mut gate, now).unwrap();
+        r.dispatch
+            .apply_run(&id, lost(), &MountedReads::default(), now);
+        let again = r.dispatch.unsettled(&params.id).unwrap().again.unwrap();
+        let request = r.dispatch.commands.try_again_request(&id).unwrap();
+        assert_eq!(
+            r.dispatch.operation(&request, true),
+            bound_operation(&request, true)
+        );
+        gate.look_only();
+        assert!(r.press(&again, &mut gate, now).is_none());
+        assert_eq!(r.count(Op::OccipitalCommandsRun), 1);
+    }
+
+    /// Save was lost and the person typed on: the button is still the lost
+    /// request's, and once that is answered the newer words can be saved.
+    #[test]
+    fn a_lost_save_goes_out_as_it_was_and_then_the_words_typed_since_can_go() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let edit = |words| Commands::memory_edit(&subject, 2, Some(words), None, None).unwrap();
+        let target = memory(&subject, &[2]);
+        let mounted = MountedReads::default();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let shown = r.ready(target.clone(), &edit("first"), now);
+        let id = r.press(&shown, &mut gate, now).unwrap();
+        r.dispatch.apply_run(&id, lost(), &mounted, now);
+        r.ready_all(target, &[edit("first and more")], V1, now);
+        assert!(r.dispatch.control(&edit("first and more")).is_none());
+        let again = r
+            .dispatch
+            .unsettled(&edit("").id)
+            .and_then(|open| open.again)
+            .unwrap();
+        assert_eq!(again.params(), &edit("first"));
+        r.press(&again, &mut gate, now).unwrap();
+        assert_eq!(r.sent.last().unwrap().1["args"]["content"], "first");
+        let done = reply(fixture!(
+            "mc-user-commands-samples-v4/project-memory-edit-run.json"
+        ));
+        let update = r.dispatch.apply_run(&id, done, &mounted, now);
+        // The memory changed, so the newer words need a new version.
+        assert!(r.dispatch.control(&edit("first and more")).is_none());
+        r.dispatch
+            .apply_preview(&only(update.previews), Ok(Preview::new(V2, true)));
+        let next = r.dispatch.control(&edit("first and more")).unwrap();
+        assert_ne!(r.press(&next, &mut gate, now).unwrap(), id);
+    }
+
+    #[test]
+    fn a_change_left_open_to_what_is_gone_keeps_nothing_waiting() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let mounted = MountedReads::default();
+        let gone = |ids: &[u64]| ColumnChange::DeletedMemories {
+            subject: subject.clone(),
+            ids: ids.to_vec(),
+        };
+        let archive = Commands::memory_archive(&subject, &[2, 3]).unwrap();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let shown = r.ready(memory(&subject, &[2, 3]), &archive, now);
+        let id = r.press(&shown, &mut gate, now).unwrap();
+        r.dispatch.apply_run(&id, lost(), &mounted, now);
+        r.dispatch.forget_gone(&gone(&[2]));
+        assert!(r.dispatch.unsettled(&archive.id).is_some(), "3 is there");
+        r.dispatch.forget_gone(&gone(&[2, 3, 4]));
+        assert!(r.dispatch.unsettled(&archive.id).is_none());
+        assert!(r.dispatch.control(&archive).is_some());
+
+        let dismiss = Commands::note_dismiss("pj-one", 7).unwrap();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let shown = r.ready(chat("pj-one", "chat-1"), &dismiss, now);
+        let id = r.press(&shown, &mut gate, now).unwrap();
+        r.dispatch.apply_run(&id, lost(), &mounted, now);
+        let other = Commands::note_dismiss("pj-one", 8).unwrap();
+        r.ready_all(chat("pj-one", "chat-1"), &[other], V1, now);
+        let open = r.dispatch.unsettled(&dismiss.id).unwrap();
+        assert_eq!((open.again, open.ids), (None, vec![7]));
+        r.dispatch
+            .forget_gone_notes(&session_ref("chat-2"), |_| false);
+        r.dispatch
+            .forget_gone_notes(&session_ref("chat-1"), |id| id == 7);
+        assert!(r.dispatch.unsettled(&dismiss.id).is_some());
+        r.dispatch
+            .forget_gone_notes(&session_ref("chat-1"), |id| id == 8);
+        assert!(r.dispatch.unsettled(&dismiss.id).is_none());
+    }
+
+    /// Each button of a memory names the version it was read for. A change
+    /// makes all of them old, so all are read again before the next press.
+    #[test]
+    fn a_change_to_a_memory_reads_the_previews_of_its_other_buttons_again() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let target = memory(&subject, &[2]);
+        let edit = Commands::memory_edit(&subject, 2, Some("new"), None, None).unwrap();
+        let archive = Commands::memory_archive(&subject, &[2]).unwrap();
+        let undo = Commands::memory_undo(&subject, 2, 5).unwrap();
+        let all = [edit.clone(), archive.clone(), undo];
+        let mounted = MountedReads::default();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        r.ready_all(target.clone(), &all, V1, now);
+        let save = r.dispatch.control(&edit).unwrap();
+        let id = r.press(&save, &mut gate, now).unwrap();
+        let done = reply(fixture!(
+            "mc-user-commands-samples-v4/project-memory-edit-run.json"
+        ));
+        let update = r.dispatch.apply_run(&id, done, &mounted, now);
+        assert!(
+            r.dispatch.control(&archive).is_none(),
+            "its version is of the memory before the change"
+        );
+        let asked: Vec<_> = update.previews.iter().map(|read| &read.params).collect();
+        assert_eq!(asked, all.iter().collect::<Vec<_>>());
+        for read in &update.previews {
+            r.dispatch
+                .apply_preview(read, Ok(Preview::new(V2, read.params != edit)));
+        }
+        let archive_now = r.dispatch.control(&archive).unwrap();
+        r.press(&archive_now, &mut gate, now).unwrap();
+        assert_eq!(r.sent.last().unwrap().1["preview_version"], V2);
+
+        // An answer that came to another memory's buttons reads none.
+        let update = r.dispatch.show(Some(memory(&subject, &[3])), [], now);
+        assert!(matches!(only(update), CommandRead::List(_)));
+    }
+
+    #[test]
+    fn a_memory_changed_elsewhere_says_to_look_at_it_again() {
+        let now = Instant::now();
+        let subject = project("pj-one");
+        let archive = Commands::memory_archive(&subject, &[2]).unwrap();
+        let mut r = Recording::default();
+        let mut gate = Gate::settled(now);
+        let shown = r.ready(memory(&subject, &[2]), &archive, now);
+        let id = r.press(&shown, &mut gate, now).unwrap();
+        let stale = fixture!("mc-user-commands-samples-v4/preview-stale.json");
+        let read = |id: u64| {
+            let read = crate::wire::memories::get(id);
+            let owner = super::super::place::Destination::Project("pj-one".into()).owner();
+            MountedRead::from_read(&read, owner, None)
+        };
+        let mounted = MountedReads(vec![read(2), read(3)]);
+        let update = r.dispatch.apply_run(&id, reply(stale), &mounted, now);
+        assert_eq!(r.dispatch.words(&archive), Some(MEMORY_CHANGED));
+        assert_eq!(update.rereads, [read(2)], "what to look at is read again");
     }
 
     #[test]
@@ -1148,7 +1736,7 @@ mod tests {
             let update = r
                 .dispatch
                 .apply_run(&id, reply(stale), &MountedReads::default(), now);
-            let preview = update.preview.unwrap();
+            let preview = only(update.previews);
             r.dispatch
                 .apply_preview(&preview, Ok(Preview::new(V2, true)));
             assert!(
@@ -1420,7 +2008,9 @@ mod tests {
             );
             assert_eq!(selected(&update.rereads), expected);
             assert_eq!(update.rereads, shown.for_hint(&hint));
-            assert!(update.preview.is_none() && update.column.is_none());
+            // The change made the version of the memory's own button old.
+            assert_eq!(only(update.previews).params, params);
+            assert!(update.column.is_none());
         }
 
         let mut r = Recording::default();
@@ -1507,7 +2097,7 @@ mod tests {
             now,
         );
         assert_eq!(r.dispatch.words(&params), Some("It refused what was sent."));
-        assert!(update.rereads.is_empty() && update.preview.is_none() && update.column.is_none());
+        assert!(update.rereads.is_empty() && update.previews.is_empty() && update.column.is_none());
         assert_eq!(
             r.dispatch.list().unwrap().commands[0].command.id,
             "project_memory_archive"

@@ -93,7 +93,7 @@ const EVERY_PERMISSION: [Permission; 12] = [
     Permission::ConfirmingAgain,
 ];
 
-const EVERY_LOCAL_STATE: [LocalState; 12] = [
+const EVERY_LOCAL_STATE: [LocalState; 13] = [
     LocalState::Reading,
     LocalState::SettingUp,
     LocalState::TurningOff,
@@ -101,6 +101,7 @@ const EVERY_LOCAL_STATE: [LocalState; 12] = [
     LocalState::Off,
     LocalState::On,
     LocalState::DifferentKey,
+    LocalState::KeyGone,
     LocalState::KeyUnavailable,
     LocalState::CheckUnavailable,
     LocalState::NotServed,
@@ -152,7 +153,7 @@ fn the_main_rows_have_their_words_tone_and_buttons() {
     };
     check(
         here_row(&here(LocalState::Off)),
-        "Off. Set up once to approve permission requests here.",
+        "Off. Only requests that count on all your computers, and changes to settings, need it.",
         Tone::Off,
         &["Set up\u{2026}"],
         RowAction::SetUp,
@@ -173,7 +174,7 @@ fn the_main_rows_have_their_words_tone_and_buttons() {
     );
     check(
         paired(&portable(on(System::Mac, false)), Permission::Eligible),
-        "On. Confirm on this computer when you approve.",
+        "On. This computer asks you to verify it\u{2019}s you when you approve.",
         Tone::On,
         &["Turn off"],
         RowAction::TurnOff,
@@ -219,7 +220,7 @@ fn the_main_rows_have_their_words_tone_and_buttons() {
     // one does.
     check(
         here_row(&here(LocalState::On)),
-        "On. Confirm on this computer when you approve.",
+        "On. This computer asks you to verify it\u{2019}s you when you approve.",
         Tone::On,
         &["Turn off"],
         RowAction::TurnOff,
@@ -228,7 +229,8 @@ fn the_main_rows_have_their_words_tone_and_buttons() {
 
 /// A paired registration that names another key, or none this computer can
 /// still use, keeps the set-up recovery it had before permission approvals:
-/// Set up makes and registers a new key, never Set up again.
+/// its button says Set up again, and makes and registers a new key as the
+/// first set-up did. It never vouches again for the old one.
 #[test]
 fn a_mismatched_paired_registration_keeps_its_set_up_recovery() {
     let again = paired(
@@ -241,12 +243,16 @@ fn a_mismatched_paired_registration_keeps_its_set_up_recovery() {
     assert_eq!(
         (again.status.as_str(), again.tone, controls(&again)),
         (
-            "Needs setting up again: the fingerprints on this computer changed.",
+            "Needs setting up again: this computer\u{2019}s saved key is gone.",
             Tone::Warn,
-            (vec![SET_UP], true)
+            (vec![SET_UP_AGAIN], true)
         )
     );
     assert_eq!(again.action, RowAction::SetUp);
+    let stays = Some(
+        "What you allowed before stays allowed. A computer that was off then may ask you again.",
+    );
+    assert_eq!(again.scope, stays);
     let elsewhere = paired(
         &Facts {
             key: KeyState::Found {
@@ -260,9 +266,11 @@ fn a_mismatched_paired_registration_keeps_its_set_up_recovery() {
     );
     assert_eq!(
         elsewhere.status,
-        "Needs setting up again: Test VM holds another key for this computer."
+        "Needs setting up again: this computer has a different approval key."
     );
     assert_eq!(elsewhere.action, RowAction::SetUp);
+    assert_eq!(controls(&elsewhere), (vec![SET_UP_AGAIN], true));
+    assert_eq!(elsewhere.scope, stays);
     // Before the key store has been looked at, nothing says which.
     assert_reading(&paired(
         &Facts {
@@ -668,7 +676,7 @@ fn presses_under_way_and_typed_confirmations() {
     let setting_up = |row: Row| {
         assert_eq!(
             (row.status.as_str(), row.tone),
-            ("Confirm on this computer to finish setup.", Tone::Off)
+            ("Verify it\u{2019}s you to finish setup.", Tone::Off)
         );
         assert_eq!(controls(&row), (vec!["Setting up\u{2026}"], false));
         assert!(row.refusal.is_none() && row.note.is_none());
@@ -701,7 +709,7 @@ fn presses_under_way_and_typed_confirmations() {
     assert_eq!(
         (again.status.as_str(), again.tone),
         (
-            "On for other approvals. Confirm on this computer to finish setup.",
+            "On for other approvals. Verify it\u{2019}s you to finish setup.",
             Tone::Off
         )
     );
@@ -800,7 +808,7 @@ fn lost_changes_and_failed_reads_offer_check_again() {
             ),
             (
                 LocalState::CheckUnavailable,
-                "This computer can\u{2019}t confirm approvals right now.",
+                "This computer can\u{2019}t ask you to verify it\u{2019}s you right now.",
             ),
         ] {
             let row = here_row(&Here {
@@ -864,36 +872,62 @@ fn only_lost_eligibility_offers_set_up_again() {
             assert_eq!(
                 row.button == SET_UP_AGAIN,
                 row.action == RowAction::SetUpAgain
+                    || (permission == Permission::RegisteredElsewhere
+                        && row.action == RowAction::SetUp)
             );
         }
     }
 }
 
-/// This computer's registration naming another key, or a key this desktop
-/// can't use, offers only Check again, even where a registration was found.
-/// Set up needs a confirmed absence, and Turn off this desktop's own
-/// registration.
+/// This computer's registration naming a key that is gone, or another one
+/// than this desktop's, offers Set up again and says what becomes of what was
+/// allowed. No sentence names a cause: the app doesn't know it.
 #[test]
-fn this_computers_other_or_unavailable_key_offers_only_check_again() {
-    for registered in [false, true] {
+fn this_computers_lost_or_other_key_offers_set_up_again() {
+    for system in [System::Mac, System::Windows, System::Linux] {
         for (state, status) in [
             (
-                LocalState::DifferentKey,
-                "This computer has a different approval key.",
+                LocalState::KeyGone,
+                "Needs setting up again: this computer\u{2019}s saved key is gone.",
             ),
             (
-                LocalState::KeyUnavailable,
-                "This computer\u{2019}s approval key is unavailable.",
+                LocalState::DifferentKey,
+                "Needs setting up again: this computer has a different approval key.",
             ),
         ] {
             let row = here_row(&Here {
-                registered,
+                system,
                 ..here(state)
             });
             assert_eq!((row.status.as_str(), row.tone), (status, Tone::Warn));
-            assert_eq!(controls(&row), (vec![CHECK_AGAIN], true));
-            assert_eq!(row.action, RowAction::CheckAgain);
+            assert_eq!(controls(&row), (vec!["Set up again\u{2026}"], true));
+            assert_eq!(row.action, RowAction::SetUpAgain);
+            assert_eq!(
+                row.scope,
+                Some(
+                    "What you allowed before stays allowed. A computer that was off then may \
+                     ask you again."
+                )
+            );
         }
+    }
+}
+
+/// A key this desktop can't use offers only Check again, even where a
+/// registration was found. Set up needs a confirmed absence, Set up again a
+/// store that doesn't hold the key, and Turn off this desktop's own
+/// registration.
+#[test]
+fn this_computers_unavailable_key_offers_only_check_again() {
+    for registered in [false, true] {
+        let row = here_row(&Here {
+            registered,
+            ..here(LocalState::KeyUnavailable)
+        });
+        let status = "This computer\u{2019}s approval key is unavailable.";
+        assert_eq!((row.status.as_str(), row.tone), (status, Tone::Warn));
+        assert_eq!(controls(&row), (vec![CHECK_AGAIN], true));
+        assert_eq!(row.action, RowAction::CheckAgain);
     }
     // A paired computer relies on a key that is locked or half-made here.
     let row = paired(
@@ -1145,7 +1179,7 @@ fn a_key_the_vault_keeps_has_its_own_words_and_controls() {
     let row = here_row(&kept(LocalState::NotServed));
     assert_eq!(
         row.status,
-        "This computer can\u{2019}t confirm approvals here yet."
+        "This computer can\u{2019}t ask you to verify it\u{2019}s you yet."
     );
     assert_eq!(controls(&row), (vec![CHECK_AGAIN], true));
     let row = here_row(&kept(LocalState::CheckFailed));
@@ -1153,11 +1187,18 @@ fn a_key_the_vault_keeps_has_its_own_words_and_controls() {
     assert_eq!(controls(&row), (vec![CHECK_AGAIN], true));
 }
 
-/// Only the row of a key the vault keeps says what it can't answer.
+/// Only the row of a key the vault keeps says what it can't answer. The quiet
+/// line under a key of the system's store is about what was allowed before,
+/// where that key would take the place of another.
 #[test]
 fn a_key_in_the_systems_store_names_no_limits() {
     for state in EVERY_LOCAL_STATE {
-        assert_eq!(here_row(&here(state)).scope, None, "{state:?}");
+        let replaces = matches!(state, LocalState::KeyGone | LocalState::DifferentKey);
+        assert_eq!(
+            here_row(&here(state)).scope,
+            replaces.then_some(STAYS_ALLOWED),
+            "{state:?}"
+        );
     }
 }
 

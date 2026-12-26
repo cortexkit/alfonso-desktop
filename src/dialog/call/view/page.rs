@@ -17,7 +17,7 @@ use std::{
 };
 
 use alfonso_core::panes::{
-    call_dialog::{CallId, LaidOut, Piece},
+    call_dialog::{CallRef, LaidOut, Piece},
     call_view::{
         Fold, Format, HintStyle, Opens, Part, PictureBudget,
         page::{
@@ -157,7 +157,7 @@ impl Drawn {
 #[derive(Clone)]
 struct Target {
     window: WindowId,
-    call: CallId,
+    call: CallRef,
     path: Rc<[usize]>,
     parts: Rc<[PagePart]>,
     content: u64,
@@ -206,7 +206,7 @@ impl Target {
     fn shown(&self, s: &App) -> bool {
         matches!(
             &*s.windows.get(self.window).dialog,
-            Some(Dialog::Call(opened)) if opened.id == self.call
+            Some(Dialog::Call(opened)) if opened.call == self.call
                 && opened
                     .shown_block(s, &self.path)
                     .is_some_and(|parts| parts[..] == self.parts[..])
@@ -238,7 +238,7 @@ impl Target {
         let fold = (self.path.to_vec(), part, 0);
         let changed = matches!(
             &*s.windows.get(self.window).dialog,
-            Some(Dialog::Call(opened)) if opened.id == self.call
+            Some(Dialog::Call(opened)) if opened.call == self.call
                 && opened.page_heights.get(&fold) != Some(&height)
         );
         if changed && let Some(opened) = active_mut(s, self.window) {
@@ -295,7 +295,7 @@ pub(in crate::dialog::call) fn block(
     let (parts_held, content) = opened.page_drawn.content(path, parts);
     let target = Target {
         window: s.id(),
-        call: opened.id.clone(),
+        call: opened.call.clone(),
         path: path.into(),
         parts: parts_held,
         content,
@@ -517,7 +517,7 @@ fn output(
     };
     let last = streams.len().saturating_sub(1);
     // The dialog's View scroller, which keeps the live end in sight.
-    let scroller = format!("call-scroll-{:?}-View", opened.id);
+    let scroller = format!("call-scroll-{:?}-View", opened.call);
     let mut list = col().key(place.key).w_full().min_w(0.).gap(S12);
     for (index, stream) in streams.iter().enumerate() {
         let key = format!("{}-{index}", place.key);

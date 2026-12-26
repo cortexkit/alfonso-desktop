@@ -8,12 +8,14 @@
 //! Prefrontal's recorded rows and stops in `fixtures/import-run-app-v1/`, each
 //! given the picture's ids, projects, names and step states.
 
-use alfonso_core::panes::details_dialog::harness::{Listing as Models, Offered};
+use alfonso_core::panes::details_dialog::harness::Offered;
 use alfonso_core::panes::import049::programs::Installs;
+use alfonso_core::panes::import049::setup::Listing as Models;
 use alfonso_core::panes::import049::setup::Workspace;
 use alfonso_core::panes::import049::{Stage, chats};
 use alfonso_core::wire::harness_programs::{self, PI, Program, Programs, State};
 use alfonso_core::wire::harness_switch::ModelRef;
+use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::import_run::Run;
 use alfonso_core::wire::mc_import::{
     Chat, History, Imported, Listing, Listings, Reason, Scan, Store, StoreState, Subagent,
@@ -27,6 +29,7 @@ use crate::shown::Shown;
 use crate::state::App;
 
 mod counts;
+pub(crate) mod places;
 pub(super) mod walk;
 
 /// Registered in `scene_table.rs`.
@@ -41,11 +44,13 @@ pub(crate) const SCENES: &[Scene] = &[
     ("import049-project-models", project_models),
     ("import049-review", review),
     ("import049-review-labelled", review_labelled),
+    ("import049-review-unlisted", review_unlisted),
     ("import049-project-labelled", project_labelled),
     ("import049-running", running),
     ("import049-name-conflict", name_conflict),
     ("import049-invalid-name", invalid_name),
     ("import049-invalid-tag", invalid_tag),
+    ("import049-persona-catalog", persona_catalog),
     ("import049-done", done),
     ("import049-long", long),
     ("import049-project-avatar-picker", project_avatar_picker),
@@ -79,6 +84,18 @@ pub(crate) const SCENES: &[Scene] = &[
     ("import049-counts-missing", counts::missing),
     ("import049-counts-review", counts::review),
     ("import049-counts-long", counts::long),
+    ("import049-places-gone", places::gone),
+    ("import049-places-chosen", places::chosen),
+    ("import049-places-menu", places::menu),
+    ("import049-places-clear", places::clear),
+    ("import049-places-unplugged", places::unplugged),
+    ("import049-places-worktree", places::worktree),
+    ("import049-places-worktree-own", places::worktree_own),
+    ("import049-places-no-chat", places::no_chat),
+    ("import049-places-later", places::later),
+    ("import049-places-project", places::project),
+    ("import049-places-review", places::review),
+    ("import049-places-long", places::long),
     ("import049-walk-missing", walk::missing),
     ("import049-walk-installing", walk::installing),
     ("import049-walk-no-model", walk::no_model),
@@ -152,6 +169,8 @@ fn chat(
         reason: None,
         code: None,
         imported: None,
+        writer_version: None,
+        old_projects: Vec::new(),
     }
 }
 
@@ -262,7 +281,7 @@ fn scan(now: i64, imported_by: Option<String>) -> Scan {
 
 /// The registry the pictures show: billing-api in Acme, and Acme's and
 /// Personal's other projects.
-fn registry() -> Value {
+pub(super) fn registry() -> Value {
     let mut projects = vec![json!({
         "projectId": "pj-billing-api", "name": "billing-api", "workspaceId": "wk-acme",
         "roots": [folder("billing-api")]
@@ -324,7 +343,7 @@ pub(super) fn prepare(s: &mut App, stage: Stage, run: Option<Value>) {
         ("pi", offered("openai", "gpt-6.2")),
     ]
     .into_iter()
-    .map(|(harness, one)| (harness.to_owned(), Models::Read(vec![one])))
+    .map(|(harness, one)| (harness.to_owned(), Models::plain(&[one])))
     .collect();
     let run: Option<Run> = run.map(|run| serde_json::from_value(run).expect("a scene's run"));
     Shown::quiet(&mut s.data.import049).seed(
@@ -748,10 +767,10 @@ fn project_workspace(s: &mut App) {
 fn project_models(s: &mut App) {
     open(s, Stage::Project(0), None);
     let list = crate::dialog::agent_scenes::sample_choices();
-    s.data.import049.models.insert(
-        "opencode2".into(),
-        Models::Read(alfonso_core::panes::details_dialog::harness::offered(list)),
-    );
+    s.data
+        .import049
+        .models
+        .insert("opencode2".into(), Models::read(list, false));
     let window = s.windows.first_id();
     if let Some(chat) = opened_mut(s, window).and_then(|opened| {
         let card = opened.setup.projects.first()?.alfonsos.first()?;
@@ -766,17 +785,52 @@ fn review(s: &mut App) {
     named(s);
 }
 
+/// The review while the list of projects can't be read: Import is off, and
+/// the foot says why.
+fn review_unlisted(s: &mut App) {
+    review(s);
+    unlist(s);
+    // Without the list there is no workspace to pick either, only a new one.
+    let window = s.windows.first_id();
+    if let Some(sheet) = opened_mut(s, window) {
+        for at in 0..sheet.setup.projects.len() {
+            let page = &sheet.setup.projects[at];
+            if matches!(page.workspace, Workspace::Existing(_)) {
+                let key = page.key.clone();
+                sheet.setup.make_workspace(at);
+                sheet.setup.name_workspace(&key, "Personal".into());
+            }
+        }
+    }
+}
+
+/// Sets the project pages up without the list of projects, as Next on the
+/// chats' page does while it can't be read, with a new workspace on the page
+/// of billing-api, which then stands as a folder like any other.
+pub(super) fn unlist(s: &mut App) {
+    s.data.projects.registry = None;
+    s.data.projects.failed = true;
+    let window = s.windows.first_id();
+    super::fill(s, window);
+    if let Some(sheet) = opened_mut(s, window) {
+        let pages = &sheet.setup.projects;
+        let at = pages
+            .iter()
+            .position(|page| page.workspace == Workspace::Unpicked)
+            .expect("the page of billing-api");
+        let page = pages[at].key.clone();
+        sheet.setup.make_workspace(at);
+        sheet.setup.name_workspace(&page, "Acme".into());
+    }
+}
+
 /// Routing's lists for pictures of how a model's provider and billing show:
 /// OpenCode 2 offers GPT-6 Luna through OpenAI on the plan and through
 /// OpenAI Platform by the token, and Pi offers Claude Opus 5.5 the same two
 /// ways. Hook and Load take the ones billed by the token.
 fn labelled(s: &mut App) {
     use crate::dialog::agent_scenes::billed_choices;
-    let list = |models: &[(&str, &str, &str)]| {
-        Models::Read(alfonso_core::panes::details_dialog::harness::offered(
-            billed_choices(models),
-        ))
-    };
+    let list = |models: &[(&str, &str, &str)]| Models::read(billed_choices(models), false);
     Shown::quiet(&mut s.data.import049).models = [
         (
             "opencode2".to_owned(),
@@ -809,10 +863,7 @@ fn labelled(s: &mut App) {
         .flat_map(|project| &mut project.alfonsos)
     {
         if let Some((_, provider, model)) = paid.iter().find(|(name, ..)| *name == one.name) {
-            one.model = Some(ModelRef {
-                provider: (*provider).into(),
-                model: (*model).into(),
-            });
+            one.model = Some(Selection::plain(provider, model));
         }
     }
 }
@@ -1112,6 +1163,49 @@ fn invalid_name(s: &mut App) {
 fn invalid_tag(s: &mut App) {
     open(s, Stage::Import, Some(invalid_value(STATUS_INVALID_TAG)));
     named(s);
+}
+
+/// A row stopped at `create` because its persona's package needs its
+/// publisher's trust first. Beside Try again it offers Open the Catalog;
+/// Prefrontal's own sentence stands under it, and the rest of the run goes on.
+fn persona_catalog(s: &mut App) {
+    let mut hook = row(
+        "r-hook",
+        "pj-billing-api",
+        "hire",
+        "Hook",
+        "opencode2",
+        "Stripe webhooks rewrite",
+        F,
+        [F, P, P, P, P, P, P, P],
+    );
+    hook["stopped"] = json!({
+        "code": "persona_install_failed",
+        "retryable": true,
+        "message": "This computer doesn't trust the publisher of @cortexkit/persona-swe-head yet, so its persona couldn't be installed.",
+        "detail": {
+            "reason": "publisher_trust_required",
+            "package": "@cortexkit/persona-swe-head",
+        },
+    });
+    let run = run_of(
+        "running",
+        vec![
+            knowledge("r-kb", "pj-billing-api", D),
+            row(
+                "r-ledger",
+                "pj-billing-api",
+                "head",
+                "Ledger",
+                "opencode2",
+                "Billing API: invoices and retries",
+                R,
+                [D, D, D, D, R, P, P, P],
+            ),
+            hook,
+        ],
+    );
+    open(s, Stage::Import, Some(run));
 }
 
 /// The run ended with one row Try again can't help: Sync stopped as the

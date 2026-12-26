@@ -54,7 +54,9 @@ enum Navigation {
         count: Option<u64>,
         attention: bool,
     },
-    EmptyProjects(usize),
+    /// How many projects are folded, and whether Magic Context doesn't know
+    /// some of them.
+    EmptyProjects(usize, bool),
 }
 
 impl Navigation {
@@ -64,7 +66,7 @@ impl Navigation {
             Self::Workspace { id: Some(id), .. } => format!("mc-workspace-{id}"),
             Self::Workspace { id: None, .. } => "mc-unplaced".into(),
             Self::Project { id, .. } => format!("mc-project-{id}"),
-            Self::EmptyProjects(_) => EMPTY.into(),
+            Self::EmptyProjects(..) => EMPTY.into(),
         }
     }
 
@@ -73,7 +75,7 @@ impl Navigation {
             Self::You(_) => Some(Destination::You),
             Self::Project { id, .. } => Some(Destination::Project(id.clone())),
             Self::Workspace { id, .. } => id.clone().map(Destination::Workspace),
-            Self::EmptyProjects(_) => None,
+            Self::EmptyProjects(..) => None,
         }
     }
 
@@ -132,7 +134,7 @@ fn navigation(s: &App, which: impl Which) -> Vec<Navigation> {
             count: memories,
             attention,
         },
-        LeftRow::EmptyProjects { count } => Navigation::EmptyProjects(count),
+        LeftRow::EmptyProjects { count, unknown } => Navigation::EmptyProjects(count, unknown),
     })
     .collect()
 }
@@ -158,7 +160,7 @@ fn open(s: &mut App, tx: &mut Tx) {
         .find(|row| row.destination().as_ref() == Some(destination))
         .or_else(|| {
             rows.iter()
-                .find(|row| matches!(row, Navigation::EmptyProjects(_)))
+                .find(|row| matches!(row, Navigation::EmptyProjects(..)))
         })
         .unwrap_or(&rows[0])
         .key();
@@ -201,7 +203,7 @@ fn choose(s: &mut App, key: &str, tx: &mut Tx) {
     if let Some(destination) = entry.destination() {
         s.change_magic(window, |view, pages| view.select(destination, pages));
         close(s, tx, true);
-    } else if matches!(entry, Navigation::EmptyProjects(_)) {
+    } else if matches!(entry, Navigation::EmptyProjects(..)) {
         let view = &mut s.windows.get_mut(window).magic;
         view.show_empty_projects = !view.show_empty_projects;
         highlight(s, key.into(), tx);
@@ -333,9 +335,12 @@ fn menu_row(s: &App, window: WindowId, entry: &Navigation) -> El {
             },
             false,
         ),
-        Navigation::EmptyProjects(count) => {
-            (empty_projects_words(*count), None, String::new(), false)
-        }
+        Navigation::EmptyProjects(count, unknown) => (
+            empty_projects_words(*count, *unknown),
+            None,
+            String::new(),
+            false,
+        ),
         Navigation::You(count) => (
             YOU.to_owned(),
             Some(&icons::USER),
@@ -460,7 +465,7 @@ pub(crate) fn draw_projects(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut
     // scrolls with the projects it introduces, in the same keyboard order.
     let footer = rows
         .last()
-        .filter(|row| matches!(row, Navigation::EmptyProjects(_)));
+        .filter(|row| matches!(row, Navigation::EmptyProjects(..)));
     let visible = rows.len() - usize::from(footer.is_some());
     let footer = footer.map(|row| menu_row(s, window, row));
     let rows = Rc::new(rows);

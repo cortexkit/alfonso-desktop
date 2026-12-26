@@ -1,8 +1,10 @@
 use super::*;
 use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
+use alfonso_chat::list::sample::Sample;
 use alfonso_core::model::Source;
-use alfonso_core::wire::transcript::{Before, Page, Readable, State as ChatState, Transcript};
+use alfonso_core::wire::transcript;
 use rune::Runtime;
+use serde_json::{Value, json};
 
 fn press(rt: &mut Runtime<App>, key: Key) {
     rt.key(KeyEvent {
@@ -43,9 +45,9 @@ fn step_log_scene_lists_steps_in_order_with_the_live_header() {
     settle(&mut rt, 3);
     let agent = crate::rail::order(&rt.state.model, None)[0];
     let key = home(&rt.state, &agent.id).unwrap();
-    let chat = rt.state.data.transcripts.of(&key).unwrap();
-    let count = chat
-        .messages
+    let messages = rt.state.data.messages(&key, None).unwrap();
+    let count = messages
+        .all()
         .iter()
         .filter(|m| m.role != transcript::Role::Tool)
         .count();
@@ -398,61 +400,68 @@ fn step_log_distinguishes_no_session_from_an_unread_chat() {
     assert!(top_of(&rt, "No messages in this chat.").is_none());
 }
 
-fn recorded_page(range: std::ops::RangeInclusive<u64>, before: Option<u64>) -> Page {
-    let mut page = transcript::page(include_bytes!(
+/// The recorded chat's first reply, once for each number. Their ordinals begin
+/// at the first number, so a page that begins above one goes on above.
+fn recorded_page(range: std::ops::RangeInclusive<u64>) -> Value {
+    let page: Value = serde_json::from_slice(include_bytes!(
         "../../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json"
     ))
     .unwrap();
-    // Assistant rows can appear without looking up what delivered each message.
-    let example = page
-        .messages
-        .iter()
-        .find(|message| message.role == transcript::Role::Assistant)
-        .unwrap();
-    page.messages = range
+    let rows = page["result"]["messages"].as_array().unwrap();
+    let example = rows.iter().find(|row| row["role"] == "assistant").unwrap();
+    let above = (*range.start() > 1).then_some(*range.start());
+    let messages: Vec<Value> = range
         .map(|n| {
             let mut message = example.clone();
-            message.message_id = format!("m{n}");
-            message.ordinal = Some(n);
+            message["messageId"] = json!(format!("m{n}"));
+            message["ordinal"] = json!(n);
             message
         })
         .collect();
-    page.before = before.map(Before::Ordinal);
-    page
+    json!({"messages": messages, "nextBeforeOrdinal": above})
 }
 
-fn with_page(page: Page) -> (Runtime<App>, ChatKey) {
+/// A window whose step log has `page`, and the chat as one that can go on.
+fn with_page(page: &Value) -> (Runtime<App>, ChatKey, Sample) {
     let (mut rt, agent) = bare();
-    rt.update(move |s, tx| {
-        let key = give_home(s, &agent);
-        let mut chat = Transcript::default();
-        chat.messages = page.messages;
-        chat.readable = Readable::Ready;
-        chat.state = ChatState::Live;
-        chat.older = page.before;
-        s.data.transcripts.hold_for_test(key, chat);
-        s.data.step_pages = Some(Vec::new());
+    let sample = Sample::of_page(page);
+    let mut key = ChatKey::default();
+    rt.update(|s, tx| {
+        key = give_home(s, &agent);
+        s.data.hold_chat_list(&key, &sample);
         tx.focus(pane_key(2), false);
     });
     settle(&mut rt, 6);
-    (rt, ("pi".into(), "recorded".into()))
+    (rt, key, sample)
 }
 
-fn reads(rt: &Runtime<App>) -> &[ChatKey] {
-    rt.state.data.step_pages.as_deref().unwrap()
+/// Whether what the window's lists of steps say has older ones read.
+fn asks_older(rt: &mut Runtime<App>, key: &ChatKey) -> bool {
+    let mut asks = false;
+    rt.update(|s, _| {
+        let said = s.chat_screens.said.clone();
+        asks = s.data.asks_above(key, &said);
+    });
+    asks
 }
 
 #[test]
 fn step_log_at_the_newest_does_not_ask_for_older_messages() {
-    let (rt, key) = with_page(recorded_page(1..=120, Some(1)));
-    assert!(rect_of(&rt, &row_key(2, "m120")).is_some());
-    assert!(reads(&rt).is_empty(), "the tail asked for an older page");
-    assert!(rt.state.data.transcripts.older_request(&key).is_some());
+    let (mut rt, key, _) = with_page(&recorded_page(201..=320));
+    assert!(rect_of(&rt, &row_key(2, "m320")).is_some());
+    let messages = rt.state.data.messages(&key, None).unwrap();
+    assert_eq!(messages.above(), Edge::More);
+    let newest = messages.entries_of("m320").unwrap().1.to_owned();
+    assert!(!asks_older(&mut rt, &key), "the tail asked for older steps");
+    // It says what it has in sight all the same: a gap there is read.
+    let (_, _, sees) = &rt.state.chat_screens.said[0];
+    assert!(sees.at_end);
+    assert_eq!(sees.between.as_ref().unwrap().1, newest);
 }
 
 #[test]
-fn step_log_mounts_only_a_window_of_a_long_chat_and_reads_once_near_the_top() {
-    let (mut rt, key) = with_page(recorded_page(1..=2_000, Some(1)));
+fn step_log_mounts_only_a_window_of_a_long_chat_and_reads_near_the_top() {
+    let (mut rt, key, _) = with_page(&recorded_page(2_001..=2_600));
     let mounted = rt
         .elements()
         .into_iter()
@@ -464,61 +473,129 @@ fn step_log_mounts_only_a_window_of_a_long_chat_and_reads_once_near_the_top() {
                 && !element.exiting
         })
         .count();
-    println!("Step log mounted {mounted} of 2000 rows at the tail");
+    println!("Step log mounted {mounted} of 600 rows at the tail");
     assert!((2..150).contains(&mounted));
-    assert!(rect_of(&rt, &row_key(2, "m2000")).is_some());
-    assert!(rect_of(&rt, &row_key(2, "m1")).is_none());
+    assert!(rect_of(&rt, &row_key(2, "m2600")).is_some());
+    assert!(rect_of(&rt, &row_key(2, "m2001")).is_none());
+    assert!(!asks_older(&mut rt, &key));
     press(&mut rt, Key::Home);
     settle(&mut rt, 6);
-    assert!(rect_of(&rt, &row_key(2, "m1")).is_some());
-    assert_eq!(reads(&rt), &[key]);
+    assert!(rect_of(&rt, &row_key(2, "m2001")).is_some());
+    assert!(asks_older(&mut rt, &key));
 }
 
 #[test]
 fn step_log_at_the_top_asks_for_nothing_if_there_is_no_older_page() {
-    let (mut rt, _) = with_page(recorded_page(1..=120, None));
+    let (mut rt, key, _) = with_page(&recorded_page(1..=120));
     press(&mut rt, Key::Home);
     settle(&mut rt, 6);
     assert!(rect_of(&rt, &row_key(2, "m1")).is_some());
-    assert!(reads(&rt).is_empty());
+    assert!(!asks_older(&mut rt, &key));
 }
 
 #[test]
-fn a_short_step_log_reads_one_page_at_a_time_until_full_or_out_of_pages() {
-    for last in [
-        recorded_page(1..=119, Some(1)),
-        recorded_page(116..=119, None),
-    ] {
-        let (mut rt, key) = with_page(recorded_page(122..=123, Some(122)));
-        for (prior, reply) in [recorded_page(120..=121, Some(120)), last]
-            .into_iter()
-            .enumerate()
-        {
-            assert_eq!(reads(&rt), vec![key.clone(); prior + 1]);
-            assert!(rt.state.data.transcripts.older_request(&key).is_none());
+fn a_short_step_log_has_older_steps_read_until_it_is_full_or_whole() {
+    for last in [recorded_page(101..=219), recorded_page(1..=119)] {
+        let first = last["messages"][0]["ordinal"].as_u64().unwrap();
+        let end = first + 119;
+        let (mut rt, key, mut sample) = with_page(&recorded_page(end + 2..=end + 3));
+        for reply in [recorded_page(end..=end + 1), last] {
+            assert!(asks_older(&mut rt, &key));
             rt.update(|s, _| {
-                let before = reply.before.clone();
-                s.data
-                    .transcripts
-                    .apply_update(&key, 0, transcript::Update::Older(reply));
-                assert_eq!(s.data.transcripts.of(&key).unwrap().older, before);
+                s.data.hear_chat_list(&key, &sample.reads_above(&reply));
             });
             settle(&mut rt, 6);
         }
-        assert_eq!(reads(&rt), &[key.clone(), key.clone()]);
-        assert!(rect_of(&rt, &row_key(2, "m123")).is_some());
-        if rt.state.data.transcripts.of(&key).unwrap().older.is_some() {
-            assert!(
-                rect_of(&rt, &row_key(2, "m1")).is_none(),
-                "the new page fills the viewport"
-            );
-        } else {
-            assert!(
-                rect_of(&rt, &row_key(2, "m116")).is_some(),
-                "the whole log is still short"
-            );
+        assert!(!asks_older(&mut rt, &key), "from {first}");
+        assert!(rect_of(&rt, &row_key(2, &format!("m{}", end + 3))).is_some());
+        assert!(
+            rect_of(&rt, &row_key(2, &format!("m{first}"))).is_none(),
+            "the new steps fill the viewport"
+        );
+    }
+}
+
+/// Steps that come above those in sight, or at the chat's end, leave every row
+/// in sight where it is on the screen, in the log as in the dialog's list.
+#[test]
+fn steps_that_join_a_log_move_no_row_in_sight() {
+    for in_dialog in [false, true] {
+        let (mut rt, key, mut sample) = with_page(&recorded_page(201..=320));
+        press(&mut rt, Key::Home);
+        press(&mut rt, Key::Down);
+        if in_dialog {
+            press(&mut rt, Key::Enter);
+        }
+        settle(&mut rt, 6);
+        let row = |n: u64| match in_dialog {
+            true => format!("step-dialog-row-m{n}"),
+            false => head_key(2, &format!("m{n}")),
+        };
+        // The lower edge of each row. The upper one of the first can move, as
+        // the line that names its day goes.
+        let feet = |rt: &Runtime<App>| {
+            let rects = [201, 202, 210].map(|n| rect_of(rt, &row(n)));
+            rects.map(|rect| rect.map(|rect| rect[1] + rect[3]).expect("it is in sight"))
+        };
+        let before = feet(&rt);
+        assert!(asks_older(&mut rt, &key), "in the dialog: {in_dialog}");
+        let above = recorded_page(101..=200);
+        rt.update(|s, _| s.data.hear_chat_list(&key, &sample.reads_above(&above)));
+        for _ in 0..6 {
+            rt.frame(0.);
+            assert_eq!(feet(&rt), before, "older steps, in the dialog: {in_dialog}");
+        }
+        assert!(
+            rt.state
+                .data
+                .messages(&key, None)
+                .unwrap()
+                .message("m101")
+                .is_some()
+        );
+        let newer = recorded_page(321..=330);
+        let newer = newer["messages"].as_array().unwrap().clone();
+        rt.update(|s, _| s.data.hear_chat_list(&key, &sample.stores(&newer)));
+        for _ in 0..6 {
+            rt.frame(0.);
+            assert_eq!(feet(&rt), before, "newer steps, in the dialog: {in_dialog}");
         }
     }
+}
+
+/// A step that has just begun is in the log like any other. Its row stays when
+/// the step is stored, also under another name.
+#[test]
+fn a_step_shows_from_its_beginning_and_is_asked_for_whole_once_stored() {
+    let (mut rt, key, mut sample) = with_page(&recorded_page(1..=20));
+    let count = |rt: &Runtime<App>| rt.state.data.messages(&key, None).unwrap().all().len();
+    let step = |done: bool| {
+        let mut call = json!({"type": "tool", "tool": "bash", "callId": "c21",
+            "arguments": "{\"command\":\"ls\"}", "startedAtMs": 1});
+        let mut row = json!({"messageId": "m21", "role": "assistant"});
+        if done {
+            call["finishedAtMs"] = json!(2);
+            call["outputBytes"] = json!(3);
+            row["ordinal"] = json!(21);
+        }
+        row["parts"] = json!([call]);
+        row
+    };
+    rt.update(|s, _| s.data.hear_chat_list(&key, &sample.writes(&step(false))));
+    settle(&mut rt, 3);
+    assert_eq!(count(&rt), 21);
+    let head = rect_of(&rt, &head_key(2, "m21")).expect("the running step has a row");
+    click(&mut rt, head);
+    settle(&mut rt, 3);
+    let read = |rt: &Runtime<App>| rt.state.data.exact_steps.of(&key, "m21").is_some();
+    assert!(!read(&rt), "it has no number to be asked for by yet");
+    rt.update(|s, _| s.data.hear_chat_list(&key, &sample.stores(&[step(true)])));
+    settle(&mut rt, 3);
+    assert_eq!(count(&rt), 21);
+    assert!(
+        read(&rt),
+        "the open step is asked for whole once it is stored"
+    );
 }
 
 const LONG_LOG_SIZE: (f32, f32) = (1728., 1080.);
@@ -528,18 +605,14 @@ fn long_log(size: (f32, f32)) -> (Runtime<App>, ChatKey) {
     let mut rt = window_of(size);
     rt.check_live_only(false);
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
-    let page = recorded_page(1..=LONG_LOG_ROWS, None);
+    let page = Sample::of_page(&recorded_page(1..=LONG_LOG_ROWS));
     let mut key = ChatKey::default();
     rt.update(|s, tx| {
         s.windows.get_mut(tx.window_key()).gate.look_only();
         s.model.source = Source::Live;
         s.show_pane_alone(agent.clone(), Component::StepLog);
         key = give_home(s, &agent);
-        let mut chat = Transcript::default();
-        chat.messages = page.messages;
-        chat.readable = Readable::Ready;
-        chat.state = ChatState::Live;
-        s.data.transcripts.hold_for_test(key.clone(), chat);
+        s.data.hold_chat_list(&key, &page);
         tx.focus(pane_key(2), false);
     });
     settle(&mut rt, 6);
@@ -637,10 +710,10 @@ fn a_step_log_at_its_end_builds_only_the_rows_in_sight() {
     rt.state.panes.step_log.0.built_rows.set(0);
     rt.update(|s, _| {
         // A pane whose data did not change is not built again, and would
-        // build no rows here. A mutable borrow of the transcripts counts as
+        // build no rows here. A mutable borrow of the messages counts as
         // a change though it changes nothing, so the next frame builds the
         // pane and the rows counted are a real build's.
-        let _: &mut alfonso_core::wire::transcript::Transcripts = &mut s.data.transcripts;
+        ShownBy::apply_key(&mut s.data.chat_messages, &key, |_| true);
     });
     rt.frame(0.);
     let built = rt.state.panes.step_log.0.built_rows.get();
@@ -750,23 +823,16 @@ fn step_pick_keys_build_and_mark_their_unmounted_destinations_in_the_key_frame()
 #[test]
 fn step_log_dialog_a_stored_file_opens_in_the_reader_and_a_described_one_does_not() {
     use alfonso_core::history::Document;
-    use alfonso_core::wire::transcript::Part;
 
-    let file = |name: &str, digest: Option<String>| Part::File {
-        name: Some(name.into()),
-        mime: Some("text/plain".into()),
-        bytes: None,
-        sha256: digest,
-        width: None,
-        height: None,
-        video: None,
-    };
     let digest = "a".repeat(64);
-    let mut page = recorded_page(1..=1, None);
-    let parts = &mut page.messages[0].parts;
-    parts.push(file("survey.txt", Some(digest.clone())));
-    parts.push(file("only-a-description.txt", None));
-    let (mut rt, chat) = with_page(page);
+    let mut page = recorded_page(1..=1);
+    let parts = page["messages"][0]["parts"].as_array_mut().unwrap();
+    parts.push(
+        json!({"type": "file", "filename": "survey.txt", "mime": "text/plain",
+        "sha256": digest}),
+    );
+    parts.push(json!({"type": "file", "filename": "only-a-description.txt", "mime": "text/plain"}));
+    let (mut rt, chat, _) = with_page(&page);
     let head = rect_of(&rt, &head_key(2, "m1")).expect("the step's row");
     click(&mut rt, head);
     settle(&mut rt, 3);
@@ -939,11 +1005,8 @@ fn kept_rows_step_log() {
     let rows = measure(&mut rt, "step log", Some(2), count);
     let before = count(&rt.state);
     rt.update(|s, _| {
-        let mut chat = Transcript::default();
-        chat.messages = recorded_page(1..=LONG_LOG_ROWS + 1, None).messages;
-        chat.readable = Readable::Ready;
-        chat.state = ChatState::Live;
-        s.data.transcripts.hold_for_test(key.clone(), chat);
+        let page = Sample::of_page(&recorded_page(1..=LONG_LOG_ROWS + 1));
+        s.data.hold_chat_list(&key, &page);
     });
     settle(&mut rt, 4);
     assert!(count(&rt.state) > before);
@@ -1165,21 +1228,26 @@ fn step_log_dialog_esc_restores_focus_to_the_origin_row() {
 
 #[test]
 fn step_log_dialog_asks_for_older_steps_at_the_start() {
-    let (mut rt, key) = with_page(recorded_page(31..=120, Some(31)));
+    let (mut rt, key, _) = with_page(&recorded_page(131..=220));
     press(&mut rt, Key::End);
     press(&mut rt, Key::Enter);
     wait_for(&mut rt, "the dialog did not reveal its picked row", |rt| {
-        picked_in_dialog(rt, "m120")
+        picked_in_dialog(rt, "m220")
     });
-    for _ in 31..120 {
-        assert!(
-            reads(&rt).is_empty(),
-            "the dialog asked before the first held step"
-        );
+    settle(&mut rt, 2);
+    assert!(
+        !asks_older(&mut rt, &key),
+        "the dialog asked before the first held step came near"
+    );
+    for _ in 131..220 {
         press(&mut rt, Key::Up);
     }
-    assert!(picked_in_dialog(&rt, "m31"));
-    assert_eq!(reads(&rt), &[key]);
+    assert!(picked_in_dialog(&rt, "m131"));
+    settle(&mut rt, 2);
+    assert!(asks_older(&mut rt, &key));
     press(&mut rt, Key::Up);
-    assert_eq!(reads(&rt).len(), 1, "the same page was requested twice");
+    assert!(
+        picked_in_dialog(&rt, "m131"),
+        "the pick stays until they come"
+    );
 }

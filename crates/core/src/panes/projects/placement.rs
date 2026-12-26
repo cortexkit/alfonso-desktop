@@ -1,5 +1,5 @@
-//! Which computers the Projects place can name and add projects to, the one
-//! label each computer goes by, which computer holds a head row's Alfonso,
+//! Which computers the Projects place can name and add projects to, what it
+//! calls each, which computer holds a head row's Alfonso,
 //! and how many computers hold a folder of a project.
 //!
 //! This computer's machine id comes only from the directory
@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::computer_labels::{Called, Names};
 use crate::model::Place;
 use crate::wire::places::PairedComputer;
 pub use crate::wire::projects::computers::Candidate;
@@ -214,7 +215,7 @@ pub fn computers_in_detail(count: Option<usize>) -> Option<String> {
         .map(|count| format!("Folders on {count} computers"))
 }
 
-/// This computer's label, with the name its Computers inventory gives it.
+/// This computer's label, with what it is called.
 pub fn this_computer_label(name: Option<&str>) -> String {
     match trimmed(name) {
         Some(name) => format!("{name} · This computer"),
@@ -222,44 +223,43 @@ pub fn this_computer_label(name: Option<&str>) -> String {
     }
 }
 
-/// The one label each computer goes by, wherever the place names it.
+/// What the place calls each computer, by machine id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Labels {
     this_computer: Option<String>,
     here: String,
-    /// Each candidate's label, by its machine id.
+    /// Each candidate's label.
     peers: BTreeMap<String, String>,
 }
 
 impl Labels {
-    /// `here` is this computer's name in its Computers inventory.
-    /// `paired_name` gives a paired computer's name there, by its
-    /// fingerprint. A paired computer that has none takes the one name the
-    /// current `directory` gives its machine id, if the directory's rows
-    /// agree on one.
-    ///
-    /// Names are compared trimmed and regardless of case, across this
-    /// computer and every candidate. A paired computer whose name another
-    /// has, or that has none, takes the shortest start of its machine id,
-    /// at least 8 digits, that no other of these computers' ids starts
-    /// with. This computer never does.
-    pub fn new<'n>(
-        computers: &Computers<'_>,
-        here: Option<&str>,
-        paired_name: impl Fn(&str) -> Option<&'n str>,
-        directory: Option<&Locations>,
-    ) -> Self {
-        let named = computers.candidates.iter().map(|&candidate| {
-            let name = trimmed(paired_name(candidate.fingerprint)).or_else(|| {
-                directory.and_then(|directory| directory_name(directory, candidate.machine))
-            });
-            (candidate.machine, name)
+    /// Every computer goes by its name in `names`. A paired computer that
+    /// has none there takes the one name the current `directory` gives its
+    /// machine id, if the directory's rows agree on one, and one without any
+    /// name is told apart by its id.
+    pub fn new(computers: &Computers<'_>, names: &Names, directory: Option<&Locations>) -> Self {
+        let sent = |candidate: &Candidate<'_>| {
+            directory.and_then(|directory| directory_name(directory, candidate.machine))
+        };
+        let list = names.list(
+            computers
+                .candidates
+                .iter()
+                .map(|candidate| (candidate.fingerprint, sent(candidate))),
+        );
+        let ids = || computers.candidates.iter().map(|other| other.fingerprint);
+        let peers = computers.candidates.iter().map(|candidate| {
+            let id = candidate.fingerprint;
+            let label = list.get(id).map_or_else(
+                || names.unnamed(id, ids()),
+                |called| called.label().to_owned(),
+            );
+            (candidate.machine.to_owned(), label)
         });
-        let peers = crate::computer_labels::peers(computers.this_computer, here, named);
         Self {
             this_computer: computers.this_computer.map(str::to_owned),
-            here: this_computer_label(here),
-            peers,
+            here: this_computer_label(names.here().map(Called::label)),
+            peers: peers.collect(),
         }
     }
 

@@ -109,6 +109,7 @@ fn status(sample: &[u8]) -> Read {
         served: Served::Yes,
         status: Ok(decode_approval(&reply(sample)).unwrap()),
         prompt: None,
+        can_turn_on: true,
     }
 }
 
@@ -660,4 +661,84 @@ fn settings_approval_review_builds_only_the_rows_near_sight() {
         })
         .count();
     assert!(rows > 0 && rows < 100, "{rows} of 200 rows are built");
+}
+
+#[test]
+fn settings_approval_page_shows_waiting_parts_and_offers_no_approval_when_none() {
+    let sentence = "Chat Views is off, so its changed settings wait until it runs again.";
+
+    // Two settings that run and one part off: the settings row with Review…,
+    // the quiet sentence under it, and a review that approves only the two.
+    let mut rt = approval_window("settings-approval-waiting-part");
+    wait_for(&mut rt, |rt| {
+        has(rt, sentence) && has(rt, "2 settings changed")
+    });
+    assert!(shows(&rt, &review_key(&Waits::Settings)));
+    assert!(shows(&rt, SWITCH));
+    if let (Some(row_top), Some(line_top)) =
+        (top_of(&rt, "2 settings changed"), top_of(&rt, sentence))
+    {
+        assert!(
+            line_top > row_top,
+            "the waiting line stands under the changes"
+        );
+    } else {
+        panic!("both the settings row and the waiting line are drawn");
+    }
+
+    enter(&mut rt, &review_key(&Waits::Settings));
+    wait_for(&mut rt, |rt| {
+        matches!(
+            rt.state.windows.first().dialog.as_ref(),
+            Some(Dialog::SettingsChange)
+        ) && shows(rt, file_change::APPROVE)
+    });
+    assert!(shows(&rt, "settings-change-waiting-part-0"));
+    assert!(has(&rt, sentence));
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+
+    // Only the off part changed: the sentence and Turn off…, no Review… row,
+    // no Approvals row that leads to approving, and no approve write from the
+    // review even when it is open.
+    let mut rt = approval_window("settings-approval-only-waiting-part");
+    wait_for(&mut rt, |rt| has(rt, sentence));
+    assert!(shows(&rt, SWITCH));
+    assert!(!shows(&rt, &review_key(&Waits::Settings)));
+    assert!(rt.state.data.settings_waiting.waiting.approval().is_none());
+    assert!(
+        crate::approvals_panel::ordered(&rt.state)
+            .iter()
+            .all(|approval| {
+                !matches!(
+                    approval.target(),
+                    alfonso_core::panes::approvals_panel::Target::Settings(_)
+                )
+            })
+    );
+
+    rt.update(file_change::open);
+    wait_for(&mut rt, |rt| {
+        matches!(
+            rt.state.windows.first().dialog.as_ref(),
+            Some(Dialog::SettingsChange)
+        ) && shows(rt, "settings-change-waiting-part-0")
+    });
+    assert!(has(&rt, sentence));
+    assert!(!shows(&rt, file_change::APPROVE));
+    assert!(!shows(&rt, file_change::UNDO));
+
+    let _ = crate::gate::take_attempted();
+    press(&mut rt, Key::Enter, ON_KEY);
+    settle(&mut rt, 3);
+    assert!(crate::gate::take_attempted().is_empty());
+    assert!(
+        rt.state
+            .settings_waiting
+            .calls
+            .as_deref()
+            .unwrap()
+            .iter()
+            .all(|call| !matches!(call, crate::source::settings_waiting::Request::Write(_)))
+    );
 }

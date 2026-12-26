@@ -1,13 +1,14 @@
 //! What the page shows of settling the main computer: the card at the top of
 //! the place, and the step in the row of a computer that was just paired.
 
+use crate::computer_labels::Called;
+use crate::phrases::{and_list, capitalized};
 use crate::setup::QuestionKind;
 use crate::setup::join::{Before, Item, ItemKind};
 use crate::wire::computers::Computers;
 use crate::wire::pairing::Pairing;
 
 use super::super::hub::{self, Group, argument, groups};
-use super::super::pairing::listed;
 use super::{End, Held, Leads, Session, Settling};
 
 pub const TITLE: &str = "Which one should be your main computer?";
@@ -304,7 +305,7 @@ impl Held {
     }
 
     fn name_of(&self, group: &Group<'_>, computers: &Computers) -> Option<String> {
-        let named = group.name(computers).map(str::to_owned);
+        let named = group.name(computers).map(Called::into_label);
         named.or_else(|| {
             let session = self.at(group.hub)?;
             let started = session.state.start.as_ref();
@@ -421,11 +422,11 @@ impl Held {
         computers: &Computers,
         pairing: &Pairing,
     ) -> There {
-        let mut head = there.to_owned();
-        if let Some(first) = head.get(..1).filter(|_| there == "another computer") {
-            let first = first.to_uppercase();
-            head.replace_range(..1, &first);
-        }
+        // A computer's own name keeps the letters it was given.
+        let head = match there {
+            "another computer" => capitalized(there),
+            name => name.to_owned(),
+        };
         let paired = super::super::details(computers.inventory.as_ref(), group.hub).is_some();
         if !paired {
             let pair = hub::pair_with(computers, pairing, group.hub, there);
@@ -480,27 +481,28 @@ impl Held {
 }
 
 fn here_name(computers: &Computers) -> Option<&str> {
-    let name = computers.inventory.as_ref()?.name.as_deref()?.trim();
-    (!name.is_empty()).then_some(name)
+    computers.names().here().map(Called::label)
 }
 
 /// This computer's box: the computers that use the other main computer join
 /// this one, each from its own screen.
 fn here(group: &Group<'_>, there: &str, computers: &Computers) -> Here {
-    let here = here_name(computers);
+    let here = computers.names().here();
     let names = group.member_names(computers);
     let others = if names.is_empty() {
         there.to_owned()
     } else {
-        listed(&names)
+        and_list(&names)
     };
     let (join, on) = if names.len() > 1 {
         ("join", "each".to_owned())
     } else {
         ("joins", others.clone())
     };
-    let target = here.or_else(|| computers.inventory.as_ref()?.fingerprint.as_deref());
-    let joined = here.unwrap_or("this computer");
+    let target = here
+        .map(Called::given)
+        .or_else(|| computers.inventory.as_ref()?.fingerprint.as_deref());
+    let joined = here.map_or("this computer", Called::label);
     Here {
         head: joined.to_owned(),
         words: format!("{others} {join} {joined}. Open Alfonso on {on} and choose the same there."),
@@ -601,7 +603,7 @@ fn brings(before: &Before) -> Option<String> {
             Some(format!("{count} {word}{plural}"))
         })
         .collect();
-    (!things.is_empty()).then(|| listed(&things))
+    (!things.is_empty()).then(|| and_list(&things))
 }
 
 /// What the person can't see any more afterwards, or is asked again.
@@ -633,12 +635,12 @@ fn workspaces(item: &Item) -> (String, &'static str) {
     match item.names.as_slice() {
         [] => ("your workspaces".into(), "them"),
         [one] => (format!("your workspace {one}"), "it"),
-        many if many.len() <= NAMED => (format!("your workspaces {}", listed(many)), "them"),
+        many if many.len() <= NAMED => (format!("your workspaces {}", and_list(many)), "them"),
         many => {
             let (named, rest) = many.split_at(NAMED);
             let more = format!("{} more", rest.len());
             let named: Vec<_> = named.iter().cloned().chain([more]).collect();
-            (format!("your workspaces {}", listed(&named)), "them")
+            (format!("your workspaces {}", and_list(&named)), "them")
         }
     }
 }

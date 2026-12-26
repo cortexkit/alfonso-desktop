@@ -37,6 +37,8 @@ pub struct Setup {
     /// When the account's deleted backup is gone, beside
     /// [`Reason::OldBackupCleanup`]. Backup can't be turned on before.
     pub cleanup_until_ms: Option<i64>,
+    /// When engram asks again by itself, with [`Reason::AskedTooOften`].
+    pub retry_at_ms: Option<i64>,
     pub first_computer: Option<First>,
     /// The paired computers that have the account's backups. None while that
     /// isn't known, which is not an empty list: only an empty one means
@@ -46,14 +48,19 @@ pub struct Setup {
     /// could give it new ones. engram knows that from the account's own
     /// list, so an empty [`Self::computers`] never stands for it.
     pub alone: bool,
+    /// Only this computer itself can answer the question (`onlyHere`): neither
+    /// another computer nor a phone can. engram sends it while a computer
+    /// that shares its backup entry with another one asks on itself.
+    pub only_here: bool,
     /// The other computer the person is asked on, as an empty name when
     /// engram can't name it.
     pub waiting_for: Option<String>,
     pub offer: Option<Offer>,
 }
 
-/// What starts turning on backup: a first backup with a storage limit, or
-/// the use of the backups the account already has.
+/// What starts turning on backup: a first backup with a storage limit,
+/// the use of the backups the account already has, or a backup of this
+/// computer's own apart from one whose entry it shares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
     TurnOn {
@@ -65,6 +72,10 @@ pub enum Start {
     Join {
         computer: String,
     },
+    /// Give a computer that shares its backup entry with a copied one a
+    /// backup of its own: `engram.backup_join` with a `requestKey` alone and
+    /// no `computer`. This computer asks the person itself.
+    Own,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +108,10 @@ pub enum State {
     Removed,
     /// This computer was backed up and has no keys for it any more.
     KeysLost,
+    /// Another computer is backing up under this computer's entry in the
+    /// account's backups, after a copied disk or moved computer, so backups
+    /// here are refused until this one gets a backup of its own.
+    Copied,
     Failed,
     Unknown,
 }
@@ -125,6 +140,15 @@ pub enum Reason {
     AccountNotActive,
     VaultUnavailable,
     CloudUnavailable,
+    /// The proxy set on the computer that turns on backup stands between it
+    /// and the cloud: it doesn't answer, doesn't let engram through, or
+    /// wants a sign-in.
+    CloudProxyUnreachable,
+    CloudProxyRefused,
+    CloudProxySignIn,
+    /// The computer that was asked takes no request for a while, because
+    /// several of the last ones weren't allowed there.
+    AskedTooOften,
     /// The person deleted the account's backup, and it is still being removed.
     OldBackupCleanup,
     Internal,
@@ -159,10 +183,12 @@ pub fn setup(value: Value) -> Result<Setup, String> {
         quota_bytes: Option<u64>,
         confirm_by_ms: Option<i64>,
         cleanup_until_ms: Option<i64>,
+        retry_at_ms: Option<i64>,
         first_computer: Option<RawFirst>,
         computers: Option<Vec<Value>>,
         // Only an engram that knows it, and only while it is so, says it.
         alone: Option<bool>,
+        only_here: Option<bool>,
         waiting_for: Option<RawWaitingFor>,
         offer: Option<Value>,
     }
@@ -185,6 +211,7 @@ pub fn setup(value: Value) -> Result<Setup, String> {
         quota_bytes: raw.quota_bytes,
         confirm_by_ms: raw.confirm_by_ms,
         cleanup_until_ms: raw.cleanup_until_ms,
+        retry_at_ms: raw.retry_at_ms,
         first_computer: raw.first_computer.map(|first| First {
             name: first.name,
             since_ms: first.since_ms,
@@ -193,6 +220,7 @@ pub fn setup(value: Value) -> Result<Setup, String> {
             .computers
             .map(|rows| rows.into_iter().filter_map(paired_computer).collect()),
         alone: raw.alone == Some(true),
+        only_here: raw.only_here == Some(true),
         // Another computer is asked even when engram can't name it, and only
         // a join asks one, so an unnamed one stays as an empty name.
         waiting_for: raw
@@ -214,6 +242,7 @@ fn state(word: &str) -> State {
         "needs_approval" => State::NeedsApproval,
         "removed" => State::Removed,
         "keys_lost" => State::KeysLost,
+        "copied" => State::Copied,
         "failed" => State::Failed,
         other => {
             log_line!("backup: a setup state this app doesn't know: {other:?}");
@@ -236,6 +265,10 @@ fn reason(word: &str) -> Reason {
         "account_not_active" => Reason::AccountNotActive,
         "vault_unavailable" => Reason::VaultUnavailable,
         "cloud_unavailable" => Reason::CloudUnavailable,
+        "cloud_proxy_unreachable" => Reason::CloudProxyUnreachable,
+        "cloud_proxy_refused" => Reason::CloudProxyRefused,
+        "cloud_proxy_sign_in" => Reason::CloudProxySignIn,
+        "asked_too_often" => Reason::AskedTooOften,
         "old_backup_cleanup" => Reason::OldBackupCleanup,
         "internal" => Reason::Internal,
         other => {
@@ -368,8 +401,10 @@ pub fn declines_watch(error: &CallError) -> bool {
     }
 }
 
-/// Starts turning on backup. The same key and limit again answer how that
-/// attempt stands now and start nothing.
+/// Starts turning on backup: a first backup, joining an existing computer's
+/// backups, or giving a computer whose entry is shared a backup of its own.
+/// The same key and details again answer how that attempt stands now and
+/// start nothing.
 pub fn setup_start(start: Start, request_key: &str) -> Request {
     match start {
         Start::TurnOn { quota_bytes } => (
@@ -380,6 +415,7 @@ pub fn setup_start(start: Start, request_key: &str) -> Request {
             Op::BackupJoin,
             json!({"requestKey": request_key, "computer": computer}),
         ),
+        Start::Own => (Op::BackupJoin, json!({"requestKey": request_key})),
     }
 }
 
@@ -395,12 +431,14 @@ pub fn setup_cancel(request_key: Option<&str>) -> Request {
 
 /// What a press that starts turning on backup authorises, on `computer`
 /// ([`THIS_COMPUTER`] or a paired one's fingerprint): for a first backup
-/// with the storage limit the person saw, and for the account's own backups
-/// with the computer that hands over the keys.
+/// with the storage limit the person saw, for the account's own backups
+/// with the computer that hands over the keys, and for a computer of its
+/// own apart from a copied one with no choice, since no helper is named.
 pub fn setup_start_operation(start: Start, computer: &str) -> Operation {
     let (kind, choice) = match start {
         Start::TurnOn { quota_bytes } => (Op::BackupEnable, quota_bytes.to_string()),
         Start::Join { computer } => (Op::BackupJoin, computer),
+        Start::Own => (Op::BackupJoin, String::new()),
     };
     Operation {
         kind: kind.name(),

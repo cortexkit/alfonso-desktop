@@ -61,12 +61,8 @@ pub(crate) fn target(route: &str) -> Option<(&str, &str)> {
 }
 
 /// How the app tells the paired computer `fingerprint` apart now: its
-/// machine id and the one label it goes by, by the rule the Projects place
-/// uses (`placement::Labels`): its own name when no other computer has it,
-/// trimmed and regardless of case, or else its name, or "Another
-/// computer", with the shortest start of its machine id, at least 8
-/// digits, that no other computer's id starts with. None while the
-/// directory hasn't named this computer, or the pairing can't be told
+/// machine id and the label it has on every page (`placement::Labels`). None
+/// while the directory hasn't named this computer, or the pairing can't be told
 /// apart (no machine id, or one or a link another pairing shares): then no
 /// approval can be offered for it.
 pub(crate) fn identity(s: &App, fingerprint: &str) -> Option<(String, String)> {
@@ -77,18 +73,7 @@ pub(crate) fn identity(s: &App, fingerprint: &str) -> Option<(String, String)> {
         .candidates()
         .iter()
         .find(|candidate| candidate.fingerprint == fingerprint)?;
-    let here = s
-        .data
-        .computers
-        .inventory
-        .as_ref()
-        .and_then(|inventory| inventory.name.as_deref());
-    let labels = Labels::new(
-        &computers,
-        here,
-        |fingerprint| s.data.paired_computer_name(fingerprint),
-        held.directory(),
-    );
+    let labels = Labels::new(&computers, s.data.computer_names(), held.directory());
     let label = labels.peer(candidate.machine)?.to_owned();
     Some((candidate.machine.to_owned(), label))
 }

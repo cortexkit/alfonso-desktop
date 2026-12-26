@@ -9,7 +9,6 @@
 //! stand-ins, with a folder of their own for saved chats.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -156,13 +155,10 @@ pub(super) struct Readiness {
 }
 
 impl Readiness {
-    /// The folder a test's interactions save their chats in. The app itself
-    /// keeps no chat on disk, a quick session's as little as a Fonso's.
-    pub(super) fn cache(&self) -> Option<&Path> {
-        #[cfg(test)]
-        return self.isolated.as_ref().map(|held| held.cache.as_path());
-        #[cfg(not(test))]
-        None
+    /// The folder a test's interactions save their chats in.
+    #[cfg(test)]
+    pub(super) fn cache(&self) -> Option<&std::path::Path> {
+        self.isolated.as_ref().map(|held| held.cache.as_path())
     }
 
     /// Whether links become ready by what their computers' catalogs say.

@@ -1,7 +1,7 @@
 //! Pictures of the import sheet with how much each project has left to bring:
 //! beside each project's row, for a project none of whose chats is listed, and
 //! in the lines under the list. The replies have the shape of Magic Context's
-//! samples in `fixtures/mc-import-projects-v2-pretag/`, with the pictures'
+//! samples in `fixtures/mc-import-projects-v2/`, with the pictures'
 //! own folders.
 
 use alfonso_core::wire::mc_import::projects::{Projects, projects};

@@ -53,7 +53,9 @@ mod place_reads;
 
 pub use alfonso_chat::files::{Kind, bare, kind_for, kind_of_path};
 
-pub use place_reads::{Changes, HintAsk, MAX_READS, PlaceAnswers, PlaceWatch, Start, place_watch};
+pub use place_reads::{
+    Changes, HintAsk, MAX_READS, PlaceAnswers, PlaceWatch, Start, WatchHints, place_watch,
+};
 
 /// How often a list that shows is read again.
 pub const REREAD: Duration = Duration::from_secs(30);
@@ -354,11 +356,11 @@ pub struct Row {
 /// orders its own, and one row per id: an id an earlier list holds is that
 /// list's, so two computers' rows of one id never both show, and what opens
 /// it goes to one computer. Each list may be a filtered view of one.
-pub fn join_rows<'a, L: IntoIterator<Item = &'a Row>>(
+pub fn join_rows<'a, L: IntoIterator<Item = &'a Arc<Row>>>(
     lists: impl IntoIterator<Item = L>,
-) -> Vec<Row> {
+) -> Vec<Arc<Row>> {
     let mut seen = HashSet::new();
-    let mut rows: Vec<Row> = lists
+    let mut rows: Vec<Arc<Row>> = lists
         .into_iter()
         .flatten()
         .filter(|row| seen.insert(row.id.as_str()))
@@ -385,7 +387,9 @@ impl Row {
 /// One Alfonso's list, or a scope's, as last read.
 #[derive(Default)]
 pub struct Listing {
-    pub rows: Vec<Row>,
+    /// Shared, so that joining this list with others and drawing it copy no
+    /// row.
+    pub rows: Vec<Arc<Row>>,
     /// What the rows were merged from, kept to merge again when a page
     /// arrives.
     records: Vec<Record>,
@@ -572,6 +576,8 @@ pub struct Artifacts {
 struct VisibleContent {
     content: Content,
     read: Option<ReadSpan>,
+    /// A read of it is on its way while `content` stays in sight.
+    again: bool,
 }
 
 impl Artifacts {
@@ -619,6 +625,34 @@ impl Artifacts {
         for listing in self.by_agent.values_mut() {
             listing.asked = None;
         }
+    }
+
+    /// The connection these lists are read over was replaced. The rows and
+    /// files that were read stay in sight, and every list is read again. No
+    /// read or watch of the old connection is waited for any more.
+    pub fn relink(&mut self) {
+        for listing in self.by_agent.values_mut() {
+            let was = std::mem::take(listing);
+            *listing = Listing {
+                rows: was.rows,
+                records: was.records,
+                reviews: was.reviews,
+                next: was.next,
+                pages: was.pages,
+                read: was.read,
+                failed: was.failed,
+                first: was.first,
+                received: was.received,
+                ..Listing::default()
+            };
+        }
+        self.visible_content
+            .retain(|_, held| !matches!(held.content, Content::Reading));
+        for held in self.visible_content.values_mut() {
+            held.again = false;
+        }
+        self.ahead.clear();
+        self.place.relink();
     }
 
     /// Records a read of the list `key` as under way.
@@ -798,7 +832,9 @@ impl Artifacts {
                     None => return (None, false),
                 },
                 SnapshotEvent::Versioned(..) => hints.superseded(),
-                SnapshotEvent::WatchStopped(_) => *hints = Default::default(),
+                SnapshotEvent::WatchStopped(_) | SnapshotEvent::WatchNotOffered(_) => {
+                    *hints = Default::default()
+                }
                 _ => {}
             }
             let watch = &mut listing.watches[index];
@@ -892,6 +928,7 @@ impl Artifacts {
                     VisibleContent {
                         content,
                         read: None,
+                        again: false,
                     },
                 );
             }
@@ -944,6 +981,22 @@ impl Artifacts {
     /// current and no read is on its way. Changes nothing.
     pub fn content_due(&self, id: &str) -> bool {
         !self.shown_content(id).is_some_and(Content::current)
+            && !self.visible_content.get(id).is_some_and(|held| held.again)
+    }
+
+    /// Records the read of `id` for a pane that shows it as on its way, and
+    /// returns whether that changed what the pane shows. A file that can
+    /// still change is read again and again while it is open, so what is held
+    /// of it stays in sight until the answer; only the first read says that
+    /// the file is being read.
+    pub fn begin_content(&mut self, id: String) -> bool {
+        match self.visible_content.get_mut(&id) {
+            Some(held) => {
+                held.again = !matches!(held.content, Content::Reading);
+                false
+            }
+            None => self.set_content(id, Content::Reading),
+        }
     }
 
     /// A size refusal from a prefetch or comparison does not settle whether
@@ -1041,6 +1094,14 @@ impl Artifacts {
             log_line!("artifacts: {key}: {reason}");
         }
         if let Some(held) = self.visible_content.get_mut(&key) {
+            held.again = false;
+            // A read that failed says nothing against the bytes in sight.
+            if let (Content::Bytes { at, .. }, Content::Failed { at: failed, .. }) =
+                (&mut held.content, &content)
+            {
+                *at = *failed;
+                return false;
+            }
             held.read = read;
             match (&mut held.content, &content) {
                 (Content::Reading, Content::Reading) => return false,
@@ -1086,8 +1147,14 @@ impl Artifacts {
                 _ => {}
             }
         }
-        self.visible_content
-            .insert(key, VisibleContent { content, read });
+        self.visible_content.insert(
+            key,
+            VisibleContent {
+                content,
+                read,
+                again: false,
+            },
+        );
         true
     }
 }
@@ -1104,16 +1171,6 @@ pub struct Picked {
 /// iOS app decides it.
 pub fn kind_of(record: &Record) -> Kind {
     kind_for(&record.kind, &record.mime, &record.title)
-}
-
-/// A size in words: "980 B", "3.2 KB", "4.1 MB". One that rounds to 1,000 KB
-/// reads "1.0 MB".
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} B"),
-        1000..999_950 => format!("{:.1} KB", bytes as f64 / 1000.),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.),
-    }
 }
 
 /// A kind in the words the Artifacts list shows: "Markdown", "PDF".
@@ -1160,7 +1217,7 @@ fn artifact_row(record: Record) -> Row {
             .url
             .as_deref()
             .map_or_else(|| "Link".to_string(), address),
-        (kind, Some(bytes)) => format!("{} \u{b7} {}", kind_word(kind), size(bytes)),
+        (kind, Some(bytes)) => format!("{} \u{b7} {}", kind_word(kind), crate::sizes::size(bytes)),
         (kind, None) => kind_word(kind).to_string(),
     };
     Row {
@@ -1345,7 +1402,7 @@ fn replace_head<T>(
 /// The list's rows: a review of an artifact in the artifact's place, every
 /// other review and artifact as itself, without reviews whose ask still
 /// waits on the person, newest change first.
-pub fn rows(records: Vec<Record>, reviews: Vec<Review>, waiting: &[String]) -> Vec<Row> {
+pub fn rows(records: Vec<Record>, reviews: Vec<Review>, waiting: &[String]) -> Vec<Arc<Row>> {
     let mut by_id: HashMap<String, Record> = records
         .iter()
         .map(|r| (r.artifact_id.clone(), r.clone()))
@@ -1368,7 +1425,7 @@ pub fn rows(records: Vec<Record>, reviews: Vec<Review>, waiting: &[String]) -> V
             .map(artifact_row),
     );
     rows.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.id.cmp(&a.id)));
-    rows
+    rows.into_iter().map(Arc::new).collect()
 }
 
 /* ----------------------------------------------------------------- read */
@@ -2831,6 +2888,40 @@ mod tests {
         }
     }
 
+    /// A new connection to the computer the lists are read from leaves them
+    /// in sight, and reads them again. An answer of the old one is not taken.
+    #[test]
+    fn lists_stand_while_a_new_connection_reads_them_again() {
+        let key = Scope::default().key();
+        let shown = HashSet::from([key.clone()]);
+        let page = |ids: &[&str]| Page {
+            records: ids.iter().map(|id| record(id, 10)).collect(),
+            ..Page::default()
+        };
+        let mut state = Artifacts::default();
+        state.place_demand(&shown);
+        let first = state.place_starts().remove(0);
+        assert!(state.place_finish(&key, first.ticket));
+        state.apply_page(&key, true, Ok(page(&["art_a"])), &[]);
+        let rows = state.by_agent[&key].rows.clone();
+        assert_eq!(rows.len(), 1);
+
+        state.read_again();
+        let old = state.place_starts().remove(0);
+        state.relink();
+        assert_eq!(state.by_agent[&key].rows, rows);
+        assert!(state.by_agent[&key].read && !state.reading(&key));
+        assert!(
+            !state.place_finish(&key, old.ticket),
+            "the old connection's read"
+        );
+        state.place_demand(&shown);
+        let again = state.place_starts();
+        assert_eq!(again.len(), 1, "it is read again at once");
+        assert_ne!(again[0].ticket, old.ticket);
+        assert_eq!(state.by_agent[&key].rows, rows);
+    }
+
     #[test]
     fn a_review_of_an_artifact_stands_in_for_it_and_one_waiting_on_an_ask_is_left_out() {
         let records = vec![
@@ -2856,7 +2947,7 @@ mod tests {
             (rows[0].kind, rows[0].detail.as_str()),
             (Kind::Markdown, "Done \u{b7} 2 notes")
         );
-        assert_eq!(rows[1].detail, "Markdown \u{b7} 3.2 KB");
+        assert_eq!(rows[1].detail, "Markdown \u{b7} 3 KB");
     }
 
     #[test]
@@ -2885,10 +2976,6 @@ mod tests {
             assert_eq!(kind_of(&file), kind, "{mime} {title}");
         }
         assert_eq!(kind_word(Kind::Page), "HTML page");
-        assert_eq!(size(980), "980 B");
-        assert_eq!(size(999_949), "999.9 KB");
-        assert_eq!(size(999_999), "1.0 MB");
-        assert_eq!(size(4_100_000), "4.1 MB");
     }
 
     #[test]
@@ -3390,10 +3477,17 @@ mod tests {
             reason: "offline".into(),
             at: Instant::now(),
         };
-        assert!(state.set_content(address.key(), failed()));
+        // A read that fails leaves the bytes in sight, and the next read is
+        // due no sooner than after an answer.
         assert!(!state.set_content(address.key(), failed()));
-        assert!(state.set_content(address.key(), content(b"notes", Instant::now())));
+        assert!(!state.content_due(address.artifact_id()));
+        assert!(!state.set_content(address.key(), content(b"notes", Instant::now())));
         assert!(state.set_content(address.key(), content(b"", Instant::now())));
+        // With nothing in sight the failure is what there is to say.
+        let other = Address::Artifact("art_other".into());
+        assert!(state.set_content(other.key(), failed()));
+        assert!(!state.set_content(other.key(), failed()));
+        assert!(state.set_content(other.key(), content(b"notes", Instant::now())));
     }
 
     #[test]
@@ -3598,15 +3692,17 @@ mod join_tests {
     /// to one computer.
     #[test]
     fn two_computers_rows_join_newest_first_with_each_id_once() {
-        let row = |id: &str, at: i64, title: &str| Row {
-            id: id.into(),
-            title: title.into(),
-            kind: Kind::Other,
-            detail: String::new(),
-            at,
-            artifact: None,
-            review: None,
-            owner: None,
+        let row = |id: &str, at: i64, title: &str| {
+            Arc::new(Row {
+                id: id.into(),
+                title: title.into(),
+                kind: Kind::Other,
+                detail: String::new(),
+                at,
+                artifact: None,
+                review: None,
+                owner: None,
+            })
         };
         let here = [row("b", 20, "here"), row("a", 10, "here")];
         let there = [row("c", 30, "there"), row("b", 25, "there")];
@@ -3618,5 +3714,47 @@ mod join_tests {
                 .collect::<Vec<_>>(),
             [("c", "there"), ("b", "here"), ("a", "here")]
         );
+    }
+
+    /// A file that can still change is read again while a reader shows it.
+    /// It stays in sight until the answer, whatever the answer is, and one
+    /// read goes out at a time.
+    #[test]
+    fn a_shown_file_read_again_stays_in_sight() {
+        let id = "art_open";
+        let bytes = |words: &str, at| Content::Bytes {
+            mime: "text/markdown".into(),
+            bytes: Arc::new(words.as_bytes().to_vec()),
+            sealed: false,
+            at,
+        };
+        let shown = |held: &Artifacts| match held.shown_content(id) {
+            Some(Content::Bytes { bytes, .. }) => String::from_utf8(bytes.to_vec()).unwrap(),
+            other => panic!("not in sight: {other:?}"),
+        };
+        let long_ago = Instant::now().checked_sub(REREAD * 2).unwrap();
+        let mut held = Artifacts::default();
+        held.showing_content(&[id.into()]);
+        assert!(held.content_due(id));
+        assert!(held.begin_content(id.into()), "the first read says so");
+        assert!(!held.content_due(id));
+        assert!(held.set_content(id.into(), bytes("first", long_ago)));
+
+        assert!(held.content_due(id));
+        assert!(!held.begin_content(id.into()));
+        assert_eq!(shown(&held), "first");
+        assert!(!held.content_due(id), "one read at a time");
+        let failed = |at| Content::Failed {
+            reason: "timed out".into(),
+            at,
+        };
+        assert!(!held.set_content(id.into(), failed(long_ago)));
+        assert_eq!(shown(&held), "first", "a failed read says nothing new");
+
+        assert!(held.content_due(id));
+        assert!(!held.begin_content(id.into()));
+        assert!(held.set_content(id.into(), bytes("second", Instant::now())));
+        assert_eq!(shown(&held), "second");
+        assert!(!held.content_due(id));
     }
 }

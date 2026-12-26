@@ -115,10 +115,13 @@ fn a_module_picked_by_keys_shows_and_saves_its_own_tools() {
         }));
     });
     show(&mut rt, &id);
-    wait_for(&mut rt, "the Made of row", |rt| {
-        rect_of(rt, crate::dialog::details::MADE_OF).is_some()
+    wait_for(&mut rt, "what it is made of", |rt| {
+        crate::dialog::details::tests::made_of_shown(rt)
     });
-    press(&mut rt, crate::dialog::details::MADE_OF);
+    crate::dialog::details::tests::turn_to(
+        &mut rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
     wait_for(&mut rt, "the page's rows", |rt| {
         page_open(rt) && text(rt, "Code reading")
     });
@@ -169,9 +172,7 @@ fn a_module_picked_by_keys_shows_and_saves_its_own_tools() {
     assert_eq!(batch["agentId"], json!(id));
     assert_eq!(batch["changes"], recorded["changes"]);
     assert_eq!(batch["expectedRevision"], recorded["expectedRevision"]);
-    wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(&mut rt, "the details again", super::page_done);
     settle(&mut rt, 10);
     assert_eq!(
         sent(&calls, Op::CoreAgentConfigure).len(),

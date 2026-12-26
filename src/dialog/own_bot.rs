@@ -1,4 +1,4 @@
-//! "Mira gets its own bot on GitHub": the sheet over a Fonso's details that
+//! "Mira gets its own bot on GitHub": the page inside a Fonso's details that
 //! asks where the bot's repositories are, then shows the four steps that make
 //! it. The rules and the words are core's ([`alfonso_core::panes::own_bot`]).
 //!
@@ -13,23 +13,20 @@ use alfonso_core::model::Agent;
 use alfonso_core::panes::own_bot::{self as rules, Bot, Choice, Mark, Pick, Run, RunButton};
 use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, el, row, text};
 
-use super::{
-    BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, SURFACE, Weight, foot_action,
-};
+use super::details::window::Content;
+use super::{BODY_TAB, Dialog, Foot, FootAction, SURFACE, Weight, foot_action};
 use crate::icons;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::choice_card::radio_mark;
 use crate::ui::scale::{
     BODY, CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, TEXT, TITLE,
 };
-use crate::ui::{MEDIUM, avatar, icon};
+use crate::ui::{MEDIUM, icon};
 
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
-/// As wide as the sheet that makes a new Fonso, whose steps these follow.
-const WIDTH: f32 = alfonso_core::panes::hire::WIDTH;
 /// From the sheet's edge to its words, as in the details under it.
 const INSET: f32 = 20.;
 const CHOICE_HEIGHT: f32 = 44.;
@@ -74,20 +71,12 @@ impl Opened {
     fn agent<'a>(&'a self, s: &'a App) -> &'a Agent {
         s.agent(&self.original.id).unwrap_or(&self.original)
     }
-
-    /// The app no longer knows the Fonso.
-    pub(super) fn left(&self, s: &App) -> bool {
-        s.agent(&self.original.id).is_none()
-    }
 }
 
-/// Opens the sheet for `agent` over its details, whose control `back` has
-/// the keyboard again once it closes: on the question, or on the steps of a
-/// creation that goes on.
-pub(crate) fn open(s: &mut App, agent: &str, back: &str, tx: &mut Tx) {
-    let Some(original) = s.agent(agent).cloned() else {
-        return;
-    };
+/// The question for `agent`, or the steps of a creation that goes on, for the
+/// page of the details that holds them.
+pub(super) fn opening(s: &mut App, agent: &str) -> Option<Opened> {
+    let original = s.agent(agent).cloned()?;
     let bot = s.data.own_bots.bots.entry(agent.to_owned()).or_default();
     if bot.run.as_ref().is_some_and(Run::over) {
         bot.run = None;
@@ -96,24 +85,24 @@ pub(crate) fn open(s: &mut App, agent: &str, back: &str, tx: &mut Tx) {
         bot.run = bot.standing.as_ref().and_then(Run::resumed);
     }
     let typed = TextEdit::new(bot.question.typed.clone());
-    s.cover_with_reader(
-        tx.window_key(),
-        Dialog::OwnBot(Box::new(Opened { original, typed })),
-        Some(back.to_owned()),
-    );
-    tx.instant();
+    Some(Opened { original, typed })
+}
+
+/// Cancel, Close and Done: the details show the page it was opened from again.
+fn leave(s: &mut App, tx: &mut Tx) {
+    super::details::back(s, tx);
 }
 
 fn opened(s: &App, which: impl Which) -> Option<&Opened> {
     match s.windows.get(which).dialog.as_ref()? {
-        Dialog::OwnBot(opened) => Some(opened),
+        Dialog::Details(opened) => opened.own_bot(),
         _ => None,
     }
 }
 
 fn opened_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
     match s.windows.find_mut(window)?.dialog.as_mut()? {
-        Dialog::OwnBot(opened) => Some(opened),
+        Dialog::Details(opened) => opened.own_bot_mut(),
         _ => None,
     }
 }
@@ -128,27 +117,17 @@ fn bot_mut(s: &mut App, which: impl Which) -> Option<&mut Bot> {
     s.data.own_bots.bots.get_mut(&agent)
 }
 
-pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
+pub(super) fn draw(s: &InWindow, opened: &Opened) -> Content {
     let agent = opened.agent(s);
     let known = Bot::default();
     let bot = s.data.own_bots.bots.get(&agent.id).unwrap_or(&known);
-    let title = rules::title(&agent.name);
-    let mut head = Head::new(s, title.clone());
-    head.tile = Some(avatar(s, agent, 32.).a11y_hidden());
-    head.close_last = true;
-    head.close_on_return = true;
     let (body, foot) = match &bot.run {
         Some(run) => steps(s, run, &agent.name, bot.login.as_deref()),
         None => question(s, opened, bot),
     };
-    Frame {
-        width: WIDTH,
-        label: title,
-        ground: Ground::Flat(s.palette.sheet),
-        // While a step has no button the keyboard waits on the sheet.
-        focus_surface: bot.run.is_some(),
-        scroll: true,
-        head,
+    Content {
+        title: rules::title(&agent.name),
+        subtitle: None,
         body,
         foot,
     }
@@ -236,7 +215,7 @@ fn question(s: &InWindow, opened: &Opened, bot: &Bot) -> (El, Foot) {
         foot.note_wraps = true;
     }
     foot.actions = vec![
-        button(s, CANCEL, rules::CANCEL, Weight::Plain, true, super::close),
+        button(s, CANCEL, rules::CANCEL, Weight::Plain, true, leave),
         button(
             s,
             CONTINUE,
@@ -342,7 +321,7 @@ fn field(s: &InWindow, opened: &Opened, choice: &Choice) -> El {
         .key(FIELD)
         .label(format!("{}, {}", choice.label, rules::ITS_NAME))
         .single_line()
-        .placeholder(rules::ITS_NAME, p.ink_4)
+        .placeholder(rules::ITS_NAME, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .w_full()
@@ -492,7 +471,7 @@ fn press(s: &mut App, button: RunButton, tx: &mut Tx) {
         return;
     }
     match button {
-        RunButton::Done | RunButton::Close => super::close(s, tx),
+        RunButton::Done | RunButton::Close => leave(s, tx),
         RunButton::StartAgain | RunButton::Continue | RunButton::TryAgain => {
             let Some(run) = bot_mut(s, tx.window_key()).and_then(|bot| bot.run.as_mut()) else {
                 return;

@@ -54,13 +54,13 @@ pub(crate) fn review_key(waits: &Waits) -> String {
 
 /// Whether the page is in the list, and the lock in the bar leads to it.
 pub(super) fn listed(s: &App) -> bool {
-    rules::on(s.sample()) && state(s).listed()
+    state(s).listed()
 }
 
 /// Whether the protection is offered on this computer now: the notice over
 /// Settings' pages and the row in the title bar's Approvals list.
 pub(crate) fn invites(s: &App) -> bool {
-    rules::on(s.sample()) && state(s).invites()
+    state(s).invites()
 }
 
 /// The notice that offers the protection, over every page but the
@@ -201,10 +201,11 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                 &s.data.settings,
                 &s.data.module_names,
             );
+            let parts = state(s).waiting_parts(&s.data.settings_waiting.waiting);
             let n = rows.len();
             column
                 .child(about(rules::ON_ABOUT, p))
-                .children((n > 0).then(|| {
+                .children((n > 0 || !parts.is_empty()).then(|| {
                     col()
                         .key("settings-approval-waiting-for-you")
                         .w_full()
@@ -215,6 +216,18 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                                 .enumerate()
                                 .map(|(at, row)| frame(waiting(s, pane, row), Edge::at(at, n), p)),
                         )
+                        .children((!parts.is_empty()).then(|| {
+                            col()
+                                .key("settings-approval-waiting-parts")
+                                .w_full()
+                                .min_w(0.)
+                                .pt(S8)
+                                .gap(S4)
+                                .children(parts.iter().enumerate().map(|(at, sentence)| {
+                                    caption(sentence, p)
+                                        .key(format!("settings-approval-waiting-part-{at}"))
+                                }))
+                        }))
                 }))
                 .child(switch(s))
         }
@@ -282,9 +295,18 @@ fn review_program(s: &mut App, pane: u64, module: &str, tx: &mut Tx) {
 }
 
 /// Turn on… or Turn off…, and under it why this computer can't ask whether
-/// it's the person, while it can't.
+/// it's the person, while it can't. An older service has a sentence instead of
+/// Turn on.
 fn switch(s: &App) -> El {
     let p = &s.palette;
+    if let Some(why) = state(s).too_old_says() {
+        return col()
+            .key("settings-approval-turn")
+            .w_full()
+            .min_w(0.)
+            .pt(super::pages::SECTION_GAP)
+            .child(cant_ask(why, p));
+    }
     let Some((turn, enabled)) = state(s).offer() else {
         return col();
     };

@@ -43,11 +43,11 @@ fn a_scoped_removal_names_the_reviewed_row_and_its_approved_grant() {
     for (scope, text) in [
         (
             RemovalScope::AllComputers,
-            fixture!("permissions-fleet-v1.6/served-revoke-all-computers.json"),
+            fixture!("permissions-fleet-v1.7/served-revoke-all-computers.json"),
         ),
         (
             RemovalScope::ThisComputer,
-            fixture!("permissions-fleet-v1.6/served-revoke-this-computer.json"),
+            fixture!("permissions-fleet-v1.7/served-revoke-this-computer.json"),
         ),
     ] {
         let case = vector(text);
@@ -76,11 +76,11 @@ fn a_success_with_an_unreadable_refusal_code_is_not_a_receipt() {
 fn each_recorded_refusal_reads_as_its_own() {
     for (text, refusal) in [
         (
-            fixture!("permissions-fleet-v1.6/served-revoke-row-changed.json"),
+            fixture!("permissions-fleet-v1.7/served-revoke-row-changed.json"),
             ScopedRefusal::RowChanged,
         ),
         (
-            fixture!("permissions-fleet-v1.6/served-revoke-scope-unsupported.json"),
+            fixture!("permissions-fleet-v1.7/served-revoke-scope-unsupported.json"),
             ScopedRefusal::ScopeUnsupported,
         ),
     ] {
@@ -98,7 +98,7 @@ fn each_recorded_refusal_reads_as_its_own() {
 #[test]
 fn a_grant_id_refusal_counts_only_as_the_one_result_of_one_target() {
     let case = vector(fixture!(
-        "permissions-fleet-v1.6/served-revoke-grant-id-required.json"
+        "permissions-fleet-v1.7/served-revoke-grant-id-required.json"
     ));
     let results = case["reply"]["results"].as_array().unwrap();
     assert_eq!(results.len(), 2);
@@ -120,7 +120,7 @@ fn a_grant_id_refusal_counts_only_as_the_one_result_of_one_target() {
 #[test]
 fn a_declined_check_reads_the_same_keyed_or_for_an_unkeyed_request() {
     let case = vector(fixture!(
-        "permissions-fleet-v1.6/served-revoke-targets-confirmation-declined.json"
+        "permissions-fleet-v1.7/served-revoke-targets-confirmation-declined.json"
     ));
     assert!(case["request"]["targets"][0].get("row_key").is_none());
     let declined = Scoped::Refused(ScopedRefusal::CheckNotCompleted);
@@ -148,7 +148,7 @@ fn a_declined_check_reads_the_same_keyed_or_for_an_unkeyed_request() {
 #[test]
 fn the_single_target_decline_reads_as_the_computer_check() {
     let case = vector(fixture!(
-        "permissions-fleet-v1.6/served-revoke-single-target-confirmation-declined.json"
+        "permissions-fleet-v1.7/served-revoke-single-target-confirmation-declined.json"
     ));
     let declined = outcome(&case["reply"]);
     assert_eq!(declined, Revoke::CheckNotCompleted);
@@ -158,7 +158,7 @@ fn the_single_target_decline_reads_as_the_computer_check() {
         "Nothing was changed. Verifying it\u{2019}s you didn\u{2019}t complete."
     );
     let confirmed = vector(fixture!(
-        "permissions-fleet-v1.6/served-revoke-legacy-single-target.json"
+        "permissions-fleet-v1.7/served-revoke-legacy-single-target.json"
     ));
     assert_eq!(outcome(&confirmed["reply"]), Revoke::Revoked);
 }

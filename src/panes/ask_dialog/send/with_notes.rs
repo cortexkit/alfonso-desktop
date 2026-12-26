@@ -37,6 +37,7 @@ use super::super::unsent::each_dialog;
 use super::super::{ANSWER, Dialog, Opened, notes_line};
 use super::{hand_over, prepared};
 use crate::panes::document::notes::with_answer as documents;
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::source::Data;
 use crate::source::reach::WritePlace;
@@ -365,7 +366,12 @@ pub(super) fn answered<T>(s: &mut App, id: &str, result: &Result<T, Refused>) {
         Err(refused) if !refused.closed => {
             if ours {
                 let reason = refused.reason.clone();
-                stop(s, id, Some((Standing::NotesSent, Some(reason))));
+                let standing = if refused.maybe_sent {
+                    Standing::NotesWent
+                } else {
+                    Standing::NotesSent
+                };
+                stop(s, id, Some((standing, Some(reason))));
             }
         }
         // The question is over.
@@ -399,7 +405,7 @@ pub(super) fn poll(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
         .filter(|chain| !chain.answering)
         .filter_map(|chain| chain.order.until())
         .fold(f64::INFINITY, f64::min);
-    tx.wake_at_key(WAKE, next);
+    tx.wake_at_key(WAKE, shared_clock::now(s, tx).wake(next));
     changed
 }
 
@@ -463,7 +469,7 @@ fn follow_openings(s: &mut App) -> bool {
 /// window it was pressed in, or from `here` once that one is closed. Returns
 /// whether anything drawn changed.
 fn advance(s: &mut App, here: WindowId, id: &str, tx: &mut Tx) -> bool {
-    let now = tx.clock();
+    let now = shared_clock::now(s, tx).seconds();
     let mut changed = false;
     loop {
         let Some(chain) = chains(s).running.get(id).filter(|chain| !chain.answering) else {

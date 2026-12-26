@@ -14,6 +14,9 @@ use crate::panes::sign_ins::{
     route::{self, Arrival},
     scenes,
 };
+use crate::screen_tests::settle;
+use crate::screen_tests::window_draws::{in_window, two_windows};
+use crate::views::place_key;
 
 #[derive(Default)]
 struct Recording {
@@ -288,6 +291,37 @@ fn one_press_on_add_the_gateway_sends_the_sampled_request_once() {
     assert_eq!(writes().len(), 1);
 }
 
+/// The vault doesn't know what a gateway charges, so its key is asked about
+/// like any other: first how it is paid, and routing's page is read for
+/// whether Fonsos may use it by themselves.
+#[test]
+fn a_saved_gateways_key_is_asked_about_at_once() {
+    let mut rt = super::after_save::over(window());
+    open_gateway(&mut rt);
+    fill_gateway(&mut rt, "https://gateway.example.com/v1");
+    press(&mut rt, create::ADD);
+    let sent = writes();
+    let created = sample("gateway.create", &["success"]);
+    reply(&mut rt, sent[0].0, Ok(created));
+    let list = ROUTE.with_borrow_mut(|route| {
+        let at = route
+            .reads
+            .iter()
+            .rposition(|read| read.kind == ReadKind::List);
+        route.reads.remove(at.expect("the list is read again"))
+    });
+    let rows = include_bytes!("../../../../fixtures/connectors-v1/gateway.metadata.json");
+    rt.update(move |s, tx| {
+        route::apply(s, Arrival::Read(list, Ok(rows.to_vec())), tx);
+    });
+    settle(&mut rt, 4);
+    assert!(
+        super::after_save::asked_how(&rt).is_some_and(|opened| opened.asks()),
+        "how is the gateway's key paid?"
+    );
+    assert_eq!(super::after_save::calls(&mut rt).len(), 1, "routing's page");
+}
+
 #[test]
 fn a_press_the_window_doesnt_allow_sends_nothing() {
     let mut rt = window();
@@ -557,4 +591,73 @@ fn the_gateways_choices_answer_the_keyboard_and_a_click_lights_no_ring() {
     });
     assert!(writes().is_empty());
     assert!(rt.state.panes.sign_ins.create.is_none());
+}
+
+/// A key typed into Add's form stays while another window leaves the place
+/// or closes: the form goes only with the window it is open in.
+#[test]
+fn the_form_stays_while_another_window_leaves_the_page_or_closes() {
+    let (mut rt, b) = two_windows();
+    rt.use_clipboard(&rune::clipboard::memory());
+    ROUTE.with_borrow_mut(|route| *route = Recording::default());
+    rt.update(|s, tx| {
+        s.open_view_keyed(TITLE, tx);
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        let (vault, _) = scenes::inventory_with_catalog(Vec::new(), catalog());
+        s.panes.sign_ins.vault = vault;
+        s.panes.sign_ins.run_effect = Some(|_, effect, _| record(effect));
+        route::open_for_test(s);
+    });
+    in_window(&mut rt, &b, |s, tx| s.open_view(place_key(TITLE), tx));
+    settle(&mut rt, 3);
+    open_gateway(&mut rt);
+    fill_gateway(&mut rt, "https://gateway.example.com/v1");
+    let stands = |rt: &Runtime<App>, when: &str| {
+        let Some(create::Form::Gateway(form)) = &rt.state.panes.sign_ins.create else {
+            panic!("the form was thrown away: {when}");
+        };
+        let typed = [&form.address.text, &form.name.text, &form.key.text];
+        assert_eq!(
+            typed,
+            ["https://gateway.example.com/v1", "acme", "sk-test-key"],
+            "{when}"
+        );
+        assert!(rect_of(rt, create::ADDRESS).is_some(), "{when}");
+        assert!(route::is_open(&rt.state), "{when}");
+    };
+    in_window(&mut rt, &b, |s, tx| s.press_view(place_key("Fleet"), tx));
+    settle(&mut rt, 3);
+    stands(&rt, "the other window went to another page");
+    assert!(rt.request_close_window(&b));
+    settle(&mut rt, 3);
+    stands(&rt, "the other window closed");
+
+    // It still sends what was typed, and its own window takes it along.
+    press(&mut rt, create::ADD);
+    let sent = writes();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2, the_sampled_gateway());
+    rt.update(|s, tx| s.press_view(place_key("Fleet"), tx));
+    assert!(rt.state.panes.sign_ins.create.is_none());
+}
+
+/// The last window that shows a form takes it along, also when another one
+/// is open on another page.
+#[test]
+fn the_form_goes_with_its_own_window() {
+    let (mut rt, b) = two_windows();
+    rt.use_clipboard(&rune::clipboard::memory());
+    ROUTE.with_borrow_mut(|route| *route = Recording::default());
+    in_window(&mut rt, &b, |s, tx| {
+        s.open_view(place_key(TITLE), tx);
+        let (vault, _) = scenes::inventory_with_catalog(Vec::new(), catalog());
+        s.panes.sign_ins.vault = vault;
+        s.panes.sign_ins.run_effect = Some(|_, effect, _| record(effect));
+        route::open_for_test(s);
+        add::open(s, tx);
+        s.panes.sign_ins.create = Some(create::Form::Gateway(Box::default()));
+    });
+    assert!(rt.request_close_window(&b));
+    assert!(rt.state.panes.sign_ins.create.is_none());
+    assert!(rt.state.panes.sign_ins.add.is_none());
 }

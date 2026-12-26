@@ -240,7 +240,11 @@ fn entry(s: &App, room: Room, of: &Of, line: &Line, dragged: Option<&Dragged>) -
                 .child(wrapping(line.name.as_str(), STRONG, p.ink).shrink()),
         )
         .children((!about.is_empty()).then(|| {
-            let ink = if line.why.is_some() { p.warn } else { p.ink_3 };
+            let ink = if line.why.is_some() {
+                p.page_warning
+            } else {
+                p.ink_3
+            };
             wrapping(about.join(" \u{b7} "), SMALL, ink)
         }));
     let level = level(s, of, line);
@@ -465,7 +469,7 @@ fn grip(p: &Palette, of: &Of) -> El {
         .child(
             text("⠿")
                 .font(BASE)
-                .color(if on { p.ink_3 } else { p.ink_4 }),
+                .color(if on { p.ink_3 } else { p.faint_words() }),
         );
     if !on {
         return face;

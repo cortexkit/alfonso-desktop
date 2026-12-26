@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 
+use super::tests::row;
 use super::*;
 use crate::wire::harness_switch::status_reply;
 
@@ -293,4 +294,52 @@ fn its_steps_have_their_own_words_and_the_first_counts_messages() {
             "{name}"
         );
     }
+}
+
+/// Which part of CortexKit refused a step stands in Agent Coordination's own
+/// sentence, before the point of no return and after it. The part's own words
+/// are technical and only logged.
+#[test]
+fn a_move_that_a_part_of_cortexkit_refused_names_it() {
+    let names = Names::new();
+    let presses = Presses::default();
+    let undone = record("status-aborted-step-refused.json");
+    assert_eq!(
+        row(Some(&undone), &presses, &names).shown(),
+        Shown::Stopped {
+            title: "OpenCode 2 \u{b7} Claude".into(),
+            first: "Third-Party Harnesses refused a step of the move, so nothing moved. \
+                    The Fonso goes on where it was."
+                .into(),
+            second: None,
+        }
+    );
+    let stuck = record("status-stuck-step-refused.json");
+    let detail = stuck.stopped.as_ref().unwrap().detail.as_ref().unwrap();
+    assert_eq!(
+        detail.message.as_deref(),
+        Some("the old chat has newer messages")
+    );
+    let Shown::Moving { alert, action, .. } = row(Some(&stuck), &presses, &names).shown() else {
+        panic!("a stuck move shows its steps")
+    };
+    assert_eq!(
+        alert.as_deref(),
+        Some(
+            "Magic Context refused a step of the move, so the move couldn't finish. \
+             Clio is paused until it does."
+        )
+    );
+    assert_eq!(action, Some(Action::TryAgain));
+
+    // A sentence without a part of CortexKit behind it isn't shown.
+    let mut other = stuck.clone();
+    other.stopped.as_mut().unwrap().detail = None;
+    let Shown::Moving { alert, .. } = row(Some(&other), &presses, &names).shown() else {
+        panic!("a stuck move shows its steps")
+    };
+    assert_eq!(
+        alert.as_deref(),
+        Some("The move didn\u{2019}t finish. Clio is paused until it does.")
+    );
 }

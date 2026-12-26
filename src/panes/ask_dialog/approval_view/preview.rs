@@ -7,9 +7,9 @@
 //! has the keyboard, by the arrow and page keys, apart from the card. A
 //! screen reader reads it whole.
 //!
-//! When the text has been laid out whole for this opening, Allow may go
-//! (`crate::panes::ask_dialog::preview::laid_out`); the person need not
-//! scroll to its end.
+//! Allow may go once the text was laid out whole for this opening
+//! (`crate::panes::ask_dialog::preview::laid_out`) and its end was in sight,
+//! as the end of the card itself must be (`crate::panes::ask_dialog::sight`).
 
 use alfonso_core::panes::ask_dialog::approval::preview::{self as texts, Shown};
 use rune::{El, ScrollSpec, Tx, col, row, text};
@@ -114,7 +114,7 @@ fn text_box(s: &InWindow, opened: &Opened, label: &str, words: &str, room: f32) 
     let p = &s.palette;
     let serial = opened.serial;
     let open = opened.preview.open_number();
-    col()
+    let scroller = col()
         .key(BOX)
         .role("document")
         .label(label.to_owned())
@@ -127,24 +127,32 @@ fn text_box(s: &InWindow, opened: &Opened, label: &str, words: &str, room: f32) 
         .fill(p.sheet)
         .border(1., p.rule)
         .border_layout()
-        .scroll(ScrollSpec::default())
-        .child(
-            text(words.to_owned())
-                .key(text_key(serial, open))
-                .font(CODE)
-                .color(p.ink)
-                .wrap_anywhere()
-                .min_w(0.)
-                .w_full()
-                .selectable(false)
-                .px(INSET)
-                .py(S12)
-                .on_layout_tx(move |s: &mut App, _, tx: &mut Tx| {
-                    if !opening::laid_out(s, tx.window_key(), serial, open) {
-                        tx.live_only();
-                    }
-                }),
-        )
+        .scroll(ScrollSpec::default());
+    let scroller = opened.sight.watch(s, scroller, Scrolled::Text).child(
+        text(words.to_owned())
+            .key(text_key(serial, open))
+            .font(CODE)
+            .color(p.ink)
+            .wrap_anywhere()
+            .min_w(0.)
+            .w_full()
+            .selectable(false)
+            .px(INSET)
+            .py(S12)
+            .on_layout_tx(move |s: &mut App, _, tx: &mut Tx| {
+                if !opening::laid_out(s, tx.window_key(), serial, open) {
+                    tx.live_only();
+                }
+            }),
+    );
+    // The fade stays inside the box's border, and square in its rounded
+    // corners, where the box is as light as the fade.
+    let edge = opened.sight.edge(s, Scrolled::Text, p.sheet, 1.);
+    col()
+        .w_full()
+        .min_w(0.)
+        .child(scroller)
+        .children(edge.map(|edge| edge.px(RADIUS)))
 }
 
 /// What stands in the text's place: an icon and a line, centred in a box

@@ -1,6 +1,6 @@
 use actions::{AccessChange, ActionKey, SwitchPick, UnpairPress};
 use alfonso_core::gate::Press;
-use alfonso_core::panes::computers::{self as cards, actions, remote};
+use alfonso_core::panes::computers::{self as cards, actions, introductions, remote};
 use alfonso_core::wire::{
     computers::Share,
     remote_pairing::{Class, Write},
@@ -8,6 +8,7 @@ use alfonso_core::wire::{
 use remote::{Action, Adding, AnswerPress, CancelPress};
 use rune::{Key, KeyEvent, Tx};
 
+use crate::shared_clock;
 use crate::state::Which;
 use crate::{source::computer_actions as wire, state::App, views::Component};
 
@@ -15,6 +16,8 @@ use crate::{source::computer_actions as wire, state::App, views::Component};
 #[derive(Clone)]
 pub(crate) enum Access {
     Permission(String, Class),
+    /// Whether the computer may add other computers here.
+    Computers(String),
     Vault(String),
 }
 
@@ -22,6 +25,7 @@ impl Access {
     pub(crate) fn key(&self) -> String {
         match self {
             Self::Permission(id, class) => actions::permission_key(id, *class),
+            Self::Computers(id) => introductions::computer_permission_key(id),
             Self::Vault(id) => actions::vault_key(id),
         }
     }
@@ -32,21 +36,18 @@ impl Access {
 
     fn change(&self, s: &App, which: impl Which, pane: u64) -> Option<AccessChange> {
         match self {
-            Self::Permission(fingerprint, class) => {
-                if super::visible_open(s, which, pane) != Some(fingerprint.as_str()) {
+            Self::Computers(fingerprint) => {
+                if !paired_and_open(s, which, pane, fingerprint) {
                     return None;
                 }
-                let paired = s
-                    .data
-                    .computers
-                    .read
-                    .as_ref()?
-                    .as_ref()
-                    .ok()?
-                    .devices
-                    .iter()
-                    .any(|c| c.fingerprint == *fingerprint && c.state == "paired");
-                if !paired {
+                introductions::computer_permission_change(
+                    &s.data.computers,
+                    &s.data.remote_pairing,
+                    fingerprint,
+                )
+            }
+            Self::Permission(fingerprint, class) => {
+                if !paired_and_open(s, which, pane, fingerprint) {
                     return None;
                 }
                 let device = cards::details(s.data.computers.inventory.as_ref(), fingerprint);
@@ -72,6 +73,14 @@ impl Access {
         self.change(s, which, pane)
             .is_some_and(|plan| plan.hold.is_some() && plan.write == *write)
     }
+}
+
+/// Whether the open row of `pane` is that of the paired computer
+/// `fingerprint`, whose switches it then shows.
+fn paired_and_open(s: &App, which: impl Which, pane: u64, fingerprint: &str) -> bool {
+    super::visible_open(s, which, pane) == Some(fingerprint)
+        && super::pairing::computer(s, fingerprint)
+            .is_some_and(|computer| computer.state == "paired")
 }
 
 pub(super) enum AccessInput {
@@ -117,8 +126,8 @@ pub(super) fn press_kind(s: &mut App, key: &str, tx: &Tx) -> Press {
 /// computer that added phones or apps here is asked about first
 /// ([`super::unpair`]); any other is unpaired by a second press.
 pub(super) fn unpair(s: &mut App, pane: u64, fingerprint: &str, tx: &mut Tx) {
-    let state = &s.data.computers;
-    if state.unpairing.as_deref() == Some(fingerprint) || state.unpairing_added.is_some() {
+    // One at a time: the button of each other computer is off meanwhile.
+    if s.data.computers.unpair_under_way() {
         return;
     }
     if super::unpair::open(s, pane, fingerprint, tx) {
@@ -183,7 +192,7 @@ pub(super) fn share(s: &mut App, fingerprint: &str, share: Share, tx: &Tx) {
     }
 }
 
-pub(super) fn start(s: &mut App, pane: u64, fingerprint: &str, name: &str, tx: &Tx) {
+pub(super) fn start(s: &mut App, pane: u64, fingerprint: &str, tx: &Tx) {
     if s.panes.computers.adding_open(&s.data.remote_pairing)
         || press_kind(s, &format!("add-to-{fingerprint}"), tx) == Press::Refused
     {
@@ -191,7 +200,7 @@ pub(super) fn start(s: &mut App, pane: u64, fingerprint: &str, name: &str, tx: &
     }
     wire::put_away(&mut s.data);
     let window = s.windows.id_of(tx.window_key());
-    s.panes.computers.adding = Some((window, pane, Adding::choose(fingerprint, name)));
+    s.panes.computers.adding = Some((window, pane, Adding::choose(fingerprint)));
     s.panes.computers.candidates_due = true;
     s.panes.computers.match_armed = None;
     s.wake_for_poll();
@@ -227,11 +236,12 @@ pub(super) fn attempt(s: &mut App, pane: u64, action: Action, tx: &mut Tx) {
     let state = &s.data.remote_pairing;
     match action {
         Action::Match | Action::Mismatch => {
+            let clock = shared_clock::now(s, tx);
             let armed = s
                 .panes
                 .computers
                 .match_armed
-                .is_some_and(|until| tx.clock() < until);
+                .is_some_and(|until| clock.seconds() < until);
             match remote::answer_press(state, matches!(action, Action::Match), armed, press) {
                 AnswerPress::Ignore => {}
                 AnswerPress::Arm
@@ -241,9 +251,9 @@ pub(super) fn attempt(s: &mut App, pane: u64, action: Action, tx: &mut Tx) {
                         .check_press(press, crate::gate::now(s))
                         .is_ok() =>
                 {
-                    let until = tx.clock() + actions::ARMED_FOR.as_secs_f64();
+                    let until = clock.seconds() + actions::ARMED_FOR.as_secs_f64();
                     s.panes.computers.match_armed = Some(until);
-                    tx.wake_at(until);
+                    tx.wake_at(clock.wake(until));
                 }
                 AnswerPress::Arm => {}
                 AnswerPress::Send(send) => {
@@ -311,7 +321,7 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
                 if matches!(action, ActionKey::Unpair) {
                     unpair(s, pane, &computer.fingerprint, tx);
                 } else {
-                    start(s, pane, &computer.fingerprint, &computer.name, tx);
+                    start(s, pane, &computer.fingerprint, tx);
                 }
             }
         }
@@ -349,21 +359,17 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
                 return false;
             };
             let id = computer.fingerprint.clone();
-            match actions::switch_pick(&s.data.computers, &id, index) {
-                Some(SwitchPick::Share(which)) => share(s, &id, which.clone(), tx),
-                Some(SwitchPick::Permission { class, .. }) => {
-                    let press = s.key_press(tx);
-                    access(
-                        s,
-                        pane,
-                        Access::Permission(id, class),
-                        AccessInput::Key(name.into()),
-                        press,
-                        tx,
-                    );
+            let target = match actions::switch_pick(&s.data.computers, &id, index) {
+                Some(SwitchPick::Share(which)) => {
+                    share(s, &id, which.clone(), tx);
+                    return true;
                 }
+                Some(SwitchPick::Permission { class, .. }) => Access::Permission(id, class),
+                Some(SwitchPick::Computers) => Access::Computers(id),
                 None => return false,
-            }
+            };
+            let press = s.key_press(tx);
+            access(s, pane, target, AccessInput::Key(name.into()), press, tx);
         }
     }
     true
@@ -435,7 +441,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for pane in gone {
         super::put_away(s, window, pane, None);
     }
-    super::device_access::poll(s, window, &panes);
+    super::device_access::poll(s);
     let linked = s.data.links.ready_computers();
     if linked != s.panes.computers.linked {
         s.panes.computers.linked = linked;
@@ -526,12 +532,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     if let Some(until) = s.panes.computers.match_armed {
-        if now >= until || !showing_add || !visible_add || !remote::has_code(&s.data.remote_pairing)
+        let clock = shared_clock::now(s, tx);
+        if clock.seconds() >= until
+            || !showing_add
+            || !visible_add
+            || !remote::has_code(&s.data.remote_pairing)
         {
             s.panes.computers.match_armed = None;
             expired = true;
         } else {
-            tx.wake_at(until);
+            tx.wake_at(clock.wake(until));
         }
     }
     changed || expired

@@ -14,6 +14,7 @@ use super::{
 };
 use crate::state::{InWindow, Which, WindowId};
 use crate::ui::scale::{RADIUS_CONTROL, S2, S4, S6, S8, S10, S12};
+use crate::ui::typed;
 use crate::{
     palette::Palette,
     state::App,
@@ -33,7 +34,7 @@ pub(crate) mod budget_uncounted;
 pub(crate) mod budget_uncounted_scenes;
 pub(crate) mod budgets;
 pub(crate) mod budgets_scenes;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 pub(crate) mod commands_tests;
 mod computers;
 pub(crate) mod explore;
@@ -42,16 +43,16 @@ mod plans;
 pub(crate) mod range;
 pub(crate) mod runs;
 pub(crate) mod runs_cases;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 mod runs_cases_tests;
 pub(crate) mod runs_entry;
 pub(crate) mod runs_filters;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 mod runs_picker_tests;
 pub(crate) mod runs_scenes;
 mod scores;
 pub(crate) mod scores_scenes;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 mod tests;
 
 pub(crate) fn scene_menu(s: &mut App, rows: bool) {
@@ -76,7 +77,6 @@ pub struct State {
     pub(crate) choices_file: Option<PathBuf>,
     /// The choices as last written to `choices_file`, or as loaded from it.
     kept: std::cell::Cell<Option<rules::Choices>>,
-    range: Option<range::Opened>,
     difficulty_preview: Option<scores::DifficultyPreview>,
     /// The Runs tab's figures popover, in the one window that has it open.
     runs_about: Option<runs::About>,
@@ -84,6 +84,13 @@ pub struct State {
     /// window and pane. Runs and Budgets draw their own viewport in its
     /// place, so the tab shown again after them starts where it was.
     scrolled: std::cell::RefCell<std::collections::HashMap<(WindowId, u64), rune::Live<f32>>>,
+}
+
+/// What Analytics keeps for one window: its open calendar. The span it picks
+/// is every window's.
+#[derive(Default)]
+pub(crate) struct Views {
+    range: Option<range::Opened>,
 }
 
 /// Sets `into` from the choices kept in `config`'s Analytics file, and
@@ -179,6 +186,17 @@ pub(crate) fn at(s: &App) -> DateTime<Zone> {
     })
 }
 
+/// Whether a window shows a tab that groups work by project. A finished
+/// project has work in it and no Fonso, so only the list of projects names it.
+pub(crate) fn wants_registry(s: &App) -> bool {
+    matches!(s.data.analytics.tab, Tab::Overview | Tab::Explore)
+        && s.windows.ids().into_iter().any(|window| {
+            s.panes_in_sight(window)
+                .iter()
+                .any(|(_, component)| *component == Component::Analytics)
+        })
+}
+
 fn scroll_key(pane: u64) -> String {
     format!("analytics-scroll-{pane}")
 }
@@ -214,7 +232,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let held = &s.data.analytics;
     let now = at(s);
     let frame = rules::frame(held, now.offset().fix().local_minus_utc());
-    let names = spend::Names::of(&s.data.fleet);
+    let names = spend::Names::of(&s.data.fleet).with_listed(s.data.projects.registry.as_ref());
     let trail = frame.show_trail.then(|| trail(pane, held, &names, p));
     let body = match held.tab {
         Tab::Overview => {
@@ -231,12 +249,18 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 .children(
                     spend::page_heading(held, &names).map(|heading| page_heading(pane, heading, p)),
                 )
-                .child(match spend::overview(held, &names, s.sample(), now) {
-                    Ok(model) => overview::body(s, pane, model, hovered, ring(s, pane), p),
-                    Err(reason) => read_notice(s, pane, &reason),
-                })
+                .child(
+                    match spend::overview(held, &names, &s.data.machines(), s.sample(), now) {
+                        Ok(model) => overview::body(s, pane, model, hovered, ring(s, pane), p),
+                        Err(reason) => read_notice(s, pane, &reason),
+                    },
+                )
         }
-        Tab::Explore => explore::body(s, pane, spend::explore(held, &names, s.sample())),
+        Tab::Explore => explore::body(
+            s,
+            pane,
+            spend::explore(held, &names, &s.data.machines(), s.sample()),
+        ),
         Tab::Plans => plans::body(s, pane),
         Tab::Scores => scores::body(s, pane, now),
         Tab::Runs => return Some(runs::pane(s, pane, frame)),
@@ -328,7 +352,7 @@ fn trail(pane: u64, held: &Analytics, names: &spend::Names, p: &Palette) -> El {
             row()
                 .center_y()
                 .gap(S6)
-                .child(line(spend::TRAIL_SEPARATOR, 12., REGULAR, p.ink_4))
+                .child(line(spend::TRAIL_SEPARATOR, 12., REGULAR, p.faint_words()))
                 .child(
                     row()
                         .center_y()
@@ -393,10 +417,19 @@ fn immediate_help(item: El, s: &App, key: String, words: String) -> El {
         })
 }
 
+/// The room over the page's title.
+const HEADER_TOP: f32 = 14.;
+
+/// The page's title, the same on every tab, so that changing tabs moves
+/// neither it nor the tabs.
+fn title(p: &Palette) -> El {
+    line(rules::TITLE, 18., SEMIBOLD, p.ink)
+}
+
 /// The page's title, with the note on which time zone its days are in when
 /// the pane is wide enough for both. When it isn't, the note is said by the
 /// date button instead and written inside the calendar it opens.
-fn header(s: &App, pane: u64, model: &Frame) -> El {
+fn header(s: &InWindow, pane: u64, model: &Frame) -> El {
     let p = &s.palette;
     let key = header_key(pane);
     let ideal = header_ideal_key(pane);
@@ -404,7 +437,7 @@ fn header(s: &App, pane: u64, model: &Frame) -> El {
         rune::memo::layout_size(&key),
         rune::memo::layout_size(&ideal),
     );
-    let title = || line(rules::TITLE, 18., SEMIBOLD, p.ink);
+    let title = || title(p);
     let zone = || line(&model.time_note, 11.5, REGULAR, p.ink_3);
     let chooser = !matches!(s.data.analytics.tab, Tab::Budgets | Tab::Scores);
     row()
@@ -414,7 +447,7 @@ fn header(s: &App, pane: u64, model: &Frame) -> El {
         .center_y()
         .flex_wrap()
         .gaps(S8, S12)
-        .pt(14.)
+        .pt(HEADER_TOP)
         .pb(S10)
         .child(title())
         .children(chooser.then(|| computers::switch(s, Some(pane)).key("computer-choice")))
@@ -466,7 +499,7 @@ fn zone_fits(room: Option<[f32; 2]>, required: Option<[f32; 2]>) -> bool {
 /// tabs, so the button is never squeezed.
 /// The tabs, and at the line's end the span controls, or a tab's own
 /// `trailing` control such as Budgets' Budget rules….
-fn tabs(s: &App, pane: u64, model: Frame, trailing: Option<El>) -> El {
+fn tabs(s: &InWindow, pane: u64, model: Frame, trailing: Option<El>) -> El {
     let p = &s.palette;
     let note = (!zone_fits(
         rune::memo::layout_size(&header_key(pane)),
@@ -610,6 +643,17 @@ fn date_key(s: &mut App, pane: u64, typed: &str, tx: &mut Tx) -> bool {
 pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if computers::key(s, pane, ev, tx) {
         return true;
+    }
+    // The tabs' numbers and the date's signs are the same on every tab that has
+    // them, and some keyboards type them with Shift.
+    if let Some(choice @ Shortcut::Tab(_)) = typed::digit(ev, tx).and_then(rules::shortcut) {
+        shortcut(s, pane, tx, choice);
+        return true;
+    }
+    if !matches!(s.data.analytics.tab, Tab::Budgets)
+        && let Some(sign @ ("," | ".")) = typed::sign(ev)
+    {
+        return date_key(s, pane, sign, tx);
     }
     // Runs has its own rows and keys; the steps down, picks and shortcuts
     // below belong to the other tabs.

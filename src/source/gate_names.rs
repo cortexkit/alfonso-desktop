@@ -71,14 +71,8 @@ impl Words for Names<'_> {
 /// page calls it.
 fn computer(s: &App, target: &str) -> Option<String> {
     let held = &s.data.computers;
-    let listed = held
-        .read
-        .as_ref()
-        .and_then(|read| read.as_ref().ok())
-        .into_iter()
-        .flat_map(|list| &list.devices)
-        .map(|device| (device.fingerprint.as_str(), device.name.as_str()));
-    let known = held
+    let computers = held.names().iter();
+    let devices = held
         .inventory
         .iter()
         .flat_map(|inventory| &inventory.devices)
@@ -90,8 +84,8 @@ fn computer(s: &App, target: &str) -> Option<String> {
         .iter()
         .flatten()
         .map(|candidate| (candidate.fingerprint.as_str(), candidate.name.as_str()));
-    listed
-        .chain(known)
+    computers
+        .chain(devices)
         .chain(open)
         .filter(|(id, name)| names(target, id) && !name.is_empty())
         .min_by_key(|(id, _)| target.find(id))

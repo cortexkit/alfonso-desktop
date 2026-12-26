@@ -32,7 +32,7 @@ pub(crate) const HERE: &str = "this-computer";
 
 /// This computer's name, when it is known.
 pub(crate) fn computer_name(s: &App) -> Option<&str> {
-    s.data.this_computer.as_deref()
+    s.data.this_label()
 }
 
 /// The private personas the list of window `which` shows, once a read of

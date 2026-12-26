@@ -53,6 +53,7 @@ use crate::state::{App, Which};
 
 mod currency;
 mod paired;
+mod signed;
 mod unconfirmed;
 
 pub(crate) use currency::ReadStamp;
@@ -62,6 +63,7 @@ pub(crate) use paired::{
     AbilityPlace, AccessAt, PairedAccess, PluginPlace, abilities_at, ability_place,
     changes_configuration, not_shared, plugin_place, plugins_at,
 };
+pub(crate) use signed::{HeldSave, SignedSave, grant_signed, prepare};
 pub(crate) use unconfirmed::{check_again, note_ended, read_waiting_again};
 
 /// Why a read failed whose answer names no revision, or an older one than
@@ -236,6 +238,53 @@ impl Held {
         let parked = self.parked.take(agent).is_some();
         let watched = self.watches.remove(agent).is_some();
         read || parked || watched
+    }
+
+    /// `agent` is read over another link to the same computer: its watch and
+    /// the reads under way were stopped with the old one, and each of those
+    /// reads is due again. What was read stays. True when any was under way.
+    pub(crate) fn relink(&mut self, agent: &str) -> bool {
+        self.watches.remove(agent);
+        let Some(held) = self.reads.get_mut(agent) else {
+            return false;
+        };
+        let reading = held.currency.reading.is_some() && held.currency.refresh();
+        let (roles, plugins, abilities) = (
+            std::mem::take(&mut held.roles_in_flight),
+            std::mem::take(&mut held.plugins_in_flight),
+            std::mem::take(&mut held.abilities_in_flight),
+        );
+        held.roles_due |= roles;
+        held.plugins_due |= plugins;
+        held.abilities_due |= abilities;
+        let choices = std::mem::take(&mut held.choices_in_flight);
+        let any = reading || roles || plugins || abilities || !choices.is_empty();
+        held.choices_due.extend(choices.into_keys());
+        any
+    }
+
+    /// Whether a read or a watch of `agent` is waited for.
+    #[cfg(test)]
+    pub(crate) fn waits(&self, agent: &str) -> bool {
+        self.watches.contains_key(agent)
+            || self.reads.get(agent).is_some_and(|held| {
+                held.currency.reading.is_some()
+                    || held.roles_in_flight
+                    || held.plugins_in_flight
+                    || held.abilities_in_flight
+                    || !held.choices_in_flight.is_empty()
+            })
+    }
+
+    /// Marks each kind of read of `agent` as under way.
+    #[cfg(test)]
+    pub(crate) fn begin_for_test(&mut self, agent: &str) {
+        let held = self.reads.entry(agent.to_owned()).or_default();
+        held.currency.start_read(1);
+        held.roles_in_flight = true;
+        held.plugins_in_flight = true;
+        held.abilities_in_flight = true;
+        held.choices_in_flight.insert("camera".into(), 2);
     }
 
     /// Whether anything is held for `agent`.
@@ -1742,6 +1791,12 @@ pub(crate) enum Answer {
     /// Service Connections' answer to one plugin's switch, made over the
     /// list read where the first member says.
     Plugin(AccessAt, Switch, Result<State, Refusal>),
+    /// What Service Connections says would be signed for the plugins a Save
+    /// switches on, with that Save, which waits for it.
+    Prepared(
+        Box<HeldSave>,
+        alfonso_core::permission_sign::plugins::Sorted,
+    ),
     Ability(AccessAt, Change, Result<Switched, AbilityRefusal>),
     Grant(AccessAt, Vec<Change>, GrantResult),
     GrantChecked(AccessAt, Checked),
@@ -1765,9 +1820,15 @@ fn configure_answer(
     agent: &str,
     serial: u64,
     request: Request,
-    result: Result<Configured, Refused>,
+    mut result: Result<Configured, Refused>,
 ) {
-    match finish_configure(data, agent, serial, &result) {
+    name_move_refusal(data, agent, serial, &mut result);
+    let finished = finish_configure(data, agent, serial, &result);
+    match finished {
+        Some(false) if matches!(result, Err(Refused::Move(..))) => data
+            .agent_dialogs
+            .replies
+            .push(reply(opening, Answer::Configure(request, result))),
         Some(true) => data
             .agent_dialogs
             .replies
@@ -1776,6 +1837,27 @@ fn configure_answer(
             "persona config: an answer to a save over an earlier connection passed over"
         ),
         None => {}
+    }
+}
+
+pub(super) fn name_move_refusal(
+    data: &mut Data,
+    agent: &str,
+    serial: u64,
+    result: &mut Result<Configured, Refused>,
+) {
+    if let Err(Refused::Move(refusal, words)) = result {
+        if matches!(
+            refusal,
+            alfonso_core::wire::change_move::Refusal::Moved { .. }
+        ) {
+            data.refresh_holder(agent);
+        }
+        let from = Shown::peek(&data.configurations)
+            .configuring
+            .get(&serial)
+            .and_then(|(_, route)| route.computer());
+        *words = Some(data.change_move_words(agent, refusal, from));
     }
 }
 
@@ -1806,6 +1888,9 @@ impl Call {
 
     fn answer(self, sent: Result<Vec<u8>, CallError>, op: alfonso_core::wire::Op) -> Answer {
         match self {
+            Self::Switch(at, switch) if switch.signed.is_some() => {
+                Answer::Plugin(at, switch, plugins_wire::signed_reply(sent))
+            }
             Self::Switch(at, switch) => {
                 Answer::Plugin(at, switch, plugins_wire::switch_reply(op, sent))
             }
@@ -1967,6 +2052,21 @@ pub(crate) fn save(
     if calls.is_empty() {
         return true;
     }
+    spawn_calls(s, consumer, cancel, agent, calls, opening);
+    true
+}
+
+/// Sends `calls` for `agent` over this computer's own connection, one after
+/// another and each once, for the page that opened as `opening`.
+fn spawn_calls(
+    s: &App,
+    consumer: Arc<SubcConsumer>,
+    cancel: Arc<CancelWrite>,
+    agent: &str,
+    calls: Vec<Call>,
+    opening: String,
+) {
+    let live = s.live.as_ref().expect("a link is held");
     let (out, agent) = (live.out.clone(), agent.to_owned());
     live.runtime.spawn(async move {
         for call in calls {
@@ -1979,7 +2079,6 @@ pub(crate) fn save(
             }
         }
     });
-    true
 }
 
 /// Sends `request` over this computer's own connection, unless `cancel`

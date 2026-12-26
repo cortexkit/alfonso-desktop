@@ -25,6 +25,10 @@ hayro = "=0.10.0"
 # Keeps the program startable on systems with an older glibc.
 alfonso-older-glibc = { path = "../older-glibc" }
 
+[target.'cfg(windows)'.build-dependencies]
+# The app's icon and name in the Task Manager, as the launcher has them.
+winresource = { version = "0.1.34", default-features = false }
+
 [dev-dependencies]
 # The PDF documents the pipe tests send, generated in code.
 alfonso-pdf-wire = { path = "../pdf-wire", features = ["test-support"] }

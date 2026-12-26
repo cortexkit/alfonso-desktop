@@ -3,10 +3,13 @@
 
 use std::time::Duration;
 
+use super::recognition::CHECK_COMPUTER;
 use super::{Link, connect_again_after};
 use crate::model::Source;
 
-/// The notice's title, and the status bar's words, before the first answer.
+pub mod outage;
+
+/// The page's title, and the status bar's words, before the first answer.
 pub const CONNECTING: &str = "Connecting to CortexKit";
 /// The same, after a try failed.
 pub const NO_LINK: &str = "No link to CortexKit";
@@ -14,6 +17,8 @@ pub const NO_LINK: &str = "No link to CortexKit";
 pub const THERE_IS_NO_LINK: &str = crate::no_link!();
 /// The same words inside another sentence.
 pub const NO_LINK_REASON: &str = crate::no_link!(reason);
+/// The page's line once a connection that was made has been gone for a while.
+pub const BROKE: &str = "The connection to CortexKit broke, and it hasn't answered since.";
 /// The command list's name for a try the person asks for.
 pub const TRY_COMMAND: &str = "Try connecting to CortexKit now";
 
@@ -27,9 +32,9 @@ pub enum Unlinked<'a> {
 }
 
 /// A window showing the sample fleet, or one that never started a connection,
-/// has no retry notice, even if its link state has a reason for being unavailable.
+/// has no page for it, even if its link state has a reason for being unavailable.
 /// Neither has one where Subconscious answered without recognising this copy
-/// of Alfonso: it runs, so neither the notice, the offer to start its service
+/// of Alfonso: it runs, so neither the retry, the offer to start its service
 /// nor the welcome fits, and that state has a page of its own.
 pub fn unlinked(source: Source, started: bool, link: &Link) -> Option<Unlinked<'_>> {
     if source != Source::Live || !started {
@@ -42,7 +47,7 @@ pub fn unlinked(source: Source, started: bool, link: &Link) -> Option<Unlinked<'
     }
 }
 
-/// What the notice that stands in place of the panes says.
+/// What the page that stands in place of the window says.
 pub struct Notice<'a> {
     /// Its heading: [`CONNECTING`] or [`NO_LINK`].
     pub title: &'static str,
@@ -55,7 +60,7 @@ pub struct Notice<'a> {
     pub doctor: Option<&'static str>,
 }
 
-/// The notice's part about trying again.
+/// The page's part about trying again.
 pub struct Retry {
     /// The sentence saying the app keeps trying by itself.
     pub after: &'static str,
@@ -66,7 +71,7 @@ pub struct Retry {
 }
 
 impl Notice<'static> {
-    /// The notice while an update restarts CortexKit. It offers nothing to
+    /// The page while an update restarts CortexKit. It offers nothing to
     /// press: starting the service by hand would get in the update's way.
     pub fn restarting() -> Self {
         use super::update_restart::{RESTARTING, RESTARTING_REASON};
@@ -80,19 +85,12 @@ impl Notice<'static> {
 }
 
 impl<'a> Unlinked<'a> {
-    /// Whether the notice stands in place of the view shown. A view that
-    /// works without Subconscious's modules (`works_alone`, such as
-    /// Settings) stays.
-    pub fn replaces_view(self, works_alone: bool) -> bool {
-        !works_alone
-    }
-
     /// Whether the person can ask for a try: only after one has failed.
     pub fn offers_try_now(self) -> bool {
         matches!(self, Self::Unavailable(_))
     }
 
-    /// The notice's words, with `trying` saying whether a try is out now.
+    /// The page's words, with `trying` saying whether a try is out now.
     pub fn notice(self, trying: bool) -> Notice<'a> {
         match self {
             Self::Connecting => Notice {
@@ -111,7 +109,7 @@ impl<'a> Unlinked<'a> {
                     label: if trying { "Trying…" } else { "Try now" },
                     disabled: trying,
                 }),
-                doctor: Some(crate::doctor::CALL_DOCTOR),
+                doctor: Some(CHECK_COMPUTER),
             },
         }
     }
@@ -199,8 +197,6 @@ mod tests {
         assert!(unlinked(Source::Live, true, &linked).is_none());
 
         let connecting = unlinked(Source::Live, true, &Link::Connecting).unwrap();
-        assert!(connecting.replaces_view(false));
-        assert!(!connecting.replaces_view(true));
         assert!(!connecting.offers_try_now());
         let notice = connecting.notice(true);
         assert_eq!(notice.title, "Connecting to CortexKit");
@@ -216,7 +212,7 @@ mod tests {
         let notice = failed.notice(false);
         assert_eq!(notice.title, "No link to CortexKit");
         assert_eq!(notice.reason, "The socket could not be opened.");
-        assert_eq!(notice.doctor, Some("Call the doctor"));
+        assert_eq!(notice.doctor, Some("Check this computer"));
         let retry = notice.retry.unwrap();
         assert!(
             retry
@@ -225,7 +221,7 @@ mod tests {
         );
         assert_eq!((retry.label, retry.disabled), ("Try now", false));
         let notice = failed.notice(true);
-        assert_eq!(notice.doctor, Some("Call the doctor"));
+        assert_eq!(notice.doctor, Some("Check this computer"));
         let retry = notice.retry.unwrap();
         assert_eq!((retry.label, retry.disabled), ("Trying…", true));
     }

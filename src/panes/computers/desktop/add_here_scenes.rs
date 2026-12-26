@@ -2,7 +2,7 @@
 //! the page's full width and narrow. Each holds only display facts, and the
 //! lines `ck` would have printed are the made-up ones in `fixtures/`.
 
-use alfonso_core::account_login::{Standing, line};
+use alfonso_core::account_login::{JoinRequest, JoinState, Standing, line};
 use alfonso_core::panes::computers::add_here::Run;
 use alfonso_core::panes::computers::desktop::{Joining, Way};
 use alfonso_core::wire::computers::DeviceEvent;
@@ -61,6 +61,13 @@ scenes! {
     "add-here-other-account" => Scene::OtherAccount,
     "add-here-deleted" => Scene::Deleted,
     "add-here-long" => Scene::Long,
+    "add-here-waiting" => Scene::Saved(JoinState::Waiting, true, false),
+    "add-here-waiting-app-out" => Scene::AskedOutside,
+    "add-here-waiting-held" => Scene::Saved(JoinState::Waiting, false, false),
+    "add-here-approved" => Scene::Saved(JoinState::Approved, false, false),
+    "add-here-unknown" => Scene::Saved(JoinState::Unknown, false, false),
+    "add-here-cancelled" => Scene::Saved(JoinState::Cancelled, false, false),
+    "add-here-waiting-warm" => Scene::Saved(JoinState::Waiting, true, true),
 }
 
 /// The app in its account, whose computers aren't listed yet.
@@ -86,8 +93,13 @@ enum Scene {
     EmailedCodeRefused,
     OtherAccount,
     Deleted,
+    /// This computer asked in a terminal, and the app is in no account.
+    AskedOutside,
     /// Long words wherever a name or the program's own sentence goes.
     Long,
+    /// State of a saved request, whether it has a deadline, and whether the
+    /// window uses the Warm theme.
+    Saved(JoinState, bool, bool),
 }
 
 fn played(output: &str, lines: usize) -> Run {
@@ -160,6 +172,30 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
     let here = match scene {
         Scene::OtherAccount => Standing::In("acct-example-0002".into()),
         Scene::Deleted => Standing::AccountDeleted,
+        Scene::AskedOutside => {
+            let days = 2 * 24 * 60 * 60 * 1000;
+            Standing::Joining(JoinRequest {
+                state: JoinState::Waiting,
+                account_id: ACCOUNT.into(),
+                by_itself_at_ms: Some(s.model.now + days),
+            })
+        }
+        Scene::Saved(state, timed, warm) => {
+            let at = |s| {
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .unwrap()
+                    .timestamp_millis()
+            };
+            s.model.now = at("2026-12-24T12:00:00Z");
+            if warm {
+                s.pick_theme(alfonso_core::appearance::Theme::Warm);
+            }
+            Standing::Joining(JoinRequest {
+                state,
+                account_id: ACCOUNT.into(),
+                by_itself_at_ms: timed.then(|| at("2026-12-27T10:17:00Z")),
+            })
+        }
         _ => Standing::NotIn,
     };
     let window = s.windows.first_id();
@@ -171,7 +207,7 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
         s.panes.computers.account.picture_signed_in_by(Way::Email);
     }
     let joining = match scene {
-        Scene::Deleted => Some(Joining::NotJoined { ended: None }),
+        Scene::Deleted | Scene::AskedOutside => Some(Joining::NotJoined { ended: None }),
         Scene::SignIn => Some(Joining::Choosing),
         Scene::WithSignIn(joining, _) => Some(joining),
         _ => None,

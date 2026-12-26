@@ -9,7 +9,7 @@
 use alfonso_core::panes::backup::jobs::{self, Action};
 use alfonso_core::panes::backup::{delete as deleting, limit as limits};
 use alfonso_core::wire::backup::{
-    self, Deletion, Failure, JobKind, Plan, QuotaAnswer, Started, checked_options,
+    self, Deletion, Failure, JobKind, Plan, QuotaAnswer, RestorePoint, Started, checked_options,
 };
 use alfonso_core::wire::outbox;
 
@@ -43,6 +43,18 @@ impl Deleting {
     /// Whether the deletion went through: engram removed the points.
     pub(crate) fn done(&self) -> bool {
         self.write.as_ref().is_some_and(Writing::done)
+    }
+
+    /// Whether the deletion went through and took `point`.
+    pub(crate) fn took(&self, point: &RestorePoint) -> bool {
+        let named = |plan: &Plan| {
+            plan.delete
+                .iter()
+                .any(|gone| gone.generation == point.generation)
+        };
+        self.done()
+            && self.deletion.computer == point.computer
+            && self.plan.as_ref().is_some_and(named)
     }
 
     /// Whether the deletion is out, waiting for engram and the check.

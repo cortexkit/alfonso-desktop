@@ -9,8 +9,6 @@ use alfonso_core::wire::tool_display::{self, Call, Display, PinView, Read, ToolD
 use alfonso_core::wire::transcript::{self, Message, Part};
 use serde_json::{Value, json};
 
-use crate::chat::call_row;
-
 use super::{
     Body, Tab, active_mut, has_text, hit, letter, opened, rect_of, selected, settle,
     window_for_chat,
@@ -27,48 +25,54 @@ macro_rules! recording {
     };
 }
 
-// Every call in the page, in order, and the title Desktop draws without a
-// provider row template. The extra view pins don't have another call here.
+// Every call in the page, in order, and what its row says without a provider
+// row template: the title, and what stands beside it.
 const CASES: [(&str, &str); 32] = [
-    ("bash-kill-already-finished", "Stop a background command"),
-    ("bash-kill-not-stopped", "Stop a background command"),
-    ("bash-kill-stopped", "Stop a background command"),
-    ("bash-status-exit-0", "Check a background command"),
-    ("bash-status-exit-101", "Check a background command"),
-    ("bash-status-not-found", "Check a background command"),
-    ("bash-status-running", "Check a background command"),
-    ("bash-status-stopped", "Check a background command"),
-    ("bash-watch-exit-0", "Wait for a background command"),
-    ("bash-watch-still-running", "Wait for a background command"),
-    ("bash-watch-timed-out", "Wait for a background command"),
+    (
+        "bash-kill-already-finished",
+        "Stop a background command, ca84",
+    ),
+    ("bash-kill-not-stopped", "Stop a background command, 5eaf"),
+    ("bash-kill-stopped", "Stop a background command, c767"),
+    ("bash-status-exit-0", "Check a background command, 9a5f"),
+    ("bash-status-exit-101", "Check a background command, 9e67"),
+    ("bash-status-not-found", "Check a background command, 0000"),
+    ("bash-status-running", "Check a background command, fefc"),
+    ("bash-status-stopped", "Check a background command, 6f7e"),
+    ("bash-watch-exit-0", "Wait for a background command, 18f0"),
+    (
+        "bash-watch-still-running",
+        "Wait for a background command, 1007",
+    ),
+    (
+        "bash-watch-timed-out",
+        "Wait for a background command, b130",
+    ),
     ("glob-files", "**/*.rs"),
     ("glob-no-files", "**/*.zig"),
-    ("grep-matches", "fn "),
+    ("grep-matches", "fn , src"),
     ("grep-no-matches", "never_present_needle"),
-    ("outline-file", "display.rs"),
+    ("outline-file", "display.rs, src"),
     ("outline-files", "src"),
     ("outline-folder", "src"),
-    ("outline-not-found", "missing.rs"),
-    ("read-failed", "display.rs"),
-    ("read-file", "display.rs"),
+    ("outline-not-found", "missing.rs, src"),
+    ("read-failed", "display.rs, src"),
+    ("read-file", "display.rs, src"),
     ("read-folder", "src"),
-    ("read-issue", "1919"),
-    ("read-lines", "display.rs"),
-    ("read-not-allowed", "notes.txt"),
-    ("read-not-found", "missing.rs"),
-    ("read-one-line", "display.rs"),
-    ("read-picture", "shot.png"),
-    ("read-pull-request", "1966"),
+    ("read-issue", "1919, issue://cortexkit/aft"),
+    ("read-lines", "display.rs, src"),
+    ("read-not-allowed", "notes.txt, /srv/shared"),
+    ("read-not-found", "missing.rs, src"),
+    ("read-one-line", "display.rs, src"),
+    ("read-picture", "shot.png, docs"),
+    ("read-pull-request", "1966, pr://cortexkit/aft"),
     ("search-no-results", "never_present_needle"),
     ("search-results", "retire"),
     ("zoom-symbols", "Read a symbol"),
 ];
 
 fn recorded_calls() -> Vec<(Message, Call)> {
-    let page = transcript::page(recording!("01-page.json")).unwrap();
-    assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-    let calls: Vec<_> = page
-        .messages
+    let calls: Vec<_> = transcript::page_messages(recording!("01-page.json"))
         .into_iter()
         .filter_map(|message| {
             let mut tools = message
@@ -109,15 +113,12 @@ fn recorded_calls() -> Vec<(Message, Call)> {
 struct Replay {
     chat: transcript::Key,
     views: Read,
-    records: Read,
 }
 
 impl Replay {
     fn new() -> Self {
         let page: Value = serde_json::from_slice(recording!("01-page.request.json")).unwrap();
         let mut views: Value = serde_json::from_slice(recording!("02-views.request.json")).unwrap();
-        let mut records: Value =
-            serde_json::from_slice(recording!("03-records.request.json")).unwrap();
         assert_eq!(
             page,
             json!({"method":"session.transcript_page", "params":{"harness":"broca", "limit":100, "session":"alfonso:head"}})
@@ -125,36 +126,24 @@ impl Replay {
         let chat = ("broca".into(), "alfonso:head".into());
         let pins = serde_json::from_value(views["params"]["pins"].clone()).unwrap();
         let view_read = Read::Views(pins, Default::default());
-        let records_read =
-            Read::Records(chat.clone(), CASES.map(|(key, _)| key.to_owned()).to_vec());
         // The producer's request routes views through the chat. Desktop asks
-        // by pin alone and omits the default harness on the records request.
+        // by pin alone.
         let params = views["params"].as_object_mut().unwrap();
         assert_eq!(params.remove("session"), Some(json!("alfonso:head")));
         assert_eq!(params.remove("harness"), Some(json!("broca")));
-        assert_eq!(
-            records["params"].as_object_mut().unwrap().remove("harness"),
-            Some(json!("broca"))
-        );
-        for (read, request) in [(&view_read, views), (&records_read, records)] {
-            let (op, params) = read.request();
-            assert_eq!(request, json!({"method":op.name(), "params":params}));
-        }
+        let (op, params) = view_read.request().unwrap();
+        assert_eq!(views, json!({"method":op.name(), "params":params}));
         Self {
             chat,
             views: view_read,
-            records: records_read,
         }
     }
 
     fn land(&self, display: &mut ToolDisplay) {
-        for (read, reply) in [
-            (&self.views, recording!("02-views.json").as_slice()),
-            (&self.records, recording!("03-records.json").as_slice()),
-        ] {
-            let skipped = display.land_bytes(read, Ok(reply));
-            assert!(skipped.is_empty(), "{read:?}: {skipped:?}");
-        }
+        let skipped = display.land_bytes(&self.views, Ok(recording!("02-views.json")));
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let skipped = display.land_records(&self.chat, recording!("03-records.json"));
+        assert!(skipped.is_empty(), "{skipped:?}");
     }
 }
 
@@ -174,7 +163,7 @@ impl Templates {
             let request: Value =
                 serde_json::from_slice(&std::fs::read(root.join(file)).unwrap()).unwrap();
             let digest = request["params"]["digest"].as_str().unwrap().to_owned();
-            let (op, params) = Read::Template(digest.clone()).request();
+            let (op, params) = Read::Template(digest.clone()).request().unwrap();
             assert_eq!(
                 request,
                 json!({"method":op.name(), "params":params}),
@@ -236,14 +225,6 @@ fn aft_read_side_replays_13_served_pins_and_32_stored_calls() {
         }
     }
     assert_eq!(digests.len(), 18);
-    assert_eq!(
-        display.due(65_000),
-        digests
-            .iter()
-            .cloned()
-            .map(Read::Template)
-            .collect::<Vec<_>>()
-    );
 
     let reply: Value = serde_json::from_slice(recording!("03-records.json")).unwrap();
     assert_eq!(
@@ -326,17 +307,16 @@ fn aft_read_side_draws_the_normal_ui_and_paints_each_evaluated_page_separately()
     let replay = Replay::new();
     let templates = Templates::recorded();
     for ((message, call), (key, title)) in recorded_calls().into_iter().zip(CASES) {
-        let [part] = message.parts.as_slice() else {
-            panic!("one part for {key}")
-        };
-        let row_id = call_row::id(&message.message_id, call_row::of_part(part).unwrap());
+        assert_eq!(message.parts.len(), 1, "one part for {key}");
+        let row_id = crate::chat::served::first_call(&message);
         let row_key = format!("row-{row_id}");
         let mut rt = window_for_chat((1180., 800.), message, &replay.chat.0, &replay.chat.1);
         // A saved chat cannot read a whole message or template absent from
         // the recording. It draws what is already held, without any daemon.
         rt.update(|s, _| {
             let agent = crate::rail::order(&s.model, None)[0].id.clone();
-            s.chats.get_mut(&agent).unwrap().recorded = true;
+            let chat = s.data.chat_of(&agent).unwrap();
+            crate::shown::Shown::apply(&mut s.chats_beside.recorded, |held| held.insert(chat));
         });
         settle(&mut rt, 1);
         let row = rt

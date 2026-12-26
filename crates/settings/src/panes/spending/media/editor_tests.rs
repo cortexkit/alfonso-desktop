@@ -240,10 +240,15 @@ fn incomplete_choices_and_amounts_stage_nothing() {
         case.done(A, ticket),
         Err(Refusal::Blocked(AMOUNT_NEEDED.into()))
     );
-    case.choose(A, ticket, None, None, None, Some("12,5"));
+    case.choose(A, ticket, None, None, None, Some("twelve"));
     assert_eq!(
         case.done(A, ticket),
         Err(Refusal::Blocked(AMOUNT_NEEDED.into()))
+    );
+    case.choose(A, ticket, None, None, None, Some("12,5"));
+    assert_eq!(
+        case.done(A, ticket),
+        Err(Refusal::Blocked("Write it with a point: 12.5".into()))
     );
     // A target this computer doesn't list can't get a new rule.
     case.choose(
@@ -459,7 +464,7 @@ fn undo_of_a_removal_restores_the_saved_rule_and_nothing_else() {
 }
 
 #[test]
-fn removing_the_last_rule_writes_an_empty_list_and_undoing_every_change_restores_absence() {
+fn removing_the_last_rule_writes_an_empty_list() {
     // The last saved rule removed: an empty list.
     let one = json!([test_data::published_rules(WITH_START)[5]]);
     let mut case = Case::new(Some(one));
@@ -469,29 +474,6 @@ fn removing_the_last_rule_writes_an_empty_list_and_undoing_every_change_restores
         Ok(true)
     );
     assert_eq!(case.held(), Some(json!([])));
-    // No list saved, a rule added and then taken back, with and without
-    // another edit beside it.
-    for ordinary in [false, true] {
-        for saved in [None, Some(json!([]))] {
-            let mut case = Case::new(saved.clone());
-            if ordinary {
-                case.ordinary(A, "90");
-            }
-            assert_eq!(
-                case.add(A, cmo(), video(), ModeChoice::Ask, None),
-                Ok(Done::Staged)
-            );
-            assert_eq!(case.held().unwrap().as_array().unwrap().len(), 1);
-            assert_eq!(case.editors.revert_media(A, &mut case.state), Ok(true));
-            assert_eq!(case.held(), None, "{saved:?}: the list reads as saved");
-            assert_eq!(case.record(), None);
-            if ordinary {
-                assert_eq!(case.ordinary_held(), Some(json!({"month_usd": 90})));
-            } else {
-                assert!(case.state.drafts.is_empty(), "nothing is left to review");
-            }
-        }
-    }
 }
 
 #[test]

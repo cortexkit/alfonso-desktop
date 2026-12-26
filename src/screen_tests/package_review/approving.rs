@@ -18,7 +18,6 @@ mod presses;
 mod recovery;
 mod refusals;
 mod remote;
-mod remote_pictures;
 mod results;
 mod updates;
 mod windows;
@@ -455,6 +454,12 @@ fn stand_by(s: &mut App, here: &Here, listed: Vec<Value>) {
     host(s, listed);
     here.install(s);
     s.data.sign_ins_transport_epoch = Some(1);
+    // Without this the window counts as still connecting, and the page for
+    // that takes the whole window two seconds after a test pairs computers.
+    *s.data.link = alfonso_core::wire::Link::Connected {
+        modules: 4,
+        ready: 4,
+    };
     *s.live = Some(crate::source::Live::for_avatar_benchmark(Arc::new(|| {})));
 }
 

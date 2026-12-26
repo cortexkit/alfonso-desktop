@@ -22,7 +22,9 @@ use crate::shown::Shown;
 mod commands;
 mod other_computers;
 mod recovery;
+mod removal;
 mod setup;
+mod tab;
 mod turning_on;
 mod writes;
 
@@ -382,7 +384,7 @@ fn backup_a_damaged_database_is_named_and_its_details_open_on_demand() {
     let pane = pane(&rt);
     rt.update(move |_, tx| tx.focus(pane_key(pane), false));
     settle(&mut rt, 2);
-    for _ in 0..3 {
+    for _ in 0..4 {
         rt.key(KeyEvent {
             key: Key::Tab,
             mods: Mods::default(),
@@ -393,7 +395,7 @@ fn backup_a_damaged_database_is_named_and_its_details_open_on_demand() {
         rt.elements()
             .iter()
             .any(|element| element.focused && element.test_id.as_deref() == Some(TOGGLE)),
-        "Tab goes over Show in folder and Done to the details"
+        "Tab goes over Pause backups, Show in folder and Done to the details"
     );
     rt.key(KeyEvent {
         key: Key::Enter,
@@ -435,11 +437,15 @@ struct Engram {
     /// Whether the restore points go on past the first page, and the code
     /// engram refuses the next one with, if it does.
     older: Arc<Mutex<Option<Option<&'static str>>>>,
+    /// The same for the files in a folder.
+    more_files: Arc<Mutex<Option<Option<&'static str>>>>,
     /// The v5 sample the overview's watch answers; the v1 `overview-watch`
     /// when unset.
     watch: Arc<Mutex<Option<&'static str>>>,
     /// The overview the watch gives instead of a sample.
     overview: Arc<Mutex<Option<Value>>>,
+    /// The v5 sample `backup.computers` answers; `computers` when unset.
+    computers: Arc<Mutex<Option<&'static str>>>,
 }
 
 fn refusal(name: &str) -> CallError {
@@ -463,6 +469,23 @@ fn points_page(second: bool) -> Vec<u8> {
     if second {
         result["items"][0]["generation"] = json!(7);
         result["items"][0]["capturedAt"] = json!(scenes::SAMPLED - 86_400_000);
+        result["items"][0]["deletable"] = json!(true);
+        result["items"][0]["deletableReason"] = Value::Null;
+    } else {
+        result["nextCursor"] = json!("<opaque-cursor>");
+    }
+    serde_json::to_vec(&page).unwrap()
+}
+
+/// The recorded folder as the first of two pages, or one more file on the
+/// second.
+fn files_page(second: bool) -> Vec<u8> {
+    let mut page: Value = serde_json::from_slice(&scenes::v5_reply("browse-children")).unwrap();
+    let result = &mut page["result"];
+    if second {
+        result["items"].as_array_mut().unwrap().truncate(1);
+        result["items"][0]["name"] = json!("one-more.bin");
+        result.as_object_mut().unwrap().remove("nextCursor");
     } else {
         result["nextCursor"] = json!("<opaque-cursor>");
     }
@@ -484,7 +507,9 @@ impl Engram {
                     None => reply("overview-watch"),
                 }),
                 Op::BackupUsage => Ok(reply("usage")),
-                Op::BackupComputers => Ok(scenes::v5_reply("computers")),
+                Op::BackupComputers => Ok(scenes::v5_reply(
+                    engram.computers.lock().unwrap().unwrap_or("computers"),
+                )),
                 Op::BackupHistory => Ok(reply("history")),
                 Op::BackupList if engram.older.lock().unwrap().is_some() => {
                     let next = params.get("cursor").is_some();
@@ -498,6 +523,14 @@ impl Engram {
                     engram.points.lock().unwrap().unwrap_or("restore-points"),
                 )),
                 Op::BackupBrowse if params.get("entry").is_none() => Ok(reply("browse-entries")),
+                Op::BackupBrowse if engram.more_files.lock().unwrap().is_some() => {
+                    let next = params.get("cursor").is_some();
+                    let refusal = engram.more_files.lock().unwrap().flatten();
+                    match refusal.filter(|_| next) {
+                        Some(code) => Err(refused(code)),
+                        None => Ok(files_page(next)),
+                    }
+                }
                 Op::BackupBrowse => Ok(scenes::v5_reply("browse-children")),
                 Op::BackupJobWatch => Ok(reply("job-watch-terminal")),
                 _ => engram.writes.lock().unwrap().remove(0),
@@ -517,6 +550,11 @@ impl Engram {
     /// From now on the overview's watch answers the v5 sample `name`.
     fn watch(&self, name: &'static str) {
         *self.watch.lock().unwrap() = Some(name);
+    }
+
+    /// From now on `backup.computers` answers the v5 sample `name`.
+    fn computers(&self, name: &'static str) {
+        *self.computers.lock().unwrap() = Some(name);
     }
 
     /// From now on the overview's watch gives `overview`.
@@ -756,6 +794,170 @@ fn backup_a_refused_next_page_goes_at_once_over_a_new_link() {
     assert_eq!(next_pages(&engram), 2);
 }
 
+/// An open restore point stands with its rows from the first frame of the
+/// next visit on, while what it holds is read afresh.
+#[test]
+fn an_open_restore_point_stands_when_the_place_is_shown_again() {
+    let engram = Engram::default();
+    let mut rt = live(&engram);
+    rt.update(|s, tx| {
+        let window = tx.window_key();
+        super::open_point(s, window, "00000000000000000000000000000001", 1);
+    });
+    until(&mut rt, |rt| shows(rt, "tree"));
+    rt.update(|s, _| s.show_view_keyed("Flows"));
+    settle(&mut rt, 3);
+    assert!(!shows(&rt, "tree"));
+    rt.update(|s, _| s.show_view_keyed(alfonso_core::panes::backup::TITLE));
+    for frame in 0..4 {
+        rt.frame(0.);
+        assert!(shows(&rt, "tree"), "frame {frame}");
+    }
+    assert_eq!(engram.sent(Op::BackupBrowse).len(), 2, "read afresh, once");
+}
+
+/// The older restore point of the list's second page open, after a backup
+/// had the list read again from its first page.
+fn older_point_open_past_the_first_page(engram: &Engram) -> Runtime<App> {
+    *engram.older.lock().unwrap() = Some(None);
+    let mut rt = live(engram);
+    until(&mut rt, |rt| {
+        (rt.state.data.backup.points.as_ref()).is_some_and(|points| points.len() == 2)
+    });
+    rt.update(|s, tx| {
+        let window = tx.window_key();
+        super::open_point(s, window, "00000000000000000000000000000001", 7);
+    });
+    until(&mut rt, |rt| shows(rt, "tree"));
+    rt.update(|s, _| {
+        use crate::source::backup::{Event, deliver_for_test};
+        let mut overview = s.data.backup.overview.clone().unwrap();
+        overview.used_bytes = Some(overview.used_bytes.unwrap_or_default() + 1);
+        deliver_for_test(s, Event::Overview(overview));
+    });
+    until(&mut rt, |rt| {
+        (rt.state.data.backup.points.as_ref()).is_some_and(|points| points.len() == 1)
+    });
+    settle(&mut rt, 3);
+    rt
+}
+
+/// An older restore point left open keeps its name and what it offers while
+/// a finished backup starts the list over.
+#[test]
+fn backup_an_open_older_point_stands_while_the_list_starts_over() {
+    let engram = Engram::default();
+    let mut rt = older_point_open_past_the_first_page(&engram);
+    assert_shows(&rt, &["Yesterday 08:00", "tree"]);
+    assert_boxes(&rt, &["button:export"]);
+    let at = boxed(&rt, "button:restore:0").unwrap();
+    click(&mut rt, at);
+    until(&mut rt, |rt| boxed(rt, "button:restore").is_some());
+    engram.answer(Ok(reply("restore-start")));
+    for _ in 0..20 {
+        rt.frame(1. / 30.);
+    }
+    let at = boxed(&rt, "button:restore").unwrap();
+    click(&mut rt, at);
+    until(&mut rt, |rt| boxed(rt, "job").is_some());
+    assert_eq!(engram.sent(Op::BackupRestoreStart)[0]["generation"], 7);
+}
+
+/// The recorded restore point open at its top, in the place.
+fn point_open(engram: &Engram) -> Runtime<App> {
+    let mut rt = live(engram);
+    rt.update(|s, tx| {
+        let window = tx.window_key();
+        super::open_point(s, window, "00000000000000000000000000000001", 1);
+    });
+    until(&mut rt, |rt| shows(rt, "tree"));
+    rt
+}
+
+/// Opens the first folder in sight.
+fn into_folder(rt: &mut Runtime<App>) {
+    rt.update(|s, tx| super::open_row(s, tx.window_key(), 0));
+    settle(rt, 3);
+}
+
+fn out_again(rt: &mut Runtime<App>) {
+    rt.update(|s, tx| assert!(super::back(s, tx.window_key())));
+    settle(rt, 3);
+}
+
+/// The folder's own reads, from its start and past its first page.
+fn folder_reads(engram: &Engram) -> (usize, usize) {
+    let mut sent = engram.sent(Op::BackupBrowse);
+    sent.retain(|params| params.get("entry").is_some());
+    let past = sent
+        .iter()
+        .filter(|params| params.get("cursor").is_some())
+        .count();
+    (sent.len() - past, past)
+}
+
+fn listing_again(rt: &Runtime<App>) -> Option<[f32; 4]> {
+    rect_of(rt, &format!("backup-{}-listing-again", pane(rt)))
+}
+
+/// A folder that couldn't be read isn't asked for at every poll. It is when
+/// the person opens it once more, or presses Try again beside the reason.
+#[test]
+fn a_folder_that_couldnt_be_read_is_read_when_it_opens_again_and_on_try_again() {
+    let engram = Engram::default();
+    let mut rt = point_open(&engram);
+    engram.refuses.lock().unwrap().push(Op::BackupBrowse);
+    into_folder(&mut rt);
+    until(&mut rt, |rt| listing_again(rt).is_some());
+    settle(&mut rt, 10);
+    assert_eq!(folder_reads(&engram), (1, 0), "asked again by itself");
+    out_again(&mut rt);
+    into_folder(&mut rt);
+    assert_eq!(folder_reads(&engram), (2, 0), "opening it read nothing");
+
+    until(&mut rt, |rt| listing_again(rt).is_some());
+    engram.refuses.lock().unwrap().clear();
+    let at = listing_again(&rt).unwrap();
+    click(&mut rt, at);
+    until(&mut rt, |rt| shows(rt, "data.bin"));
+    assert_eq!(folder_reads(&engram).0, 3);
+    assert!(listing_again(&rt).is_none());
+}
+
+/// Where a later page fails, the files read before it stand and reading goes
+/// on from there. A list that changed meanwhile is read from its start, as
+/// its words say.
+#[test]
+fn a_folder_goes_on_after_a_page_that_couldnt_be_read() {
+    let engram = Engram::default();
+    let mut rt = point_open(&engram);
+    *engram.more_files.lock().unwrap() = Some(Some("store_error"));
+    into_folder(&mut rt);
+    until(&mut rt, |rt| listing_again(rt).is_some());
+    settle(&mut rt, 5);
+    assert_eq!(folder_reads(&engram), (1, 1));
+    assert!(shows(&rt, "data.bin"));
+    *engram.more_files.lock().unwrap() = Some(None);
+    let at = listing_again(&rt).unwrap();
+    click(&mut rt, at);
+    until(&mut rt, |rt| shows(rt, "one-more.bin"));
+    assert!(shows(&rt, "data.bin"));
+    assert_eq!(folder_reads(&engram), (1, 2));
+
+    let engram = Engram::default();
+    let mut rt = point_open(&engram);
+    *engram.more_files.lock().unwrap() = Some(Some("invalid_cursor"));
+    into_folder(&mut rt);
+    let changed = "The list changed while it was being read. Open it again to read it afresh.";
+    until(&mut rt, |rt| shows(rt, changed));
+    *engram.more_files.lock().unwrap() = Some(None);
+    out_again(&mut rt);
+    into_folder(&mut rt);
+    until(&mut rt, |rt| shows(rt, "one-more.bin"));
+    assert_eq!(folder_reads(&engram), (2, 2), "it wasn't read afresh");
+    assert!(!shows(&rt, changed));
+}
+
 #[test]
 fn backup_keys_open_a_point_a_folder_and_go_back() {
     let engram = Engram::default();
@@ -920,6 +1122,36 @@ fn backup_restore_starts_once_and_the_job_line_follows_it_to_its_end() {
     let close = boxed(&rt, "button:dismiss").unwrap();
     click(&mut rt, close);
     until(&mut rt, |rt| boxed(rt, "job").is_none());
+}
+
+/// An ended restore keeps its line and its folder on the page until it is put
+/// away. The same part's folder is offered again, and another part can go into
+/// the same folder: that dialog stays, and its own press starts its restore.
+#[test]
+fn backup_a_second_restore_into_the_ended_ones_folder_is_sent_too() {
+    let engram = Engram::default();
+    let mut rt = dialog_open(&engram);
+    engram.answer(Ok(reply("restore-start")));
+    let at = boxed(&rt, "button:restore").unwrap();
+    click(&mut rt, at);
+    until(&mut rt, |rt| shows(rt, "Restore cancelled"));
+    let ended = rt.state.data.backup.job.as_ref().unwrap().folder.clone();
+
+    let pane = pane(&rt);
+    rt.update(move |s, tx| super::dialog::open(s, pane, 0, tx));
+    // Far enough apart that the second press is no double click.
+    for _ in 0..20 {
+        rt.frame(1. / 30.);
+    }
+    let at = boxed(&rt, "button:restore").expect("the dialog stays open");
+    assert_eq!(engram.sent(Op::BackupRestoreStart).len(), 1);
+    engram.answer(Ok(reply("restore-start")));
+    click(&mut rt, at);
+    until(&mut rt, |rt| boxed(rt, "button:restore").is_none());
+    let sent = engram.sent(Op::BackupRestoreStart);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["targetRoot"].as_str(), ended.as_deref());
+    assert_ne!(sent[0]["requestKey"], sent[1]["requestKey"]);
 }
 
 #[test]

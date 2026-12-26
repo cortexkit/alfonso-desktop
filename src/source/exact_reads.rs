@@ -1,32 +1,24 @@
 //! Full messages are read on demand when a step opens, never on a frame tick.
 
 use alfonso_core::step_log::{ExactRead, ExactRequest};
-use alfonso_core::wire::transcript::{self, Key};
+use alfonso_core::wire::quick_chat::listed_session;
+use alfonso_core::wire::transcript::{self, Key, Readable};
 
+use super::chat_messages::Around;
 use super::{Data, Live};
 
-fn due(data: &Data, key: &Key, id: &str) -> Option<Result<ExactRequest, String>> {
-    let chat = data.transcripts.of(key)?;
-    // An older page arriving since the last draw may have moved this row.
-    let message = chat
-        .messages
-        .iter()
-        .find(|message| message.message_id == id)?;
-    data.exact_steps
-        .request(key, message, data.transcripts.readable_of(key))
+fn due(data: &Data, key: &Key, around: &Around, id: &str) -> Option<ExactRequest> {
+    let message = data.peek_messages(key, around.as_deref())?.message(id)?;
+    let readable = match data.chat_list_is_forbidden(key) {
+        true => Readable::NotReadable,
+        false => Readable::Ready,
+    };
+    data.exact_steps.request(key, message, Some(readable))
 }
 
-pub(crate) fn read(live: Option<&Live>, data: &mut Data, key: &Key, id: &str) {
-    let Some(request) = due(data, key, id) else {
+pub(crate) fn read(live: Option<&Live>, data: &mut Data, (key, around): (&Key, &Around), id: &str) {
+    let Some(request) = due(data, key, around, id) else {
         return;
-    };
-    let request = match request {
-        Ok(request) => request,
-        Err(reason) => {
-            data.exact_steps
-                .set(key.clone(), id.into(), ExactRead::Answer(Err(reason)));
-            return;
-        }
     };
     let Some(live) = live.filter(|live| live.here_conn().is_some()) else {
         data.exact_steps
@@ -44,21 +36,23 @@ pub(crate) fn read(live: Option<&Live>, data: &mut Data, key: &Key, id: &str) {
         .set(key.clone(), id.clone(), ExactRead::Reading);
     let conn = reached.conn.clone();
     let call = live.runtime.spawn(async move {
-        transcript::fetch_exact(&conn, &request.key, request.ordinal, &request.message_id).await
+        let (ordinal, id) = (request.ordinal, &request.message_id);
+        transcript::fetch_exact_sized(&conn, &request.key, ordinal, id).await
     });
     let read = call.abort_handle();
     let (out, guard) = (live.out.clone(), reached.clone());
     live.spawn_reached(data, &reached, async move {
         let answer = call.await;
         out.change(move |data| {
-            if guard.current(data)
-                && !data.transcripts.is_not_readable(&key)
-                && matches!(data.exact_steps.of(&key, &id), Some(ExactRead::Reading))
-            {
+            let waits = matches!(data.exact_steps.of(&key, &id), Some(ExactRead::Reading));
+            if waits && !guard.current(data) && listed_session(&key) != key.1 {
+                // The quick session stopped being the only one listed with its
+                // id while this was read. The step can be asked for again.
+                data.exact_steps.set(key, id, ExactRead::stopped());
+            } else if waits && guard.current(data) && !data.chat_refused(&key) {
                 match answer {
                     Ok(result) => data.apply_chat_read(&key, result, |data, result| {
-                        data.exact_steps
-                            .set(key.clone(), id, ExactRead::answered(result));
+                        data.exact_steps.land(key.clone(), id, result);
                     }),
                     Err(_) => data.exact_steps.set(key, id, ExactRead::stopped()),
                 }
@@ -71,25 +65,43 @@ pub(crate) fn read(live: Option<&Live>, data: &mut Data, key: &Key, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alfonso_chat::list::sample::Sample;
     use alfonso_core::wire::Link;
-    use alfonso_core::wire::transcript::{ExactMessage, Readable, Transcript};
+    use alfonso_core::wire::transcript::ExactMessage;
 
     #[test]
     fn opened_call_is_asked_once_until_it_fails() {
         let mut data = Data::new(Link::Connecting);
         let key = ("pi".into(), "home".into());
         let id = "m1";
-        let message = serde_json::from_value(serde_json::json!({
-            "messageId": id, "ordinal": 7, "role": "assistant",
-            "parts": [{"type": "tool", "tool": "read", "arguments": "{}"}],
-        }))
-        .unwrap();
-        let mut chat = Transcript::default();
-        chat.messages = vec![message];
-        chat.readable = Readable::Ready;
-        data.transcripts.hold_for_test(key.clone(), chat);
+        let row = |ordinal: Option<u64>| {
+            let mut row = serde_json::json!({
+                "messageId": id, "role": "assistant",
+                "parts": [{"type": "tool", "tool": "read", "arguments": "{}"}],
+            });
+            if let Some(ordinal) = ordinal {
+                row["ordinal"] = ordinal.into();
+            }
+            row
+        };
+        let before = serde_json::json!({
+            "messageId": "m0", "ordinal": 6, "role": "user",
+            "parts": [{"type": "text", "text": "Read it."}],
+        });
+        let mut sample = Sample::of_page(&serde_json::json!({"messages": [before]}));
+        data.hold_chat_list(&key, &sample);
+        data.hear_chat_list(&key, &sample.writes(&row(None)));
+        data.tell_chat(&key, &None);
+        assert!(data.messages(&key, None).unwrap().message(id).is_some());
+        assert!(
+            due(&data, &key, &None, id).is_none(),
+            "a step that isn't stored has no number to be asked for by"
+        );
+        data.hear_chat_list(&key, &sample.stores(&[row(Some(7))]));
+        data.tell_chat(&key, &None);
 
-        let request = due(&data, &key, id).unwrap().unwrap();
+        let due = |data: &Data| due(data, &key, &None, id);
+        let request = due(&data).unwrap();
         assert_eq!(
             (request.key, request.message_id, request.ordinal),
             (key.clone(), id.into(), 7)
@@ -97,23 +109,25 @@ mod tests {
         data.exact_steps
             .set(key.clone(), id.into(), ExactRead::Reading);
         assert!(
-            due(&data, &key, id).is_none(),
+            due(&data).is_none(),
             "an in-flight read was requested again"
         );
 
         let whole = ExactMessage {
-            message: data.transcripts.of(&key).unwrap().messages[0].clone(),
+            message: data
+                .messages(&key, None)
+                .unwrap()
+                .message(id)
+                .unwrap()
+                .clone(),
             unavailable: None,
         };
         data.exact_steps
             .set(key.clone(), id.into(), ExactRead::answered(Ok(whole)));
-        assert!(
-            due(&data, &key, id).is_none(),
-            "a complete read was requested again"
-        );
+        assert!(due(&data).is_none(), "a complete read was requested again");
 
         data.exact_steps
             .set(key.clone(), id.into(), ExactRead::stopped());
-        assert!(matches!(due(&data, &key, id), Some(Ok(_))));
+        assert!(due(&data).is_some());
     }
 }

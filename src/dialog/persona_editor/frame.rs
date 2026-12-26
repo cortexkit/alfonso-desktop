@@ -118,7 +118,7 @@ fn cancel(s: &App) -> FootAction {
         action::button(&s.palette, CANCEL, Weight::Plain, Size::Form, true)
             .key(CANCEL_KEY)
             .press_on_return()
-            .on_press(crate::dialog::close),
+            .on_press(crate::dialog::close_pressed),
         width,
     )
 }

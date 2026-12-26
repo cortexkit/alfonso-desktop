@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::plan::{Facts, Keep, Placement, Plan};
 use crate::wire::artifacts::{Artifacts, Listing, Row, Subject, join_rows, kind_of};
@@ -12,7 +13,7 @@ mod tests;
 
 /// A list as it shows: its rows, and how far they are known.
 pub struct Joined<'a> {
-    pub rows: Cow<'a, [Row]>,
+    pub rows: Cow<'a, [Arc<Row>]>,
     /// Some list behind it has answered, so its rows can show.
     pub read: bool,
     /// Why the first list behind it whose latest read failed did: this
@@ -115,7 +116,7 @@ pub fn join<'a>(
 /// `rows` with each review of an artifact in place of that artifact's own
 /// row, as one list's rows already are: the artifact's row leaves, and the
 /// review takes its record when it came without one.
-fn reviews_in_place(mut rows: Vec<Row>) -> Vec<Row> {
+fn reviews_in_place(mut rows: Vec<Arc<Row>>) -> Vec<Arc<Row>> {
     let reviewed: HashSet<String> = rows
         .iter()
         .filter_map(|row| match &row.review.as_ref()?.subject {
@@ -127,10 +128,10 @@ fn reviews_in_place(mut rows: Vec<Row>) -> Vec<Row> {
         return rows;
     }
     let mut records = HashMap::new();
-    rows.retain_mut(|row| {
+    rows.retain(|row| {
         let own = row.review.is_none() && reviewed.contains(&row.id);
-        if own && let Some(record) = row.artifact.take() {
-            records.insert(row.id.clone(), record);
+        if own && let Some(record) = &row.artifact {
+            records.insert(row.id.clone(), record.clone());
         }
         !own
     });
@@ -142,6 +143,7 @@ fn reviews_in_place(mut rows: Vec<Row>) -> Vec<Row> {
         if row.artifact.is_none()
             && let Some(record) = records.remove(artifact)
         {
+            let row = Arc::make_mut(row);
             row.kind = kind_of(&record);
             row.artifact = Some(record);
         }

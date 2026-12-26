@@ -3,12 +3,19 @@
 //! window's poll step asks for the next page of exactly the lists noted: a
 //! draw may only read the app, so it cannot start the read itself.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
+use alfonso_core::wire::details::List;
 use rune::El;
 use serde_json::Value;
 
-use crate::source::agent_reads::Page;
+use crate::chat::subject::Subject;
+use crate::shown::ShownBy;
+use crate::source::agent_reads::{self, Page};
 use crate::state::{App, InWindow, Which};
 use crate::views::{Component, NodeView as _};
 
@@ -83,6 +90,48 @@ pub(super) fn watch(
             }
         }
     })
+}
+
+/// Lets go of the older pages of the lists nothing has drawn from for a while.
+pub(crate) fn let_go_unshown(s: &mut App) -> bool {
+    let some = ShownBy::peek(&s.data.details)
+        .older_lists()
+        .next()
+        .is_some();
+    some && {
+        let drawn = drawn_from(s);
+        agent_reads::let_go_unshown(&mut s.data, &drawn)
+    }
+}
+
+/// The lists some window draws from. A page behind a quick session counts:
+/// Back shows it as it was.
+fn drawn_from(s: &App) -> HashSet<(String, List)> {
+    let mut lists = HashSet::new();
+    for window in s.windows.ids() {
+        let root = &s.view_of(window).root;
+        for (pane, component) in s.shown_panes(window) {
+            let list = match component {
+                // The Shells pane names each command by the work it ran for.
+                Component::Work | Component::Shells => List::Work,
+                Component::Asks if s.windows.get(window).panes.asks.showing_closed(pane) => {
+                    List::ClosedAsks
+                }
+                _ => continue,
+            };
+            if let Some((_, agent)) = root.pane_subject(pane) {
+                lists.insert((agent.to_owned(), list));
+            }
+        }
+    }
+    // A chat's card about an ask from before its messages takes the question
+    // from this list.
+    let chats = s.chats_in_sight().into_iter();
+    lists.extend(chats.filter_map(|(subject, _)| match subject {
+        Subject::Alfonso(agent) => Some((agent, List::ClosedAsks)),
+        _ => None,
+    }));
+    lists
 }
 
 /// Only the active tab of a pane can ask for more, and only for what it shows

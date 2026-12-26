@@ -11,7 +11,9 @@ use alfonso_core::wire::saved_reset::{self, ResetFiles, ResetRequest, Target};
 use super::Live;
 use crate::state::App;
 
+mod there;
 mod toggle_flow;
+pub(crate) use there::{Pressed, toggle_there, uninstall_there};
 pub(crate) use toggle_flow::toggle;
 
 pub(crate) fn reset_files(config: &Path) -> ResetFiles {

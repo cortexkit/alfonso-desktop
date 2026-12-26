@@ -508,3 +508,37 @@ fn a_receipt_for_one_fleet_changes_nothing_shown_of_another() {
         Some(&in_fleet(FLEET_B, 3, false))
     );
 }
+
+/// A new link and a read that failed leave the switch drawn as it was, with
+/// nothing to base a change on. A read or an answer that left the value
+/// unknown takes it away.
+#[test]
+fn a_switch_read_again_stays_drawn_until_something_is_known_of_it() {
+    let link = route(1, 1);
+    let new = route(2, 2);
+    let (mut state, _) = showing(&at(8, true), &link);
+    assert_eq!(state.drawn(), Some(&at(8, true)));
+    assert_eq!(state.token(&new), None);
+    assert_eq!(state.drawn(), Some(&at(8, true)), "over a new link");
+    let issue = state.issue();
+    state.read_failed(issue);
+    assert_eq!(state.token(&link), None);
+    assert_eq!(state.drawn(), Some(&at(8, true)), "after a failed read");
+    let issue = state.issue();
+    state.read_failed(issue);
+    assert_eq!(state.drawn(), Some(&at(8, true)), "after another");
+    read(&mut state, &new, Some(&at(8, true)));
+    assert_eq!(state.drawn(), Some(&at(8, true)));
+
+    let mut unread = state.clone();
+    read(&mut unread, &new, None);
+    assert_eq!(unread.drawn(), None, "a read without the switch");
+    let mut refused = state.clone();
+    refused.failed();
+    assert_eq!(refused.drawn(), None, "no read can confirm it any more");
+    let mut conflict = state.clone();
+    read(&mut conflict, &new, Some(&at(8, false)));
+    assert_eq!(conflict.drawn(), None, "two values at one position");
+    state.receipt(&at(9, false));
+    assert_eq!(state.drawn(), None, "a change moved it");
+}

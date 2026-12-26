@@ -23,8 +23,8 @@ impl Archive {
     fn sample(self, stem: &str) -> (Value, Reply) {
         assert!(stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
         let archive = match self {
-            Self::QuickSessions => "quick-sessions-v1.3",
-            Self::Personas => "session-personas-v1",
+            Self::QuickSessions => "quick-sessions-v1.4",
+            Self::Personas => "session-personas-v1.3",
             Self::ChatV1 => "phone-reader-quick-session-v1",
             Self::ChatV2 => "phone-reader-quick-session-v2",
             Self::NotDelivered => "phone-reader-send-not-delivered-v1",
@@ -154,25 +154,6 @@ impl Replay {
             .entry(asked(method(request), &request["params"]))
             .or_default()
             .push_back(reply);
-    }
-
-    pub(super) fn queue_watch(&mut self, archive: Archive, samples: &[&str]) -> Value {
-        let mut frames = samples.iter().map(|sample| archive.sample(sample));
-        let (request, opening) = frames.next().expect("a recorded opening frame");
-        assert!(!opening.error);
-        let stream = std::iter::once(opening.body).chain(frames.map(|(next, frame)| {
-            assert_eq!(
-                next, request,
-                "frames in one subscription share their request"
-            );
-            assert!(!frame.error);
-            frame.body
-        }));
-        self.watches
-            .entry(method(&request).to_owned())
-            .or_default()
-            .push_back(stream.collect());
-        request
     }
 
     /// Queues `body` as the next answer to `method`, and `frames` as the next

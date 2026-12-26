@@ -112,14 +112,15 @@ fn copy(
             s.panes.computers.account.open_with_code(result.is_ok(), tx);
         } else {
             s.panes.computers.account.code_copied(result.is_ok());
+            let clock = crate::shared_clock::now(s, tx);
             let until = result
                 .is_ok()
-                .then(|| tx.clock() + COPY_FEEDBACK.as_secs_f64());
+                .then(|| clock.seconds() + COPY_FEEDBACK.as_secs_f64());
             if s.panes.computers.desktop.copied_until != until {
                 s.panes.computers.desktop.copied_until = until;
             }
             if let Some(until) = until {
-                tx.wake_at(until);
+                tx.wake_at(clock.wake(until));
             }
         }
     });

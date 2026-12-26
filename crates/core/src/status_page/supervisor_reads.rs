@@ -1,61 +1,19 @@
-//! Daemon control requests and reply decoders for the status page.
+//! The filters a log read sends, and reply decoders, for the status page.
 
 use std::cmp::Reverse;
 
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 use subc_control::{
-    ChildMemoryKind, ClientControlRequest, LiveSpawn, ResourceBound, SpawnCursor,
-    SupervisorDaemonProvenance, SupervisorEntry, SupervisorLogOptions, SupervisorModuleProvenance,
-    SupervisorProcessRole, TerminalDisposition, TerminalExitKind, TreeSource,
+    ChildMemoryKind, LiveSpawn, ResourceBound, SpawnCursor, SupervisorDaemonProvenance,
+    SupervisorEntry, SupervisorLogOptions, SupervisorModuleProvenance, SupervisorProcessRole,
+    TerminalDisposition, TerminalExitKind, TreeSource,
 };
 use subc_protocol::session::HealthStatus;
 
-use crate::status_page::{
-    demand::ReadRequest,
-    log_buffer::{LogLine, LogPage, LogRequest, LogSource},
-};
+use crate::status_page::log_buffer::{LogLine, LogPage, LogRequest, LogSource};
 
 pub const PROCESS_LIMIT: usize = 256;
-
-/// Window and delivery tags are local; only the question goes to the daemon.
-pub fn control_request(request: ReadRequest) -> Result<ClientControlRequest, String> {
-    Ok(match request {
-        ReadRequest::List => ClientControlRequest::SupervisorList {},
-        ReadRequest::Describe => ClientControlRequest::ServerDescribe {},
-        ReadRequest::SpawnSnapshot => ClientControlRequest::SupervisorSpawnSnapshot {},
-        ReadRequest::Provenance => ClientControlRequest::SupervisorProvenance { module_id: None },
-        ReadRequest::HealthProbe(module_id) => {
-            ClientControlRequest::SupervisorHealthProbe { module_id }
-        }
-        ReadRequest::Terminals(module_id) => {
-            ClientControlRequest::SupervisorTerminals { module_id }
-        }
-        ReadRequest::Processes(module_id) => {
-            ClientControlRequest::SupervisorProcesses { module_id }
-        }
-        ReadRequest::Logs {
-            request,
-            before,
-            limit,
-        } => {
-            let (module_id, options) = log_options(request, Some(limit))?;
-            ClientControlRequest::SupervisorLogs {
-                module_id,
-                options,
-                before,
-            }
-        }
-    })
-}
-
-pub fn log_watch_request(
-    request: LogRequest,
-    limit: Option<u32>,
-) -> Result<ClientControlRequest, String> {
-    let (module_id, options) = log_options(request, limit)?;
-    Ok(ClientControlRequest::SupervisorLogsSubscribe { module_id, options })
-}
 
 /// The module and filters a log read or watch sends, for daemon client calls
 /// that take them as arguments rather than as a whole request.
@@ -561,6 +519,7 @@ pub fn decode_log_event(bytes: &[u8]) -> Result<Option<LogEvent>, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use subc_control::ClientControlRequest;
 
     fn sample(tag: &str) -> Value {
         include_str!("../../../../fixtures/supervisor-reads-v1/samples.jsonl")
@@ -606,49 +565,27 @@ mod tests {
     }
 
     #[test]
-    fn status_reads_encode_as_the_daemons_typed_control_requests() {
-        for (request, tag) in [
-            (ReadRequest::List, "list"),
-            (ReadRequest::Describe, "describe"),
-            (ReadRequest::SpawnSnapshot, "spawn_snapshot"),
-            (
-                ReadRequest::HealthProbe("reed-vault".into()),
-                "health_probe",
-            ),
-            (
-                ReadRequest::Terminals("reed-clean".into()),
-                "terminals_clean",
-            ),
-            (
-                ReadRequest::Processes("reed-reader".into()),
-                "processes_running",
-            ),
-            (
-                ReadRequest::Logs {
-                    request: filter(),
-                    before: sample("logs_filtered_cut")["body"]["before"]
-                        .as_str()
-                        .map(str::to_owned),
-                    limit: 1,
-                },
-                "logs_before",
-            ),
-        ] {
-            assert_eq!(
-                serde_json::to_value(control_request(request).unwrap()).unwrap(),
-                sample(tag)["request"],
-                "{tag}"
-            );
-        }
-        // The sample narrows to one module; the page reads the whole fleet.
-        let mut expected = sample("provenance")["request"].clone();
-        expected.as_object_mut().unwrap().remove("module_id");
+    fn a_log_read_and_its_watch_ask_for_the_module_and_the_filters() {
+        let before = sample("logs_filtered_cut")["body"]["before"]
+            .as_str()
+            .map(str::to_owned);
+        let (module_id, options) = log_options(filter(), Some(1)).unwrap();
+        let read = ClientControlRequest::SupervisorLogs {
+            module_id,
+            options,
+            before,
+        };
         assert_eq!(
-            serde_json::to_value(control_request(ReadRequest::Provenance).unwrap()).unwrap(),
-            expected
+            serde_json::to_value(read).unwrap(),
+            sample("logs_before")["request"]
         );
+        let (module_id, options) = log_options(filter(), Some(2)).unwrap();
         assert_eq!(
-            serde_json::to_value(log_watch_request(filter(), Some(2)).unwrap()).unwrap(),
+            serde_json::to_value(ClientControlRequest::SupervisorLogsSubscribe {
+                module_id,
+                options
+            })
+            .unwrap(),
             sample("logs_subscribe_snapshot")["request"]
         );
     }

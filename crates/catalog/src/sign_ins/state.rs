@@ -53,6 +53,8 @@ pub enum WriteBody {
 pub enum WriteKind {
     Operator,
     Remove,
+    /// Keeping a key on this computer alone, or letting it sync again.
+    Mark,
     Start,
     Complete,
     Cancel,
@@ -193,7 +195,12 @@ impl State {
         self.done.get(id).map_or(&[], Vec::as_slice)
     }
 
+    /// The line under the row `id`: why its last change wasn't made, or that
+    /// the vault waits for the person while its change is on its way.
     pub fn row_notice(&self, id: &str) -> Option<&str> {
+        if self.actions.waits_for_person(id) {
+            return Some(crate::panes::computer_check::WAITING);
+        }
         self.row_notice.get(id).map(|s| s.as_ref())
     }
 

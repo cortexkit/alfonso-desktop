@@ -18,6 +18,7 @@ use std::borrow::Cow;
 
 use serde_json::{Map, Value};
 
+use crate::paths::{self, Root};
 use crate::resumed;
 use crate::summed::{self, Words, WorkKind};
 use crate::tool_label::view_key;
@@ -100,7 +101,8 @@ fn reads_on(input: &Input) -> bool {
     input.get("code").is_none() && input.get("run_id").is_some()
 }
 
-/// A path with the person's home folder written `~`.
+/// A path with the person's home folder written `~`, whichever system the path
+/// is from.
 pub fn home(path: &str) -> String {
     for root in ["/Users/", "/home/"] {
         if let Some(rest) = path.strip_prefix(root)
@@ -109,22 +111,36 @@ pub fn home(path: &str) -> String {
             return format!("~/{inside}");
         }
     }
+    // `C:\Users\ada\…`
+    if paths::root(path) == Some(Root::Drive) {
+        let (drive, inside) = path.split_at(3);
+        let mut parts = inside.splitn(3, ['/', '\\']);
+        if parts
+            .next()
+            .is_some_and(|users| users.eq_ignore_ascii_case("Users"))
+            && parts.next().is_some_and(|name| !name.is_empty())
+            && let Some(inside) = parts.next()
+        {
+            return format!("~{}{inside}", &drive[2..]);
+        }
+    }
     path.to_string()
 }
 
 fn file_name(path: &str) -> String {
-    home(path)
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_string()
+    paths::name(path).to_string()
 }
 
+/// The folder a file is in, with the person's home folder written `~`.
 fn folder(path: &str) -> String {
-    let path = home(path);
-    match path.rsplit_once('/') {
-        Some((folder, _)) => folder.to_string(),
-        None => String::new(),
+    let (Some(folder), name) = paths::split(path) else {
+        return String::new();
+    };
+    // The home folder itself is only known by what lies in it.
+    let shown = home(path);
+    match shown[..shown.len() - name.len()].strip_suffix(['/', '\\']) {
+        Some(shown) if shown.starts_with('~') => shown.to_string(),
+        _ => folder.to_string(),
     }
 }
 
@@ -235,9 +251,10 @@ fn patch(files: &[String]) -> Row {
         [only] => file(Sign::Pencil, only),
         several => {
             let folders: Vec<String> = several.iter().map(|path| folder(path)).collect();
-            let mut shared: Vec<&str> = folders[0].split('/').collect();
+            let separators = paths::separators(&several[0]);
+            let mut shared: Vec<&str> = folders[0].split(separators).collect();
             for other in &folders[1..] {
-                let parts: Vec<&str> = other.split('/').collect();
+                let parts: Vec<&str> = other.split(separators).collect();
                 let same = shared
                     .iter()
                     .zip(&parts)
@@ -245,8 +262,10 @@ fn patch(files: &[String]) -> Row {
                     .count();
                 shared.truncate(same);
             }
+            // Joined as the first path writes it.
+            let between = folders[0].matches(separators).next().unwrap_or("/");
             let mut row = Row::new(Sign::Pencil, count(several.len(), "file", "files"))
-                .subtitle(shared.join("/"));
+                .subtitle(shared.join(between));
             row.cut_middle = true;
             row
         }
@@ -939,7 +958,7 @@ impl KindRule {
 /// Which of the settings' kinds a call of `tool` with `input` is: the
 /// first table rule whose tool matches and whose condition holds, or
 /// Other tools when no rule matches.
-pub(super) fn kind(tool: &str, input: &Input) -> Kind {
+pub(crate) fn kind(tool: &str, input: &Input) -> Kind {
     let tool = view_key(tool);
     KIND_RULES
         .iter()
@@ -1106,10 +1125,11 @@ fn called(tool: &str) -> String {
     format!("Called {tool}")
 }
 
-/// Whether [`doing`] can only name the tool, because this list doesn't know
-/// it: "Calling lookup".
+/// Whether [`doing`] can only name the tool: because this list doesn't know it
+/// ("Calling lookup"), or because what the call is about isn't known yet, and
+/// its row is titled with the tool's name ("bash", "Reading read").
 pub fn only_names(tool: &str, row: &Row, sum: &Sum) -> bool {
-    row.working.is_none() && sum.verb == called(tool)
+    row.working.is_none() && (row.title == tool || sum.verb == called(tool))
 }
 
 pub fn doing(tool: &str, row: &Row, sum: &Sum) -> String {
@@ -1216,6 +1236,50 @@ mod tests {
             Some("/Users/ada/Work/app/src/layout.rs")
         );
         assert_eq!(doing("read", &row, &sum), "Reading layout.rs");
+    }
+
+    /// A Fonso on Windows names its files as Windows does, and its chat may be
+    /// read on any other computer.
+    #[test]
+    fn a_file_from_windows_is_named_as_one_from_a_mac_is() {
+        for (path, name, folder) in [
+            (
+                r"C:\Users\ada\Work\app\src\layout.rs",
+                "layout.rs",
+                r"~\Work\app\src",
+            ),
+            ("C:/Users/ada/Work/app/layout.rs", "layout.rs", "~/Work/app"),
+            (r"C:\Users\ada\notes.md", "notes.md", "~"),
+            (r"D:\Work\app\layout.rs", "layout.rs", r"D:\Work\app"),
+            (r"\\office\plans\q3\a.md", "a.md", r"\\office\plans\q3"),
+            (r"src\main.rs", "main.rs", "src"),
+            ("/Users/ada/notes.md", "notes.md", "~"),
+            (r"/Users/ada/odd/na\me", r"na\me", "~/odd"),
+            ("/etc/hosts", "hosts", "/etc"),
+            ("README.md", "README.md", ""),
+        ] {
+            let mut given = Input::new();
+            given.insert("path".into(), path.into());
+            let row = row("read", &given, &AskTo::Person);
+            assert_eq!((row.title.as_str(), row.subtitle.as_str()), (name, folder));
+            let doing = doing("read", &row, &sum("read", &given));
+            assert_eq!(doing, format!("Reading {name}"));
+        }
+        let several = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            patch(&paths).subtitle
+        };
+        assert_eq!(
+            several(&[
+                r"C:\Users\ada\Work\app\src\a.rs",
+                r"C:\Users\ada\Work\app\tests\b.rs",
+            ]),
+            r"~\Work\app"
+        );
+        assert_eq!(
+            several(&["/Users/ada/Work/src/a.rs", "/Users/ada/Work/tests/b.rs"]),
+            "~/Work"
+        );
     }
 
     #[test]

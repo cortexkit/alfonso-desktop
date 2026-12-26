@@ -112,6 +112,12 @@ impl RemovedPages {
         );
     }
 
+    /// The page on its way was asked over a link that is gone, so it is
+    /// asked for again.
+    pub(super) fn interrupted(&mut self) {
+        self.pending = None;
+    }
+
     pub fn loaded(&self) -> bool {
         self.loaded
     }

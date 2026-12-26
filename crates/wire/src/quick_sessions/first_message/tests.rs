@@ -7,6 +7,7 @@ use subc_client_rs::CallError;
 
 mod checks;
 mod deletion;
+mod model;
 mod no_project;
 mod opening;
 mod presses;
@@ -27,11 +28,11 @@ fn recording(archive: &str, file: &str) -> Value {
 }
 
 fn personae(file: &str) -> Value {
-    recording("session-personas-v1", file)["reply"].clone()
+    recording("session-personas-v1.3", file)["reply"].clone()
 }
 
 fn chat_row() -> Value {
-    recording("quick-sessions-v1.3", "open-chat.json")["reply"]["result"]["session"].clone()
+    recording("quick-sessions-v1.4", "open-chat.json")["reply"]["result"]["session"].clone()
 }
 
 fn row_key(row: &Value) -> RowKey {
@@ -85,6 +86,7 @@ impl Input {
         let runner = as_str(&row["runner"]).to_owned();
         let models = Choices {
             catalog_version: "example-catalog".into(),
+            empty_reason: None,
             runner_module: runner.clone(),
             models: vec![Choice {
                 provider: model.provider.clone(),

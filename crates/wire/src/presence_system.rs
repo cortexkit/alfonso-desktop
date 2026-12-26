@@ -115,17 +115,20 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+#[path = "presence_system/linux.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
     use std::time::Duration;
 
-    /// Linux has no one way to read idle time across X11 and Wayland, so the
-    /// app never reports idle there.
+    /// No other system is read, so the app never reports idle there.
     pub fn idle_for() -> Option<Duration> {
         None
     }
 
-    /// Nor one way to tell the screen is locked.
+    /// Nor that the screen is locked.
     pub fn screen_locked() -> Option<bool> {
         None
     }

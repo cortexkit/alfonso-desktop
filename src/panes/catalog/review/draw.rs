@@ -13,10 +13,12 @@
 use alfonso_core::panes::catalog::approval;
 use alfonso_core::panes::catalog::review::present::{self, Block, Fact, FlowView};
 use alfonso_core::panes::catalog::review::{
-    self as rules, Compared, Disclosure as Shown, Drawn, Noun, Operation, Point, View, picks,
+    self as rules, Compared, Disclosure as Shown, Drawn, NewAccess, Noun, Operation, Point, View,
+    picks,
 };
 use alfonso_core::panes::computer_check;
-use alfonso_core::panes::lasting::Signs;
+use alfonso_core::phrases::capitalized;
+use alfonso_core::spoken;
 use alfonso_core::wire::cloud_catalog::browse::Kind;
 use alfonso_core::wire::consent::Source;
 use rune::{Cursor, El, Tx, col, row, text};
@@ -160,8 +162,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     }
     // The ticks of a review that is shown can give permissions that only
     // the person's signature gives.
-    let signs = reviewed.is_some() && opened.signs.get().is_some_and(Signs::signs);
+    let signing = super::signed::signing(s, opened);
+    super::signed::keep_drawn(opened, &signing);
+    let signs = reviewed.is_some() && signing.checks();
     let mut foot = foot(s, id, operation, &view, drawn, signs);
+    if let Some(shown) = reviewed.filter(|_| view.confirm.is_some()) {
+        if let Some(note) = super::signed::note(opened, &signing) {
+            foot.note = Some(note);
+            foot.note_wraps = true;
+        }
+        foot.under = super::signed::under(&signing, shown);
+    }
     if let Some(shown) = reviewed.filter(|_| local) {
         for (at, block) in approval::blocks(shown, opened.computer())
             .iter()
@@ -459,12 +470,67 @@ fn part(s: &App, name: &present::PartName) -> El {
 /// The key of the line under the review's title.
 pub(crate) const META: &str = "catalog-review-meta";
 
-fn capitalized(word: &str) -> String {
-    let mut letters = word.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+/// The key of the box that allows the new access of the flow `package`.
+pub(crate) fn allow_key(package: &str) -> String {
+    format!("catalog-review-allow-{package}")
+}
+
+/// What a flow may do that it couldn't before, in the box of a warning, with
+/// the tick that allows it. A press anywhere on it ticks.
+fn new_access(s: &InWindow, id: u64, access: &NewAccess, allowed: bool) -> El {
+    let p = &s.palette;
+    let mark = row().size(S16, S16).center().radius(S4);
+    let mark = if allowed {
+        mark.fill(p.picked_mark)
+            .child(icon(&icons::CHECK, S12, p.sheet))
+    } else {
+        mark.border(1.5, p.control_rule).border_layout()
+    };
+    let title = format!("Allow more access for {}", access.title);
+    let spoken = access.lines.iter().flat_map(|line| {
+        let exact = line.exact.as_deref();
+        [Some(line.words.as_str()), exact].into_iter().flatten()
+    });
+    let spoken = std::iter::once(title.as_str()).chain(spoken);
+    let spoken = spoken.map(|words| words.trim_end_matches('.'));
+    let spoken = spoken.collect::<Vec<_>>().join(". ");
+    let package = access.package.clone();
+    let line = row()
+        .key(allow_key(&access.package))
+        .role("checkbox")
+        .label(spoken)
+        .checked(allowed)
+        .focusable(true)
+        .tab_index(TAB)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .min_w(0.)
+        .items_start()
+        .gap(S10)
+        .px(S12)
+        .py(S10)
+        .radius(RADIUS_CARD)
+        .fill(p.ask_wash)
+        .child(col().pt(1.).child(mark).a11y_hidden())
+        .child(
+            col()
+                .min_w(0.)
+                .shrink()
+                .grow(1.)
+                .gap(S4)
+                .child(words(s, &title, TITLE, p.ask_ink))
+                .children(access.lines.iter().map(|line| {
+                    let exact = line.exact.as_deref();
+                    col()
+                        .min_w(0.)
+                        .child(words(s, &line.words, BODY, p.ink))
+                        .children(exact.map(|exact| words(s, exact, TEXT, p.ink_3)))
+                }))
+                .a11y_hidden(),
+        );
+    crate::ui::pressable(line, move |s: &mut App, tx: &mut Tx| {
+        super::allow(s, id, &package, tx)
+    })
 }
 
 /// A box that warns: its label, and the lines under it.
@@ -816,6 +882,7 @@ fn block(
             &callout.label,
             callout.body.as_deref().unwrap_or(""),
         ),
+        Block::NewAccess(access) => new_access(s, id, access, shown.allows(&access.package)),
         Block::Caption(words) => sheet::caption(s, words),
         Block::Package(row) => package_row(s, opened, shown, at, row, narrow),
         Block::Flow(view) => flow_card(s, opened, shown, view, None, narrow),
@@ -872,8 +939,8 @@ fn block(
                             )
                         }))
                 }))
-                .children(opened.signs.get().and_then(|signs| {
-                    sheet::signs::draw(s, signs, TAB, move |s, tx| super::signs_again(s, id, tx))
+                .children(super::signed::block(s, opened).and_then(|signs| {
+                    sheet::signs::draw(s, &signs, TAB, move |s, tx| super::signs_again(s, id, tx))
                 }))
         }
         Block::UsedBy { names, more } => used_by::card(s, names, *more, narrow),
@@ -1172,11 +1239,11 @@ fn fact_rows(s: &App, facts: &[Fact], connected: &[&str], narrow: bool) -> Vec<E
 fn card_warnings(s: &App, warnings: &[String]) -> Option<El> {
     let p = &s.palette;
     (!warnings.is_empty()).then(|| {
-        col()
-            .w_full()
-            .min_w(0.)
-            .gap(S4)
-            .children(warnings.iter().map(|line| words(s, line, BODY, p.warn)))
+        col().w_full().min_w(0.).gap(S4).children(
+            warnings
+                .iter()
+                .map(|line| words(s, line, BODY, p.page_warning)),
+        )
     })
 }
 
@@ -1231,22 +1298,30 @@ fn flow_card(
         .child(facts(s, &view.facts, narrow))
         .children(card_warnings(s, &view.warnings));
     let details_open = shown_details(opened, shown, &card.package, &card.version);
-    let mut tools = vec![sections::disclosure(
-        s,
-        "catalog-review-details",
-        present::DETAILS,
-        details_open,
-        false,
-        TAB,
-        fold(
-            s.id(),
-            id,
-            Disclosure::Details(card.package.clone(), card.version.clone()),
-        ),
-    )];
+    // Every flow of the review has these, so each says whose they are.
+    let named = |words: &str, open: bool| {
+        let state = if open { "open" } else { "folded" };
+        format!("{}, {state}", spoken::about(words, &card.title))
+    };
+    let mut tools = vec![
+        sections::disclosure(
+            s,
+            "catalog-review-details",
+            present::DETAILS,
+            details_open,
+            false,
+            TAB,
+            fold(
+                s.id(),
+                id,
+                Disclosure::Details(card.package.clone(), card.version.clone()),
+            ),
+        )
+        .label(named(present::DETAILS, details_open)),
+    ];
     if let Some(script) = &card.script {
         let open = shown.script(&script.source_ref) != Shown::Closed;
-        tools.push(sections::disclosure(
+        let source = sections::disclosure(
             s,
             "catalog-review-source",
             present::SOURCE_CODE,
@@ -1254,11 +1329,12 @@ fn flow_card(
             false,
             TAB,
             fold(s.id(), id, Disclosure::Source(script.source_ref.clone())),
-        ));
+        );
+        tools.push(source.label(named(present::SOURCE_CODE, open)));
     }
     if view.comparable {
         let open = shown.comparison(&card.package) != Shown::Closed;
-        tools.push(sections::disclosure(
+        let compare = sections::disclosure(
             s,
             "catalog-review-compare",
             present::COMPARE_FILES,
@@ -1266,7 +1342,8 @@ fn flow_card(
             false,
             TAB,
             fold(s.id(), id, Disclosure::Compare(card.package.clone())),
-        ));
+        );
+        tools.push(compare.label(named(present::COMPARE_FILES, open)));
     }
     let mut parts = vec![
         copy,
@@ -1489,7 +1566,7 @@ fn foot(s: &App, id: u64, operation: Operation, view: &View, drawn: Drawn, signs
                     .focusable(true)
                     .tab_index(TAB)
                     .cursor(Cursor::Pointer),
-                crate::dialog::close,
+                crate::dialog::close_pressed,
             )
         }),
     );

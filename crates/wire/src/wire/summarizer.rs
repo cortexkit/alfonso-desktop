@@ -27,6 +27,8 @@ use super::context::SessionRead;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summarizer {
     pub state: State,
+    /// A recognized reason the summarizer is paused or waiting.
+    pub cause: Option<Cause>,
     /// Messages not summarized yet. Absent for a chat Magic Context hasn't
     /// worked on since it was updated to count them; Magic Context leaves the
     /// count out rather than estimate it, so absent is not zero.
@@ -37,6 +39,11 @@ pub struct Summarizer {
     /// there is none, and for a run started before Magic Context was updated
     /// to report one; `state` is right either way.
     pub wrapup: Option<Wrapup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cause {
+    NoModel { message: Option<String> },
 }
 
 /// Whether the summarizer works now.
@@ -139,6 +146,8 @@ struct Raw {
     /// Sent with a pause Magic Context will end by itself, and with a wait
     /// whose end is known.
     until_ms: Option<i64>,
+    /// Optional context must not make the rest of the summarizer unreadable.
+    cause: Option<serde_json::Value>,
     /// See [`Summarizer::unsummarized_messages`].
     unsummarized_messages: Option<u64>,
     unsummarized_tokens: Option<u64>,
@@ -188,6 +197,7 @@ pub fn summarizer(body: &[u8]) -> Result<Summarizer, String> {
     };
     Ok(Summarizer {
         state,
+        cause: raw.cause.and_then(cause),
         unsummarized_messages: raw.unsummarized_messages,
         unsummarized_tokens: raw.unsummarized_tokens,
         wrapup: raw.wrapup.and_then(|value| match wrapup(value) {
@@ -196,6 +206,26 @@ pub fn summarizer(body: &[u8]) -> Result<Summarizer, String> {
                 crate::log_line!("summarizer: {reason}");
                 None
             }
+        }),
+    })
+}
+
+fn cause(value: serde_json::Value) -> Option<Cause> {
+    #[derive(Deserialize)]
+    struct RawCause {
+        code: String,
+        message: Option<String>,
+    }
+
+    if !value.is_object() {
+        return None;
+    }
+    let raw: RawCause = serde_json::from_value(value).ok()?;
+    (raw.code == "no_model").then(|| Cause::NoModel {
+        message: raw.message.filter(|line| {
+            !line.trim().is_empty()
+                && line.chars().count() <= 300
+                && !line.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
         }),
     })
 }

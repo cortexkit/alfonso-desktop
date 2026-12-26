@@ -28,7 +28,7 @@ pub(super) fn line(s: &App, agent: &Agent, c: &Tones) -> Option<El> {
             Loader::new().size(12.).color(c.ink_3).build(&s.kit),
             c.ink_3,
         ),
-        Tone::Waiting => (icon(&icons::CLOCK, 13., c.warn), c.warn),
+        Tone::Waiting => (icon(&icons::CLOCK, 13., c.warn), c.warn_ink),
         Tone::Failed => (icon(&icons::CIRCLE_ALERT, 13., c.danger), c.danger),
     };
     Some(

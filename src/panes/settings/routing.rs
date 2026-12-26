@@ -21,14 +21,20 @@ use crate::state::{App, Which};
 use crate::ui::action::{Size, Weight};
 use crate::ui::scale::{LABEL, S2, S8, S12, S16, SETTINGS_ROW_MIN, TEXT};
 
-/// What routing makes of `module`, by the catalog read last.
+/// What routing makes of `module` now, which a press goes by.
 pub(super) fn role(s: &App, module: &str) -> Role {
     Role::of(&s.data.module_names, module)
 }
 
-/// Whether `key`'s module page is the Routing page now.
+/// What `module` is drawn as. The page stands as it was while the modules
+/// are listed again, which happens each time one of them starts or stops.
+fn drawn_role(s: &App, module: &str) -> Role {
+    Role::drawn(&s.data.module_names, module)
+}
+
+/// Whether `key`'s module page is drawn as the Routing page.
 pub(super) fn page(s: &App, key: &DraftKey) -> bool {
-    key.part == DraftPart::Module && role(s, &key.module_id).page()
+    key.part == DraftPart::Module && drawn_role(s, &key.module_id).page()
 }
 
 /// `key`'s own layer at its level, as the level was read last.
@@ -50,7 +56,7 @@ pub(super) fn why_fixed(s: &App, key: &DraftKey, schema: &Schema, path: &str) ->
     if key.part != DraftPart::Module {
         return None;
     }
-    let role = role(s, &key.module_id);
+    let role = drawn_role(s, &key.module_id);
     if rules::locked(role, path) {
         return Some(rules::FALLBACK_READ_ONLY.into());
     }
@@ -118,7 +124,7 @@ pub(super) fn row_title(s: &App, key: &DraftKey, field: &Field) -> String {
 /// The title of the page of the setting at `path` in `module`.
 pub(super) fn page_title(s: &App, module: &str, path: &str, field: &Field) -> String {
     match rules::title(path) {
-        Some(title) if role(s, module).page() => title.to_owned(),
+        Some(title) if drawn_role(s, module).page() => title.to_owned(),
         _ => settings_rules::label_of(field),
     }
 }
@@ -314,7 +320,7 @@ pub(super) fn link_row(s: &App, pane: u64, link: Link, edge: Edge) -> El {
 /// what it does with the list it would follow counted, and what taking it
 /// out would leave. None for any other setting.
 pub(super) fn list_lines(s: &App, key: &DraftKey, path: &str) -> Vec<String> {
-    if key.part != DraftPart::Module || !role(s, &key.module_id).routing() {
+    if key.part != DraftPart::Module || !drawn_role(s, &key.module_id).routing() {
         return Vec::new();
     }
     let Some(level) =
@@ -367,7 +373,7 @@ pub(super) fn order_rule(s: &App, key: &DraftKey, path: &str) -> OrderRule {
     if key.part != DraftPart::Module {
         return OrderRule::Generic;
     }
-    rules::order_rule(role(s, &key.module_id), path)
+    rules::order_rule(drawn_role(s, &key.module_id), path)
 }
 
 /// The preferred account order at `path` as `key`'s page shows it, the
@@ -399,7 +405,9 @@ pub(super) fn order_about(
         return None;
     }
     let level = rows::LevelRows::new(&s.data.settings, Driver::level_reads(&s.data), key, &[])?;
-    order_words::order_about(role(s, &key.module_id), schema, path, &|at| level.value(at))
+    order_words::order_about(drawn_role(s, &key.module_id), schema, path, &|at| {
+        level.value(at)
+    })
 }
 
 /// The note under the direction setting at `path` on the Routing page
@@ -415,7 +423,9 @@ pub(super) fn direction_note(
         return None;
     }
     let level = rows::LevelRows::new(&s.data.settings, Driver::level_reads(&s.data), key, &[])?;
-    order_words::direction_note(role(s, &key.module_id), schema, path, &|at| level.value(at))
+    order_words::direction_note(drawn_role(s, &key.module_id), schema, path, &|at| {
+        level.value(at)
+    })
 }
 
 /// The name a task's entry shows on the Routing page's tasks, where its

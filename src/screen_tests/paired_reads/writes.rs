@@ -1,14 +1,17 @@
 use alfonso_core::gate::Gate;
 use alfonso_core::wire::conn::{PairedError, PairedFailure};
-use alfonso_core::wire::outbox::SendState;
-use alfonso_core::wire::transcript::{self, Readable, Sender, Update};
+use alfonso_core::wire::outbox::{self, SendState};
+use alfonso_core::wire::transcript::{self, Readable};
 use rune::accesskit::Action;
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 
-use super::super::{click, composer_stop, let_go, pass, press_and_hold, recorded_page, rect_of};
+use super::super::{click, composer_stop, let_go, pass, press_and_hold, rect_of};
 use super::*;
 use crate::source::Data;
 use crate::source::screen_reader::Recorder as Checks;
+
+/// These tests hold the message themselves, so no file has to keep its new id.
+async fn kept(_: String, _: Vec<alfonso_core::wire::outbox::Upload>) {}
 
 mod resending;
 mod restart_wait;
@@ -49,7 +52,7 @@ fn linked(workshop: &Arc<Recorder>) -> Paired {
     });
     let key = remote_home(&w.agent);
     w.until("the workshop's writable chat", |rt| {
-        drawn(rt, REMOTE_WORDS) && rt.state.data.transcript_readable(&key) == Some(Readable::Ready)
+        drawn(rt, REMOTE_WORDS) && rt.state.data.held_chat_list(&key).is_some()
     });
     w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     w
@@ -116,10 +119,22 @@ fn a_message_goes_only_to_the_bound_holder() {
     assert!(sent.to_string().contains(WORDS));
 }
 
+/// How the chat stands that these messages go to: it can be read, and no turn runs.
+const READY: Option<outbox::Stands> = Some(outbox::Stands {
+    readable: Readable::Ready,
+    takes_steer: false,
+    in_turn: false,
+});
+
+/// The first message that a recorded reply lists as waiting or given back.
+fn listed(reply: &[u8]) -> transcript::QueuedSend {
+    crate::chat::scenes::queued(reply)
+}
+
 #[tokio::test]
 async fn a_photo_alone_is_tried_as_an_attachment_before_the_chat_has_reported_its_limits() {
     use alfonso_core::attachments::Staged;
-    use alfonso_core::wire::{conn::Write, outbox, transcript::Transcripts};
+    use alfonso_core::wire::conn::Write;
 
     macro_rules! sample {
         ($name:literal) => {
@@ -138,8 +153,6 @@ async fn a_photo_alone_is_tried_as_an_attachment_before_the_chat_has_reported_it
         General,
     }
     let key = ("broca".into(), "s".into());
-    let mut chat = Transcripts::default();
-    chat.apply_test(&key, Update::Readable(Readable::Ready));
     for answer in [
         Answer::NeedsText,
         Answer::Held,
@@ -202,11 +215,11 @@ async fn a_photo_alone_is_tried_as_an_attachment_before_the_chat_has_reported_it
                 workshop.refuse_when(SEND, json!({}), &bytes(&general));
             }
         }
-        let mut sent = outbox::new_sent("agent", &key, String::new(), vec![photo], 0, false, &chat);
+        let mut sent = outbox::new_sent("agent", &key, String::new(), vec![photo], 0, false, READY);
         let id = expected["clientMessageId"].as_str().unwrap();
         sent.id = id.into();
         let write = Write::new(workshop.conn(WORKSHOP), Default::default());
-        let result = outbox::deliver(write, sent.clone()).await;
+        let result = outbox::deliver(write, sent.clone(), kept).await;
         let requests = writes(&workshop, SEND);
         assert_eq!(requests.first(), Some(expected));
         if matches!(answer, Answer::NeedsText) {
@@ -232,11 +245,8 @@ async fn a_photo_alone_is_tried_as_an_attachment_before_the_chat_has_reported_it
             pending.sent.push(sent);
             pending.apply_delivery(id, result);
             assert!(pending.retry(id).is_none());
-            let details: Value = serde_json::from_slice(sample!("04-details-unsent")).unwrap();
-            let rows = transcript::queued_notice(&bytes(&details["result"])).unwrap();
-            chat.apply_test(&key, Update::Queued(rows));
-            let [(message, entry)]: [_; 1] = pending.queue_updates(&chat).try_into().unwrap();
-            assert_eq!(message, id);
+            let entry = listed(sample!("04-details-unsent"));
+            assert_eq!(entry.client_message_id, id);
             assert_eq!(entry.reason.as_deref(), Some("files_need_text"));
             assert_eq!(pending.apply_queue_entry(id, &entry, 0), None);
             let ended = pending.get(id).unwrap();
@@ -361,6 +371,12 @@ fn a_lost_paired_reply_stays_uncertain_until_the_person_retries() {
         Err(PairedError::Failed(PairedFailure::CannotBeReached)),
     );
     let mut w = linked(&workshop);
+    // It is away for reads, too, so nobody can say whether the message came.
+    workshop.answer_when(
+        "session.chat_read",
+        json!({}),
+        Err(PairedError::Failed(PairedFailure::CannotBeReached)),
+    );
     draft(&mut w);
     press(&mut w, "send");
     w.until("the uncertain bubble", |rt| {
@@ -372,6 +388,43 @@ fn a_lost_paired_reply_stays_uncertain_until_the_person_retries() {
     ));
     pass(&mut w.rt, 60.);
     assert_only_paired(&w, &workshop, SEND);
+}
+
+/// Where the computer can say that the message never came, it goes again by
+/// itself, always as the same message, so that it can't be in the chat twice.
+#[test]
+fn a_message_the_paired_computer_never_saw_goes_again_as_the_same_one() {
+    let workshop = computer(&[&focus_agent()]);
+    workshop.answer_when(
+        SEND,
+        json!({}),
+        Err(PairedError::Failed(PairedFailure::CannotBeReached)),
+    );
+    let mut w = linked(&workshop);
+    draft(&mut w);
+    press(&mut w, "send");
+    w.until("the lost message asked for by its name", |_| {
+        workshop.answered("session.chat_read") > 0
+    });
+    workshop.replace_reply_when(SEND, json!({}), TAKEN);
+    pass(&mut w.rt, 12.);
+    w.until("the message in the chat's list", |rt| {
+        let chat = remote_home(&rt.state.windows.first().focus);
+        let sent = &rt.state.data.outbox.sent;
+        sent.iter().any(|sent| {
+            let held = rt.state.data.held_chat_list(&chat).unwrap().held();
+            held.entry(&sent.id).is_some()
+        })
+    });
+    let sent = writes(&workshop, SEND);
+    assert!(sent.len() > 1, "it never went again");
+    assert!(sent.iter().all(|one| *one == sent[0]), "{sent:?}");
+    pass(&mut w.rt, 60.);
+    assert_eq!(
+        writes(&workshop, SEND),
+        sent,
+        "it went again once it was there"
+    );
 }
 
 /// A paired send that never left waits and goes again by itself, under
@@ -418,24 +471,14 @@ fn a_paired_send_that_did_not_run_retries_with_the_original_id() {
     assert!(writes(&w.here, SEND).is_empty());
 }
 
-fn running(w: &mut Paired) {
-    let key = remote_home(&w.agent);
-    w.rt.state
-        .live
-        .as_ref()
-        .unwrap()
-        .queue_for_test(move |data| {
-            data.transcripts
-                .apply_facts(&key, recorded_page("active", "busy"));
-            data.transcripts.apply_test(
-                &key,
-                Update::Sender(Sender {
-                    modes: vec!["steer".into()],
-                    interrupt: true,
-                    promote: true,
-                }),
-            );
-        });
+fn running(w: &Paired, holder: &Recorder) {
+    let (_, session) = remote_home(&w.agent);
+    let says = json!({
+        "activity": {"state": "busy"},
+        "lastRun": {"runId": "r1", "state": "active"},
+        "sender": {"modes": ["steer"], "interrupt": true, "promote": true},
+    });
+    holder.chat_goes_on(&session, |chat| chat.stands(says));
 }
 
 #[test]
@@ -443,7 +486,7 @@ fn stop_goes_once_to_the_holder_of_the_displayed_session_and_run() {
     let workshop = computer(&[&focus_agent()]);
     workshop.reply(STOP, br#"{"result":{"state":"stopped"}}"#.as_slice());
     let mut w = linked(&workshop);
-    running(&mut w);
+    running(&w, &workshop);
     w.until("Stop in the paired chat", |rt| {
         rect_of(rt, "stop").is_some()
     });
@@ -457,24 +500,40 @@ fn stop_goes_once_to_the_holder_of_the_displayed_session_and_run() {
     assert_eq!(sent["runId"], "r1");
 }
 
+/// A Stop that the computer refuses says why, and only another press sends one.
 #[test]
-fn send_now_goes_to_the_holder_that_queued_the_message() {
+fn a_stop_that_the_paired_computer_refuses_says_so_and_goes_once() {
     let workshop = computer(&[&focus_agent()]);
-    workshop.reply(SEND, TAKEN);
-    workshop.reply(
-        PROMOTE,
-        include_bytes!("../../../fixtures/phone-reader-send-held-v1/05-send-now-held.json")
-            .as_slice(),
-    );
+    let refused =
+        include_bytes!("../../../fixtures/phone-reader-stop-v1/56-stop-broca.refusal.json");
+    workshop.refuse_when(STOP, json!({}), refused);
     let mut w = linked(&workshop);
+    running(&w, &workshop);
+    w.until("Stop in the paired chat", |rt| {
+        rect_of(rt, "stop").is_some()
+    });
+    let control = composer_stop(&w.rt);
+    press_and_hold(&mut w.rt, control);
+    pass(&mut w.rt, 3.3);
+    let_go(&mut w.rt, control);
+    w.until("the words that it wasn't stopped", |rt| {
+        drawn(rt, "Not stopped: ")
+    });
+    w.idle();
+    assert_only_paired(&w, &workshop, STOP);
+}
+
+/// Sends a message after the running turn over the paired computer, presses Send
+/// now on it and waits until that is answered. Returns the message's id.
+fn press_send_now(w: &mut Paired, workshop: &Recorder) -> String {
     let agent = w.agent.clone();
     w.rt.update(|s, _| s.show_alone(agent.clone()));
-    running(&mut w);
-    draft(&mut w);
+    running(w, workshop);
+    draft(w);
     w.until("Send after this turn", |rt| {
         rect_of(rt, "send-after-turn").is_some()
     });
-    press(&mut w, "send-after-turn");
+    press(w, "send-after-turn");
     w.until("the holder's queue receipt", |rt| {
         rt.state
             .data
@@ -492,39 +551,56 @@ fn send_now_goes_to_the_holder_that_queued_the_message() {
             .id
             .clone();
     let control = format!("sent-send-now-{client}");
-    let key = remote_home(&agent);
-    let page = transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
-    ))
-    .unwrap();
-    let mut queued = page.queued.into_iter().next().unwrap();
-    queued.client_message_id.clone_from(&client);
-    let chat = key.clone();
-    w.rt.state
-        .live
-        .as_ref()
-        .unwrap()
-        .queue_for_test(move |data| {
-            data.transcripts
-                .apply_test(&key, Update::Queued(vec![queued]));
-        });
+    let chat = remote_home(&agent);
     w.until("the holder's promotable queue entry", |rt| {
-        rt.state
-            .data
-            .transcript(&chat)
-            .is_some_and(|t| t.promotable().contains(&client))
+        let held = rt.state.data.held_chat_list(&chat).unwrap().held();
+        held.entry(&client).is_some()
     });
     w.rt.update(|_, tx| tx.scroll_to_bottom_instant("chat-2"));
     w.until("Send now in the paired chat", |rt| {
         rect_of(rt, &control).is_some()
     });
-    press(&mut w, &control);
+    press(w, &control);
     w.until("the holder's Send now call", |_| {
         workshop.answered(PROMOTE) > 0
     });
+    client
+}
+
+#[test]
+fn send_now_goes_to_the_holder_that_queued_the_message() {
+    let workshop = computer(&[&focus_agent()]);
+    workshop.reply(SEND, TAKEN);
+    workshop.reply(
+        PROMOTE,
+        include_bytes!("../../../fixtures/phone-reader-send-held-v1/05-send-now-held.json")
+            .as_slice(),
+    );
+    let mut w = linked(&workshop);
+    let client = press_send_now(&mut w, &workshop);
+    w.idle();
     let sent = assert_only_paired(&w, &workshop, PROMOTE);
     assert_eq!(sent["session"], remote_home(&w.agent).1);
     assert_eq!(sent["clientMessageId"], client);
+}
+
+/// A Send now that the computer refuses says why on the message, which stays
+/// queued, and it isn't sent again.
+#[test]
+fn a_send_now_that_the_paired_computer_refuses_says_so_and_goes_once() {
+    let workshop = computer(&[&focus_agent()]);
+    workshop.reply(SEND, TAKEN);
+    let refused = include_bytes!("../../../fixtures/phone-reader-promote-v1/07-unsupported.json");
+    workshop.refuse_when(PROMOTE, json!({}), refused);
+    let mut w = linked(&workshop);
+    let client = press_send_now(&mut w, &workshop);
+    w.until("the words that it wasn't moved", |rt| {
+        drawn(rt, "Not moved: ")
+    });
+    w.idle();
+    let sent = assert_only_paired(&w, &workshop, PROMOTE);
+    assert_eq!(sent["clientMessageId"], client);
+    assert_only_paired(&w, &workshop, SEND);
 }
 
 #[test]

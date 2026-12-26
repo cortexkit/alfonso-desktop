@@ -1,9 +1,8 @@
-//! What a chat shows of its `ask` calls and of its answers to other
-//! Alfonsos: how the ask a call filed stands, the entry a call appended to
-//! one, and whom an answer went to.
+//! What a chat shows of its `ask` calls: how the ask a call filed stands, and the
+//! entry a call appended to one.
 //!
-//! The reads that find these out, by each call's record, are
-//! `alfonso-wire`'s, which passes this module on under its own.
+//! The reads of how an ask ended are `alfonso-wire`'s, which passes this module on
+//! under its own.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -214,27 +213,6 @@ fn appended_at(output: &str) -> Option<usize> {
     let (number, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit())?);
     after.strip_prefix(" thread entries")?;
     number.parse().ok().filter(|&at| at > 0)
-}
-
-/// Where Prefrontal's record of a send says it went.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Recipient {
-    /// The Alfonso the message went to, by its agent id.
-    pub agent: String,
-    /// The id Prefrontal gave the sent message, when the record names one.
-    pub message: Option<String>,
-}
-
-/// Whether a `peer_send` call's input answers a message without saying
-/// whom it goes to: no `agent`, no `agent_id` and no outside session
-/// (`external`), only the id of the message it answers. A missing or empty
-/// word counts as not given, as the chat reads it.
-pub fn unaddressed(input: &Map<String, Value>) -> bool {
-    let word = |name| input.get(name).and_then(Value::as_str).unwrap_or_default();
-    word("agent").is_empty()
-        && word("agent_id").is_empty()
-        && !word("reply_to_pmid").is_empty()
-        && !input.contains_key("external")
 }
 
 #[cfg(test)]

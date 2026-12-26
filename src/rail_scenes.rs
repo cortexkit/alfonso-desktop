@@ -157,6 +157,7 @@ pub(crate) fn rail_sleep_scene(s: &mut App, scene: RailSleepScene) {
                 Some(Refused {
                     change,
                     why: Failure::Unanswered,
+                    from: None,
                 }),
             );
         }
@@ -391,6 +392,8 @@ fn untitled_sessions(s: &mut App) {
             own_folder: false,
             computer: computer.into(),
             here: owner == HERE,
+            activity: None,
+            last_activity_at_ms: None,
             created_at_ms: u64::try_from(now - minutes * 60_000).unwrap_or_default(),
         })
         .to_vec();

@@ -134,8 +134,7 @@ fn one_question_for_several_plugins_replays_and_its_answer_goes_out_once() {
             let name = format!("{case}-get-without-accepts");
             assert!(matches!(
                 review_reply(Op::CatalogReviewGet, recording.decode_only(&name)),
-                Reply::Refused(Refusal::Code(Code::Unrecognized(code)))
-                    if code == "review_requires_newer_app"
+                Reply::Refused(Refusal::Code(Code::AppTooOld))
             ));
         }
         let selections: BTreeMap<String, Vec<String>> = answer

@@ -27,7 +27,7 @@ struct Saved {
     refused: Option<Key>,
 }
 
-pub(in crate::wire::outbox) mod files {
+mod files {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
@@ -37,7 +37,7 @@ pub(in crate::wire::outbox) mod files {
         bytes: B,
     }
 
-    pub(in crate::wire::outbox) fn serialize<S: serde::Serializer>(
+    pub(super) fn serialize<S: serde::Serializer>(
         files: &[Staged],
         s: S,
     ) -> Result<S::Ok, S::Error> {
@@ -53,7 +53,7 @@ pub(in crate::wire::outbox) mod files {
         seq.end()
     }
 
-    pub(in crate::wire::outbox) fn deserialize<'de, D: serde::Deserializer<'de>>(
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
         d: D,
     ) -> Result<Vec<Staged>, D::Error> {
         Vec::<File<String, String>>::deserialize(d)?
@@ -121,6 +121,7 @@ impl MovingSends {
                 session: chat.1.clone(),
                 text: text.clone(),
                 files: files.clone(),
+                missing: Vec::new(),
                 uploads: if uploads.len() == files.len() {
                     uploads.clone()
                 } else {
@@ -139,7 +140,6 @@ impl MovingSends {
                 attachment_model: None,
                 readable: Default::default(),
                 into_turn: false,
-                after: None,
                 refusal: None,
                 not_before: None,
                 renew: false,
@@ -149,6 +149,8 @@ impl MovingSends {
                 model_list: None,
                 uncertain: false,
                 resuming: None,
+                listed: Default::default(),
+                earlier_ids: Vec::new(),
             });
         }
     }

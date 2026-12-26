@@ -132,6 +132,10 @@ fn raster(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PickerSize {
     Rest,
+    /// An Alfonso over the list of pages in the window of its details, and the
+    /// smaller size for a low window.
+    Portrait,
+    LowPortrait,
     Preview,
     Tile,
     Earlier,
@@ -141,6 +145,8 @@ impl PickerSize {
     pub(crate) const fn points(self) -> u8 {
         match self {
             Self::Rest => 46,
+            Self::Portrait => 96,
+            Self::LowPortrait => 64,
             Self::Preview => 104,
             Self::Tile => 40,
             Self::Earlier => 28,

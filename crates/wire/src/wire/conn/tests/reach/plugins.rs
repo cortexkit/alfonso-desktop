@@ -40,12 +40,6 @@ async fn only_the_pinned_catalog_can_read_the_fonsos_plugins() {
         listing,
         plexus("plugin_access.grant", CatalogKind::Mutate),
         plexus("plugin_access.revoke", CatalogKind::Mutate),
-        // The shared observation also sees the sending computer's email
-        // operations. They cannot use the plugin route.
-        plexus("connections.email_senders", CatalogKind::Query),
-        plexus("connections.overview", CatalogKind::Query),
-        plexus("connections.watch", CatalogKind::Watch),
-        plexus("rules.add", CatalogKind::Mutate),
     ];
     assert_eq!(
         CatalogOp::details_offers()

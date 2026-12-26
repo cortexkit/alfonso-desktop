@@ -38,6 +38,7 @@ mod commit_tests;
 mod decline_tests;
 mod recovery_tests;
 mod two_window_tests;
+mod under_way_tests;
 
 /// The connection to this computer's daemon the window starts on.
 const EPOCH: u64 = 4;
@@ -261,6 +262,16 @@ impl Fleet {
         self.drawn("option-1")
     }
 
+    fn allow_quiet(&mut self, why: &str) {
+        let before = (self.vault_calls.get(), self.answers.borrow().len());
+        super::assert_quiet_allow(&mut self.rt, "1", why);
+        assert_eq!(
+            (self.vault_calls.get(), self.answers.borrow().len()),
+            before,
+            "{why}: an answer went"
+        );
+    }
+
     fn handoffs(&self) -> usize {
         self.rt
             .state
@@ -289,6 +300,34 @@ impl Fleet {
                     .map(|call| call.body.clone()),
             )
             .collect()
+    }
+
+    /// The words of the one button a card offers whose Allow stopped at the
+    /// vault, or after its grant; none when it offers none.
+    fn goes_on_with(&self) -> Option<String> {
+        let button = crate::panes::ask_dialog::approval_view::VAULT_RETRY;
+        self.rt
+            .elements()
+            .into_iter()
+            .find(|node| !node.exiting && node.key.as_deref() == Some(button))
+            .and_then(|node| node.label)
+    }
+
+    /// Presses that button, which passes the gate as the card's Allow.
+    fn go_on(&mut self) {
+        let button = crate::panes::ask_dialog::approval_view::VAULT_RETRY;
+        // Two clicks at one place in a moment are a double click, which the
+        // gate doesn't count.
+        self.rt.frame(1.);
+        let rect = crate::screen_tests::rect_of(&self.rt, button).expect("the button is drawn");
+        crate::gate::take_authorized();
+        crate::screen_tests::click(&mut self.rt, rect);
+        settle(&mut self.rt, 3);
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [answering(&self.id, fleet_secret_card::ALLOW)],
+            "one press, one operation"
+        );
     }
 
     /// The serial of the home read on its way, if one is.
@@ -421,7 +460,7 @@ fn a_trusted_local_allow_hands_one_issued_envelope_to_the_vault_and_nothing_else
                 .handed_on()
                 .next()
                 .unwrap();
-        assert!(*window == w.rt.state.windows.first_id());
+        assert!(window == Some(&w.rt.state.windows.first_id()));
         let at = card.created_at + 60_000;
         assert_eq!(handoff.issued_at_ms(), at);
         let envelope = alfonso_core::wire::vault_approval::test_envelope(handoff.envelope_b64url());
@@ -509,8 +548,8 @@ fn only_the_vaults_raw_label_offers_allow() {
 /// Every home answer short of the vault's explicit fleet home confirming for
 /// the member leaves Allow out, and Decline working: an older home without the
 /// fleet mode, one confirming for another device, approving here off or in
-/// a mode vaults no longer have, no desktop approval said, a refused read, and a read still on
-/// its way.
+/// a mode vaults no longer have, no desktop approval said, or a refused read.
+/// While the read is still on its way, Allow stays in place but takes no press.
 #[test]
 fn only_a_fleet_home_confirming_for_the_member_draws_allow() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -541,7 +580,6 @@ fn only_a_fleet_home_confirming_for_the_member_draws_allow() {
             "refused",
             Some(br#"{"error":{"code":"not_found","message":"no"}}"#.to_vec()),
         ),
-        ("on its way", None),
     ] {
         let mut w = Fleet::open(&card, home, trusted);
         assert!(!w.allow_drawn(), "{why}");
@@ -549,34 +587,44 @@ fn only_a_fleet_home_confirming_for_the_member_draws_allow() {
         assert_eq!(w.handoffs(), 0, "{why}");
         w.declines();
     }
+    let mut w = Fleet::open(&card, None, trusted);
+    w.allow_quiet("home still on its way");
+    let asked = w.asked().expect("the home read is on its way");
+    w.home_answers(asked, br#"{"error":{"code":"not_found","message":"no"}}"#);
+    assert!(!w.allow_drawn(), "the read ended without a home");
+    w.declines();
 }
 
 /// M is this computer's own description on the current connection, never
 /// a value of the same shape from elsewhere and never the card's: none
 /// yet, this computer's inventory fingerprint or the approval key's in
 /// its place, a description from before the current connection, or an M
-/// a paired computer also names, each leaves Allow out with Decline
-/// working. The actual M draws it.
+/// a paired computer also names, never enables Allow. A description still
+/// due keeps Allow quiet; a bad or missing answer removes it. Decline works
+/// in either case. The actual M enables Allow.
 #[test]
 fn m_is_this_computers_own_description_on_the_current_connection() {
     let _on = fleet_secret_card::allow_for_tests();
     let card = card_of(&served(V4));
     type Prepare = Box<dyn FnOnce(&mut App)>;
-    let cases: [(&str, Prepare, Vec<u8>); 5] = [
+    let cases: [(&str, Prepare, Vec<u8>, bool); 5] = [
         (
             "none yet",
             Box::new(|s| connected(s, EPOCH, None)),
             fleet_home(F),
+            true,
         ),
         (
             "the inventory fingerprint",
             Box::new(|s| connected(s, EPOCH, Some(DEVICE))),
             fleet_home(DEVICE),
+            false,
         ),
         (
             "the approval key's fingerprint",
             Box::new(|s| connected(s, EPOCH, Some(APPROVAL_KEY))),
             fleet_home(F),
+            false,
         ),
         (
             "an earlier connection's",
@@ -587,6 +635,7 @@ fn m_is_this_computers_own_description_on_the_current_connection() {
                     .shared_description(Some((EPOCH - 1, M.to_owned())));
             }),
             fleet_home(F),
+            true,
         ),
         (
             "a paired computer's too",
@@ -595,13 +644,18 @@ fn m_is_this_computers_own_description_on_the_current_connection() {
                 s.data.links.stand_in(&[("vm-fingerprint", M)], []);
             }),
             fleet_home(F),
+            false,
         ),
     ];
-    for (why, prepare, home) in cases {
+    for (why, prepare, home, pending) in cases {
         let mut w = Fleet::open(&card, Some(home), prepare);
-        assert!(!w.allow_drawn(), "{why}");
-        w.press("1");
-        assert_eq!(w.handoffs(), 0, "{why}");
+        if pending {
+            w.allow_quiet(why);
+        } else {
+            assert!(!w.allow_drawn(), "{why}");
+            w.press("1");
+            assert_eq!(w.handoffs(), 0, "{why}");
+        }
         w.declines();
     }
     let mut w = Fleet::open(&card, Some(fleet_home(F)), trusted);
@@ -618,7 +672,7 @@ fn a_card_open_before_the_description_answers_offers_allow_once_it_does() {
     let _on = fleet_secret_card::allow_for_tests();
     let card = card_of(&served(V4));
     let mut w = Fleet::open(&card, Some(fleet_home(F)), |s| connected(s, EPOCH, None));
-    assert!(!w.allow_drawn());
+    w.allow_quiet("description still on its way");
     w.update(|s| {
         s.data
             .approval_keys
@@ -628,11 +682,27 @@ fn a_card_open_before_the_description_answers_offers_allow_once_it_does() {
     assert_eq!(w.home_reads.get(), 1, "the home is not read again");
     w.press("1");
     assert_eq!(w.handoffs(), 1);
+
+    let mut w = Fleet::open(&card, Some(fleet_home(F)), |s| connected(s, EPOCH, None));
+    w.allow_quiet("description still on its way");
+    w.update(|s| {
+        s.data
+            .approval_keys
+            .shared_description_answered(EPOCH, None)
+    });
+    assert!(!w.allow_drawn(), "the description ended without M");
+    w.declines();
+
+    let mut w = Fleet::open(&card, Some(fleet_home(DEVICE)), |s| {
+        connected(s, EPOCH, None)
+    });
+    assert!(!w.allow_drawn(), "the home has already refused this member");
+    w.declines();
 }
 
 /// A new connection to this computer forgets M (its description is cleared
 /// as the connection changes) and the home read over the old one: Allow
-/// goes, and comes back only once both M and a home read answered over the
+/// waits quietly and can be pressed only once both M and a home read answered over the
 /// new connection, in either order, and the card's watch listed it again
 /// over the new connection. A description given for the old connection
 /// after the change, and a home answer from a read asked on the old one,
@@ -653,7 +723,7 @@ fn a_new_connection_needs_m_and_the_home_read_again_on_it() {
     *w.home.borrow_mut() = None;
     w.update(move |s| connection_changed(&mut s.data, ConnectionState::Restored { epoch: next }));
     w.update(relisted(&card));
-    assert!(!w.allow_drawn(), "M and the home went with the connection");
+    w.allow_quiet("M and the home went with the connection");
     assert_eq!(
         w.rt.state.data.approval_keys.local_machine(Some(next)),
         None,
@@ -670,16 +740,13 @@ fn a_new_connection_needs_m_and_the_home_read_again_on_it() {
             .approval_keys
             .shared_description(Some((EPOCH, M.to_owned())));
     });
-    assert!(!w.allow_drawn(), "a description for the old connection");
+    w.allow_quiet("a description for the old connection");
     w.update(move |s| {
         s.data
             .approval_keys
             .shared_description(Some((next, M.to_owned())));
     });
-    assert!(
-        !w.allow_drawn(),
-        "M again, but no home answered on the new one"
-    );
+    w.allow_quiet("M again, but no home answered on the new one");
     w.home_answers(asked, &fleet_home(F));
     assert!(w.allow_drawn(), "both on the new connection");
     w.press("1");
@@ -690,7 +757,7 @@ fn a_new_connection_needs_m_and_the_home_read_again_on_it() {
     w.update(move |s| connection_changed(&mut s.data, ConnectionState::Restored { epoch: next }));
     w.update(relisted(&card));
     assert_eq!(w.home_reads.get(), 2);
-    assert!(!w.allow_drawn(), "no M on the new connection yet");
+    w.allow_quiet("no M on the new connection yet");
     w.update(move |s| {
         s.data
             .approval_keys
@@ -701,13 +768,13 @@ fn a_new_connection_needs_m_and_the_home_read_again_on_it() {
     // A read asked on the old connection answers after the change.
     let mut w = Fleet::open(&card, None, trusted);
     let old = w.asked().expect("on its way");
-    assert!(!w.allow_drawn());
+    w.allow_quiet("the first home read is on its way");
     w.update(move |s| connected(s, next, Some(M)));
     w.update(relisted(&card));
     let new = w.asked().expect("asked again on the new connection");
     assert_ne!(new, old);
     w.home_answers(old, &fleet_home(F));
-    assert!(!w.allow_drawn(), "the old connection's answer");
+    w.allow_quiet("the old connection's answer");
     w.home_answers(new, &fleet_home(F));
     assert!(w.allow_drawn());
     assert_eq!(w.handoffs(), 0);
@@ -729,9 +796,10 @@ fn a_new_connection_needs_m_and_the_home_read_again_on_it() {
 
 /// A press acts only on the review its row was drawn from. When the card,
 /// the connection, the duration or the clock moved since that draw, even
-/// when the card was put back as it was, the press still spends its own
-/// gate operation but issues and hands on nothing; once the window draws
-/// again, a fresh press acts.
+/// when the card was put back as it was, the press issues and hands on
+/// nothing. It still spends its own gate operation, unless the card says
+/// something else now, which nobody has had in sight: the gate refuses that
+/// press. Once the window draws again, a fresh press acts.
 #[test]
 fn a_press_acts_only_on_the_review_its_row_was_drawn_from() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -786,10 +854,14 @@ fn a_press_acts_only_on_the_review_its_row_was_drawn_from() {
         assert!(w.allow_drawn(), "{why}");
         crate::gate::take_authorized();
         w.press_after(change);
+        let spent = match why {
+            "the card changed" => Vec::new(),
+            _ => vec![answering("el_1", fleet_secret_card::ALLOW)],
+        };
         assert_eq!(
             crate::gate::take_authorized(),
-            [answering("el_1", fleet_secret_card::ALLOW)],
-            "{why}: the press spent its own operation"
+            spent,
+            "{why}: what the press spent"
         );
         assert_eq!(w.handoffs(), 0, "{why}");
         assert!(w.sent().is_empty() && w.vault_calls.get() == 0, "{why}");
@@ -1099,7 +1171,7 @@ fn a_decline_competing_with_an_allow_on_its_way_starts_nothing() {
                 .unwrap();
         handoff.review().key()
     };
-    w.update(move |s| s.panes.ask_dialog.fleet_attempts.release(&key, None));
+    w.update(move |s| s.panes.ask_dialog.fleet_attempts.release(&key));
     assert!(w.sent().is_empty(), "nothing acted on the spent press");
     assert!(w.decline_drawn());
     w.declines();

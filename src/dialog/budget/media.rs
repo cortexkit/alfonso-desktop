@@ -72,7 +72,7 @@ fn face(s: &App, words: &str, chosen: bool) -> El {
         .border(1., p.control_rule)
         .border_layout()
         .child(
-            words_in(words, BODY, if chosen { p.ink } else { p.ink_4 })
+            words_in(words, BODY, if chosen { p.ink } else { p.ink_3 })
                 .grow(1.)
                 .min_w(0.)
                 .shrink()

@@ -72,12 +72,27 @@ pub(crate) fn field_key(pane: u64) -> String {
     format!("backup-{pane}-limit-field")
 }
 
+/// The choice of a span in the box that deletes older restore points.
+pub(crate) fn spans_key(pane: u64) -> String {
+    format!("backup-{pane}-older-spans")
+}
+
 /// The deletion of one restore point.
 fn one(point: &RestorePoint) -> Deletion {
     Deletion {
         computer: point.computer.clone(),
         selector: Selector::Generations(vec![point.generation]),
     }
+}
+
+/// Whether the preview of deleting `point` is being read, which Delete… waits
+/// for before its box opens.
+pub(super) fn previewing(s: &App, point: &RestorePoint) -> bool {
+    s.data
+        .backup
+        .delete
+        .as_ref()
+        .is_some_and(|held| held.deletion == one(point) && held.reading && held.plan.is_none())
 }
 
 /// The deletion window `which`'s delete box shows: the restore point it
@@ -87,7 +102,7 @@ pub(crate) fn shown_delete(s: &App, which: impl Which) -> Option<(&RestorePoint,
     if own.boxed != Some(Boxed::Delete) {
         return None;
     }
-    let point = point_of(s, own.open.as_ref()?)?;
+    let point = point_of(s, which, own.open.as_ref()?)?;
     let held = s
         .data
         .backup
@@ -127,7 +142,7 @@ pub(crate) fn shown_older<'a>(
 fn asked(s: &App, which: impl Which) -> Option<Deletion> {
     let own = own(s, which);
     match own.boxed.as_ref()? {
-        Boxed::Delete => Some(one(point_of(s, own.open.as_ref()?)?)),
+        Boxed::Delete => Some(one(point_of(s, which, own.open.as_ref()?)?)),
         Boxed::Older {
             computer, before, ..
         } => Some(Deletion {
@@ -190,7 +205,7 @@ pub(crate) fn shown_export(
     let Some(Boxed::Export { dir, .. }) = &own.boxed else {
         return None;
     };
-    let point = point_of(s, own.open.as_ref()?).filter(|point| exports::offered(point))?;
+    let point = point_of(s, which, own.open.as_ref()?).filter(|point| exports::offered(point))?;
     let about = source::export_about(&point.computer, point.generation, dir);
     let writing = s
         .data
@@ -239,7 +254,7 @@ pub(crate) fn delete_opened(s: &mut App, tx: &mut Tx) {
     let Some(point) = own(s, window)
         .open
         .as_ref()
-        .and_then(|place| point_of(s, place))
+        .and_then(|place| point_of(s, window, place))
     else {
         return;
     };
@@ -361,7 +376,7 @@ pub(crate) fn export_opened(s: &mut App, tx: &mut Tx) {
     let Some(dir) = own(s, window)
         .open
         .as_ref()
-        .and_then(|place| point_of(s, place))
+        .and_then(|place| point_of(s, window, place))
         .filter(|point| exports::offered(point))
         .map(|point| export_dir(s, point))
     else {
@@ -393,7 +408,7 @@ pub(crate) fn export_dir(s: &App, point: &RestorePoint) -> String {
     let computer = rules::name_of(
         &point.computer,
         point.this_computer,
-        s.data.backup.computers.as_deref(),
+        super::computers(s).as_deref(),
         now,
         zone,
     );

@@ -12,21 +12,207 @@ struct Pin {
 
 const PINS: &[Pin] = &[
     Pin {
-        // Approvals' (cingulate) tag of the same name: everyday cards under
-        // the setting "Verify it's you for approvals". The manifest covers
-        // the README too.
-        dir: "card-check-setting-v1.1",
+        // What `ck stack` prints: how CortexKit stands, a start, and what a setup
+        // left undone.
+        dir: "ck-stack-v1",
         manifests: &[(
             "SHA256SUMS",
-            "eec3447f7011224497c55d3703b55b02d48f03abc57800d7076e066c36e39c7e",
+            "324033902fc8e6e4f4001d13fb6a08935f6a7ca43078317a862c92cf2b7bd689",
+        )],
+        archived: &[(
+            "README.md",
+            "4f9a387a5f72e034e4a6fd4cca53eb10e7689eaa087e8131651c74aadb734a43",
+        )],
+    },
+    Pin {
+        // How the service asks for approval on a card without an end.
+        dir: "consent-waits-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "9b1b6b7ef708a9918fca1de11d8288a25b2752b91a5a0b6577f6d4c7992e7b7c",
+        )],
+        archived: &[(
+            "README.md",
+            "b52f886c410a29d2ab080ed2dd18f0ef4818db8e11ba30faaba1f7920f3e0c4f",
+        )],
+    },
+    Pin {
+        // Approvals' cards about files and commands of a paired Windows computer.
+        dir: "windows-paths-v1.1",
+        manifests: &[(
+            "SHA256SUMS",
+            "b29d09e2defb83e072de697181f9893891b86bd09dd8cbf73151084139167296",
         )],
         archived: &[],
     },
     Pin {
-        // Approvals' (cingulate) tag answer-history-v1 with one file more,
-        // handed over before its tag: the history of answers. The manifest
-        // covers the README too.
-        dir: "answer-history-v1.1-pretag",
+        // The Credential Vault's own keys for a port or an IP address.
+        dir: "secret-rule-port-vault-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "17c51da87f1221acba7b11c87d96639c0f26b2fd3e3f34be80d503f33231613d",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Automations' samples, with pausing, resuming and removing one.
+        dir: "flows-phone-v1.13",
+        manifests: &[(
+            "SHA256SUMS",
+            "b61f800323460440c0f893dce6705ea7b5444d468ec6b41f8fadedb23782ab36",
+        )],
+        archived: &[(
+            "README.md",
+            "2a4c7fda6d0a1068dd124cf993acab01b3eff2e6d4fc7230757f368c043aa31f",
+        )],
+    },
+    Pin {
+        // Agent Coordination's question attachments that give a picture's size.
+        dir: "ask-attachments-v1-picture-size",
+        manifests: &[(
+            "SHA256SUMS",
+            "577ed90d11b1177db96109dbce24fde734a88b6aba115cb7be711fc1d1edf460",
+        )],
+        archived: &[(
+            "README.md",
+            "6c5c1717df8f0bc3beb54dd07f51142f343633767c3291667d551f0c7fdd311f",
+        )],
+    },
+    Pin {
+        // Subconscious's samples of handing out CortexKit's signed list of
+        // signing keys (`trust.keys_get`).
+        dir: "trust-keys-get-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "915b23a9bd4bfa15125a722b54ed2278c877110b772eea3272d07b30aaff2f6b",
+        )],
+        archived: &[(
+            "README.md",
+            "0c7d4b5df4f5a571015a16972aa003d2f59c2d7291e0f394af4040421e70cdeb",
+        )],
+    },
+    Pin {
+        // Service Connections' (plexus) samples of an "Always allow" that is
+        // signed once for all computers, copied on 25 December 2026 before
+        // their tag. The manifest covers the README too.
+        dir: "rules-prepare-v1.1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "dabedd01861a924da1957f779d0d05797f1ae681d7f6d2db38594fcc37e47db7",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Automations' (basal) tag catalog-flow-growth-text-v1, at 403b0960.
+        dir: "catalog-flow-growth-text-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "e6f525375f85955b773db974b32db7a825d50ef58a8356d9d12d2c204d4a6a85",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // The Credential Vault's (claustrum) tag approver-tap-key-v1: the key
+        // it keeps for everyday permissions. The manifest covers the README too.
+        dir: "approver-tap-key-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "247c33c14635d73d996e4df452c4c370936bf9278603fd51e9454fedf4ff74ef",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Connected Devices' (callosum) tag of the same name: registering that
+        // key on this computer and on a paired one. The manifest covers the
+        // README too.
+        dir: "tap-key-vectors-v1.0",
+        manifests: &[(
+            "SHA256SUMS",
+            "6b1db2094f6cb656afc5df09187a3bb8b156dcb4641457cb8139bfed9550db7d",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "login-finish-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "eed01614470a264727938783a3cc18557247f172905453e765d7c4a63e37556f",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Handed over by Subconscious on 25 December 2026 before their tags, at
+        // commit a1e285c7: this set and the next three are what CortexKit service
+        // 0.25.37 says. The older sets beside them are what an older one says.
+        dir: "ck-setup-stream-v1-0.25.37-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "4d51092a6be1ed7b3ee3c00f13614ffc4eacdc15f4e4940543226b0fe6b642f4",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // `ck setup operator-prompt --stream` alone from core 0.25.39 on,
+        // including the administrator's command when the account is no
+        // administrator. The handoff had no `SHA256SUMS` of its own, so the
+        // six producer files are pinned by digest (each also matches the
+        // producer `SHA256SUMS` at the commit in its PROVENANCE.md).
+        dir: "ck-setup-stream-v1-0.25.39-pretag",
+        manifests: &[],
+        archived: &[
+            (
+                "README.md",
+                "c63dff37fcf770b3581bdd7e9b0be275912bca516f0770b69a976ca76f26b4d2",
+            ),
+            (
+                "operator-prompt-alone-done.jsonl",
+                "d9a33838d2be36596d0caca7fcf0bb8eb314e10f18316135a2fbb80d402c890d",
+            ),
+            (
+                "operator-prompt-alone-limited.jsonl",
+                "107741660e26b583e9983fd3dcbbd9d9ec134d9b16ac67abddef624cf87cb3e9",
+            ),
+            (
+                "operator-prompt-alone-needs-administrator.jsonl",
+                "a5c6105efe5b0672fc4e11b3d41d9507349482f4683ee5e9f332e953af51165d",
+            ),
+            (
+                "operator-prompt-alone-not-now.jsonl",
+                "7b88bae55a5499f3edc416a2c7084b6d636f8b6e52abda1252fdde7e02eebb7b",
+            ),
+            (
+                "operator-prompt-alone-nothing-missing.jsonl",
+                "ee4cfb79de700425ae345f6428690b6e9a8f2a92593b8b18bb2d37cae127d6e2",
+            ),
+        ],
+    },
+    Pin {
+        // A change that waits after `config.apply`, and what only a person may do.
+        dir: "config-settings-v1-0.25.37-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "fb1f203c6226c578dee5a138be4386707f01ba3dfe7196360c517361d3cf6f74",
+        )],
+        archived: &[(
+            "README.md",
+            "62cff620e2471042debdc4e5b979aad4d62f3d0f4896db78e4bfad9cab0205db",
+        )],
+    },
+    Pin {
+        // Approvals' (cingulate) tag of the same name: everyday cards under
+        // the setting "Verify it's you for approvals". The manifest covers
+        // the README too.
+        dir: "card-check-setting-v1.2",
+        manifests: &[(
+            "SHA256SUMS",
+            "007765d8e6b74274914c1d20ed12c07242fe7355b146a8e6b8cc90b27b1f7d86",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Approvals' (cingulate) tag answer-history-v1.1: the history of
+        // answers. The manifest covers the README too.
+        dir: "answer-history-v1.1",
         manifests: &[(
             "SHA256SUMS",
             "ab32f9756ee155d16137060d19f6ed39f4b0b13542c023e56cecf3c99a6128d3",
@@ -43,9 +229,9 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Handed over by Subconscious before its tag: what `ck hub join
-        // --stream` prints. The manifest covers the README too.
-        dir: "ck-hub-join-stream-v1-pretag",
+        // Subconscious's samples of what `ck hub join --stream` prints. The
+        // manifest covers the README too.
+        dir: "ck-hub-join-stream-v1",
         manifests: &[(
             "SHA256SUMS",
             "e9a1ec76dc9b6f8c9944e43bee3484bc9fd4b49ba28cd64a6367b4a9e7179dab",
@@ -125,34 +311,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Handed over by the Credential Vault (claustrum) before its tag, with
-        // no manifest: its own keys for a port or an IP address.
-        dir: "secret-rule-port-vault-v1-pretag",
-        manifests: &[],
-        archived: &[
-            (
-                "README.md",
-                "14cddd9a3e01911f1ce255992b4ad20c3bd0e6eab87f13274a8c2d739aa2adb1",
-            ),
-            (
-                "deposit.json",
-                "15be3191b4725ed3dceac8c49e807d26194b5bbca5497ded1ea72c9a88897301",
-            ),
-            (
-                "list.json",
-                "bca6f3befa475b50acf74e7fa4d1d2aeaccee31e5f532d6c3acbe5dcc735aa82",
-            ),
-            (
-                "put.json",
-                "f0d5e3ff6ccc7f7cc28cc75b3c5518621c1dfc9b0490528aeeed573aff26e0f2",
-            ),
-            (
-                "use.json",
-                "0e331209bd4cca3426c9b688fa10e7125ba8c95fa12a918b55c6525b165554d0",
-            ),
-        ],
-    },
-    Pin {
         // Agent Coordination's reviews, tag reviews-vectors-v1.7: the person's
         // own reviews, with the refusals of a round while its
         // Fonso moves and after.
@@ -164,19 +322,6 @@ const PINS: &[Pin] = &[
         archived: &[(
             "README.md",
             "5909ba137f3ec277a1fe755d3ad200350cc948d835dea6cc225713c48c707f3e",
-        )],
-    },
-    Pin {
-        // Handed over before its tag: hires, with a person's own hire over a
-        // paired computer.
-        dir: "hire-app-v1-1224-pretag",
-        manifests: &[(
-            "SHA256SUMS",
-            "d4496a7ac4b6f30880267d0dd3ab80848814f54c5e6e18595391852a3a0792ee",
-        )],
-        archived: &[(
-            "README.md",
-            "76c6ab9549ceb10fe5cf4968c607448d392483af440c10c40b4c02f1f71082e2",
         )],
     },
     Pin {
@@ -237,7 +382,7 @@ const PINS: &[Pin] = &[
         dir: "approver-key-v1",
         manifests: &[(
             "SHA256SUMS",
-            "58a3a6e10fb3c0dda493402f20157ded3f0f2e8c19f8e829148c788d4f47a942",
+            "fb1daed3ef59621e0ef5406d5e936ab11da978bf0d48111459608d79361a35e0",
         )],
         archived: &[],
     },
@@ -311,16 +456,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Recorded before its tag: one update of two automations, of
-        // which one asks for a new web address.
-        dir: "catalog-review-v2-multi-flows-pretag",
-        manifests: &[(
-            "SHA256SUMS",
-            "9457649f8fc6f3082c2c4841f905539a25677f4a5d5cd47e7270c13bec0c0c72",
-        )],
-        archived: &[],
-    },
-    Pin {
         dir: "device-approval-ops-v1.6",
         manifests: &[(
             "SHA256SUMS",
@@ -353,15 +488,23 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "introduce-v1-pretag",
+        dir: "introduce-v1",
         manifests: &[(
             "SHA256SUMS",
-            "82624bc02133b7d4728b3e32cba63a91b2732693fb9838400232fc24a000f210",
+            "600943e4d6ca200a697ab9d37edb7b5a0ab44f244c961046960def8ed243c1ea",
         )],
         archived: &[],
     },
     Pin {
-        dir: "devices-local-network-v1.1-pretag",
+        dir: "computers-read-v1.4",
+        manifests: &[(
+            "SHA256SUMS",
+            "157960440b33d63fd2d11879d3066cd738c6bfe9bed4ef90953dbb1c5ddd80ee",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "devices-local-network-v1.1",
         manifests: &[(
             "SHA256SUMS",
             "7be3086873e3f0fb26854db52055811cf2cd34050f6f4d8db19e265f1516368f",
@@ -398,9 +541,9 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Handed over before its tag: why a service can't be reached, where
-        // the computer's proxy or a certificate is in the way.
-        dir: "connections-app-v1.23-pretag",
+        // Why a service can't be reached, where the computer's proxy or a
+        // certificate is in the way.
+        dir: "connections-app-v1.23",
         manifests: &[(
             "SHA256SUMS",
             "60c014bfeb5718338bc82f0dc538a82c3be36350f6bcb81e2e7f392b5a44c972",
@@ -416,6 +559,32 @@ const PINS: &[Pin] = &[
             "432116615b912c73c9cf819395fb63133d9a2db1b780dd7bb4d04e3f21bf4a70",
         )],
         archived: &[],
+    },
+    Pin {
+        dir: "plugin-more-access-v1.1",
+        manifests: &[],
+        archived: &[
+            (
+                "ask-for-access-set.json",
+                "559f30f075196336daf7419e572aafee4a6c14b3507caafc5de0fca513e29ea4",
+            ),
+            (
+                "overview-hidden-tool.json",
+                "cf726ed2005c1fde5023ad3c9e2236b2add59aeabe73ebb74671b668c5f95c08",
+            ),
+            (
+                "overview-nothing-open.json",
+                "a261489b8ed987b8a8b911ba550dd3686e21b3ac6921006a396f0f643b378c7a",
+            ),
+            (
+                "overview-open-request.json",
+                "414cebaa11ef64aabe768e3f53e02cdad9906b47248a647156e0d51e86a47150",
+            ),
+            (
+                "overview-switched-off.json",
+                "2b9129e4f7c8e07bc2241053f7a2d39e51e783283476ec70d21613fa1260481a",
+            ),
+        ],
     },
     Pin {
         dir: "basal-tool-views-v1.2",
@@ -486,7 +655,23 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "option-presence-v1-pretag",
+        dir: "shared-always-allow-v1.1",
+        manifests: &[(
+            "SHA256SUMS",
+            "0ef09d84b5966a3fb168ea1ffb8420da6d9429ecc989c1a8cdb4a5fc466cac57",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "shared-dont-allow-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "f84c78804fb865e64cc1e82256115ad09bdbfbeceea2dab261f8a5e169852bb3",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "option-presence-v1",
         manifests: &[(
             "SHA256SUMS",
             "34ccdcaaddd8cb0f2d6d2ea4b21db4f09a8915792740e6435bd2e64c3835824c",
@@ -494,10 +679,9 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Approvals' samples, before their tag: settings cards that wait
-        // without a deadline, and a card that a newer one replaces. The
-        // manifest covers the README too.
-        dir: "config-plan-waiting-v1-pretag",
+        // Approvals' samples: settings cards that wait without a deadline, and
+        // a card that a newer one replaces. The manifest covers the README too.
+        dir: "config-plan-waiting-v1",
         manifests: &[(
             "SHA256SUMS",
             "7dd9cddfa153e37155090576b6ee5f5106e676dc86dc2dc5155b01336cb031b1",
@@ -618,19 +802,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Chat Views' (Occipital's) tag phone-reader-events-v2, at 2a770a91:
-        // whole chats, event by event. Its manifest doesn't cover the README.
-        dir: "phone-reader-events-v2",
-        manifests: &[(
-            "SHA256SUMS",
-            "2fd7e79ee8602df952df350a03610283aadd9192bdf08419c4f1ae63a97cdba2",
-        )],
-        archived: &[(
-            "README.md",
-            "b5d7d6991f633c5eb292ccf8c8397db166a3e7389aad904cb4186d708070eb75",
-        )],
-    },
-    Pin {
         // Chat Views' (Occipital's) tag phone-reader-catalog-withdrawn-v1,
         // at b186e8a7: a chat while the list of AI models can't be used.
         dir: "phone-reader-catalog-withdrawn-v1",
@@ -695,11 +866,11 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Automations' (basal) tag catalog-flow-update-access-v1, at ee87ab69.
-        dir: "catalog-flow-update-access-v1",
+        // Automations' (basal) tag catalog-flow-update-access-v1.1, at 085580b7.
+        dir: "catalog-flow-update-access-v1.1",
         manifests: &[(
             "SHA256SUMS",
-            "900f727835eea3771e2dd487662c0284edcaa57c8c01ecaab11051ff3d44d5a6",
+            "bdd6320e1acea042f9b561781e37df94cd033946c7dd0d86d0bc1a7e8f4edb9d",
         )],
         archived: &[],
     },
@@ -858,44 +1029,46 @@ const PINS: &[Pin] = &[
     Pin {
         // Handed over before its tag: the projects of a Magic Context 0.49
         // store that still have memories or notes to bring.
-        dir: "mc-import-projects-v2-pretag",
+        dir: "mc-import-projects-v2",
         manifests: &[(
             "SHA256SUMS",
             "254d30ef75a8148d19abc87e9543d1ee2221b22f88d4839a698c1cd6ee9e1efb",
         )],
         archived: &[(
             "README.md",
-            "c443b3f4d7a623ae4887b931f6203476b3932ccebac47da08cd4c1e61aa5d2ce",
+            "3b5fedf3af28faf75cb0f2525dc39e2e26e3dd62ed5842f2ec605dc49724ebaf",
         )],
     },
     Pin {
-        // Handed over before its tag: a scan that says of each program by
-        // itself whether its chats could be listed.
-        dir: "mc-import-scan-v3-pretag",
+        // A scan that names the old projects a chat was in.
+        dir: "mc-import-scan-v5",
         manifests: &[(
             "SHA256SUMS",
-            "856c890c35be9a7f391af00316830a852bf1d0f6365cd6aee6e5cf51a189d747",
+            "0d24aa2957817c96608f874b723c0bda8cdd85fc905ba26f9fe06816f7752edf",
         )],
         archived: &[(
             "README.md",
-            "b75dcd0ad7772b73d9e1cb428dd6ee7508d1f97e049e673e0196687c11591695",
+            "680876479249692957f35f1455aef6a91cd95252222915813017ae66f7482536",
+        )],
+    },
+    Pin {
+        // A scan that says of each program by itself whether its chats could
+        // be listed.
+        dir: "mc-import-scan-v4",
+        manifests: &[(
+            "SHA256SUMS",
+            "98e3338cd7fce20f75dd05aa4477bea9e901bf8ac422f66ae16f56f5e900995f",
+        )],
+        archived: &[(
+            "README.md",
+            "7a5d0bd82effc0d0f26627d7a30dda219a73c1582f4cb4802f50849f2b021c18",
         )],
     },
     Pin {
         dir: "import-run-app-v1",
         manifests: &[(
             "SHA256SUMS",
-            "720fdf780fa6d4a56c487ea92d0791a8daf369ad228142c7d507c9e23e5d7f83",
-        )],
-        archived: &[],
-    },
-    Pin {
-        // Handed over before its tag: a chat that waits while its persona's
-        // package is installed.
-        dir: "import-run-app-v1-installing-pretag",
-        manifests: &[(
-            "SHA256SUMS",
-            "c34c63d3431bc953032d02517d51c5c535882d4fdf303368ba473ee7a29e1bb5",
+            "454ee315d21900cda87f347c8958bf22d8193cb328719dd1b85747cace0c6c23",
         )],
         archived: &[],
     },
@@ -911,7 +1084,7 @@ const PINS: &[Pin] = &[
         dir: "sandbox-escape-v1",
         manifests: &[(
             "SHA256SUMS",
-            "e73659870db2206e60462f4caa6f402c21730ae74205d2136c2b8721b2a334d2",
+            "d871fe0f9bf96a736d99a96629c97d6070fb0885617be0be16fd8916e5a85593",
         )],
         archived: &[],
     },
@@ -1112,28 +1285,6 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "phone-reader-turn-facts-hosts-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "eb37968864652cd1a6ad4cb514a750cd4a1b91d4788d82fc36f2ed5432e17820",
-        )],
-        archived: &[(
-            "README.md",
-            "731fd5f6c21bc1fd63a8a9351655323444df8d28fc19d70e5a5506a6d110a831",
-        )],
-    },
-    Pin {
-        dir: "phone-reader-reply-method-broca-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "508b72fcb0fe2cb0a1b9f1b883ad58b382889359420371deb24ad2cb34abb576",
-        )],
-        archived: &[(
-            "README.md",
-            "596e455d865bcd4d674531d4eb9d37a5f30bd00640a60da70f2ead98c446ba7d",
-        )],
-    },
-    Pin {
         dir: "route-account-choices-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -1173,9 +1324,8 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Service Connections' cards with their whole text, recorded before
-        // their tag.
-        dir: "approval-card-previews-v1-pretag",
+        // Service Connections' cards with their whole text.
+        dir: "approval-card-previews-v1",
         manifests: &[(
             "SHA256SUMS",
             "124052bd29c192c9b3dd246414294a03a1f1892b052202fcabeb09cfb69c41ba",
@@ -1278,6 +1428,25 @@ const PINS: &[Pin] = &[
             "e0122445e74ee838486dfb27760267b20af73f6e86a4f5542777c028c774972c",
         )],
         archived: &[],
+    },
+    Pin {
+        dir: "keep-permissions-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "98e597167814ab9f6a8a42469ea86df16a5327451a5b2dd1ac7ec0d15227d571",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "route-head-choices-empty-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "4917f1e5a0cdd22bbe97b8c712b0f32a1f203673d8836793e5b52bf38e157c98",
+        )],
+        archived: &[(
+            "README.md",
+            "49658489984b4c042b362d71b9a6186fe8bd244a8401dd1e3547e4edc4c6442d",
+        )],
     },
     Pin {
         dir: "sync-change-sets-v1.2",
@@ -1531,17 +1700,6 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "phone-reader-chat-arrival-v3",
-        manifests: &[(
-            "SHA256SUMS",
-            "2b4b5b00a89728c431685d568366ba53b71617d2123702ab8638bdf969ccd7e2",
-        )],
-        archived: &[(
-            "README.md",
-            "e177a26ca54eafe04e3fae34e4e953b92e838a2443f2bae179789036f322b431",
-        )],
-    },
-    Pin {
         dir: "phone-reader-chat-arrival-v2",
         manifests: &[(
             "SHA256SUMS",
@@ -1772,17 +1930,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "ck-stack-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "c5bec06b1e9a83db7ba5d17de9a91b7795d09691d609dbd2189a6f87ed1a92e9",
-        )],
-        archived: &[(
-            "README.md",
-            "5456d573faad608f24551dfde4fa46b883b6a3d0d62dd95d2fed3032c732513c",
-        )],
-    },
-    Pin {
         dir: "avatar-blocked-face-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -1903,17 +2050,6 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "phone-reader-closing-word-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "9a117ff764c7c762e50c2e3db770f7080eb47ba86351fc8098366a5c31e6f936",
-        )],
-        archived: &[(
-            "README.md",
-            "8eafa87705a4d97730f0fad5483026a6e862a5b1582ae91ffe8390efed722cbb",
-        )],
-    },
-    Pin {
         dir: "chat-fold-v4",
         manifests: &[(
             "SHA256SUMS",
@@ -2000,6 +2136,17 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
+        dir: "mc-context-states-calls-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "5e1731829dbd0fd7ebfc93b7e2d85fdae9753d9084f4608bb7b70230ed21876e",
+        )],
+        archived: &[(
+            "README.md",
+            "84a781a4f4d3d7bed8a59bd3a257ece60e85ada07adb45b8a780411b27841f3b",
+        )],
+    },
+    Pin {
         dir: "phone-reader-tool-live-v2",
         manifests: &[],
         archived: &[
@@ -2061,26 +2208,87 @@ const PINS: &[Pin] = &[
     },
     Pin {
         dir: "phone-reader-tool-live-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "dbe7a38a326d6b83f4338f54c97882b25edfc4a649cc9035fc7fb0b0061d264f",
-        )],
-        archived: &[(
-            "README.md",
-            "38f394cc9ae720614e5f385f06d3d69c60e415ebed6bc3c13ff1798820666c50",
-        )],
-    },
-    Pin {
-        dir: "occipital-template-rows-v27",
         manifests: &[],
         archived: &[
             (
-                "template-notice-row.json",
-                "cb50b36f74edf6c8fa08ab473ee9914fcf6d5a2b6c1c347d4225ba3bc3df8f8a",
+                "01-page.json",
+                "262e8a6bc3779e43cddaae595b8eb7e7aade7474d6e646766e18533fa45e9611",
             ),
             (
-                "template-notice-row-as-call.json",
-                "026e4dc8947dd4c69a148d518bda72fe963d5019a674ce4d798b5a1c98381721",
+                "01-page.request.json",
+                "069af48df8808def3da70681bc62b5df20c320d523b80716750ea90f5a60477a",
+            ),
+            (
+                "02-views.json",
+                "27f021608bae83c92929862c8207e325f5a1b2d820c2ff6e542be389204828d0",
+            ),
+            (
+                "02-views.request.json",
+                "82718cace66d493ea12bbce1b24f3f23ccc2ca25ce9f1e5522b3d0a27afb2c4c",
+            ),
+            (
+                "03-watch-open.json",
+                "b20aff84cb95e057bd5ea6d81653bacf740a99b66c5d4d3b6c34b08771a9ad99",
+            ),
+            (
+                "03-watch-open.request.json",
+                "94fde8f5d79bbd699e637fb8c214159bce62ec88eb6e7dec27cda69080ec6769",
+            ),
+            (
+                "04-watch-start.json",
+                "6e5f58b20be14d08125f3a70b750939f4b7d069dc137c7f5fc3b99b41a5a2d79",
+            ),
+            (
+                "04-watch-start.request.json",
+                "94fde8f5d79bbd699e637fb8c214159bce62ec88eb6e7dec27cda69080ec6769",
+            ),
+            (
+                "05-records-running.json",
+                "e9b91be181189a9c208d49c19d3c88c3cd864e9aae1b24c675a53968e499c7bf",
+            ),
+            (
+                "05-records-running.request.json",
+                "67cc46881f261c41770956a01b41e56aced461e97ec15f375e5c56351b54c427",
+            ),
+            (
+                "08-watch-record.json",
+                "6e5f58b20be14d08125f3a70b750939f4b7d069dc137c7f5fc3b99b41a5a2d79",
+            ),
+            (
+                "08-watch-record.request.json",
+                "94fde8f5d79bbd699e637fb8c214159bce62ec88eb6e7dec27cda69080ec6769",
+            ),
+            (
+                "09-records-ended.json",
+                "85d1446db89e628a02035313f1f32bc631f14b0d40eee2e7bfe4b14cd4283378",
+            ),
+            (
+                "09-records-ended.request.json",
+                "67cc46881f261c41770956a01b41e56aced461e97ec15f375e5c56351b54c427",
+            ),
+            (
+                "10-watch-detail.json",
+                "6e5f58b20be14d08125f3a70b750939f4b7d069dc137c7f5fc3b99b41a5a2d79",
+            ),
+            (
+                "10-watch-detail.request.json",
+                "94fde8f5d79bbd699e637fb8c214159bce62ec88eb6e7dec27cda69080ec6769",
+            ),
+            (
+                "11-detail.json",
+                "29dc7f18bfde776a45b96a9a7e054b58b7de3c5bc5deb8c235562d308ad2a668",
+            ),
+            (
+                "11-detail.request.json",
+                "810fc4254aa7dcd10a7e875568934380ae6fb6c70d987d31320138cf2bd1f46c",
+            ),
+            (
+                "README.md",
+                "38f394cc9ae720614e5f385f06d3d69c60e415ebed6bc3c13ff1798820666c50",
+            ),
+            (
+                "SHA256SUMS",
+                "dbe7a38a326d6b83f4338f54c97882b25edfc4a649cc9035fc7fb0b0061d264f",
             ),
         ],
     },
@@ -2104,17 +2312,6 @@ const PINS: &[Pin] = &[
         archived: &[(
             "README.md",
             "7db0a936489f97f64228c73540ea5ef7b17e66207ead696cc0802b6f907bade7",
-        )],
-    },
-    Pin {
-        dir: "phone-reader-antigravity-v4",
-        manifests: &[(
-            "SHA256SUMS",
-            "7eb8833467d892b39751a80e25bb4a25b1a5008910af1e62fb98c272e2e2c88c",
-        )],
-        archived: &[(
-            "README.md",
-            "dca457b75d0748e7db7d8a9a979aa714c555da2b506ea4b3384bc016136f338f",
         )],
     },
     Pin {
@@ -2145,17 +2342,6 @@ const PINS: &[Pin] = &[
         archived: &[(
             "README.md",
             "e50f95153f28060bfed28fb363fea985e131e86636d9fd59eddf9e2276a8c83b",
-        )],
-    },
-    Pin {
-        dir: "phone-reader-ordered-declared-v2",
-        manifests: &[(
-            "SHA256SUMS",
-            "072e9bbde0c7fa1a53deb266c23b55395d215de80224dc95d430a0d30455bc0d",
-        )],
-        archived: &[(
-            "README.md",
-            "213587e972da432b1bf7cbf2fd922746568ee659af8759170ab68e453d30215a",
         )],
     },
     Pin {
@@ -2206,11 +2392,11 @@ const PINS: &[Pin] = &[
         dir: "hire-app-v1",
         manifests: &[(
             "SHA256SUMS",
-            "7b9a6e811e30558bc54aa9827daf2b83b25cfbf4d007735adad3d61c7171d56c",
+            "3ceae8cf783c0652876beb5124adec6966541b932c616ac68454bc298339960b",
         )],
         archived: &[(
             "README.md",
-            "ed4e0649fd27a18f10820132bac1eac7ac78a8124ec63a48c1873e879bc1004c",
+            "14e4508fd375735b8fd456ef749bfc30503b9fed1dd5c5522d18b0ea6521efcb",
         )],
     },
     Pin {
@@ -2280,50 +2466,25 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "quick-sessions-v1.3",
+        dir: "quick-sessions-v1.4",
         manifests: &[(
             "SHA256SUMS",
-            "85f0c4e5deb22babaf161d10bdaab6ef9d3acc1d85a7c1698ebbcefcd59090c0",
+            "6e111fb4b50d003f2478f8ea81a0bdf2a47c9a916cff3bac0ff13d72418cb3c4",
         )],
         archived: &[(
             "README.md",
-            "a5d667e2d3f569b416219d03aab3d3a0c5b69f479dc4be6f416a55c964059bc3",
+            "02fa555bf04d45342869f8909cf08ba730730b527f8646935ad660cc39953a43",
         )],
     },
     Pin {
-        // Handed over before its tag: sessions without a project.
-        dir: "quick-sessions-v1-no-project-pretag",
+        dir: "session-personas-v1.3",
         manifests: &[(
             "SHA256SUMS",
-            "25807c92d460d2851874bfc55d1e9069d163aaf34a97b59f6e369de74fb6dc78",
+            "d2b8e42bf906e9b0956a5a26c8c83eeddab8a4923dd37816ad8a7741334ca89d",
         )],
         archived: &[(
             "README.md",
-            "3cbcf5859abcfd42595cf152120448e5fec386c2af2dd2c981e2bc56dbad8a3e",
-        )],
-    },
-    Pin {
-        // Handed over before its tag: computers that
-        // open sessions without a project say so.
-        dir: "session-personas-v1-no-project-pretag",
-        manifests: &[(
-            "SHA256SUMS",
-            "0ddad4a3ee89921a6262b959bf5d7cdf3c40d3b810f7a0538b41a17aed1e321c",
-        )],
-        archived: &[(
-            "README.md",
-            "abc982aaf9381dbd8842956d6c2bfb79b7e9a15d054f02f680cffeacca78513f",
-        )],
-    },
-    Pin {
-        dir: "session-personas-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "6f7f0f69bf2c91c0f277d4020cb977e89eb93550f43c3c960d4feeb38daa6454",
-        )],
-        archived: &[(
-            "README.md",
-            "abc982aaf9381dbd8842956d6c2bfb79b7e9a15d054f02f680cffeacca78513f",
+            "93769b3d0ce7696189724693eef3a77d48fa082b4a3ad2399fccc3cf179f30b6",
         )],
     },
     Pin {
@@ -2335,17 +2496,6 @@ const PINS: &[Pin] = &[
         archived: &[(
             "README.md",
             "79d8859f4abd3d260e469436db391a2cdc50bf01572efd3fd2a38f3a724db4cf",
-        )],
-    },
-    Pin {
-        dir: "tool-views-peer-send-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "68bda4b0b419720e8d37229505ce3618ca951c40dcb96f2123ccab4b869ba817",
-        )],
-        archived: &[(
-            "README.md",
-            "d31ef3e19619d2d4729aea2a0f714f6189e98fb2300219bbbc527d5a95184dad",
         )],
     },
     Pin {
@@ -2379,7 +2529,7 @@ const PINS: &[Pin] = &[
         dir: "agent-move-v1",
         manifests: &[(
             "SHA256SUMS",
-            "1abddffa82a9541915c395331df1b82a802c53717bbf393f3e2ed37d28837759",
+            "944887b88b2951e2037722eb944a5a802bc0a19b4e6d4acf33dab3cb8923f047",
         )],
         archived: &[],
     },
@@ -2400,11 +2550,20 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Handed over before its tag: a chat that waits for its next message.
-        dir: "mc-app-read-waiting-v1-pretag",
+        // A chat that waits for its next message.
+        dir: "mc-app-read-waiting-v1",
         manifests: &[(
             "SHA256SUMS",
             "f99e6e58a5fdb16c0a8bf3e6c73e62b467dac9feba98b89cd0cb37925f34f780",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // A chat whose summaries no model may write.
+        dir: "mc-app-read-summarizer-cause-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "03f25e75d30e66752080c1ab91cb5196e2c7a1b3cd31c3c8f8b89681be738689",
         )],
         archived: &[],
     },
@@ -2612,17 +2771,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "phone-reader-turn-ends-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "b591d7343aa060e965c9bd29bafed7867f818411669406718b389995b79d3e80",
-        )],
-        archived: &[(
-            "README.md",
-            "54c006a7e2fc5dbbad7eaf99473309b48142bf62c6ec73c6a67ce7bc353f027c",
-        )],
-    },
-    Pin {
         dir: "phone-reader-fallback-round-v2",
         manifests: &[(
             "SHA256SUMS",
@@ -2634,21 +2782,10 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "phone-reader-ordered-declared-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "183cfd6504d2d499c27cda3ab03b0d7845fad3aeeb328d918a49e772a5adf4ca",
-        )],
-        archived: &[(
-            "README.md",
-            "c3d8b31b2d89d00b151ec31a53fcd138c7b1597f7c14224fdf7e53d0468c1dc5",
-        )],
-    },
-    Pin {
         dir: "session-cards-v1",
         manifests: &[(
             "SHA256SUMS",
-            "f70b81de460c35abe5b2f03076d9413281d494f6d4ab9d98ae79fc7299000b7d",
+            "40cc6d6100c6614322528de73536bc55f5304e4add5a9984731ae25079643c8e",
         )],
         archived: &[],
     },
@@ -2723,39 +2860,6 @@ const PINS: &[Pin] = &[
             "6da6bd6c4fab17a6af128cf90be6182cb3576d4c9252c06ece25bbbf98ee2c61",
         )],
         archived: &[],
-    },
-    Pin {
-        dir: "phone-reader-chat-arrival-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "53920ea53ee69028a43a7a4fb641b2a6a6efc3a37684ff596370652e3f5a77e9",
-        )],
-        archived: &[(
-            "README.md",
-            "673b9a19bfde8bbf634499930befbd11a67387a9ad41b08812f6d08ea40ecc3b",
-        )],
-    },
-    Pin {
-        dir: "phone-reader-peer-send-record-v3",
-        manifests: &[(
-            "SHA256SUMS",
-            "b4902eaa5e2293be76dcfd156c04ca275b798e5db0fd84620b0ec4ff3c22db9c",
-        )],
-        archived: &[(
-            "README.md",
-            "421521f64684c13d64aaca30df9060234f7cd015611b7f600ab1e44cb8de2c36",
-        )],
-    },
-    Pin {
-        dir: "phone-reader-notice-records-v6",
-        manifests: &[(
-            "SHA256SUMS",
-            "80f0a64a1df3d1dbc5eec54940cae6f01b9745b0c21b87151f2dde64cf05704c",
-        )],
-        archived: &[(
-            "README.md",
-            "da891b1d8a37642080e5edaa169da624175c195bdec927c4d5f026b0c1a01bda",
-        )],
     },
     Pin {
         dir: "phone-reader-notice-records-aft-v6",
@@ -2912,10 +3016,28 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "permissions-fleet-v1.6",
+        dir: "permissions-fleet-v1.7",
         manifests: &[(
             "SHA256SUMS",
-            "e420d6d5b84afc6227517514b856e95048bb99047eb83a49ca8cf891a89c8c4b",
+            "55111c8a83dec772fad98c71971f6357dc7243a0ddf6cb80d25aa36dff686631",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Agent Coordination's tag of the same name, at ad7e0ca293.
+        dir: "held-for-module-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "7a8025c5080767a833d7140b87e5a9deb7826ada530427d569a43dd3f9c9439a",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Agent Coordination's tag of the same name, at ad7e0ca293.
+        dir: "module-hooks-permission-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "fec2d82a6ff5a3e1dee49186a41405edb9d3e8651fd85cd0814d385168c363bc",
         )],
         archived: &[],
     },
@@ -2941,17 +3063,6 @@ const PINS: &[Pin] = &[
             ),
         ],
         archived: &[],
-    },
-    Pin {
-        dir: "phone-reader-say-live-v2",
-        manifests: &[(
-            "SHA256SUMS",
-            "d1a64e5341223ec6a735fd701a4d817b9de0fad48d2e44147a97e3af8a439d74",
-        )],
-        archived: &[(
-            "README.md",
-            "34fb1ec050bd147e662505e5cef02c97a7ef7c25feb17cada7248f09b0edab71",
-        )],
     },
     Pin {
         dir: "catalog-browse-v1",
@@ -3060,19 +3171,19 @@ const PINS: &[Pin] = &[
         dir: "catalog-review-v2",
         manifests: &[(
             "SHA256SUMS",
-            "b325372cacbafe02752903403e86c0900da89a69ec747e1bf0a345d1670ec57d",
+            "9d8a71b1141315895372e4936afb3d4237d9b00814ef7396aac3878965f42c0c",
         )],
         archived: &[],
     },
     Pin {
-        dir: "catalog-hire-v1.5",
+        dir: "catalog-hire-v1.8",
         manifests: &[(
             "SHA256SUMS",
-            "3d9242c3840f4228d3c81654b6489b6dbcae85c290f5afa9f09d11bfd9e4b2fe",
+            "25f2db486f2f164c49323184cbecf4fbc2cfa3b22d9e65d4a987c931abd28f6e",
         )],
         archived: &[(
             "README.md",
-            "7a89a0b591d3294e1f652825bbb1d715a9ff7582a86f4f8df36896ab793a438d",
+            "63b0b2c70c8616cd0fecb873879774915cc2b1d46b3e778c542c33f4d2d5a02d",
         )],
     },
     Pin {
@@ -3110,14 +3221,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "windows-paths-v1-pretag",
-        manifests: &[(
-            "SHA256SUMS",
-            "66bc9b3ddf1abf3e716958e1c7ca4a07e92fc74d53f832b72aa7f6f0ef437413",
-        )],
-        archived: &[],
-    },
-    Pin {
         dir: "harness-switch-targets-v2",
         manifests: &[(
             "SHA256SUMS",
@@ -3129,7 +3232,7 @@ const PINS: &[Pin] = &[
         dir: "harness-switch-app-v2",
         manifests: &[(
             "SHA256SUMS",
-            "fcb9cce6ab4e53c11f8e967297c2e950399065f1913606a0bc29732041050e5d",
+            "c8edd385c7a0f91a85c9dbd1baa87382f9db769b7999c55004f34477f791bd12",
         )],
         archived: &[],
     },
@@ -3216,18 +3319,78 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "grant-card-batch-v2",
+        dir: "grant-card-batch-v2.3-pretag",
         manifests: &[(
             "SHA256SUMS",
-            "3accae6b2dc099a356a1849cac961c966ad13c1770d12db1107a66fc849a1bca",
+            "fc0dbde8eff5bdd20e42c18197ffbc88dc05a2c19e01bf2b6fbc5dc9cd76a164",
         )],
         archived: &[],
     },
     Pin {
-        dir: "flow-install-grants-v2.1-pretag",
+        dir: "flow-install-grants-v2.3",
         manifests: &[(
             "SHA256SUMS",
-            "6a1fab41c2d7c2c6adf5f0260290f918e45cdcd39b288d2d5f9ae181cd23782c",
+            "28deec6eaa86fa2fd365da5dc1cced9257a6de1aa6a3a6bb7c150c2d0853e6a8",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // The Credential Vault's (claustrum) tag approver-sign-lift-v1.
+        dir: "approver-sign-lift-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "b9fd6707fce6e8baf61eaa4d24002e6a37e11e7fb9b181ab154295de04e2a8cf",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "shared-permissions-by-tap-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "6d1a241e6eebc56f1641a93a4cddc4dfc9e50a44b76c6e5682f0ebd2e37e7ef4",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "shared-permissions-writing-v1.1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "aa539ac5b72101093c070690e56f48099b84e22539adb5594861d07991c5ca4e",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "option-grant-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "7ee73ba50426369e54fd3103d14e16078d5e62cc2f533561e845d71b5cd4fac8",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "option-grant-v1.1",
+        manifests: &[(
+            "SHA256SUMS",
+            "d9f99f20042f5a8a87eb09051120bac402042df5fdb1963f3955c73aa5ae155f",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "catalog-option-grants-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "b398261cc795d0101e7be8e6cfae1e83c21aadbc1fc87065ed0a1e5215cdcb13",
+        )],
+        archived: &[(
+            "README.md",
+            "ce0900d910aceef6c643eb6866fafebbe9aea85d5303541c5462c08cba163852",
+        )],
+    },
+    Pin {
+        dir: "permissions-sign-v1.5",
+        manifests: &[(
+            "SHA256SUMS",
+            "af0eb6ee4a89977105fb9ce0a31edbd1abd9db5a91c67e72980e454a4a500b4d",
         )],
         archived: &[],
     },
@@ -3480,6 +3643,103 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        // Voice and Media (colliculus) at 819624c, before the tag
+        // call-card-v1 is set: the records behind a call's card.
+        dir: "call-card-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "9d09b4de559b0de8dcd78a91a5ffa79ed944bd3e8fba79ef0a244245d902ee07",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "chat-list-draft-6",
+        manifests: &[(
+            "SHA256SUMS",
+            "c8508a514cce23b32ebd9ebf611e7a8046dbfe9ecb01127c8ee8a373a6ab6d2a",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views (occipital), tag chat-list-voice-call-v2: a voice call that
+        // ended, as an entry of a kind of its own.
+        dir: "chat-list-voice-call-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "8185ce2682e84bd7d08d19bfae67b2fa04ea19bb649c43a0d44ea480b3cf624b",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views (occipital): a chat whose program stops and comes back,
+        // while it is open and when it is opened.
+        dir: "chat-list-runner-away-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "084d280862cfea02dfbb0cc1ab00dbe7de3f2bb4fb31dd52869e2f361a20335d",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views' (occipital's) tag chat-list-stopped-v2: the words that the
+        // person stopped a Fonso at, on two devices, and a stopped message to
+        // the person.
+        dir: "chat-list-stopped-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "627630ab7fe6e4812d79e5ac4dd57fdfbff9e003fd030f5b3fcb14e7f3f3726f",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views (occipital), tag chat-list-stopped-call-v2: every way a
+        // call of a tool can end.
+        dir: "chat-list-stopped-call-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "8f28f5d782b1a444d96b511a35159dc2a13146f3fc9d871f3e6bbf6386a52edb",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views (occipital), tag chat-list-switched-v2: a chat before a
+        // change of its harness, after it, and after the way back.
+        dir: "chat-list-switched-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "97ca5a7208e3e00b3b2d386fa1e36aa8783153a0eeb52ba32f16b8111c83d8cf",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views (occipital), tag chat-list-vault-wait-v1: a message that
+        // waits for the Credential Vault, and one that waited in vain.
+        dir: "chat-list-vault-wait-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "f26f9323fb3179e21bc163552397f4bc77530b5a52a8bdbfbcf1a16a2fcfeda3",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Chat Views (occipital), tag chat-list-changed-by-v1:
+        // messages that installed modules changed on their way to the model.
+        dir: "chat-list-changed-by-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "d975c6674d5dd9d3240192fc767cca04a56b445c0db33d66edc8875f4005697d",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "chat-list-played-draft-6",
+        manifests: &[(
+            "SHA256SUMS",
+            "16a63120ab36aed82bd03d67579d6e7d74352dee65fba10c9f9f1774135710c4",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "grant-repository-owners-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -3601,35 +3861,36 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Backup and Restore's (engram's) tag engram-backup-app-v9, at
-        // c513863e. The folder kept its name from v5.
+        // Backup and Restore's (engram's) tag engram-backup-app-v10, at
+        // c6602bc7. The folder kept its name from v5.
         dir: "engram-backup-app-v5",
         manifests: &[(
             "SHA256SUMS",
-            "4e23bac9e666a0f1af2bbc18b965af1ce2a150c0008d9f3ba7002d1e27822420",
+            "47fab6d64b64cd9c4a1f1ba4a0c40602c94d5db50a27833b9a8f170f23c5acc0",
         )],
         archived: &[],
     },
     Pin {
-        // Backup and Restore's (engram's) tag engram-backup-enable-v1.3, at
-        // c513863e: turning on backup. The manifest is this repository's own
+        // Backup and Restore's (engram's) tag engram-backup-enable-v1.5, at
+        // c6602bc7: turning on backup. The manifest is this repository's own
         // and covers the producer's README too.
         dir: "engram-backup-enable-v1",
         manifests: &[(
             "SHA256SUMS",
-            "7ee4bfc1205f56b0d5776f82dbf18ded5bd6665861ba3f03efca48f2ee060dd1",
+            "472fdb3acca9a372e0c648fc8e8404a7cfd6021b33d9a76e9394e973210d2572",
         )],
         archived: &[],
     },
     Pin {
-        // Backup and Restore's (engram's) tag engram-backup-join-v1.2, at
-        // c513863e: a second computer uses the account's backups, and one that
-        // fell out of them comes back. The manifest is this repository's own
-        // and covers the producer's README too.
+        // Backup and Restore's (engram's) tag engram-backup-join-v1.6, at
+        // 78e467b0: a second computer uses the account's backups, one that
+        // fell out of them comes back, and one that shares its entry with a
+        // copied computer gets a backup of its own. The manifest is this
+        // repository's own and covers the producer's README too.
         dir: "engram-backup-join-v1",
         manifests: &[(
             "SHA256SUMS",
-            "882a740368dc955a65d9ae08b453e732765aa3db04bf7358fa8b3a2ce2bca9c0",
+            "ec8f07edf96e199a9a7a5d2a92604d509df94b05c28b6b3ec69aa782f0b5a5d8",
         )],
         archived: &[],
     },
@@ -3743,6 +4004,26 @@ const PINS: &[Pin] = &[
             "README.md",
             "1032f77c5dc434def4df5a8f262d6efbfc7bc2d80f20ef496c115e9d1fd98a8a",
         )],
+    },
+    Pin {
+        // Connected Devices' tag desktop-approver-v2.6: its manifest covers
+        // README.md and cases.json.
+        dir: "callosum-desktop-approver-v2.6",
+        manifests: &[(
+            "SHA256SUMS",
+            "915618d531b8d46191cbd486b8b441fbabc3d0f223f6f1de29674ea3bbb4e088",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Connected Devices' tag remote-pairing-ops-vectors-v2.0: its manifest
+        // covers README.md and ops.json.
+        dir: "remote-pairing-ops-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "699579c2a40423c1794170d597a31d1840c64b6e225e09dfe9cd7ab2be5bbbf6",
+        )],
+        archived: &[],
     },
     Pin {
         dir: "callosum-presence-any-v1",
@@ -3938,35 +4219,11 @@ const PINS: &[Pin] = &[
         ],
     },
     Pin {
-        dir: "claustrum-broker-action-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "9d3038a7641c0a5129bf7530587db8a6d6c0bb2ea490f6c08382f71c4133d329",
-        )],
-        archived: &[],
-    },
-    Pin {
-        dir: "claustrum-recovery-passkey-phone-v2",
-        manifests: &[(
-            "SHA256SUMS",
-            "da3aa6084fab5b24a9abbe6152884370c1192312910afa8e2afeea35e02ed8a8",
-        )],
-        archived: &[
-            (
-                "README.md",
-                "3f91962385c33f9591e8cf29a37ed83e40f83239c0cbc2477c6daddce381168b",
-            ),
-            (
-                "live.rs",
-                "13559f900b8c80a406d219aca228f1562aab30c30972bbd890dc82e70f7db089",
-            ),
-        ],
-    },
-    Pin {
+        // Approvals' tag desktop-vault-cards-v1.2, at 3d8b7e7ca1.
         dir: "cingulate-desktop-vault-cards-fed-v1",
         manifests: &[(
             "SHA256SUMS",
-            "50e9071834121213b4af9cf766744a503abb193744b2b2fc690a6f76b796ca53",
+            "502e2a9d859d8933ccb79c09a1ee3f469ad45cef756562f9fcc96a5b0a993c98",
         )],
         archived: &[],
     },
@@ -3979,10 +4236,11 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        // Approvals' tag desktop-paired-vault-cards-v1.3, at 3d8b7e7ca1.
         dir: "cingulate-desktop-paired-vault-cards-v1",
         manifests: &[(
             "SHA256SUMS",
-            "c8ea8ac1f21e23d7d331bcbe4eaede15c3e24a040818a92e613569be5d8481f1",
+            "bbcc4473876fb78c439195b1168875e5258d5be5656f432d2900b540710deb71",
         )],
         archived: &[],
     },
@@ -4004,20 +4262,6 @@ const PINS: &[Pin] = &[
             "cde4f8278b65fd7d5d903fedfb814d02bbab184de75c0abb61f7f253eddbda40",
         )],
         archived: &[],
-    },
-    Pin {
-        // Chat Views (Occipital) tag phone-reader-steer-stored-v1 at 9f74875f:
-        // a stored steer and queued message, served from Model Runner's
-        // recording. Its manifest covers only the samples, not README.md.
-        dir: "phone-reader-steer-stored-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "98a70dace62756bef0bae83cfb950e3d694de536751d0bda7fd4944f27ac2431",
-        )],
-        archived: &[(
-            "README.md",
-            "700d524637dfcfc6ea22b36d92487351aec38dea07e775361441c46dc68c211a",
-        )],
     },
     Pin {
         // Chat Views' tag phone-reader-aft-read-side-v1 at 6086d5f2. Its
@@ -4333,14 +4577,6 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "phone-reader-head-history-v1",
-        manifests: &[(
-            "SHA256SUMS",
-            "855a2ef84576c4a5b5db351a80f6413d09425a099592f2011ee23a0892753adc",
-        )],
-        archived: &[],
-    },
-    Pin {
         // The vault (claustrum) hand-over secret-key-unusable-v1 on
         // 24 December 2026 before its tag, at commit 6c50cb64: new service
         // keys refused as unusable, and a corrected key then stored under
@@ -4354,6 +4590,34 @@ const PINS: &[Pin] = &[
         archived: &[(
             "README.md",
             "72a7e819e8e05fce8e40bdb78d4e5525a984e41f30735db3e43468d6eff0dae2",
+        )],
+    },
+    Pin {
+        // Connected Devices' (callosum) app-version-v1 samples: the version a
+        // phone or app names in its device row.
+        // `hello.json` isn't kept here (PROVENANCE.md says why), so
+        // `SHA256SUMS` is this repository's manifest with the producer's
+        // lines for `README.md` and `devices-read.json` only.
+        dir: "app-version-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "c5ad450b309da07a24ed135d6fdc87c4fb25041f76192a0a2725e0405c420424",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Subconscious's plan samples of core 0.25.40 before their tag: a
+        // plan that leaves out a part that doesn't run (`waiting_modules`),
+        // with and without other changes (`nothing_to_approve`). The
+        // manifest covers the two JSON files under `config-settings-v1/`.
+        dir: "core-0.25.40-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "9bb7c5fc651e32ca3c6862a48dd64e5a29d83def6e0db37b6c5434630f1872c7",
+        )],
+        archived: &[(
+            "PROVENANCE.md",
+            "8301c7bd1f9034e212d0695743d88a23245bcc8b16569ec72612ad0f883df2cf",
         )],
     },
 ];

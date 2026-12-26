@@ -203,7 +203,7 @@ impl State {
     pub fn may_create(&self) -> bool {
         self.current(self.generation)
             && !self.unrecognised()
-            && self.panel().is_none()
+            && !self.sign_in_open()
             && !self.flow_key_busy()
             && self
                 .create
@@ -393,7 +393,7 @@ impl State {
     pub fn retry_create(&mut self, owner: Owner<'_>, input: Input<'_>) -> Option<Effect> {
         if !self.current(self.generation)
             || self.unrecognised()
-            || self.panel().is_some()
+            || self.sign_in_open()
             || self.flow_key_busy()
         {
             return None;
@@ -406,6 +406,7 @@ impl State {
         let (target, identity, body) = creation.kept.as_ref()?;
         let request = (target.clone(), identity.clone(), body.clone());
         let id = self.next_id();
+        self.let_go_of_failure();
         self.create.as_mut()?.phase = Phase::Sending(id);
         Some(Effect::Write {
             id,
@@ -425,6 +426,7 @@ impl State {
         let id = self.next_id();
         let (target, identity, body) = &request;
         let kept = (target.clone(), identity.clone(), body.clone());
+        self.let_go_of_failure();
         self.list_notice = None;
         self.turn = None;
         self.create = Some(Creation {

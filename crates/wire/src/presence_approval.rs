@@ -194,7 +194,7 @@ impl Entry {
     }
 
     fn hard_end(&self) -> u64 {
-        hard_end(&self.request)
+        hard_end_ms(&self.request)
     }
 
     fn exit(&self, reason: ExitReason) -> Exit {
@@ -221,8 +221,9 @@ impl Entry {
     }
 }
 
-fn hard_end(request: &PresenceRequest) -> u64 {
-    request.expires_at_ms + HARD_END_GRACE_MS
+/// Until when a short request is retained, on the clock of the computer that filed it.
+pub fn hard_end_ms(request: &PresenceRequest) -> u64 {
+    request.expires_at_ms.saturating_add(HARD_END_GRACE_MS)
 }
 
 pub struct Rules {
@@ -295,7 +296,8 @@ impl Rules {
     }
 
     /// Feed one event from the watch. An end for a known request applies even
-    /// if that request was not redelivered on the live generation.
+    /// if that request was not redelivered on the live generation. `now_ms`
+    /// is on the watch's computer.
     pub fn watch_event(
         &mut self,
         watch: &Watch,
@@ -316,6 +318,8 @@ impl Rules {
 
     /// Feed the original bytes and the clock pair sampled by the transport at
     /// receipt. The current clocks account for time spent waiting in the queue.
+    /// `now_ms` is on the watch's computer and applies only to short requests;
+    /// full reviews use their own deadline on `now`.
     pub fn watch_event_at(
         &mut self,
         watch: &Watch,
@@ -403,7 +407,7 @@ impl Rules {
                     {
                         entry.watch = watch.clone();
                     }
-                } else if now_ms < hard_end(&request) {
+                } else if now_ms < hard_end_ms(&request) {
                     self.queue.push(Entry {
                         watch: watch.clone(),
                         request,
@@ -478,13 +482,13 @@ impl Rules {
         Ok(update)
     }
 
-    /// Advance the queue on the caller's clock. Already reported exits are
-    /// forgotten at the hard end without reporting a second exit.
-    pub fn expire(&mut self, now_ms: u64) -> Vec<Exit> {
-        self.reviews.expire(now_ms, None);
+    /// Advance the queue on each filing computer's clock. Already reported
+    /// exits are forgotten at the hard end without reporting a second exit.
+    pub fn expire(&mut self, now_on: impl Fn(&str) -> u64) -> Vec<Exit> {
+        self.reviews.expire(&now_on, None);
         let mut exits = Vec::new();
         self.queue.retain(|entry| {
-            let keep = now_ms < entry.hard_end();
+            let keep = now_on(&entry.watch.computer) < entry.hard_end();
             if !keep && !matches!(entry.phase, Phase::Conflicted | Phase::Ended) {
                 exits.push(entry.exit(ExitReason::Expired));
             }
@@ -493,12 +497,13 @@ impl Rules {
         exits
     }
 
-    pub fn rows<'a, 'r>(
+    pub fn rows<'a, 'r, F: Fn(&str) -> u64>(
         &'a self,
         registration: &'r Registration,
-        now_ms: u64,
-    ) -> impl Iterator<Item = Row<'a>> + use<'a, 'r> {
+        now_on: F,
+    ) -> impl Iterator<Item = Row<'a>> + use<'a, 'r, F> {
         self.queue.iter().filter_map(move |entry| {
+            let now_ms = now_on(&entry.watch.computer);
             if matches!(entry.phase, Phase::Conflicted | Phase::Ended)
                 || self
                     .reviews
@@ -528,8 +533,12 @@ impl Rules {
         })
     }
 
-    pub fn current<'a>(&'a self, registration: &Registration, now_ms: u64) -> Option<Row<'a>> {
-        self.rows(registration, now_ms)
+    pub fn current<'a>(
+        &'a self,
+        registration: &Registration,
+        now_on: impl Fn(&str) -> u64,
+    ) -> Option<Row<'a>> {
+        self.rows(registration, now_on)
             .find(|row| row.availability.answerable())
     }
 
@@ -573,6 +582,7 @@ impl Rules {
 
     /// Settle the one emitted plan. A malformed or lost reply cannot establish
     /// whether the answer reached Callosum, so it blocks any further answer.
+    /// `now_ms` is on the computer that received the answer.
     pub fn answer_finished(
         &mut self,
         receipt: &Receipt,

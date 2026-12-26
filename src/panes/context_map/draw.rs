@@ -6,7 +6,10 @@ use alfonso_core::context_map::Rect;
 use alfonso_core::panes::context_map::{
     Hint, LEGEND_WIDTH, Legend, LegendRow, Map, TOOLBAR, Tile, ToolbarLine,
 };
-use rune::{Align, Color, Cursor, El, LineCap, ScrollSpec, Shape, TextStyle, col, el, row, text};
+use rune::{
+    Align, Color, Cursor, El, LineCap, ScrollSpec, Shape, TextStyle, canvas_with, col, el, row,
+    text,
+};
 
 use crate::holder::pane_key;
 use crate::palette::Palette;
@@ -21,7 +24,6 @@ pub(super) struct Around<'a> {
     pub(super) pane: u64,
     pub(super) about: Arc<About>,
     pub(super) session: Arc<Mapped>,
-    pub(super) scale: f32,
     /// Finishes the legend's list of rows, which scrolls.
     pub(super) legend: &'a dyn Fn(El) -> El,
     pub(super) p: &'a Palette,
@@ -122,7 +124,7 @@ fn switch(
                 ))
                 .on_press(move |s: &mut App, tx: &mut rune::Tx| {
                     if !on {
-                        s.panes.context_map.change(pane, &session, toggle);
+                        super::maps(s, tx.window_key()).change(pane, &session, toggle);
                     }
                     crate::ui::focus(tx, pane_key(pane));
                 })
@@ -134,11 +136,10 @@ fn tile(tile: Tile, targets: &rules::Navigation, around: &Around) -> El {
         pane,
         about,
         session,
-        scale,
         p,
         ..
     } = around;
-    let (pane, scale, p) = (*pane, *scale, *p);
+    let (pane, p) = (*pane, *p);
     let Rect { x, y, w, h } = tile.rect;
     let index = tile.index;
     let radius = 3.0_f32.min(w / 4.).min(h / 4.);
@@ -152,17 +153,17 @@ fn tile(tile: Tile, targets: &rules::Navigation, around: &Around) -> El {
         Some(Some(message)) => format!("context-map-box-{pane}-{index}-{message}"),
         _ => format!("context-map-box-{pane}-{index}"),
     };
+    let hatched = p.context_hatch;
     let stamp = tile.stamped.then(|| {
-        rune::memo(
-            format!("{id}-hatch"),
-            [w.to_bits(), h.to_bits(), scale.to_bits()],
-            || {
-                el().size(w, h)
-                    .absolute(0., 0.)
-                    .shape(hatch(w, h, scale, p.context_hatch))
-                    .inert()
-            },
-        )
+        rune::memo(format!("{id}-hatch"), [w.to_bits(), h.to_bits()], || {
+            // Rune says the scale of the screen the window is on as it
+            // paints, so nothing of it is kept.
+            canvas_with(move |[w, h], scale| hatch(w, h, scale, hatched))
+                .size(w, h)
+                .absolute(0., 0.)
+                .inert()
+                .a11y_hidden()
+        })
     });
     let label = (tile.words.is_some() || tile.size.is_some()).then(|| {
         let text_line = |words: String, weight, ink| {
@@ -207,9 +208,8 @@ fn tile(tile: Tile, targets: &rules::Navigation, around: &Around) -> El {
         .fill(p.context_map_kind(&tile.kind))
         .opacity(if tile.dim { 0.18 } else { 1. })
         .help(tile.tooltip)
-        .on_hover_change(move |s: &mut App, over, _| {
-            s.panes
-                .context_map
+        .on_hover_change(move |s: &mut App, over, tx| {
+            super::maps(s, tx.window_key())
                 .change(pane, &hover_session, |state| state.hover_box(index, over));
         })
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
@@ -301,9 +301,8 @@ fn draw_legend(legend: Legend, around: &Around, h: f32) -> El {
                     .w(38.)
                     .align(Align::End),
             )
-            .on_hover_change(move |s: &mut App, over, _| {
-                s.panes
-                    .context_map
+            .on_hover_change(move |s: &mut App, over, tx| {
+                super::maps(s, tx.window_key())
                     .change(pane, &session, |state| state.hover_kind(&kind, over));
             })
     });

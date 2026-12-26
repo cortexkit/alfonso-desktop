@@ -1,37 +1,40 @@
-//! The Questions row of a Fonso's details: what the Fonso does when a
-//! question goes unanswered, as a single exact number from 0 to 1 of its
-//! own, or following Settings. The row shows only while the configuration
-//! read (the same one Made of counts) says the service supports the number
-//! and gives a valid one or none; otherwise nothing is drawn and nothing
-//! can be changed.
+//! What a Fonso does when a question goes unanswered, on the About page of
+//! its details: a single exact number from 0 to 1 of its own, or following
+//! Settings. Its card shows only while the configuration read, the one the
+//! pages of abilities, skills and tools show too, says the service supports
+//! the number and gives a valid one or none; otherwise nothing is drawn and
+//! nothing can be changed.
 //!
-//! Change… opens the editor in the row's place. Its box, the shared slider
-//! with its stops ([`crate::ui::level`]), and Inherit from Settings
-//! only stage a change; Save alone sends it, once per press, through the
-//! input gate, against the read the press was drawn over
+//! The card is laid out as the row for the same number in Settings: its words,
+//! the box for the number, and the slider with its stops under them
+//! ([`crate::ui::level`]). The box, the slider and following Settings only
+//! stage a change; Save alone sends it, once per press, through the input gate,
+//! against the read the press was drawn over
 //! ([`crate::source::agent_dialogs::details::questions`]).
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use alfonso_core::panes::autonomy_level::{Change, Draft, Level};
+use alfonso_core::panes::autonomy_level::{Change, Draft, Level, STOPS};
+use alfonso_core::panes::settings::autonomy as settings;
 use alfonso_core::wire::agent_configuration::{Autonomy, Refused, configure_autonomy};
 use alfonso_core::wire::agent_details::Request;
 use alfonso_core::wire::outbox;
-use rune::{El, Key, Mods, TextEdit, Tx, col, el, row, text_input};
+use alfonso_core::wire::settings::DraftKey;
+use rune::{El, Key, Mods, TextEdit, Tx, text_input};
 
-use super::draw::{base_row, button, caption, line, wrap};
+use super::draw::{button, line, wrap};
 use super::{Opened, opened, opened_mut};
-use crate::dialog::Weight;
+use crate::dialog::{Dialog, Weight};
 use crate::source::agent_dialogs::details::questions::{self as source, Place, Saved};
 use crate::source::agent_dialogs::persona_config::{self as configurations, ReadStamp};
+use crate::source::settings_reads::Driver;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::Painted;
 use crate::ui::level::{self, Edit};
-use crate::ui::scale::{BODY, CONTROL_LARGE, RADIUS_CONTROL, S8, S10, S12, S16, TEXT};
+use crate::ui::scale::{BODY, S8, TEXT};
 
 pub(crate) const ROW: &str = "details-questions-row";
-pub(crate) const CHANGE: &str = "details-questions-change";
 pub(crate) const FIELD: &str = "details-questions-field";
 pub(crate) const INHERIT: &str = "details-questions-inherit";
 pub(crate) const CANCEL: &str = "details-questions-cancel";
@@ -40,17 +43,17 @@ pub(crate) const SAVE: &str = "details-questions-save";
 pub(crate) const LEVEL: &str = "details-questions-level";
 pub(crate) const INVALID_NOTE: &str = "details-questions-invalid";
 pub(crate) const NOTICE: &str = "details-questions-notice";
+/// The number of Settings in the box while no other is chosen.
+pub(crate) const FOLLOWED: &str = "details-questions-followed";
 
-const CAPTION: &str = "Questions";
+mod card;
+pub(super) use card::card_of;
+
 const LABEL: &str = "If you don\u{2019}t answer";
 const DESCRIPTION: &str = "At 0, the Fonso always waits. Higher values let it use the default sooner for decisions that are easy to undo. Actions marked as potentially damaging always wait for your answer.";
 const INVALID: &str = "Use a number from 0 to 1.";
-/// How wide the box for the number is.
-const BOX_WIDTH: f32 = 84.;
-/// How far every row of the details stands in from the dialog's edges.
-const ROW_INSET: f32 = 20.;
 
-/// The row's state in one opening of the details.
+/// The card's state in one opening of the details.
 #[derive(Default)]
 pub(crate) struct Questions {
     editor: Option<Editor>,
@@ -63,12 +66,21 @@ pub(crate) struct Questions {
 }
 
 impl Questions {
-    /// Whether the editor is open, holding what the person may have typed.
+    /// Whether the editor holds a change, or a pointer holds the knob.
     pub(super) fn editing(&self) -> bool {
-        self.editor.is_some()
+        self.editor.as_ref().is_some_and(Editor::holds)
+    }
+
+    /// Whether the editor holds a change that stays without a pointer on the
+    /// knob.
+    pub(super) fn changed(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.draft() != Draft::Untouched)
     }
 }
 
+/// Opens with the first move of the slider, or once the box has the keyboard.
 struct Editor {
     number: u64,
     /// Where the Fonso was shown from, over which connection, when the
@@ -93,6 +105,23 @@ struct Editor {
 }
 
 impl Editor {
+    fn holds(&self) -> bool {
+        self.preview.is_some() || self.draft() != Draft::Untouched
+    }
+
+    /// Whether what it holds is `saved` already, so that there is nothing to
+    /// save or to cancel. Text that is no number is not.
+    fn settled(&self, saved: Option<Autonomy>) -> bool {
+        self.preview.is_none()
+            && match (self.draft(), saved) {
+                (Draft::Untouched, _) => true,
+                (draft, Some(saved)) => draft
+                    .change()
+                    .is_some_and(|change| change_is(change, saved)),
+                (_, None) => false,
+            }
+    }
+
     fn draft(&self) -> Draft {
         if self.field.text != self.own_text {
             Draft::Text(self.field.text.clone())
@@ -122,6 +151,15 @@ impl Editor {
         self.anchor = anchor;
         self.preview = None;
         self.version += 1;
+    }
+}
+
+/// Whether `change` leaves the saved choice as it is.
+fn change_is(change: Change, saved: Autonomy) -> bool {
+    match (change, saved) {
+        (Change::Inherit, Autonomy::Inherited) => true,
+        (Change::Set(level), Autonomy::Override(saved)) => level == saved,
+        _ => false,
     }
 }
 
@@ -166,6 +204,37 @@ fn shown(s: &App, agent: &str) -> Option<Autonomy> {
     (autonomy != Autonomy::Unavailable).then_some(autonomy)
 }
 
+/// Where the level stands in Settings that holds for the Fonso whose details
+/// the window `which` shows as pages, while it follows Settings and works on
+/// this computer. Another computer's settings aren't read here.
+pub(crate) fn followed(s: &App, which: WindowId) -> Option<DraftKey> {
+    let window = s.windows.get(which);
+    // Also under a question that covers them: they are still in sight.
+    let opened = window
+        .dialog
+        .as_ref()
+        .into_iter()
+        .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
+        .find_map(|dialog| match dialog {
+            Dialog::Details(opened) => Some(opened),
+            _ => None,
+        })?;
+    follows_here(s, opened).then(|| settings::followed(opened.original.project_id.as_deref()))
+}
+
+fn follows_here(s: &App, opened: &Opened) -> bool {
+    super::local_agent(s, opened.agent()) && shown(s, opened.agent()) == Some(Autonomy::Inherited)
+}
+
+/// That level, once it is read; none while nobody can say.
+fn from_settings(s: &App, opened: &Opened) -> Option<Level> {
+    if !follows_here(s, opened) {
+        return None;
+    }
+    let key = settings::followed(opened.original.project_id.as_deref());
+    settings::standing(&s.data.settings, Driver::level_reads(&s.data), &key)
+}
+
 /// Whether the Fonso's number may change now: its read supports it, that
 /// read landed after its watch last started and is still current, and its
 /// computer can take the change (for a paired one, while it shares the
@@ -205,12 +274,7 @@ fn drawn(s: &App, opened: &Opened, window: WindowId) -> Option<Drawn> {
     if Holder::of(&now.place) != editor.bound.0 || !now.stamp.same_connection(editor.bound.1) {
         return None;
     }
-    let unchanged = match (change, now.saved) {
-        (Change::Inherit, Autonomy::Inherited) => true,
-        (Change::Set(level), Autonomy::Override(saved)) => level == saved,
-        _ => false,
-    };
-    (!unchanged).then(|| Drawn {
+    (!change_is(change, now.saved)).then(|| Drawn {
         opening: opened.opening.clone(),
         window,
         editor: editor.number,
@@ -296,14 +360,13 @@ impl Attempts {
     }
 }
 
-/// Change… on the row: opens the editor for where the Fonso is shown from
-/// now, holding the saved choice.
-fn open(s: &mut App, window: WindowId, tx: &mut Tx) {
+/// Opens the editor without moving the keyboard. Says whether it opened.
+fn start(s: &mut App, window: WindowId) -> bool {
     let Some(opened) = opened(s, window).filter(|opened| opened.questions.editor.is_none()) else {
-        return;
+        return false;
     };
     let Some(now) = writable(s, opened.agent()) else {
-        return;
+        return false;
     };
     // The box starts with the saved number, unchanged, or empty while the
     // Fonso follows Settings; neither is a change until the person makes one.
@@ -315,7 +378,7 @@ fn open(s: &mut App, window: WindowId, tx: &mut Tx) {
     let mut field = TextEdit::new(text.clone());
     field.anchor = text.len();
     field.focus = text.len();
-    let opened = opened_mut(s, window).expect("the row is open");
+    let opened = opened_mut(s, window).expect("the details are open");
     let questions = &mut opened.questions;
     questions.openings += 1;
     questions.editor = Some(Editor {
@@ -328,19 +391,20 @@ fn open(s: &mut App, window: WindowId, tx: &mut Tx) {
         preview: None,
         version: 0,
     });
-    crate::ui::focus_when_shown(tx, FIELD);
-    tx.instant();
+    true
 }
 
 /// Cancel or Escape: the editor closes and nothing changes.
 pub(super) fn cancel(s: &mut App, window: WindowId, tx: &mut Tx) -> bool {
-    if !opened(s, window).is_some_and(|opened| opened.questions.editor.is_some()) {
+    let editor = opened(s, window).and_then(|opened| opened.questions.editor.as_ref());
+    // An Escape in the box leaves the box first, whether anything was typed.
+    if !editor.is_some_and(|editor| editor.holds() || editor.field.focused) {
         return false;
     }
     if let Some(opened) = opened_mut(s, window) {
         opened.questions.editor = None;
     }
-    crate::ui::focus_when_shown(tx, CHANGE);
+    crate::ui::focus_when_shown(tx, level::slider_key(LEVEL));
     tx.instant();
     true
 }
@@ -374,11 +438,11 @@ fn edit(s: &mut App, window: WindowId, number: u64, edit: Edit, tx: &mut Tx) {
         // typed text or a choice to follow Settings included.
         Edit::Cancel => editor.preview = None,
         Edit::Release(level) | Edit::Limit(level) | Edit::Set(level) => editor.set(level),
-        Edit::Step { up } => match anchor {
-            Some(at) => editor.set(at.next_stop(up)),
-            // From the lower end drawn for no number, the first step up is
-            // the next stop above it; there is nothing below to go down to.
-            None if up => editor.set(Level::MIN.next_stop(true)),
+        Edit::Step { up, far } => match anchor {
+            Some(at) => editor.set(at.step(up, far)),
+            // From the lower end drawn for no number, the first step goes up;
+            // there is nothing below to go down to.
+            None if up => editor.set(Level::MIN.step(true, far)),
             None => return,
         },
     }
@@ -394,6 +458,52 @@ fn inherit(s: &mut App, window: WindowId, number: u64, tx: &mut Tx) {
         editor.inherit();
         tx.instant();
     }
+}
+
+/// Lets go of an editor that holds no change: the box opened it when it got the
+/// keyboard, or the person went back to what is saved. While the box still has
+/// the keyboard it stays, over what is saved and offered now, so that no change
+/// starts from an older number or for another computer. Looks first, and writes
+/// only when there is something to do.
+pub(super) fn settle_idle(s: &mut App, window: WindowId) -> bool {
+    let Some(opened) = opened(s, window) else {
+        return false;
+    };
+    let questions = &opened.questions;
+    let Some(editor) = questions.editor.as_ref().filter(|editor| {
+        questions.attempts.sending.is_none()
+            && editor.field.text == editor.own_text
+            && editor.settled(shown(s, opened.agent()))
+    }) else {
+        return false;
+    };
+    let focused = editor.field.focused;
+    let now = writable(s, opened.agent());
+    let stands = now.as_ref().is_some_and(|now| {
+        let saved = match now.saved {
+            Autonomy::Override(level) => Some(level),
+            _ => None,
+        };
+        saved == editor.anchor
+            && Holder::of(&now.place) == editor.bound.0
+            && now.stamp.same_connection(editor.bound.1)
+    });
+    // Without a current read there is nothing to go on from yet; the next one
+    // is looked at when it lands.
+    if focused && (stands || now.is_none()) {
+        return false;
+    }
+    let goes_on = focused;
+    let opened = opened_mut(s, window).expect("the details are open");
+    opened.questions.editor = None;
+    if goes_on
+        && start(s, window)
+        && let Some(editor) =
+            opened_mut(s, window).and_then(|opened| opened.questions.editor.as_mut())
+    {
+        editor.field.focused = true;
+    }
+    true
 }
 
 /// Counts what the person typed in the box as an edit of its own, so a
@@ -503,7 +613,7 @@ pub(super) fn answered(s: &mut App, window: WindowId, saved: Saved, tx: &mut Tx)
                     && open.preview.is_none()
             }) {
                 questions.editor = None;
-                crate::ui::focus_when_shown(tx, CHANGE);
+                crate::ui::focus_when_shown(tx, level::slider_key(LEVEL));
             }
             true
         }
@@ -512,103 +622,93 @@ pub(super) fn answered(s: &mut App, window: WindowId, saved: Saved, tx: &mut Tx)
 }
 
 /// The keys of the editor's own controls, which keep the arrow keys while
-/// they have the keyboard.
+/// they have the keyboard. The box has one line, so Up and Down go on from it
+/// to what stands above and below.
 pub(super) fn holds_keys(focused: Option<&str>) -> bool {
-    focused
-        .is_some_and(|key| [FIELD, INHERIT, CANCEL, SAVE].contains(&key) || key.starts_with(LEVEL))
+    focused.is_some_and(|key| [INHERIT, CANCEL, SAVE].contains(&key) || key.starts_with(LEVEL))
 }
 
-/// Whether the row's Change… is drawn, for the dialog's arrow keys.
+/// Whether the box takes typing, for the dialog's arrow keys.
 pub(super) fn has_change(s: &App, opened: &Opened) -> bool {
-    opened.questions.editor.is_none() && writable(s, opened.agent()).is_some()
+    writable(s, opened.agent()).is_some()
 }
 
-/// The row, or the editor in its place; nothing while the read doesn't
-/// support the number and no editor is open.
-pub(super) fn row_of(s: &InWindow, opened: &Opened, tab: i32) -> Option<El> {
-    if let Some(editor) = &opened.questions.editor {
-        return Some(editor_row(s, opened, editor, tab));
-    }
-    let p = &s.palette;
-    let window = s.id();
-    let saved = shown(s, opened.agent())?;
-    let words = match saved {
-        Autonomy::Override(level) => format!("{LABEL}: {level}"),
-        _ => format!("{LABEL}: {}", level::INHERIT),
-    };
-    // While the read is out of date, or the computer can't take a change,
-    // the row shows the last value read and offers no change.
-    let change = writable(s, opened.agent()).is_some();
-    Some(
-        base_row(
-            s,
-            ROW,
-            CAPTION,
-            line(words, BODY.size, p.ink),
-            change.then(|| {
-                button(
-                    s,
-                    CHANGE,
-                    alfonso_core::panes::hire::CHANGE,
-                    Weight::Plain,
-                    true,
-                    move |s, tx| open(s, window, tx),
-                )
-                .control
-                .tab_index(tab)
-            }),
-        )
-        .min_h(58.),
+/// What the Save button does as it is drawn now; Return in the box does the
+/// same.
+type Bound = Rc<Painted<Option<Drawn>>>;
+
+fn bound_save(s: &App, opened: &Opened, window: WindowId) -> Bound {
+    let mut button = opened.questions.button.borrow_mut();
+    let (last, revision) = &mut *button;
+    Painted::bind(
+        last,
+        revision,
+        drawn(s, opened, window),
+        alfonso_core::panes::hire::SAVE,
     )
 }
 
-fn editor_row(s: &InWindow, opened: &Opened, editor: &Editor, tab: i32) -> El {
+/// The box for the number, drawn as the one in Settings. `at` is the number
+/// chosen here, `rests` the one that holds instead of it. While `changes` is
+/// false it is words and takes no typing.
+fn number_box(
+    s: &InWindow,
+    opened: &Opened,
+    at: Option<Level>,
+    rests: Option<Level>,
+    changes: bool,
+    painted: &Bound,
+    tab: i32,
+) -> El {
     let p = &s.palette;
     let window = s.id();
-    let number = editor.number;
-    let questions = &opened.questions;
-    let draft = editor.draft();
-    let change = draft.change();
-    let saved = shown(s, opened.agent());
-    let inheriting = change == Some(Change::Inherit)
-        || (draft == Draft::Untouched && saved == Some(Autonomy::Inherited));
-    let invalid = matches!(&draft, Draft::Text(text) if !text.is_empty() && change.is_none());
-    // The Save button binds what it was drawn for; Return in the box acts on
-    // the same binding.
-    let painted = {
-        let mut button = questions.button.borrow_mut();
-        let (last, revision) = &mut *button;
-        Painted::bind(
-            last,
-            revision,
-            drawn(s, opened, window),
-            alfonso_core::panes::hire::SAVE,
-        )
-    };
-    let ready = painted.action.is_some();
-    let typed = Rc::clone(&painted);
-    // Keep the number on the same baseline as the other Details inputs.
-    let style = BODY.lh(BODY.size * crate::panes::LINE_HEIGHT);
-    let field = text_input(&editor.field, style)
+    let editor = opened.questions.editor.as_ref();
+    let drawn_for = editor.map(|editor| editor.number);
+    // While a pointer holds the knob, the box shows where.
+    let typed_in = editor.filter(|editor| editor.preview.is_none());
+    let fresh = TextEdit::new(at.map(|at| at.to_string()).unwrap_or_default());
+    let shows = typed_in.map_or(&fresh, |editor| &editor.field);
+    let quiet = rests
+        .filter(|_| shows.text.is_empty() && !shows.focused)
+        .map(|rests| {
+            line(rests.to_string(), BODY.size, p.ink_3)
+                .key(FOLLOWED)
+                .pin(None, None, Some(S8), None)
+                .a11y_hidden()
+        });
+    let invalid = editor.is_some_and(|editor| invalid(&editor.draft()));
+    let frame = crate::panes::settings::box_frame(p, BOX_WIDTH, invalid).shrink_by(0.);
+    if !changes {
+        let number = at
+            .or(rests)
+            .map(|number| line(number.to_string(), BODY.size, p.ink_2));
+        return frame.justify_end().children(number);
+    }
+    let typed = Rc::clone(painted);
+    let input = text_input(shows, BODY)
         .key(FIELD)
         .label(LABEL)
         .single_line()
         .color(p.ink)
         .caret(p.ink, p.text_selection)
-        .w(BOX_WIDTH)
-        .h(CONTROL_LARGE)
-        .align_y(rune::Align::Center)
-        .px(S10)
-        .radius(RADIUS_CONTROL)
-        .border(1., if invalid { p.danger } else { p.control_rule })
-        .border_layout()
-        .focus_visible_within_ring(2., 0., p.picked_rule_strong)
+        .min_w(0.)
+        .grow(1.)
+        .align(if shows.text.is_empty() {
+            rune::Align::Start
+        } else {
+            rune::Align::End
+        })
+        .no_focus_ring()
         .tab_index(tab)
         .on_edit(move |s: &mut App| {
+            // Drawn before an editor was open, the box opens one.
+            if drawn_for.is_none() {
+                start(s, window);
+            }
             s.editor_or_spare(|s| {
                 opened_mut(s, window)
                     .and_then(|opened| opened.questions.editor.as_mut())
-                    .filter(|editor| editor.number == number)
+                    .filter(|editor| drawn_for.is_none_or(|number| editor.number == number))
                     .map(|editor| &mut editor.field)
             })
         })
@@ -621,28 +721,33 @@ fn editor_row(s: &InWindow, opened: &Opened, editor: &Editor, tab: i32) -> El {
             }
             true
         });
-    let label = if inheriting {
-        format!("{LABEL}: {}", level::INHERIT)
-    } else {
-        LABEL.to_owned()
-    };
-    // The slider shows the pointer's position while it holds the knob, and
-    // otherwise the exact number staged or saved.
-    let at = editor.preview.or(editor.anchor);
-    let spoken = match &draft {
-        Draft::Text(text) if at.is_none() => text.clone(),
-        _ => level::INHERIT.to_owned(),
-    };
-    let slider = level::control(
-        s,
-        LEVEL,
-        LABEL,
-        at,
-        &spoken,
-        true,
-        tab,
-        move |s: &mut App, change, tx: &mut Tx| edit(s, window, number, change, tx),
-    );
+    frame.child(input).children(quiet)
+}
+
+/// How wide the box for the number is, as in Settings.
+const BOX_WIDTH: f32 = 80.;
+
+/// Whether the text in the box is no number from 0 to 1. An empty box is one
+/// on its way.
+fn invalid(draft: &Draft) -> bool {
+    matches!(draft, Draft::Text(text) if !text.is_empty() && draft.change().is_none())
+}
+
+/// Cancel and Save under a change that waits, and why the last Save of it
+/// failed, which the card places.
+struct Parts {
+    notice: Option<El>,
+    cancel: El,
+    save: El,
+}
+
+fn parts(s: &InWindow, opened: &Opened, editor: &Editor, painted: Bound, tab: i32) -> Parts {
+    let p = &s.palette;
+    let window = s.id();
+    let number = editor.number;
+    let questions = &opened.questions;
+    let change = editor.draft().change();
+    let ready = painted.action.is_some() || (change.is_some() && configurations::pictured(s));
     let notice = questions
         .attempts
         .failure(change, held_revision(s, opened.agent()))
@@ -660,79 +765,36 @@ fn editor_row(s: &InWindow, opened: &Opened, editor: &Editor, tab: i32) -> El {
     .bind(|el| el.drawn_rect_into(&save_rect).tab_index(tab))
     .for_review(number, save_revision, None, None, ready)
     .control;
-    row()
-        .key(ROW)
-        .w_full()
-        .min_w(0.)
-        .px(ROW_INSET)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, CAPTION).mt(S8))
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .gap(S8)
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.)
-                        .gap(S8)
-                        .center_y()
-                        .child(line(label, BODY.size, p.ink).grow(1.))
-                        .child(field),
-                )
-                .children(invalid.then(|| {
-                    wrap(INVALID, TEXT.size, p.danger)
-                        .key(INVALID_NOTE)
-                        .role("status")
-                        .label(INVALID)
-                }))
-                .child(wrap(DESCRIPTION, TEXT.size, p.ink_2))
-                .child(slider)
-                .children(notice.map(|words| {
-                    wrap(words.clone(), TEXT.size, p.danger)
-                        .key(NOTICE)
-                        .role("status")
-                        .label(words.into_owned())
-                }))
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.)
-                        .gap(S8)
-                        .center_y()
-                        .child(
-                            button(
-                                s,
-                                INHERIT,
-                                level::INHERIT,
-                                Weight::Plain,
-                                !inheriting,
-                                move |s, tx| inherit(s, window, number, tx),
-                            )
-                            .control
-                            .tab_index(tab),
-                        )
-                        .child(el().grow(1.))
-                        .child(
-                            button(
-                                s,
-                                CANCEL,
-                                alfonso_core::panes::details_dialog::CANCEL,
-                                Weight::Plain,
-                                true,
-                                move |s, tx| {
-                                    cancel(s, window, tx);
-                                },
-                            )
-                            .control
-                            .tab_index(tab),
-                        )
-                        .child(save),
-                ),
+    Parts {
+        notice: notice.map(|words| {
+            wrap(words.clone(), TEXT.size, p.danger)
+                .key(NOTICE)
+                .role("status")
+                .label(words.into_owned())
+        }),
+        cancel: button(
+            s,
+            CANCEL,
+            alfonso_core::panes::details_dialog::CANCEL,
+            Weight::Plain,
+            true,
+            move |s, tx| {
+                cancel(s, window, tx);
+            },
         )
+        .control
+        .tab_index(tab),
+        save,
+    }
+}
+
+/// What a screen reader says the slider is at while it rests at its lower
+/// end only because no number is chosen.
+fn unset_words(editor: Option<&Editor>) -> String {
+    match editor.map(Editor::draft) {
+        Some(Draft::Text(text)) => text,
+        _ => level::INHERIT.to_owned(),
+    }
 }
 
 /// The revision of the configuration read held for `agent`, kept while a
@@ -742,5 +804,51 @@ fn held_revision(s: &App, agent: &str) -> Option<u64> {
     s.data.configurations.of(agent)?.read.as_ref()?.revision
 }
 
-#[cfg(test)]
+/// Settings as they answer with `level` for the Fonso whose details the
+/// window shows, for a picture or a test.
+pub(super) fn settings_say(s: &mut App, window: impl crate::state::Which, level: f64) {
+    use alfonso_core::panes::settings::levels::{Half, Reads};
+
+    let project = opened(s, window).and_then(|opened| opened.original.project_id.clone());
+    let key = settings::followed(project.as_deref());
+    let Some(read) = Reads::default().begin(key.clone(), None, &[], 0) else {
+        return;
+    };
+    let show = |half| {
+        let target = read.target(half);
+        serde_json::from_value(serde_json::json!({
+            "module_id": key.module_id,
+            "project_id": target.project_id,
+            "through": target.through,
+            "base_generation": 1,
+            "effective": {"autonomy": {"level": level}},
+            "sources": {(settings::PATH): "user"},
+            "layers": [],
+            "stamped": true
+        }))
+        .expect("the answer is made here")
+    };
+    let (shown, above) = (show(Half::Shown), show(Half::Above));
+    Driver::sample_shows(&mut s.data, &key, shown, above);
+}
+
+/// The level moved to Hands off and waiting for its Save, for a picture.
+pub(super) fn stage_for_scene(s: &mut App, window: impl crate::state::Which) {
+    if let Some(opened) = opened_mut(s, window) {
+        let mut editor = Editor {
+            number: 1,
+            bound: (Holder::Here, ReadStamp::pictured()),
+            field: TextEdit::default(),
+            own_text: String::new(),
+            chosen: Draft::Untouched,
+            anchor: None,
+            preview: None,
+            version: 0,
+        };
+        editor.set(STOPS[2]);
+        opened.questions.editor = Some(editor);
+    }
+}
+
+#[cfg(all(test, tests_in = "details"))]
 mod tests;

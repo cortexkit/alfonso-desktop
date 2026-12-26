@@ -23,7 +23,7 @@ use alfonso_core::wire::ask_keep::{self, Keep};
 use alfonso_core::wire::asks::Refused;
 use rune::{Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, text, text_input};
 
-use super::{Dialog, Opened, SURFACE, parts};
+use super::{Dialog, Opened, SURFACE, parts, sender};
 use crate::dialog::{FootAction, Weight, foot_action, foot_action_with_icon};
 use crate::icons;
 use crate::source::KeepReply;
@@ -226,6 +226,7 @@ fn stop(s: &mut App, press: Press, tx: &mut Tx) {
 /// question at once.
 fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
     let edition = s.data.asks.edition_of(&id);
+    let from = s.data.ask_place(&id);
     if let Some(opened) = waiting(s, which) {
         opened.keep.sending = true;
         opened.keep.sent_for = edition;
@@ -241,6 +242,7 @@ fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
         };
         s.data.keep_replies.push(KeepReply {
             ask: id,
+            from,
             edition,
             keep,
             result: Ok(kept),
@@ -253,6 +255,7 @@ fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
             let result = ask_keep::outcome(&keep, result);
             s.data.keep_replies.push(KeepReply {
                 ask: id,
+                from,
                 edition,
                 keep,
                 result,
@@ -263,6 +266,7 @@ fn go(s: &mut App, which: impl Which, id: String, keep: Keep) {
     if !s.keep_for_later(id.clone(), keep.clone()) {
         s.data.keep_replies.push(KeepReply {
             ask: id,
+            from,
             edition,
             keep,
             result: Err(Refused::new(answer::NO_LINK)),
@@ -287,10 +291,20 @@ pub(super) fn poll(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
 fn land(s: &mut App, here: WindowId, reply: KeepReply, tx: &mut Tx) {
     let KeepReply {
         ask,
-        result,
+        from,
+        mut result,
         edition,
         ..
     } = reply;
+    if let Err(refused) = &mut result
+        && sender::find(s, |opened| opened.id == ask).is_some_and(|(_, opened)| {
+            opened.keep.sending
+                && opened.keep.sent_for == edition
+                && opened.write_at.as_ref().is_some_and(|at| at.place == from)
+        })
+    {
+        super::send::move_refusal(s, &ask, from.computer(), edition, refused);
+    }
     let current = s.data.asks.edition_of(&ask) == edition;
     if current && let Ok(kept) = &result {
         s.data.asks.set_kept(&ask, kept.clone());
@@ -301,12 +315,12 @@ fn land(s: &mut App, here: WindowId, reply: KeepReply, tx: &mut Tx) {
             s.model.mark_kept_waits();
         }
     }
-    let Some(window) =
-        s.window_with_dialog(|dialog| matches!(dialog, Dialog::Ask(opened) if opened.id == ask))
-    else {
+    let Some((window, _)) = sender::find(s, |opened| opened.id == ask) else {
         return;
     };
-    let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(window).dialog else {
+    let in_front = matches!(&*s.windows.get(window).dialog, Some(Dialog::Ask(opened))
+        if opened.id == ask);
+    let Some(opened) = sender::in_window_mut(&mut s.windows, window, &ask) else {
         return;
     };
     if !opened.keep.sending || opened.keep.sent_for != edition {
@@ -315,6 +329,9 @@ fn land(s: &mut App, here: WindowId, reply: KeepReply, tx: &mut Tx) {
     opened.keep.sending = false;
     opened.keep.sent_for = None;
     if !current
+        && !result
+            .as_ref()
+            .is_err_and(|r| r.missing || r.move_refusal.is_some())
         && !result
             .as_ref()
             .is_ok_and(|mark| s.model.asks.iter().any(|q| q.id == ask && &q.kept == mark))
@@ -334,7 +351,7 @@ fn land(s: &mut App, here: WindowId, reply: KeepReply, tx: &mut Tx) {
     }
     // The note's field left the dialog with the keyboard in it: the
     // keyboard goes back to the dialog.
-    if left_note && opened.keep.note.is_none() && window == here {
+    if left_note && opened.keep.note.is_none() && window == here && in_front {
         crate::ui::focus(tx, SURFACE);
     }
 }

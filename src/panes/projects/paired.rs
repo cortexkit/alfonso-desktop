@@ -120,7 +120,7 @@ pub(super) fn form_note(form: &Form, computer: &str) -> Option<String> {
     Some(match (&form.kind, form.no_folder) {
         (FormKind::Workspace, no_folder) => {
             let note = format!(
-                "Add the project on {computer}, then create its workspace. Confirm each change on this computer."
+                "Add the project on {computer}, then create its workspace. This computer asks you to verify it\u{2019}s you for each change."
             );
             if no_folder {
                 format!(
@@ -135,7 +135,9 @@ pub(super) fn form_note(form: &Form, computer: &str) -> Option<String> {
             format!("Add this project on {computer}. You can’t give it a folder later.")
         }
         (FormKind::Project { .. }, false) => {
-            format!("Confirm here to add the project on {computer} and request folder approval.")
+            format!(
+                "Verify it\u{2019}s you here to add the project on {computer} and request folder approval."
+            )
         }
     })
 }
@@ -1009,6 +1011,7 @@ fn form_written(
                 Feedback {
                     words: said,
                     retry: None,
+                    cannot_ask_first: None,
                 },
             );
         }
@@ -1037,6 +1040,7 @@ fn form_written(
                 Feedback {
                     words: said,
                     retry: Some(pending),
+                    cannot_ask_first: None,
                 },
             );
         }
@@ -1268,6 +1272,7 @@ pub(super) fn settle(s: &mut App) -> bool {
         Feedback {
             words: said,
             retry: None,
+            cannot_ask_first: None,
         },
     );
     true

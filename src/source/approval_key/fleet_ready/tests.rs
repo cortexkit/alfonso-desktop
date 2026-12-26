@@ -251,6 +251,12 @@ impl Filed {
                 local_network_refused: false,
                 ..Inventory::default()
             });
+            // Without a link the page for no connection takes the whole
+            // window after two seconds of its clock.
+            *s.data.link = alfonso_core::wire::Link::Connected {
+                modules: 2,
+                ready: 2,
+            };
             *s.live = Some(Live::for_avatar_benchmark(Arc::new(move || {
                 arrived.fetch_add(1, Ordering::SeqCst);
             })));
@@ -638,6 +644,11 @@ fn shown_and_answered(f: &mut Filed) {
 /// setup step on the card, and a fresh Decline goes unsigned.
 fn nothing_new(f: &mut Filed, what: &str) {
     shown_and_answered(f);
+    assert_no_allow(f, what);
+    f.declines_unsigned();
+}
+
+fn assert_no_allow(f: &mut Filed, what: &str) {
     assert!(!f.allow_offered(f.first()), "{what}: Allow offered");
     assert!(!f.readiness_shown(), "{what}: readiness shown");
     let _ = crate::gate::take_authorized();
@@ -647,7 +658,6 @@ fn nothing_new(f: &mut Filed, what: &str) {
         "{what}: a forced press spent an operation"
     );
     assert!(answers(&f.vm).is_empty(), "{what}: a forced press sent");
-    f.declines_unsigned();
 }
 
 /// With the app's answers to fleet cards switched off, a served card asks
@@ -964,10 +974,47 @@ fn no_approval_key_here_offers_nothing() {
 
 #[test]
 fn a_key_store_this_computer_cant_open_offers_nothing() {
-    key_here(
-        Slot::Blocked(KeyFailure::LockedOrUnavailable),
-        "key store unavailable",
+    use alfonso_approval_key::{KeyKind, memory::Failure};
+
+    let _on = allow_for_tests();
+    let mut f = Filed::v4(|key| registered(key, |_| {}));
+    let store::Opener::Memory(memory, ..) = f.state().data.approval_keys.opener.clone() else {
+        panic!("a memory key store")
+    };
+    let cannot_read = || {
+        memory
+            .fail_next(&store::slot(), KeyKind::Approval, Failure::FindUnavailable)
+            .unwrap();
+    };
+    cannot_read();
+    f.rt.update(|s, _| s.data.approval_keys.test_look());
+    let before = f.state().data.approval_keys.looks_started;
+    // Opening the card legitimately retries the lookup. The store is still
+    // unavailable, so that retry also has to return a failed read.
+    cannot_read();
+    shown_and_answered(&mut f);
+    f.until("the failed retry at opening", |rt| {
+        let keys = &rt.state.data.approval_keys;
+        keys.looks_started > before && !keys.key_lookup_pending()
+    });
+    assert_eq!(f.state().data.approval_keys.looks_started, before + 1);
+    assert!(
+        rect_of(&f.rt, "option-1").is_none(),
+        "Allow drawn after the failed retry"
     );
+    assert_no_allow(&mut f, "key store unavailable");
+
+    f.rt.update(|s, tx| crate::windows::focus(s, false, tx));
+    f.rt.update(|s, tx| crate::windows::focus(s, true, tx));
+    f.until("Allow after the retry that can read the key", |rt| {
+        ask_dialog::test_paired_allow_drawn(&rt.state, rt.state.windows.first_id()).is_some()
+    });
+    assert_eq!(f.state().data.approval_keys.looks_started, before + 2);
+    assert!(
+        answers(&f.vm).is_empty(),
+        "looking at the store sends no answer"
+    );
+    f.declines_unsigned();
 }
 
 /// Test VM holds this desktop's key for the pairing, but the computer that

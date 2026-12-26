@@ -65,6 +65,7 @@ impl<'a> Server<'a> {
 
     pub fn connection(self) -> Option<Matched<'a>> {
         Some(Matched {
+            connection: self.row,
             shown: Shown::of(self.row.state)?,
             credential: self.row.credential.as_deref(),
             url: Some(self.url),

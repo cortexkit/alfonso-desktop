@@ -23,13 +23,12 @@ pub(crate) mod together;
 
 /// Sends `write`, which a press has just authorized at the input gate.
 pub(crate) fn send(s: &mut App, write: Write) {
-    if introductions::offered()
-        && let Write::Answer {
-            window,
-            matches: true,
-            also_pairs,
-            ..
-        } = &write
+    if let Write::Answer {
+        window,
+        matches: true,
+        also_pairs,
+        ..
+    } = &write
         && !still_matches(s, *window, also_pairs)
     {
         return;
@@ -57,8 +56,7 @@ fn still_matches(s: &App, window: u64, also_pairs: &[pairing::AlsoPair]) -> bool
         .as_ref()
         .filter(|session| session.window == Some(window));
     session.is_some_and(|session| {
-        (!introductions::offered()
-            || introductions::named(session).unwrap_or_default() == also_pairs)
+        introductions::named(session).unwrap_or_default() == also_pairs
             && matches!(session.step, Step::Code { .. })
     })
 }
@@ -136,7 +134,6 @@ fn arrive_notice(data: &mut Data, generation: u64, event: Result<Notice, String>
     if paired {
         Shown::quiet(&mut data.computers).ask_now();
         if changed
-            && introductions::offered()
             && data.computers.introduction_epoch.is_some()
             && let Some(session) = data.computer_pairing.session.as_ref()
         {

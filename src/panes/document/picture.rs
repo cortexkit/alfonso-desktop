@@ -473,18 +473,12 @@ fn drag(s: &mut App, serial: u64, event: &Drag, tx: &mut Tx) {
 }
 
 fn key(s: &mut App, serial: u64, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.mods != Mods::default()
-        && !(matches!(&event.key, Key::Text(letter) if letter == "+")
-            && event.mods
-                == (Mods {
-                    shift: true,
-                    ..Mods::default()
-                }))
-    {
+    let sign = crate::ui::typed::sign(event);
+    if event.mods != Mods::default() && sign.is_none() {
         return false;
     }
     if let Key::Text(letter) = &event.key {
-        let factor = match letter.as_str() {
+        let factor = match sign.unwrap_or(letter.as_str()) {
             "+" | "=" => STEP,
             "-" => 1. / STEP,
             "0" => return change(s, serial, tx, |_, _| None),

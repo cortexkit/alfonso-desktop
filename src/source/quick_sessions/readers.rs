@@ -6,7 +6,7 @@
 //! sight that draws from it ([`Wants`]), however many panes and windows do.
 //! It starts when the first such pane comes into sight and when the chat's
 //! row is proved again, with one request, and is read once more after each
-//! turn that ends ([`turns`]), except the stored steps, which are read once
+//! turn that ends ([`Turns`]), except the stored steps, which are read once
 //! each time a Cache pane comes into sight. Once no pane in sight wants it any more, an
 //! answer still on its way is dropped, and the next pane starts it afresh.
 //! What was last read stays to be shown until then.
@@ -27,19 +27,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::time::Instant;
 
+use alfonso_chat::list::messages::Messages;
 use alfonso_core::views::Component;
 use alfonso_core::wire::context::{self, Breakdown, Meta, SessionRef, States};
 use alfonso_core::wire::map_states::{self, MapRead, MapRequest, MapStates};
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::steps::history::{self, Loaded};
-use alfonso_core::wire::transcript::Transcript;
 
 use super::area::visit::CachePanes;
 use super::{App, Live, ShownBy, area, cache};
 use crate::panes::cache::quick_wants_older;
 use crate::source::reach::QuickReached;
-
-pub(super) mod turns;
 
 /// How the app names `chat`'s session to Magic Context: by all three names
 /// its row gave, the runner never guessed.
@@ -56,18 +54,39 @@ pub(crate) fn session_of(chat: &QuickChatKey) -> SessionRef {
 pub(crate) struct Readers {
     /// What each chat's panes draw, each chat drawn from on its own.
     readings: ShownBy<QuickChatKey, HashMap<QuickChatKey, Reading>>,
-    /// The revision each chat's transcript was last drawn at. The transcripts
-    /// themselves are not tracked by what draws them, so a pane that draws
-    /// one reads this too ([`super::Host::transcript`]).
-    transcripts: ShownBy<QuickChatKey, HashMap<QuickChatKey, u64>>,
     /// The last number given to a request. None is given twice, so an answer
     /// is taken only for the request still waited for.
     requests: u64,
-    /// The read of an older page of each chat that is out.
-    pub(super) older: HashMap<QuickChatKey, super::chats::OlderRead>,
-    /// The chats whose last older page couldn't be read. A context map asks
-    /// for one again only once it reads afresh.
-    pub(super) older_failed: HashSet<QuickChatKey>,
+}
+
+/// How many turns of a chat are known to have begun or ended.
+#[derive(Default)]
+struct Turns {
+    /// The claim the chat is read under. Another one means it wasn't read for a
+    /// while.
+    claim: Option<u64>,
+    /// The number at the last look, once the chat was told under that claim. What
+    /// had ended by then was read with the first requests.
+    looked: Option<u64>,
+}
+
+impl Turns {
+    /// Whether a turn ended since this was last asked. `now` is the number and
+    /// whether a turn runs, for a chat that was told under `claim`.
+    fn ended_since(&mut self, claim: u64, now: Option<(u64, bool)>) -> bool {
+        if self.claim != Some(claim) {
+            *self = Self {
+                claim: Some(claim),
+                looked: None,
+            };
+        }
+        let Some((turns, works)) = now else {
+            return false;
+        };
+        let before = self.looked.replace(turns);
+        // Two more can be a whole turn that came and went between two looks.
+        before.is_some_and(|before| turns > before && (!works || turns - before > 1))
+    }
 }
 
 /// What was read of one chat for its panes.
@@ -77,7 +96,7 @@ pub(crate) struct Reading {
     meta: Section<Meta>,
     states: MessageStates,
     stored: Stored,
-    turns: turns::Turns,
+    turns: Turns,
 }
 
 impl Reading {
@@ -223,18 +242,9 @@ impl Readers {
         ShownBy::of(&self.readings, chat).get(chat)
     }
 
-    /// Has whatever reads this draw again when `chat`'s transcript changes.
-    pub(super) fn follow_transcript(&self, chat: &QuickChatKey) {
-        ShownBy::of(&self.transcripts, chat);
-    }
-
-    /// Notes where `chat`'s transcript stands, so the panes that drew an
-    /// earlier copy of it are drawn again.
-    fn transcript_at(&mut self, chat: &QuickChatKey, revision: Option<u64>) {
-        ShownBy::apply_key(&mut self.transcripts, chat, |held| match revision {
-            Some(revision) => held.insert(chat.clone(), revision) != Some(revision),
-            None => held.remove(chat).is_some(),
-        });
+    /// Another one whenever what a pane draws of any chat changed.
+    pub(crate) fn version(&self) -> u64 {
+        ShownBy::version(&self.readings)
     }
 
     /// Lets go of what was read of the chats `kept` doesn't name, which no
@@ -242,16 +252,12 @@ impl Readers {
     fn forget_left(&mut self, kept: &HashSet<QuickChatKey>) {
         let left: Vec<QuickChatKey> = ShownBy::peek(&self.readings)
             .keys()
-            .chain(ShownBy::peek(&self.transcripts).keys())
             .filter(|chat| !kept.contains(*chat))
             .cloned()
             .collect();
         for chat in left {
             ShownBy::quiet(&mut self.readings).remove(&chat);
             ShownBy::forget(&mut self.readings, &chat);
-            ShownBy::quiet(&mut self.transcripts).remove(&chat);
-            ShownBy::forget(&mut self.transcripts, &chat);
-            self.older_failed.remove(&chat);
         }
     }
 
@@ -266,20 +272,13 @@ impl Readers {
         self.requests
     }
 
-    /// A number for a read of an older page.
-    pub(super) fn older_request(&mut self) -> u64 {
-        self.next_request()
-    }
-
-    /// Whether the map of `chat` wants its transcript read further back: it
-    /// is being read, every message held was, and none is summarized.
-    pub(super) fn map_wants_older(&mut self, chat: &QuickChatKey, held: &Transcript) -> bool {
+    /// Whether the map of `chat` needs what is above the messages it has: its
+    /// states are being read, every message was, and none is summarized.
+    pub(crate) fn map_wants_older(&mut self, chat: &QuickChatKey, messages: &Messages) -> bool {
         let session = session_of(chat);
-        let failed = self.older_failed.contains(chat);
         let states = &mut self.reading(chat).states;
-        !failed
-            && states.demand.as_ref().is_some_and(|demand| !demand.ended)
-            && states.read.needs_older(&session, held)
+        states.demand.as_ref().is_some_and(|demand| !demand.ended)
+            && states.read.needs_older(&session, messages)
     }
 
     /// Something else could own the steps stored for `chat` since they were
@@ -320,11 +319,6 @@ impl Readers {
             })
         });
     }
-
-    /// The turns of `chat`, whose follow hands over what it receives.
-    pub(super) fn turns(&mut self, chat: &QuickChatKey) -> &mut turns::Turns {
-        &mut self.reading(chat).turns
-    }
 }
 
 /// Reads what the panes in sight want, over each chat's own route, and
@@ -344,6 +338,8 @@ pub(super) fn poll(s: &mut App) -> bool {
     let Some(live) = s.live.as_ref() else {
         return false;
     };
+    let told = ShownBy::peek(&s.data.chat_messages);
+    let lists = ShownBy::peek(&s.data.chat_lists);
     let host = &mut s.data.quick_sessions;
     host.readers.forget_left(&kept);
     let known: Vec<QuickChatKey> = ShownBy::peek(&host.readers.readings)
@@ -352,10 +348,15 @@ pub(super) fn poll(s: &mut App) -> bool {
         .cloned()
         .collect();
     for chat in known {
-        poll_chat(live, host, &chat, Wants::default(), own.contains(&chat));
+        let none = Wants::default();
+        let turns = lists.told_turns(&chat.listed());
+        poll_chat(live, host, &chat, (None, turns), none, own.contains(&chat));
     }
     for (chat, wants) in &wanted {
-        poll_chat(live, host, chat, *wants, own.contains(chat));
+        let listed = chat.listed();
+        let (messages, turns) = (told.of(&listed, None), lists.told_turns(&listed));
+        let own = own.contains(chat);
+        poll_chat(live, host, chat, (messages, turns), *wants, own);
     }
     crate::shown::write_stamp() != before
 }
@@ -364,12 +365,10 @@ fn poll_chat(
     live: &Live,
     host: &mut super::Host,
     chat: &QuickChatKey,
+    (messages, turns): (Option<&Messages>, Option<(u64, bool)>),
     wants: Wants,
     owns_steps: bool,
 ) {
-    let transcript = host.chats.transcripts.of(chat);
-    host.readers
-        .transcript_at(chat, transcript.map(Transcript::revision));
     host.readers.owns_steps(chat, owns_steps);
     let claim = host.chats.claim(chat);
     let route = host
@@ -386,11 +385,8 @@ fn poll_chat(
         host.readers.with_steps(chat, Stored::drop_older);
         return;
     };
-    let turn_ended = host
-        .chats
-        .transcripts
-        .of(chat)
-        .is_some_and(|transcript| host.readers.turns(chat).ended_since(claim, transcript));
+    let reading = host.readers.reading(chat);
+    let turn_ended = reading.turns.ended_since(claim, turns);
     let to = To {
         live,
         chat,
@@ -413,7 +409,7 @@ fn poll_chat(
         context::meta,
         |reading| &mut reading.meta,
     );
-    to.states(host, wants.states, turn_ended);
+    to.states(host, messages, wants.states, turn_ended);
     to.steps(host, wants.steps && owns_steps);
     to.older_steps(host, wants.steps && owns_steps, wants.older_steps);
 }
@@ -574,7 +570,13 @@ impl To<'_> {
     }
 
     /// Keeps the messages' states read while they are `wanted`, in rounds.
-    fn states(&self, host: &mut super::Host, wanted: bool, turn_ended: bool) {
+    fn states(
+        &self,
+        host: &mut super::Host,
+        messages: Option<&Messages>,
+        wanted: bool,
+        turn_ended: bool,
+    ) {
         let session = session_of(self.chat);
         let request = host.readers.next_request();
         let states = &mut host.readers.reading(self.chat).states;
@@ -597,13 +599,8 @@ impl To<'_> {
         } else if turn_ended {
             states.read.read_again(&session);
         }
-        if started || turn_ended {
-            host.readers.older_failed.remove(self.chat);
-        }
         let states = &mut host.readers.reading(self.chat).states;
-        let (Some(demand), Some(transcript)) =
-            (&mut states.demand, host.chats.transcripts.of(self.chat))
-        else {
+        let (Some(demand), Some(messages)) = (&mut states.demand, messages) else {
             return;
         };
         demand.ended &= !turn_ended;
@@ -627,7 +624,7 @@ impl To<'_> {
             });
             return;
         }
-        let Some(asked) = states.read.request(&session, transcript, now) else {
+        let Some(asked) = states.read.request(&session, messages, now) else {
             return;
         };
         states.read.begin(&asked, now);

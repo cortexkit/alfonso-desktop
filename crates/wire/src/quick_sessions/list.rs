@@ -14,11 +14,10 @@ mod watch;
 pub use paging::{
     ListDemand, ListFault, ListPurpose, PageReport, PageTicket, RejectedRow, RowRejection,
 };
-pub use rail::{RailLabel, RailRow};
+pub use rail::{RailLabel, RailRow, activity_order_key, held_order};
 pub use watch::{SubscribeDemand, WatchId};
 
 use paging::{Check, Scope};
-pub(super) use rows::same_model;
 use rows::{Rows, Source, covers};
 use watch::Watch;
 
@@ -152,16 +151,23 @@ impl Sessions {
     /// Release only this consumer. The last consumer of a scope invalidates
     /// its pages. The last hold on an owner also invalidates its watch.
     pub fn release(&mut self, id: ConsumerId) {
-        let Some(Consumer { owner, project, .. }) = self.consumers.remove(&id) else {
+        let Some(Consumer {
+            owner: key,
+            project,
+            ..
+        }) = self.consumers.remove(&id)
+        else {
             return;
         };
-        let owner = self.owners.get_mut(&owner).expect("consumer's owner");
+        let owner = self.owners.get_mut(&key).expect("consumer's owner");
         let scope = owner.scopes.get_mut(&project).expect("consumer's scope");
         scope.consumers -= 1;
         if scope.consumers == 0 {
             owner.scopes.remove(&project);
         }
         owner.release_unused_watch();
+        // A row to be read once more may have waited for this scope's page.
+        self.settle_models(&key);
     }
 
     /// The status of a held scope, even when its projection has no rows.
@@ -329,6 +335,49 @@ impl Sessions {
             .expect("open's owner")
             .rows
             .observe(row, Source::OpenReceipt, issued, now)
+    }
+
+    /// Gives the row that a changed model came with. A page asked for before
+    /// this answer came may have been read before the change, so it no longer
+    /// decides what the row shows. Whether the row is the one known.
+    pub(super) fn observe_model(&mut self, owner: &OwnerKey, row: Row) -> bool {
+        let now = self.issue();
+        self.owners.get_mut(owner).is_some_and(|owner| {
+            owner
+                .rows
+                .observe(row, Source::ModelReceipt, now, now)
+                .is_ok()
+        })
+    }
+
+    /// Whether the row at `key` shows what was asked for after `issued`.
+    pub(super) fn row_shown_since(&self, key: &RowKey, issued: u64) -> bool {
+        self.owners
+            .get(&key.owner)
+            .is_some_and(|owner| owner.rows.shown_since(&key.id, issued))
+    }
+
+    /// Asks for `owner`'s rows once more, in every held scope. Whether any
+    /// can be asked for now.
+    pub(super) fn refresh_rows(&mut self, owner: &OwnerKey) -> bool {
+        let now = self.issue();
+        let Some(owner) = self.owners.get_mut(owner) else {
+            return false;
+        };
+        if owner.baseline().is_none() || owner.scopes.is_empty() {
+            return false;
+        }
+        for scope in owner.scopes.values_mut() {
+            scope.refresh(now);
+        }
+        true
+    }
+
+    /// Whether a page of `owner`'s rows is still to be asked for or answered.
+    pub(super) fn reads_rows(&self, owner: &OwnerKey) -> bool {
+        self.owners
+            .get(owner)
+            .is_some_and(|owner| owner.scopes.values().any(Scope::reads))
     }
 
     pub(super) fn hold_check(

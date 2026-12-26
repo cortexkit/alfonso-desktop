@@ -149,12 +149,19 @@ fn an_unpaired_computer_says_what_pairing_turns_on_and_p_opens_one_window() {
     shown(&mut rt, "Build box isn\u{2019}t paired with This Mac.");
     shown(
         &mut rt,
-        "Once paired, each of the two computers can do this on the other: \u{201c}Read \
-         spending figures\u{201d}, \u{201c}Join this message hub\u{201d} (Read its status), \
-         \u{201c}Use sign-ins and secrets saved here\u{201d}, \u{201c}Join this computer's \
-         backup\u{201d} and \u{201c}Check this computer during a hub move\u{201d}. You can turn \
-         any of them off afterwards. Everything else stays off until you turn it on.",
+        "Once paired, each of the two computers can do this on the other:",
     );
+    for one in [
+        "Read spending figures",
+        "Join this message hub",
+        "Read its status",
+        "Use sign-ins and secrets saved here",
+        "Join this computer's backup",
+        "Check this computer during a hub move",
+        "You can turn any of them off afterwards. Everything else stays off until you turn it on.",
+    ] {
+        shown(&mut rt, one);
+    }
     shown(&mut rt, alfonso_core::panes::computers::pairing::HOW);
     assert!(labelled(&rt, "Pair with Build box").is_some());
     let pane = pane_id(&rt);
@@ -232,7 +239,7 @@ fn they_match_takes_one_press_and_the_row_then_waits_for_the_prompt() {
             "match"
         )]
     );
-    shown(&mut rt, "Confirm on This Mac that it is you");
+    shown(&mut rt, "Verify it\u{2019}s you on This Mac");
     shown(
         &mut rt,
         "This Mac is asking. Answer its prompt to finish pairing.",

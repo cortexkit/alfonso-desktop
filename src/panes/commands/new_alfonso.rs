@@ -81,8 +81,8 @@ pub(crate) struct Flow {
     pub(crate) from_start: bool,
 }
 
-/// The workspace or project the press on Hire makes before the hire, with
-/// the ids it makes them under.
+/// What the press on Hire does before the hire, a workspace or project it
+/// makes or a project it moves into a workspace, with the ids of both.
 #[derive(Clone)]
 pub(crate) struct PlaceWrites {
     pub(crate) pending: Pending,
@@ -111,7 +111,9 @@ fn choices(s: &App, step: &Step) -> Choices {
         };
     };
     match step {
-        Step::Workspace => Choices::Workspaces(rules::workspaces(list, &s.data.fleet)),
+        Step::Workspace | Step::WorkspaceFor { .. } => {
+            Choices::Workspaces(rules::workspaces(list, &s.data.fleet))
+        }
         Step::Project(space) => rules::projects(list, &s.data.fleet, space),
         Step::Hire(..) => Choices::Reading,
     }
@@ -194,7 +196,35 @@ pub(crate) fn begin(s: &mut App, typed: &str, tx: &mut Tx) {
     ) {
         return;
     }
+    if hire::resume(s, tx) {
+        return;
+    }
     let flow = Flow::standing(rules::Flow::new(typed));
+    show_list(s, which, flow, String::new());
+    stepped(s, which, tx);
+    crate::ui::focus_when_shown(tx, FIELD);
+}
+
+/// Whether a hire into project `id` asks which workspace the project should
+/// go into, because it belongs to none.
+pub(crate) fn asks_workspace_for(s: &App, id: &str) -> bool {
+    rules::asks_for_workspace()
+        && s.data
+            .projects
+            .registry
+            .as_ref()
+            .is_some_and(|list| rules::unplaced(list, id).is_some())
+}
+
+/// Opens New Alfonso at the question of which workspace the project `id`,
+/// called `name`, goes into, over a window with no dialog. The steps before
+/// it stand answered, so going back changes them.
+pub(crate) fn begin_for_project(s: &mut App, id: &str, name: &str, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    if s.windows.get(which).dialog.is_some() {
+        return;
+    }
+    let flow = Flow::standing(rules::Flow::asking_workspace(id, name));
     show_list(s, which, flow, String::new());
     stepped(s, which, tx);
     crate::ui::focus_when_shown(tx, FIELD);
@@ -273,6 +303,16 @@ pub(super) fn picked(s: &mut App, picked: Picked, tx: &mut Tx) {
                 return;
             };
             let typed = list.edit.text.clone();
+            // The project this workspace is for is picked already.
+            if matches!(flow.rules.step(), Step::WorkspaceFor { .. }) {
+                list.flow = Some(flow);
+                return on_to_hire(
+                    s,
+                    which,
+                    |rules, typed| rules.enter_hire_into(space, typed),
+                    tx,
+                );
+            }
             // Entorhinal makes a workspace only with its first project, so
             // a new workspace goes on to the project step, which makes that
             // project from a folder or with none; no picker opens by itself.
@@ -287,6 +327,19 @@ pub(super) fn picked(s: &mut App, picked: Picked, tx: &mut Tx) {
         Picked::Row(Pick::NameProject) => crate::ui::focus(tx, FIELD),
         Picked::Row(Pick::WithoutFolder { name }) => {
             to_hire(s, which, Spot::NewProject { name, folder: None }, tx)
+        }
+        Picked::Row(Pick::Project { id, name }) if asks_workspace_for(s, &id) => {
+            let Some(list) = opened_mut(s, which) else {
+                return;
+            };
+            let Some(mut flow) = list.flow.take() else {
+                return;
+            };
+            let typed = list.edit.text.clone();
+            flow.rules.enter_workspace_for(id, name, &typed);
+            show_list(s, which, flow, String::new());
+            stepped(s, which, tx);
+            crate::ui::focus_when_shown(tx, FIELD);
         }
         Picked::Row(Pick::Project { id, name }) => {
             to_hire(s, which, Spot::Project { id, name }, tx)
@@ -355,7 +408,7 @@ fn place(s: &App, space: &Space, spot: &Spot) -> Option<(Place, Option<PlaceWrit
         (Spot::Project { id, .. }, _) => Some((hire::project_place(s, id)?, None)),
         (Spot::WorkspaceHead, Space::Listed { id, .. }) => Some((hire::cto_place(s, id)?, None)),
         (Spot::WorkspaceHead, Space::New { .. } | Space::Unassigned) => None,
-        (Spot::NewProject { name, folder }, _) => {
+        (Spot::NewProject { .. } | Spot::Unplaced { .. }, _) => {
             let list = s.data.projects.registry.as_ref()?;
             let ids = rules::new_ids(list, space, spot, &outbox::new_id())?;
             let keys = (outbox::new_id(), outbox::new_id());
@@ -368,22 +421,40 @@ fn place(s: &App, space: &Space, spot: &Spot) -> Option<(Place, Option<PlaceWrit
                     workspace: &keys.1,
                 },
             )?;
-            // The project's one folder is the one the picker gave, which the
-            // press registers under that very path; a project made with no
-            // folder starts its Alfonso in a private folder of its own.
-            let folders = match folder {
-                Some(folder) => Folders::one(folder),
-                None => Folders::Private,
+            let place = match spot {
+                // The project's one folder is the one the picker gave, which
+                // the press registers under that very path; a project made
+                // with no folder starts its Alfonso in a private folder of
+                // its own.
+                Spot::NewProject { name, folder } => {
+                    let folders = match folder {
+                        Some(folder) => Folders::one(folder),
+                        None => Folders::Private,
+                    };
+                    Place::project(&ids.project, name, None, folders)
+                }
+                // Moving a project changes neither its folders nor its head.
+                _ => hire::project_place(s, &ids.project)?,
             };
-            let place = Place::project(&ids.project, name, None, folders);
             Some((place, Some(PlaceWrites { pending, ids })))
         }
     }
 }
 
-/// The project step goes on to the hire form for `spot`, filled for it:
-/// the very form the person left for the same place, or a new one.
+/// The project step goes on to the hire form for `spot`.
 fn to_hire(s: &mut App, which: WindowId, spot: Spot, tx: &mut Tx) {
+    on_to_hire(s, which, |rules, typed| rules.enter_hire(spot, typed), tx);
+}
+
+/// A list step goes on to the hire form as `enter` moves the steps, which it
+/// gives what is typed. The form is filled for the place picked: the very
+/// form the person left for the same place, or a new one.
+fn on_to_hire(
+    s: &mut App,
+    which: WindowId,
+    enter: impl FnOnce(&mut rules::Flow, &str),
+    tx: &mut Tx,
+) {
     let Some(list) = opened_mut(s, which) else {
         return;
     };
@@ -392,7 +463,7 @@ fn to_hire(s: &mut App, which: WindowId, spot: Spot, tx: &mut Tx) {
         return;
     };
     let before = flow.rules.clone();
-    flow.rules.enter_hire(spot, &typed);
+    enter(&mut flow.rules, &typed);
     let step = flow.rules.step().clone();
     let form = match flow.kept.take() {
         Some((kept, form)) if kept == step => Some(form),
@@ -438,7 +509,7 @@ pub(super) fn back_from_list(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// Esc in the hire form opened from the steps: back to the project step.
+/// Esc in the hire form opened from the steps: back to the step before it.
 /// The form is kept as the person left it, for coming back to the same
 /// place.
 pub(crate) fn back_from_hire(s: &mut App, tx: &mut Tx) -> bool {
@@ -484,8 +555,33 @@ pub(crate) fn sync(s: &mut App, which: WindowId) -> bool {
     }
     let list = opened_mut(s, which).expect("the open list");
     list.flow.as_mut().expect("the steps").choices = now;
+    // The keyboard stays on the row it was on, found by what the row picks.
+    // When that has gone it is on no row, so that Return picks nothing the
+    // person didn't choose.
+    let had_rows = !list.picks.is_empty();
+    let kept = list.selected.and_then(|at| pick_at(list, at)).cloned();
     list.refresh();
+    if had_rows {
+        list.selected = kept
+            .and_then(|kept| (0..list.picks.len()).find(|&at| pick_at(list, at) == Some(&kept)));
+    }
     true
+}
+
+/// What the step's row at `at`, counted among its rows, picks.
+fn pick_at(list: &Opened, at: usize) -> Option<&Pick> {
+    match &list.lines.get(*list.picks.get(at)?)?.content {
+        super::Content::Option { row, .. } => match &row.action {
+            Picking::NewAlfonso(Picked::Row(pick)) => Some(pick),
+            _ => None,
+        },
+        super::Content::Heading(_) => None,
+    }
+}
+
+/// Whether `dialog` is a step that lists the workspaces or their projects.
+pub(crate) fn lists_places(dialog: Option<&Dialog>) -> bool {
+    matches!(dialog, Some(Dialog::Commands(list)) if list.flow.is_some())
 }
 
 /// Whether a window shows the steps, or the New menu's question of which
@@ -552,7 +648,7 @@ pub(crate) fn crumbs(s: &App, crumbs: &[String]) -> El {
 fn separator(s: &App) -> El {
     text("\u{203a}")
         .font(scale::BODY)
-        .color(s.palette.ink_4)
+        .color(s.palette.faint_words())
         .nowrap()
         .a11y_hidden()
 }

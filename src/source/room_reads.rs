@@ -1,6 +1,6 @@
 //! Follow the room list and share the picked room's feed between Room and Members.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -13,15 +13,11 @@ use tokio::sync::mpsc;
 use super::{Data, Live, Out};
 use crate::shown::{Shown, ShownBy};
 
-/// A window keeps its Rooms selection and at most one other room open.
-const HELD_ROOMS: usize = 2;
-
 static UNREAD: LazyLock<rooms::RoomFeed> = LazyLock::new(rooms::RoomFeed::default);
 
 #[derive(Default)]
 pub(super) struct RoomFeeds {
     entries: HashMap<String, Entry>,
-    refused: HashSet<String>,
     serial: u64,
 }
 
@@ -122,28 +118,22 @@ impl Data {
         self.room_feed(room)
     }
 
-    /// Whether `room` was left unfollowed because the window already
-    /// follows [`HELD_ROOMS`] rooms. The app turned it away; no module
-    /// refused anything.
-    pub(crate) fn room_feed_refused(&self, room: &str) -> bool {
-        ShownBy::of(&self.room_feeds, room).refused.contains(room)
-    }
-
     /// Keeps feed entries as long as a host holds them, and keeps watches
-    /// only for the rooms at least one host actually shows.
+    /// only for the rooms at least one host actually shows. Every room a host
+    /// names has its feed: a window names two at most, the one its Rooms page
+    /// shows or last picked and its room dialog's, so that is all the feeds
+    /// there can be, however many windows are open.
     pub(crate) fn sync_room_hosts(&mut self, hosts: &[(&str, bool)]) {
         let slots = ShownBy::quiet(&mut self.room_feeds);
         let gone = slots
             .entries
             .keys()
-            .chain(&slots.refused)
             .filter(|id| !hosts.iter().any(|(held, _)| held == id))
             .cloned()
             .collect::<Vec<_>>();
         for room in gone {
             let slots = ShownBy::quiet(&mut self.room_feeds);
             slots.entries.remove(&room);
-            slots.refused.remove(&room);
             ShownBy::forget(&mut self.room_feeds, room.as_str());
             ShownBy::forget(&mut self.room_hub_changes, room.as_str());
         }
@@ -158,18 +148,12 @@ impl Data {
                         entry.feed.watch_stopped();
                     }
                 }
-            } else if slots.entries.len() < HELD_ROOMS {
+            } else {
                 ShownBy::apply_key(&mut self.room_feeds, room, |slots| {
-                    slots.refused.remove(room);
                     slots.serial += 1;
                     let entry = slots.entries.entry(room.into()).or_default();
                     entry.watch.show(shown, slots.serial);
                     true
-                });
-            } else if !slots.refused.contains(room) {
-                alfonso_core::log_line!("rooms: room follow capacity reached for {room}");
-                ShownBy::apply_key(&mut self.room_feeds, room, |slots| {
-                    slots.refused.insert(room.into())
                 });
             }
         }
@@ -401,6 +385,15 @@ impl Data {
         });
     }
 
+    /// The person asked for the earlier posts of room `id`: a pause after a
+    /// failed read of them ends.
+    pub(crate) fn earlier_at_once(&mut self, id: &str) {
+        // Bookkeeping of the reads, which no pane draws.
+        if let Some(entry) = ShownBy::quiet(&mut self.room_feeds).entries.get_mut(id) {
+            entry.feed.older_at_once();
+        }
+    }
+
     fn begin_earlier(&mut self, id: &str) -> Option<Earlier> {
         let entry = ShownBy::peek(&self.room_feeds).entries.get(id)?;
         if !entry.watch.shown {
@@ -434,7 +427,8 @@ impl Data {
             .get(room)
             .is_some_and(|entry| entry.older_serial == serial)
         {
-            *self.room_rows_version += u64::from(result.is_ok());
+            // A failure changes a row's height, too: it says why.
+            *self.room_rows_version += 1;
             self.update_room_feed(room, |feed, writes| feed.apply_older(writes, room, result));
         }
     }
@@ -735,14 +729,20 @@ mod tests {
     }
 
     #[test]
-    fn keyed_room_feeds_refuse_a_third_room_and_release_only_unheld_rooms() {
+    fn every_room_a_window_holds_is_followed_and_only_unheld_rooms_are_released() {
         let mut rt = window_of((900., 700.));
         let data = &mut rt.state.data;
-        data.sync_room_hosts(&[("place", false), ("dialog", true), ("third", true)]);
-        assert!(data.room_feed_refused("third"));
-        let entries = &ShownBy::peek(&data.room_feeds).entries;
-        assert!(entries.contains_key("place") && entries.contains_key("dialog"));
-        assert!(!entries.contains_key("third"));
+        // Two rooms of one window, and two more that others show.
+        data.sync_room_hosts(&[
+            ("place", false),
+            ("dialog", true),
+            ("third", true),
+            ("fourth", true),
+        ]);
+        assert_eq!(ShownBy::peek(&data.room_feeds).entries.len(), 4);
+        for (room, watched) in [("place", false), ("dialog", true), ("fourth", true)] {
+            assert_eq!(data.watches_room(room), watched, "{room}");
+        }
 
         // The place switches to a different room but the dialog holds its old pick.
         data.sync_room_hosts(&[("place", true), ("place", false)]);
@@ -761,7 +761,6 @@ mod tests {
                 .generation,
             first
         );
-        assert!(!data.room_feed_refused("third"));
         data.sync_room_hosts(&[("third", true)]);
         assert!(
             !ShownBy::peek(&data.room_feeds)
@@ -1161,7 +1160,8 @@ mod tests {
         use crate::screen_tests::{pane_cells::builds_of, top_of};
         use crate::shared_room_scenes as scenes;
         const ROOM: &str = "rm_shared_release";
-        const LINE: &str = "This computer can't reach the hub. Shared rooms wait until it can.";
+        const LINE: &str =
+            "This computer can’t reach your main computer. Shared rooms wait until it can.";
         let mut rt = window_of((1400., 1000.));
         rt.update(|s, _| {
             scenes::read(s, scenes::HUB_HEALTHY);

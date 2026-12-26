@@ -7,7 +7,9 @@ use alfonso_core::stack::Here;
 use alfonso_core::wire::Link;
 use alfonso_core::wire::recognition::trust::{Approval, Outcome};
 use alfonso_core::wire::recognition::{Cdhash, FileIdentity, Recovery, RunningProgram};
+use alfonso_core::wire::reconnect::outage::Stage;
 
+use super::no_link::Absence;
 use super::recovery::TrustCommand;
 #[cfg(any(feature = "tooling", test))]
 use super::recovery::restarted;
@@ -82,11 +84,34 @@ fn startup(s: &mut App, link: Link) {
     *s.data.link = link;
 }
 
+/// The first try is out for longer than an ordinary start takes.
 pub fn connecting(s: &mut App) {
     startup(s, Link::Connecting);
+    *s.outage = Absence::fixed(Stage::Said);
+}
+
+/// A connection that was made broke and stayed away.
+pub(crate) const BROKE: &[crate::Scene] = &[
+    ("link-broke", |s| broke(s, Stage::Said)),
+    ("link-broke-long", |s| broke(s, Stage::Overdue)),
+];
+
+fn broke(s: &mut App, stage: Stage) {
+    startup(
+        s,
+        Link::Connected {
+            modules: 12,
+            ready: 12,
+        },
+    );
+    s.data
+        .health
+        .connection_changed(subc_client_rs::ConnectionState::Dropped);
+    *s.outage = Absence::fixed(stage);
 }
 
 pub fn unavailable(s: &mut App) {
+    *s.outage = Absence::fixed(Stage::Said);
     startup(s, Link::Unavailable("CortexKit did not accept the connection: the local connection information was found, but the service didn't answer before the connection timed out. It may still be starting after this computer restarted or updating the modules that run your Fonsos.".into()));
 }
 

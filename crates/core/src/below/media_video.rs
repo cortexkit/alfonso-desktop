@@ -16,9 +16,8 @@ macro_rules! recording {
 /// Each file part of the recorded page with its digest and the video facts
 /// the page gives it.
 fn page_videos() -> Vec<(String, String, Option<VideoFacts>)> {
-    let page = crate::wire::transcript::page(recording!("01-newest-page.json")).unwrap();
-    page.messages
-        .iter()
+    let page = crate::wire::transcript::page_messages(recording!("01-newest-page.json"));
+    page.iter()
         .flat_map(|message| &message.parts)
         .filter_map(|part| match part {
             crate::wire::transcript::Part::File {

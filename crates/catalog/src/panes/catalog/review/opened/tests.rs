@@ -76,13 +76,13 @@ fn local_approval_apply_and_status_endings_keep_the_post_press_heading() {
         (
             State::StatusRefused(Code::OperatorPresenceUnavailable),
             ApprovalEnding::Refused(Code::OperatorPresenceUnavailable),
-            "This computer couldn’t show the confirmation.",
+            "This computer couldn’t ask you to verify it’s you.",
             None,
         ),
         (
             State::Refused(Refusal::Code(Code::OperatorDeclined)),
             ApprovalEnding::Refused(Code::OperatorDeclined),
-            "Approval wasn’t confirmed on this computer.",
+            "Verifying it’s you didn’t complete on this computer.",
             None,
         ),
         (

@@ -38,6 +38,10 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+// Named so that the linker takes its functions into the program.
+#[cfg(target_os = "linux")]
+use alfonso_older_glibc as _;
+
 use alfonso_launcher::{OpenCopy, Shown, show_open_copy};
 use subc_client_rs::{
     AppOpenError, AppOpenReply, AppOpenStatus, CallError, ConsumerOptions, SubcConsumer,
@@ -50,11 +54,10 @@ const APP: &str = "alfonso-desktop";
 /// The name the person knows it by.
 const APP_NAME: &str = "Alfonso";
 
-/// The app's file beside the launcher, as the installer names it.
+/// The app's file beside the launcher, as the release archives and CortexKit's
+/// setup name it.
 const APP_FILE: &str = if cfg!(windows) {
     "Alfonso.exe"
-} else if cfg!(target_os = "linux") {
-    "alfonso"
 } else {
     "alfonso-desktop"
 };
@@ -230,13 +233,38 @@ fn start_here() -> std::io::Result<()> {
 }
 
 /// Tells the person why Alfonso didn't open. On Windows the launcher has no
-/// console, so this is a message box; elsewhere it goes to the log the
-/// desktop keeps for the program.
+/// console, so this is a message box. On Linux it is a desktop notification,
+/// since nobody reads what a program from the applications menu prints, unless
+/// the person started the launcher in a terminal and reads it there.
 fn tell(text: &str) {
     #[cfg(windows)]
     alfonso_launcher::message_box(APP_NAME, text, alfonso_launcher::MB_ICONERROR);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    tell_with(
+        text,
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        |text| eprintln!("{text}"),
+        |title, text| alfonso_launcher::post_and_wait(APP_NAME, title, text),
+    );
+    #[cfg(not(any(windows, target_os = "linux")))]
     eprintln!("alfonso-launcher: {text}");
+}
+
+/// [`tell`] on Linux, with what it knows and uses of the system passed in:
+/// whether standard error is a terminal, what prints a line there, and what
+/// shows a notification's title and text.
+#[cfg(any(target_os = "linux", test))]
+fn tell_with(
+    text: &str,
+    in_terminal: bool,
+    print: impl FnOnce(&str),
+    notify: impl FnOnce(&str, &str),
+) {
+    if in_terminal {
+        print(&format!("alfonso-launcher: {text}"));
+    } else {
+        notify(APP_NAME, text);
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +441,49 @@ mod tests {
         let sentence = sample("app_updating")["error"]["message"].clone();
         assert_eq!(next, Next::Stop(sentence.as_str().unwrap().into()));
         assert_eq!((count, waited), (61, UPDATE_PATIENCE));
+    }
+
+    /// Started from the applications menu, the launcher has nobody who reads
+    /// what it prints.
+    #[test]
+    fn a_reason_reaches_the_person_by_the_way_they_can_see() {
+        let Next::Stop(why) = next(answer("app_verification_failed")) else {
+            panic!("no reason to tell");
+        };
+        for in_terminal in [false, true] {
+            let (mut printed, mut notified) = (None, None);
+            tell_with(
+                &why,
+                in_terminal,
+                |line| printed = Some(line.to_owned()),
+                |title, text| notified = Some((title.to_owned(), text.to_owned())),
+            );
+            let expected = if in_terminal {
+                (Some(format!("alfonso-launcher: {why}")), None)
+            } else {
+                (None, Some(("Alfonso".to_owned(), why.clone())))
+            };
+            assert_eq!(
+                (printed, notified),
+                expected,
+                "in a terminal: {in_terminal}"
+            );
+        }
+    }
+
+    /// The names under which the release archives carry the app, and
+    /// CortexKit's setup installs it, beside the launcher.
+    #[test]
+    fn the_app_beside_the_launcher_has_the_name_its_archive_gives_it() {
+        let name = app_file().unwrap();
+        let name = name.file_name().unwrap().to_str().unwrap();
+        if cfg!(windows) {
+            assert_eq!(name, "Alfonso.exe");
+        } else {
+            assert_eq!(name, "alfonso-desktop");
+            let packed = include_str!("../../../script/release/package-unix-archives.sh");
+            assert!(packed.contains(&format!("\"$source/{name}\" \"$source/alfonso-launcher\"")));
+        }
     }
 
     #[test]

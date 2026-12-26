@@ -355,6 +355,8 @@ fn option_arrows_move_the_line_from_a_pane_but_not_from_a_text_field() {
     // An Alfonso's chat alone, so the window has a message box to type in.
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     rt.update(move |s, _| s.show_alone(agent));
+    // The page before has a message box of its own, in another place.
+    settle(&mut rt, 2);
     until(&mut rt, "the message box", |rt| shows(rt, "prompt-words"));
     let field = rect_of(&rt, "prompt-words").expect("the message box");
     click(&mut rt, field);

@@ -29,6 +29,7 @@ pub(crate) const SCENES: &[Scene] = &[
     ("hire-story-cto", cto),
     ("hire-story-making", making),
     ("hire-story-failed", failed),
+    ("hire-story-tried-again", tried_again),
     ("hire-story-proposal", proposal),
     ("hire-story-decline", decline),
     ("hire-story-decline-refused", decline_refused),
@@ -77,6 +78,11 @@ pub(crate) const SCENES: &[Scene] = &[
     ("hire-computer-unapproved", computer_unapproved),
     ("hire-computer-left-out", computer_left_out),
     ("hire-computer-long", computer_long),
+    ("hire-computer-namesakes", |s| computer_namesakes(s, false)),
+    ("hire-computer-namesakes-menu", |s| {
+        computer_namesakes(s, true)
+    }),
+    ("hire-computer-namesakes-long", computer_namesake_long),
     ("hire-computer-making", computer_making),
     ("hire-computer-no-answer", computer_no_answer),
 ];
@@ -280,6 +286,22 @@ pub(crate) fn fill_for_picture(s: &mut App) {
     }
 }
 
+pub(crate) fn empty_models(s: &mut App, reason: alfonso_core::wire::head_model::EmptyReason) {
+    if let Some(opened) = opened_mut(s, s.windows.first_id()) {
+        let harness = opened.form.harness();
+        opened.form.resume_models();
+        opened.form.finish_models(
+            harness,
+            Ok(alfonso_core::wire::head_model::Choices {
+                catalog_version: "41".into(),
+                runner_module: "example-picker".into(),
+                models: vec![],
+                empty_reason: Some(reason),
+            }),
+        );
+    }
+}
+
 /// The same, with the words a personal assistant's hire into a project
 /// with no folder is filled with.
 pub(crate) fn fill_for_no_folder(s: &mut App) {
@@ -451,6 +473,31 @@ fn failed(s: &mut App) {
         })
     ));
     made(s, Some(sampled));
+}
+
+/// The first note failed for a cause Prefrontal names, and it tries again.
+fn tried_again(s: &mut App) {
+    let mut failed = sample("hire-first-note-failed")["reply"].clone();
+    failed["result"]["detail"] =
+        "The word-guard module didn't answer in time. Try again in a minute.".into();
+    made(
+        s,
+        Some(wire::hire_reply(Ok(failed.to_string().into_bytes()))),
+    );
+    let status = serde_json::from_value(serde_json::json!({
+        "state": "failed", "code": "note_failed", "text": "Its first note didn't arrive.",
+        "retrying": true,
+    }))
+    .expect("a start status");
+    let first = s.windows.first_id();
+    if let Some(opened) = super::opened_mut(s, first)
+        && let Page::Making(making) = &mut opened.page
+    {
+        making.hear(
+            "agent_00000004",
+            Some(&alfonso_core::wire::start_status::StartNews::Not(status)),
+        );
+    }
 }
 
 /// A head's open proposal from the samples, filed by phrasebook's head
@@ -1298,6 +1345,45 @@ fn computer_long(s: &mut App) {
     pick_there(s, &long);
 }
 
+/// Two paired computers with the name `name`, by ids as the account has them.
+fn namesakes(name: &'static str) -> [Peer; 2] {
+    [
+        (
+            "9f72ea0cf49536e3c66c787f705186df",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ),
+        (
+            "84126d0dd850199be29021aadbaee68c",
+            "cccccccccccccccccccccccccccccccc",
+        ),
+    ]
+    .map(|pairing| Peer {
+        pairing,
+        name,
+        ..server(true, "approved")
+    })
+}
+
+/// The choice between two paired computers of one name, with one of them
+/// picked, or with the `menu` that tells them apart.
+fn computer_namesakes(s: &mut App, menu: bool) {
+    let peers = namesakes("MacBook Pro");
+    on_computers(s, &DESIGN_FOLDERS, &peers);
+    pick_there(s, &peers[0]);
+    if menu {
+        super::elsewhere::open_menu(s, &mut Tx::default());
+    }
+}
+
+/// The same with a name too long for the row, which keeps the id in sight.
+fn computer_namesake_long(s: &mut App) {
+    let peers = namesakes(
+        "MacBook Pro on the long table by the window of the northern reading room, second from the door",
+    );
+    on_computers(s, &DESIGN_FOLDERS, &peers);
+    pick_there(s, &peers[0]);
+}
+
 /// The steps while the server makes the hire.
 fn computer_making(s: &mut App) {
     computer_there(s);
@@ -1342,6 +1428,7 @@ fn making_there(s: &mut App, why: Option<&str>) {
     super::observe_dispatch(s, window);
 }
 
+#[cfg(tests_in = "dialogs")]
 #[cfg(test)]
 mod tests {
     use rune::Runtime;
@@ -1606,7 +1693,7 @@ mod tests {
         until(&mut rt, "the reply field", |rt| {
             rect_of(rt, crate::panes::ask_dialog::proposal::REPLY).is_some()
         });
-        rt.update(|s, _| assert!(s.data.paired_computer_name(PAIRED).is_none()));
+        rt.update(|s, _| assert!(s.data.computer_label(PAIRED).is_none()));
         assert_eq!(subtitle(&rt, CARD_LINE).unwrap().text, named);
     }
 

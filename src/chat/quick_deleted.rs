@@ -5,6 +5,7 @@
 //! It stands where the pane's message box does ([`super::quick`]), which
 //! draws it once the window's look says the session is gone.
 
+use alfonso_chat::list::screens::Reading;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use rune::{El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 use rune_kit::TextArea;
@@ -83,10 +84,8 @@ pub(super) fn foot(s: &InWindow, pane: u64, chat: &QuickChatKey) -> El {
     let p = &s.palette;
     let draft = chats.draft(s.windows.number(s.id()), chat);
     let kept = draft.is_some_and(QuickDraft::has_message);
-    let copy = chats
-        .transcripts
-        .of(chat)
-        .is_some_and(|copy| !copy.messages.is_empty());
+    let own = Reading::own(&chat.listed());
+    let copy = s.data.chat_drawn.things(&own).next().is_some();
     let mut words = DELETED.to_owned();
     for (says, more) in [(copy, LAST_COPY), (kept, KEPT)] {
         if says {
@@ -139,7 +138,7 @@ fn locked(s: &InWindow, pane: u64, chat: &QuickChatKey, draft: Option<&QuickDraf
     // so it can be ended.
     let spot = super::quick::voice_spot(window, chat);
     let area = crate::voice::strip(s, &spot).unwrap_or(area);
-    let files = draft.map_or(&[][..], |draft| &draft.files);
+    let files = draft.map_or(&[][..], |draft| &draft.files.staged);
     let files = (!files.is_empty()).then(|| {
         row()
             .w_full()

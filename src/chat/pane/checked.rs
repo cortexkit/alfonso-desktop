@@ -6,16 +6,16 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use alfonso_chat::rows::{self as whole, rows_with};
+use alfonso_chat::transcript::NoFacts;
 
-use super::super::call_facts::HeldFacts;
 use super::super::fold::Summary as Line;
 use super::super::items::{Item, Pinned};
-use super::super::rows::{Above, Held, Summary, What};
+use super::super::rows::{Above, Held, Parts, Row, Steps, Summary, ViewChange, What};
 use super::PaneChat;
 use super::shared::Shared;
 
 thread_local! {
-    /// How many names of rows Rune read on this thread.
+    /// How many row names the list on screen read on this thread.
     pub(super) static NAMES_READ: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -82,16 +82,44 @@ fn split(row: &whole::Row) -> Vec<String> {
 }
 
 impl PaneChat {
-    /// Fails with the first row that differs. `items` and `facts` are what
-    /// `chat` was last made of.
-    pub(super) fn check(&self, chat: &Shared, items: &[Item], facts: &HeldFacts) {
+    /// [`Self::check`] for a chat that is one list: its rows are the ones that
+    /// a view makes of all parts at once.
+    pub(super) fn check_drawn(&self, parts: &Parts) {
+        if self.taken == 0 {
+            // Nothing was ever said of the chat, so the pane has no rows yet.
+            return;
+        }
+        let mut whole = Steps::new(self.settings.clone());
+        whole.set(parts, ViewChange::Working(self.live));
+        for (key, open) in self.chosen() {
+            let (key, open) = (key.clone(), *open);
+            whole.set(parts, ViewChange::Opened { key, open });
+        }
+        let line = |row: &Row| {
+            let shows = words(
+                row.above,
+                &row.what,
+                row.stretch.as_deref(),
+                row.show_standing,
+            );
+            format!("{} {} {shows}", row.key, row.stopped)
+        };
+        let expected: Vec<String> = whole.rows().map(line).collect();
+        let rows = self.list.rows().iter();
+        let drawn: Vec<String> = rows.map(|held| line(&held.row)).collect();
+        assert_eq!(drawn, expected, "the rows made from the top");
+    }
+
+    /// Fails with the first row that differs. `items` are what `chat`
+    /// was last made of.
+    pub(super) fn check(&self, chat: &Shared, items: &[Item]) {
         assert_eq!(self.taken, chat.number(), "the pane took the last change");
         let chosen: HashMap<String, bool> = self
             .chosen()
             .iter()
             .map(|(key, open)| (key.to_string(), *open))
             .collect();
-        let whole = rows_with(items, &self.settings, &chosen, self.live, facts);
+        let whole = rows_with(items, &self.settings, &chosen, self.live, &NoFacts);
         let expected: Vec<String> = whole.iter().flat_map(split).collect();
         let row = |held: &Held| {
             let row = &held.row;

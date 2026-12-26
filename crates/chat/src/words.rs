@@ -5,8 +5,10 @@ use std::{borrow::Cow, sync::Arc};
 /// Copies the words the card holds.
 pub const COPY_HINT: &str = "Copy";
 
+use crate::rows::fold::lasted;
 use crate::{
     notices::NoticeRecord,
+    transcript::Key,
     wake::{WakeItem, WakeRecord},
 };
 
@@ -110,6 +112,30 @@ pub fn time_hint(
     })
 }
 
+/// The line under a message of the person's that installed modules changed
+/// before the model got it, by the names of those modules. None for a message
+/// that nobody changed.
+pub fn changed_by<T: AsRef<str>>(names: &[T]) -> Option<String> {
+    let names = crate::phrases::and_list(names);
+    (!names.is_empty()).then(|| format!("Changed by {names}"))
+}
+
+/// Whose words a link stands in, as far as the place that draws them knows.
+/// A path in them is on the computer they come from, which can be another
+/// than this one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkOrigin {
+    /// The chat the words are in, by the name it is read by. A quick
+    /// session's is [`crate::quick_chat::QuickChatKey::listed`].
+    pub chat: Option<Key>,
+    /// The Fonso whose words they are. It is known also while the Fonso's
+    /// chat isn't, as while the way to its computer is down.
+    pub agent: Option<String>,
+    /// The paired computer that the words were read from, by its
+    /// fingerprint, where they came from that computer's own list.
+    pub computer: Option<String>,
+}
+
 /// The complete reading. History keeps it whole, so going back to it needs
 /// neither the chat row it came from nor any request to a module.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +146,8 @@ pub struct Page {
     pub woke: Option<String>,
     pub reason: Option<Cow<'static, str>>,
     pub body: Body,
+    /// Whose words the body is, for the links in it.
+    pub origin: LinkOrigin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,18 +320,23 @@ impl Command {
     }
 }
 
-fn lasted(ms: i64) -> String {
-    let (value, unit) = match ms {
-        0..1000 => (ms, "ms"),
-        1000..60_000 => (ms / 1_000, "s"),
-        60_000..3_600_000 => (ms / 60_000, "m"),
-        _ => return format!("{} h {:02} m", ms / 3_600_000, ms / 60_000 % 60),
-    };
-    format!("{value} {unit}")
-}
-
 pub fn woke_line(name: &str, clock: &str) -> String {
     format!("Woke {name} at {clock}")
+}
+
+/// The person's words, apart from the lines they start with that quote the
+/// Fonso, each marked with ">".
+pub fn quoting(written: &str) -> (Option<String>, String) {
+    let mut quoted = Vec::new();
+    let mut rest = written.trim();
+    while let Some(marked) = rest.strip_prefix('>') {
+        let (line, below) = marked.split_once('\n').unwrap_or((marked, ""));
+        quoted.extend(line.trim_start_matches('>').split_whitespace());
+        rest = below.trim_start_matches('\n');
+    }
+    let quote = quoted.join(" ");
+    let quote = (!quote.is_empty()).then_some(quote);
+    (quote, rest.trim().to_owned())
 }
 
 #[cfg(test)]

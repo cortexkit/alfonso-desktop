@@ -1320,7 +1320,7 @@ fn a_cancel_drawn_for_this_computers_archive_never_acts_on_a_paired_one() {
     let shed = archiver(&agent);
     let mut w = held_on(&workshop, &shed);
     archive_here(&mut w, CUT);
-    press_on(&mut w, ARCHIVE);
+    press_on(&mut w, "details-archiving");
     w.until("this computer's archive with its Cancel", |rt| {
         shows(rt, CANCEL)
     });

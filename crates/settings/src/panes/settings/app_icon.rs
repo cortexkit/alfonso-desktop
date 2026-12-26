@@ -13,8 +13,8 @@ pub const DESCRIPTION: &str =
 // Without that part the normal icon would come back at every quit, and the
 // pick would look lost.
 const MACOS: bool = true;
-const WINDOWS: bool = false;
-const LINUX: bool = false;
+const WINDOWS: bool = true;
+const LINUX: bool = true;
 
 /// Whether this system's Settings shows the row.
 pub const fn offered() -> bool {
@@ -107,12 +107,10 @@ mod tests {
         assert_eq!(offered[1..], named);
     }
 
-    /// The part that changes the icon while Alfonso is closed exists on
-    /// macOS only so far.
     #[test]
-    fn only_macos_shows_the_row_yet() {
-        assert_eq!([MACOS, WINDOWS, LINUX], [true, false, false]);
-        assert_eq!(offered(), cfg!(target_os = "macos"));
+    fn all_three_desktops_show_the_row() {
+        assert_eq!([MACOS, WINDOWS, LINUX], [true, true, true]);
+        assert!(offered());
     }
 
     #[test]

@@ -384,6 +384,46 @@ fn a_recipient_changed_and_put_back_in_one_batch_ends_a_margin_check() {
     }
 }
 
+#[test]
+fn a_kept_rounds_check_ends_when_its_holder_changes() {
+    use alfonso_core::wire::bindings::LinkAnswer;
+
+    let (mut rt, calls, key) = ready(vec![
+        Err(NotSent::Moved("The Fonso moved.".into())),
+        taken(),
+    ]);
+    press(&mut rt, Pointer);
+    assert_eq!(calls.borrow().len(), 1);
+    let round = rt.state.drafts.notes(&key).unwrap().round.clone().unwrap();
+    let agent = rt
+        .state
+        .data
+        .notes_agent(&rt.state.drafts.notes(&key).unwrap().subject)
+        .unwrap()
+        .to_owned();
+    assert_eq!(crate::gate::take_authorized().len(), 1);
+    crate::gate::take_attempted();
+    admitted(&mut rt);
+    rt.frame(1.);
+    open_check(&mut rt);
+    rt.update(move |s, _| {
+        s.data.bindings.resolve(&agent, Some("shed"), |_| {
+            LinkAnswer::Ready(crate::source::reach::scene_link())
+        });
+        s.screen_reader.arrived(&s.data, &s.model);
+    });
+    rt.frame(0.);
+    assert!(asks(&mut rt)[0].cancelled());
+    assert!(!answer_check(&mut rt, 0, confirmed()));
+    settle(&mut rt, 4);
+    assert_eq!(crate::gate::take_authorized(), []);
+    assert_eq!(calls.borrow().len(), 1, "the old check sent a second round");
+    assert_eq!(
+        rt.state.drafts.notes(&key).unwrap().round.as_ref(),
+        Some(&round)
+    );
+}
+
 /// The sample file with a note already sent in its review [`REVIEW`], and
 /// a reply and Done waiting on that note in the margin, connected through
 /// the recorder, with the wire answering one round.

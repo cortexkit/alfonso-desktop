@@ -284,11 +284,13 @@ fn close_and_reopen_notices(rt: &mut Runtime<App>) {
     hit(rt, TRIGGER);
     assert!(rt.state.windows.first().notices_panel.is_open());
     rt.update(|s, _| {
-        s.data.notices.more(Ok(notices::Page {
+        let read = s.data.notices.reading_more();
+        let page = notices::Page {
             notices: vec![],
             mutes: vec![],
             next_cursor: Some("next-older-notices".into()),
-        }));
+        };
+        s.data.notices.more(read, Ok(page));
     });
     hit(rt, TRIGGER);
     assert!(!rt.state.windows.first().notices_panel.is_open());
@@ -450,10 +452,11 @@ fn a_history_walk_sends_no_writes_and_reopening_the_ask_readies_nothing() {
     close_and_reopen_notices(&mut rt);
     close_only_the_ask(&mut rt, &id);
 
-    // Opening the panel reads an older page when one is due. It doesn't
-    // open an unread notice or write anything on the person's behalf.
+    // Opening the panel reads an older page when one is due, and closing it
+    // lets go of what was read. It doesn't open an unread notice or write
+    // anything on the person's behalf.
     let notices = rt.state.notice_calls.as_ref().unwrap();
-    assert_eq!(notices.older, ["older-notices", "next-older-notices"]);
+    assert_eq!(notices.older, ["older-notices", "older-notices"]);
     assert!(notices.actions.is_empty(), "history changed a notice");
     assert!(
         writes.borrow().is_empty(),

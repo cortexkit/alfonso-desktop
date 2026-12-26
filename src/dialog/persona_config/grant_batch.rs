@@ -5,7 +5,6 @@ use alfonso_core::wire::ability_access::{GrantResult, Refusal};
 use rune::Tx;
 
 use super::{Opened, ability_place, ability_read, opened, opening_mut, source};
-use crate::dialog::Dialog;
 use crate::state::{App, WindowId};
 
 pub(super) const CHECK_AGAIN: &str = "Check again";
@@ -200,16 +199,13 @@ pub(super) fn route_changed(s: &mut App, here: WindowId) -> bool {
         .as_ref()
         .into_iter()
         .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
-        .filter_map(|dialog| match dialog {
-            Dialog::PersonaConfig(page)
-                if matches!(page.grant, Some(Progress::Checking(_)))
-                    && ability_place(s, page).as_ref().map(|place| &place.at)
-                        != Some(&page.abilities_at) =>
-            {
-                Some(page.opening.clone())
-            }
-            _ => None,
+        .filter_map(super::page_in)
+        .filter(|page| {
+            matches!(page.grant, Some(Progress::Checking(_)))
+                && ability_place(s, page).as_ref().map(|place| &place.at)
+                    != Some(&page.abilities_at)
         })
+        .map(|page| page.opening.clone())
         .collect();
     for opening in &changed {
         if let Some(page) = opening_mut(s, here, opening) {

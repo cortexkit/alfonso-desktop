@@ -12,6 +12,7 @@ use rune::{ElementInfo, Runtime};
 
 use super::{focused, wait, window_of};
 use crate::panes::sign_ins::{list, recovery, session};
+use crate::screen_tests::offers;
 use crate::state::App;
 use crate::ui::scale::{CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CONTROL};
 
@@ -80,7 +81,12 @@ fn find(rt: &Runtime<App>, find: Find) -> Option<ElementInfo> {
         !e.exiting
             && e.role == "button"
             && match find {
-                Find::Label(words) => e.label.as_deref() == Some(words),
+                // A row's button goes on with the row's name: "Replace the key: …".
+                Find::Label(words) => e.label.as_deref().is_some_and(|label| {
+                    label
+                        .strip_prefix(words)
+                        .is_some_and(|after| after.is_empty() || after.starts_with(':'))
+                }),
                 Find::Key(key) => e.key.as_deref() == Some(key),
             }
     })
@@ -118,9 +124,11 @@ fn assert_face(rt: &Runtime<App>, what: &str, command: &ElementInfo, height: f32
     assert_eq!(command.rect[3], height, "{what}: height");
     assert_eq!(command.radius, RADIUS_CONTROL, "{what}: corners");
     let words = words_of(rt, command);
-    assert_eq!(
-        words.text, command.label,
-        "{what}: the words drawn are the words spoken"
+    // A row's button goes on with the row's name.
+    assert!(
+        offers(command, words.text.as_deref().unwrap()),
+        "{what}: the words drawn begin the words spoken, {:?}",
+        command.label
     );
     assert!(!words.text_cut, "{what}: its words are cut");
     let [x, _, w, _] = command.rect;

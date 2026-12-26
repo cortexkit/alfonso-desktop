@@ -18,7 +18,6 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     mem,
-    path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
@@ -55,7 +54,7 @@ use crate::{
         self, CLOSE, CONFIRM, COUNT, Hosted, LIST_ONLY, Port, RETRY as RETRY_BUTTON, STOP_CLOSE,
         TRY_REVIEW,
     },
-    screen_tests::{gpu::Pictures, rect_of, top_of, window_at_scale, window_of},
+    screen_tests::{rect_of, top_of, window_at_scale, window_of},
     state::App,
 };
 
@@ -338,7 +337,7 @@ fn a_review_with_records_reads_previews_removes_and_follows_in_one_offline_windo
     // One press, one write, through the window's gate.
     press(&mut rt, CONFIRM);
     until(&mut rt, |rt| {
-        top_of(rt, "Waiting for confirmation…").is_some()
+        top_of(rt, "Waiting for you to verify it\u{2019}s you…").is_some()
     });
     let mut writes = recorder.writes();
     assert_eq!(writes.len(), 1);
@@ -1825,7 +1824,7 @@ fn every_stop_says_why_beside_its_actions_and_sends_nothing() {
             },
         ),
         (
-            "This computer couldn’t confirm the removal. Nothing was removed.",
+            "This computer couldn’t ask you to verify it’s you. Nothing was removed.",
             |host| {
                 host.open(opening());
                 host.reviews(as_recorded);
@@ -2485,88 +2484,4 @@ fn each_result_shows_the_registration_its_heading_and_every_group_in_cores_words
         assert_eq!(working, state == State::Progress, "{}", state.name());
         assert_lines(&mut host, state.name());
     }
-}
-
-/// Where the dialog's parts are drawn and how much of each shows, in window
-/// points, with the lowest contrast of each colour, for measuring the pictures
-/// against reference pictures.
-fn parts(rt: &Runtime<App>, look: Look, size: (f32, f32), name: &str) -> Value {
-    let elements = rt.elements();
-    let mut drawn = serde_json::Map::new();
-    for key in [
-        SURFACE,
-        "dialog-head",
-        BODY,
-        FOOT,
-        SUMMARY,
-        COUNT,
-        CONFIRM,
-        CLOSE,
-        RETRY_BUTTON,
-        "removal-results-heading",
-        "removal-results-not-sent",
-    ] {
-        if let Some(e) = control(&elements, key) {
-            drawn.insert(
-                key.to_owned(),
-                json!({"rect": e.rect, "visible": e.visible}),
-            );
-        }
-    }
-    json!({
-        "look": look.name(),
-        "window": [size.0, size.1],
-        "state": name,
-        "parts": drawn,
-        "contrast": lowest(&measure(rt, name)),
-    })
-}
-
-/// Draws every state at each window size in both looks into PNG files at two
-/// pixels to the point, in the folder layout
-/// `<look>/<width>x<height>/<state>.png` under the folder REMOVAL_CAPTURE
-/// names, with `<state>-end.png` scrolled to the end of the body, and
-/// `boxes.json` beside them. The window shows the design sample, not a person's
-/// data.
-#[test]
-#[ignore = "writes PNGs and needs an off-screen GPU"]
-fn capture_every_state() {
-    use rune::render::write_png;
-
-    const SCALE: f32 = 2.;
-    let folder = PathBuf::from(std::env::var_os("REMOVAL_CAPTURE").expect("set REMOVAL_CAPTURE"));
-    let mut boxes = Vec::new();
-    for look in Look::BOTH {
-        for size in SIZES {
-            let (width, height) = (
-                (size.0 * SCALE).round() as u32,
-                (size.1 * SCALE).round() as u32,
-            );
-            let board = folder
-                .join(look.name())
-                .join(format!("{}x{}", size.0, size.1));
-            std::fs::create_dir_all(&board).unwrap();
-            for state in State::ALL {
-                let mut host = stage(state, size, look, SCALE);
-                settle(&mut host.rt, 3);
-                let mut pictures = Pictures::sized(width, height);
-                let mut shoot = |host: &mut Host, name: &str| {
-                    let pixels = pictures.capture(&mut host.rt);
-                    write_png(&board.join(format!("{name}.png")), width, height, &pixels).unwrap();
-                    boxes.push(parts(&host.rt, look, size, name));
-                };
-                shoot(&mut host, state.name());
-                if state.ready() || state.removed() {
-                    host.rt.update(|_, tx| tx.scroll_page(BODY, 100_000));
-                    settle(&mut host.rt, 3);
-                    shoot(&mut host, &format!("{}-end", state.name()));
-                }
-            }
-        }
-    }
-    std::fs::write(
-        folder.join("boxes.json"),
-        serde_json::to_vec_pretty(&boxes).unwrap(),
-    )
-    .unwrap();
 }

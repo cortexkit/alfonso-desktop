@@ -5,6 +5,7 @@ use alfonso_core::sign_ins::{
     gateway, plans,
     rows::{self, CopyFacts, RowAction, RowButton, RowStatus},
 };
+use alfonso_core::spoken;
 use alfonso_core::wire::connectors::{Connector, Kind};
 use rune::{Cursor, El, Key, Mods, Phase, PhysicalInput, col, el, row, text};
 
@@ -165,6 +166,7 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> El {
                                 row: key.clone(),
                                 grant: Some(grant.id.into()),
                             },
+                            Some(grant.label),
                         )
                     });
                     row()
@@ -471,6 +473,16 @@ pub(super) fn row_button(s: &App, pane: u64, at: &Listing, face: RowButton, hint
         },
     )
     .key(key);
+    let vault = &s.panes.sign_ins.vault;
+    let connector = vault
+        .rows()
+        .and_then(|rows| rows.iter().find(|row| row.id == at.id));
+    let control = match connector {
+        Some(connector) => {
+            control.label(spoken::about(label, &super::list::called(s, connector, at)))
+        }
+        None => control,
+    };
     row()
         .min_w(0.)
         .center_y()
@@ -701,7 +713,7 @@ fn remove_panel(s: &App, pane: u64, at: &Listing, key: RowKey, r: &Connector, na
         .child(note(s, "Everything that uses it loses it at once."))
         .child(note(
             s,
-            "After the hold, confirm on this computer to continue.",
+            "After the hold, this computer asks you to verify it\u{2019}s you.",
         ))
         .child(
             (if narrow {
@@ -722,6 +734,7 @@ fn remove_panel(s: &App, pane: u64, at: &Listing, key: RowKey, r: &Connector, na
                             row: key,
                             grant: None,
                         },
+                        None,
                     ))
                     .child(key_cap("r", &s.palette).a11y_hidden()),
             )
@@ -745,7 +758,7 @@ pub(super) fn hold_key(pane: u64, at: &Listing, grant: Option<&str>) -> String {
     )
 }
 
-fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget) -> El {
+fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget, of: Option<&str>) -> El {
     let key = hold_key(pane, at, target.grant.as_deref());
     let row_id = target.row.id();
     let p = &s.palette;
@@ -769,7 +782,12 @@ fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget) -> El {
     let (pointer, activation) = (target.clone(), target.clone());
     let (pointer_key, assistive_key, keyboard_key) = (key.clone(), key.clone(), key.clone());
     let focus_key = key.clone();
-    row().key(key).role("button").label(label).focusable(true).cursor(Cursor::Pointer)
+    // Every grant of the row has the same words, so each says which it is.
+    let spoken = match of {
+        Some(of) => spoken::about(label, of),
+        None => label.to_owned(),
+    };
+    row().key(key).role("button").label(spoken).focusable(true).cursor(Cursor::Pointer)
         .h(CONTROL_REGULAR).radius(RADIUS_CONTROL).px(S10).center_y().clip_rounded(6.)
         .fill(if grant { p.sheet } else { p.danger })
         .border(1., if grant { p.control_rule } else { p.danger }).border_layout()

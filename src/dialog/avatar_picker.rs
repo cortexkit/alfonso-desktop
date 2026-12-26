@@ -192,24 +192,34 @@ pub(in crate::dialog) fn editor(s: &App, parts: Editor<'_>) -> El {
                         .map(|(at, one)| previous(s, &parts, at, one)),
                 )
         });
+    let draw_note = |words: &str| {
+        crate::ui::refusal_text(words, selectable, |words| {
+            wrap(words, 12., s.palette.danger)
+        })
+        .key(keys.part("notice"))
+    };
+    let note_el = match picker.note_with_prompt(prompt) {
+        Some(note) if picker.cannot_ask() => {
+            let first = alfonso_core::wire::projects::presence_words(
+                alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
+            )
+            .unwrap_or("");
+            let line = crate::ui::setup_offer::cannot_ask(s, first, &note);
+            crate::ui::setup_offer::element(
+                s,
+                "avatar-picker-setup-operator-prompt",
+                &line,
+                draw_note,
+            )
+        }
+        other => other.map_or_else(el, |note| draw_note(&note)),
+    };
     let foot = row()
         .min_w(0.)
         .shrink()
         .center_y()
         .gap(S8)
-        .child(
-            picker
-                .note_with_prompt(prompt)
-                .map_or_else(el, |note| {
-                    crate::ui::refusal_text(&note, selectable, |words| {
-                        wrap(words, 12., s.palette.danger)
-                    })
-                    .key(keys.part("notice"))
-                })
-                .grow(1.)
-                .min_w(0.)
-                .shrink(),
-        )
+        .child(note_el.grow(1.).min_w(0.).shrink())
         .child(button(
             s,
             keys.cancel,

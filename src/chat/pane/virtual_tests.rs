@@ -1,9 +1,13 @@
 use super::*;
+use alfonso_chat::list::sample::Sample;
 use alfonso_core::wire::transcript;
 use rune::Runtime;
+use std::time::{Duration, Instant};
 
+use crate::chat::scenes::{give_page, reply};
+use crate::chat::served::Served;
 use crate::screen_tests::{rect_of, settle, window_at_scale, window_of};
-use crate::views::Component;
+use crate::views::{Component, NodeView};
 
 const PANE: u64 = 2;
 const VIEW: &str = "chat-2";
@@ -13,38 +17,34 @@ const SIZE: (f32, f32) = (1728., 1080.);
 const WORDS: &str = "Did the build pass?";
 const DIGEST: &str = "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640";
 
-fn recording(name: &str) -> Vec<Message> {
-    let short = transcript::page(include_bytes!(
+/// The rows of a page that is long enough for only some of them to be built.
+fn rows(name: &str) -> serde_json::Value {
+    let short = reply(include_bytes!(
         "../../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-    ))
-    .unwrap()
-    .messages
-    .remove(0);
-    let picture = transcript::page(include_bytes!(
+    ));
+    let picture = reply(include_bytes!(
         "../../../fixtures/phone-reader-files-v2/01-files-newest-page.json"
-    ))
-    .unwrap()
-    .messages
-    .remove(0);
-    (0..ROWS)
-        .map(|i| {
-            let mut message = if i == PHOTO {
-                picture.clone()
-            } else {
-                short.clone()
-            };
-            message.message_id = format!("{name}-{i}");
-            message.ordinal = Some(i as u64 + 1);
-            message
-        })
-        .collect()
+    ));
+    let rows = (0..ROWS).map(|i| {
+        let page = if i == PHOTO { &picture } else { &short };
+        let mut row = page["messages"][0].clone();
+        row["messageId"] = format!("{name}-{i}").into();
+        row["ordinal"] = (i + 1).into();
+        row
+    });
+    serde_json::json!({"messages": rows.collect::<Vec<_>>()})
 }
 
-fn long_chat(size: (f32, f32)) -> (Runtime<App>, String, Vec<Message>) {
+fn recording(name: &str) -> Vec<transcript::Message> {
+    let page = serde_json::json!({"result": rows(name)}).to_string();
+    transcript::page_messages(page.as_bytes())
+}
+
+fn long_chat(size: (f32, f32)) -> (Runtime<App>, String, Vec<transcript::Message>) {
     long_chat_window(size, true, 1.)
 }
 
-fn writable_long_chat(size: (f32, f32)) -> (Runtime<App>, String, Vec<Message>) {
+fn writable_long_chat(size: (f32, f32)) -> (Runtime<App>, String, Vec<transcript::Message>) {
     long_chat_window(size, false, 1.)
 }
 
@@ -52,7 +52,7 @@ fn long_chat_window(
     size: (f32, f32),
     look_only: bool,
     scale: f32,
-) -> (Runtime<App>, String, Vec<Message>) {
+) -> (Runtime<App>, String, Vec<transcript::Message>) {
     let mut rt = window_at_scale(size, scale);
     rt.check_live_only(false);
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
@@ -68,21 +68,37 @@ fn long_chat_window(
         .unwrap();
         s.data.residences.rows.insert(agent.clone(), session);
         s.show_pane_alone(agent.clone(), Component::Chat);
-        let name = &s.agent(&agent).unwrap().name;
-        let chat = Chat::from_messages(&messages, name, Level::Conversation, s.zone());
-        s.chats.insert(agent.clone(), chat);
+        give_page(s, &agent, &rows("recorded"), Level::Conversation);
         tx.focus(crate::holder::pane_key(PANE), false);
     });
     settle(&mut rt, 6);
     (rt, agent, messages)
 }
 
+/// The long chat of `agent` as Chat Views has it, for a test in which it goes on.
+fn served(rt: &mut Runtime<App>, agent: &str) -> Served {
+    let chat = rt.state.data.chat_of(agent).unwrap();
+    let mut served = None;
+    rt.update(|s, _| served = Some(Served::new(s, agent, &chat, &rows("recorded"))));
+    settle(rt, 6);
+    served.unwrap()
+}
+
+/// The chat `subject` as pane `pane` shows it.
+fn shown<'a>(s: &'a App, pane: u64, subject: &str) -> &'a PaneChat {
+    s.chat_reader(crate::state::FIRST, pane, subject)
+        .expect("the pane shows the chat")
+}
+
 fn row(rt: &Runtime<App>, agent: &str, i: usize) -> Option<[f32; 4]> {
-    rect_of(rt, &rt.state.chats[agent].list.rows()[i].name)
+    rect_of(rt, &shown(&rt.state, PANE, agent).list.rows()[i].name)
 }
 
 fn scroll_to_row(rt: &mut Runtime<App>, agent: &str, i: usize) {
-    let key = format!("rows-{PANE}/{}", rt.state.chats[agent].list.rows()[i].name);
+    let key = format!(
+        "rows-{PANE}/{}",
+        shown(&rt.state, PANE, agent).list.rows()[i].name
+    );
     rt.update(|_, tx| tx.scroll_key_to(key, 0.));
     rt.frame(0.);
 }
@@ -105,14 +121,14 @@ fn position(rt: &Runtime<App>) -> f32 {
 }
 
 fn assert_covered(rt: &Runtime<App>, agent: &str) {
-    assert_covered_in(rt, agent, VIEW);
+    assert_covered_in(rt, PANE, agent, VIEW);
 }
 
-fn assert_covered_in(rt: &Runtime<App>, chat_key: &str, viewport: &str) {
+fn assert_covered_in(rt: &Runtime<App>, pane: u64, chat_key: &str, viewport: &str) {
     let [_, y, _, height] = rect_of(rt, viewport).unwrap();
     let mut edge = y;
     let foot = y + height;
-    let chat = &rt.state.chats[chat_key];
+    let chat = shown(&rt.state, pane, chat_key);
     let elements = rt.elements();
     for r in chat.list.rows() {
         let Some(element) = elements
@@ -132,14 +148,15 @@ fn assert_covered_in(rt: &Runtime<App>, chat_key: &str, viewport: &str) {
 }
 
 fn builds_and_elements(rt: &mut Runtime<App>, agent: &str) -> (usize, usize) {
-    rt.state.chats[agent].built_rows.set(0);
+    shown(&rt.state, PANE, agent).built_rows.set(0);
     rt.update(|s, _| {
-        // Measure the rows built when the chat changes, not the zero-build
-        // case of a kept pane: a borrow of the chats that changes nothing.
-        let _: &mut HashMap<String, Chat> = &mut s.chats;
+        // Measure the rows built when the pane is drawn again, not the
+        // zero-build case of a kept one: an edit of its reader that changes
+        // nothing.
+        s.edit_chat_reader(crate::state::FIRST, PANE, agent, |_, _| {});
     });
     rt.frame(0.);
-    let built = rt.state.chats[agent].built_rows.get();
+    let built = shown(&rt.state, PANE, agent).built_rows.get();
     let elements = rt.elements();
     let pane_key = crate::holder::pane_key(PANE);
     let pane = elements
@@ -185,7 +202,7 @@ fn a_chat_at_its_end_builds_only_what_its_viewport_and_reach_need() {
     // at a list's end when the list doesn't say how many it wants.
     let (mut rt, agent, _) = long_chat((1728., 600.));
     let [_, top, _, height] = rect_of(&rt, VIEW).unwrap();
-    let last = rt.state.chats[&agent].list.len() - 1;
+    let last = shown(&rt.state, PANE, &agent).list.len() - 1;
     let [_, y, _, h] = row(&rt, &agent, last).expect("the newest row is built");
     assert!(
         y < top + height && y + h > top,
@@ -238,7 +255,7 @@ fn the_chat_restores_selected_words_after_scrolling_out_and_back() {
     let index = ROWS / 4;
     scroll_to_row(&mut rt, &agent, index);
     settle(&mut rt, 8);
-    let key = &rt.state.chats[&agent].list.rows()[index].name;
+    let key = &shown(&rt.state, PANE, &agent).list.rows()[index].name;
     let elements = rt.elements();
     let number = elements
         .iter()
@@ -291,7 +308,7 @@ fn a_tall_picture_row_is_requested_before_it_is_visible_without_moving_the_reade
     let mut first_visible = None;
     let delta = 16.;
     for frame in 0..(4. * h / delta) as usize {
-        let first = rt.state.chats[&agent].in_sight().start;
+        let first = shown(&rt.state, PANE, &agent).in_sight().start;
         let anchor = (first + 1, row(&rt, &agent, first + 1).unwrap()[1]);
         wheel(&mut rt, delta);
         assert_covered(&rt, &agent);
@@ -343,7 +360,7 @@ fn picture_in_sight() -> (Runtime<App>, String) {
     scroll_to_row(&mut rt, &agent, PHOTO);
     settle(&mut rt, 8);
     assert!(
-        rt.state.chats[&agent].in_sight().contains(&PHOTO),
+        shown(&rt.state, PANE, &agent).in_sight().contains(&PHOTO),
         "the picture's row is in sight"
     );
     (rt, agent)
@@ -516,47 +533,69 @@ fn press(rt: &mut Runtime<App>, key: Key) {
     rt.frame(0.);
 }
 
+/// What the pane says it has in sight decides which older entries are read: the
+/// rows a person sees, and not those that are built above them.
 #[test]
-fn older_history_follows_the_first_visible_row_not_the_mounted_rows() {
+fn what_is_read_follows_the_first_visible_row_not_the_mounted_rows() {
     let (mut rt, agent, _) = long_chat(SIZE);
-    assert!(!rt.state.chats[&agent].wants_older());
+    const NEAR_TOP: usize = 12;
+    let first = |rt: &Runtime<App>| {
+        let place = crate::state::chat_screens::SpotPlace::Pane(PANE);
+        let window = rt.state.windows.first_id();
+        let spot = crate::state::chat_screens::Spot { window, place };
+        let screen = rt.state.chat_screens.screen_at(spot).unwrap();
+        let sees = shown(&rt.state, PANE, &agent).has_in_sight(rt.state.data.chat_drawn.of(screen));
+        (sees.between.map(|(first, _)| first), sees.at_end)
+    };
+    // At the end it names what it shows, too, so that a gap in sight is read.
+    let (above, at_end) = first(&rt);
+    assert!(above.is_some() && at_end, "it stands at the chat's end");
     scroll_to_row(&mut rt, &agent, NEAR_TOP);
-    assert_eq!(rt.state.chats[&agent].in_sight().start, NEAR_TOP);
+    assert_eq!(shown(&rt.state, PANE, &agent).in_sight().start, NEAR_TOP);
     assert!(
         row(&rt, &agent, NEAR_TOP - 1).is_some(),
         "overscan built an older row"
     );
-    assert!(
-        !rt.state.chats[&agent].wants_older(),
-        "the offscreen row asked for history"
-    );
-    let first = row(&rt, &agent, NEAR_TOP).unwrap();
+    settle(&mut rt, 2);
+    let named = |at: usize| (Some(format!("recorded-{at}")), false);
+    assert_eq!(first(&rt), named(NEAR_TOP), "the offscreen row counted");
+    let above = row(&rt, &agent, NEAR_TOP).unwrap();
     let top = rect_of(&rt, VIEW).unwrap()[1];
-    wheel(&mut rt, first[1] - top + 2.);
-    assert_eq!(rt.state.chats[&agent].in_sight().start, NEAR_TOP - 1);
-    assert!(rt.state.chats[&agent].wants_older());
-    // The headless window cannot send the read. Acknowledge it the way the
-    // connected window does when its request is accepted.
-    rt.update(|s, _| s.chats.get_mut(&agent).unwrap().asked_older());
-    rt.frame(0.);
-    assert!(
-        !rt.state.chats[&agent].wants_older(),
-        "a read is already out"
+    wheel(&mut rt, above[1] - top + 2.);
+    assert_eq!(
+        shown(&rt.state, PANE, &agent).in_sight().start,
+        NEAR_TOP - 1
     );
+    settle(&mut rt, 2);
+    assert_eq!(first(&rt), named(NEAR_TOP - 1));
 }
 
 #[test]
 fn a_message_reveal_builds_the_unmounted_row_in_the_request_frame() {
+    use crate::chat::going::{Request, Ring, Stand, Target};
+
     let (mut rt, agent, messages) = long_chat(SIZE);
     let message = &messages[ROWS / 4].message_id;
-    let index = rt.state.chats[&agent].place_of(message).unwrap();
+    let index = {
+        let parts = rt
+            .state
+            .chat_parts(crate::state::FIRST, PANE, &agent)
+            .unwrap();
+        shown(&rt.state, PANE, &agent)
+            .place_of(message, &parts)
+            .unwrap()
+    };
     assert!(row(&rt, &agent, index).is_none());
     rt.update(|s, tx| {
-        s.windows
-            .get_mut(tx.window_key())
-            .chat_reveals
-            .insert(agent.clone(), message.clone());
-        show_requested(s, tx);
+        let request = Request {
+            window: s.windows.id_of(tx.window_key()),
+            pane: PANE,
+            subject: Subject::Alfonso(agent.clone()),
+            target: Target::Message(message.clone()),
+            stand: Stand::Top,
+            ring: Ring::Stays,
+        };
+        assert!(crate::chat::going::go(s, request, tx));
     });
     rt.frame(0.);
     let target = row(&rt, &agent, index).expect("the requested message was built in the frame");
@@ -565,7 +604,7 @@ fn a_message_reveal_builds_the_unmounted_row_in_the_request_frame() {
         (target[1] - y).abs() < 1.,
         "{target:?}, viewport starts at {y}"
     );
-    assert!(rt.state.windows.first().chat_reveals.is_empty());
+    assert!(rt.state.windows.first().going.is_empty());
     assert_covered(&rt, &agent);
 }
 
@@ -580,10 +619,8 @@ fn the_chat_follows_a_growing_reply_at_fractional_scale() {
 }
 
 fn streaming_chat_follows_the_end_at_scale(scale: f32) {
-    use crate::chat::live::{Held, Writing, items_with_origins};
-    use alfonso_core::wire::transcript::{Display, Frame};
-
-    let (mut rt, agent, mut messages) = long_chat_window(SIZE, true, scale);
+    let (mut rt, agent, _) = long_chat_window(SIZE, true, scale);
+    let mut served = served(&mut rt, &agent);
     let at_foot = |rt: &Runtime<App>| {
         let [_, y, _, h] = rect_of(rt, VIEW).unwrap();
         let [_, top, _, height] = rect_of(rt, "end").expect("chat's last row was built");
@@ -595,76 +632,46 @@ fn streaming_chat_follows_the_end_at_scale(scale: f32) {
         );
         position(rt)
     };
-    let initial = at_foot(&rt);
-    let mut incoming = messages[0].clone();
-    incoming.message_id = "arrived".into();
-    incoming.ordinal = Some(ROWS as u64 + 1);
-    messages.push(incoming);
-    let update = |rt: &mut Runtime<App>, live: Option<&Live>, mark| {
-        let writing = live.map(|reply| Writing::new(reply, None, None, true));
-        let held = Held {
-            zone: rt.state.zone(),
-            now: rt.state.model.now,
-            messages: &messages,
-            wakes: &HashMap::new(),
-            notice_records: &HashMap::new(),
-            rode: &HashMap::new(),
-            writing: writing.as_slice(),
-            standing: &|_, _| (alfonso_core::wire::ask_calls::Standing::Checking, None),
-            recipient: &|_, _| None,
-            live: live.is_some(),
-        };
-        let (items, origins) = items_with_origins(&held, "", &|_| None);
-        rt.update(|s, _| {
-            let chat = s.chats.get_mut(&agent).unwrap();
-            chat.set_origins(origins, true);
-            chat.replace(
-                items,
-                live.is_some(),
-                String::new(),
-                Made {
-                    mark,
-                    messages: messages.len(),
-                    simple_reads: 0,
-                    says: false,
-                },
-            );
-        });
-        rt.frame(0.);
+    // The words come out at the pace, by a clock that the test moves.
+    let mut at = std::time::Instant::now();
+    let mut played = |rt: &mut Runtime<App>| {
+        for _ in 0..80 {
+            at += std::time::Duration::from_millis(50);
+            rt.state.test_reveal_at = Some(at);
+            rt.invalidate();
+            rt.frame(0.);
+            at_foot(rt);
+        }
     };
-    update(&mut rt, None, 1);
+    let initial = at_foot(&rt);
+    let mut incoming = served.page["messages"][0].clone();
+    incoming["messageId"] = "arrived".into();
+    incoming["ordinal"] = (ROWS + 1).into();
+    rt.update(|s, _| served.stores(s, &[incoming]));
+    rt.frame(0.);
     let added = at_foot(&rt);
     assert!(added > initial, "the chat did not follow the new message");
-    let Display::Frames(batch) = transcript::display(include_bytes!(
+    let notice = reply(include_bytes!(
         "../../../fixtures/phone-reader-live-ids-v3/03-watch-notice.json"
-    ))
-    .unwrap() else {
-        panic!("recorded display frames")
+    ));
+    let frame = &notice["frames"][0]["frame"];
+    let chunk = frame["chunk"].as_str().expect("recorded words");
+    let message_id = &frame["messageID"];
+    // The recorded words, as one text of the reply being written.
+    let writes = |rt: &mut Runtime<App>, served: &mut Served, text: &str| {
+        let row = serde_json::json!({
+            "messageId": message_id, "role": "assistant", "replyMethod": "text",
+            "parts": [{"type": "text", "text": text}],
+        });
+        rt.update(|s, _| served.writes(s, &row));
     };
-    let Frame::Text {
-        message_id, chunk, ..
-    } = &batch.frames[0].frame
-    else {
-        panic!("recorded display text")
-    };
-    // The recorded words, as one text block of the reply being written.
-    let reply = |text: &str| {
-        Live::of_blocks(
-            message_id,
-            vec![transcript::Block::passage(
-                0,
-                transcript::BlockKind::Text,
-                text,
-            )],
-            false,
-        )
-    };
-    let live = reply(chunk);
-    update(&mut rt, Some(&live), 2);
+    writes(&mut rt, &mut served, chunk);
+    played(&mut rt);
     let started = at_foot(&rt);
     assert!(started > added);
-    let live = reply(&format!("{chunk}{}", format!(" {chunk}").repeat(24)));
-    update(&mut rt, Some(&live), 3);
+    let more = format!("{chunk}{}", format!(" {chunk}").repeat(24));
+    writes(&mut rt, &mut served, &more);
+    played(&mut rt);
     assert!(
         at_foot(&rt) > started,
         "the chat did not follow the growing reply"
@@ -683,14 +690,14 @@ fn a_distance_scroll_reaches_previously_unmounted_rows() {
             // viewport of rows already built below the viewport.
             wheel(&mut rt, -46.);
         }
-        let before = rt.state.chats[&agent].in_sight();
+        let before = shown(&rt.state, PANE, &agent).in_sight();
         let mounted: HashSet<_> = rt
             .elements()
             .into_iter()
             .filter_map(|element| element.key)
             .collect();
         step_scroll(&mut rt, up);
-        let after = rt.state.chats[&agent].in_sight();
+        let after = shown(&rt.state, PANE, &agent).in_sight();
         assert!(if up {
             after.start < before.start
         } else {
@@ -699,7 +706,7 @@ fn a_distance_scroll_reaches_previously_unmounted_rows() {
         assert!(
             after
                 .into_iter()
-                .any(|i| !mounted.contains(&*rt.state.chats[&agent].list.rows()[i].name)),
+                .any(|i| !mounted.contains(&*shown(&rt.state, PANE, &agent).list.rows()[i].name)),
             "{} did not reach an unmounted row",
             if up {
                 "Upward scroll"
@@ -738,7 +745,7 @@ fn ten_distance_scrolls_each_move_the_text_by_the_step_through_unbuilt_rows() {
             .filter_map(|element| element.key)
             .collect();
         // The first row in sight is still in sight one step lower.
-        let index = rt.state.chats[&agent].in_sight().start;
+        let index = shown(&rt.state, PANE, &agent).in_sight().start;
         let before = row(&rt, &agent, index).unwrap()[1];
         step_scroll(&mut rt, true);
         let after = row(&rt, &agent, index).expect("the row is still built")[1];
@@ -747,7 +754,7 @@ fn ten_distance_scrolls_each_move_the_text_by_the_step_through_unbuilt_rows() {
             "press {n}: the text moved {} points, the step is {CHAT_SCROLL_STEP}",
             after - before
         );
-        let chat = &rt.state.chats[&agent];
+        let chat = shown(&rt.state, PANE, &agent);
         if chat
             .in_sight()
             .any(|i| !built.contains(&*chat.list.rows()[i].name))
@@ -785,7 +792,6 @@ fn step_scroll(rt: &mut Runtime<App>, up: bool) {
 fn read_only_chat_scroll_keys_fill_the_viewport_in_the_key_frame() {
     use crate::dialog::work;
     let mut rt = window_of((900., 480.));
-    let messages = recording("run-recorded");
     let mut chat_key = String::new();
     let mut viewport = String::new();
     rt.update(|s, tx| {
@@ -799,22 +805,16 @@ fn read_only_chat_scroll_keys_fill_the_viewport_in_the_key_frame() {
             .expect("the worker's session is read");
         chat_key = subject.key().into();
         viewport = subject.viewport(work::PANE);
-        let mut page = transcript::page(include_bytes!(
-            "../../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json"
-        ))
-        .unwrap();
-        page.messages = messages;
         s.data
-            .transcripts
-            .apply_test(&session, transcript::Update::Page(page));
+            .hold_chat_list(&session, &Sample::of_page(&rows("run-recorded")));
         tx.focus(crate::holder::pane_key(work::PANE), false);
     });
     settle(&mut rt, 6);
-    let end = rt.state.chats[&chat_key].in_sight();
+    let end = shown(&rt.state, work::PANE, &chat_key).in_sight();
     assert!(end.start > ROWS / 2);
     press(&mut rt, Key::Home);
-    assert_eq!(rt.state.chats[&chat_key].in_sight().start, 0);
-    assert_covered_in(&rt, &chat_key, &viewport);
+    assert_eq!(shown(&rt.state, work::PANE, &chat_key).in_sight().start, 0);
+    assert_covered_in(&rt, work::PANE, &chat_key, &viewport);
     for (key, down) in [
         (Key::PageDown, true),
         (Key::Text(" ".into()), true),
@@ -824,9 +824,9 @@ fn read_only_chat_scroll_keys_fill_the_viewport_in_the_key_frame() {
         (Key::Text("k".into()), false),
         (Key::PageUp, false),
     ] {
-        let before = rt.state.chats[&chat_key].in_sight();
+        let before = shown(&rt.state, work::PANE, &chat_key).in_sight();
         press(&mut rt, key.clone());
-        let after = rt.state.chats[&chat_key].in_sight();
+        let after = shown(&rt.state, work::PANE, &chat_key).in_sight();
         assert!(
             if down {
                 after.end > before.end
@@ -835,15 +835,15 @@ fn read_only_chat_scroll_keys_fill_the_viewport_in_the_key_frame() {
             },
             "{key:?}: {before:?} to {after:?}"
         );
-        assert_covered_in(&rt, &chat_key, &viewport);
+        assert_covered_in(&rt, work::PANE, &chat_key, &viewport);
     }
     // End glides to the newest message: its first frame is filled too, and
     // it lands on the end the chat opened at.
     press(&mut rt, Key::End);
-    assert_covered_in(&rt, &chat_key, &viewport);
+    assert_covered_in(&rt, work::PANE, &chat_key, &viewport);
     crate::screen_tests::glide_to_end(&mut rt, &viewport);
-    assert_eq!(rt.state.chats[&chat_key].in_sight(), end);
-    assert_covered_in(&rt, &chat_key, &viewport);
+    assert_eq!(shown(&rt.state, work::PANE, &chat_key).in_sight(), end);
+    assert_covered_in(&rt, work::PANE, &chat_key, &viewport);
 }
 
 const NEWEST: &str = "chat-newest-2";
@@ -859,13 +859,7 @@ fn newest_survives_switching_between_two_scrolled_chats() {
         .clone();
     rt.update(|s, tx| {
         s.set_chat_level(tx.window_key(), PANE, Some(Level::Everything));
-        let chat = Chat::from_messages(
-            &recording("second"),
-            &s.agent(&second).unwrap().name,
-            Level::Everything,
-            s.zone(),
-        );
-        s.put_chat(&second, chat);
+        give_page(s, &second, &rows("second"), Level::Everything);
     });
     settle(&mut rt, 6);
     assert_eq!(rt.scroll_at_bottom(VIEW), Some(true));
@@ -910,13 +904,7 @@ fn newest_tracks_each_window_even_if_the_chat_and_pane_are_the_same() {
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     rt.update(|s, _| {
         s.show_alone(agent.clone());
-        let chat = Chat::from_messages(
-            &recording("shared"),
-            &s.agent(&agent).unwrap().name,
-            Level::Conversation,
-            s.zone(),
-        );
-        s.put_chat(&agent, chat);
+        give_page(s, &agent, &rows("shared"), Level::Conversation);
     });
     let page = rt.state.windows.first().pages.shown.clone();
     crate::screen_tests::window_draws::in_window(&mut rt, &other, |s, tx| s.open_view(&page, tx));
@@ -1031,7 +1019,7 @@ fn with_reduced_motion_newest_lands_on_the_chats_end_in_the_press_frame() {
 /// The indices of the chat's rows Rune has mounted, which a list that
 /// builds only the rows near sight has built.
 fn mounted_rows(rt: &Runtime<App>, agent: &str) -> std::collections::BTreeSet<usize> {
-    let index: HashMap<&str, usize> = rt.state.chats[agent]
+    let index: HashMap<&str, usize> = shown(&rt.state, PANE, agent)
         .list
         .rows()
         .iter()
@@ -1058,7 +1046,7 @@ fn newest_from_the_top_of_a_long_chat_builds_only_rows_near_its_end() {
     // A window at rest drops the rows Rune kept built near the end the chat
     // opened at, so the trip has to build the rows it shows.
     rt.rest();
-    rt.state.chats[&agent].built_rows.set(0);
+    shown(&rt.state, PANE, &agent).built_rows.set(0);
     press_newest(&mut rt);
     let mut on_the_way = mounted_rows(&rt, &agent);
     for _ in 0..90 {
@@ -1070,8 +1058,8 @@ fn newest_from_the_top_of_a_long_chat_builds_only_rows_near_its_end() {
     }
     settle(&mut rt, 2);
     assert_eq!(rt.scroll_pinned(VIEW), Some(true), "Newest did not land");
-    let built = rt.state.chats[&agent].built_rows.get();
-    let rows = rt.state.chats[&agent].list.len();
+    let built = shown(&rt.state, PANE, &agent).built_rows.get();
+    let rows = shown(&rt.state, PANE, &agent).list.len();
     let height = rect_of(&rt, VIEW).unwrap()[3];
     // The same least row as above. Rune measures the end, cuts to two
     // viewports above it and glides the rest: three viewports of rows, and
@@ -1106,7 +1094,8 @@ fn newest_from_the_top_of_a_long_chat_builds_only_rows_near_its_end() {
 fn measure_kept_chat(caret: bool) {
     use crate::screen_tests::kept_rows::{List, measure_list};
 
-    let (mut rt, agent, mut messages) = long_chat(SIZE);
+    let (mut rt, agent, _) = long_chat(SIZE);
+    let mut served = served(&mut rt, &agent);
     let label = format!("Message {}", rt.state.agent(&agent).unwrap().name);
     let field = crate::screen_tests::labelled(&rt, &label).expect("message box");
     if caret {
@@ -1125,7 +1114,7 @@ fn measure_kept_chat(caret: bool) {
         "chat at end"
     };
     let rows = measure_list(&mut rt, name, Some(PANE), Some(List::Chat), |s| {
-        s.chats[&agent].built_rows.get()
+        shown(s, PANE, &agent).built_rows.get()
     });
 
     assert_eq!(
@@ -1133,20 +1122,12 @@ fn measure_kept_chat(caret: bool) {
         caret,
         "unrelated commits did not move the keyboard",
     );
-    let mut next = messages.last().unwrap().clone();
-    next.message_id = "kept-rows-new-message".into();
-    next.ordinal = Some(ROWS as u64 + 1);
-    messages.push(next);
-    rt.update(|s, _| {
-        let name = s.agent(&agent).unwrap().name.clone();
-        let zone = s.zone();
-        s.chats.insert(
-            agent.clone(),
-            Chat::from_messages(&messages, &name, Level::Conversation, zone),
-        );
-    });
+    let mut next = served.page["messages"][ROWS - 1].clone();
+    next["messageId"] = "kept-rows-new-message".into();
+    next["ordinal"] = (ROWS + 1).into();
+    rt.update(|s, _| served.stores(s, &[next]));
     settle(&mut rt, 4);
-    assert!(rt.state.chats[&agent].built_rows.get() > 0);
+    assert!(shown(&rt.state, PANE, &agent).built_rows.get() > 0);
     assert!(row(&rt, &agent, ROWS).is_some(), "newest message is drawn");
     if caret {
         rows.assert_rows_kept();
@@ -1174,7 +1155,7 @@ fn kept_rows_chat_with_a_selection() {
     let index = ROWS / 4;
     scroll_to_row(&mut rt, &agent, index);
     settle(&mut rt, 12);
-    let key = &rt.state.chats[&agent].list.rows()[index].name;
+    let key = &shown(&rt.state, PANE, &agent).list.rows()[index].name;
     let elements = rt.elements();
     let row = elements
         .iter()
@@ -1192,9 +1173,62 @@ fn kept_rows_chat_with_a_selection() {
         "chat selection",
         Some(PANE),
         Some(List::Chat),
-        |s| s.chats[&agent].built_rows.get(),
+        |s| shown(s, PANE, &agent).built_rows.get(),
     );
     built.assert_list_kept();
     built.assert_rows_kept();
     assert_eq!(rt.selected_text().as_deref(), Some("build"));
+}
+
+/// A word more costs one row a frame in a chat of any length, and a frame in
+/// which nothing came costs none. That it makes one part, too, is counted where
+/// the parts are made.
+#[test]
+fn one_more_word_in_a_chat_of_3000_entries_builds_one_row() {
+    let (mut rt, agent, _) = long_chat(SIZE);
+    let key = rt.state.data.chat_of(&agent).unwrap();
+    let rows: Vec<serde_json::Value> = (1..=3_000)
+        .map(|at| {
+            serde_json::json!({
+                "messageId": format!("m{at}"), "ordinal": at, "role": "assistant",
+                "replyMethod": "text",
+                "parts": [{"type": "text", "text": format!("Message {at}"), "partIndex": 0}],
+            })
+        })
+        .collect();
+    // The Fonso works all the while, so the line that says so stands.
+    let mut page = crate::chat::served::page(&rows);
+    page["activity"] = "busy".into();
+    page["lastRun"] = serde_json::json!({"runId": "r1", "state": "active"});
+    let mut served = None;
+    rt.update(|s, _| served = Some(Served::new(s, &agent, &key, &page)));
+    let mut served = served.unwrap();
+    let mut at = std::time::Instant::now();
+    let mut built = |rt: &mut Runtime<App>, frames: usize| -> Vec<usize> {
+        let count = || crate::screen_tests::kept_rows::List::Chat.count();
+        let mut made = Vec::new();
+        for _ in 0..frames {
+            let before = count();
+            at += std::time::Duration::from_millis(50);
+            rt.state.test_reveal_at = Some(at);
+            rt.invalidate();
+            rt.frame(0.);
+            made.push(count() - before);
+        }
+        made
+    };
+    let writes = |rt: &mut Runtime<App>, served: &mut Served, text: &str| {
+        let row = serde_json::json!({
+            "messageId": "m3001", "role": "assistant", "replyMethod": "text",
+            "parts": [{"type": "text", "text": text}],
+        });
+        rt.update(|s, _| served.writes(s, &row));
+    };
+    writes(&mut rt, &mut served, "One word ");
+    built(&mut rt, 80);
+    assert_eq!(built(&mut rt, 10), [0; 10], "a chat at rest builds rows");
+    writes(&mut rt, &mut served, "One word more ");
+    let made = built(&mut rt, 80);
+    assert!(made.iter().all(|rows| *rows <= 1), "{made:?}");
+    assert!(made.iter().sum::<usize>() > 0, "the word was never drawn");
 }

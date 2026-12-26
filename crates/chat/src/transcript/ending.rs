@@ -2,6 +2,9 @@
 
 use super::{Awaits, LastRun, RunSpendLimit, Said, Zone};
 
+/// What a chat says of a reply that the person stopped.
+pub(crate) const WAS_STOPPED: &str = "The reply was stopped before it finished.";
+
 /// How a run's ending reads under a chat's last message ([`LastRun::ending`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ending {
@@ -229,13 +232,18 @@ impl LastRun {
                 Tone::Stopped,
                 "The Fonso\u{2019}s context is full, so the reply ended here.",
             ),
-            "cancelled" => (Tone::Stopped, "The reply was stopped before it finished."),
+            "cancelled" => (Tone::Stopped, WAS_STOPPED),
             "interrupted" => match reason {
                 Some("runner_crash") => (
                     Tone::Failed,
                     "The Fonso\u{2019}s runner restarted during this reply, so it didn\u{2019}t \
                      finish.",
                 ),
+                // How stored chats of an older Model Runner name the end that
+                // is the error `scope_ended` today.
+                Some("scope_ended" | "scope_not_live" | "scope_parent_ended") => {
+                    (Tone::Stopped, SCOPE_ENDED)
+                }
                 // Any other interruption, such as the host interrupting its
                 // own turn (`host_interrupted`) or its process exiting
                 // (`host_exited`), is not a failure of the run. It reads
@@ -279,6 +287,15 @@ impl LastRun {
                                          busy with other replies."
                                     .into(),
                             },
+                        });
+                    }
+                    Some(VAULT_UNAVAILABLE) => {
+                        return Some(Ending {
+                            tone: Tone::Failed,
+                            said: None,
+                            words: "No answer: the Credential Vault on the Fonso\u{2019}s \
+                                    computer couldn\u{2019}t be reached."
+                                .into(),
                         });
                     }
                     Some("account_selection_final") => {
@@ -351,6 +368,18 @@ impl LastRun {
                             tone: Tone::Stopped,
                             said: None,
                             words: "The reply stopped: the model reached its time limit.".into(),
+                        });
+                    }
+                    // The chat's link to the service that says what its tools
+                    // may do ended, and didn't come back within a minute:
+                    // a move that was called off, a project whose folders
+                    // changed, a chat that was closed. No provider is at
+                    // fault, and a new message starts a new turn.
+                    Some("scope_ended") => {
+                        return Some(Ending {
+                            tone: Tone::Stopped,
+                            said: None,
+                            words: SCOPE_ENDED.into(),
                         });
                     }
                     // The runner stopped these two itself, so they read
@@ -463,6 +492,11 @@ const WRONG_HOST: &str = "No answer: something else answered in place of the mod
                           provider. Check the network of the Fonso\u{2019}s computer, for \
                           example for a sign-in page.";
 
+/// A turn that couldn't go on because its chat's link to CortexKit ended, the
+/// same on the phones.
+const SCOPE_ENDED: &str = "The reply stopped because this chat\u{2019}s connection to CortexKit \
+                           ended. Send a message to go on.";
+
 /// The lines for a request that the proxy of the runner's computer didn't
 /// answer, didn't let through, or wants a sign-in for (runner contract
 /// 0.10.72). Each says who can change it, the same on the phones.
@@ -523,6 +557,10 @@ fn pause_words(reason: &str, next: Option<i64>, now: i64, zone: Zone) -> Option<
 /// The line for those waits, the same on the phone.
 pub const ACCOUNT_SEARCH_LINE: &str = "Waiting for one of the Fonso\u{2019}s accounts\u{2026}";
 
+/// The runner's code while the Credential Vault of the Fonso's computer can't
+/// be reached: for the wait, and for the end when it stayed away.
+pub const VAULT_UNAVAILABLE: &str = "credential_vault_unavailable";
+
 /// The line for a run the runner holds, by its reason, in the Alfonso phone
 /// app's words, with `next` (when ahead) as the time it tries again.
 fn runner_wait_words(reason: &str, next: Option<i64>, now: i64, zone: Zone) -> String {
@@ -546,6 +584,11 @@ fn runner_wait_words(reason: &str, next: Option<i64>, now: i64, zone: Zone) -> S
         // take "the network" for the phone's own. Nobody knows when it ends.
         ("no_network", _) => {
             "The Fonso\u{2019}s computer has no internet right now. It continues by itself.".into()
+        }
+        (VAULT_UNAVAILABLE, _) => {
+            "The Credential Vault on the Fonso\u{2019}s computer can\u{2019}t be reached right \
+             now. It continues by itself."
+                .into()
         }
         ("compaction_wait", _) => "Making room in the Fonso\u{2019}s context\u{2026}".into(),
         ("context_ceiling_wait", _) => {
@@ -588,6 +631,35 @@ mod tests {
                 "The Fonso\u{2019}s computer has no internet right now. It continues by itself."
                     .into()
             )
+        );
+    }
+
+    /// The runner gives up after a while, so the line says when, and names
+    /// the vault again in the end it came to.
+    #[test]
+    fn a_wait_for_the_vault_says_so_until_the_runner_gives_up() {
+        let run = |run| serde_json::from_value::<LastRun>(run).unwrap();
+        let words = |run: LastRun| run.ending(0, Zone::Utc).unwrap().words;
+        let waiting = run(serde_json::json!({
+            "runId": "r1", "state": "active",
+            "awaits": {
+                "party": "runner", "reason": "credential_vault_unavailable",
+                "sinceMs": 1_000, "deadlineMs": 301_000,
+            },
+        }));
+        assert_eq!(
+            words(waiting),
+            "The Credential Vault on the Fonso\u{2019}s computer can\u{2019}t be reached right \
+             now. It continues by itself. It gives up at 00:05."
+        );
+        let ended = run(serde_json::json!({
+            "runId": "r1", "state": "error", "reason": "error",
+            "error": {"class": "transient", "providerCode": "credential_vault_unavailable"},
+        }));
+        assert_eq!(
+            words(ended),
+            "No answer: the Credential Vault on the Fonso\u{2019}s computer couldn\u{2019}t be \
+             reached."
         );
     }
 

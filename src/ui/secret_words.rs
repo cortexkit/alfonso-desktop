@@ -200,7 +200,7 @@ fn fields<F: Fn(&mut App, usize, bool) + Clone + 'static>(
                         .border_layout()
                         .focus_visible_within_ring(2., 0., p.control_ring)
                         .child(
-                            label(number.to_string(), 11., REGULAR, p.ink_4)
+                            label(number.to_string(), 11., REGULAR, p.ink_3)
                                 .w(16.)
                                 .a11y_hidden(),
                         )
@@ -269,7 +269,7 @@ pub(crate) fn shown_grid<'a>(
                         .child(
                             text(number.to_string())
                                 .font(META)
-                                .color(p.ink_4)
+                                .color(p.ink_3)
                                 .w(NUMBER_WIDTH)
                                 .nowrap()
                                 .selectable(false)

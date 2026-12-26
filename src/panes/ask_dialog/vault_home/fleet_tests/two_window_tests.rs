@@ -15,6 +15,7 @@ use alfonso_core::wire::vault_answer::{NEVER_REACHED, Stopped};
 use super::commit_tests::{V4_REQUEST, granted, holds, recording, turned_down};
 use super::*;
 use crate::dialog::one_holder::{answer_raises, take_raised};
+use crate::panes::ask_dialog::approval_view::VAULT_RETRY;
 use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::state::WindowId;
 
@@ -196,7 +197,7 @@ impl Two {
             .fleet_attempts
             .handed_on()
             .next()
-            .map(|(owner, _)| *owner)
+            .and_then(|(owner, _)| owner.copied())
     }
 }
 
@@ -226,9 +227,9 @@ fn a_grant_landing_while_b_polls_sends_the_one_choice_a_still_owns() {
 
 /// A presses, then the card leaves A, moved as it stands or opened afresh
 /// in B, before the grant lands while B polls. A no longer shows the
-/// review the grant was made from, so no choice goes, from B or anywhere:
-/// B says the vault holds the approval, offers no Allow, and one fresh
-/// Decline of the unchanged filing, and nothing after it.
+/// review the grant was made from, so no choice goes by itself, from B or
+/// anywhere: B says the vault holds the approval and offers neither Allow nor
+/// Decline, only to send the answer again.
 #[test]
 fn a_delayed_grant_sends_no_choice_from_another_window_or_a_fresh_opening() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -251,8 +252,8 @@ fn a_delayed_grant_sends_no_choice_from_another_window_or_a_fresh_opening() {
         t.settle_b_first();
         assert!(t.w.choices().is_empty(), "{why}: nor once A draws");
         assert!(!t.b_drawn("option-1"), "{why}: never a second commit");
-        assert!(t.b_drawn("option-2"), "{why}: the granted filing");
-        t.b_declines();
+        assert!(!t.b_drawn("option-2"), "{why}: the grant stands");
+        assert!(t.b_drawn(VAULT_RETRY), "{why}");
         t.b_sends_nothing_more(why);
         assert_eq!((t.w.commits(), t.w.choices().len()), (1, 0), "{why}");
     }
@@ -270,6 +271,10 @@ fn a_lost_commit_starts_nothing_from_another_window() {
     t.lose_while_b_polls();
     assert_eq!(t.b_says(), Some(Stopped::Unconfirmed.message()));
     assert!(!t.b_drawn("option-1") && !t.b_drawn("option-2"));
+    assert!(
+        t.b_drawn(VAULT_RETRY),
+        "the same commit may go from any window"
+    );
     t.b_sends_nothing_more("after a lost commit");
     assert_eq!((t.w.commits(), t.w.choices().len()), (1, 0));
     assert!(t.w.sent().is_empty());
@@ -304,11 +309,11 @@ fn an_unsent_commit_frees_only_a_new_press_in_another_window() {
 }
 
 /// After a grant, A's choice proven never sent, landing while B shows the
-/// card, leaves the grant with no choice handed off: B offers no Allow
-/// and a press on it commits nothing, and one fresh Decline goes from B,
-/// and nothing after it.
+/// card, leaves the grant with no answer: B offers no Allow and a press on it
+/// commits nothing, and no Decline, which would deny the access the vault
+/// gave. It offers only to send the answer again.
 #[test]
-fn an_unsent_choice_leaves_only_one_decline_in_another_window() {
+fn an_unsent_choice_leaves_only_the_answer_to_send_in_another_window() {
     let _on = fleet_secret_card::allow_for_tests();
     let mut t = Two::open();
     t.w.press("1");
@@ -324,9 +329,8 @@ fn an_unsent_choice_leaves_only_one_decline_in_another_window() {
     assert!(!t.b_drawn("option-1"));
     t.press_b("1");
     assert_eq!(t.w.commits(), 1, "never a second commit");
-    assert!(t.b_drawn("option-2"));
-    t.b_declines();
-    t.b_sends_nothing_more("after B's Decline");
+    assert!(!t.b_drawn("option-2") && t.b_drawn(VAULT_RETRY));
+    t.b_sends_nothing_more("the grant stands");
     assert_eq!((t.w.commits(), t.w.choices().len()), (1, 1));
 }
 

@@ -25,6 +25,7 @@ pub(super) mod served;
 mod setup;
 mod signing;
 mod time;
+mod under_way;
 
 const ANSWER: &str = "consent.answer";
 
@@ -117,6 +118,11 @@ fn press(w: &mut Window, key: &str) {
     click(&mut w.rt, rect);
 }
 
+/// Reads the review to its end, as a person does before they allow it.
+fn read(w: &mut Window) {
+    crate::screen_tests::read_card(&mut w.rt);
+}
+
 /// However late the registration read that brings Allow answers, the
 /// review [`reviewing`] hands a test already has its final rows.
 #[test]
@@ -163,9 +169,10 @@ fn holding_decline_across_reopening_never_answers_the_new_review() {
         drawn(s).is_some_and(|d| d.decline.is_some_and(|v| v != old))
     });
     w.rt.frame(0.);
-    assert_eq!(
-        rect_of(&w.rt, "permission-answer-2"),
-        Some([x, y, width, height])
+    let [x, y, width, height] = rect_of(&w.rt, "permission-answer-2").unwrap();
+    assert!(
+        (x..x + width).contains(&point.0) && (y..y + height).contains(&point.1),
+        "the release must hit the reopened Decline to test its binding"
     );
     w.rt.pointer_up(point.0, point.1);
     w.rt.frame(0.);

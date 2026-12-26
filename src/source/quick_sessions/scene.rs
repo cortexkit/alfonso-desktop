@@ -95,8 +95,10 @@ pub(crate) fn computers(s: &mut App, here: &str, peers: &[Peer]) {
     for binding in &bindings {
         host.engine.connect(&binding.owner, Generation::new(1));
         let read = host.engine.request_personas(&binding.owner);
-        let outcome =
-            read.and_then(|(ticket, _)| host.engine.personas_reply(&ticket, Ok(&personas(true))));
+        let outcome = read.and_then(|(ticket, _)| {
+            host.engine
+                .personas_reply(&ticket, Ok(&personas(true, false)))
+        });
         assert_eq!(outcome, Some(ReadOutcome::Applied), "sample personas");
     }
     host.register_scene(bindings);
@@ -110,13 +112,31 @@ pub(crate) fn computers(s: &mut App, here: &str, peers: &[Peer]) {
 pub(crate) fn needs_project(s: &mut App, owner: &str) {
     let engine = &mut s.data.quick_sessions.engine;
     if let Some((ticket, _)) = engine.request_personas(&OwnerKey::new(owner)) {
-        engine.personas_reply(&ticket, Ok(&personas(false)));
+        engine.personas_reply(&ticket, Ok(&personas(false, false)));
     }
 }
 
+/// Has computer `owner` say that it changes the model of a session that runs
+/// there, and give the models of `reply` for Model Runner.
+pub(crate) fn changes_models(s: &mut App, owner: &str, reply: &Value) {
+    let owner = OwnerKey::new(owner);
+    let engine = &mut s.data.quick_sessions.engine;
+    if let Some((ticket, _)) = engine.request_personas(&owner) {
+        engine.personas_reply(&ticket, Ok(&personas(true, true)));
+    }
+    let Some(route) = s.data.quick_sessions.binding(&owner).cloned() else {
+        return;
+    };
+    let none = json!({"result": {"projects": [], "workspaces": []}});
+    let none = projects::listing(&bytes(&none)).expect("an empty project list");
+    let models = choices_reply(Ok(bytes(reply))).expect("a sample model list");
+    forms::scene_lists(s, &route, &none, models);
+}
+
 /// The three starters, as a computer gives them that opens sessions without
-/// a project where `without_project`.
-fn personas(without_project: bool) -> Vec<u8> {
+/// a project where `without_project`, and changes the model of one that runs
+/// where `changes_models`.
+fn personas(without_project: bool, changes_models: bool) -> Vec<u8> {
     let starters = [
         (
             "@cortexkit/persona-session-chat",
@@ -152,6 +172,9 @@ fn personas(without_project: bool) -> Vec<u8> {
     if without_project {
         described::offers_without_project(&mut result);
     }
+    if changes_models {
+        described::changes_models(&mut result);
+    }
     bytes(&json!({ "result": result }))
 }
 
@@ -178,6 +201,8 @@ pub(crate) struct Session {
     pub(crate) title: Option<&'static str>,
     pub(crate) folder: Place,
     pub(crate) minutes_old: u64,
+    /// The run state and how many minutes ago it last changed.
+    pub(crate) run: Option<(&'static str, u64)>,
 }
 
 impl Session {
@@ -200,6 +225,10 @@ impl Session {
         if let Some(title) = self.title {
             row["title"] = json!(title);
         }
+        if let Some((activity, minutes)) = self.run {
+            row["activity"] = json!(activity);
+            row["last_activity_at_ms"] = json!(now.saturating_sub(minutes * 60_000));
+        }
         match self.folder {
             Place::Project(folder) => row["folder"] = json!(folder),
             Place::Own => described::without_project(&mut row),
@@ -211,7 +240,7 @@ impl Session {
 
 /// Fills the rail's Sessions list with `sessions`, as each computer's own
 /// list gives them.
-pub(crate) fn sessions(s: &mut App, sessions: &[Session]) {
+pub(crate) fn sessions(s: &mut App, sessions: &[Session], offline: Option<&str>) {
     let now = u64::try_from(s.model.now).unwrap_or_default();
     let number = s.windows.number(s.windows.first_id());
     let host = &mut s.data.quick_sessions;
@@ -247,9 +276,14 @@ pub(crate) fn sessions(s: &mut App, sessions: &[Session]) {
             let page = bytes(&json!({"result": {"sessions": rows}}));
             engine.list_reply(&ticket, Ok(&page));
         }
+        let bound = offline != Some(owner.as_str());
+        if !bound {
+            // The computer listed its sessions before its link went away.
+            engine.link_lost(&owner, Generation::new(1));
+        }
         let held = Held {
             consumer,
-            bound: true,
+            bound,
             status: engine.status(consumer),
         };
         rail.owners.insert(owner, held);
@@ -269,10 +303,18 @@ pub(crate) fn sessions(s: &mut App, sessions: &[Session]) {
 
 /// A new form in the picture's window, on this computer, with its lists read.
 pub(crate) fn form(s: &mut App, words: &str) -> Option<OpenDraftId> {
+    form_with_models(s, words, None)
+}
+
+pub(crate) fn form_with_models(
+    s: &mut App,
+    words: &str,
+    reason: Option<&str>,
+) -> Option<OpenDraftId> {
     let window = s.windows.first_id();
     let id = area::open_new(s, window)?;
     let owner = s.data.quick_sessions.bindings.first()?.owner.clone();
-    read(s, id, owner.as_str());
+    read_models(s, id, owner.as_str(), reason);
     if let Some(held) = forms::words_mut(s, id) {
         *held = rune::TextEdit::new(words);
     }
@@ -282,6 +324,10 @@ pub(crate) fn form(s: &mut App, words: &str) -> Option<OpenDraftId> {
 
 /// Has form `id` hold the lists of computer `owner`.
 pub(crate) fn read(s: &mut App, id: OpenDraftId, owner: &str) {
+    read_models(s, id, owner, None);
+}
+
+fn read_models(s: &mut App, id: OpenDraftId, owner: &str, reason: Option<&str>) {
     let owner = OwnerKey::new(owner);
     let Some(route) = s.data.quick_sessions.binding(&owner).cloned() else {
         return;
@@ -300,10 +346,14 @@ pub(crate) fn read(s: &mut App, id: OpenDraftId, owner: &str) {
         "workspaces": [{"workspaceId": "bakehouse", "name": "Bakehouse", "root": null}],
     }});
     let listing = projects::listing(&bytes(&listing)).expect("a sample project list");
-    let models = json!({"result": {"catalog_version": "41", "runner_module": "broca", "models": [
+    let mut models = json!({"result": {"catalog_version": "41", "runner_module": "broca", "models": [
         {"provider": "anthropic", "model": "claude-opus-4-7", "service_tiers": ["standard"],
          "billing": "subscription"},
     ]}});
+    if let Some(reason) = reason {
+        models["result"]["models"] = json!([]);
+        models["result"]["empty"] = json!({"reason": reason});
+    }
     let models = choices_reply(Ok(bytes(&models))).expect("a sample model list");
     forms::scene(s, id, &route, &listing, models);
 }

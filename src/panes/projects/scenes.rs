@@ -149,10 +149,14 @@ pub(crate) fn scene(s: &mut App, scene: &str) {
                 workspace_id: Some("site".into()),
             });
             let words = super::changes::move_refused(s, &failure);
-            s.panes
-                .projects
-                .feedback
-                .insert(Target::Move(MC.into()), Feedback { words, retry: None });
+            s.panes.projects.feedback.insert(
+                Target::Move(MC.into()),
+                Feedback {
+                    words,
+                    retry: None,
+                    cannot_ask_first: None,
+                },
+            );
         }
         "adding" | "adding-workspace" => {
             let adding_workspace = scene == "adding-workspace";
@@ -213,6 +217,7 @@ pub(crate) fn scene(s: &mut App, scene: &str) {
                     Feedback {
                         words: Failure::Refusal(code.into()).words().into(),
                         retry: None,
+                        cannot_ask_first: None,
                     },
                 );
             }

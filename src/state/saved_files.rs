@@ -112,6 +112,10 @@ const FILES: &[SavedFile] = &[
         reads: json::<alfonso_core::presence_approval::Dismissed>,
     },
     SavedFile {
+        name: alfonso_core::approvals_under_way::FILE,
+        reads: alfonso_core::approvals_under_way::reads,
+    },
+    SavedFile {
         name: panes::approval_key::turned_off::FILE,
         reads: json::<panes::approval_key::turned_off::Choice>,
     },
@@ -263,6 +267,7 @@ mod tests {
             ("attachments-opened.json", r#"{"ask_1": {"0": "ab"}}"#),
             ("saved-resets.json", r#"{"account": "id"}"#),
             (super::super::chat_moves::FILE, "[]"),
+            (alfonso_core::approvals_under_way::FILE, "[]"),
             (
                 panes::computers::main_computer::NOTE_FILE,
                 r#"{"computer": "51c3", "name": "server"}"#,

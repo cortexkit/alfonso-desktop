@@ -487,18 +487,49 @@ pub fn source() -> Source<FirstPage> {
 #[derive(Default)]
 pub struct Notices {
     pub first: Snapshot<FirstPage>,
-    /// Notices of the pages after the first, in order.
+    /// The notices listed after the first page's, in order: those newer ones
+    /// pushed off it while the older pages are held, then those pages. None
+    /// that the first page holds.
     older: Vec<Notice>,
-    /// Where the next older page starts, once one was read; before that,
-    /// the first page's.
+    /// Where the next older page starts, once one was asked for; before
+    /// that, the first page's.
     older_cursor: Option<String>,
-    /// An older page is being read.
-    reading: bool,
+    /// The read of an older page that is on its way, by its number.
+    reading: Option<u64>,
+    /// How many older pages were asked for, which numbers the next.
+    reads: u64,
     /// Notices the person dismissed here, kept out until the watch's first
-    /// page leaves them out too.
+    /// page leaves them out too, and until no older page is on its way that
+    /// could still list them.
     dismissed: HashSet<u64>,
-    /// Notices the person read here, shown read until the watch agrees.
+    /// Notices the person read here, shown read until the watch agrees, and
+    /// until no older page is on its way that could still say unread.
     read_here: HashSet<u64>,
+}
+
+/// The notices of the first page `before` that newer ones pushed off it when
+/// the page became `now`. The page lists the most recently changed first, so
+/// they stood below the one that ends it now. Any other that is missing was
+/// dismissed elsewhere or expired; where that made room, the page ends with a
+/// notice from below it, and none was pushed off. None when no notice kept
+/// its place: what stands between the two pages isn't known.
+fn pushed_off<'a>(before: &'a [Notice], now: &[Notice]) -> Option<Vec<&'a Notice>> {
+    if before.is_empty() {
+        return Some(Vec::new());
+    }
+    let kept_at = |notice: &Notice| {
+        before
+            .iter()
+            .position(|held| held.id == notice.id && held.updated_ms == notice.updated_ms)
+    };
+    let Some(end) = now.last().and_then(kept_at) else {
+        return now
+            .iter()
+            .any(|notice| kept_at(notice).is_some())
+            .then(Vec::new);
+    };
+    let gone = |notice: &&Notice| now.iter().all(|held| held.id != notice.id);
+    Some(before[end + 1..].iter().filter(gone).collect())
 }
 
 impl Notices {
@@ -547,57 +578,90 @@ impl Notices {
     }
 
     /// Applies what the watch sent. What the person did here stays shown
-    /// until the watch's first page agrees. Returns whether the held page,
-    /// the effect of a local action on an older notice, or the cursor changed.
+    /// until the watch's first page agrees. While older pages are held, the
+    /// notices the new first page has no room for stay listed ahead of them:
+    /// the older pages start after where the first page used to end. Returns
+    /// whether the held page, an older notice or the cursor changed.
     pub fn apply(&mut self, update: Update<FirstPage>) -> bool {
         let cursor = self.more_cursor();
+        let before = self
+            .holds_older()
+            .then(|| self.first_page().map(|page| page.notices.clone()))
+            .flatten();
         let changed = self.first.apply(update);
-        let first: Vec<(u64, State)> = self
+        if changed && let Some(before) = before {
+            self.follow_first(&before);
+        }
+        let reading = self.reading.is_some();
+        let first: Vec<(u64, bool)> = self
             .first_page()
             .map(|page| {
                 page.notices
                     .iter()
-                    .map(|n| (n.id, n.state.clone()))
+                    .map(|n| (n.id, n.state == State::Unread))
                     .collect()
             })
             .unwrap_or_default();
-        let older = &self.older;
-        let mut older_changed = false;
-        self.dismissed.retain(|id| {
-            let keep = first.iter().any(|(held, _)| held == id);
-            if !keep {
-                older_changed |= older.iter().any(|notice| notice.id == *id);
-            }
-            keep
+        self.dismissed
+            .retain(|id| reading || first.iter().any(|(held, _)| held == id));
+        self.read_here
+            .retain(|id| reading || first.contains(&(*id, true)));
+        changed || cursor != self.more_cursor()
+    }
+
+    /// Fits the older notices to a first page that was `before` until now.
+    fn follow_first(&mut self, before: &[Notice]) {
+        let Some(now) = self.first_page() else { return };
+        // A page with nothing after it is the whole list.
+        let pushed = now
+            .next_cursor
+            .is_some()
+            .then(|| pushed_off(before, &now.notices))
+            .flatten();
+        let Some(pushed) = pushed else {
+            self.let_go_older();
+            return;
+        };
+        let on_first: HashSet<u64> = now.notices.iter().map(|notice| notice.id).collect();
+        let pushed: Vec<Notice> = pushed
+            .into_iter()
+            .filter_map(|notice| self.as_done_here(notice.clone()))
+            .collect();
+        // An older copy of a notice on either page is out of date.
+        self.older.retain(|held| {
+            !on_first.contains(&held.id) && pushed.iter().all(|notice| notice.id != held.id)
         });
-        self.read_here.retain(|id| {
-            let keep = first
-                .iter()
-                .any(|(held, state)| held == id && *state == State::Unread);
-            if !keep && !first.iter().any(|(held, _)| held == id) && !self.dismissed.contains(id) {
-                older_changed |= older
-                    .iter()
-                    .find(|notice| notice.id == *id)
-                    .is_some_and(|notice| notice.state == State::Unread);
-            }
-            keep
-        });
-        if self.older.is_empty() {
-            self.older_cursor = None;
+        self.older.splice(0..0, pushed);
+    }
+
+    /// `notice` as the person left it here, or none once they dismissed it.
+    fn as_done_here(&self, mut notice: Notice) -> Option<Notice> {
+        if self.dismissed.contains(&notice.id) {
+            return None;
         }
-        changed || older_changed || cursor != self.more_cursor()
+        if notice.state == State::Unread && self.read_here.contains(&notice.id) {
+            notice.state = State::Read;
+        }
+        Some(notice)
     }
 
     /// What Prefrontal's answer to `action` changes in what the app shows,
     /// before the watch brings it: a read or dismissed notice shows so
-    /// at once.
+    /// at once. The watch never speaks of an older notice, so its copy here
+    /// is changed for good.
     pub fn took(&mut self, action: &Action) {
         match action {
             Action::Read(id) => {
                 self.read_here.insert(*id);
+                for notice in self.older.iter_mut().filter(|notice| notice.id == *id) {
+                    if notice.state == State::Unread {
+                        notice.state = State::Read;
+                    }
+                }
             }
             Action::Dismiss(id) => {
                 self.dismissed.insert(*id);
+                self.older.retain(|notice| notice.id != *id);
             }
             // A mute's flags on the notices come with the watch's next page.
             Action::Mute { .. } | Action::Unmute(_) => {}
@@ -607,32 +671,78 @@ impl Notices {
     /// The cursor of the next older page to read, when there is one and none
     /// is being read. Checks only, so a view may ask on every draw.
     pub fn more_cursor(&self) -> Option<String> {
-        if self.reading {
+        if self.reading.is_some() {
             return None;
         }
+        self.next_older()
+    }
+
+    /// Where the next older page starts, also while one is being read.
+    fn next_older(&self) -> Option<String> {
         match &self.older_cursor {
             Some(cursor) => Some(cursor.clone()),
-            None if self.older.is_empty() => self.first_page()?.next_cursor.clone(),
-            None => None,
+            None => self.first_page()?.next_cursor.clone(),
         }
     }
 
-    /// Records that the older page after `cursor` is being read.
-    pub fn reading_more(&mut self) {
-        self.reading = true;
+    /// Records that the older page after the cursor is being read, and
+    /// returns the number its answer comes back under ([`Self::more`]).
+    pub fn reading_more(&mut self) -> u64 {
+        // Kept from now on: the first page's own moves with each new notice.
+        self.older_cursor = self.next_older();
+        self.reads += 1;
+        self.reading = Some(self.reads);
+        self.reads
     }
 
-    /// Takes an older page that was read, or its failure.
-    pub fn more(&mut self, page: Result<Page, String>) {
-        self.reading = false;
+    /// Takes the older page that read `read` brought, or its failure. A read
+    /// whose pages were let go since brings nothing.
+    pub fn more(&mut self, read: u64, page: Result<Page, String>) {
+        if self.reading != Some(read) {
+            return;
+        }
+        self.reading = None;
         match page {
             Ok(page) => {
-                self.older.extend(page.notices);
+                let held: HashSet<u64> = self
+                    .first_page()
+                    .into_iter()
+                    .flat_map(|page| &page.notices)
+                    .chain(&self.older)
+                    .map(|notice| notice.id)
+                    .collect();
+                let new: Vec<Notice> = page
+                    .notices
+                    .into_iter()
+                    .filter(|notice| !held.contains(&notice.id))
+                    .filter_map(|notice| self.as_done_here(notice))
+                    .collect();
+                self.older.extend(new);
                 // None at the end; an empty string never comes from Prefrontal.
                 self.older_cursor = page.next_cursor.or(Some(String::new()));
             }
-            Err(reason) => crate::log_line!("notices: an older page: {reason}"),
+            Err(reason) => {
+                crate::log_line!("notices: an older page: {reason}");
+                // With nothing held after the first page, its own cursor is
+                // where to go on.
+                if self.older.is_empty() {
+                    self.older_cursor = None;
+                }
+            }
         }
+    }
+
+    /// Whether anything of the pages after the first is held or on its way.
+    pub fn holds_older(&self) -> bool {
+        self.reading.is_some() || self.older_cursor.is_some() || !self.older.is_empty()
+    }
+
+    /// Lets go of every page but the first, which would otherwise grow for as
+    /// long as the app runs. Reading on starts after the first page again.
+    pub fn let_go_older(&mut self) {
+        self.older.clear();
+        self.older_cursor = None;
+        self.reading = None;
     }
 
     /// Whether there are older notices to read.
@@ -777,21 +887,99 @@ mod tests {
             at: None,
         });
         assert_eq!(notices.more_cursor().as_deref(), Some("c1"));
-        notices.reading_more();
+        let read = notices.reading_more();
         assert_eq!(
             notices.more_cursor(),
             None,
             "one older page is read at a time"
         );
-        notices.more(Ok(first_page_of(&[7, 6], None)));
+        notices.more(read, Ok(first_page_of(&[7, 6], None)));
         assert_eq!(held_ids(&notices), [9, 8, 7, 6]);
         assert!(!notices.has_more(), "the last page ends the list");
-        // A notice that changed moves to the first page, and shows only there.
+        // A notice that changed moves to the first page, and shows only
+        // there. The one it pushed off the page follows it.
+        show(&mut notices, first_page_of(&[6, 9], Some("c1")));
+        assert_eq!(held_ids(&notices), [6, 9, 8, 7]);
+    }
+
+    fn show(notices: &mut Notices, page: Page) {
         notices.apply(Update::All {
-            rows: vec![FirstPage(first_page_of(&[6, 9], Some("c1")))],
+            rows: vec![FirstPage(page)],
             at: None,
         });
-        assert_eq!(held_ids(&notices), [6, 9, 7]);
+    }
+
+    /// Notices `9` and `8` on the first page and `7` and `6` after it, with
+    /// more to read from `c2`.
+    fn two_pages() -> Notices {
+        let mut notices = Notices::default();
+        show(&mut notices, first_page_of(&[9, 8], Some("c1")));
+        let read = notices.reading_more();
+        notices.more(read, Ok(first_page_of(&[7, 6], Some("c2"))));
+        notices
+    }
+
+    #[test]
+    fn notices_pushed_off_the_first_page_stay_ahead_of_the_older_ones() {
+        let mut notices = two_pages();
+        show(&mut notices, first_page_of(&[10, 9], Some("c3")));
+        show(&mut notices, first_page_of(&[11, 10], Some("c4")));
+        assert_eq!(held_ids(&notices), [11, 10, 9, 8, 7, 6]);
+        assert_eq!(notices.more_cursor().as_deref(), Some("c2"));
+        // One dismissed on the phone made room for the next from below.
+        show(&mut notices, first_page_of(&[11, 9], Some("c5")));
+        assert_eq!(held_ids(&notices), [11, 9, 8, 7, 6]);
+        assert_eq!(notices.more_cursor().as_deref(), Some("c2"));
+        // Of a page that shares nothing with the last, what stands between
+        // them isn't known: reading on starts after the first page again.
+        show(&mut notices, first_page_of(&[40, 39], Some("c6")));
+        assert_eq!(held_ids(&notices), [40, 39]);
+        assert_eq!(notices.more_cursor().as_deref(), Some("c6"));
+    }
+
+    #[test]
+    fn a_notice_pushed_off_while_the_first_older_page_is_read_stays_listed() {
+        let mut notices = Notices::default();
+        show(&mut notices, first_page_of(&[9, 8], Some("c1")));
+        let read = notices.reading_more();
+        show(&mut notices, first_page_of(&[10, 9], Some("c2")));
+        notices.more(read, Err("The read timed out.".into()));
+        assert_eq!(held_ids(&notices), [10, 9, 8]);
+        // The next try goes on after 8, not after 9.
+        assert_eq!(notices.more_cursor().as_deref(), Some("c1"));
+        let read = notices.reading_more();
+        notices.more(read, Ok(first_page_of(&[7], None)));
+        assert_eq!(held_ids(&notices), [10, 9, 8, 7]);
+    }
+
+    #[test]
+    fn an_older_notice_dismissed_or_read_here_stays_so_as_new_ones_arrive() {
+        let mut notices = two_pages();
+        notices.took(&Action::Dismiss(7));
+        notices.took(&Action::Read(6));
+        for page in [&[10, 9], &[11, 10]] {
+            show(&mut notices, first_page_of(page, Some("c3")));
+        }
+        assert_eq!(held_ids(&notices), [11, 10, 9, 8, 6]);
+        let unread: Vec<u64> = notices.unread().iter().map(|n| n.id).collect();
+        assert_eq!(unread, [11, 10, 9, 8]);
+        // A page asked for before the dismissal can still list the notice.
+        let read = notices.reading_more();
+        notices.took(&Action::Dismiss(8));
+        show(&mut notices, first_page_of(&[12, 11], Some("c4")));
+        notices.more(read, Ok(first_page_of(&[8, 5], None)));
+        assert_eq!(held_ids(&notices), [12, 11, 10, 9, 6, 5]);
+    }
+
+    #[test]
+    fn older_pages_let_go_are_read_again_and_a_late_one_brings_nothing() {
+        let mut notices = two_pages();
+        let late = notices.reading_more();
+        notices.let_go_older();
+        assert!(!notices.holds_older());
+        notices.more(late, Ok(first_page_of(&[5, 4], None)));
+        assert_eq!(held_ids(&notices), [9, 8]);
+        assert_eq!(notices.more_cursor().as_deref(), Some("c1"));
     }
 
     #[test]

@@ -26,6 +26,7 @@ use super::model_dialog::chosen_model_words;
 use super::paid_fold;
 
 pub mod computers;
+pub mod follow;
 mod persona;
 pub mod picks;
 pub mod proposal;
@@ -36,6 +37,9 @@ pub use start::{Folders, STARTS_IN, StartsIn};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod follow_tests;
 
 #[cfg(test)]
 mod persona_tests;
@@ -743,7 +747,11 @@ impl Form {
             |list: &Listing| matches!(list, Listing::Read { names, .. } if names.is_empty());
         // A proposal names its harness, and a model that was refused is
         // picked again by the person.
-        if self.proposal.is_some() || self.model_needs_pick || !empty(&self.lists[self.harness]) {
+        if self.proposal.is_some()
+            || self.model_needs_pick
+            || self.pending_models()
+            || !empty(&self.lists[self.harness])
+        {
             return;
         }
         self.harness = (1..HARNESSES.len())
@@ -843,6 +851,32 @@ impl Form {
             Listing::Read { choices, .. } => Some(choices),
             _ => None,
         }
+    }
+
+    pub fn pending_models(&self) -> bool {
+        self.offers_listed().is_some_and(|list| {
+            list.empty_reason == Some(crate::wire::head_model::EmptyReason::ListPending)
+        })
+    }
+
+    pub fn reread_models(&mut self) {
+        self.lists[self.harness] = Listing::Queued;
+    }
+
+    pub fn resume_models(&mut self) {
+        self.started = None;
+        for list in &mut self.lists {
+            if *list == Listing::InFlight {
+                *list = Listing::Queued;
+            }
+        }
+        self.previews
+            .retain(|_, preview| *preview != Preview::Reading);
+        self.reread_models();
+    }
+
+    pub fn empty_models(&self, computer: Option<&str>) -> Option<super::empty_models::Notice> {
+        super::empty_models::for_list(self.offers_listed()?, self.harness(), computer)
     }
 
     /// Takes the picker choice only while routing offers that exact model,
@@ -950,6 +984,8 @@ pub struct Making {
     /// The paired computer a new hire was sent to, by name; none for one on
     /// this computer, and for a proposal's, whose page names no computer.
     computer: Option<String>,
+    /// Prefrontal says it tries the failed step again by itself.
+    retrying: bool,
     pub state: State,
 }
 
@@ -1001,6 +1037,9 @@ impl<'a> ProposalHireOutcome<'a> {
         match result {
             Ok(hired) => Self::answered(hired, prior_uncertain),
             Err(Failure::Refused(code)) => Self::refusal(code, prior_uncertain),
+            Err(Failure::CannotAsk) => {
+                Self::refusal(crate::wire::projects::PRESENCE_UNAVAILABLE, prior_uncertain)
+            }
             Err(Failure::Unsent) if !prior_uncertain => Self::Unsent,
             Err(Failure::Unanswered | Failure::Unsent) => Self::Unconfirmed,
         }
@@ -1050,6 +1089,8 @@ pub struct StepLine {
     pub mark: Mark,
     /// Why it failed, under a failed step.
     pub note: Option<String>,
+    /// Prefrontal's own sentence for the cause, under the note.
+    pub detail: Option<String>,
 }
 
 impl StepLine {
@@ -1059,9 +1100,10 @@ impl StepLine {
             Mark::Failed => "failed",
             Mark::Open => "not done",
         };
-        match &self.note {
-            Some(note) => format!("{}, {mark}: {note}", self.words),
-            None => format!("{}, {mark}", self.words),
+        match (&self.note, &self.detail) {
+            (Some(note), Some(detail)) => format!("{}, {mark}: {note} {detail}", self.words),
+            (Some(note), None) => format!("{}, {mark}: {note}", self.words),
+            (None, _) => format!("{}, {mark}", self.words),
         }
     }
 }
@@ -1082,6 +1124,7 @@ impl Making {
             prior_uncertain: false,
             lost_before: false,
             computer: None,
+            retrying: false,
             state: State::Sending,
         }
     }
@@ -1090,6 +1133,13 @@ impl Making {
     pub fn on(mut self, computer: Option<&str>) -> Self {
         self.computer = computer.map(str::to_owned);
         self
+    }
+
+    /// The paired computer the hire goes to is called `computer` now.
+    pub fn rename_computer(&mut self, computer: &str) {
+        if self.computer.is_some() {
+            self.computer = Some(computer.to_owned());
+        }
     }
 
     /// Lists `steps`, which make the place the hire goes into, before the
@@ -1109,15 +1159,24 @@ impl Making {
     }
 
     /// Takes the answer to `request`; false for an answer to another send.
+    /// That the Fonso started also settles a failed step of the same Fonso:
+    /// Prefrontal carried the hire on by itself.
     pub fn finish(&mut self, request: &Request, result: Result<Hired, Failure>) -> bool {
-        if *request != self.request || self.state != State::Sending {
+        let carried_on = matches!(&result, Ok(Hired::Started { agent })
+            if self.failed_agent() == Some(agent.as_str()));
+        if *request != self.request || self.state != State::Sending && !carried_on {
             return false;
         }
+        self.retrying = false;
         self.state = match result {
             Ok(hired) => State::Answered(hired),
             // Both the call and its reply can carry a refusal code. Neither
             // settles an earlier unanswered or partially completed attempt.
             Err(Failure::Refused(code)) => State::Answered(Hired::Refused { code, detail: None }),
+            Err(Failure::CannotAsk) => State::Answered(Hired::Refused {
+                code: crate::wire::projects::PRESENCE_UNAVAILABLE.to_owned(),
+                detail: None,
+            }),
             Err(Failure::Unsent) if !self.prior_uncertain => State::Unsent,
             Err(Failure::Unanswered | Failure::Unsent) => State::Lost,
         };
@@ -1145,6 +1204,7 @@ impl Making {
         }
         self.prior_uncertain = true;
         self.lost_before |= self.state == State::Lost;
+        self.retrying = false;
         self.state = State::Sending;
     }
 
@@ -1311,9 +1371,10 @@ impl Making {
             words: words.clone(),
             mark: if placed { Mark::Done } else { Mark::Open },
             note: None,
+            detail: None,
         });
         place
-            .chain(steps.into_iter().enumerate().map(|(at, (_, words))| {
+            .chain(steps.into_iter().enumerate().map(|(at, (step, words))| {
                 let (mark, note) = match (failed_at, &self.state) {
                     _ if all_done => (Mark::Done, None),
                     (Some(failed), State::Answered(Hired::Failed { code, .. })) => {
@@ -1327,13 +1388,35 @@ impl Making {
                     }
                     _ => (Mark::Open, None),
                 };
-                StepLine { words, mark, note }
+                let detail = match &self.state {
+                    State::Answered(Hired::Failed { detail, .. })
+                        if mark == Mark::Failed && matches!(step, Step::Chat | Step::Note) =>
+                    {
+                        sentence(detail.as_deref()).map(str::to_owned)
+                    }
+                    _ => None,
+                };
+                StepLine {
+                    words,
+                    mark,
+                    note,
+                    detail,
+                }
             }))
             .collect()
     }
 
     /// The line under the steps: what exists now, or what is going on.
     pub fn summary(&self) -> Option<String> {
+        let stands = self.stands()?;
+        Some(if self.retrying {
+            format!("{stands} {RETRIED}")
+        } else {
+            stands
+        })
+    }
+
+    fn stands(&self) -> Option<String> {
         if self.proposal_outcome() == Some(ProposalHireOutcome::Unconfirmed) {
             return Some(HIRE_UNCONFIRMED.into());
         }
@@ -1345,7 +1428,14 @@ impl Making {
             },
             State::Lost => NO_ANSWER.into(),
             State::Answered(Hired::Started { .. }) => format!("{name} is hired."),
-            State::Answered(Hired::Failed { step, code, .. }) => match step {
+            State::Answered(Hired::Failed {
+                step, code, agent, ..
+            }) => match step {
+                // Its identity can already stand in the list when the step
+                // that makes it breaks off.
+                Step::Check | Step::Identity if agent.is_some() => {
+                    format!("{name} exists, but isn't set up yet.")
+                }
                 Step::Check | Step::Identity => format!("{name} isn't made yet."),
                 Step::Persona => format!("{name} exists, without its persona yet."),
                 Step::Chat => format!("{name} exists, with no chat yet."),
@@ -1380,6 +1470,8 @@ impl Making {
 }
 
 const FAILED: &str = "The hire couldn't be made.";
+/// Prefrontal goes on with a hire whose step failed.
+const RETRIED: &str = "It's tried again by itself.";
 const CATALOG_NEEDS_PROJECT: &str = "A catalog persona needs a project. Hire it into a project, or give the workspace head a built-in or local persona.";
 
 /// Every refusal and failure code Prefrontal's hire samples hold, in the
@@ -1443,7 +1535,7 @@ fn reason(
         "identity_key_conflict" => {
             "This hire clashes with an earlier one. Close this and start the hire again.".into()
         }
-        "identity_pending" => {
+        "identity_pending" | "hire_catalog_identity_pending" => {
             format!("{name}'s name isn't confirmed yet. Try again in a moment.")
         }
         "identity_refused" if detail == Some("name_taken") => {
@@ -1453,6 +1545,11 @@ fn reason(
         // cause, so the same words, here and on the phone.
         "name_conflict" => "Another Fonso in this workspace already has that name.".into(),
         "identity_refused" => format!("{name} couldn't be made under that name."),
+        // A project registered in a terminal belongs to no workspace, and a
+        // Fonso is hired into one.
+        "unresolved_workspace" => "This project isn\u{2019}t in a workspace yet. Open it under \
+                                   Projects & Workspaces, choose Move to, then hire again."
+            .into(),
         // Entorhinal's: hiring installs the persona's package, and one
         // installation at a time can wait to become active.
         "install_review_pending" => format!("Another installation on {on} hasn't finished yet. Try again once it has."),
@@ -1461,7 +1558,11 @@ fn reason(
         }
         "invalid_supervisor" => "It can't report to that Fonso: a workspace head reports only to a head in its own workspace.".into(),
         "model_not_offered" => format!("{harness} doesn't offer {model} right now."),
-        "persona_failed" => "Its persona couldn't be set.".into(),
+        // The second is the same step for a persona from the Catalog.
+        "persona_failed" | "hire_catalog_activation_pending" => {
+            "Its persona couldn't be set.".into()
+        }
+        "persona_not_ready" => explained(detail, "Its persona isn't ready to use yet."),
         "persona_not_head_persona" => {
             "That persona can't be a Fonso's. Pick another persona.".into()
         }
@@ -1479,13 +1580,22 @@ fn reason(
         "request_key_conflict" | "request_key_reserved" => {
             "This hire can't be sent as it is. Close this and start the hire again.".into()
         }
+        "runner_unavailable" => {
+            explained(detail, &format!("{harness} isn't running on {on} right now."))
+        }
+        "runner_busy" => explained(
+            detail,
+            &format!("{harness} is busy right now. Try again in a moment."),
+        ),
         "runner_unsupported" => format!("{harness} can't run {model} for this account right now."),
         "start_failed" => explained(detail, "Its first chat didn't start."),
         "rootless_workspace_unavailable" => format!("Its own working folder couldn't be made on {on}, so its first chat didn't start. Try again."),
         "store_error" => "The hire couldn't be saved. Try again in a moment.".into(),
         "note_failed" => "Its first note didn't arrive.".into(),
         "notice_failed" => format!("{} wasn't told.", head.unwrap_or("Its head")),
-        "unknown_op" => format!("Who it reports to can't be set on {on} yet."),
+        code if crate::wire::not_offered(code) => {
+            format!("Who it reports to can't be set on {on} yet.")
+        }
         "placement_root_changed" => {
             "The project's folders changed while it was hired. Try again.".into()
         }
@@ -1510,8 +1620,12 @@ fn reason(
 /// Agent Coordination's own sentence for a code that has several causes, or
 /// `ours` where it gives none. A word alone, such as `name_taken`, is no sentence.
 fn explained(detail: Option<&str>, ours: &str) -> String {
-    let sentence = detail.map(str::trim).filter(|said| said.contains(' '));
-    sentence.unwrap_or(ours).to_owned()
+    sentence(detail).unwrap_or(ours).to_owned()
+}
+
+/// A `detail` that is a sentence for the person, not a word for the app.
+fn sentence(detail: Option<&str>) -> Option<&str> {
+    detail.map(str::trim).filter(|said| said.contains(' '))
 }
 
 /// Why a hire can't be started from a place, in words, or none when it can:
@@ -1558,6 +1672,7 @@ pub fn purpose_refusal(failure: &Failure) -> &'static str {
             "agent_not_found" => "This Fonso can't be found.",
             _ => "The change wasn't taken, so nothing changed.",
         },
+        Failure::CannotAsk => "The change wasn't taken, so nothing changed.",
         Failure::Unanswered => super::details_dialog::UNANSWERED,
         Failure::Unsent => super::details_dialog::NOT_SENT,
     }

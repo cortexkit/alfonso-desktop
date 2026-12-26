@@ -230,7 +230,11 @@ fn sign_in_row(s: &App, stacked: bool, sign_in: &SignIn, kept: f64) -> El {
         wrapping(
             &sign_in.words,
             SMALL,
-            if sign_in.trouble { p.warn } else { p.ink_3 },
+            if sign_in.trouble {
+                p.page_warning
+            } else {
+                p.ink_3
+            },
         ),
         stacked,
     )
@@ -550,7 +554,7 @@ fn under(s: &App, locked: Option<&'static str>, control: &Control) -> Option<El>
     let refused = s.data.routing_page.draft().refusal(control)?;
     let why = words::invalid(refused.reason.as_ref());
     Some(
-        wrapping(why, SMALL, p.warn)
+        wrapping(why, SMALL, p.page_warning)
             .role("status")
             .label(why)
             .live_region(LiveRegion::Polite),

@@ -120,6 +120,18 @@ fn choices(name: &str) -> Choices {
     ability_access::chosen(reply(name).as_bytes()).expect("the pinned choices decode")
 }
 
+/// Holds the pinned list with Calendar on, and what it reads, for `agent`.
+pub(super) fn hold(s: &mut App, agent: &str) {
+    let held = BTreeMap::from([(
+        CALENDAR.to_owned(),
+        ChoicesRead::Read(choices("choices.granted")),
+    )]);
+    Shown::apply(&mut s.data.configurations, |configurations| {
+        configurations.set_abilities(agent, Ok(list("list.granted")), held);
+        true
+    });
+}
+
 /// The page with the pinned plugins, the pinned list `name` of the
 /// Alfonso's abilities, and `held` as what each may reach, on mac-garden.
 fn page(s: &mut App, name: &str, held: BTreeMap<String, ChoicesRead>) -> Vec<Ability> {
@@ -139,7 +151,7 @@ pub(super) fn page_with(s: &mut App, list: Vec<Ability>, held: BTreeMap<String, 
         configurations.set_abilities(&agent, Ok(list), held);
         true
     });
-    opened(s).tab = Tab::Abilities;
+    super::scenes::show(s, Tab::Abilities);
 }
 
 fn draft(s: &mut App) -> &mut Abilities {
@@ -240,6 +252,13 @@ fn setup(s: &mut App) {
     draft(s).toggle(&list, CALENDAR);
 }
 
+/// The row of `ability` open, with its lists.
+pub(super) fn open_row(s: &mut App, list: &[Ability], ability: &str) {
+    let window = s.windows.first_id();
+    super::one_list::open_for_picture(s, window, (super::one_list::Kind::Own, ability.to_owned()));
+    draft(s).show_lists(list, ability);
+}
+
 /// Calendar on, its list opened from what it reads, and a second calendar
 /// picked: Save names this computer's check.
 fn change(s: &mut App) {
@@ -249,9 +268,8 @@ fn change(s: &mut App) {
         "list.granted",
         BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Read(read.clone()))]),
     );
-    let draft = draft(s);
-    draft.open(&list, CALENDAR);
-    draft.pick(&list, CALENDAR, &read, "calendar", WORK_2);
+    open_row(s, &list, CALENDAR);
+    draft(s).pick(&list, CALENDAR, &read, "calendar", WORK_2);
 }
 
 /// Long words where a title, a list's label or an option's label goes, with

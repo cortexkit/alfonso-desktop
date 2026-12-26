@@ -21,6 +21,10 @@ pub(super) fn demand(s: &mut App, wanted: &mut Vec<MountedRead>, projects: &mut 
     for window in s.windows.ids() {
         let shown_here = shown(s, window);
         let covered = s.covered(window);
+        for (_, home) in &shown_here {
+            follow_link(s, home);
+            dialog::follow(s, window, home);
+        }
         let state = s.windows.get_mut(window);
         let page = &state.view.id;
         Shown::apply(&mut state.panes.notes, |held| {
@@ -38,10 +42,14 @@ pub(super) fn demand(s: &mut App, wanted: &mut Vec<MountedRead>, projects: &mut 
             if same {
                 return switched;
             }
+            // The same notes over another link keep the pane's place in them.
             held.by_pane.retain(|pane, view| {
-                shown_here
-                    .iter()
-                    .any(|(id, home)| pane == id && &view.home == home)
+                let home = shown_here.iter().find(|(id, _)| pane == id);
+                let home = home.filter(|(_, home)| view.home.same_notes(home));
+                if let Some((_, home)) = home {
+                    view.home.clone_from(home);
+                }
+                home.is_some()
             });
             for (pane, home) in &shown_here {
                 held.by_pane
@@ -55,6 +63,10 @@ pub(super) fn demand(s: &mut App, wanted: &mut Vec<MountedRead>, projects: &mut 
             continue;
         }
         for (_, home) in shown_here {
+            // Its computer has no link to read it over.
+            if home.waits() {
+                continue;
+            }
             let read = home.mounted();
             if !wanted.contains(&read) {
                 wanted.push(read);
@@ -66,6 +78,23 @@ pub(super) fn demand(s: &mut App, wanted: &mut Vec<MountedRead>, projects: &mut 
                 projects.push(home.project);
             }
         }
+    }
+}
+
+/// Holds the notes read over a link that is gone for `home`, the same notes
+/// over the link that took its place, until its own read answers.
+fn follow_link(s: &mut App, home: &Home) {
+    let held = &Shown::peek(&s.panes.notes).lists;
+    if held.contains_key(home) {
+        return;
+    }
+    let Some(before) = held.keys().find(|held| held.same_notes(home)).cloned() else {
+        return;
+    };
+    // The pane shows the same rows either way.
+    let held = Shown::quiet(&mut s.panes.notes);
+    if let Some(list) = held.lists.remove(&before) {
+        held.lists.insert(home.clone(), list);
     }
 }
 
@@ -137,9 +166,28 @@ pub(super) fn answer(
     }
     let mut list = s.panes.notes.lists.get(&home).cloned().unwrap_or_default();
     list.answer(cursor, reply);
+    let mut settled = false;
+    if list.whole() {
+        // A change left open to a note that is gone keeps no other waiting.
+        for window in s.windows.iter_mut() {
+            Shown::apply(&mut window.magic, |view| {
+                let went = view
+                    .commands
+                    .values_mut()
+                    .map(|dispatch| {
+                        dispatch.forget_gone_notes(&home.session, |id| {
+                            list.rows().iter().any(|note| note.id == id)
+                        })
+                    })
+                    .fold(false, |any, went| any | went);
+                settled |= went;
+                went
+            });
+        }
+    }
     let before = s.panes.notes.lists.get(&home);
     if before == Some(&list) {
-        return false;
+        return settled;
     }
     // The note an open dialog shows is gone, as after its Dismiss or Delete:
     // the dialog goes on to the note that took its place, in every window

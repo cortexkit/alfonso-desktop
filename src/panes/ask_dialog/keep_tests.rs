@@ -374,6 +374,42 @@ fn keeping_with_a_note_sends_it_once_and_shows_the_question_kept() {
 
 /// k opens the note step from the keyboard, and Return with nothing
 /// written keeps the question without a note, which the request leaves out.
+/// The reply reaches the question also while the person looks at something
+/// else over it, and the note step ends.
+#[test]
+fn a_reply_that_comes_under_another_dialog_ends_the_note_step() {
+    let (mut rt, sent, id) = live(None, vec![]);
+    click(&mut rt, keep::KEEP);
+    typed(&mut rt, NOTE_WITH);
+    enter(&mut rt);
+    assert_eq!(sent.borrow().len(), 1);
+    let ask = id.clone();
+    rt.update(move |s, _| {
+        let cover = Dialog::SettingsProtection("cover".into());
+        s.cover_with_reader(s.windows.first_id(), cover, None);
+        let keep = Keep::Keep {
+            note: Some(NOTE_WITH.into()),
+        };
+        let result = ask_keep::outcome(&keep, recorded(samples::KEEP_WITH_NOTE));
+        s.data.keep_replies.push(crate::source::KeepReply {
+            from: crate::source::reach::WritePlace::Here,
+            edition: s.data.asks.edition_of(&ask),
+            ask,
+            keep,
+            result,
+        });
+    });
+    settle(&mut rt, 2);
+    rt.update(|s, _| s.close_dialog(s.windows.first_id()));
+    settle(&mut rt, 3);
+    assert!(kept(&rt, &id).is_some());
+    assert!(!in_note_step(&rt), "the note step stayed open");
+    match &*rt.state.windows.first().dialog {
+        Some(Dialog::Ask(opened)) => assert!(!opened.keep.sending, "it waits for good"),
+        _ => panic!("the question is open"),
+    }
+}
+
 #[test]
 fn keeping_without_a_note_from_the_keyboard_leaves_the_note_out() {
     let (mut rt, sent, id) = live(None, vec![samples::KEEP_WITHOUT_NOTE]);

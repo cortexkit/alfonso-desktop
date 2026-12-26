@@ -7,20 +7,22 @@
 use super::*;
 use crate::times::trigger_words;
 
-const SAMPLES: [&str; 13] = [
+const SAMPLES: [&str; 15] = [
+    fixture!("catalog-flow-growth-text-v1/with-text.json"),
+    fixture!("catalog-flow-growth-text-v1/without-text.json"),
     fixture!("catalog-flow-view-v2.5/added-provider-need.json"),
     fixture!("catalog-flow-view-v2.5/added-two-keyed-flows.json"),
     fixture!("catalog-flow-view-v2.5/cto-added.json"),
     fixture!("catalog-flow-view-v2.5/cto-added-legacy.json"),
     fixture!("catalog-flow-view-v2.5/present-and-added.json"),
     fixture!("catalog-flow-view-v2.5/update-changed.json"),
-    fixture!("catalog-flow-update-access-v1/clearing.json"),
-    fixture!("catalog-flow-update-access-v1/facts-claims.json"),
-    fixture!("catalog-flow-update-access-v1/ops.json"),
-    fixture!("catalog-flow-update-access-v1/roots.json"),
-    fixture!("catalog-flow-update-access-v1/sinks.json"),
-    fixture!("catalog-flow-update-access-v1/spend-events-templates.json"),
-    fixture!("catalog-flow-update-access-v1/web-keys.json"),
+    fixture!("catalog-flow-update-access-v1.1/clearing.json"),
+    fixture!("catalog-flow-update-access-v1.1/facts-claims.json"),
+    fixture!("catalog-flow-update-access-v1.1/ops.json"),
+    fixture!("catalog-flow-update-access-v1.1/roots.json"),
+    fixture!("catalog-flow-update-access-v1.1/sinks.json"),
+    fixture!("catalog-flow-update-access-v1.1/spend-events-templates.json"),
+    fixture!("catalog-flow-update-access-v1.1/web-keys.json"),
 ];
 
 /// The recorded update review with Automations' words and its comparison of
@@ -76,13 +78,94 @@ fn every_worded_line_is_shown_as_automations_wrote_it() {
                 assert!(!matches!(card.access, Some(Access::Wider(_))), "{name}");
                 continue;
             }
-            let Some(Access::Wider(words)) = &card.access else {
+            let Some(Access::Wider(lines)) = &card.access else {
                 panic!("{name}: {:?}", card.access);
             };
             grown += growth.len();
-            assert_eq!(words.lines().count(), growth.len(), "{name}: {words}");
-            assert!(!words.contains("can’t describe"), "{name}: {words}");
+            assert_eq!(lines.len(), growth.len(), "{name}: {lines:?}");
+            let unknown = lines
+                .iter()
+                .any(|line| line.words.contains("can’t describe"));
+            assert!(!unknown, "{name}: {lines:?}");
         }
     }
     assert!(flows >= SAMPLES.len() && grown > 25, "{flows} {grown}");
+}
+
+/// A new operation is said in its own service's words, with its exact name
+/// beside them. Without such words it is said in this app's.
+#[test]
+fn a_new_operation_is_said_in_its_own_services_words() {
+    let lines = |sample: &str| {
+        let sample: Value = serde_json::from_str(sample).unwrap();
+        let row = &sample["flows"][0];
+        let access = &sample["card_facts"][row["name"].as_str().unwrap()]["update"];
+        let reviewed = reworded(&row["flow"], Some(access));
+        let assessment = reviewed.assessment();
+        match &assessment.cards().next().unwrap().access {
+            Some(Access::Wider(lines)) => lines
+                .iter()
+                .map(|line| (line.words.clone(), line.exact.clone()))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let with = lines(SAMPLES[0]);
+    assert_eq!(
+        with[0],
+        (
+            "New: Example Forge: Read issues and comments on Example Forge.".to_owned(),
+            Some("example-forge.issues.read".to_owned())
+        )
+    );
+    assert!(with[1].0.ends_with("iss\u{2026}"), "{:?}", with[1]);
+    let without = lines(SAMPLES[1]);
+    assert_eq!(with[2], without[2]);
+    for (words, exact) in without {
+        assert!(words.starts_with("Can use a new operation of example-forge."));
+        assert_eq!(exact, None);
+    }
+}
+
+/// Agents and Projects passes the sentence on to an app that says it reads it,
+/// in a review with the very same digest as without it.
+#[test]
+fn a_whole_review_carries_the_sentence_for_an_app_that_reads_it() {
+    let rows: Vec<Value> =
+        serde_json::from_str(fixture!("catalog-review-v2/flow-growth-text.json")).unwrap();
+    let row = |case: &str| rows.iter().find(|row| row["case"] == case).unwrap();
+    let opening = Opening {
+        route: ROUTE.into(),
+        operation: Operation::Update,
+        package: "@example/flow-watch".into(),
+        version: "2.0.0".into(),
+        id: OPENING,
+    };
+    let asked = crate::wire::projects::review::accepting_growth_text(opening.prepare(None));
+    let with = row("prepare-with-growth-text");
+    assert_eq!(body(&asked), with["request_bytes"].as_str().unwrap());
+
+    let shown = |case: &str| {
+        let reply = serde_json::from_str(row(case)["reply_bytes"].as_str().unwrap()).unwrap();
+        let review = decoded(&reply);
+        let digest = review.review_digest.clone();
+        let reviewed = Reviewed::new(opening.clone(), &here(), review);
+        let assessment = reviewed.assessment();
+        let card = assessment.cards().next().unwrap();
+        let Some(Access::Wider(lines)) = &card.access else {
+            panic!("{case}: {:?}", card.access);
+        };
+        assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+        (digest, lines[0].words.clone(), lines[0].exact.clone())
+    };
+    let (digest, words, exact) = shown("prepare-with-growth-text");
+    assert_eq!(words, "New: Calendar: List calendar events.");
+    assert_eq!(exact.as_deref(), Some("calendar.list"));
+    let without = shown("get-without-growth-text");
+    assert_eq!(without.0, digest);
+    assert!(
+        without.1.starts_with("Can use a new operation of"),
+        "{}",
+        without.1
+    );
 }

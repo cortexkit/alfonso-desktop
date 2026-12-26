@@ -91,6 +91,34 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         });
         pack_plan(s, "@sam-example/memory-monorepo", "preview_default_reset");
     }),
+    // The packs it brought along go with it: three by name, one of them long,
+    // and the button that names the rest.
+    ("catalog-remove-along", |s| {
+        const PACK: &str = "@sam-example/memory-monorepo";
+        story(s, Chip::All, Some(pick(PACK)));
+        crate::panes::projects::fill_list(s);
+        installed(s, |rows| {
+            // The story has the first of them already, without a title.
+            rows.retain(|row| ALONG.iter().all(|(name, _)| row["name"] != *name));
+            add(rows, PACK, "memory-profile", "0.3.0");
+            for (name, title) in ALONG {
+                add(rows, name, "memory-profile", "1.0.0");
+                rows.last_mut().expect("the row just added")["title"] = title.into();
+            }
+        });
+        let users = scene_users(s, None).into_iter().take(2).collect::<Vec<_>>();
+        let result = reply(&record(PACK_REMOVALS, "preview_null_reset"), |body| {
+            named_uses(&mut body["result"]["uses"], &users, "entorhinal", PACK);
+            leaving(body, PACK);
+            let leaving = body["result"]["leaving"].as_array_mut();
+            leaving.expect("the plan's packages").extend(
+                ALONG[1..]
+                    .iter()
+                    .map(|(name, _)| serde_json::json!({"name": name, "version": "1.0.0"})),
+            );
+        });
+        open_plan(s, PACK, removal::preview_reply(result));
+    }),
     ("persona-remove", |s| {
         story(s, Chip::All, Some(pick("@cortexkit/persona-cto")));
         installed(s, |rows| {
@@ -228,7 +256,7 @@ pub(super) fn catalog_version(s: &mut App, name: &str, version: &str, published:
 
 /// The record of what is installed, changed by `change` and read again
 /// through the live decoder.
-pub(super) fn installed(s: &mut App, change: impl FnOnce(&mut Vec<Value>)) {
+pub(crate) fn installed(s: &mut App, change: impl FnOnce(&mut Vec<Value>)) {
     let held = &mut *s.data.cloud_catalog;
     let Some(Answer::Read(list)) = &held.installed else {
         return;
@@ -396,9 +424,40 @@ fn plan(s: &mut App, package: &str, file: &str, case: &str, names: &[&str]) {
         .collect();
     let result = reply(&record(file, case), |body| {
         named_uses(&mut body["result"]["uses"], &users, "prefrontal", package);
+        leaving(body, package);
     });
     open_plan(s, package, removal::preview_reply(result));
 }
+
+/// The packages that go along with the removal pictured, by name and title:
+/// the first is the recorded plan's own.
+const ALONG: [(&str, &str); 5] = [
+    ("@cortexkit/memory-base", "Memory base"),
+    (
+        "@sam-example/memory-tickets",
+        "Tickets, sprints and all a large team writes about its work",
+    ),
+    ("@sam-example/memory-people", "People"),
+    ("@sam-example/memory-places", "Places"),
+    ("@sam-example/memory-dates", "Dates"),
+];
+
+/// Has the plan in `body` remove `package` in place of the package the sample
+/// was recorded with, and leave its dependencies as they are.
+fn leaving(body: &mut Value, package: &str) {
+    for one in body["result"]["leaving"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if RECORDED.iter().any(|name| one["name"] == *name) {
+            one["name"] = package.into();
+        }
+    }
+}
+
+/// The packages the recorded removals remove.
+const RECORDED: [&str; 2] = ["@example/fleet-persona", "@cortexkit/memory-old"];
 
 /// The users a scene's removal names: the Alfonsos `names`, or the
 /// scene's first three projects.
@@ -431,6 +490,9 @@ fn pack_plan(s: &mut App, package: &str, case: &str) {
         // scene's own.
         if rows[0]["user"]["kind"] == "project" {
             named_uses(rows, &users, "entorhinal", package);
+        }
+        if body.get("result").is_some() {
+            leaving(body, package);
         }
         if let Some(resets) = body["result"]["project_resets"].as_array_mut() {
             for (reset, (id, _)) in resets.iter_mut().zip(&users) {

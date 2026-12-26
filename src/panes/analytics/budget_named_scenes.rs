@@ -28,7 +28,7 @@ use crate::shown::Shown;
 use crate::source::settings_reads::Driver;
 use crate::state::App;
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budget_named_scenes_tests.rs"]
 mod tests;
 

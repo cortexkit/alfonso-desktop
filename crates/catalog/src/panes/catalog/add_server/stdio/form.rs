@@ -342,13 +342,6 @@ impl Form {
         working_folder.clone_into(&mut self.working_folder);
     }
 
-    /// The slug to show under the name: only a valid name's, and only when it
-    /// differs from the name.
-    pub fn slug_shown(&self) -> Option<String> {
-        let slug = entry::slug(&self.name);
-        (add_mcp::name_ok(&self.name) && !slug.is_empty() && slug != self.name).then_some(slug)
-    }
-
     /// A read of the adapter's list is being sent for the sandboxes.
     pub fn ask_choices(&mut self) -> Asked {
         self.offered.ask()

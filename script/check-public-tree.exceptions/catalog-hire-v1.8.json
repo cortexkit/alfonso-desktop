@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/catalog-hire-v1.8/app-approval.json",
+    "category": "execution-id",
+    "sha256": "a52e05627981904699e9ade7d28a84cdd5fd39a366462e0ea9296451e440a096",
+    "reason": "Invented ids in the Catalog samples."
+  },
+  {
+    "path": "fixtures/catalog-hire-v1.8/hire.json",
+    "category": "execution-id",
+    "sha256": "ccce05b19d910afde4b75dd000aaf401bbb0e7884a63e34e658069122f5654ee",
+    "reason": "Invented ids in the Catalog samples."
+  },
+  {
+    "path": "fixtures/catalog-hire-v1.8/lifted-dependency.json",
+    "category": "execution-id",
+    "sha256": "3f725159c6413be0cfde70d4b8c517263340de6d8672b571e830bbd0308f16e6",
+    "reason": "Invented ids in the Catalog samples."
+  },
+  {
+    "path": "fixtures/catalog-hire-v1.8/refusals.json",
+    "category": "execution-id",
+    "sha256": "2f3b931724a8d65b2ff8c9e52de7ba6d0f630252e0fdb44238eaff11388e4542",
+    "reason": "Invented ids in the Catalog samples."
+  }
+]

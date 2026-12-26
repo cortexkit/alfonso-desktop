@@ -92,6 +92,7 @@ fn window(hosted: bool, change: ChangeReply, stop: StopReply) -> (Runtime<App>, 
     let record = calls.clone();
     rt.update(|s, _| {
         let id = agent_scenes::agent(s, hosted);
+        hold_facts(s, &id, |_| ());
         *s.windows.first_mut().focus = id.clone();
         s.show_alone(id);
         let mut stops = 0;
@@ -127,6 +128,16 @@ fn window(hosted: bool, change: ChangeReply, stop: StopReply) -> (Runtime<App>, 
     settle(&mut rt, 3);
     let id = rt.state.windows.first().focus.clone();
     (rt, id, calls)
+}
+
+/// Holds the recorded chat whose turn runs, with what `more` changes in its page.
+fn hold_facts(s: &mut App, agent: &str, more: impl FnOnce(&mut serde_json::Value)) {
+    let key = s.data.chat_of(agent).expect("the sample's session");
+    let mut page = crate::chat::scenes::reply(include_bytes!(
+        "../../fixtures/phone-session-facts-v4/newest-page-model.json"
+    ));
+    more(&mut page);
+    crate::chat::scenes::hold_page(s, &key, &page);
 }
 
 fn press(rt: &mut Runtime<App>, key: Key) {
@@ -418,22 +429,15 @@ fn the_chat_model_control_and_transcript_commands_follow_the_focused_alfonso() {
 /// model, marks it in use, and nothing is changed or sent.
 #[test]
 fn a_press_on_the_fallback_line_opens_the_plans_picker_and_changes_nothing() {
-    use alfonso_core::wire::transcript::{FallbackRound, RoundEnd, Update};
     let (mut rt, id, calls) = window(true, ChangeReply::Applied, StopReply::Partial);
     let agent = id.clone();
     rt.update(move |s, _| {
-        let key = s.data.chat_of(&agent).expect("the sample's session");
-        let round = FallbackRound {
-            requested: "openai/pinned".into(),
-            answered: "openai/a-head".into(),
-            since_ms: 1_790_000_000_000,
-            end: RoundEnd::Probe,
-            category: None,
-            remaining_replies: Some(1),
-        };
-        s.data
-            .transcripts
-            .apply_test(&key, Update::Fallback(Some(round)));
+        hold_facts(s, &agent, |page| {
+            page["fallback"] = json!({
+                "requested": "openai/pinned", "answered": "openai/a-head",
+                "sinceMs": 1_790_000_000_000_i64, "until": "probe", "remainingReplies": 1,
+            });
+        });
     });
     settle(&mut rt, 3);
     let button = find(&rt, "model");
@@ -716,15 +720,6 @@ fn a_stop_press_let_go_early_sends_nothing() {
 #[test]
 fn a_full_stop_hold_sends_once_and_draws_core_s_partial_answer() {
     let (mut rt, id, calls) = window(true, ChangeReply::Refused, StopReply::Partial);
-    rt.update(|s, _| {
-        let key = s.data.chat_of(&id).unwrap();
-        let _ = s.data.transcripts.acquire(&key, true);
-        let sample = include_str!("../../fixtures/phone-session-facts-v4/newest-page-model.json");
-        let page =
-            alfonso_core::wire::transcript::page(format!(r#"{{"result":{sample}}}"#).as_bytes())
-                .unwrap();
-        s.data.transcripts.apply_facts(&key, page);
-    });
     open_stop(&mut rt, &id);
     person(&mut rt);
     let at = stop_down(&mut rt);

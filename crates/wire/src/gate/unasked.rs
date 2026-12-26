@@ -45,6 +45,8 @@ pub const VERIFIES: &[Unasked] = &[
     every("vault_card.allow", SIGNS),
     every("fleet_secret_card.allow", SIGNS),
     every("settings_card.approve", SIGNS),
+    every("lasting_card.allow", SIGNS),
+    every("lasting_review.apply", SIGNS),
     Unasked {
         kind: "fleet.setting_publish",
         choice: Some("publish"),

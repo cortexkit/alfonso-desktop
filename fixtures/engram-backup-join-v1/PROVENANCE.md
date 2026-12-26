@@ -2,13 +2,15 @@
 
 Backup and Restore's (engram's) recorded sample set for a computer that joins
 the backups its account already has, copied byte for byte from the
-`engram-backup-join-v1.2` tag of `cortexkit/engram`, commit `c513863e`, folder
+`engram-backup-join-v1.6` tag of `cortexkit/engram`, commit
+`78e467b0`, folder
 `engram-module/contract-samples/engram-backup-join-v1/`, with the producer's own
 `README.md`. The producer publishes no checksums with it, so `SHA256SUMS` is this
 repository's own, made from that copy.
 
-v1.2 adds `way-back.json` and `changed-keys.json`, and changes nothing in the
-other two.
+v1.6 adds the three overviews of a join that waits for the computer's proxy to
+`app.json` and changes nothing else. v1.5 added `asked-too-often.json`. v1.4
+added `account-gone.json` and `introduced-card.json`.
 
 - `app.json` is what the app reads: the replies of `engram.backup_join`, those
   of the shared `engram.backup_enable_cancel`, and the `setup` of
@@ -20,6 +22,18 @@ other two.
   without success goes back there with its `reason`. Those samples carry no
   `computers`: the list comes again a moment later. `when` is the producer's note
   and no part of a reply.
+- `copied.json` is the same for a computer that shares its backup entry with
+  another one after a copied disk or a restored copy (`setup.state` is `copied`).
+  Its question asks on that computer itself (`waiting_for_person` with
+  `onlyHere: true` and no `confirmByMs` or `waitingFor`), and `engram.backup_join`
+  without `computer` gives it a backup of its own. `when` is no part of a reply.
+- `account-gone.json` is the same for a computer whose account was deleted while
+  another computer backs up in the new one. `introduced-card.json` is the
+  approval card for a computer that another of the person's computers
+  introduced, with the fact `Paired through`.
+- `asked-too-often.json` is a computer that waits, because the one it asked takes
+  no request before `retryAtMs`: three in the last hour weren't allowed there. It
+  goes on by itself, and `engram.backup_enable_cancel` calls it off.
 - `peers.json` and `changed-keys.json` are what two computers' engrams say to
   each other. The app never sends or reads those operations; the files are kept
   so the set stays whole.

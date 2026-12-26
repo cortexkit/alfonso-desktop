@@ -36,6 +36,10 @@ impl Route {
         self.connection
     }
 
+    pub(super) fn computer(&self) -> Option<&str> {
+        self.place.computer()
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.connection.transport != Some(0) && !matches!(self.place, WritePlace::Waiting(_))
     }
@@ -47,8 +51,10 @@ impl Route {
         self.place == other.place && same_connection(self.connection, other.connection)
     }
 
+    /// The computer that holds the Fonso, also while the app has no link to
+    /// it: what was read there stays its answer until another one comes.
     pub(super) fn holder(&self) -> Option<&str> {
-        self.place.fingerprint()
+        self.place.computer()
     }
 }
 
@@ -78,6 +84,17 @@ pub(crate) struct ReadStamp {
 }
 
 impl ReadStamp {
+    /// A stamp for a picture, which reads nothing and sends nothing: no read
+    /// is ever made over it.
+    pub(crate) fn pictured() -> Self {
+        Self {
+            revision: 0,
+            serial: 0,
+            watch: None,
+            connection: Connection::default(),
+        }
+    }
+
     pub(crate) fn same_connection(self, other: Self) -> bool {
         same_connection(self.connection, other.connection)
     }

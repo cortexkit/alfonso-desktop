@@ -161,7 +161,7 @@ fn done_button(s: &InWindow, token: OpeningToken) -> FootAction {
             action::button(p, DONE, Weight::Plain, Size::Form, true)
                 .key(key(token, "done"))
                 .tab_index(BODY_TAB),
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         ),
         width,
     )

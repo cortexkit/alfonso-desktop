@@ -6,7 +6,7 @@
 //!
 //! Each module's page could only say that its module didn't let the app in.
 //! This finds out that it is the service instead, and holds what the one
-//! notice for the whole app says. A copy the service reports as untrusted
+//! page for the whole app says. A copy the service reports as untrusted
 //! when it connects never gets this far: a page of its own stands in place of
 //! the workspace then ([`super::recognition`]).
 
@@ -22,22 +22,12 @@ use subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED;
 use super::{app_identity, call_options, target_module};
 use crate::visible_text::shows;
 
-/// Whether the app shows the notice to the person. Off until CortexKit's
-/// maintainers have approved how it looks and what it says: until then each page
-/// says that its module didn't let the app in, as before there was a notice.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests.
-pub fn offered() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
-}
-
 pub const TITLE: &str = "CortexKit doesn't accept this copy of Alfonso";
 /// The line where the service gave no sentence.
 pub const NO_MESSAGE: &str = "Install Alfonso again, then open it.";
 /// The line while a newer version of Alfonso waits to be put in place.
 pub const NEWER_WAITS: &str = "A newer version is ready. Restart Alfonso to use it.";
-/// The most characters of the service's message the notice shows, its command
+/// The most characters of the service's message the page shows, its command
 /// included.
 const LIMIT: usize = 400;
 /// A longer text between backticks is no command to paste.
@@ -51,7 +41,7 @@ pub struct Refusal {
     command: Option<String>,
 }
 
-/// The notice's first button.
+/// The page's first button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     /// Connects anew: the service decides about a copy once per connection.
@@ -60,7 +50,7 @@ pub enum Button {
     Restart,
 }
 
-/// What the notice says under [`TITLE`], and its first button.
+/// What the page says under [`TITLE`], and its first button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Notice<'a> {
     pub line: &'a str,
@@ -111,7 +101,7 @@ impl Refusal {
         }
     }
 
-    /// The notice's words. `newer_waits` says whether a newer version of
+    /// The page's words. `newer_waits` says whether a newer version of
     /// Alfonso waits to be put in place, which is then the way out.
     pub fn notice(&self, newer_waits: bool) -> Notice<'_> {
         if newer_waits {
@@ -314,9 +304,6 @@ fn watched() -> MutexGuard<'static, Vec<Watched>> {
 /// Looks at what the requests over `consumer` show from here on. `tell` gets
 /// the service's refusal each time it changes, and none once it is over.
 pub fn watch(consumer: &Arc<SubcConsumer>, tell: impl Fn(Option<Refusal>) + Send + 'static) {
-    if !offered() {
-        return;
-    }
     let mut watched = watched();
     watched.retain(|one| one.consumer.strong_count() > 0);
     watched.push(Watched {
@@ -342,8 +329,7 @@ pub(super) async fn seen<T>(
     sent: impl Future<Output = Result<T, CallError>>,
 ) -> Result<T, CallError> {
     let result = sent.await;
-    if offered()
-        && let Some(seen) = Seen::of(&result)
+    if let Some(seen) = Seen::of(&result)
         && let Some(one) = of(&mut watched(), consumer)
         // A request made while there was no connection waits for the next, so
         // the one that counts is the connection of now, not of the start.
@@ -386,8 +372,8 @@ async fn open(consumer: &SubcConsumer, target: Option<RouteTarget>) {
 }
 
 /// `words`, which say that a module didn't let the app in, or while the
-/// service refuses this copy of Alfonso that it does: a page that stays beside
-/// the notice says the same as the notice.
+/// service refuses this copy of Alfonso that it does, so that nothing the
+/// window or its log says of that time contradicts its page.
 pub(super) fn instead_of(words: String) -> String {
     said(words, STANDS.load(Ordering::Relaxed))
 }

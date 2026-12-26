@@ -1,7 +1,10 @@
 //! What Prefrontal says about one Alfonso besides its board: the work it
 //! delegated and its timeline, from `agent.details`.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,6 +15,7 @@ use super::conn::Conn;
 use super::released::{self, ReleasedHere};
 use super::reporting::ReportingLinks;
 use super::residence::Workspace;
+use super::transcript::Key;
 use super::{Op, describe_core, retry_wait};
 use crate::model::{ClosedAsk, Event, Execution, Paused, Work, WorkParent};
 
@@ -449,6 +453,19 @@ pub struct AgentDetails {
     /// Closed asks older than each Alfonso's first page, read as the person
     /// scrolls.
     older_asks: HashMap<String, OlderAsks>,
+    /// The workers' chats that rows let go since named
+    /// ([`Self::let_go_older`]), by Alfonso. What was read of such a chat is
+    /// still held as that Alfonso's, and is forgotten when it moves.
+    workers_let_go: HashMap<String, HashSet<Key>>,
+}
+
+/// One of an Alfonso's two lists that are read further back as the person
+/// scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum List {
+    /// Its delegated work, under every kind filter.
+    Work,
+    ClosedAsks,
 }
 
 /// How many closed asks a page asks for, as the phone reads them.
@@ -500,9 +517,27 @@ enum Next {
     End,
 }
 
-/// Whether `a` and `b` are the same work: Prefrontal names work by kind and id.
-fn same(a: &Work, b: &Work) -> bool {
-    a.id == b.id && a.kind == b.kind
+/// What tells one piece of work from another: Prefrontal names work by kind
+/// and id.
+fn name(work: &Work) -> (&str, &str) {
+    (&work.kind, &work.id)
+}
+
+/// What tells one closed ask from another, in the form [`name`] gives.
+fn ask_name(ask: &ClosedAsk) -> (&str, &str) {
+    ("", &ask.id)
+}
+
+/// Those of `rows` for which `name` gives a name that neither `held` has nor
+/// an earlier one of them had.
+fn new_rows<T>(rows: Vec<T>, held: &[&[T]], name: fn(&T) -> (&str, &str)) -> Vec<T> {
+    let new: Vec<bool> = {
+        let mut names: HashSet<_> = held.iter().copied().flatten().map(name).collect();
+        rows.iter().map(|row| names.insert(name(row))).collect()
+    };
+    let (mut rows, mut new) = (rows, new.into_iter());
+    rows.retain(|_| new.next().unwrap_or(false));
+    rows
 }
 
 /// A fleet change number can repeat after a move, so it cannot identify
@@ -575,14 +610,9 @@ impl AgentDetails {
                     self.by_agent.get(&agent),
                     self.older.get_mut(&(agent.clone(), None)),
                 ) {
-                    let dropped: Vec<Work> = before
-                        .work
-                        .iter()
-                        .filter(|w| w.state != "running")
-                        .filter(|w| !read.work.iter().any(|n| same(n, w)))
-                        .filter(|w| !older.rows.iter().any(|o| same(o, w)))
-                        .cloned()
-                        .collect();
+                    let settled = before.work.iter().filter(|w| w.state != "running");
+                    let dropped =
+                        new_rows(settled.cloned().collect(), &[&read.work, &older.rows], name);
                     older.rows.splice(0..0, dropped);
                 }
                 // The same for closed asks: those newer closings pushed off
@@ -591,13 +621,11 @@ impl AgentDetails {
                 if let (Some(before), Some(older)) =
                     (self.by_agent.get(&agent), self.older_asks.get_mut(&agent))
                 {
-                    let dropped: Vec<ClosedAsk> = before
-                        .closed_asks
-                        .iter()
-                        .filter(|a| !read.closed_asks.iter().any(|n| n.id == a.id))
-                        .filter(|a| !older.rows.iter().any(|o| o.id == a.id))
-                        .cloned()
-                        .collect();
+                    let dropped = new_rows(
+                        before.closed_asks.clone(),
+                        &[&read.closed_asks, &older.rows],
+                        ask_name,
+                    );
                     older.rows.splice(0..0, dropped);
                 }
                 self.failed.remove(&agent);
@@ -621,6 +649,24 @@ impl AgentDetails {
         self.asked.remove(agent);
     }
 
+    /// Lets `agent`'s details be asked for again over another link to the
+    /// same computer, keeping what was read. What was on its way went with
+    /// the old link. Returns whether an older page was, since a list says
+    /// while it reads one.
+    pub fn read_over(&mut self, agent: &str) -> bool {
+        self.asked.remove(agent);
+        let work = self.older.iter_mut();
+        let work = work.filter(|((owner, _), _)| owner == agent);
+        let mut reading = false;
+        for (_, older) in work {
+            reading |= std::mem::take(&mut older.reading);
+        }
+        if let Some(asks) = self.older_asks.get_mut(agent) {
+            reading |= std::mem::take(&mut asks.reading);
+        }
+        reading
+    }
+
     /// Drops the details, all older pages and their read and retry state
     /// for an agent that will now be read from another computer.
     pub fn forget_agent(&mut self, agent: &str) {
@@ -630,6 +676,54 @@ impl AgentDetails {
         self.failures.remove(agent);
         self.older.retain(|(owner, _), _| owner != agent);
         self.older_asks.remove(agent);
+        self.workers_let_go.remove(agent);
+    }
+
+    /// Each list that holds pages older than its first.
+    pub fn older_lists(&self) -> impl Iterator<Item = (&str, List)> {
+        let work: HashSet<&str> = self.older.keys().map(|(agent, _)| agent.as_str()).collect();
+        let asks = self.older_asks.keys();
+        work.into_iter()
+            .map(|agent| (agent, List::Work))
+            .chain(asks.map(|agent| (agent.as_str(), List::ClosedAsks)))
+    }
+
+    /// Lets go of every page of `agent`'s list but the first, which new rows
+    /// would otherwise push on to those pages for as long as the app runs. A
+    /// person who comes back scrolls them in again. Returns whether it did:
+    /// while a page is on its way the list stays, since that page would come
+    /// to stand right after the first one.
+    pub fn let_go_older(&mut self, agent: &str, list: List) -> bool {
+        match list {
+            List::Work => {
+                let mut pages = self.older.iter().filter(|((owner, _), _)| owner == agent);
+                if pages.any(|(_, older)| older.reading) {
+                    return false;
+                }
+                let before = self.older.len();
+                let workers = self.workers_let_go.entry(agent.to_owned()).or_default();
+                self.older.retain(|(owner, _), older| {
+                    if owner == agent {
+                        let tasks = older.rows.iter().flat_map(Work::tasks);
+                        workers.extend(tasks.map(|task| task.key));
+                    }
+                    owner != agent
+                });
+                self.older.len() != before
+            }
+            List::ClosedAsks => {
+                let reading = |older: &OlderAsks| older.reading;
+                if self.older_asks.get(agent).is_none_or(reading) {
+                    return false;
+                }
+                self.older_asks.remove(agent).is_some()
+            }
+        }
+    }
+
+    /// The chats of `agent`'s workers whose rows were let go.
+    pub fn workers_let_go(&self, agent: &str) -> impl Iterator<Item = &Key> {
+        self.workers_let_go.get(agent).into_iter().flatten()
     }
 
     /// Every work row held for this agent, including different pages' copies
@@ -662,12 +756,12 @@ impl AgentDetails {
             .iter()
             .filter(|((a, kind), _)| a == agent && kind.is_some())
             .map(|(_, older)| older);
+        let first = self.by_agent.get(agent);
+        let first = first.iter().flat_map(|details| &details.work);
+        let mut names: HashSet<_> = first.map(name).collect();
         for older in every.into_iter().chain(kinds) {
-            for row in &older.rows {
-                if !all.iter().any(|held| same(held, row)) {
-                    all.push(row.clone());
-                }
-            }
+            let new = older.rows.iter().filter(|row| names.insert(name(row)));
+            all.extend(new.cloned());
         }
         all
     }
@@ -736,12 +830,8 @@ impl AgentDetails {
                 for line in unreadable {
                     crate::log_line!("details: skipped {line}");
                 }
-                for row in page.work {
-                    let held = first.iter().chain(&older.rows).any(|w| same(w, &row));
-                    if !held {
-                        older.rows.push(row);
-                    }
-                }
+                let new = new_rows(page.work, &[first, &older.rows], name);
+                older.rows.extend(new);
                 older.next = page.more.map_or(Next::End, Next::From);
                 older.failed = None;
                 older.failures = 0;
@@ -764,10 +854,9 @@ impl AgentDetails {
             .get(agent)
             .map(|details| details.closed_asks.clone())
             .unwrap_or_default();
-        for row in self.older_asks.get(agent).iter().flat_map(|o| &o.rows) {
-            if !all.iter().any(|held| held.id == row.id) {
-                all.push(row.clone());
-            }
+        if let Some(older) = self.older_asks.get(agent) {
+            let new = new_rows(older.rows.clone(), &[&all], ask_name);
+            all.extend(new);
         }
         // Prefrontal sends each page newest first; rows kept from an earlier
         // first page can sit out of that order beside a newer one.
@@ -827,12 +916,8 @@ impl AgentDetails {
                 for line in unreadable {
                     crate::log_line!("details: skipped {line}");
                 }
-                for row in page.closed_asks {
-                    let held = first.iter().chain(&older.rows).any(|a| a.id == row.id);
-                    if !held {
-                        older.rows.push(row);
-                    }
-                }
+                let new = new_rows(page.closed_asks, &[first, &older.rows], ask_name);
+                older.rows.extend(new);
                 older.next = page.asks_more.map_or(Next::End, Next::From);
                 older.failed = None;
                 older.failures = 0;
@@ -1564,6 +1649,73 @@ mod tests {
             assert_eq!(all.older("b", kind), Some(page));
         }
         assert_eq!(all.older_asks("b"), Some(&other_asks));
+    }
+
+    /// Letting go of a list's older pages leaves its first page and reads on
+    /// from there, keeps whose chats the workers in the rows were, and never
+    /// happens while a page is on its way: that page would land right after
+    /// the first one, with the rows between missing.
+    #[test]
+    fn older_pages_let_go_leave_the_first_page_and_whose_chats_they_named() {
+        let page = |ids: std::ops::Range<usize>, more: &str| {
+            let work: Vec<_> = ids
+                .clone()
+                .map(|n| {
+                    serde_json::json!({
+                        "kind": "mason", "id": format!("m{n}"), "title": "A task",
+                        "status": "settled",
+                        "session": {
+                            "runner": "broca", "harness": "broca",
+                            "session": format!("ses_{n}")
+                        }
+                    })
+                })
+                .collect();
+            let asks: Vec<_> = ids
+                .map(|n| {
+                    serde_json::json!({
+                        "askId": format!("a{n}"), "question": "Which one?",
+                        "outcome": "answered", "answer": "This one", "closedAtMs": 1000 - n
+                    })
+                })
+                .collect();
+            let body = serde_json::json!({"result": {
+                "work": work, "closedAsks": asks, "statusHistory": [],
+                "workCursor": more, "asksCursor": more,
+            }});
+            details(body.to_string().as_bytes()).map_err(|reason| (reason, false))
+        };
+        let mut all = AgentDetails::default();
+        all.apply("a".into(), page(0..3, "first"));
+        assert_eq!(all.older_lists().count(), 0);
+        all.begin_more("a", None);
+        all.begin_asks_more("a");
+        for list in [List::Work, List::ClosedAsks] {
+            assert!(!all.let_go_older("a", list), "a page is on its way");
+        }
+        // One row both pages hold is listed once.
+        all.apply_more("a", None, page(2..6, "second"));
+        all.apply_asks_more("a", page(2..6, "second"));
+        assert_eq!((all.listed("a").len(), all.closed_asks("a").len()), (6, 6));
+        let lists: HashSet<_> = all.older_lists().collect();
+        assert_eq!(lists, [("a", List::Work), ("a", List::ClosedAsks)].into());
+
+        assert!(all.let_go_older("a", List::Work));
+        assert_eq!((all.listed("a").len(), all.closed_asks("a").len()), (3, 6));
+        assert!(all.let_go_older("a", List::ClosedAsks));
+        assert_eq!(all.closed_asks("a").len(), 3);
+        assert!(!all.let_go_older("a", List::ClosedAsks), "nothing is left");
+        assert_eq!(all.more_request("a", None).unwrap()["workCursor"], "first");
+        assert_eq!(all.asks_more_request("a").unwrap()["asksCursor"], "first");
+        let mut chats: Vec<_> = all.workers_let_go("a").map(|key| key.1.as_str()).collect();
+        chats.sort_unstable();
+        assert_eq!(chats, ["ses_3", "ses_4", "ses_5"]);
+
+        // Rows a newer first page pushes off are gone with the rest.
+        all.apply("a".into(), page(7..9, "newer"));
+        assert_eq!(all.listed("a").len(), 2);
+        all.forget_agent("a");
+        assert_eq!(all.workers_let_go("a").count(), 0);
     }
 
     /// A page of older work goes on from the first page's cursor, adds only

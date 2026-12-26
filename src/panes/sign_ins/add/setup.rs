@@ -59,7 +59,7 @@ fn form_of(s: &mut App, opening: u64) -> Option<&mut Form> {
 pub(super) fn may_open(vault: &Vault, entry: &Provider) -> bool {
     personal::Setup::of(entry) == Some(personal::Setup::Google)
         && !vault.unrecognised()
-        && vault.panel().is_none()
+        && !vault.sign_in_open()
 }
 
 /// The list's Continue on the catalog entry `id`, whose first sign-in
@@ -211,7 +211,7 @@ fn press(s: &mut App, drawn: Bound, tx: &mut Tx) {
     let state = &mut *s.panes.sign_ins;
     // What can be told before the values leave their fields is told here,
     // so the person doesn't type them again; the press checks it again.
-    let review = if state.vault.panel().is_some() {
+    let review = if state.vault.sign_in_open() {
         Err(ReviewRefusal::PanelOpen)
     } else if state.vault.personal_start_pending() {
         Err(ReviewRefusal::StartOutstanding)

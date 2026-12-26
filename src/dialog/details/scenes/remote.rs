@@ -135,7 +135,10 @@ pub(super) fn retire_instead(s: &mut App) {
 /// The details of Alba, held on Studio, read from there, its folders
 /// listed and its start checked there. Returns Alba's id and Studio as
 /// the details show it.
-pub(super) fn story(s: &mut App, approvals_set_up: bool) -> Option<(String, Holder)> {
+pub(in crate::dialog::details) fn story(
+    s: &mut App,
+    approvals_set_up: bool,
+) -> Option<(String, Holder)> {
     start(s, false, false);
     let id = away(s, HOLDER, true)?;
     rename(s, &id, NAME);

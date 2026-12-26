@@ -2,13 +2,13 @@
 //! The tests never open a session or send a message.
 use alfonso_core::wire::{
     decode,
-    quick_sessions::{Cursor, Row, decode_delete, decode_list, decode_open},
+    quick_sessions::{Activity, Cursor, Row, decode_delete, decode_list, decode_open},
 };
 use serde_json::Value;
 
 fn read(name: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/quick-sessions-v1.3")
+        .join("../../fixtures/quick-sessions-v1.4")
         .join(format!("{name}.json"));
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -36,7 +36,8 @@ fn open(name: &str, persona: &str) -> Row {
     );
     assert!(p["message"].get("parts").is_none());
     assert!(!row.computer.id.is_empty() && !row.computer.name.is_empty());
-    assert!(row.title.is_none() && row.created_at_ms > 0 && !row.folder.is_empty());
+    assert_eq!(row.title.as_deref(), Some("Hello"));
+    assert!(row.created_at_ms > 0 && !row.folder.is_empty());
     assert_ne!(row.id, row.session);
     row
 }
@@ -64,7 +65,19 @@ fn open_receipts_match_a_partial_project_list_and_a_delete_after_reconnect() {
         *chat.project_id.as_ref().unwrap()
     );
     let page = decode_list(&serde_json::to_vec(&f["reply"]).unwrap()).unwrap();
-    assert_eq!(page.sessions, [web, code]);
+    // A list says how each session runs too, which a receipt doesn't.
+    let runs = |receipt: Row, activity, at| Row {
+        activity: Some(activity),
+        last_activity_at_ms: Some(at),
+        ..receipt
+    };
+    assert_eq!(
+        page.sessions,
+        [
+            runs(web, Activity::Working, 1_800_000_090_000),
+            runs(code, Activity::Idle, 1_800_000_061_000),
+        ]
+    );
     assert!(page.dropped.is_empty());
     let Cursor::Next(cursor) = page.next_cursor else {
         panic!("expected a continuation cursor");
@@ -92,7 +105,7 @@ fn open_receipts_match_a_partial_project_list_and_a_delete_after_reconnect() {
     );
     assert_eq!(
         w["reconnect"],
-        serde_json::json!([{"version":3,"changed":[]},{"version":4,"deleted":[chat.id]}])
+        serde_json::json!([{"version":6,"changed":[]},{"version":7,"deleted":[chat.id]}])
     );
     let deletion = read("delete");
     assert_eq!(deletion["request"]["method"], "session.delete");
@@ -132,7 +145,12 @@ fn open_refusals_are_distinct_from_missing_replies() {
         "host_unavailable",
         "model_unavailable",
         "session_parts_unsupported",
+        "folder_not_found",
+        "folder_too_broad",
+        "folder_unavailable",
         "request_key_reused",
+        "persona_capability_unserved",
+        "persona_capability_unserved",
     ];
     assert_eq!(rows.len(), reasons.len());
     for (row, code) in rows.iter().zip(reasons) {
@@ -155,7 +173,7 @@ fn open_refusals_are_distinct_from_missing_replies() {
 fn stored_order_and_changed_availability_are_distinct() {
     let read = |name: &str| -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/session-personas-v1")
+            .join("../../fixtures/session-personas-v1.3")
             .join(format!("{name}.json"));
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     };

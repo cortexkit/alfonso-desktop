@@ -1,0 +1,298 @@
+{
+  "notes": [
+    {
+      "hours": 3,
+      "content": "Ask Ada about New Year’s Eve\n\nLast year the shop closed at two. If it does so again, the page has to stop taking pickup times after noon."
+    },
+    {
+      "hours": 21,
+      "content": "Midnight pickup, wrong day\n\nAn order for 00:00 shows under the day before on the week page, but under the right day on its own page.\n\n- Check whether the week page takes the day from the **order** or from the hour.\n- Look at the same order on the printed slip.\n- Then add a test with an order at midnight on a Sunday."
+    },
+    {
+      "hours": 52,
+      "content": "Darker green for a free hour"
+    },
+    {
+      "hours": 75,
+      "content": "Compare the two calendar tools in January\n\nBoth should have prices by then. The first one was free in August."
+    }
+  ],
+  "ask": {
+    "id": "ask_saturday",
+    "agent": "Clio",
+    "kind": "ask",
+    "at": 1792835400000,
+    "q": "How should the order page spread Saturday’s pickup times?",
+    "context": "Saturday is the only day when orders bunch up: on the last four, 61 of 94 asked for a time between nine and ten, and the kitchen hands out about twelve an hour. The picture shows the three ways side by side, and the document has the counts for each Saturday.",
+    "answer_photos": true,
+    "default": "Twelve orders an hour, all morning",
+    "options": [
+      {
+        "label": "Twelve orders an hour, all morning",
+        "rec": true
+      },
+      {
+        "label": "Twenty an hour until ten, then eight"
+      },
+      {
+        "label": "Cakes before nine, bread after"
+      }
+    ]
+  },
+  "attachments": [
+    {
+      "title": "saturday-three-ways.png",
+      "mime": "image/png",
+      "bytes": 214380,
+      "at": 1792835280000
+    },
+    {
+      "title": "saturday-orders.md",
+      "mime": "text/markdown",
+      "bytes": 6140,
+      "at": 1792835340000
+    }
+  ],
+  "thread": [
+    {
+      "who": "user",
+      "text": "Does a cake count as one order, or as more?",
+      "atMs": 1792840080000,
+      "deliveredMs": 1792840084000
+    },
+    {
+      "who": "agent",
+      "text": "A large cake counts as two, because it takes the kitchen about as long as two bread orders. A small one counts as one. The counts in the document already use that rule.",
+      "atMs": 1792840260000
+    }
+  ],
+  "card": {
+    "title": "Allow access to Printer Settings?",
+    "prompt": "Allow Milo to read and act inside Printer Settings?",
+    "target": "Printer Settings",
+    "facts": [
+      [
+        "Purpose",
+        "Set the paper to 80 mm and print a test slip"
+      ],
+      [
+        "Window",
+        "Slip printer"
+      ]
+    ]
+  },
+  "room": {
+    "id": "room-pickup-times",
+    "title": "Pickup times on the order page",
+    "members": [
+      "Clio",
+      "Stella",
+      "Milo",
+      "Mae",
+      "Colin"
+    ],
+    "posts": [
+      {
+        "who": "Clio",
+        "ago": 58,
+        "text": "The order page now spreads the pickup times over the whole morning. Before I print the list for the counter, I need one answer from each of you: what does the page still get wrong for your part?"
+      },
+      {
+        "who": "Stella",
+        "ago": 55,
+        "text": "Three things from the kitchen:\n\n- A large cake takes as long as two bread orders.\n- Nothing with cream before eight, because the cold shelf is full until then.\n- The last hour stays free for orders by phone."
+      },
+      {
+        "who": "Milo",
+        "ago": 51,
+        "text": "The slip printer cuts off names longer than 24 letters. Everything else prints well on the new paper."
+      },
+      {
+        "who": "Mae",
+        "ago": 47,
+        "text": "> Nothing with cream before eight\n\nThe page says that in English only. I can have it in Turkish and Polish by this afternoon."
+      },
+      {
+        "who": "Clio",
+        "ago": 44,
+        "text": "Please do. Stella, does the rule for large cakes also hold for the small ones, for four people?"
+      },
+      {
+        "who": "Stella",
+        "ago": 42,
+        "text": "No, a small cake counts as one.",
+        "reply_to": 5
+      },
+      {
+        "who": "Milo",
+        "ago": 36,
+        "text": "I put the printer’s test slip up for everyone: [Test slip on 80 mm paper](https://bakehouse.example/slips/test). The long name is on its third line."
+      },
+      {
+        "who": "Colin",
+        "ago": 31,
+        "text": "It opens on my phone, too. The third line runs into the price there, so the name has to give way earlier than 24 letters. Our walk list had the same trouble with long village names, and what helped was a second line for the name."
+      },
+      {
+        "who": "Milo",
+        "ago": 19,
+        "text": "Done. The name now goes on to a second line, and the price stays at the right edge. A slip gets one line longer at most.",
+        "reply_to": 8
+      },
+      {
+        "who": "Clio",
+        "ago": 12,
+        "text": "Then I have everything:\n\n1. A large cake counts as two orders, a small one as one.\n2. Cream starts at eight, in all three languages.\n3. The last hour belongs to the phone.\n\nAda gets the printed list tonight."
+      },
+      {
+        "who": "Stella",
+        "ago": 9,
+        "text": "Thank you. I’ll hang it next to the oven."
+      }
+    ]
+  },
+  "sign_ins": {
+    "opened": "claude",
+    "rows": [
+      {
+        "id": "claude",
+        "kind": "account",
+        "name": "Claude",
+        "category": "ai_models",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "identity": "ada@bakehouse.example",
+        "fusiform_provider_id": "anthropic",
+        "plan": {
+          "tier": "max_20x",
+          "name": "Max 20x",
+          "source": "detected"
+        },
+        "added_at_ms": 1773921600000
+      },
+      {
+        "id": "chatgpt",
+        "kind": "account",
+        "name": "ChatGPT",
+        "category": "ai_models",
+        "groups": [
+          "llm-provider"
+        ],
+        "identity": "ada@bakehouse.example",
+        "fusiform_provider_id": "openai",
+        "status": {
+          "state": "needs_sign_in"
+        },
+        "plan": {
+          "tier": "pro",
+          "name": "Pro",
+          "source": "operator"
+        },
+        "added_at_ms": 1780488000000
+      },
+      {
+        "id": "apikey:openai",
+        "kind": "api_key",
+        "name": "OpenAI",
+        "category": "ai_models",
+        "groups": [
+          "llm-provider"
+        ],
+        "label": "kitchen screen",
+        "fusiform_provider_id": "openai",
+        "added_at_ms": 1789560000000
+      },
+      {
+        "id": "apikey:brave",
+        "kind": "api_key",
+        "name": "Brave Search",
+        "category": "search",
+        "groups": [
+          "web-search"
+        ],
+        "added_at_ms": 1784548800000
+      },
+      {
+        "id": "apikey:exa",
+        "kind": "api_key",
+        "name": "Exa",
+        "category": "search",
+        "groups": [
+          "web-search"
+        ],
+        "added_at_ms": 1791374400000
+      },
+      {
+        "id": "gmail",
+        "kind": "account",
+        "name": "Gmail",
+        "category": "communication",
+        "identity": "orders@bakehouse.example",
+        "added_at_ms": 1787659200000
+      },
+      {
+        "id": "oauth:mcp:example",
+        "kind": "account",
+        "name": "MCP server",
+        "category": "connector",
+        "groups": [
+          "connector",
+          "mcp-native"
+        ],
+        "resource": "https://recipes.example/mcp",
+        "added_at_ms": 1792065600000
+      },
+      {
+        "id": "apikey:elevenlabs",
+        "kind": "api_key",
+        "name": "ElevenLabs",
+        "category": "ai_models",
+        "groups": [
+          "media-provider"
+        ],
+        "provider": "elevenlabs",
+        "added_at_ms": 1786449600000
+      }
+    ],
+    "connections": [
+      {
+        "connection_id": "brave",
+        "app_key": "brave_rest",
+        "owner": "direct",
+        "credential": "apikey:brave",
+        "state": "active"
+      },
+      {
+        "connection_id": "exa",
+        "app_key": "exa_rest",
+        "owner": "direct",
+        "credential": "apikey:exa",
+        "state": "active"
+      },
+      {
+        "connection_id": "recipes",
+        "app_key": "recipes",
+        "owner": "direct",
+        "credential": "oauth:mcp:example",
+        "state": "active",
+        "name": "Recipe Box",
+        "origin": "added",
+        "url": "https://recipes.example/mcp"
+      }
+    ],
+    "searches": [
+      [
+        "brave",
+        "apikey:brave",
+        214
+      ],
+      [
+        "exa",
+        "apikey:exa",
+        31
+      ]
+    ]
+  }
+}

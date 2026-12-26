@@ -231,8 +231,7 @@ fn the_install_keeps_its_own_result_and_the_receipt_lists_this_computer_alone() 
 /// its three releases.
 ///
 /// The computers are paired once the Install's result is open: pairing in
-/// a test replaces the sample's fleet behind the dialog, so the Catalog
-/// page behind it stops drawing, while the dialog itself goes on.
+/// a test replaces the sample's fleet behind the dialog.
 #[test]
 fn the_approval_reads_no_paired_list_again_and_its_receipt_names_no_paired_computer() {
     let here = Here::new(list(Vec::new()));
@@ -591,16 +590,16 @@ fn the_result_keeps_the_title_of_the_release_that_was_installed() {
     let (mut rt, _, _) = failing_here(SIZE);
     let mut heads = |version: &'static str| {
         rt.update(move |s, _| {
-            let listed = Shown::quiet(&mut s.data.cloud_catalog)
-                .packages
-                .as_mut()
-                .unwrap();
+            let listed = s.data.cloud_catalog.packages.as_mut().unwrap();
             let listed = listed.iter_mut().find(|one| one.name == PERSONA).unwrap();
             listed.title = Some("Tree Maps".into());
             listed.version = version.into();
         });
         settle(&mut rt, 2);
-        let elements = rt.elements();
+        // The package's side behind the dialog always draws the exact name
+        // under the title, so only what the dialog draws counts.
+        let mut elements = rt.elements();
+        elements.retain(|e| e.path.contains(&format!("/{}/", crate::dialog::SURFACE)));
         let shown = ["Tree Maps", PERSONA].map(|words| {
             elements
                 .iter()
@@ -668,31 +667,4 @@ fn a_failed_build_here_couldnt_update_until_a_read_without_it() {
         computer_rows(&rt)[1..],
         ["Office: Ready to use", "Workshop: Ready to use"]
     );
-}
-
-/// A picture of the Install's result with this computer's build failed,
-/// at 1280 by 800 points, written to `$UPDATE_FAILED_PICTURE_OUT`. Run by
-/// hand:
-///
-/// `UPDATE_FAILED_PICTURE_OUT=<folder> cargo test --bin alfonso-desktop -- \
-///  --ignored approving::results::picture_a_failed_build_here`
-#[test]
-#[ignore = "writes a picture; requires a headless graphics adapter"]
-fn picture_a_failed_build_here() {
-    let dir = std::path::PathBuf::from(
-        std::env::var_os("UPDATE_FAILED_PICTURE_OUT")
-            .expect("UPDATE_FAILED_PICTURE_OUT names a folder"),
-    );
-    std::fs::create_dir_all(&dir).unwrap();
-    let (mut rt, _, _) = failing_here(SIZE);
-    settle(&mut rt, 10);
-    let mut pictures = crate::screen_tests::gpu::Pictures::sized(SIZE.0 as u32, SIZE.1 as u32);
-    let rgba = pictures.capture(&mut rt);
-    rune::render::write_png(
-        &dir.join("update-failed-1280x800.png"),
-        SIZE.0 as u32,
-        SIZE.1 as u32,
-        &rgba,
-    )
-    .unwrap();
 }

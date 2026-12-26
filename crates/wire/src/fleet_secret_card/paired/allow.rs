@@ -151,9 +151,6 @@ pub struct Facts<'a> {
     pub registrations: &'a Rules,
     pub readiness: Option<&'a Readiness>,
     pub duration: Duration,
-    /// When an Allow pressed now would be issued
-    /// ([`Clock::issued_at`](crate::wire::consent::served_time::Clock::issued_at)).
-    pub issued_at_ms: i64,
     /// The window that owns the review and whose gate must spend the press.
     pub window: u64,
     /// The dialog opening that drew the review: a review drawn in one
@@ -252,7 +249,6 @@ pub fn awaiting(card: &Card, facts: &Facts<'_>, now_ms: i64) -> Result<Awaiting,
     let expires_at_ms = filing.deadline().ok_or(Refusal::Deadline)?;
     if expires_at_ms != fleet.item.decoded.request_expires_at_ms
         || !open_at(now_ms, created_at_ms, expires_at_ms)
-        || facts.issued_at_ms >= expires_at_ms
     {
         return Err(Refusal::Deadline);
     }
@@ -425,17 +421,16 @@ impl Review {
     /// the press and must hold the key before starting the computer check.
     /// A readying press or a repeated key is not an activation.
     ///
-    /// The filing's times are checked at `now_ms` on the paired computer's
-    /// clock; the envelope is issued at `issued_at_ms` on this one's.
+    /// `vault_now_ms` checks the filing's deadline and dates the envelope:
+    /// both are on the clock of the vault that will take the envelope.
     pub fn activate(
         self,
         current: Option<&Self>,
         attempt_free: bool,
-        now_ms: i64,
-        issued_at_ms: i64,
+        vault_now_ms: i64,
         spend: impl FnOnce(&Operation) -> bool,
     ) -> Result<Issued, ActivationError> {
-        let envelope = self.check(current, now_ms).and_then(|()| {
+        let envelope = self.check(current, vault_now_ms).and_then(|()| {
             if !attempt_free {
                 return Err(ActivationError::Held);
             }
@@ -443,7 +438,7 @@ impl Review {
                 &[(&self.statement.request_id, &self.statement.statement_b64url)],
                 self.duration,
                 &self.ready.registration.approval_key_fingerprint,
-                issued_at_ms,
+                vault_now_ms,
             )
             .map_err(ActivationError::Review)
         });

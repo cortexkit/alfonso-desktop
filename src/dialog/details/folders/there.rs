@@ -23,22 +23,17 @@ use rune::{El, GrowthSpec, Tx, col, row};
 use subc_client_rs::CallOptions;
 
 use super::super::remote::{self, Subject};
+use super::super::window::cards::{card, listed as listed_card};
 use super::super::{Call, Opened, Reading, browse, draw, opened, opened_mut, send};
-use super::{Press, RemoveButton, folder_row, remove_key};
+use super::{LONG_ROW, Press, RemoveButton, folder_card, long_folder, remove_key, said};
 use crate::dialog::Weight;
 use crate::shown::{Shown, ShownBy};
 use crate::source::agent_dialogs::details::FolderAsk;
 use crate::source::agent_dialogs::details::change::{Change, Changed, Destination, Proof};
 use crate::state::{App, InWindow, WindowId};
-use crate::ui::scale::{S8, S12, S16};
 
 /// Check again under a list, or a starting folder, that couldn't be read.
 const AGAIN: &str = "details-folder-again";
-/// How far the dialog's rows stand in from its sides, as this computer's
-/// own Folders row does.
-const ROW_INSET: f32 = 20.;
-/// The height of each row of a long list, as on this computer's own.
-const LONG_ROW: f32 = 40.;
 
 /// Whether the Folders row shows the holder's folders: for an Alfonso a
 /// paired computer holds, unless that computer leaves folder changes out,
@@ -514,52 +509,23 @@ pub(crate) fn resolve_request(s: &App, which: WindowId) -> Option<u64> {
     opened(s, which)?.folders.resolve_request()
 }
 
-/// The row of the holder's folders.
-pub(in crate::dialog::details) fn section(s: &InWindow, opened: &Opened, tab: i32) -> El {
-    let p = &s.palette;
-    let base = || {
-        row()
-            .key("details-folders-row")
-            .w_full()
-            .min_w(0.)
-            .gap(S16)
-            .px(ROW_INSET)
-            .py(S12)
-            .child(draw::caption(s, rules::LABEL))
-    };
-    let again = Again::of(s, opened).map(|again| {
-        let enabled = again.enabled(s, opened);
-        draw::button(
-            s,
-            AGAIN,
-            alfonso_core::panes::details_dialog::CHECK_AGAIN,
-            Weight::Plain,
-            enabled,
-            check_again,
-        )
-        .control
-        .tab_index(tab)
-    });
-    let placeholder = |notice, again: Option<El>| {
-        base().child(
-            col()
-                .min_w(0.)
-                .grow(1.)
-                .shrink()
-                .gap(S8)
-                .child(draw::wrap(notice, 12., p.ink_3))
-                .children(again.map(|again| row().child(again))),
-        )
-    };
+/// The holder's folders as far as they are known.
+struct Known<'a> {
+    name: &'a str,
+    roots: &'a [String],
+    check: StartCheck,
+}
+
+/// What stands in for the folders while they aren't known, and whether that
+/// comes with Check again.
+fn known<'a>(s: &App, opened: &'a Opened) -> Result<Known<'a>, (&'static str, bool)> {
     let Some(project) = project(s, opened) else {
-        return placeholder(
-            if opened.original.project_id.is_none() {
-                rules::NO_PROJECT
-            } else {
-                rules::FAILED
-            },
-            None,
-        );
+        let notice = if opened.original.project_id.is_none() {
+            rules::NO_PROJECT
+        } else {
+            rules::FAILED
+        };
+        return Err((notice, false));
     };
     let folders = &opened.folders;
     let listed = folders
@@ -567,46 +533,45 @@ pub(in crate::dialog::details) fn section(s: &InWindow, opened: &Opened, tab: i3
         .then(|| folders.project(project))
         .flatten();
     let Some(listed) = listed else {
-        return match folders.listing {
-            Reading::Failed if folders.listed_there() => placeholder(rules::FAILED, again),
-            Reading::Read(_) if folders.listed_there() => placeholder(rules::FAILED, again),
-            _ => placeholder(rules::READING, None),
-        };
+        return Err(match folders.listing {
+            Reading::Failed | Reading::Read(_) if folders.listed_there() => (rules::FAILED, true),
+            _ => (rules::READING, false),
+        });
     };
-    let Some((roots, check)) = check(s, opened) else {
-        return placeholder(rules::FAILED, again);
-    };
-    let mut list = col().min_w(0.).grow(1.).shrink().gap(S8);
-    if roots.is_empty() {
-        list = list.child(draw::wrap(rules::EMPTY, 12., p.ink_3));
-    }
-    let drawn = remote::review(s, s.id());
-    // A press looks up one path. A draw already has the rows in order and
-    // needn't search the list again for each one.
-    let enabled: Vec<bool> = check
-        .rows(roots)
-        .map(|folder| {
-            control_of(s, opened, folder.path, folder.can_remove())
-                == Some(Control::Button { enabled: true })
-        })
-        .collect();
-    list = if roots.len() > 8 {
-        list.child(folder_list(
-            roots,
-            check.clone(),
-            enabled,
-            &listed.name,
-            drawn,
-            tab,
-        ))
-    } else {
-        list.children(check.rows(roots).enumerate().map(|(index, folder)| {
-            let remove = remove_button(&folder, enabled[index], drawn.clone());
-            folder_row(s, folder, &listed.name, remove, tab)
-        }))
-    };
+    let (roots, check) = check(s, opened).ok_or((rules::FAILED, true))?;
+    Ok(Known {
+        name: &listed.name,
+        roots,
+        check,
+    })
+}
+
+pub(in crate::dialog::details) fn count(s: &App, opened: &Opened) -> Option<usize> {
+    known(s, opened).ok().map(|known| known.roots.len())
+}
+
+/// Check again, while the row offers it.
+fn again_control(s: &App, opened: &Opened, tab: i32) -> Option<El> {
+    let again = Again::of(s, opened)?;
+    Some(
+        draw::button(
+            s,
+            AGAIN,
+            alfonso_core::panes::details_dialog::CHECK_AGAIN,
+            Weight::Plain,
+            again.enabled(s, opened),
+            check_again,
+        )
+        .control
+        .tab_index(tab),
+    )
+}
+
+/// Add folder…, once the holder's folders are known.
+pub(in crate::dialog::details) fn add_control(s: &App, opened: &Opened, tab: i32) -> Option<El> {
+    known(s, opened).ok()?;
     let can_open = browse::opener(s, opened) == Some(Control::Button { enabled: true });
-    let mut add = draw::button(
+    let add = draw::button(
         s,
         browse::OPEN,
         there::ADD,
@@ -616,20 +581,79 @@ pub(in crate::dialog::details) fn section(s: &InWindow, opened: &Opened, tab: i3
     )
     .control
     .tab_index(tab);
-    if let Some(why) = browse::why_not(s, opened) {
-        add = add.description(why);
-    }
-    list = list.child(row().child(add));
+    Some(match browse::why_not(s, opened) {
+        Some(why) => add.description(why),
+        None => add,
+    })
+}
+
+/// Whether Remove can act on each of the listed folders, in their order. A
+/// press looks up one path; a draw already has the rows and needn't search
+/// the list again for each.
+fn removable(s: &App, opened: &Opened, known: &Known<'_>) -> Vec<bool> {
+    known
+        .check
+        .rows(known.roots)
+        .map(|folder| {
+            control_of(s, opened, folder.path, folder.can_remove())
+                == Some(Control::Button { enabled: true })
+        })
+        .collect()
+}
+
+/// What the last removal or addition came to, and that the starting folder
+/// couldn't be verified.
+fn notices(s: &App, opened: &Opened, check: &StartCheck) -> Vec<El> {
+    let p = &s.palette;
+    let folders = &opened.folders;
     let notice = folders.notice().map(|notice| {
         let ink = if folders.refused() { p.danger } else { p.ink_3 };
         draw::wrap(notice, 12., ink).key("details-folder-notice")
     });
-    list = list.children(notice);
-    if folders.refresh().is_none() && check == StartCheck::Unverified {
-        list = list.child(draw::wrap(there::UNVERIFIED, 12., p.ink_3).key("details-folder-start"));
-    }
-    list = list.children(again.map(|again| row().child(again)));
-    base().child(list)
+    let start = (folders.refresh().is_none() && *check == StartCheck::Unverified)
+        .then(|| draw::wrap(there::UNVERIFIED, 12., p.ink_3).key("details-folder-start"));
+    notice.into_iter().chain(start).collect()
+}
+
+/// The cards of the Folders page for an Alfonso a paired computer holds.
+pub(in crate::dialog::details) fn cards(s: &InWindow, opened: &Opened, tab: i32) -> Vec<El> {
+    let again = again_control(s, opened, tab);
+    let known = match known(s, opened) {
+        Ok(known) => known,
+        Err((notice, checks)) => return vec![said(s, notice, again.filter(|_| checks))],
+    };
+    let drawn = remote::review(s, s.id());
+    let enabled = removable(s, opened, &known);
+    let list = if known.roots.is_empty() {
+        said(s, rules::EMPTY, None)
+    } else if known.roots.len() > 8 {
+        card(s).key("details-folders-row").child(folder_list(
+            known.roots,
+            known.check.clone(),
+            enabled,
+            known.name,
+            drawn,
+            tab,
+        ))
+    } else {
+        listed_card(
+            s,
+            known
+                .check
+                .rows(known.roots)
+                .enumerate()
+                .map(|(index, folder)| {
+                    let remove = remove_button(&folder, enabled[index], drawn.clone());
+                    folder_card(s, folder, known.name, remove, tab)
+                }),
+        )
+        .key("details-folders-row")
+    };
+    [list]
+        .into_iter()
+        .chain(notices(s, opened, &known.check))
+        .chain(again.map(|again| row().child(again)))
+        .collect()
 }
 
 /// Remove on a row that draws one: every row but the start's.
@@ -679,7 +703,7 @@ fn folder_list(
                     .w_full()
                     .h(LONG_ROW)
                     .center_y()
-                    .child(folder_row(s, folder, &name, remove, tab))
+                    .child(long_folder(s, folder, &name, remove, tab))
             },
         )
 }

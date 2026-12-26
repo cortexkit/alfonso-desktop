@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::items::{Does, Item};
 use super::super::levels::View;
-use super::super::ring::{Offers, Picked, Stops};
-use super::super::rows::{Change, ChangeSet, Held, Row, Steps, ViewChange, What};
+use super::super::ring::{Offers, Picked, Ring, Stops};
+use super::super::rows::{Change, ChangeSet, List, Parts, Row, Steps, ViewChange, What};
 use super::PaneChat;
 use super::shared::Shared;
 
@@ -82,12 +82,39 @@ impl PaneChat {
             }
         }
         self.taken = chat.number();
-        self.make_rows();
+        let parts = self.parts.clone();
+        self.make_rows(&parts.get());
+    }
+
+    /// Lets its rows go. What the person opened and the place they read at stay,
+    /// so that the rows are the same when the pane is shown again and makes them
+    /// anew.
+    pub(crate) fn rest(&mut self) {
+        let mut chosen = self.chosen().clone();
+        chosen.retain(|key, _| !self.forgotten.contains(key));
+        self.anew = Some(chosen);
+        self.forgotten.clear();
+        if let Some(listed) = &mut self.listed
+            && let Some(place) = &mut listed.place
+            && let Some(at) = self.list.named(&place.row)
+            && let Some(held) = self.list.get(at)
+        {
+            // A row can have the name of one it once went on for. The next list
+            // knows nothing of that one.
+            place.row = held.row.key.to_string();
+        }
+        self.view = Steps::new(self.settings.clone());
+        self.list = List::default();
+        self.sendable.clear();
+        self.stops_before = None;
+        self.ring = Ring::default();
+        self.taken = 0;
+        self.look = next_look();
     }
 
     /// Brings the rows to the pane's settings, its choices and whether the
     /// Alfonso works, the chat itself being what it was.
-    pub(super) fn make_rows(&mut self) {
+    pub(super) fn make_rows(&mut self, parts: &Parts) {
         if !self.settled {
             self.look = next_look();
         }
@@ -95,12 +122,9 @@ impl PaneChat {
         if let Some(chosen) = self.anew.take() {
             self.hold_ring();
             let mut view = Steps::new(self.settings.clone());
-            {
-                let parts = self.parts.get();
-                view.set(&parts, ViewChange::Working(self.live));
-                for (key, open) in chosen {
-                    view.set(&parts, ViewChange::Opened { key, open });
-                }
+            view.set(parts, ViewChange::Working(self.live));
+            for (key, open) in chosen {
+                view.set(parts, ViewChange::Opened { key, open });
             }
             self.view = view;
             self.works = self.live;
@@ -114,10 +138,10 @@ impl PaneChat {
                 .collect();
         } else {
             if !forgotten.is_empty() {
-                self.change(ViewChange::Forgotten(forgotten));
+                self.change(ViewChange::Forgotten(forgotten), parts);
             }
             if !self.settled {
-                self.change(ViewChange::Level(self.settings.clone()));
+                self.change(ViewChange::Level(self.settings.clone()), parts);
             }
             if self.works != self.live {
                 self.works = self.live;
@@ -125,11 +149,11 @@ impl PaneChat {
                 // the chat's end, and the rows make room for it as for any
                 // other row that arrives there.
                 self.arrivals += 1;
-                self.change(ViewChange::Working(self.live));
+                self.change(ViewChange::Working(self.live), parts);
             }
         }
         self.settled = true;
-        // Its stop is looked for once everything is as it should be.
+        // The ring's stop is looked for only now, with all changes made.
         let before = self.stops_before.take();
         self.follow_ring(before);
     }
@@ -137,15 +161,12 @@ impl PaneChat {
     /// Changes what the pane shows of the chat. The ring follows with
     /// [`Self::make_rows`]: of several changes, one can take its stop away
     /// that the next one brings back.
-    pub(super) fn change(&mut self, change: ViewChange) {
-        let changes = {
-            let parts = self.parts.get();
-            self.view.set(&parts, change)
-        };
+    pub(super) fn change(&mut self, change: ViewChange, parts: &Parts) {
+        let changes = self.view.set(parts, change);
         self.apply(changes);
     }
 
-    fn apply(&mut self, changes: ChangeSet) {
+    pub(super) fn apply(&mut self, changes: ChangeSet) {
         if changes.is_empty() {
             return;
         }
@@ -185,18 +206,6 @@ impl PaneChat {
             What::Item(item) => Some(item.id()),
             _ => None,
         }
-    }
-
-    /// The rows in sight, each block of calls whole, as the list last
-    /// reported them.
-    pub(super) fn blocks_in_sight(&self) -> &[Held] {
-        let rows = self.list.rows();
-        let end = self.seen.end.min(rows.len());
-        let start = self.seen.start.min(end);
-        if start == end {
-            return &[];
-        }
-        &rows[self.list.block_start(start)..self.list.block_end(end - 1)]
     }
 
     /// Whether the picked stop may be gone after `changes`: its row goes, or

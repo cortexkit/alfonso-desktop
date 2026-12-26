@@ -169,7 +169,7 @@ impl Progress {
                     Kind::Restore => (
                         format!("{name} is back"),
                         Some(format!(
-                            "{name} runs on {computer} again. Its long history is being summarised again, which takes a few minutes."
+                            "{name} runs on {computer} again. Its long history is being summarized again, which takes a few minutes."
                         )),
                     ),
                 };

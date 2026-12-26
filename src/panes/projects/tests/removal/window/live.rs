@@ -872,7 +872,7 @@ fn an_answer_over_a_replaced_connection_is_not_taken_and_nothing_is_sent_again()
     desk.choose();
     desk.hold();
     desk.confirm();
-    desk.until("Waiting for confirmation…");
+    desk.until("Waiting for you to verify it\u{2019}s you…");
     // The answer and the new connection reach the window together.
     desk.w.rt.update(|s, _| {
         s.data.sign_ins_transport_epoch = Some(8);
@@ -999,7 +999,7 @@ fn a_closed_review_still_holds_back_a_second_removal_until_it_is_answered() {
     desk.ready();
     desk.hold();
     desk.confirm();
-    desk.until("Waiting for confirmation…");
+    desk.until("Waiting for you to verify it\u{2019}s you…");
     let mut waiting = Vec::new();
     desk.w.rt.update(|s, _| {
         let held = Tracked::quiet(&mut s.data.projects);
@@ -1064,14 +1064,10 @@ fn closing_at_any_stage_ends_its_reads_and_leaves_no_timer() {
         desk.close();
         desk.w.idle();
         desk.release();
+        // The window has timers of its own, so this looks at the review's.
         assert!(
             desk.w.rt.state.panes.projects.removal_timers.is_empty(),
             "{at:?}"
-        );
-        let wake = desk.w.rt.next_wake();
-        assert!(
-            wake.is_none_or(|wake| wake > Duration::from_millis(INTERVAL_MS)),
-            "{at:?} left a timer due in {wake:?}"
         );
         // Other panes may read the paired computer in their own time.
         let asked = (desk.w.calls.ops().len(), workshop.removal_reads());

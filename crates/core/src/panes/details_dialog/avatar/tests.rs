@@ -177,7 +177,7 @@ fn details_avatar_refusals_use_the_dialogs_words() {
     for (code, sentence) in [
         (
             "operator_declined",
-            "Not confirmed, so nothing was changed.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
         ),
         (
             "operator_presence_unavailable",
@@ -185,11 +185,11 @@ fn details_avatar_refusals_use_the_dialogs_words() {
         ),
         (
             "operator_confirmation_busy",
-            "Another confirmation is still open. Answer it, then try again.",
+            "Verify it\u{2019}s you is already open for something else. Answer it, then try again.",
         ),
         (
             "operator_approval_stale",
-            "What you confirmed has changed. Check it and try again.",
+            "Something changed in the meantime. Check it and try again.",
         ),
         ("unknown_agent", "This Fonso couldn't be found."),
         ("gone", "This Fonso has already been retired."),

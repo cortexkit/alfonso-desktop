@@ -55,12 +55,13 @@ fn b64(value: &Value) -> Vec<u8> {
 /// One card of the recordings of the one-signature answer, by its file's name.
 fn sample(card: &str) -> Value {
     let text = match card {
-        "two-records" => fixture!("grant-card-batch-v2/two-records.json"),
-        "six-records" => fixture!("grant-card-batch-v2/six-records.json"),
-        "signing-input" => fixture!("grant-card-batch-v2/signing-input.json"),
-        "rsa-answer" => fixture!("grant-card-batch-v2/rsa-answer.json"),
-        "refusals" => fixture!("grant-card-batch-v2/refusals.json"),
-        _ => fixture!("grant-card-batch-v2/both-forms.json"),
+        "two-records" => fixture!("grant-card-batch-v2.3-pretag/two-records.json"),
+        "six-records" => fixture!("grant-card-batch-v2.3-pretag/six-records.json"),
+        "plugins" => fixture!("grant-card-batch-v2.3-pretag/plugins.json"),
+        "signing-input" => fixture!("grant-card-batch-v2.3-pretag/signing-input.json"),
+        "rsa-answer" => fixture!("grant-card-batch-v2.3-pretag/rsa-answer.json"),
+        "refusals" => fixture!("grant-card-batch-v2.3-pretag/refusals.json"),
+        _ => unreachable!("no recording {card}"),
     };
     serde_json::from_str(text).unwrap()
 }
@@ -120,6 +121,61 @@ fn the_recorded_cards_give_the_recorded_text_and_answer_on_every_device() {
         );
     }
     assert_eq!(checked, 7);
+}
+
+/// Service Connections' own card, which asks to keep what two Fonsos may do
+/// with plugins. The recordings hold no text to sign for it, but a recorded
+/// signature only counts when this app makes the very text it was made over.
+#[test]
+fn the_recorded_card_to_keep_plugins_takes_the_recorded_answers() {
+    let keys = &sample("signing-input")["two-records"];
+    let book = sample("plugins");
+    let served = |list: &Value| list["reply"]["records"][0].clone();
+    let again = &book["filed_again"];
+    let known = "an_app_that_knows_the_card";
+    let cards = [
+        (book["get"]["reply"].clone(), &book["approve"], 0),
+        (served(&again["list_pending"]), &again["answer"], 60_000),
+    ];
+    assert_eq!(
+        canonical(&served(&book["list_pending"][known])),
+        canonical(&cards[0].0)
+    );
+    let mut checked = 0;
+    for (card, answers, later) in cards {
+        let at = card["createdAtMs"].as_i64().unwrap() + 1_000;
+        assert_eq!(at, 1_800_000_061_000 + later);
+        let answers: Vec<(&str, &Value)> = match answers.get("params") {
+            Some(_) => vec![("paired-phone", answers)],
+            None => (answers.as_object().unwrap().iter())
+                .map(|(device, one)| (device.as_str(), &one["answer"]))
+                .collect(),
+        };
+        for (device, answer) in answers {
+            let mut fixture = as_served(card.clone());
+            fixture.register_key(recorded_key(&keys[device]));
+            let current = fixture.at(at, &Utc);
+            let mut rules = Rules::default();
+            let opening = rules.open(&current, OWNER, &fixture.id).unwrap();
+            let recorded = &answer["params"]["grantListSignature"]["signature_b64url"];
+            let result = keep_at(&mut rules, &current, &opening)
+                .run(&TestSigner(|_: SigningInput<'_>| Ok(b64(recorded))));
+            let request = rules
+                .signing_finished(&current, result)
+                .unwrap_or_else(|refusal| panic!("{device}: {refusal:?}"));
+            assert_eq!(canonical(request.params()), canonical(&answer["params"]));
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 4);
+    let fixture = as_served(book["get"]["reply"].clone());
+    let current = fixture.at(1_800_000_061_000, &Utc);
+    let mut rules = Rules::default();
+    let opening = rules.open(&current, OWNER, &fixture.id).unwrap();
+    assert_eq!(
+        canonical(&declined(&mut rules, &current, &opening)),
+        canonical(&book["decline"]["answer"]["params"])
+    );
 }
 
 /// None of the answers the service refused, nor the older one with a

@@ -11,18 +11,20 @@
 //! computer and id, never by its place in the list.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use alfonso_core::panes::quick_sessions::{OwnerKey, RowKey, ScopeStatus};
 use alfonso_core::wire::Link;
+use alfonso_core::wire::quick_sessions::Activity;
 use rune::{Align, El, GrowthSpec, Key, KeyEvent, Mods, Orientation, Tx, col, el, row, text};
 
 use super::quick_form::NO_PROJECT;
 use crate::icons;
 use crate::shown::{Shown, ShownBy};
+use crate::source::quick_sessions::activity::{self, Input};
 use crate::source::quick_sessions::chats::UNTITLED;
 use crate::source::quick_sessions::{Line, Rail, Sort};
 use crate::state::{App, InWindow, Which, WindowId};
@@ -130,10 +132,23 @@ pub(crate) enum Item {
 
 /// The list's lines for `rows`, which come newest first, in the order
 /// `sort` draws them.
-pub(crate) fn items(rows: &[Line], sort: Sort) -> Vec<Item> {
+pub(crate) fn items(rows: &[Line], sort: Sort, order: &[RowKey]) -> Vec<Item> {
+    let ranks: BTreeMap<_, _> = order
+        .iter()
+        .enumerate()
+        .map(|(rank, key)| (key, rank))
+        .collect();
+    let reorder = |mut indexes: Vec<usize>| {
+        indexes.sort_by_key(|&index| ranks.get(&rows[index].key).copied().unwrap_or(index));
+        indexes
+    };
     match sort {
         Sort::MostRecent => std::iter::once(Item::Heading(RECENT.to_owned()))
-            .chain((0..rows.len()).map(Item::Row))
+            .chain(
+                reorder((0..rows.len()).collect())
+                    .into_iter()
+                    .map(Item::Row),
+            )
             .collect(),
         Sort::Folder => {
             let mut items = Vec::new();
@@ -148,7 +163,7 @@ pub(crate) fn items(rows: &[Line], sort: Sort) -> Vec<Item> {
                 } else if !group.folder.is_empty() {
                     items.push(Item::Heading(base_name(group.folder).to_uppercase()));
                 }
-                items.extend(group.rows.into_iter().map(Item::Row));
+                items.extend(reorder(group.rows).into_iter().map(Item::Row));
             }
             items
         }
@@ -229,6 +244,12 @@ pub(crate) fn list(s: &InWindow) -> El {
     let number = s.windows.number(window);
     let rail = ShownBy::of(&s.data.quick_session_rails, &number).get(&number);
     let choice = &*s.window().quick_sessions;
+    let order = Rc::new(rail.map_or_else(Vec::new, |rail| {
+        activity::order(&rail.rows, &choice.activity_hold)
+    }));
+    let pointer_order = order.clone();
+    let keyboard_order = order.clone();
+    let scrolled = choice.activity_scrolled.clone();
     let frame = col()
         .key(LIST)
         .role("listbox")
@@ -241,7 +262,32 @@ pub(crate) fn list(s: &InWindow) -> El {
         .pt(S4)
         .pb(S8)
         .px(S8)
-        .on_focus_within_change(crate::rail::split::alfonso_keyboard);
+        .on_scroll_offset(move |at| scrolled.set(at.offset[1] > 0.))
+        .on_hover_change(move |s: &mut App, on, tx| {
+            if let Some(window) = s.windows.live_mut(window)
+                && activity::input(
+                    &mut window.quick_sessions,
+                    Input::Pointer,
+                    on,
+                    &pointer_order,
+                )
+            {
+                tx.instant();
+            }
+        })
+        .on_focus_within_change(move |s: &mut App, on, tx| {
+            crate::rail::split::alfonso_keyboard(s, on, tx);
+            if let Some(window) = s.windows.live_mut(window)
+                && activity::input(
+                    &mut window.quick_sessions,
+                    Input::Keyboard,
+                    on,
+                    &keyboard_order,
+                )
+            {
+                tx.instant();
+            }
+        });
     let words = match shows(rail, &s.data.link) {
         Shows::Rows => None,
         Shows::Loading(words) => Some(words),
@@ -267,7 +313,13 @@ pub(crate) fn list(s: &InWindow) -> El {
         return frame;
     };
     let rows = rail.rows.clone();
-    let items = Rc::new(items(&rows, choice.sort));
+    let items = Rc::new(items(&rows, choice.sort, &order));
+    let fresh: BTreeSet<_> = rail
+        .owners
+        .iter()
+        .filter(|(_, held)| held.bound && held.status == Some(ScopeStatus::Complete))
+        .map(|(owner, _)| owner.clone())
+        .collect();
     let selection = choice.selection.clone();
     // The rows in the order the arrows step through them.
     let order: Rc<Vec<RowKey>> = Rc::new(
@@ -282,11 +334,14 @@ pub(crate) fn list(s: &InWindow) -> El {
     let mut version = DefaultHasher::new();
     (
         Arc::as_ptr(&rows) as usize,
+        // The rows name their computers, which a rename changes.
+        s.data.computer_names_stamp(),
         choice.sort == Sort::Folder,
         &selection,
         s.model.now,
     )
         .hash(&mut version);
+    (&order, &fresh).hash(&mut version);
     let keys = items.clone();
     let key_rows = rows.clone();
     let built = Drawn {
@@ -294,28 +349,35 @@ pub(crate) fn list(s: &InWindow) -> El {
         rows,
         items: items.clone(),
         selection,
+        fresh,
+    };
+    let stack = col()
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            items.len(),
+            ROW_HEIGHT + S2,
+            move |_: &App, at| match keys.get(at) {
+                Some(Item::Row(row)) => Cow::Owned(slot_key(&key_rows[*row].key)),
+                Some(Item::Heading(_)) => Cow::Owned(format!("{LIST}-heading-{at}")),
+                None => Cow::Borrowed(""),
+            },
+            move |s: &App, at| built.item(&InWindow::new(s, built.window), at),
+        )
+        .virtual_rows_version(version.finish());
+    // At the start the viewport shows whichever session now comes first.
+    // Farther down, a session key holds the reading place across a reorder.
+    let stack = if !choice.activity_scrolled.get() {
+        stack.no_scroll_anchor()
+    } else {
+        stack
     };
     frame
         .scroll(rune::ScrollSpec::default())
         // The list fades into the ground at an edge with more beyond it.
         .scroll_edge_fade(18.)
         .on_key(move |_: &mut App, ev: &KeyEvent, tx: &mut Tx| arrows(&order, ev, tx))
-        .child(
-            col()
-                .w_full()
-                .growth(GrowthSpec::default())
-                .virtual_rows(
-                    items.len(),
-                    ROW_HEIGHT + S2,
-                    move |_: &App, at| match keys.get(at) {
-                        Some(Item::Row(row)) => Cow::Owned(slot_key(&key_rows[*row].key)),
-                        Some(Item::Heading(_)) => Cow::Owned(format!("{LIST}-heading-{at}")),
-                        None => Cow::Borrowed(""),
-                    },
-                    move |s: &App, at| built.item(&InWindow::new(s, built.window), at),
-                )
-                .virtual_rows_version(version.finish()),
-        )
+        .child(stack)
 }
 
 /// What every line of one list is built from, kept by the list for the
@@ -325,15 +387,26 @@ struct Drawn {
     rows: Arc<Vec<Line>>,
     items: Rc<Vec<Item>>,
     selection: Option<RowKey>,
+    /// The computers whose list was read whole and is still followed. Only
+    /// their sessions are known to be working.
+    fresh: BTreeSet<OwnerKey>,
 }
 
 impl Drawn {
     fn item(&self, s: &InWindow, at: usize) -> El {
         match self.items.get(at) {
-            Some(Item::Heading(words)) => heading(s, words, at == 0),
+            Some(Item::Heading(words)) => {
+                // Keep a session, not a heading, at the viewport edge.
+                heading(s, words, at == 0).no_scroll_anchor()
+            }
             Some(Item::Row(row)) => {
                 let line = &self.rows[*row];
-                session(s, line, self.selection.as_ref() == Some(&line.key))
+                session(
+                    s,
+                    line,
+                    self.selection.as_ref() == Some(&line.key),
+                    self.fresh.contains(&line.key.owner),
+                )
             }
             None => el(),
         }
@@ -359,16 +432,11 @@ fn heading(s: &InWindow, words: &str, first: bool) -> El {
 
 /// The words under an untitled session's row: its folder's name and when it
 /// started, after its computer's name when it runs on a paired one. The
-/// computer the app runs on goes without saying. A paired computer that gave
-/// only its id for a name is named as the person knows it.
+/// computer the app runs on goes without saying.
 fn under_untitled(s: &InWindow, line: &Line) -> String {
     let started = i64::try_from(line.created_at_ms).unwrap_or(i64::MAX);
     let computer = (!line.here).then(|| {
-        crate::source::reach::shown_computer_name(Some(&line.computer), line.key.owner.as_str())
-            .map_or_else(
-                || crate::source::quick_sessions::forms::computer_label(s, &line.key.owner),
-                str::to_owned,
-            )
+        crate::source::quick_sessions::forms::owner_called(s, &line.key.owner, &line.computer)
     });
     let folder = (!line.folder.is_empty()).then(|| base_name(&line.folder).to_owned());
     computer
@@ -383,7 +451,7 @@ fn under_untitled(s: &InWindow, line: &Line) -> String {
 /// with no title, [`under_untitled`]. A session without a project has No
 /// project there, with no folder's icon. The selected row has the sheet
 /// behind it and a bar in the accent at the rail's edge.
-fn session(s: &InWindow, line: &Line, on: bool) -> El {
+fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
     #[cfg(test)]
     counts::built_row();
     let p = &s.palette;
@@ -405,12 +473,35 @@ fn session(s: &InWindow, line: &Line, on: bool) -> El {
         ),
         None => {
             let under = under_untitled(s, line);
-            let spoken = format!("{UNTITLED}, {under}");
+            let spoken = format!("{UNTITLED}, {}", ui::computer_spoken(s, &under));
             (UNTITLED.to_owned(), under, spoken)
         }
     };
-    let started = i64::try_from(line.created_at_ms).unwrap_or(i64::MAX);
-    let age = alfonso_core::model::ago(s.model.now, started);
+    let age_from = line.last_activity_at_ms.unwrap_or(line.created_at_ms);
+    let age = alfonso_core::model::ago(s.model.now, i64::try_from(age_from).unwrap_or(i64::MAX));
+    let working = fresh && line.activity == Some(Activity::Working);
+    let age = label(age, LINE_SIZE, ui::REGULAR, p.ink_3);
+    // The text still sizes its slot when covered by the ring, without painting
+    // or being spoken. The slot is never narrower than the ring.
+    let trailing = row()
+        .min_w(LINE_SIZE)
+        .child(row().grow(1.0))
+        .child(if working {
+            age.opacity(0.).a11y_hidden()
+        } else {
+            age
+        })
+        .children(working.then(|| {
+            row()
+                .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .center_y()
+                .child(row().grow(1.))
+                .child(
+                    crate::chat::draw::working_ring(s, LINE_SIZE)
+                        .key("working-ring")
+                        .a11y_hidden(),
+                )
+        }));
     let key = line.key.clone();
     let enter = line.key.clone();
     // The bar is always there, clear unless the row is selected, and it is
@@ -442,7 +533,7 @@ fn session(s: &InWindow, line: &Line, on: bool) -> El {
             .shrink()
             .truncate(),
         )
-        .child(label(age, LINE_SIZE, ui::REGULAR, p.ink_3));
+        .child(trailing);
     let second = row()
         .mt(UNDER_TITLE)
         .h(UNDER_HEIGHT)
@@ -450,19 +541,20 @@ fn session(s: &InWindow, line: &Line, on: bool) -> El {
         .min_w(0.)
         .center_y()
         .children((!line.own_folder).then(|| icon(&icons::FOLDER, 10., p.ink_3)))
-        .child(
-            label(under, LINE_SIZE, ui::REGULAR, p.ink_3)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        );
+        .child(ui::computer_name(s, &under, |part| {
+            label(part, LINE_SIZE, ui::REGULAR, p.ink_3)
+        }));
     // The row has the folder's name; its whole path is shown when the pointer
     // rests on it. A folder made for the session alone has an id for a name.
     let path = (!line.own_folder && !line.folder.is_empty()).then(|| line.folder.clone());
     let cell = row()
         .key(row_key(&line.key))
         .role("option")
-        .label(spoken)
+        .label(if working {
+            format!("{spoken}, working")
+        } else {
+            spoken
+        })
         .focusable(true)
         .focus_selected(on)
         // A press that the engine refuses leaves the keyboard where it was;
@@ -564,8 +656,9 @@ pub(super) fn first_row(s: &App, which: impl Which) -> Option<RowKey> {
     if shows(Some(rail), &s.data.link) != Shows::Rows {
         return None;
     }
-    let sort = Shown::peek(&s.windows.get(which).quick_sessions).sort;
-    items(&rail.rows, sort)
+    let choice = Shown::peek(&s.windows.get(which).quick_sessions);
+    let order = activity::order(&rail.rows, &choice.activity_hold);
+    items(&rail.rows, choice.sort, &order)
         .into_iter()
         .find_map(|item| match item {
             Item::Row(at) => Some(rail.rows[at].key.clone()),

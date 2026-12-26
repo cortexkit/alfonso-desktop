@@ -12,7 +12,7 @@ use crate::dialog::{
 };
 use crate::icons;
 use crate::palette::Palette;
-use crate::panes::context::{summarizer_bar, summarizer_mark};
+use crate::panes::context::{no_summary_model, summarizer_bar, summarizer_mark};
 use crate::state::{App, InWindow, Which, WindowId, command_hold::Input};
 use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CONTROL, S4, S6, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
@@ -40,15 +40,27 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
     let read = super::summarizer(s, opened);
     let (module, id) = (opened.module.as_str(), opened.command.id.as_str());
     let progress = summarizing::after_run(
-        module,
-        id,
+        (module, id),
         state,
         read,
         opened.earlier_run,
         s.fleet_model().now,
         s.zone(),
+        *s.data.sample_context_commands,
     );
+    let no_model = progress
+        .is_none()
+        .then(|| {
+            summarizing::no_model(
+                read?,
+                s.fleet_model().now,
+                s.zone(),
+                *s.data.sample_context_commands,
+            )
+        })
+        .flatten();
     let already = state.is_none()
+        && no_model.is_none()
         && summarizing::summarizes_history(module, id)
         && read.is_some_and(summarizing::already_summarizing);
     let header = rules::header(&opened.module, &opened.command);
@@ -86,7 +98,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
                             tag.words,
                             11.,
                             REGULAR,
-                            if tag.strong { p.warn } else { p.ink_2 },
+                            if tag.strong { p.page_warning } else { p.ink_2 },
                         ))
                 })),
         );
@@ -240,7 +252,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
                         glyph,
                         result.words,
                         ink.alpha(0.09),
-                        ink,
+                        p.in_words(ink),
                         ink,
                     )
                 }
@@ -249,6 +261,20 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
                 .gap(S12)
                 .child(notice)
                 .children((!result.facts.is_empty()).then(|| facts_grid(p, result.facts)))
+        }))
+        .children(no_model.map(|cause| {
+            progress_box(
+                p,
+                Progress {
+                    tone: cause.tone,
+                    head: summarizing::NO_MODEL.into(),
+                    count: None,
+                    share: None,
+                    line: None,
+                    no_model: Some(cause),
+                    goes_on: false,
+                },
+            )
         }))
         .children(already.then(|| {
             progress_box(
@@ -259,6 +285,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, layers: &mut Vec<El
                     count: None,
                     share: None,
                     line: Some(summarizing::JOINS.into()),
+                    no_model: None,
                     goes_on: false,
                 },
             )
@@ -432,7 +459,7 @@ fn progress_box(p: &Palette, progress: Progress) -> El {
     let (glyph, ink) = summarizer_mark(progress.tone, p);
     let (head_ink, fill) = match progress.tone {
         Doing::Run => (p.ink, p.sheet_2),
-        _ => (ink, ink.alpha(0.09)),
+        _ => (p.in_words(ink), ink.alpha(0.09)),
     };
     // The bar and the line below the head start under its words, past the mark.
     let under = 23.;
@@ -474,6 +501,11 @@ fn progress_box(p: &Palette, progress: Progress) -> El {
                 .pl(under)
                 .wrap_anywhere()
         }))
+        .children(
+            progress
+                .no_model
+                .map(|cause| no_summary_model(p, cause, true).pl(under)),
+        )
 }
 
 fn preview_block(
@@ -487,7 +519,7 @@ fn preview_block(
             .gap(S6)
             .center_y()
             .child(words(rules::NOW, 11., SEMIBOLD, p.ink_3))
-            .children(live.map(|live| words(live, 11., REGULAR, p.ink_4)))
+            .children(live.map(|live| words(live, 11., REGULAR, p.ink_3)))
     };
     let block = match body {
         PreviewBody::Hidden => return None,
@@ -529,7 +561,7 @@ fn facts_grid(p: &Palette, facts: Vec<Fact>) -> El {
             .px(11.)
             .py(9.)
             .child(words(&fact.label, 11., REGULAR, p.ink_3).truncate())
-            .child(words(&fact.text, 15., REGULAR, colour(fact.tone, p)).truncate())
+            .child(words(&fact.text, 15., REGULAR, p.in_words(colour(fact.tone, p))).truncate())
     };
     col()
         .key("command-facts")
@@ -635,7 +667,7 @@ fn table_rows(p: &Palette, table: TableWords<'_>) -> El {
                 .children(
                     row_.cells
                         .into_iter()
-                        .map(|fact| value(fact.text, 12.5, colour(fact.tone, p))),
+                        .map(|fact| value(fact.text, 12.5, p.in_words(colour(fact.tone, p)))),
                 )
         }))
 }

@@ -466,7 +466,7 @@ fn close_button(s: &InWindow, serial: u64, label: &str) -> FootAction {
         label,
         Weight::Plain,
         true,
-        crate::dialog::close,
+        crate::dialog::close_pressed,
     )
 }
 

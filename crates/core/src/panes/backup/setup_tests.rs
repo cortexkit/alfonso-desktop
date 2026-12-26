@@ -5,6 +5,8 @@ const ASKED: Known = Known {
     asked_person: true,
     disagreed: &[],
     asking: None,
+    prompt: None,
+    decline_paused: false,
 };
 const DECEMBER_3: i64 = 1_827_792_000_000;
 const NOW: i64 = DECEMBER_3 + 15 * 3_600_000;
@@ -153,7 +155,7 @@ fn backup_setup_off_reasons_leave_the_button_available() {
         ),
         (
             Reason::TimedOut,
-            "Nobody confirmed in time, so nothing changed.",
+            "Verifying it\u{2019}s you took too long, so nothing changed.",
             Tone::Quiet,
         ),
         (
@@ -261,7 +263,7 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
         face.body,
         Body::Waiting {
             heading: "Verify it’s you",
-            line: "Confirm on Studio, or in Alfonso on your phone.".into(),
+            line: "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.".into(),
             until: Some("Open until 14:32.".into()),
         }
     );
@@ -271,13 +273,13 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
         show(&setup, true, Limit::Fifty).body,
         Body::Waiting {
             heading: "Verify it’s you",
-            line: "Confirm on this computer.".into(),
+            line: "Verify it\u{2019}s you on this computer.".into(),
             until: None,
         }
     );
     let there = show(&setup, false, Limit::Fifty);
     assert!(
-        matches!(&there.body, Body::Waiting { line, .. } if line == "Confirm on Test VM."),
+        matches!(&there.body, Body::Waiting { line, .. } if line == "Verify it\u{2019}s you on Test VM."),
         "{:?}",
         there.body
     );
@@ -289,7 +291,7 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
         face.body,
         Body::Running {
             heading: "Setting up…".into(),
-            line: "This takes less than a minute."
+            line: "This takes less than a minute.".into()
         }
     );
     assert_eq!(status(setup.state), ("Turning on backup", Tone::Quiet));
@@ -597,7 +599,7 @@ fn backup_setup_failed_join_tries_leave_a_quiet_line_where_they_can_retry() {
         (Reason::Declined, Some("You declined, so nothing changed.")),
         (
             Reason::TimedOut,
-            Some("Nobody confirmed in time, so nothing changed."),
+            Some("Verifying it\u{2019}s you took too long, so nothing changed."),
         ),
         (Reason::Cancelled, Some("Cancelled. Nothing changed.")),
         (
@@ -673,7 +675,7 @@ fn backup_setup_join_waiting_has_a_calendar_deadline() {
         show(&setup, true, Limit::Fifty).body,
         Body::Waiting {
             heading: "Verify it’s you",
-            line: "Confirm on Studio, or in Alfonso on your phone.".into(),
+            line: "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.".into(),
             until: Some("You can answer until tomorrow at 14:32.".into()),
         }
     );
@@ -688,7 +690,7 @@ fn backup_setup_join_waiting_has_a_calendar_deadline() {
             show(&setup, true, Limit::Fifty).body,
             Body::Waiting {
                 heading: "Verify it’s you",
-                line: "Confirm on Studio, or in Alfonso on your phone.".into(),
+                line: "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.".into(),
                 until: Some("You can answer until today at 14:32.".into()),
             }
         );
@@ -709,7 +711,7 @@ fn backup_setup_interrupted_join_waits_and_can_always_be_cancelled() {
         face.body,
         Body::Running {
             heading: "Waiting for Studio…".into(),
-            line: "Turn it on again, and this goes on by itself.",
+            line: "Turn it on again, and this goes on by itself.".into(),
         }
     );
     setup.waiting_for = None;
@@ -717,7 +719,7 @@ fn backup_setup_interrupted_join_waits_and_can_always_be_cancelled() {
         show(&setup, true, Limit::Fifty).body,
         Body::Running {
             heading: "Waiting for the other computer…".into(),
-            line: "Turn it on again, and this goes on by itself.",
+            line: "Turn it on again, and this goes on by itself.".into(),
         }
     );
     setup.reason = Some(Reason::Interrupted);
@@ -725,7 +727,7 @@ fn backup_setup_interrupted_join_waits_and_can_always_be_cancelled() {
         show(&setup, true, Limit::Fifty).body,
         Body::Running {
             heading: "Setting up…".into(),
-            line: "This takes less than a minute.",
+            line: "This takes less than a minute.".into(),
         }
     );
 }
@@ -749,6 +751,18 @@ fn backup_setup_failure_words_and_retry_are_distinct_from_an_unchanged_computer(
             Reason::CloudUnavailable,
             "CortexKit’s servers don’t answer. Try again in a minute.",
         ),
+        (
+            Reason::CloudProxyUnreachable,
+            "Backup and Restore can’t reach the proxy that’s set on this computer.",
+        ),
+        (
+            Reason::CloudProxyRefused,
+            "The proxy that’s set on this computer doesn’t let Backup and Restore reach the backup service.",
+        ),
+        (
+            Reason::CloudProxySignIn,
+            "The proxy that’s set on this computer wants a sign-in that Backup and Restore doesn’t have.",
+        ),
         (Reason::Internal, "Backup couldn’t be turned on."),
     ] {
         let face = show(
@@ -762,6 +776,95 @@ fn backup_setup_failure_words_and_retry_are_distinct_from_an_unchanged_computer(
         );
         assert_eq!(face.buttons, [Button::TryAgain]);
         assert_eq!(face.body, Body::Message(words.into(), Tone::Danger));
+    }
+}
+
+/// A proxy, or an old version, is the one of the computer whose backup is
+/// turned on, also in its dialog on another one.
+#[test]
+fn backup_setup_a_failure_names_the_computer_it_is_about() {
+    for (reason, words) in [
+        (
+            Reason::CloudProxyUnreachable,
+            "Backup and Restore can’t reach the proxy that’s set on Test VM.",
+        ),
+        (Reason::UpdateRequired, "Update CortexKit on Test VM first."),
+    ] {
+        let failed = Setup {
+            state: State::Failed,
+            reason: Some(reason),
+            ..Setup::default()
+        };
+        let face = show(&failed, false, Limit::Fifty);
+        assert_eq!(face.body, Body::Message(words.into(), Tone::Danger));
+    }
+}
+
+#[test]
+fn backup_setup_says_when_it_asks_again_after_asking_too_often() {
+    let mut setup = Setup {
+        state: State::SettingUp,
+        reason: Some(Reason::AskedTooOften),
+        request_key: Some("request".into()),
+        retry_at_ms: Some(DECEMBER_3 + (14 * 60 + 20) * 60_000),
+        ..Setup::default()
+    };
+    let now = DECEMBER_3 + 14 * 60 * 60_000;
+    let line = |setup: &Setup, here, now| {
+        let face = card(setup, ASKED, here, "Studio", Limit::Fifty, now, Zone::Utc).unwrap();
+        assert_eq!(face.buttons, [Button::Cancel]);
+        let Body::Running { line, .. } = face.body else {
+            panic!("it waits");
+        };
+        line
+    };
+    assert_eq!(
+        line(&setup, true, now),
+        "The last requests weren’t allowed. This computer asks again by itself after 14:20 today."
+    );
+    assert_eq!(
+        line(&setup, false, now),
+        "The last requests weren’t allowed. Studio asks again by itself after 14:20 today."
+    );
+    // The time has come, or the other side named none.
+    let soon = "The last requests weren’t allowed. This computer asks again by itself.";
+    assert_eq!(line(&setup, true, now + 60 * 60_000), soon);
+    setup.retry_at_ms = None;
+    assert_eq!(line(&setup, true, now), soon);
+}
+
+#[test]
+fn backup_setup_waits_for_a_proxy_by_itself_while_a_computer_joins() {
+    for (reason, here, expected) in [
+        (
+            Reason::CloudProxyUnreachable,
+            true,
+            "Backup and Restore can’t reach the proxy that’s set on this computer. This goes on by itself once that changes.",
+        ),
+        (
+            Reason::CloudProxyRefused,
+            false,
+            "The proxy that’s set on Studio doesn’t let Backup and Restore reach the backup service. This goes on by itself once that changes.",
+        ),
+        (
+            Reason::CloudProxySignIn,
+            true,
+            "The proxy that’s set on this computer wants a sign-in that Backup and Restore doesn’t have. This goes on by itself once that changes.",
+        ),
+    ] {
+        let setup = Setup {
+            state: State::SettingUp,
+            reason: Some(reason),
+            request_key: Some("request".into()),
+            ..Setup::default()
+        };
+        let face = card(&setup, ASKED, here, "Studio", Limit::Fifty, 0, Zone::Utc).unwrap();
+        assert_eq!(face.buttons, [Button::Cancel]);
+        let Body::Running { heading, line } = face.body else {
+            panic!("nothing failed: it waits");
+        };
+        assert_eq!(heading, "Waiting for the proxy…");
+        assert_eq!(line, expected);
     }
 }
 
@@ -783,7 +886,8 @@ fn backup_setup_waits_for_a_locked_vault_by_itself() {
             face.body,
             Body::Running {
                 heading: heading.into(),
-                line: "It’s locked or still starting. This goes on by itself once it answers.",
+                line: "It’s locked or still starting. This goes on by itself once it answers."
+                    .into(),
             }
         );
     }
@@ -932,6 +1036,7 @@ fn backup_setup_another_computers_row_says_how_it_stands() {
     assert_eq!(words(State::WaitingForPerson), ("Waiting for you…", false));
     assert_eq!(words(State::SettingUp), ("Setting up…", false));
     assert_eq!(words(State::Failed), ("Couldn’t turn on backup", false));
+    assert_eq!(words(State::Copied), ("Backups are paused", false));
     assert_eq!(finished("Laptop").buttons, [Button::Done]);
     assert_eq!(
         unreachable("Laptop").body,
@@ -1096,7 +1201,10 @@ fn backup_setup_recorded_ends_say_why_before_the_computers_are_known() {
     for (reason, words) in [
         ("cancelled", "Cancelled. Nothing changed."),
         ("declined", "You declined, so nothing changed."),
-        ("timed_out", "Nobody confirmed in time, so nothing changed."),
+        (
+            "timed_out",
+            "Verifying it\u{2019}s you took too long, so nothing changed.",
+        ),
         ("computers_disagree", DISAGREE),
         (
             "not_paired",
@@ -1195,4 +1303,230 @@ fn backup_setup_computers_that_disagree_lead_to_another_one_or_to_a_report() {
     let said = approval(nobody);
     assert_eq!(said.failure.as_deref(), Some(DISAGREE));
     assert_eq!((said.command, said.helper), (None, None));
+}
+
+fn copied_body(face: &Card) -> &Copied {
+    match &face.body {
+        Body::Copied(body) => body,
+        other => panic!("expected the copied body, got {other:?}"),
+    }
+}
+
+fn pinned_copied_setup(name: &str) -> Setup {
+    let all: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-join-v1/copied.json"
+    ))
+    .unwrap();
+    let overview: crate::wire::backup::Overview =
+        crate::wire::backup::answer(Ok(serde_json::to_vec(&all[name]["reply"]).unwrap()), name)
+            .unwrap();
+    overview.setup.unwrap()
+}
+
+#[test]
+fn backup_copied_this_computers_card_says_the_design_words_and_offers_its_own_button() {
+    let setup = pinned_copied_setup("overview_copied");
+    let face = show(&setup, true, Limit::Fifty);
+    assert_eq!(face.title, "This computer looks like a copy of another one");
+    assert_eq!(face.buttons, [Button::OwnBackup]);
+    assert_eq!(
+        Button::OwnBackup.label(None),
+        "Give this computer its own backup"
+    );
+    let body = copied_body(&face);
+    assert_eq!(body.heading, None);
+    assert_eq!(body.paragraph, COPIED_PARAGRAPH_HERE);
+    assert_eq!(body.note, None);
+    assert_eq!(body.in_button_place, None);
+
+    assert_eq!(status(State::Copied), ("Paused", Tone::Warn));
+    assert_eq!(head_status(&setup), ("Paused", Tone::Warn));
+}
+
+#[test]
+fn backup_copied_a_paired_computers_card_offers_no_button_and_says_where_to_go() {
+    for reason in [
+        None,
+        Some(Reason::Declined),
+        Some(Reason::NobodyCanConfirm),
+        Some(Reason::Interrupted),
+    ] {
+        let setup = Setup {
+            state: State::Copied,
+            reason,
+            ..Setup::default()
+        };
+        let known = Known {
+            decline_paused: true,
+            ..ASKED
+        };
+        let face = card(&setup, known, false, "studio", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        assert_eq!(face.title, "studio looks like a copy of another one");
+        assert!(face.buttons.is_empty(), "{reason:?}: no button from here");
+        let body = copied_body(&face);
+        assert_eq!(
+            body.paragraph,
+            "The other one already uses this backup, so backups are paused on studio. Give studio a backup of its own there; the other one keeps what it has."
+        );
+        assert_eq!(body.heading, None);
+        assert_eq!(body.note, None);
+        assert_eq!(
+            body.in_button_place.as_deref(),
+            Some("Open Alfonso on studio to go on.")
+        );
+    }
+}
+
+#[test]
+fn backup_copied_while_asking_has_no_countdown_and_nothing_about_a_phone() {
+    let question = pinned_copied_setup("overview_copied_question");
+    assert_eq!(question.state, State::WaitingForPerson);
+    assert!(question.only_here);
+
+    let here = card(&question, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert_eq!(here.title, "This computer looks like a copy of another one");
+    assert_eq!(here.buttons, [Button::Cancel]);
+    let body = copied_body(&here);
+    assert_eq!(body.heading, Some("Verify it’s you"));
+    assert_eq!(body.paragraph, "Answer the question on this computer.");
+    assert_eq!(body.note, None);
+    assert_eq!(body.in_button_place, None);
+    assert_eq!(head_status(&question), ("Paused", Tone::Warn));
+
+    let there = card(
+        &question,
+        ASKED,
+        false,
+        "studio",
+        Limit::Fifty,
+        NOW,
+        Zone::Utc,
+    )
+    .unwrap();
+    assert_eq!(there.title, "studio looks like a copy of another one");
+    assert!(
+        there.buttons.is_empty(),
+        "Cancel is not offered on a paired computer's card"
+    );
+    let body = copied_body(&there);
+    assert_eq!(body.heading, Some("Verify it’s you"));
+    assert_eq!(body.paragraph, "Answer the question on studio.");
+    assert_eq!(body.note, None);
+    assert_eq!(body.in_button_place, None);
+}
+
+#[test]
+fn backup_copied_each_reason_has_its_words_and_only_a_no_pauses_the_button() {
+    for (reason, note) in [
+        (None, None),
+        (Some(Reason::Interrupted), None),
+        (Some(Reason::Declined), Some(COPIED_SAID_NO.to_owned())),
+        (
+            Some(Reason::TimedOut),
+            Some("Verifying it\u{2019}s you took too long, so nothing changed.".to_owned()),
+        ),
+        (
+            Some(Reason::Cancelled),
+            Some("Cancelled. Nothing changed.".to_owned()),
+        ),
+        (
+            Some(Reason::Internal),
+            Some("It didn’t work. Try again in a minute.".to_owned()),
+        ),
+    ] {
+        let setup = Setup {
+            state: State::Copied,
+            reason,
+            ..Setup::default()
+        };
+        let face = card(&setup, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        assert_eq!(face.buttons, [Button::OwnBackup], "{reason:?}");
+        assert_eq!(copied_body(&face).note, note, "{reason:?}");
+    }
+
+    let declined = Setup {
+        state: State::Copied,
+        reason: Some(Reason::Declined),
+        ..Setup::default()
+    };
+    let paused = Known {
+        decline_paused: true,
+        ..ASKED
+    };
+    let face = card(&declined, paused, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert_eq!(face.buttons, [Button::OwnBackup]);
+    assert_eq!(
+        copied_body(&face).note.as_deref(),
+        Some(COPIED_TRY_AGAIN_IN_A_MOMENT)
+    );
+
+    // A computer that can't check who is there says the one sentence the app
+    // uses for that, with the service's own remedy after it when there is one.
+    let nobody = Setup {
+        state: State::Copied,
+        reason: Some(Reason::NobodyCanConfirm),
+        ..Setup::default()
+    };
+    let face = card(&nobody, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert_eq!(face.buttons, [Button::OwnBackup]);
+    let plain =
+        crate::wire::projects::presence_words(crate::wire::projects::PRESENCE_UNAVAILABLE).unwrap();
+    assert_eq!(copied_body(&face).note.as_deref(), Some(plain));
+
+    let prompt: crate::wire::settings::lifecycle::OperatorPrompt = serde_json::from_value(
+        serde_json::json!({
+            "state": "password_missing",
+            "message": "This account has no password, so CortexKit can't check whether it's you. Set one first."
+        }),
+    )
+    .unwrap();
+    let with_prompt = Known {
+        prompt: Some(&prompt),
+        ..ASKED
+    };
+    let face = card(&nobody, with_prompt, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert_eq!(
+        copied_body(&face).note,
+        Some(format!("{plain} {}", prompt.message))
+    );
+
+    // A reason this app doesn't know still offers nothing to press.
+    let unknown = Setup {
+        state: State::Copied,
+        reason: Some(Reason::Unknown),
+        ..Setup::default()
+    };
+    let face = card(&unknown, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert!(face.buttons.is_empty());
+}
+
+#[test]
+fn backup_copied_when_both_computers_are_copied_each_card_stands_by_its_own_state() {
+    let mine = Setup {
+        state: State::Copied,
+        ..Setup::default()
+    };
+    let peer = Setup {
+        state: State::Copied,
+        ..Setup::default()
+    };
+    let first = card(&mine, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert_eq!(first.buttons, [Button::OwnBackup]);
+    let peer_first = card(&peer, ASKED, false, "studio", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    assert!(peer_first.buttons.is_empty());
+
+    // Even a list naming the other computer leaves this computer's card as
+    // it is: nothing the other one is does takes this card away.
+    for computers in [
+        vec![paired("studio", Some("studio"), ComputerState::Ready, None)],
+        vec![paired("studio", Some("studio"), ComputerState::Away, None)],
+        vec![],
+    ] {
+        let listed = Setup {
+            computers: Some(computers),
+            ..mine.clone()
+        };
+        let still = card(&listed, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        assert_eq!(still, first);
+    }
 }

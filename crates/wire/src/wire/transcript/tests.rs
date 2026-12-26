@@ -1,23 +1,20 @@
 use super::*;
-use crate::wire::request;
-use alfonso_chat::follow::moved_away;
-use alfonso_chat::transcript::through::take_notice;
+use crate::wire::conn::Conn;
+use crate::wire::session_facts;
+use alfonso_chat::refusal::moved_away;
 
 /// Occipital's `say` samples (`phone-reader-say-v1`): an answered `say`
 /// reads as a message with its whole text, a failed one stays a tool
 /// call, and a row whose only part is a `say` still being written has no
-/// parts. The details read asks for the message tool beside the
-/// attachment limits, and the chat offers `say` only where the details
-/// name it.
+/// parts.
 #[test]
-fn the_say_samples_read_as_messages_and_the_details_name_the_tool() {
+fn the_say_samples_read_as_messages() {
     for body in [
         fixture_bytes!("phone-reader-say-v1/01-newest-page.json").as_slice(),
         fixture_bytes!("phone-reader-say-v1/02-exact-read.json").as_slice(),
     ] {
-        let page = page(body).unwrap();
-        assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-        let m2 = page.messages.iter().find(|m| m.message_id == "m2").unwrap();
+        let page = page_messages(body);
+        let m2 = page.iter().find(|m| m.message_id == "m2").unwrap();
         let Some(Part::Message(said)) = m2.parts.last() else {
             panic!("m2 ends with no message: {:?}", m2.parts);
         };
@@ -29,71 +26,39 @@ fn the_say_samples_read_as_messages_and_the_details_name_the_tool() {
         assert_eq!(said.part_key.as_deref(), Some("2"));
         assert!(m2.rich_ui.is_some(), "its text draws with the row's stamp");
     }
-    let page = page(fixture_bytes!("phone-reader-say-v1/01-newest-page.json")).unwrap();
-    let parts = |id: &str| {
-        &page
-            .messages
-            .iter()
-            .find(|m| m.message_id == id)
-            .unwrap()
-            .parts
-    };
+    let page = page_messages(fixture_bytes!("phone-reader-say-v1/01-newest-page.json"));
+    let parts = |id: &str| &page.iter().find(|m| m.message_id == id).unwrap().parts;
     assert!(
         matches!(parts("m5")[..], [Part::Tool { .. }]),
         "a failed say"
     );
     assert!(parts("m7").is_empty(), "a say still being written");
-    let without = super::page(fixture_bytes!(
+    let without = page_messages(fixture_bytes!(
         "phone-reader-say-v1/04-newest-page-without-say.json"
-    ))
-    .unwrap();
+    ));
     assert!(
         without
-            .messages
             .iter()
             .all(|m| m.parts.iter().all(|p| !matches!(p, Part::Message(_)))),
         "a plan without say has no messages"
     );
-
-    let key = ("broca".to_string(), "alfonso:head".to_string());
-    let (_, _, body) = request(
-        Op::OccipitalSessionDetails,
-        &attachment_details_params(&key),
-    );
-    let mut expected: Value =
-        serde_json::from_str(fixture!("phone-reader-say-v1/03-details.request.json")).unwrap();
-    expected["params"]["attachmentLimits"] = true.into();
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
-    let says = chat_details(fixture_bytes!("phone-reader-say-v1/03-details.json")).unwrap();
-    assert_eq!(says.message_tool.as_deref(), Some("say"));
-    let silent = chat_details(fixture_bytes!(
-        "phone-reader-say-v1/05-details-without-say.json"
-    ))
-    .unwrap();
-    assert_eq!(silent.message_tool, None);
 }
 
 /// A read refused because the chat's agent now lives on another computer
 /// (`phone-reader-read-moved-v1`), with or without the new computer
-/// named, says so in words and counts as moved away, so it isn't asked
-/// again soon. Any other refusal doesn't.
+/// named, counts as moved away. Any other refusal doesn't.
 #[test]
-fn a_read_of_a_chat_whose_agent_moved_away_says_so() {
-    let refusal = |body: &[u8]| CallError::Module(serde_json::from_slice(body).unwrap());
+fn a_read_of_a_chat_whose_agent_moved_away_is_told_apart() {
+    let refusal = |body: &[u8]| Refusal::Module(serde_json::from_slice(body).unwrap());
     for body in [
         fixture_bytes!("phone-reader-read-moved-v1/01-page-runner-moved.json").as_slice(),
         fixture_bytes!("phone-reader-read-moved-v1/02-details-runner-moved.json").as_slice(),
         fixture_bytes!("phone-reader-read-moved-v1/03-page-runner-moved-holder.json").as_slice(),
     ] {
-        let error = refusal(body);
-        assert!(moved_away(&refusal_of(&error)));
-        assert_eq!(
-            describe(&error, true),
-            "This Fonso now lives on another computer, and this app can\u{2019}t read its chat there yet."
-        );
+        assert!(moved_away(&refusal(body)));
     }
     let other = refusal(br#"{"code":"provider_unavailable","message":"not now"}"#);
-    assert!(!moved_away(&refusal_of(&other)));
+    assert!(!moved_away(&other));
 }
 
 /// One of the phone's Stop samples, as text.
@@ -177,28 +142,15 @@ fn a_stop_names_the_run_as_the_phone_recorded_and_reads_every_answer() {
 }
 
 #[test]
-fn a_run_held_on_a_tool_result_is_offered_for_stop_as_occipital_recorded() {
+fn a_run_held_on_a_tool_result_is_stopped_as_occipital_recorded() {
     let body =
         |raw: &str| -> Value { serde_json::from_str::<Value>(raw).unwrap()["result"].clone() };
-    let details = |raw: &str| -> (LastRun, Sender) {
-        let body = body(raw);
-        (
-            serde_json::from_value(body["lastRun"].clone()).unwrap(),
-            serde_json::from_value(body["sender"].clone()).unwrap(),
-        )
-    };
-    let (held_run, sender) = details(fixture!("phone-reader-stop-held-v1/60-held-details.json"));
+    let details =
+        |raw: &str| -> LastRun { serde_json::from_value(body(raw)["lastRun"].clone()).unwrap() };
+    let held_run = details(fixture!("phone-reader-stop-held-v1/60-held-details.json"));
     assert_eq!(
         (held_run.state.as_str(), held_run.reason.as_deref()),
         ("paused", Some("tool_held"))
-    );
-    let chat = ("broca".into(), "held".into());
-    let mut all = Transcripts::default();
-    all.apply_test(&chat, Update::Sender(sender));
-    all.apply_test(&chat, Update::Run(held_run.clone()));
-    assert_eq!(
-        all.of(&chat).unwrap().stoppable(),
-        Some(held_run.run_id.as_str())
     );
     assert_eq!(held_run.ending(0, crate::clock::Zone::Local), None);
     let request = body(&format!(
@@ -217,130 +169,6 @@ fn a_run_held_on_a_tool_result_is_offered_for_stop_as_occipital_recorded() {
             .as_bytes()
             .to_vec())),
         Ok(Stopped::Stopped)
-    );
-    let (next, _) = details(fixture!(
-        "phone-reader-stop-held-v1/62-held-details-after.json"
-    ));
-    all.apply_test(&chat, Update::Run(next.clone()));
-    assert_eq!(next.state, "active");
-    assert_eq!(
-        all.of(&chat).unwrap().stoppable(),
-        Some(next.run_id.as_str())
-    );
-    all.apply_test(
-        &chat,
-        Update::Run(LastRun {
-            reason: Some("account_limit".into()),
-            state: "paused".into(),
-            ..next
-        }),
-    );
-    assert_eq!(all.of(&chat).unwrap().stoppable(), None);
-}
-
-/// A chat whose history the runner is still taking in says so on its
-/// newest page, as Occipital recorded it, and loses the mark when the
-/// intake ends. Such a chat isn't saved to disk or resumed from a
-/// claim until the replacement page arrives.
-#[test]
-fn a_chat_still_taking_in_its_history_says_so_and_is_read_whole_after() {
-    let running = page(fixture_bytes!(
-        "phone-reader-history-intake-v1/02-newest-page-intake-running.json"
-    ))
-    .unwrap();
-    let done = page(fixture_bytes!(
-        "phone-reader-history-intake-v1/03-newest-page-intake-done.json"
-    ))
-    .unwrap();
-    assert!(running.history_intake && !done.history_intake);
-    assert_eq!(
-        running.version, done.version,
-        "the rest of the history went in under the same version"
-    );
-    let key: Key = ("opencode2".into(), "ses_moved".into());
-    let mut all = Transcripts::default();
-    let mut held = Held::from_page(&running).unwrap();
-    all.apply_test(&key, Update::Page(running));
-    assert!(all.of(&key).unwrap().intake);
-
-    // Every verdict reports intake, independently of activity.
-    let answer = |facts: bool, mark: bool| {
-        let mut body = serde_json::json!({
-            "claim": "matched", "vouchedFromMessageId": "m1", "newTurns": [],
-        });
-        if facts {
-            body["activity"] = "idle".into();
-        }
-        if mark {
-            body["historyIntake"] = "running".into();
-        }
-        notice(&serde_json::to_vec(&body).unwrap()).unwrap()
-    };
-    assert!(!answer(false, false).history_intake);
-    assert!(answer(true, true).history_intake);
-    assert!(!answer(true, false).history_intake);
-    let mut intake = true;
-    assert!(intake_ended(&mut intake, &answer(false, false)));
-    assert!(!intake_ended(&mut intake, &answer(true, true)));
-    assert!(
-        intake_ended(&mut intake, &answer(true, false)),
-        "the end wasn't seen"
-    );
-    assert!(
-        !intake_ended(&mut intake, &answer(true, false)),
-        "it ends once"
-    );
-
-    // Not saved while it runs, and taken up again from its newest page.
-    all.apply_test(&key, Update::Held(Some(held.clone())));
-    assert!(cache::take_changed(&mut all).is_empty());
-    all.release(&key);
-    assert_eq!(
-        all.acquire(&key, true),
-        Some(None),
-        "it read on from its claim"
-    );
-    // The watch can finish indexing before the newest page arrives.
-    // A cache write between the two must not preserve the old tail.
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut intake = true;
-    let end = serde_json::json!({"claim":"matched", "activity":"idle",
-        "vouchedFromMessageId":held.floor(), "newTurns":[]});
-    assert_eq!(
-        take_notice(
-            &mut held,
-            &mut intake,
-            &key.1,
-            &serde_json::to_vec(&end).unwrap(),
-            &tx
-        ),
-        Watch::Read
-    );
-    assert!(!intake);
-    while let Ok(update) = rx.try_recv() {
-        all.apply_test(&key, update);
-    }
-    assert_eq!(
-        all.of(&key).unwrap().messages.last().unwrap().message_id,
-        "msg_02"
-    );
-    assert!(
-        cache::take_changed(&mut all).is_empty(),
-        "the partial page escaped to disk before its replacement"
-    );
-    assert!(all.of(&key).unwrap().intake);
-    let newest = Held::from_page(&done).unwrap();
-    all.apply_test(&key, Update::Page(done));
-    all.apply_test(&key, Update::Held(Some(newest)));
-    assert_eq!(
-        all.of(&key).unwrap().messages.last().unwrap().message_id,
-        "msg_04"
-    );
-    assert!(!all.of(&key).unwrap().intake);
-    assert_eq!(
-        cache::take_changed(&mut all).len(),
-        1,
-        "the whole chat is saved once the intake ends"
     );
 }
 
@@ -374,18 +202,80 @@ fn a_session_is_read_through_occipital_when_its_runner_is_thalamus_or_broca() {
 }
 
 #[test]
-fn a_session_moves_only_on_a_definite_answer_naming_another_host() {
-    assert_eq!(
-        moved_to(Readable::Unrecorded, Ok(Readable::Ready)),
-        Some(Readable::Ready)
+fn a_reader_that_recovers_reports_no_successful_stop() {
+    let refusal = fixture_bytes!("phone-reader-recovery-v2/02-stop-status-unavailable.json");
+    let refusal = CallError::Module(serde_json::from_slice(refusal).unwrap());
+    let failed = stop_outcome(Err(refusal)).unwrap_err();
+    assert_eq!(failed.reason, "this computer refused");
+    assert!(!failed.maybe_sent);
+}
+
+/// The way to a computer that refuses every read with this body.
+fn refuses(body: &[u8]) -> Conn {
+    use crate::wire::conn::{PairedError, PairedFuture, PairedLink, PairedStream};
+    use std::{sync::Arc, time::Duration};
+
+    struct Refuses(subc_protocol::ErrorBody);
+
+    impl PairedLink for Refuses {
+        fn call(
+            &self,
+            _: &'static str,
+            _: Vec<u8>,
+            _: Duration,
+        ) -> PairedFuture<'_, Result<Vec<u8>, PairedError>> {
+            let refusal = PairedError::Refused {
+                code: self.0.code.clone(),
+                message: self.0.message.clone(),
+                detail: self.0.detail.clone(),
+            };
+            Box::pin(async move { Err(refusal) })
+        }
+
+        fn watch(
+            &self,
+            _: &'static str,
+            _: &'static str,
+            _: Vec<u8>,
+            _: Duration,
+        ) -> PairedFuture<'_, Result<Box<dyn PairedStream>, PairedError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    Conn::Paired {
+        fingerprint: "workshop".into(),
+        name: None,
+        link: Arc::new(Refuses(serde_json::from_slice(body).unwrap())),
+    }
+}
+
+#[tokio::test]
+async fn a_sessions_details_keep_why_they_were_refused() {
+    let key = ("broca".into(), "chat".into());
+    let details = refuses(fixture_bytes!(
+        "phone-reader-read-cause-v1/02-details-key-unavailable.json"
+    ));
+    let read = session_facts::read(&details, &key).await;
+    assert!(
+        matches!(
+            read,
+            Err(ReadError::Failed(session_facts::Failure::Unlocking {
+                cause: Unlocking::KeyUnavailable,
+                ..
+            }))
+        ),
+        "{read:?}"
     );
-    assert_eq!(
-        moved_to(Readable::Unrecorded, Ok(Readable::Unrecorded)),
-        None
+    let gone = refuses(
+        br#"{
+        "code":"unknown_session",
+        "message":"broca: module error unknown_session: session does not exist (session_unknown)"
+    }"#,
     );
-    assert_eq!(
-        moved_to(Readable::Ready, Err("entorhinal is restarting".into())),
-        None,
-        "a failed lookup moved the session"
-    );
+    let read = session_facts::read(&gone, &key).await;
+    assert!(matches!(read,
+        Err(ReadError::Failed(session_facts::Failure::Other(words)))
+            if words == "This chat is no longer kept."
+    ));
 }

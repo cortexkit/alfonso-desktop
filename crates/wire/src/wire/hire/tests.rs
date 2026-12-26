@@ -38,7 +38,12 @@ fn asked(params: &Value) -> (Hire, String) {
     let hire = Hire {
         name: text("name"),
         tag: text("tag"),
-        persona: HirePersona::ById(text("persona")),
+        persona: match params["persona"]["package"].as_str() {
+            Some(package) => HirePersona::Catalog {
+                package: package.to_owned(),
+            },
+            None => HirePersona::ById(text("persona")),
+        },
         configuration: Vec::new(),
         purpose: params["purpose"].as_str().map(str::to_owned),
         harness: text("harness"),
@@ -153,6 +158,7 @@ fn buildable_hire_samples_match_the_builder_and_all_replies_read() {
                     step,
                     code: read_code,
                     agent: read_agent,
+                    ..
                 } = read
                 else {
                     panic!("{name} read as {read:?}");
@@ -174,7 +180,7 @@ fn buildable_hire_samples_match_the_builder_and_all_replies_read() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 54);
+    assert_eq!(checked, 62);
 }
 
 #[test]
@@ -290,7 +296,7 @@ fn a_workspace_hire_sends_the_sampled_workspace_head_request() {
     let hire = Hire {
         name: "workspace-head".into(),
         tag: "workspace-head".into(),
-        persona: HirePersona::ById("swe-head".into()),
+        persona: HirePersona::ById("@cortexkit/persona-swe-head".into()),
         configuration: Vec::new(),
         purpose: None,
         harness: "opencode2".into(),
@@ -323,7 +329,7 @@ fn a_workspace_head_hired_under_another_sends_the_sampled_reports_to() {
     let hire = Hire {
         name: "reports-to".into(),
         tag: "reports-to".into(),
-        persona: HirePersona::ById("swe-head".into()),
+        persona: HirePersona::ById("@cortexkit/persona-swe-head".into()),
         configuration: Vec::new(),
         purpose: Some("Triage new GitHub issues for this project.".into()),
         harness: "opencode2".into(),
@@ -352,8 +358,17 @@ fn a_hire_that_failed_names_its_step_and_the_same_request_carries_on() {
             step: Step::Note,
             code: "note_failed".into(),
             agent: Some("agent_00000004".into()),
+            detail: None,
         })
     );
+    // The same answer with Prefrontal's own sentence for the cause.
+    let mut detailed = failed.clone();
+    let cause = "The word-guard module didn't answer in time.";
+    detailed["reply"]["result"]["detail"] = json!(cause);
+    assert!(matches!(
+        hire_reply(served(&detailed)),
+        Ok(Hired::Failed { detail: Some(detail), .. }) if detail == cause
+    ));
     // Try again sends what failed, byte for byte, under the same key, and
     // Prefrontal carries the same hire on to its start.
     let resumed = case("hire-supervised-resumed");
@@ -450,7 +465,10 @@ fn the_persona_choices_before_a_hire_name_no_alfonso_and_mark_none_current() {
             )
         })
         .collect();
-    assert_eq!(ids, [("swe-head", false, true, Some(true))]);
+    assert_eq!(
+        ids,
+        [("@cortexkit/persona-swe-head", false, true, Some(true))]
+    );
 }
 
 #[test]
@@ -581,7 +599,7 @@ fn proposed(name: &str, made: Option<&str>) -> Decision {
         placement: Some(Placement::Hire {
             project: "project-reef".into(),
         }),
-        persona: Persona::Builtin("swe-head".into()),
+        persona: Persona::Builtin("@cortexkit/persona-swe-head".into()),
         persona_digest: None,
         configuration: Vec::new(),
         picks: Vec::new(),
@@ -635,22 +653,19 @@ fn open_proposals_carry_their_decision_on_the_ask_and_an_ordinary_ask_none() {
 }
 
 #[test]
-fn an_answered_proposal_says_how_it_ended_and_what_it_made() {
-    for (name, resolution, mut decided) in [
+fn an_answered_proposal_says_what_was_decided_and_what_it_made() {
+    for (name, mut decided) in [
         (
             "ask-answered-hire-started",
-            "started",
             proposed("proposed-alfonso", None),
         ),
         (
             "ask-answered-hire-partial",
-            "runner_unsupported",
             proposed("partial-alfonso", None),
         ),
-        ("ask-answered-retire", "retired", retire()),
+        ("ask-answered-retire", retire()),
         (
             "ask-answered-retire-merged",
-            "retire_target_merged",
             Decision::Retire {
                 agent: "agent_00000006".into(),
                 name: "start-failed".into(),
@@ -658,33 +673,20 @@ fn an_answered_proposal_says_how_it_ended_and_what_it_made() {
         ),
     ] {
         let sample = case(name);
-        let made = match &mut decided {
-            Decision::Hire(hire) => {
-                let id = sample["reply"]["result"]["hireDecision"]["resultAgentId"]
-                    .as_str()
-                    .expect("an answered hire records who it made");
-                hire.made = Some(id.into());
-                Some(id.into())
-            }
-            _ => None,
-        };
+        if let Decision::Hire(hire) = &mut decided {
+            let id = sample["reply"]["result"]["hireDecision"]["resultAgentId"]
+                .as_str()
+                .expect("an answered hire records who it made");
+            hire.made = Some(id.into());
+        }
         let request = read_proposal(sample["request"]["params"]["requestID"].as_str().unwrap());
         assert_eq!(request.op().name(), sample["request"]["method"]);
         assert_eq!(request.params(), &sample["request"]["params"]);
-        assert_eq!(
-            outcome_reply(served(&sample)),
-            Ok(Some(Outcome {
-                resolution: Some(resolution.into()),
-                made,
-            })),
-            "{name}"
-        );
         let body = serde_json::to_vec(&sample["reply"]).unwrap();
         let (ask, _) = asks::closed(&body).unwrap().unwrap();
         assert_eq!(ask.hire, Some(decided), "{name}");
         assert_eq!(ask.answer.as_deref(), Some("Approve"));
     }
-    assert_eq!(outcome_reply(Ok(br#"{"result":null}"#.to_vec())), Ok(None));
 }
 
 #[test]

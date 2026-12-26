@@ -346,7 +346,7 @@ fn secret(s: &App, face: &Face<'_>, label: &str, placeholder: &str, link: Option
         .key(session::SECRET)
         .label(label.to_owned())
         .single_line()
-        .placeholder(placeholder.to_owned(), p.ink_4)
+        .placeholder(placeholder.to_owned(), p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)

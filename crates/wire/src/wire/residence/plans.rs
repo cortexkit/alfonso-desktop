@@ -4,8 +4,8 @@
 //! This computer's fleet view leaves out the Alfonsos another computer
 //! holds, so the plan that waits for one of them is read from the holder's
 //! own `fleet.status_watch`, followed with [`super::Reopen::Afresh`]. Only
-//! each row's waiting plan leaves here; the rows' other facts stay with the
-//! watch. What the watch said counts from the moment a resync is whole until
+//! each row's waiting plan leaves here, and what it says of a Fonso's start,
+//! for a hire that waits there; the rows' other facts stay with the watch. What the watch said counts from the moment a resync is whole until
 //! the watch ends or opens again: in between no plan from that computer is
 //! reported, so nothing is offered from a report that may be out of date.
 
@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use super::{Residences, Update};
 use crate::wire::plan_change::Waiting;
+use crate::wire::start_status::StartNews;
 
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,8 @@ pub struct HeldPlans {
     whole: bool,
     /// The plans reported so far, by Alfonso; empty while not whole.
     plans: HashMap<String, Waiting>,
+    /// What the last update said of the Fonsos' starts.
+    starts: Vec<(String, Option<StartNews>)>,
 }
 
 impl Default for HeldPlans {
@@ -33,6 +36,7 @@ impl Default for HeldPlans {
             rows: quiet_rows(),
             whole: false,
             plans: HashMap::new(),
+            starts: Vec::new(),
         }
     }
 }
@@ -62,6 +66,7 @@ impl HeldPlans {
     /// Takes one update of the watch. Returns what changed of the plans it
     /// reports, if anything did.
     pub fn apply(&mut self, update: Update) -> Option<PlansChange> {
+        self.starts.clear();
         if !matches!(update, Update::Notice(_)) {
             // The watch opens again from nothing, so what it held goes; a
             // part of a resync, or a patch, that comes before the next whole
@@ -71,6 +76,15 @@ impl HeldPlans {
             return std::mem::take(&mut self.whole).then_some(PlansChange::Lost);
         }
         let changes = self.rows.apply(update);
+        if self.whole || changes.resynced {
+            let rows = &self.rows;
+            self.starts = rows
+                .held
+                .keys()
+                .filter(|agent| changes.says_start(agent))
+                .map(|agent| (agent.clone(), rows.start_news(agent)))
+                .collect();
+        }
         if changes.resynced {
             self.whole = true;
             self.plans = self
@@ -97,5 +111,12 @@ impl HeldPlans {
             changed.push((agent, plan));
         }
         (!changed.is_empty()).then_some(PlansChange::Rows(changed))
+    }
+
+    /// What the last update said of the Fonsos' starts, whether or not that
+    /// changed; none of a status this app can't read. Empty while the report
+    /// isn't whole.
+    pub fn take_starts(&mut self) -> Vec<(String, Option<StartNews>)> {
+        std::mem::take(&mut self.starts)
     }
 }

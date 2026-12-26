@@ -178,6 +178,76 @@ fn the_status_and_its_exit_code_say_which_account_this_computer_is_in() {
     assert_eq!(status(Some(5), deleted), Some(Standing::AccountDeleted));
 }
 
+#[test]
+fn the_vaults_status_samples_name_saved_requests() {
+    #[derive(Deserialize)]
+    struct Sample {
+        name: String,
+        line: String,
+        exit_code: i32,
+    }
+    let samples: Vec<Sample> =
+        serde_json::from_str(fixture!("login-finish-v1/cases.json")).unwrap();
+    let mut found = 0;
+    for sample in samples
+        .iter()
+        .filter(|sample| sample.name.starts_with("status_"))
+    {
+        let (state, deadline) = match sample.name.as_str() {
+            "status_none" => (None, None),
+            "status_waiting" => (Some(JoinState::Waiting), Some(1_800_000_000_000)),
+            "status_waiting_held" => (Some(JoinState::Waiting), None),
+            "status_approved" => (Some(JoinState::Approved), None),
+            "status_cancelled" => (Some(JoinState::Cancelled), None),
+            "status_unknown" => (Some(JoinState::Unknown), None),
+            other => panic!("a new status sample needs an expectation: {other}"),
+        };
+        let expected = state.map_or(Standing::NotIn, |state| {
+            Standing::Joining(JoinRequest {
+                state,
+                account_id: "01K00000000000000000000F02".into(),
+                by_itself_at_ms: deadline,
+            })
+        });
+        assert_eq!(
+            status(Some(sample.exit_code), sample.line.as_bytes()),
+            Some(expected),
+            "{}",
+            sample.name
+        );
+        found += 1;
+    }
+    assert_eq!(found, 6);
+}
+
+#[test]
+fn a_future_joining_state_is_unknown_but_an_unreadable_request_is_skipped() {
+    let answer = br#"{"signed_in":false,"joining":{"account_id":"acct","state":"a_future_state"}}"#;
+    assert_eq!(
+        status(Some(0), answer),
+        Some(Standing::Joining(JoinRequest {
+            account_id: "acct".into(),
+            state: JoinState::Unknown,
+            by_itself_at_ms: None,
+        }))
+    );
+    for joining in [
+        "null",
+        "[]",
+        r#""secret-input""#,
+        r#"{"state":"waiting"}"#,
+        r#"{"state":"waiting","account_id":"secret-input","by_itself_at_ms":"later"}"#,
+    ] {
+        let answer = format!(r#"{{"signed_in":false,"joining":{joining}}}"#);
+        let log = crate::log::capture(|| {
+            assert_eq!(status(Some(0), answer.as_bytes()), Some(Standing::NotIn));
+        })
+        .join("\n");
+        assert!(log.contains("skipped an unreadable joining request"));
+        assert!(!log.contains("secret-input"));
+    }
+}
+
 /// "Unknown" must never turn into "in no account": the page would then
 /// offer to add a computer that is in one.
 #[test]
@@ -214,6 +284,10 @@ fn the_arguments_are_the_ones_the_help_names() {
         "account login --pair --json --method passkey --account acct-example-0001"
     );
     assert_eq!(status_args().join(" "), "account status --json");
+    assert_eq!(
+        resume_args(ACCOUNT).join(" "),
+        "account login --pair --json --resume --account acct-example-0001"
+    );
     assert_eq!(
         signed_in_args(Some(Method::Apple)).join(" "),
         "account login --pair --json --signed-in --method apple"

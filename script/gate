@@ -99,6 +99,7 @@ else
 fi
 release_check script/release/test-windows-runtime.py python3
 release_check script/release/test-version.sh
+release_check script/release/test-publish.sh
 release_check script/release/test-check-components.py python3
 release_check script/release/check-components.py python3
 printf 'Release checks: %s passed, %s skipped (%s s)\n' "$release_passed" "$release_skipped" "$((SECONDS - release_started))"
@@ -169,10 +170,9 @@ submit_native() {
             exit 1
         fi
         status=0
-        # Two Cargo jobs need more than 8 GiB for the core tests. Keep lint
-        # parallel but compile one test target at a time. The test runner
-        # keeps its own parallelism.
-        submit_native windows --memory 8 --timeout 7200 -- "export CARGO_BUILD_JOBS=2 && $clippy && export CARGO_BUILD_JOBS=1 && { $tests; } && { $renderer_tests; }" || status=$?
+        # A Windows build gets 12 GiB, and more of the test crates at once than
+        # two don't fit into that. The test runner keeps its own parallelism.
+        submit_native windows --memory 12 --timeout 7200 -- "export CARGO_BUILD_JOBS=3 && $clippy && export CARGO_BUILD_JOBS=2 && { $tests; } && { $renderer_tests; }" || status=$?
         if [ "$try" -eq 3 ] || ! not_started "$status" "$logs/windows"; then
             exit "$status"
         fi

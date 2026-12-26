@@ -22,6 +22,8 @@
 //! - a positive receipt retires the row, once, whatever else was sent;
 //! - one that was not sent, or that nobody can tell the end of, keeps the
 //!   row, and Try again sends the same request under the same key;
+//! - one the computer finishes by itself keeps the row until its watch says
+//!   that the session is gone, and offers nothing to press;
 //! - a refused one keeps the row and spends its key: the next Delete
 //!   session… is a new request.
 //!
@@ -38,6 +40,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use alfonso_core::gate::Operation;
+use alfonso_core::log_line;
 use alfonso_core::panes::quick_sessions::{
     DeleteOutcome, DeletePress, DeleteState, DeleteTicket, OwnerKey, Retired, RetirementCause,
     RowKey,
@@ -45,6 +48,7 @@ use alfonso_core::panes::quick_sessions::{
 use alfonso_core::wire::call_options;
 use alfonso_core::wire::conn::Write;
 use alfonso_core::wire::quick_chat::QuickChatKey;
+use alfonso_core::wire::transcript::NotReadable;
 use rune::Tx;
 use subc_client_rs::CallError;
 
@@ -87,6 +91,8 @@ pub(crate) enum Stage {
     /// The request may have reached the computer, and nothing says how it
     /// ended.
     Ambiguous,
+    /// The computer has it, and finishes it as soon as it can.
+    Continues,
     /// The computer refused, and the request is over.
     Refused,
 }
@@ -117,6 +123,9 @@ struct Pressed {
     /// words as they deleted the session, so they go with it; words written
     /// since are kept.
     seen: BoxState,
+    /// The computer finishes the delete by itself, so its watch and not a
+    /// receipt says that this press succeeded.
+    continues: bool,
 }
 
 struct Answer {
@@ -203,8 +212,10 @@ pub(crate) fn standing(s: &mut App, shown: &ShownChat) -> (Stage, Option<u64>) {
         Some(DeleteState::Sending) => Stage::Deleting,
         Some(DeleteState::NotSent) => Stage::NotSent,
         Some(DeleteState::Ambiguous) => Stage::Ambiguous,
+        Some(DeleteState::Continues) => Stage::Continues,
     };
-    let Some(route) = route.filter(|_| stage != Stage::Deleting) else {
+    let is_open = !matches!(stage, Stage::Deleting | Stage::Continues);
+    let Some(route) = route.filter(|_| is_open) else {
         host.deletes.reviews.remove(row);
         return (stage, None);
     };
@@ -286,6 +297,7 @@ pub(crate) fn press(s: &mut App, asked: &Asked, review: u64, tx: &mut Tx) -> boo
             window,
             chat: shown.chat.clone(),
             seen,
+            continues: false,
         },
     );
     let Some(live) = s.live.as_ref() else {
@@ -319,7 +331,16 @@ impl Host {
                 .engine
                 .delete_reply(&ticket, result.as_ref().map(Vec::as_slice));
             changed |= outcome.is_some();
-            if let Some(DeleteOutcome::Refused(_)) = outcome {
+            if outcome == Some(DeleteOutcome::Continues)
+                && let Some(pressed) = self.deletes.pressed.get_mut(ticket.row())
+            {
+                pressed.continues = true;
+            }
+            if let Some(DeleteOutcome::Refused(refusal)) = &outcome {
+                log_line!(
+                    "quick session {}: the delete was refused: {refusal:?}",
+                    ticket.row().id
+                );
                 self.deletes.pressed.remove(ticket.row());
                 self.deletes.reviews.remove(ticket.row());
                 refused.push(ticket.row().clone());
@@ -408,14 +429,17 @@ pub(super) fn sync(s: &mut App) -> bool {
 /// closes with nothing picked. Called once the chats themselves are retired,
 /// and before the windows' looks say so.
 pub(super) fn retired(s: &mut App, retired: &[Retired]) {
+    let mut gone_chats = Vec::new();
     for gone in retired {
         let deletes = &mut s.data.quick_sessions.deletes;
         deletes.reviews.remove(&gone.key);
         let pressed = deletes.pressed.remove(&gone.key);
-        // Only the receipt of this app's own delete is its success. A watch
-        // or a list that says so first is the session going away.
-        if gone.cause == RetirementCause::DeleteReceipt
-            && let Some(pressed) = pressed
+        // Only the receipt of this app's own delete is its success, or the
+        // end of one the computer finished by itself. A watch or a list that
+        // says so first is the session going away.
+        let is_own =
+            |pressed: &Pressed| gone.cause == RetirementCause::DeleteReceipt || pressed.continues;
+        if let Some(pressed) = pressed.filter(is_own)
             && s.windows
                 .numbered()
                 .any(|(number, _)| number == pressed.window)
@@ -426,6 +450,23 @@ pub(super) fn retired(s: &mut App, retired: &[Retired]) {
             });
         }
         area::forget(s, &gone.key);
+    }
+    // What was read of a deleted session's calls and steps goes, and a page
+    // open on one says that the chat can't be shown.
+    let windows = s.windows.ids();
+    for chat in windows.iter().filter_map(|window| area::visit(s, *window)) {
+        let chat = chat.shown.chat.clone();
+        if !s.data.quick_sessions.chats.sendable(&chat) {
+            gone_chats.push(chat.listed());
+        }
+    }
+    for chat in gone_chats {
+        let refusal = NotReadable {
+            op: "session.list",
+            message: "the session was deleted".into(),
+            archive: None,
+        };
+        s.data.refuse_chat_read(&chat, refusal);
     }
     if retired.is_empty() {
         return;

@@ -1,9 +1,9 @@
 //! Window tests of the Shells pane: its two tabs, the keyboard opening a
 //! row's call, its empty look, and the lines it says in place of rows.
 
-use alfonso_core::panes::shells::{CALL_GONE, ELSEWHERE, READING, Tab};
+use alfonso_core::panes::shells::{CALL_GONE, READING, Tab};
 use alfonso_core::wire::shells::{self, WatchFrame};
-use alfonso_core::wire::transcript::{Message, Readable, State as Reading, Transcript};
+use alfonso_core::wire::transcript::Message;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
@@ -239,15 +239,22 @@ fn an_alfonso_on_another_computer_gets_no_watch() {
     });
     settle(&mut rt, 3);
     assert!(rt.state.data.elsewhere(&agent), "the Fonso moved");
-    assert!(top_of(&rt, ELSEWHERE).is_some());
+    // Nothing was listed, and the other computer can't be reached, so the
+    // pane says where the Fonso is.
+    let away = rt
+        .state
+        .data
+        .moved_away(&agent)
+        .expect("it can't be reached");
+    assert!(top_of(&rt, &away.in_a_pane()).is_some());
     assert!(
         watches(&rt).iter().all(|(_, send)| send.is_closed()),
         "AFT's shells are listed only on its own computer"
     );
 }
 
-/// The Alfonso's own chat, holding `messages`, with `state` and `older`.
-fn chat(rt: &mut Runtime<App>, agent: &str, messages: Vec<Message>, state: Reading) {
+/// The Fonso's own chat, holding `messages`. One without any isn't held yet.
+fn chat(rt: &mut Runtime<App>, agent: &str, messages: Vec<Message>) {
     let agent = agent.to_owned();
     rt.update(move |s, _| {
         let home: alfonso_core::wire::residence::Residence = serde_json::from_value(json!({
@@ -256,12 +263,10 @@ fn chat(rt: &mut Runtime<App>, agent: &str, messages: Vec<Message>, state: Readi
         }))
         .unwrap();
         s.data.residences.rows.insert(agent.clone(), home);
-        let mut transcript = Transcript::default();
-        transcript.messages = messages;
-        transcript.readable = Readable::Ready;
-        transcript.state = state;
         let key = s.data.chat_of(&agent).unwrap();
-        s.data.transcripts.hold_for_test(key, transcript);
+        if !messages.is_empty() {
+            s.data.hold_messages(&key, &messages);
+        }
     });
     settle(rt, 2);
 }
@@ -286,7 +291,7 @@ fn open_call(rt: &Runtime<App>) -> Option<&crate::dialog::call::Opened> {
 #[test]
 fn the_arrows_and_return_open_the_call_that_ran_a_command() {
     let (mut rt, agent) = window();
-    chat(&mut rt, &agent, vec![ran()], Reading::Live);
+    chat(&mut rt, &agent, vec![ran()]);
     send(&mut rt, &agent, vec![frame(0), frame(1)], OWN_RUNNING);
     rt.update(|_, tx| crate::ui::focus(tx, pane_key(PANE)));
     settle(&mut rt, 2);
@@ -306,7 +311,7 @@ fn the_arrows_and_return_open_the_call_that_ran_a_command() {
 fn a_call_not_yet_read_opens_reading_its_chat_and_says_when_it_is_gone() {
     let (mut rt, agent) = window();
     // The chat is still being read.
-    chat(&mut rt, &agent, Vec::new(), Reading::Loading);
+    chat(&mut rt, &agent, Vec::new());
     send(&mut rt, &agent, vec![frame(0), frame(1)], OWN_RUNNING);
     rt.update(|_, tx| crate::ui::focus(tx, pane_key(PANE)));
     settle(&mut rt, 2);
@@ -319,10 +324,10 @@ fn a_call_not_yet_read_opens_reading_its_chat_and_says_when_it_is_gone() {
         "the reading line",
     );
     // The chat's newest page holds the call: it shows as any call.
-    chat(&mut rt, &agent, vec![ran()], Reading::Live);
+    chat(&mut rt, &agent, vec![ran()]);
     reached(
         &mut rt,
-        |rt| open_call(rt).is_some_and(|opened| opened.by_call_key.is_none()),
+        |rt| open_call(rt).is_some_and(|opened| opened.entry().is_some()),
         "the call found",
     );
     assert_eq!(open_call(&rt).unwrap().id.message, "msg-shell");

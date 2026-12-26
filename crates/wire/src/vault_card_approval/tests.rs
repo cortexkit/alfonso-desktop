@@ -9,15 +9,12 @@ use super::*;
 use crate::{
     approval_registration::{Action, ApprovalKey, Failure, Keys, Pairing, Slot, Ticket},
     gate::Press,
-    wire::{
-        paired_approval::{
-            ReplyError,
-            registration::{
-                ApprovalPublicKey, ConfirmReply, Eligibility, PhoneKeysRefusal, PhoneKeysReply,
-                RegisteredFacts, StatusObservation, StatusReply, decode_confirm,
-            },
+    wire::paired_approval::{
+        ReplyError,
+        registration::{
+            ApprovalPublicKey, ConfirmReply, Eligibility, PhoneKeysRefusal, PhoneKeysReply,
+            RegisteredFacts, StatusObservation, StatusReply, decode_confirm,
         },
-        vault_approval::Duration,
     },
 };
 
@@ -417,8 +414,8 @@ fn a_fleet_wide_card_cannot_take_a_single_computers_vault_access_path() {
     );
 }
 
-/// The request ends on the clock of the computer that filed it, here ten
-/// minutes ahead of this one's.
+/// A paired vault's clock decides whether the request is still open and
+/// what time its envelope carries.
 #[test]
 fn an_access_allow_ends_by_the_clock_of_the_computer_that_filed_the_card() {
     use crate::wire::consent::{Approvals, served_time::Reading};
@@ -426,21 +423,25 @@ fn an_access_allow_ends_by_the_clock_of_the_computer_that_filed_the_card() {
     let card = access_card();
     let end = card.expires_at.unwrap();
     let registration = ready_for(&registered_reply());
-    let mut approvals = Approvals::default();
-    let told = json!({"servedAtMs": NOW_MS + 10 * MINUTE});
-    let read = Reading::of_card(&serde_json::to_vec(&told).unwrap(), Instant::now());
-    approvals.learn_clock(Some(COMPUTER), read, NOW_MS);
-    let current = CardOnComputer {
-        clock: approvals.clock_on(Some(COMPUTER)),
-        ..located(&card)
-    };
-    let prepare = |ours: i64| {
-        Rules::default()
-            .prepare(current, &registration, ALLOW, ours)
-            .map(|_| ())
-    };
-    assert_eq!(prepare(end - 11 * MINUTE), Ok(()));
-    assert_eq!(prepare(end - 9 * MINUTE), Err(AllowError::NotPending));
+    for skew in [-10 * MINUTE, 10 * MINUTE] {
+        let mut approvals = Approvals::default();
+        let sample = Reading::for_tests(NOW_MS + skew, Instant::now());
+        assert!(approvals.learn_clock(Some(COMPUTER), Some(sample), NOW_MS));
+        let clock = approvals.clock_on(Some(COMPUTER));
+        let current = CardOnComputer {
+            clock,
+            ..located(&card)
+        };
+        let prepare = |ours| Rules::default().prepare(current, &registration, ALLOW, ours);
+        let vault_now = end - 1;
+        let prepared = prepare(clock.our_time(vault_now)).unwrap();
+        let envelope: Value = serde_json::from_slice(prepared.envelope.bytes()).unwrap();
+        assert_eq!(envelope["issued_at_ms"], vault_now);
+        assert_eq!(
+            prepare(clock.our_time(end)).err(),
+            Some(AllowError::NotPending)
+        );
+    }
 }
 
 #[test]
@@ -905,21 +906,13 @@ fn vault_card_approval_requires_the_current_vault_registration_on_the_card_compu
     assert!(signer.seen.borrow().is_empty());
 }
 
-const LOWER_CLASS: [(&str, &str, &str); 6] = [
+/// The kinds in the set that never start this computer's signer, even with a
+/// ready vault: none of them takes the paired vault-access grant route.
+const LOWER_CLASS: [(&str, &str, &str); 4] = [
     (
         "secret_use",
         paired_pin!("secret-use", "list-pending-reply"),
         paired_pin!("secret-use", "answer-confirmed-request"),
-    ),
-    (
-        "manifest_binding",
-        paired_pin!("manifest-binding", "list-pending-reply"),
-        paired_pin!("manifest-binding", "answer-confirmed-request"),
-    ),
-    (
-        "broker_action",
-        paired_pin!("broker-action", "list-pending-reply"),
-        paired_pin!("broker-action", "answer-confirmed-request"),
     ),
     (
         "flow_install",
@@ -1031,94 +1024,6 @@ fn vault_card_approval_refuses_every_served_fleet_secret_card() {
             Some(AllowError::Unsupported),
             "{}",
             card.id
-        );
-    }
-}
-
-fn statement(row: &Value, id_field: &str) -> Statement {
-    let statement_b64url = row["statement_b64url"].as_str().unwrap().to_owned();
-    let bytes = URL_SAFE_NO_PAD.decode(&statement_b64url).unwrap();
-    let value: Value = serde_json::from_slice(&bytes).unwrap();
-    let request_id = value[id_field].as_str().unwrap().to_owned();
-    if let Some(id) = row.get(id_field) {
-        assert!(id == &request_id);
-    }
-    Statement {
-        request_id,
-        statement_b64url,
-    }
-}
-
-#[test]
-fn vault_card_approval_replays_lower_class_cingulate_answers_without_signing() {
-    let mut facts = facts(&registered_reply());
-    // The Cingulate captures stamp their own test device. This replay only
-    // demonstrates their encoding, not readiness or a signed vault request.
-    facts.pairing.device_fingerprint = "11111111111111111111111111111111".into();
-    for (kind, list, answer) in LOWER_CLASS.into_iter().take(4) {
-        let card = record(list);
-        let issued_at = card["createdAtMs"].as_i64().unwrap();
-        let (envelope, choice, feature) = match kind {
-            "secret_use" | "flow_install" => {
-                let (rows, duration, choice) = if kind == "secret_use" {
-                    (&card["secretUse"]["items"], Duration::Hour, ALLOW)
-                } else {
-                    (
-                        &card["flowInstall"]["secrets"],
-                        Duration::Version,
-                        "install",
-                    )
-                };
-                let statements: Vec<_> = rows
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|row| statement(row, "request_id"))
-                    .collect();
-                let envelope = paired::prepare(
-                    paired::Form::SecretUse {
-                        statements: &statements,
-                        duration,
-                    },
-                    &facts,
-                    issued_at,
-                );
-                (envelope, choice, "secret-use-approval")
-            }
-            "manifest_binding" => (
-                paired::prepare(
-                    paired::Form::Manifest(&statement(&card["manifestBinding"], "proposal_id")),
-                    &facts,
-                    issued_at,
-                ),
-                ALLOW,
-                "manifest-binding-approval",
-            ),
-            "broker_action" => (
-                paired::prepare(
-                    paired::Form::BrokerAction(&statement(&card["brokerAction"], "request_id")),
-                    &facts,
-                    issued_at,
-                ),
-                ALLOW,
-                "broker-action-approval",
-            ),
-            _ => unreachable!("only envelope-bearing samples have a byte replay"),
-        };
-        let envelope = envelope.unwrap();
-        let reply = read(answer);
-        let bytes = URL_SAFE_NO_PAD
-            .decode(reply["params"]["envelope_b64url"].as_str().unwrap())
-            .unwrap();
-        assert!(
-            envelope.bytes() == bytes,
-            "{kind}: canonical envelope differs"
-        );
-        let params = json!({"choiceId": choice, "clientFeatures": [feature], "elicitationId": card["elicitationId"], "envelope_b64url": envelope.base64url()});
-        let (_, _, body) = request(Op::ConsentAnswer, &params);
-        assert!(
-            body == answer.trim_end().as_bytes(),
-            "{kind}: Cingulate answer differs"
         );
     }
 }

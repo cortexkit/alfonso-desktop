@@ -18,6 +18,7 @@ use rune::{Cursor, El, LiveRegion, TextStyle, Tx, WakeKey, row, text};
 use super::send;
 use super::send::check::{self, Drawn, Kind};
 use super::{ASKED, Dialog, Opened, OutgoingQuestion, QUESTION, draft_at, parts};
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::source::reach::WritePlace;
 use crate::state::{App, InWindow, WindowId};
@@ -105,6 +106,7 @@ pub(super) fn each_dialog(s: &mut App, ask: &str, mut change: impl FnMut(&mut Op
 /// put off until now waits for it, since it may end the ask.
 fn answer_on_its_way(s: &App, ask: &str) -> bool {
     send::with_notes::running(s, ask)
+        || send::after_closing::out(s, ask)
         || s.windows.iter().any(|window| {
             window
                 .dialog
@@ -139,11 +141,11 @@ pub(super) fn poll(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
     if s.windows.get(here).gate.looks_only() || s.sample() {
         return changed;
     }
-    let now = tx.clock();
+    let now = shared_clock::now(s, tx);
     // Again until nothing is due: a try that found no connection comes back
     // at once, and its next wait starts from now.
     let next = loop {
-        let (due, next) = due(s, now);
+        let (due, next) = due(s, now.seconds());
         if due.is_empty() {
             break next;
         }
@@ -158,7 +160,7 @@ pub(super) fn poll(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
         }
         changed |= send::land_replies(s, here);
     };
-    tx.wake_at_key(WAKE, next.unwrap_or(f64::INFINITY));
+    tx.wake_at_key(WAKE, now.wake(next.unwrap_or(f64::INFINITY)));
     changed
 }
 
@@ -316,7 +318,7 @@ pub(super) fn line(s: &InWindow, opened: &Opened) -> Option<El> {
         .font(TextStyle::new(parts::TIME_SIZE, REGULAR))
         .color(match line.tone {
             Tone::Danger => p.danger,
-            _ => p.warn,
+            _ => p.page_warning,
         })
         .wrap()
         .wrap_anywhere()

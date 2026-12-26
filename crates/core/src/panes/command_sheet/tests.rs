@@ -49,10 +49,101 @@ fn only_a_slash_word_at_the_start_offers_commands() {
 fn filtering_keeps_module_order_and_the_reached_command_wraps() {
     let (all, chat, _) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    assert!(offered(listed, "").into_iter().eq(listed.iter()));
-    assert_eq!(offered(listed, "FL")[0].command.title, "Flush context");
+    assert!(offered(listed, "", true).into_iter().eq(listed.iter()));
+    assert_eq!(
+        offered(listed, "FL", true)[0].command.title,
+        "Flush context"
+    );
     assert_eq!(step(0, 4, -1), 3);
     assert_eq!(step(3, 4, 1), 0);
+}
+
+#[test]
+fn slash_aliases_find_commands_and_only_an_exact_id_accepts_an_argument() {
+    let listed = commands::decode_list(include_bytes!(
+        "../../../../../fixtures/phone-commands-v3/01-list-opencode2.json"
+    ))
+    .unwrap()
+    .commands;
+    for query in ["/wr", "/ctx-wr", "/CTX_WR"] {
+        assert!(
+            matches!(slash(query, false).unwrap().rows(&listed, false).as_slice(),
+            [SlashItem::Command(command)] if command.command.id == "wrapup")
+        );
+    }
+    let input = slash("/ctx-wrapup 2", false).unwrap();
+    let rows = input.rows(&listed, false);
+    let [SlashItem::Command(command)] = rows.as_slice() else {
+        panic!("expected one command")
+    };
+    let args = &command.command.args;
+    assert_eq!(
+        initial_settings(args, input.rest()),
+        [Given::Typed("2".into())]
+    );
+    for invalid in ["two", "2 3", "NaN", ""] {
+        assert_eq!(
+            initial_settings(args, Some(invalid)),
+            [Given::Typed("20".into())]
+        );
+    }
+    assert!(
+        slash("/wr 2", false)
+            .unwrap()
+            .rows(&listed, false)
+            .is_empty()
+    );
+    assert!(
+        slash("/unknown 2", false)
+            .unwrap()
+            .rows(&listed, false)
+            .is_empty()
+    );
+    assert!(slash("hello /ctx-wrapup 2", false).is_none());
+    assert!(slash("/ctx-wrapup 2\nextra", false).is_none());
+}
+
+#[test]
+fn slash_prefills_text_but_never_skips_the_first_setting() {
+    let text: Arg =
+        serde_json::from_value(json!({"key":"note", "kind":"text", "label":"Note"})).unwrap();
+    let toggle: Arg =
+        serde_json::from_value(json!({"key":"quiet", "kind":"toggle", "label":"Quiet"})).unwrap();
+    assert_eq!(
+        initial_settings(std::slice::from_ref(&text), Some("one two ")),
+        [Given::Typed("one two ".into())]
+    );
+    assert_eq!(
+        initial_settings(&[toggle, text], Some("one two")),
+        [Given::Toggle(false), Given::Typed(String::new())]
+    );
+}
+
+#[test]
+fn slash_context_links_and_unknown_words_are_app_rows() {
+    for (query, expected) in [
+        ("/ctx-status", LocalSlash::Context),
+        ("/ctx-dream", LocalSlash::Dreamer),
+    ] {
+        assert!(
+            matches!(slash(query, false).unwrap().rows(&[], true).as_slice(), [SlashItem::Local(link)] if *link == expected)
+        );
+    }
+    let partial = slash("/ctx-s", false).unwrap();
+    assert!(matches!(
+        partial.rows(&[], false).as_slice(),
+        [SlashItem::Local(LocalSlash::Context)]
+    ));
+    assert!(matches!(
+        partial.rows(&[], true).as_slice(),
+        [SlashItem::Local(LocalSlash::Unknown)]
+    ));
+    for (query, finished) in [("/ctx-recomp ", false), ("/ctx-recomp", true)] {
+        assert!(matches!(
+            slash(query, false).unwrap().rows(&[], finished).as_slice(),
+            [SlashItem::Local(LocalSlash::Unknown)]
+        ));
+    }
 }
 
 #[test]
@@ -87,7 +178,7 @@ fn the_palette_keeps_the_summary_for_search_and_names_the_sheet() {
 fn a_row_shows_its_summary_then_the_first_fact_and_figure() {
     let (mut all, chat, subject) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let listed = offered(listed, "fl")[0].clone();
+    let listed = offered(listed, "fl", true)[0].clone();
     let params = params(&subject, &listed.module, &listed.command).unwrap();
     assert!(params.args.is_empty());
     assert_eq!(
@@ -191,7 +282,7 @@ fn contract_facts_keep_the_words_and_tone() {
 fn a_hold_names_the_exact_operation_without_an_attempt_id() {
     let (mut all, chat, subject) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let listed = offered(listed, "fl")[0];
+    let listed = offered(listed, "fl", true)[0];
     let params = params(&subject, &listed.module, &listed.command).unwrap();
     let now = Instant::now();
     let read = all.preview_request(&params, now).unwrap();
@@ -203,21 +294,21 @@ fn a_hold_names_the_exact_operation_without_an_attempt_id() {
         )),
     );
     let captured = operation(&all, &params).unwrap();
-    let request = held_request(&all, &params, &captured).unwrap();
+    let request = all.run_request(&params).unwrap();
     assert_eq!(bound_operation(&request, false), captured);
-    assert!(held_request(&all, &params, &bound_operation(&request, true)).is_none());
+    assert_ne!(bound_operation(&request, true), captured);
 
     let mut different = params.clone();
     different.args.insert("setting".into(), json!(42));
     let other = AppRunRequest::new(different, &request.preview_version, "authorization");
-    assert!(held_request(&all, &params, &bound_operation(&other, false)).is_none());
+    assert_ne!(bound_operation(&other, false), captured);
 }
 
 #[test]
 fn the_preview_keeps_the_last_figures_faded_until_the_changed_settings_settle() {
     let (mut all, chat, subject) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let command = offered(listed, "fl")[0];
+    let command = offered(listed, "fl", true)[0];
     let base = params(&subject, &command.module, &command.command).unwrap();
     let now = Instant::now();
     let read = all.preview_request(&base, now).unwrap();
@@ -286,7 +377,7 @@ fn needed_and_invalid_settings_keep_their_words_and_do_not_give_preview_args() {
 fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
     let (all, chat, _) = recorded();
     let (_, listed) = chat_commands(&all, &chat, Readable::Ready).unwrap();
-    let status = &offered(listed, "context status")[0].command;
+    let status = &offered(listed, "context status", true)[0].command;
     assert!(matches!(
         footer(status, "Mae", None, None, false).control,
         RunControl::None
@@ -301,7 +392,7 @@ fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
         && row.cells[0].text == "Ready"
         && row.cells[0].tone == Tone::Success));
 
-    let mut command = offered(listed, "fl")[0].command.clone();
+    let mut command = offered(listed, "fl", true)[0].command.clone();
     command.effects = vec!["reversible".into()];
     let disabled = footer(&command, "Mae", None, None, false);
     assert!(matches!(

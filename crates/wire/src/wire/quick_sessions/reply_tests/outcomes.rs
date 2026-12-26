@@ -38,14 +38,23 @@ fn recorded_open_refusals_map_to_distinct_codes_without_slots() {
         HostUnavailable,
         ModelUnavailable,
         SessionPartsUnsupported,
+        FolderNotFound,
+        FolderTooBroad,
+        FolderUnavailable,
         RequestKeyReused,
+        Other("persona_capability_unserved".into()),
+        Other("persona_capability_unserved".into()),
     ];
     assert_eq!(vectors.len(), codes.len());
     for (vector, code) in vectors.iter().zip(codes) {
         let error = module_error(&vector["reply"]);
         assert_eq!(
             open_outcome(Err(&error), OWNER, KEY),
-            Err(refusal(code, RefusalSlot::Absent, None))
+            Err(refusal(
+                code,
+                RefusalSlot::Absent,
+                vector["reply"]["detail"]["capability"].as_str()
+            ))
         );
     }
 }
@@ -241,7 +250,7 @@ fn an_undecodable_set_personas_success_is_malformed() {
 /// the app shows as they come.
 #[test]
 fn recorded_refusals_of_a_picked_folder_have_their_own_codes_and_sentences() {
-    let recording = recording(NO_PROJECT, "refusals.json");
+    let recording = recording(SESSIONS, "refusals.json");
     let folders: Vec<&Value> = recording
         .as_array()
         .unwrap()
@@ -268,4 +277,140 @@ fn recorded_refusals_of_a_picked_folder_have_their_own_codes_and_sentences() {
         let outcome = open_outcome(Err(&module_error(reply)), OWNER, KEY);
         assert_eq!(outcome, Err(refusal(code, RefusalSlot::Absent, None)));
     }
+}
+
+#[test]
+fn the_recorded_changes_of_a_model_give_the_row_of_the_session_asked_about() {
+    let recorded = recording(SESSIONS, "set-model.json");
+    for (name, changed) in [("changed", true), ("same_model", false)] {
+        let exchange = &recorded[name];
+        let reply = &exchange["reply"];
+        let id = exchange["request"]["params"]["id"].as_str().unwrap();
+        let (row, says) = decode_set_model(&bytes(reply)).unwrap();
+        assert_eq!(says, changed);
+        assert_eq!(
+            set_model_outcome(Ok(&bytes(reply)), OWNER, id),
+            Ok(row.clone())
+        );
+        assert_eq!(
+            serde_json::to_value(&row.model).unwrap(),
+            exchange["request"]["params"]["model"]
+        );
+        assert_eq!(
+            described::model_changed(&reply["result"]["session"], changed),
+            *reply
+        );
+        for (owner, id) in [("other-computer", id), (OWNER, "qs_other")] {
+            assert_eq!(
+                set_model_outcome(Ok(&bytes(reply)), owner, id),
+                Err(ModelFailure::Unclear)
+            );
+        }
+        for member in ["session", "changed"] {
+            let mut bad = reply.clone();
+            bad["result"].as_object_mut().unwrap().remove(member);
+            assert_eq!(
+                set_model_outcome(Ok(&bytes(&bad)), OWNER, id),
+                Err(ModelFailure::Unclear),
+                "without {member}"
+            );
+        }
+    }
+    let notice = decode_notice(&bytes(&recorded["notice"])).unwrap();
+    assert_eq!(notice.changed, Some(vec!["qs_code".to_owned()]));
+}
+
+const STUDIO: ModelWords<'_> = ModelWords {
+    first: "Studio",
+    inside: "Studio",
+};
+const KEEPS: &str = "Studio didn\u{2019}t change the model. The session keeps the one it has.";
+
+/// What a person reads after the refusal `reply`; none where it tells nothing
+/// of whether the model changed.
+fn refused_words(reply: &Value) -> Option<String> {
+    match set_model_outcome(Err(&module_error(reply)), OWNER, KEY) {
+        Err(ModelFailure::Refused { said, .. }) => Some(STUDIO.refused(said.as_deref())),
+        Err(ModelFailure::Unclear) => None,
+        other => panic!("{reply}: {other:?}"),
+    }
+}
+
+/// A computer's own sentence is shown as it is, but for a refusal written for
+/// whoever builds the request.
+#[test]
+fn the_recorded_refusals_of_a_model_are_shown_in_their_own_words() {
+    let recorded = recording(SESSIONS, "set-model.json");
+    let refusals = recorded["refusals"].as_array().unwrap();
+    let codes: Vec<&str> = refusals
+        .iter()
+        .map(|refusal| refusal["reply"]["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "session_unknown",
+            "model_unavailable",
+            "host_unavailable",
+            "invalid_params"
+        ]
+    );
+    for refusal in refusals {
+        let reply = &refusal["reply"];
+        let words = if reply["code"] == "invalid_params" {
+            KEEPS
+        } else {
+            reply["message"].as_str().unwrap()
+        };
+        assert_eq!(refused_words(reply).as_deref(), Some(words));
+    }
+}
+
+#[test]
+fn a_refusal_without_a_sentence_and_every_other_end_have_words_of_the_app() {
+    let words =
+        |code: &str, message: &str| refused_words(&json!({"code": code, "message": message}));
+    assert_eq!(
+        words("new_code", "A sentence.").as_deref(),
+        Some("A sentence.")
+    );
+    assert_eq!(words("host_unavailable", " ").as_deref(), Some(KEEPS));
+    assert_eq!(
+        words("operator_carrier_required", "carrier").as_deref(),
+        Some(KEEPS)
+    );
+    assert_eq!(words("session_store_unavailable", "A sentence."), None);
+
+    let here = ModelWords {
+        first: "This computer",
+        inside: "this computer",
+    };
+    assert_eq!(
+        here.not_sent(),
+        "The request didn\u{2019}t reach this computer. The model wasn\u{2019}t changed."
+    );
+    assert_eq!(
+        here.still_old(),
+        "This computer didn\u{2019}t answer clearly, and the session still has its old model. Press Use this model to try again."
+    );
+    assert_eq!(
+        here.unread(),
+        "This computer didn\u{2019}t answer, so the model may have changed. The line under the message box shows it once this computer answers again."
+    );
+}
+
+#[test]
+fn a_change_that_never_left_is_told_from_one_without_an_answer() {
+    let old = CallError::DaemonTooOld {
+        daemon_ver: "0.38.0".into(),
+    };
+    let lost = CallError::OutcomeUnknown("lost reply".into());
+    assert_eq!(
+        set_model_outcome(Err(&old), OWNER, KEY),
+        Err(ModelFailure::NotSent)
+    );
+    assert_eq!(
+        set_model_outcome(Err(&lost), OWNER, KEY),
+        Err(ModelFailure::Unclear)
+    );
 }

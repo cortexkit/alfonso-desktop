@@ -333,7 +333,7 @@ fn details(s: &App, at: &actions::At, row_: &Drawn, owner: &str, narrow: bool) -
         .child(code(tool.name.clone(), p).key(actions::control_key(at.pane, at.id, "name")))
         .children(face.tags.iter().flat_map(|tag| {
             [
-                words("\u{b7}", TEXT, p.ink_4).a11y_hidden(),
+                words("\u{b7}", TEXT, p.faint_words()).a11y_hidden(),
                 words(*tag, TEXT, p.ink_3),
             ]
         }));
@@ -459,7 +459,7 @@ fn sentence(said: &mut String, more: &str) {
 pub(super) fn status_tone(status: &str, p: &Palette) -> (Color, Color) {
     match status {
         rules::ON => (p.ok, p.ok.alpha(0.08)),
-        rules::NEEDS_APPROVAL => (p.warn, p.warn.alpha(0.08)),
+        rules::NEEDS_APPROVAL => (p.page_warning, p.warn.alpha(0.08)),
         rules::BLOCKED => (p.danger, p.danger.alpha(0.10)),
         rules::OFF => (p.ink_3, p.ink_3.alpha(0.08)),
         _ => (p.ink_2, p.neutral_wash),

@@ -4,6 +4,7 @@
 //! where the phone says "this phone". Its words are core's
 //! (`panes::approval_key`).
 
+use alfonso_core::computer_labels::Called;
 use std::{cell::RefCell, rc::Weak};
 
 use alfonso_core::approval_registration::Ticket;
@@ -84,7 +85,7 @@ fn shows_gone(s: &App, dialog: &Dialog) -> bool {
         return presence_ui::review_gate::gone(s, &opened.key);
     }
     matches!(dialog, Dialog::Presence(opened) if s.data.approval_keys.requests.get(&opened.key)
-        .is_none_or(|held| matches!(held.phase, Phase::Dropped { .. })))
+        .is_none_or(|held| held.phase == Phase::Dropped))
 }
 
 /// Closes every window's dialog whose request has gone, on top or under
@@ -218,7 +219,9 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
     let keys = &s.data.approval_keys;
     let _ = keys.seen();
     let held = keys.requests.get(key)?;
-    let now = *keys.cells.clock;
+    let local_now = *keys.cells.clock;
+    let approvals = &*s.data.approvals;
+    let now = approvals.clock_on(Some(&key.0)).their_time(local_now);
     use alfonso_core::visible_text::confirmation;
     let other = confirmation(&s.data.confirmation_name(&key.0, &held.request));
     let here = confirmation(&local_name(s));
@@ -227,7 +230,12 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
     let check = Facts::check(&facts);
     let row = keys
         .presence
-        .rows(&keys.registration, now.max(0) as u64)
+        .rows(&keys.registration, |computer| {
+            approvals
+                .clock_on(Some(computer))
+                .their_time(local_now)
+                .max(0) as u64
+        })
         .find(|row| row.computer == key.0 && row.request.request_id == key.1);
     let availability = row.as_ref().map(|row| row.availability);
     let ended = match held.phase {
@@ -239,7 +247,7 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
         }
         _ => None,
     };
-    let live = ended.is_none() && !matches!(held.phase, Phase::Dropped { .. });
+    let live = ended.is_none() && held.phase != Phase::Dropped;
     let approving = matches!(
         held.phase,
         Phase::Checking { .. } | Phase::Sending { decline: false }
@@ -346,14 +354,10 @@ fn shown(s: &App, which: WindowId, key: &(String, String)) -> Option<Shown> {
     })
 }
 
-/// This computer's name as the Computers list gives it.
+/// What this computer is called, or "this computer" while it has no name.
 pub(crate) fn local_name(s: &App) -> String {
-    s.data
-        .computers
-        .inventory
-        .as_ref()
-        .and_then(|inventory| inventory.name.clone())
-        .unwrap_or_else(|| "this computer".into())
+    let here = s.data.computer_names().here();
+    here.map_or("this computer", Called::label).to_owned()
 }
 
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {

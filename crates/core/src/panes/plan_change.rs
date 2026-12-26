@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use crate::clock::Zone;
 use crate::model::written_at;
+use crate::phrases::{and_list, capitalized};
 use crate::unified_diff::{self, DiffLine, Hunk};
 use crate::wire::head_model::Selection;
 use crate::wire::health::ModuleNames;
@@ -334,15 +335,6 @@ fn model_name(selection: &Selection, names: &Names) -> String {
         .map_or_else(|| selection.model.clone(), |named| named.words)
 }
 
-/// "a", "a and b", "a, b and c".
-fn listed(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// What changed in a tool's input, in plain words, from its schemas before
 /// and after: the fields it gains, loses, or whose definition changes.
 /// Nothing when either schema is missing or they are the same.
@@ -376,10 +368,10 @@ pub fn input_change(tool: &ToolChange) -> Option<String> {
         .collect();
     let mut parts = Vec::new();
     if !gained.is_empty() {
-        parts.push(format!("its input gains {}", listed(&gained)));
+        parts.push(format!("its input gains {}", and_list(&gained)));
     }
     if !lost.is_empty() {
-        parts.push(format!("its input loses {}", listed(&lost)));
+        parts.push(format!("its input loses {}", and_list(&lost)));
     }
     if !changed.is_empty() {
         let verb = if changed.len() == 1 {
@@ -387,15 +379,12 @@ pub fn input_change(tool: &ToolChange) -> Option<String> {
         } else {
             "change"
         };
-        parts.push(format!("its input\u{2019}s {} {verb}", listed(&changed)));
+        parts.push(format!("its input\u{2019}s {} {verb}", and_list(&changed)));
     }
     if parts.is_empty() {
         parts.push("its input changes".into());
     }
-    let sentence = parts.join("; ");
-    let mut chars = sentence.chars();
-    let first = chars.next()?.to_uppercase();
-    Some(format!("{first}{}.", chars.as_str()))
+    Some(format!("{}.", capitalized(&parts.join("; "))))
 }
 
 fn tool_sub(kind: ToolKind, module: Option<String>) -> String {

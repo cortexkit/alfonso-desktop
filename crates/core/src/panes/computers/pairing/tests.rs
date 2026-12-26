@@ -11,7 +11,7 @@ fn strip(
     automatic: Option<&[AutomaticShare]>,
     now: i64,
 ) -> Vec<Part> {
-    super::strip(computer, names, pairing, automatic, None, now)
+    super::strip(computer, names, pairing, automatic, None, None, now)
 }
 
 fn press(action: Action, computer: &Candidate, pairing: &Pairing) -> Press {
@@ -35,6 +35,7 @@ fn names() -> Names<'static> {
         here: "mac-garden",
         here_id: Some(HERE),
         listed: &[],
+        again: false,
     }
 }
 
@@ -98,6 +99,13 @@ fn words(parts: &[Part]) -> Vec<String> {
             Part::Title(words) => format!("# {words}"),
             Part::Code(words) => format!("code {words}"),
             Part::Line(words) => words.clone(),
+            Part::List(listed) => {
+                let line = |one: &Listed| match &one.more {
+                    Some(more) => format!("- {}: {more}", one.words),
+                    None => format!("- {}", one.words),
+                };
+                listed.iter().map(line).collect::<Vec<_>>().join("\n")
+            }
             Part::Refusal(words) => format!("! {words}"),
             Part::Command(words) => format!("$ {words}"),
             Part::Buttons(buttons) => buttons
@@ -180,10 +188,11 @@ fn an_unpaired_computer_says_what_pairing_turns_on_and_offers_pair() {
         words(&parts(&Pairing::default(), Some(&shares))),
         [
             "# Build box isn\u{2019}t paired with mac-garden.",
-            "Once paired, each of the two computers can do this on the other: \u{201c}Join this \
-             message hub\u{201d} (Read its status), \u{201c}Use sign-ins and secrets saved \
-             here\u{201d} and \u{201c}Check this computer during a hub move\u{201d}. You can turn \
-             any of them off afterwards. Everything else stays off until you turn it on.",
+            "Once paired, each of the two computers can do this on the other:",
+            "- Join this message hub: Read its status\n- Use sign-ins and secrets saved here\n\
+             - Check this computer during a hub move",
+            "You can turn any of them off afterwards. Everything else stays off until you turn it \
+             on.",
             HOW,
             "[Pair with Build box (p) strong]",
         ]
@@ -196,17 +205,14 @@ fn an_unpaired_computer_says_what_pairing_turns_on_and_offers_pair() {
 #[test]
 fn the_sentence_about_what_pairing_turns_on_follows_the_list() {
     let shares = shares();
+    let last = |shares| words(&turns_on(shares)).pop().unwrap();
     assert_eq!(
-        turns_on(&shares[1..]),
-        "Once paired, each of the two computers can do this on the other: \u{201c}Use sign-ins \
-         and secrets saved here\u{201d} and \u{201c}Check this computer during a hub move\u{201d}. \
-         You can turn either off afterwards. Everything else stays off until you turn it on."
+        last(&shares[1..]),
+        "You can turn either off afterwards. Everything else stays off until you turn it on."
     );
     assert_eq!(
-        turns_on(&shares[1..2]),
-        "Once paired, each of the two computers can do this on the other: \u{201c}Use sign-ins \
-         and secrets saved here\u{201d}. You can turn it off afterwards. Everything else stays \
-         off until you turn it on."
+        last(&shares[1..2]),
+        "You can turn it off afterwards. Everything else stays off until you turn it on."
     );
     assert_eq!(
         words(&parts(&Pairing::default(), Some(&[])))[1],
@@ -216,6 +222,32 @@ fn the_sentence_about_what_pairing_turns_on_follows_the_list() {
         words(&parts(&Pairing::default(), None)),
         [
             "# Build box isn\u{2019}t paired with mac-garden.",
+            HOW,
+            "[Pair with Build box (p) strong]",
+        ]
+    );
+}
+
+/// A computer that was paired, removed from the account and is back says why
+/// it has to be paired once more, in place of only that it isn't.
+#[test]
+fn a_computer_that_is_back_in_the_account_says_why_it_has_to_be_paired_again() {
+    let again = Names {
+        again: true,
+        ..names()
+    };
+    let shown = strip(
+        &computer("available"),
+        again,
+        &Pairing::default(),
+        None,
+        1_000_000,
+    );
+    assert_eq!(
+        words(&shown),
+        [
+            "# Build box has to be paired with mac-garden again.",
+            "It was removed from your account and has joined it again. That ended the pairing.",
             HOW,
             "[Pair with Build box (p) strong]",
         ]
@@ -346,7 +378,15 @@ fn the_line_under_the_code_and_the_gate_name_what_goes_along() {
         };
         let pairing = at(code(false));
         let candidate = computer("available");
-        let shown = super::strip(&candidate, names(), &pairing, None, Some(&along), 1_000_000);
+        let shown = super::strip(
+            &candidate,
+            names(),
+            &pairing,
+            None,
+            Some(&along),
+            None,
+            1_000_000,
+        );
         let mut expected = words(&parts(&pairing, None));
         expected.insert(expected.len() - 1, line(answers));
         assert_eq!(words(&shown), expected);
@@ -390,7 +430,7 @@ fn they_match_sends_on_one_press_and_the_row_waits_for_the_prompt() {
     assert_eq!(
         words(&parts(&pairing, None)),
         [
-            "# Confirm on mac-garden that it is you",
+            "# Verify it\u{2019}s you on mac-garden",
             "code 482 913",
             "mac-garden is asking. Answer its prompt to finish pairing.",
         ]
@@ -519,7 +559,7 @@ fn an_end_without_pairing_says_why_and_offers_a_new_start() {
         (
             failed("confirm_failed"),
             false,
-            "The confirmation on mac-garden was refused.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete on mac-garden.",
         ),
         (failed("peer_failed"), false, "Pairing failed on Build box."),
         (

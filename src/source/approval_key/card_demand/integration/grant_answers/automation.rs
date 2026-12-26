@@ -21,11 +21,11 @@ use super::signing::{Prompt, prompt};
 use super::*;
 use crate::screen_tests::top_of;
 
-const VAULT: &str = "secret.approve";
+pub(super) const VAULT: &str = "secret.approve";
 /// A second after the recorded cards were filed.
 const AT: i64 = 1_800_000_001_000;
 /// The daemon machine ID in the recordings with one signature for a card.
-const RECORDED_MACHINE: &str = "10000000000000000000000000000000";
+pub(super) const RECORDED_MACHINE: &str = "10000000000000000000000000000000";
 const QUESTION: &str = "Approve the automation daily-fetch? (2 keys, 1 connection)";
 
 fn sample(text: &str) -> Value {
@@ -33,9 +33,9 @@ fn sample(text: &str) -> Value {
 }
 
 /// Two keys and a connection.
-fn whole() -> Value {
+pub(super) fn whole() -> Value {
     sample(include_str!(
-        "../../../../../../fixtures/flow-install-grants-v2.1-pretag/two-keys-and-connection.json"
+        "../../../../../../fixtures/flow-install-grants-v2.3/two-keys-and-connection.json"
     ))["get"]["reply"]
         .take()
 }
@@ -44,7 +44,7 @@ fn whole() -> Value {
 /// install: with its manifest, script and dry run.
 pub(super) fn really_filed() -> Value {
     sample(include_str!(
-        "../../../../../../fixtures/flow-install-grants-v2.1-pretag/real-mixed-flow-and-connection.json"
+        "../../../../../../fixtures/flow-install-grants-v2.3/real-mixed-flow-and-connection.json"
     ))["get"]["reply"]
         .take()
 }
@@ -52,7 +52,7 @@ pub(super) fn really_filed() -> Value {
 /// Two saved keys, filed the same way.
 pub(super) fn two_keys_really_filed() -> Value {
     sample(include_str!(
-        "../../../../../../fixtures/flow-install-grants-v2.1-pretag/real-two-keys.json"
+        "../../../../../../fixtures/flow-install-grants-v2.3/real-two-keys.json"
     ))["get"]["reply"]
         .take()
 }
@@ -65,12 +65,12 @@ pub(super) fn connection() -> Value {
         .take()
 }
 
-fn body(value: &Value) -> Vec<u8> {
+pub(super) fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(&json!({"result": value})).unwrap()
 }
 
 /// The vault's yes to the one request of the recorded cards.
-fn granted() -> Vec<u8> {
+pub(super) fn granted() -> Vec<u8> {
     body(&json!({"results": [
         {"request_id": "01MCC5RM000000000000000001", "outcome": "granted"}
     ]}))
@@ -87,16 +87,16 @@ fn answered(record: &Value, choice: &str, who: (&str, &str)) -> Vec<u8> {
     body(&json!({"ok": true, "alreadyAnswered": false, "elicitation": record}))
 }
 
-fn there(record: &Value, choice: &str) -> Vec<u8> {
+pub(super) fn there(record: &Value, choice: &str) -> Vec<u8> {
     answered(record, choice, ("answeredDevice", TEST_DEVICE_FINGERPRINT))
 }
 
-fn both(s: &App) -> bool {
+pub(super) fn both(s: &App) -> bool {
     drawn(s).is_some_and(|d| d.allow.is_some() && d.decline.is_some())
 }
 
 /// The clock of the recordings, and `record` open where it was filed.
-fn open_card(w: &mut Window, origin: Option<&str>, record: &Value) {
+pub(super) fn open_card(w: &mut Window, origin: Option<&str>, record: &Value) {
     w.rt.update(|s, _| s.test_clock.as_ref().unwrap().set(AT));
     w.rt.update(|s, _| {
         assert_eq!(list_reply(s, origin, &list_of(record)), CARD);
@@ -117,7 +117,7 @@ fn paired_card(record: &Value, machine: &'static str) -> (Window, Arc<Recorder>,
     (w, link, prompt)
 }
 
-fn offered(record: &Value, machine: &'static str) -> (Window, Arc<Recorder>, Prompt) {
+pub(super) fn offered(record: &Value, machine: &'static str) -> (Window, Arc<Recorder>, Prompt) {
     let (mut w, link, prompt) = paired_card(record, machine);
     w.until("both answers", both);
     idle(&mut w);
@@ -125,7 +125,7 @@ fn offered(record: &Value, machine: &'static str) -> (Window, Arc<Recorder>, Pro
     (w, link, prompt)
 }
 
-fn calls(link: &Recorder, method: &str) -> Vec<Value> {
+pub(super) fn calls(link: &Recorder, method: &str) -> Vec<Value> {
     let asked = link.asked().into_iter();
     asked
         .filter(|call| call.method == method)
@@ -133,12 +133,12 @@ fn calls(link: &Recorder, method: &str) -> Vec<Value> {
         .collect()
 }
 
-fn phase(w: &Window) -> Option<SlotPhase> {
+pub(super) fn phase(w: &Window) -> Option<SlotPhase> {
     w.state().data.approval_keys.grant_phase(FILER, CARD)
 }
 
 #[track_caller]
-fn asked_once(w: &mut Window, prompt: &Prompt) {
+pub(super) fn asked_once(w: &mut Window, prompt: &Prompt) {
     w.until("the one check", |s| {
         prompt.asked() == 1 && drawn(s).is_some_and(|drawn| drawn.status == Some(Status::Verifying))
     });
@@ -204,6 +204,7 @@ fn a_real_filing_is_allowed_with_one_signature_on_both_routes() {
     assert!(top_of(&w.rt, "Approve").is_some());
     link.reply(VAULT, granted());
     link.reply(ANSWER, there(&record, "approve"));
+    read(&mut w);
     press(&mut w, "permission-answer-1");
     asked_once(&mut w, &prompt);
     prompt.answer(CheckOutcome::Approved);
@@ -217,6 +218,7 @@ fn a_real_filing_is_allowed_with_one_signature_on_both_routes() {
     let (mut w, daemon, prompt, _runtime) = local_card(&record, "approve");
     w.until("both answers", both);
     idle(&mut w);
+    read(&mut w);
     press(&mut w, "permission-answer-1");
     asked_once(&mut w, &prompt);
     prompt.answer(CheckOutcome::Approved);
@@ -242,6 +244,7 @@ fn two_saved_keys_are_allowed_with_one_answer_and_no_vault_call() {
     let record = two_keys_really_filed();
     let (mut w, link, prompt) = offered(&record, MACHINE);
     link.reply(ANSWER, there(&record, "approve"));
+    read(&mut w);
     press(&mut w, "permission-answer-1");
     asked_once(&mut w, &prompt);
     prompt.answer(CheckOutcome::Approved);
@@ -288,6 +291,7 @@ fn connections_alone_here_are_asked_about_by_the_vault_itself() {
     let (mut w, daemon, prompt, _runtime) = local_card(&record, "approve");
     w.until("both answers", both);
     idle(&mut w);
+    read(&mut w);
     press(&mut w, "permission-answer-1");
     closes(&mut w, "this computer's accepted answer");
     assert_eq!(prompt.asked(), 0, "the vault asks, not this app");
@@ -449,4 +453,150 @@ fn a_card_whose_keys_were_not_matched_offers_no_allow() {
     assert!(drawn(w.state()).is_some_and(|d| d.allow.is_none() && d.setup.is_none()));
     assert!(rect_of(&w.rt, "permission-answer-1").is_none());
     assert!(writes(&link).is_empty());
+}
+
+/// A paired automation card's Allow asks that computer's vault first: when
+/// that vault is held back from this app, both recorded refusals with
+/// `detail.reason` `"vault_hold"` make the footer's drawn status line say the
+/// hold and its clear command (without backticks on screen, so the command
+/// can be copied) instead of "The vault refused this approval" or "wasn't sent".
+/// Nothing goes to Approvals, the vault is not asked again by itself, and
+/// pressing Allow again once the hold is cleared asks it once more and answers.
+#[test]
+fn a_held_vault_on_a_paired_automation_card_says_the_hold_and_waits_for_a_press() {
+    let record = whole();
+    let v26: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/callosum-desktop-approver-v2.6/cases.json"
+    ))
+    .unwrap();
+    let ops: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/remote-pairing-ops-v2/ops.json"
+    ))
+    .unwrap();
+    let held_frame: Vec<u8> = v26["vault_hold"]["held"]["reply"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let ops_frame = serde_json::to_vec(
+        &ops["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "vault-hold-dispatch-refused")
+            .unwrap()["outcome"]["error"],
+    )
+    .unwrap();
+
+    for frame in [held_frame, ops_frame] {
+        let (mut w, link, prompt) = offered(&record, RECORDED_MACHINE);
+        let allow = rect_of(&w.rt, "permission-answer-1").unwrap();
+        let decline = rect_of(&w.rt, "permission-answer-2").unwrap();
+        link.refuse_when(VAULT, json!({}), &frame);
+        press(&mut w, "permission-answer-1");
+        asked_once(&mut w, &prompt);
+        prompt.answer(CheckOutcome::Approved);
+        w.until("the held vault line in the driver", |s| {
+            drawn(s).is_some_and(|d| d.vault_hold.is_some())
+        });
+        idle(&mut w);
+
+        let other = w.state().data.approval_computer_name(FILER);
+        let app = w
+            .state()
+            .data
+            .approval_keys
+            .view(FILER)
+            .app
+            .expect("this desktop's fingerprint at the paired computer is known");
+        let expected_words = format!(
+            "Alfonso on this computer may not use {other}\u{2019}s sign-ins and keys yet. On {other}, run `ck callosum vault-hold clear {app}`, then try again here."
+        );
+        let expected_drawn = expected_words.replace('`', "");
+        assert_eq!(
+            drawn(w.state()).and_then(|d| d.vault_hold).as_deref(),
+            Some(expected_words.as_str())
+        );
+        assert_eq!(status(&w).as_deref(), Some(expected_drawn.as_str()));
+        assert_eq!(
+            writes(&link),
+            [VAULT],
+            "nothing to Approvals, nothing again by itself"
+        );
+        assert!(
+            both(w.state()),
+            "Allow and Decline are offered again for a press"
+        );
+        assert_eq!(rect_of(&w.rt, "permission-answer-1"), Some(allow));
+        assert_eq!(rect_of(&w.rt, "permission-answer-2"), Some(decline));
+
+        // The person clears the hold on Test VM and presses Allow again.
+        link.replace_reply_when(VAULT, json!({}), &granted());
+        link.reply(ANSWER, there(&record, "install"));
+        // The second press is on the same spot. Time spent clearing the
+        // hold makes it a new click, not the second half of a double click.
+        w.rt.frame(1.);
+        press(&mut w, "permission-answer-1");
+        w.until("a check of its own", |_| prompt.asked() == 2);
+        prompt.answer(CheckOutcome::Approved);
+        closes(
+            &mut w,
+            "the accepted answer closes the card after the hold is cleared",
+        );
+        assert_eq!(
+            writes(&link),
+            [VAULT, VAULT, ANSWER],
+            "asked again on the press"
+        );
+    }
+}
+
+/// Without `detail.reason` `"vault_hold"` the automation card says what it
+/// said before: a module refusal with plain `fed_not_exposed` still reads
+/// "Nothing was allowed. The vault refused this approval." and one reported
+/// unsent by the link still reads "The answer wasn't sent." Neither is a held
+/// vault's line, and neither is sent again by itself.
+#[test]
+fn an_unheld_vault_refusal_on_a_paired_automation_card_keeps_its_earlier_words() {
+    let record = whole();
+    let v21: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/callosum-desktop-approver-v2.1/cases.json"
+    ))
+    .unwrap();
+    let plain_frame = v21["vault_hold"]["held"]["reply"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+
+    for (answer, expected_status) in [
+        (
+            None,
+            "Nothing was allowed. The vault refused this approval.".to_owned(),
+        ),
+        (
+            Some(Err(PairedError::NotSent(PairedFailure::CannotBeReached))),
+            Status::NotSent.words().to_owned(),
+        ),
+    ] {
+        let (mut w, link, prompt) = offered(&record, RECORDED_MACHINE);
+        match answer {
+            Some(error) => {
+                link.answer_when(VAULT, json!({}), error);
+            }
+            None => {
+                link.refuse_when(VAULT, json!({}), &plain_frame);
+            }
+        }
+        press(&mut w, "permission-answer-1");
+        asked_once(&mut w, &prompt);
+        prompt.answer(CheckOutcome::Approved);
+        w.until("both answers again", both);
+        idle(&mut w);
+
+        assert_eq!(status(&w).as_deref(), Some(expected_status.as_str()));
+        assert!(drawn(w.state()).is_some_and(|d| d.vault_hold.is_none()));
+        assert_eq!(writes(&link), [VAULT], "nothing goes again by itself");
+        assert_eq!(phase(&w), Some(SlotPhase::Free));
+    }
 }

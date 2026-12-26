@@ -61,12 +61,12 @@ fn recording(archive: &str, name: &str) -> Value {
 }
 
 fn recorded_reply(name: &str) -> Vec<u8> {
-    serde_json::to_vec(&recording("session-personas-v1", name)["reply"]).unwrap()
+    serde_json::to_vec(&recording("session-personas-v1.3", name)["reply"]).unwrap()
 }
 
 /// The recorded reply of a list page, exactly as the service sent it.
 fn recorded_page(name: &str) -> Answer {
-    let reply = &recording("quick-sessions-v1.3", name)["reply"];
+    let reply = &recording("quick-sessions-v1.4", name)["reply"];
     Answer::Now(Ok(serde_json::to_vec(reply).unwrap()))
 }
 
@@ -76,7 +76,7 @@ const RECORDED_CURSOR: &str = "WyJwcm9qX2V4YW1wbGUiLDE4MDAwMDAwMDAwMDAsInFzX2NvZ
 /// The recorded chat row, moved to `owner`, `project` and `id`.
 fn row(owner: &OwnerKey, project: &str, id: &str) -> Value {
     let mut row =
-        recording("quick-sessions-v1.3", "open-chat.json")["reply"]["result"]["session"].clone();
+        recording("quick-sessions-v1.4", "open-chat.json")["reply"]["result"]["session"].clone();
     row["computer"]["id"] = json!(owner.as_str());
     row["project_id"] = json!(project);
     row["id"] = json!(id);

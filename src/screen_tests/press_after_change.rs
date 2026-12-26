@@ -3,16 +3,13 @@
 //! change without building it again, so the handlers of a kept pane live
 //! across frames; each test here first brings the window to rest, then lands
 //! a change the way the live app does, checks that the change built the
-//! chat's pane again, and only then presses.
+//! chat's pane or the row it is about again, and only then presses.
 
 use super::*;
 
 use alfonso_core::gate::Operation;
 use alfonso_core::wire::outbox::{Delivery, SendState, Sent};
-use alfonso_core::wire::residence::Activity;
-use alfonso_core::wire::transcript::{self, Readable, Sender, Update};
-
-use crate::chat::pane::Chat;
+use serde_json::json;
 
 use super::pane_cells::{after_change, assert_kept};
 
@@ -34,6 +31,14 @@ fn lives_in(s: &mut App, agent: &str, (harness, session): (&str, &str), activity
     s.data.residences.rows.insert(agent.to_string(), row);
 }
 
+const PAGE: &[u8] = include_bytes!("../../fixtures/phone-reader-send-held-v1/06-page-taken.json");
+
+/// The person's messages that the recorded chat lists as waiting for their turn.
+fn waiting() -> Vec<alfonso_core::wire::transcript::QueuedSend> {
+    let mut page = crate::chat::scenes::reply(PAGE);
+    serde_json::from_value(page["queuedSends"].take()).expect("the page lists messages")
+}
+
 /// A chat on its own in the window, following `FIRST` with a turn running
 /// when `busy`, with every send and promotion recorded instead of going
 /// out, and the input gate letting a press through. Both sessions are
@@ -43,40 +48,19 @@ fn chat_window(busy: bool, setup: impl FnOnce(&mut App, &str)) -> (Runtime<App>,
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     rt.update(|s, tx| {
         s.show_alone(agent.clone());
-        let page = transcript::page(include_bytes!(
-            "../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-        ))
-        .unwrap();
-        let name = s.agent(&agent).unwrap().name.clone();
-        let chat = Chat::from_messages(&page.messages, &name, Level::Conversation, s.zone());
-        s.chats.insert(agent.clone(), chat);
         lives_in(s, &agent, FIRST, if busy { "busy" } else { "idle" });
         for (harness, session) in [FIRST, MOVED] {
             let key = (harness.to_string(), session.to_string());
-            s.data
-                .transcripts
-                .apply_test(&key, Update::Readable(Readable::Ready));
+            s.data.hold_chat_page(&key, &json!({"messages": []}));
         }
         let key = (FIRST.0.to_string(), FIRST.1.to_string());
-        let mut updates = vec![
-            Update::Page(
-                transcript::page(include_bytes!(
-                    "../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
-                ))
-                .unwrap(),
-            ),
-            Update::Sender(Sender {
-                modes: vec!["steer".into()],
-                promote: true,
-                ..Sender::default()
-            }),
-        ];
+        let mut page = crate::chat::scenes::reply(PAGE);
+        page["sender"] = json!({"modes": ["steer"], "promote": true});
         if busy {
-            updates.push(Update::Activity(Activity::Busy));
+            page["activity"] = "busy".into();
         }
-        for update in updates {
-            s.data.transcripts.apply_test(&key, update);
-        }
+        s.data.hold_chat_page(&key, &page);
+        s.data.chat_waits(&key, &waiting());
         s.chat_sends = Some(Vec::new());
         s.chat_promotions = Some(Vec::new());
         setup(s, &agent);
@@ -288,9 +272,20 @@ fn send_now_after_the_newest_was_answered_promotes_the_message_shown() {
         sent(s, agent, "c-second", SendState::Taken);
     });
     let second = rect_of(&rt, "sent-send-now-c-second").expect("the newest offers Send now");
-    change_under(&mut rt, |s| {
-        delivered(s, "c-second", SendState::Unconfirmed)
+    // The chat's list says whether a message still waits, whatever the answer to
+    // its send was: here the runner takes the second one into the turn. The pane
+    // stays as it is and draws only that row again, which has no button then.
+    assert_kept(&mut rt);
+    after_change(&mut rt, |s| {
+        let key = (FIRST.0.to_string(), FIRST.1.to_string());
+        let first: Vec<_> = waiting()
+            .into_iter()
+            .filter(|send| send.client_message_id != "c-second")
+            .collect();
+        assert_eq!(first.len(), 1);
+        s.data.chat_waits(&key, &first);
     });
+    crate::gate::take_authorized();
     assert!(rect_of(&rt, "sent-send-now-c-second").is_none());
     click(&mut rt, second);
     assert_eq!(promotions(&rt), [], "a press where Send now stood promoted");

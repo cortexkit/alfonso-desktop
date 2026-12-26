@@ -1,4 +1,4 @@
-//! A press on Decline in the very frame in which Allow first appears. A
+//! A press on Decline in the very frame in which Allow first enables. A
 //! review offers Decline at once and Allow only once the read of the filing
 //! computer's registration has answered, so the person can press Decline
 //! just as Allow arrives. Decline's row keeps its binding then, and the
@@ -11,8 +11,8 @@ use tokio::sync::oneshot;
 use super::assisted::{answer, checking, confirmed, recorder};
 use super::*;
 
-/// A window whose review of the card listed on computer A offers Decline
-/// alone, with its gate settled as [`reviewing`]'s is. The read of
+/// A window whose review takes only Decline, with its gate settled as
+/// [`reviewing`]'s is. The read of
 /// computer A's registration that brings Allow is held until the test
 /// sends on the channel returned.
 fn declining_alone() -> (Window, Arc<Recorder>, oneshot::Sender<()>) {
@@ -28,10 +28,12 @@ fn declining_alone() -> (Window, Arc<Recorder>, oneshot::Sender<()>) {
         },
     );
     settle_gate(&mut w);
+    assert!(rect_of(&w.rt, "permission-answer-2").is_some());
     assert!(
-        rect_of(&w.rt, "permission-answer-2").is_some()
-            && rect_of(&w.rt, "permission-answer-1").is_none(),
-        "Decline drawn alone"
+        w.rt.elements().iter().any(|row| {
+            row.key.as_deref() == Some("permission-answer-1") && row.disabled && !row.exiting
+        }),
+        "Allow is drawn but takes no press"
     );
     (w, a, release)
 }

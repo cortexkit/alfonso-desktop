@@ -15,6 +15,7 @@ use rune::{
 };
 
 use super::{Drawn, EDGE, GUTTER, HEAD, LINE_HEIGHT, STRIP_GAP, notice, room};
+use crate::shared_clock::Now;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{META, S4, S8, S10, S12, TEXT};
 use crate::ui::{REGULAR, SEMIBOLD, icon, label};
@@ -38,9 +39,9 @@ const CARD_X: f32 = 14.;
 pub struct State {
     pub(crate) preview: Option<(Target, f32)>,
     pub(crate) confirmation: ResetConfirmation,
-    // When the waiting control stops waiting, twice: on the window's clock,
-    // which is what Rune wakes an idle window by, and as the instant
-    // `ResetConfirmation` compares with.
+    // When the waiting control stops waiting, twice: on the clock all
+    // windows share, by which any of them is woken for it, and as the
+    // instant `ResetConfirmation` compares with.
     pub(crate) confirmation_due: Option<(f64, Instant)>,
 }
 
@@ -65,12 +66,12 @@ impl State {
     /// something to let go; while it is not, asks for a frame at its time.
     /// Looked at through a shared borrow: the poll borrows this pane's state
     /// mutably only when its time is up.
-    pub(crate) fn confirmation_due(&self, tx: &mut Tx) -> bool {
+    pub(crate) fn confirmation_due(&self, now: Now, tx: &mut Tx) -> bool {
         let Some((wake, _)) = self.confirmation_due else {
             return false;
         };
-        if tx.clock() < wake {
-            tx.wake_at(wake);
+        if now.seconds() < wake {
+            tx.wake_at(now.wake(wake));
             return false;
         }
         true
@@ -79,12 +80,12 @@ impl State {
     /// Called on every poll. Ends the wait once its time has run out, with
     /// no input needed, and says whether it did, so the control is drawn
     /// again under its usual name.
-    pub(crate) fn expire_confirmation(&mut self, tx: &mut Tx) -> bool {
+    pub(crate) fn expire_confirmation(&mut self, now: Now, tx: &mut Tx) -> bool {
         let Some((wake, until)) = self.confirmation_due else {
             return false;
         };
-        if tx.clock() < wake {
-            tx.wake_at(wake);
+        if now.seconds() < wake {
+            tx.wake_at(now.wake(wake));
             return false;
         }
         self.confirmation.expire(until);
@@ -249,11 +250,6 @@ fn cards(
         .gap(rules::CARD_GAP)
         .child(tiles)
         .child(stacks)
-        .children(
-            shown
-                .behind
-                .map(|line| words(line, 11.5, REGULAR, p.ink_3).wrap()),
-        )
         // Money charged per use has its limits in Analytics' Budgets, which
         // points back here for subscriptions.
         .child(
@@ -264,6 +260,12 @@ fn cards(
                 .w_full()
                 .min_w(0.)
                 .wrap(),
+        )
+        // The last line, so that nothing moves when it comes or goes.
+        .children(
+            shown
+                .behind
+                .map(|line| words(line, 11.5, REGULAR, p.ink_3).wrap()),
         );
     let fade = FADE.min((height - HEAD).max(0.) / 2.);
     col().w_full().grow(1.).min_h(0.).items_center().child(
@@ -555,7 +557,7 @@ fn account(
             shown
                 .notes
                 .into_iter()
-                .map(|line| words(line, 11.5, REGULAR, p.warn).wrap()),
+                .map(|line| words(line, 11.5, REGULAR, p.page_warning).wrap()),
         )
         .children(match form {
             LimitForm::Line { .. } => pools,

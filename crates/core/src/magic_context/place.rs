@@ -1,6 +1,9 @@
 //! The place's owners, navigation and words, independent of the window.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use super::{count_words, memories::StatusFilter, simulator::amount};
 use crate::{
@@ -21,7 +24,6 @@ use crate::{
 pub const TITLE: &str = "Memories";
 pub const YOU: &str = "You";
 pub const NOTICED: &str = "Noticed, not yet reviewed";
-pub const YOUR_MEMORIES: &str = "Your memories";
 pub const FIND_PROJECT: &str = "Find a project";
 /// What a workspace's page calls its owner, before its counts.
 pub const WORKSPACE: &str = "Workspace";
@@ -30,10 +32,14 @@ pub const WORKSPACE: &str = "Workspace";
 pub const WORKSPACE_UNLISTED: &str =
     "This version of Magic Context can't list a workspace's memories.";
 
-pub fn empty_projects_words(count: usize) -> String {
+/// The line that folds the projects without memories. `unknown` when some
+/// of them are projects Magic Context has no chat in: it lists none for
+/// those, which doesn't say that they have none.
+pub fn empty_projects_words(count: usize, unknown: bool) -> String {
     format!(
-        "{count} {} with no memories",
-        if count == 1 { "project" } else { "projects" }
+        "{count} {} with no {}memories",
+        if count == 1 { "project" } else { "projects" },
+        if unknown { "known " } else { "" },
     )
 }
 
@@ -208,6 +214,7 @@ pub struct LeftList<'a> {
     fold_at: usize,
     empty: Vec<(&'a str, &'a Project)>,
     show_empty: bool,
+    unknown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,6 +237,8 @@ pub enum LeftRow<'a> {
     },
     EmptyProjects {
         count: usize,
+        /// Whether Magic Context doesn't know some of them.
+        unknown: bool,
     },
 }
 
@@ -328,9 +337,11 @@ impl<'a> LeftList<'a> {
         listing: &'a Listing,
         query: &str,
         stats: &BTreeMap<String, Stats>,
+        unknown: &BTreeSet<String>,
         workspaces: &BTreeMap<String, Stats>,
         show_empty: bool,
     ) -> Self {
+        let mut some_unknown = false;
         let query = query.trim().to_lowercase();
         // The search field stays above the list. Only You precedes the groups.
         let mut fold_at = 1;
@@ -350,7 +361,11 @@ impl<'a> LeftList<'a> {
                         // A project whose counts haven't been read yet stays in view, so
                         // the read for them goes out.
                         // Archived memories also count as memories here.
-                        if owner_stats(stats, Level::Project, id).is_some_and(|s| s.total == 0) {
+                        let known = !unknown.contains(id);
+                        some_unknown |= !known;
+                        if !known
+                            || owner_stats(stats, Level::Project, id).is_some_and(|s| s.total == 0)
+                        {
                             empty.push((id, project));
                             return None;
                         }
@@ -390,6 +405,7 @@ impl<'a> LeftList<'a> {
             fold_at,
             empty,
             show_empty,
+            unknown: some_unknown,
         }
     }
 
@@ -422,6 +438,7 @@ impl<'a> LeftList<'a> {
             } else if index == self.fold_at {
                 LeftRow::EmptyProjects {
                     count: self.empty.len(),
+                    unknown: self.unknown,
                 }
             } else if index > self.fold_at {
                 project_row(self.empty[index - self.fold_at - 1])
@@ -499,13 +516,8 @@ mod tests {
     #[test]
     fn place_tabs_and_action_words_do_not_depend_on_settings() {
         assert_eq!(
-            (TITLE, YOU, NOTICED, YOUR_MEMORIES),
-            (
-                "Memories",
-                "You",
-                "Noticed, not yet reviewed",
-                "Your memories"
-            )
+            (TITLE, YOU, NOTICED),
+            ("Memories", "You", "Noticed, not yet reviewed")
         );
         let project = Destination::Project("pj-sample".into());
         assert_eq!(
@@ -610,7 +622,7 @@ mod tests {
         ]);
         let names = |query| {
             let none = BTreeMap::new();
-            let list = LeftList::new(&listing, query, &none, &workspaces, false);
+            let list = LeftList::new(&listing, query, &none, &BTreeSet::new(), &workspaces, false);
             let sight = Sight {
                 visible: 0..list.row_count(),
                 padding: 0,
@@ -733,7 +745,7 @@ mod tests {
         failing.project = "mc".into();
         let status = BTreeMap::from([("mc".into(), failing)]);
         let workspaces = BTreeMap::from([("ck".into(), workspace_stats("ck", 260, 202))]);
-        let left = LeftList::new(&listing, "", &stats, &workspaces, false);
+        let left = LeftList::new(&listing, "", &stats, &BTreeSet::new(), &workspaces, false);
         let sight = Sight {
             visible: 0..left.row_count(),
             padding: 0,
@@ -820,8 +832,9 @@ mod tests {
                 },
             ),
         ]);
-        let ids = |open| {
-            let list = LeftList::new(&listing, " DRAFT ", &stats, &BTreeMap::new(), open);
+        let none = BTreeSet::new();
+        let ids = |open, unknown: &BTreeSet<String>| {
+            let list = LeftList::new(&listing, " DRAFT ", &stats, unknown, &BTreeMap::new(), open);
             let sight = Sight {
                 visible: 0..list.row_count(),
                 padding: 0,
@@ -829,13 +842,29 @@ mod tests {
             list.rows(&sight, None, &stats, &BTreeMap::new(), &BTreeMap::new())
                 .filter_map(|(_, row)| match row {
                     LeftRow::Project { id, .. } => Some(id),
-                    LeftRow::EmptyProjects { count: 1 } => Some("fold"),
+                    LeftRow::EmptyProjects {
+                        count: 1,
+                        unknown: false,
+                    } => Some("fold"),
+                    LeftRow::EmptyProjects {
+                        count: 2,
+                        unknown: true,
+                    } => Some("fold of two"),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(false), ["archived", "unknown", "fold"]);
-        assert_eq!(ids(true), ["archived", "unknown", "fold", "empty"]);
+        assert_eq!(ids(false, &none), ["archived", "unknown", "fold"]);
+        assert_eq!(ids(true, &none), ["archived", "unknown", "fold", "empty"]);
+        // One Magic Context has no chat in folds in with them, and the
+        // fold's words then don't say that it has none.
+        let no_chat = BTreeSet::from(["unknown".to_owned()]);
+        assert_eq!(ids(false, &no_chat), ["archived", "fold of two"]);
+        assert_eq!(empty_projects_words(1, false), "1 project with no memories");
+        assert_eq!(
+            empty_projects_words(2, true),
+            "2 projects with no known memories"
+        );
     }
 
     #[test]
@@ -874,7 +903,14 @@ mod tests {
             "workspaces": (0..8).map(|n| json!({"workspaceId": n.to_string(), "name": format!("Workspace {n}")})).collect::<Vec<_>>(),
             "projects": (0..40).map(|n| json!({"projectId":n.to_string(), "workspaceId": (n / 5).to_string(), "name": format!("Project {n:02}")})).collect::<Vec<_>>()
         })).unwrap();
-        let left = LeftList::new(&listing, "", &BTreeMap::new(), &BTreeMap::new(), false);
+        let left = LeftList::new(
+            &listing,
+            "",
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            false,
+        );
         assert_eq!(left.row_count(), 49);
         let sight = Sight {
             visible: 20..23,

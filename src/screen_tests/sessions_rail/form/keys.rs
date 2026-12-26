@@ -19,7 +19,7 @@ use super::outcomes::{made, unanswered, written};
 use super::sends::fresh;
 use super::*;
 use crate::rail::by_command::{NEW_SESSION, SHOW_FONSOS, SHOW_SESSIONS};
-use crate::rail::panel::{FILTER_BUTTON, FIRST_LINE, PANEL};
+use crate::rail::panel::{FILTER_BUTTON, FIRST_LINE, NEW_BUTTON, PANEL};
 use crate::rail::quick_area::{AREA, COLUMN, NEW};
 use crate::rail::quick_form::{AGAIN, CHANGE, MISMATCH, model_words, no_folder_words};
 use crate::source::quick_sessions::area::Area;
@@ -43,7 +43,22 @@ fn from_a_page_the_command_list_reaches_both_lists_and_a_new_session() {
     a.notice(&json!({"version": 1, "changed": ["qs_folder"]}));
     rig.until("the row", |rig| rig.rows(1, A) == ["qs_folder"]);
     nowhere(&mut rig.rt);
+    // This is the page of a person without a Fonso. Tab goes on from its buttons
+    // through the rest of the window, so also through the rail and the list that
+    // it shows. On a page of panes it goes from pane to pane.
     let row = key_of(A, "qs_folder");
+    let mut passed = round(&mut rig.rt);
+    assert!(passed[0].starts_with("start-"), "{passed:?}");
+    passed.retain(|key| key.starts_with("rail-"));
+    let rail = [
+        FONSOS,
+        SESSIONS,
+        FILTER_BUTTON,
+        NEW_BUTTON,
+        &*row,
+        "rail-more",
+    ];
+    assert_eq!(passed, rail);
 
     picks_command(&mut rig.rt, SHOW_FONSOS);
     assert!(!lists_sessions(&rig));

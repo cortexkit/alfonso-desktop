@@ -13,15 +13,18 @@
 
 use std::rc::Rc;
 
+use alfonso_core::gate::Press;
+use alfonso_core::panes::model_dialog::{ChatModel, SESSION_HINT};
 use alfonso_core::wire::quick_chat::QuickChatKey;
-use alfonso_core::wire::transcript::{Message, Role};
 use rune::{Cursor, El, HasPopup, Key, KeyEvent, Mods, Phase, Tx, col, row};
 
 use super::binding::{ChatBinding, Owner};
 use super::chat_ref::{ChatRef, Drawn};
 use super::draw::Tones;
+use super::going::{Request, Ring, Stand, Target};
 use super::levels::{Detail, Level, ResolvedDetail};
 use super::pane::{MessageBox, StopHold};
+use crate::dialog::choose_model;
 use crate::icons;
 use crate::source::quick_sessions::area::{self, visit::At, visit::Visit};
 use crate::source::quick_sessions::chats::send::SEND;
@@ -170,10 +173,10 @@ pub(crate) fn header_parts(s: &InWindow, pane: u64) -> Option<(El, El)> {
 
 /// Shows message `message` of the session in its Chat, for a control made at
 /// `at` in `pane` of the visit window `tx` shows: brings the Chat into sight
-/// there and puts the row that has the message at its top. A row of work
-/// folded away with it opens; work the chat's level hides is stood for by the
-/// nearest row drawn of the same turn. A message the chat no longer holds
-/// moves nothing. No other window and no setting changes. Returns whether
+/// there and puts the row that has the message at its top, once the chat is read
+/// back that far. A row of work folded away with it opens; work the chat's level
+/// hides is stood for by the nearest row above it, or else the one below. A
+/// message the chat no longer has moves nothing. No other window and no setting changes. Returns whether
 /// the control still counted.
 pub(crate) fn reveal(s: &mut App, at: At, pane: u64, message: &str, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
@@ -184,62 +187,17 @@ pub(crate) fn reveal(s: &mut App, at: At, pane: u64, message: &str, tx: &mut Tx)
     let Some(chat) = area::visit(s, which).map(|visit| visit.shown.chat.clone()) else {
         return true;
     };
-    let turn = turn_of(s, &chat, message);
-    let subject = super::subject::Subject::quick(&chat);
-    let mut row = None;
-    if let Some(Turn { own, others }) = turn {
-        s.edit_chat_reader(which, chat_pane, subject.key(), |reader| {
-            row = own.iter().find_map(|message| reader.show_message(message));
-            if row.is_none() {
-                let mut near = others.iter().filter_map(|other| reader.row_for(other));
-                row = near.next().map(str::to_owned);
-            }
-        });
-    }
-    if let Some(row) = row {
-        tx.scroll_key_to(format!("rows-{chat_pane}/{row}"), 0.);
-    }
+    let request = Request {
+        window: which,
+        pane: chat_pane,
+        subject: super::subject::Subject::quick(&chat),
+        target: Target::Message(message.to_owned()),
+        stand: Stand::Top,
+        ring: Ring::Stays,
+    };
+    super::going::go(s, request, tx);
     tx.instant();
     true
-}
-
-/// The messages of one turn, by which of them can show another in the Chat.
-struct Turn {
-    /// The message itself, and for what a call gave back, the message that
-    /// made the call: the Chat shows both in the call's row.
-    own: Vec<String>,
-    /// The others, nearest first: those after it, since work leads to the
-    /// answer, and then those before it, back to the person's own.
-    others: Vec<String>,
-}
-
-/// The turn of message `message` in `chat`, or none once the chat doesn't
-/// hold it.
-fn turn_of(s: &App, chat: &QuickChatKey, message: &str) -> Option<Turn> {
-    let transcript = s.data.quick_sessions.chats.transcripts.of(chat)?;
-    let messages = &transcript.messages;
-    let at = messages.iter().position(|row| row.message_id == message)?;
-    let asks = |row: &Message| row.role == Role::User;
-    let mut before: Vec<&Message> = Vec::new();
-    if !asks(&messages[at]) {
-        for row in messages[..at].iter().rev() {
-            before.push(row);
-            if asks(row) {
-                break;
-            }
-        }
-    }
-    let call = before
-        .iter()
-        .find(|row| row.role != Role::Tool)
-        .filter(|row| messages[at].role == Role::Tool && !asks(row));
-    let own = [&messages[at]].into_iter().chain(call.copied());
-    let after = messages[at + 1..].iter().take_while(|row| !asks(row));
-    let id = |row: &Message| row.message_id.clone();
-    Some(Turn {
-        own: own.map(id).collect(),
-        others: after.chain(before.iter().copied()).map(id).collect(),
-    })
 }
 
 /// Who the session is, after the pane's title: its own title and the
@@ -251,7 +209,7 @@ fn turn_of(s: &App, chat: &QuickChatKey, message: &str) -> Option<Turn> {
 /// keyboard to the pane itself.
 fn identity(s: &InWindow, visit: &Visit) -> El {
     let p = &s.palette;
-    let part = |words: String| label(words, CAPTION.size, SEMIBOLD, p.ink_4).nowrap();
+    let part = |words: String| label(words, CAPTION.size, SEMIBOLD, p.ink_3).nowrap();
     // The list is asked again here, not only what the pass last saw: the
     // name must never be shown as current once the row stops proving it.
     let proved = s
@@ -268,7 +226,8 @@ fn identity(s: &InWindow, visit: &Visit) -> El {
             .truncate()
             .label(UNAVAILABLE);
     };
-    let whole = spoken(known, proved);
+    let computer = known.computer(s);
+    let whole = spoken(known, &crate::ui::computer_spoken(s, &computer), proved);
     let on_pane = visit.rooted() == Some(visit.named_in()) && !*s.window().pointer_led;
     row()
         .key(IDENTITY)
@@ -294,25 +253,26 @@ fn identity(s: &InWindow, visit: &Visit) -> El {
                 .child(part(" \u{b7} ".to_owned())),
         )
         .child(
-            part(if known.own_folder {
-                format!("{} \u{b7} {}", known.computer, known.place())
-            } else {
-                known.computer.clone()
-            })
-            .min_w(0.)
-            .shrink()
-            .truncate()
+            crate::ui::computer_name(
+                s,
+                &if known.own_folder {
+                    format!("{computer} \u{b7} {}", known.place())
+                } else {
+                    computer
+                },
+                part,
+            )
             .a11y_hidden(),
         )
         .children((!proved).then(|| part(LAST_KNOWN.to_owned()).a11y_hidden()))
 }
 
 /// The session's whole identity in words.
-pub(crate) fn spoken(known: &Head, proved: bool) -> String {
+pub(crate) fn spoken(known: &Head, computer: &str, proved: bool) -> String {
     let mut words = format!(
         "{} \u{b7} {} \u{b7} {} \u{b7} {}",
         known.title,
-        known.computer,
+        computer,
         known.place(),
         known.persona
     );
@@ -341,10 +301,7 @@ fn more(s: &InWindow, visit: &Visit) -> El {
             .disabled(true)
             .child(icon(&icons::ELLIPSIS, MORE_ICON, p.ink_4).a11y_hidden());
     }
-    let pressed = Asked {
-        shown: visit.shown.clone(),
-        at: visit.at(),
-    };
+    let pressed = asked(visit);
     let keyed = pressed.clone();
     button
         .radius(RADIUS_CONTROL)
@@ -381,8 +338,8 @@ pub(super) fn alert(s: &InWindow, c: &Tones) -> Option<El> {
     }
     let computer = area::visit(s, s.id())
         .and_then(|visit| visit.known.as_ref())
-        .map_or("The computer", |known| &known.computer);
-    let words = away_words(computer);
+        .map_or_else(|| "The computer".to_owned(), |known| known.computer(s));
+    let words = away_words(&computer);
     let again = crate::ui::action::compact(s, CHECK_AGAIN_WORDS, None, true, |s, tx| {
         quick::check_again(s, tx.window_key());
         tx.instant();
@@ -463,7 +420,8 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
     let empty = crate::quote_box::Draft::default();
     let draft = s.data.quick_sessions.chats.draft(window, chat);
     let words = draft.map_or(&empty, |draft| &draft.words);
-    let files = draft.map_or(&[][..], |draft| &draft.files);
+    let none = alfonso_core::panes::chat_files::ChatFiles::default();
+    let files = draft.map_or(&none, |draft| &draft.files);
     let at = quick::at(s, which, chat);
     let drawn_key = at.drawn_key();
     let model = visit.known.as_ref().and_then(|known| {
@@ -475,10 +433,10 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
         )?;
         let speed = crate::source::stats_reads::quick_place(&s.data, chat)
             .and_then(|place| super::speed::beside(s, pane, place, (Some(&known.model), None), c));
-        Some(std::iter::once(super::pane::model_label(named, c)).chain(speed))
+        Some(std::iter::once(model(s, visit, named, c)).chain(speed))
     });
     let (dropped, pressed) = (chat.clone(), at.clone());
-    let refused = refused(s, chat, files);
+    let refused = refused(s, chat, &files.staged);
     let note = look.note.clone();
     let field = "Message".to_owned();
     let prompt = super::pane::prompt(
@@ -489,13 +447,14 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
             shown: Drawn::Quick(at),
             draft: words,
             drafted: draft.is_some_and(quick::QuickDraft::has_message),
+            waits_for_file: draft.is_some_and(quick::QuickDraft::waits_for_file),
             file_over: draft.is_some_and(|draft| draft.file_over),
             look: &look.chat,
             away: false,
             spoken: field.clone(),
             field,
             wake_note: None,
-            tray: super::files::tray(s, ChatRef::Quick(chat), files, 0),
+            tray: super::files::tray(s, ChatRef::Quick(chat), &files.staged, files.waiting()),
             under: model.into_iter().flatten().collect(),
             spot: voice_spot(which, chat),
             voice: reached(s, which),
@@ -514,7 +473,7 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
             file_drop: Box::new(move |s, paths, tx| {
                 let which = s.windows.id_of(tx.window_key());
                 if quick::files::offered(s, which, &dropped) {
-                    quick::files::add(s, which, &dropped, paths);
+                    super::files::add_quick(s, which, &dropped, paths);
                 }
             }),
             notes: refused
@@ -548,6 +507,56 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
     ))
 }
 
+/// The session's model under its message box: a button that opens the model
+/// picker, as a Fonso's is, where the model can be changed from here, and
+/// else only its name.
+fn model(s: &InWindow, visit: &Visit, named: ChatModel, c: &Tones) -> El {
+    let line = super::pane::model_label(named, c);
+    if !changes_model(s, s.id()) {
+        return line;
+    }
+    let asked = asked(visit);
+    super::pane::model_button(line.help(SESSION_HINT), c, move |s, tx| {
+        open_picker(s, &asked, tx);
+    })
+}
+
+/// Opens the model picker over the session `asked` names. Once it closes, the
+/// keyboard is back where it is now: in a field of the message box, which a
+/// press on the model leaves where it was, or on a control of the chat.
+fn open_picker(s: &mut App, asked: &Asked, tx: &mut Tx) {
+    let Some(pane) = area::visit(s, tx.window_key()).map(Visit::chat_pane) else {
+        return;
+    };
+    let chat = ChatRef::Quick(&asked.shown.chat);
+    let from = super::shortcuts::field_in_use(s, pane, chat, tx)
+        .or_else(|| tx.focused().map(str::to_owned))
+        .unwrap_or_else(|| crate::holder::pane_key(pane));
+    choose_model::open_session(s, asked, from, tx);
+}
+
+/// The session a window shows, and the visit a control in it was drawn in.
+fn asked(visit: &Visit) -> Asked {
+    Asked {
+        shown: visit.shown.clone(),
+        at: visit.at(),
+    }
+}
+
+/// Whether the model of the session window `which` shows can be changed from
+/// there now.
+pub(super) fn changes_model(s: &App, which: impl Which) -> bool {
+    let look = s.windows.get(which).quick_look.as_ref();
+    look.is_some_and(|look| look.changes_model)
+}
+
+/// Opens the model picker over the session window `tx` shows, by its key.
+pub(super) fn open_model(s: &mut App, tx: &mut Tx) {
+    if let Some(asked) = area::visit(s, tx.window_key()).map(asked) {
+        open_picker(s, &asked, tx);
+    }
+}
+
 /// The key of the note on a file the chat's model doesn't take.
 const NOTE_FILE: &str = "chat-file-note";
 
@@ -557,13 +566,7 @@ fn refused(
     chat: &QuickChatKey,
     files: &[alfonso_core::attachments::Staged],
 ) -> Vec<String> {
-    let accepts = s
-        .data
-        .quick_sessions
-        .chats
-        .transcripts
-        .of(chat)
-        .and_then(|transcript| transcript.accepts.as_deref());
+    let accepts = s.data.chat_accepts(&chat.listed());
     files
         .iter()
         .filter(|file| !accepts.is_some_and(|accepts| quick::send::accepted(file, accepts)))
@@ -611,7 +614,9 @@ fn stop_hold(s: &App, visit: &Visit, chat: &QuickChatKey, pane: u64) -> StopHold
         drag: Rc::new(move |s, drag, tx| match drag.phase {
             Phase::Down => {
                 if let Some(run) = &pointer.1 {
-                    stop::down(s, &pointer.0, run, &pointer.2, Input::Pointer, tx);
+                    let press = Press::of_pointer(false, drag.clicks as usize);
+                    let began = (Input::Pointer, press);
+                    stop::down(s, &pointer.0, run, &pointer.2, began, tx);
                 }
             }
             Phase::Up => stop::up(s, tx),
@@ -627,7 +632,8 @@ fn stop_hold(s: &App, visit: &Visit, chat: &QuickChatKey, pane: u64) -> StopHold
                 && !tx.key_repeat()
                 && let Some(run) = &keys.1
             {
-                stop::down(s, &keys.0, run, &keys.2, input, tx);
+                let began = (input, s.key_press(tx));
+                stop::down(s, &keys.0, run, &keys.2, began, tx);
             }
             true
         })),
@@ -647,7 +653,8 @@ pub(super) fn hold_from_ring(s: &mut App, pane: u64, tx: &mut Tx) {
         keyboard: crate::holder::pane_key(pane),
     };
     if let Some(run) = stop::offered(s, &chat) {
-        stop::down(s, &chat, &run, &from, Input::Return, tx);
+        let began = (Input::Return, s.key_press(tx));
+        stop::down(s, &chat, &run, &from, began, tx);
     }
 }
 

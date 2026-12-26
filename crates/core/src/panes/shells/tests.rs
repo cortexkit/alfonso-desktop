@@ -357,65 +357,24 @@ fn the_switch_names_its_tabs_in_order() {
     assert_eq!(Tab::default(), Tab::Own);
 }
 
-fn message(id: &str, at: Option<i64>, calls: &[&str]) -> Message {
-    let parts: Vec<Value> = calls
-        .iter()
-        .map(|call| json!({"type": "tool", "tool": "bash", "status": "completed", "callId": call}))
-        .collect();
-    let mut message: Message = serde_json::from_value(json!({
-        "messageId": id, "ordinal": 1, "role": "assistant", "parts": parts
-    }))
-    .unwrap();
-    message.created_at_ms = at;
-    message
-}
-
-/// AFT keeps a call's key as the bare tool call id, or, for an OpenCode
-/// chat, as `<message id>/<tool call id>`; either finds the call, and only
-/// in its own message.
-#[test]
-fn a_call_is_found_by_either_form_of_its_key() {
-    let messages = [
-        message("msg-a", Some(1), &["read-1"]),
-        message("msg-b", Some(2), &["other", "toolu_1"]),
-    ];
-    let found =
-        |key| find_call(&messages, key).map(|(message, at, _)| (message.message_id.clone(), at));
-    assert_eq!(found("toolu_1"), Some(("msg-b".into(), 1)));
-    assert_eq!(found("msg-b/toolu_1"), Some(("msg-b".into(), 1)));
-    assert_eq!(found("msg-a/toolu_1"), None);
-    assert_eq!(found("toolu_2"), None);
-}
-
 #[test]
 fn a_call_not_found_reads_back_past_its_commands_start_then_is_gone() {
-    use crate::wire::transcript::Before;
-    let started = 5_000;
-    let mut transcript = Transcript::default();
-    transcript.messages = vec![message("msg-b", Some(9_000), &["other"])];
-    transcript.older = Some(Before::Ordinal(1));
-    // Until the newest page has arrived, nothing is decided.
-    assert_eq!(seek(&transcript, started), Seek::Wait);
-    transcript.readable = Readable::Ready;
-    transcript.state = Reading::Live;
-    assert_eq!(seek(&transcript, started), Seek::ReadOlder);
-    transcript.reading_older = true;
-    assert_eq!(seek(&transcript, started), Seek::Wait);
-    transcript.reading_older = false;
-    transcript.older_error = Some("Chat Views can\u{2019}t be reached right now.".into());
-    assert_eq!(
-        seek(&transcript, started),
-        Seek::Wait,
-        "a failed page is not read again round after round"
-    );
-    transcript.older_error = None;
-    // A page reaching back before the command started ends the search.
-    transcript
-        .messages
-        .insert(0, message("msg-a", Some(4_000), &["read-1"]));
-    assert_eq!(seek(&transcript, started), Seek::Gone);
-    // So does a chat with nothing older.
-    transcript.messages.remove(0);
-    transcript.older = None;
-    assert_eq!(seek(&transcript, started), Seek::Gone);
+    use crate::panes::call_dialog::tests::listed;
+    let page = |from: i64, goes_on: bool| {
+        let part = json!({"type": "text", "text": "Words"});
+        listed(json!({
+            "nextBeforeOrdinal": goes_on.then_some(1),
+            "messages": [{"messageId": "m", "role": "assistant", "createdAtMs": from, "parts": [part]}],
+        }))
+    };
+    let started = Some(5_000);
+    // Until something of the chat is held, nothing is decided.
+    assert_eq!(seek(&Messages::default(), started), Seek::Wait);
+    assert_eq!(seek(&page(9_000, true), started), Seek::ReadOlder);
+    // Reaching back before the command started ends the search, and so does
+    // the beginning of the chat.
+    assert_eq!(seek(&page(4_000, true), started), Seek::Gone);
+    assert_eq!(seek(&page(9_000, false), started), Seek::Gone);
+    // Without a time it goes on to the beginning.
+    assert_eq!(seek(&page(4_000, true), None), Seek::ReadOlder);
 }

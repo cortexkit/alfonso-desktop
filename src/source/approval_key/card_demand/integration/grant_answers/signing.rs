@@ -97,9 +97,14 @@ pub(super) fn status_is(w: &mut Window, what: Status) {
 /// The rows offered after an attempt that sent nothing: both, each under a
 /// binding the earlier rows never had.
 fn fresh_rows(w: &mut Window, before: &Drawn) {
+    fresh_rows_saying(w, before, Status::NotSent);
+}
+
+/// The same, with the line saying `why`.
+fn fresh_rows_saying(w: &mut Window, before: &Drawn, why: Status) {
     w.until("fresh rows after the unsent answer", |s| {
         drawn(s).is_some_and(|drawn| {
-            drawn.status == Some(Status::NotSent)
+            drawn.status == Some(why)
                 && drawn.allow.is_some_and(|b| Some(b) != before.allow)
                 && drawn.decline.is_some_and(|b| Some(b) != before.decline)
         })
@@ -260,6 +265,25 @@ fn a_cover_while_signing_discards_the_signature_even_once_it_is_back() {
     assert_eq!(prompt.asked(), 1);
 }
 
+/// Another press won't help while the system can't put the question to the
+/// person, so the line says what is wrong with this computer.
+#[test]
+fn a_check_that_cannot_be_asked_says_so_and_offers_fresh_rows() {
+    let (mut w, a) = allow_offered();
+    let prompt = prompt(&mut w);
+    let before = drawn(w.state()).unwrap();
+    press(&mut w, "permission-answer-1");
+    w.until("the key store's check", |_| prompt.asked() == 1);
+    prompt.answer(CheckOutcome::Unavailable);
+    fresh_rows_saying(&mut w, &before, Status::CantConfirm);
+    w.rt.frame(0.);
+    assert_eq!(
+        status(&w).as_deref(),
+        Some(alfonso_core::panes::approval_key::CANT_CONFIRM_NOW)
+    );
+    assert!(answers(&a).is_empty());
+}
+
 #[test]
 fn a_declined_check_or_a_signer_that_panics_sends_nothing_and_offers_fresh_rows() {
     let (mut w, a) = allow_offered();
@@ -267,6 +291,7 @@ fn a_declined_check_or_a_signer_that_panics_sends_nothing_and_offers_fresh_rows(
     let before = drawn(w.state()).unwrap();
     press(&mut w, "permission-answer-1");
     w.until("the key store's check", |_| prompt.asked() == 1);
+    status_is(&mut w, Status::Waiting);
     prompt.answer(CheckOutcome::CancelledOrDeclined);
     fresh_rows(&mut w, &before);
     w.rt.frame(0.);
@@ -279,6 +304,9 @@ fn a_declined_check_or_a_signer_that_panics_sends_nothing_and_offers_fresh_rows(
             Some(Arc::new(|_| panic!("the key store failed")));
     });
     let before = drawn(w.state()).unwrap();
+    // Both presses are on the same spot. Give the second one its own click
+    // rather than the second half of a double click.
+    w.rt.frame(1.);
     press(&mut w, "permission-answer-1");
     fresh_rows(&mut w, &before);
     for _ in 0..3 {

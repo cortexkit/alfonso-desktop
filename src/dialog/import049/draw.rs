@@ -17,8 +17,8 @@ use rune::{Color, Cursor, El, GrowthSpec, Key, Mods, TextStyle, Tx, col, el, row
 use super::{
     BACK, CLOSE, IMPORT, NEW_WORKSPACE, NEXT, Opened, SCAN, WORKSPACE, another_avatar, avatar_key,
     back, change_project, change_workspace, chat_key, head_key, import, known, model_key, name_key,
-    named, next_project, opened_mut, pick_chats, press_row, rename_key, retag_key, row_button_key,
-    row_key, scan_again, set_up, toggle, workspace_named,
+    named, next_project, open_catalog, opened_mut, pick_chats, press_row, rename_key, retag_key,
+    row_button_key, row_catalog_key, row_key, scan_again, set_up, toggle, workspace_named,
 };
 use crate::creatures::PickerSize;
 use crate::dialog::choose_model::{self, Of};
@@ -64,7 +64,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             let scan = super::programs::scan(s, opened).unwrap_or(Cow::Borrowed(scan));
             let groups = super::groups(s, opened, &scan, &known);
             match opened.stage {
-                Stage::Chats => chats_page(s, opened, &groups, &known),
+                Stage::Chats => {
+                    let marked = super::places::scan(s, opened).unwrap_or(Cow::Borrowed(&scan));
+                    let folders = super::places::folders(s, opened, &marked, &known).groups;
+                    chats_page(s, opened, &groups, &folders, &known)
+                }
                 Stage::Project(at) => project_page(s, opened, &groups, &known, at),
                 _ => review_page(s, opened, &groups, &known),
             }
@@ -312,10 +316,10 @@ pub(super) fn foot(
 
 fn found_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
     let p = &s.palette;
-    let scan = s.data.import049.scan.as_ref();
+    let scan = s.data.import049.fresh_scan();
     // The cards count a chat whose program keeps it out as one that can't
     // come. Pick chats stays on for it: the next page says why.
-    let page = match super::programs::scan(s, opened) {
+    let page = match scan.and_then(|_| super::programs::left(s, opened)) {
         Some(Cow::Owned(scan)) => found::page(Some(&Ok(scan))),
         _ => found::page(scan),
     };
@@ -373,7 +377,9 @@ fn found_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
             NEXT,
             found::PICK_CHATS,
             Weight::Primary,
-            opened.resume.is_none() && (found::can_pick(scan) || super::any_row(s, opened)),
+            opened.resume.is_none()
+                && scan.is_some()
+                && (found::can_pick(scan) || super::any_row(s, opened)),
             pick_chats,
         ),
     ];
@@ -471,12 +477,13 @@ enum ChatLine {
     Heading {
         folder: String,
         says: String,
+        menu: Option<(super::places::Menu, usize)>,
     },
     Memories {
         row: memories::Row,
-        at: usize,
+        at: Option<usize>,
     },
-    /// The project's memories stand under another of its folders.
+    /// Where the folder's memories go, when it has no row for them.
     Elsewhere(String),
     Chat {
         row: chats::Row,
@@ -484,24 +491,39 @@ enum ChatLine {
     },
 }
 
-fn chats_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -> (El, Foot) {
+/// `groups` are the projects the chats go into, which say what is picked, and
+/// `folders` where the chats are, which the list shows.
+fn chats_page(
+    s: &InWindow,
+    opened: &Opened,
+    groups: &[Group],
+    folders: &[Group],
+    known: &Known,
+) -> (El, Foot) {
     let p = &s.palette;
     let (now, zone) = (s.fleet_model().now, s.zone());
-    let order = chats::order(groups);
+    let order = chats::order(folders);
     let place = |one: Place| order.iter().position(|held| *held == one);
     let picks = &opened.picks;
     let mut lines = Vec::new();
-    for group in groups {
+    for group in folders {
+        let at = place(Place::Goes(group.key.clone()));
         lines.push(ChatLine::Heading {
             folder: group.folder.clone(),
-            says: group.says(),
+            says: group.going_words().unwrap_or_else(|| group.says()),
+            menu: at.and_then(|at| Some((super::places::Menu::of(s, s.id(), group, at)?, at))),
         });
-        if let Some(row) = memories::row(group, picks)
-            && let Some(at) = place(Place::Memories(row.key.clone()))
-        {
+        // What is picked under another folder of the project counts for its
+        // row, too.
+        let whole = groups
+            .iter()
+            .find(|one| group.going.is_none() && one.key == group.key);
+        if let Some(row) = memories::row(whole.unwrap_or(group), picks) {
+            let at = place(Place::Memories(row.key.clone()));
             lines.push(ChatLine::Memories { row, at });
-        }
-        if let Some((_, folder)) = &group.elsewhere {
+        } else if let Some(note) = &group.note {
+            lines.push(ChatLine::Elsewhere(note.clone()));
+        } else if let Some((_, folder)) = &group.elsewhere {
             lines.push(ChatLine::Elsewhere(counts::elsewhere_words(folder)));
         }
         for one in chats::rows(group, known, picks, now, zone) {
@@ -577,9 +599,14 @@ fn chats_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) ->
             LINE,
             move |_: &App, i| {
                 Cow::Owned(match keys.get(i) {
-                    Some(ChatLine::Chat { at: Some(at), .. } | ChatLine::Memories { at, .. }) => {
-                        chat_key(*at)
-                    }
+                    Some(
+                        ChatLine::Chat { at: Some(at), .. }
+                        | ChatLine::Memories { at: Some(at), .. },
+                    ) => chat_key(*at),
+                    Some(ChatLine::Heading {
+                        menu: Some((_, at)),
+                        ..
+                    }) => super::places::heading_key(*at),
                     _ => format!("import049-line-{i}"),
                 })
             },
@@ -625,37 +652,19 @@ pub(super) fn check(s: &App, picked: bool, can: bool) -> El {
 fn chat_line(s: &App, line: &ChatLine, on: usize) -> El {
     let p = &s.palette;
     match line {
-        ChatLine::Heading { folder, says } => row()
-            .w_full()
-            .min_w(0.)
-            .h(LINE)
-            .px(S12)
-            .gap(S8)
-            .center_y()
-            .child(icon(&icons::FOLDER, 14., p.ink_3).a11y_hidden())
-            .child(
-                words(folder.clone(), 12., SEMIBOLD, p.ink)
-                    .nowrap()
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(
-                words(says.clone(), 12., REGULAR, p.ink_3)
-                    .nowrap()
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            ),
+        ChatLine::Heading { folder, says, menu } => {
+            let menu = menu.as_ref().map(|(menu, at)| (menu, *at));
+            super::places::heading(s, folder, says, menu, on)
+        }
         ChatLine::Memories { row: one, at } => {
-            super::memories_row::draw(s, one, *at).focus_selected(*at == on)
+            super::memories_row::draw(s, one, *at).focus_selected(*at == Some(on))
         }
         ChatLine::Elsewhere(says) => super::memories_row::elsewhere(s, says),
         ChatLine::Chat { row: one, at } => {
             let (ink, sub_ink) = if one.can {
                 (p.ink, p.ink_3)
             } else {
-                (p.ink_4, p.ink_4)
+                (p.faint_words(), p.ink_3)
             };
             let spoken = match (one.can, one.picked) {
                 (false, _) => format!("{}, {}", one.title, one.why.as_deref().unwrap_or(&one.sub)),
@@ -784,8 +793,8 @@ fn dropdown(
 }
 
 /// The face of a field that opens its choices, as [`dropdown`] draws it.
-fn choice(
-    s: &InWindow,
+pub(super) fn choice(
+    s: &App,
     key: String,
     label: &str,
     shown: &Label,
@@ -948,7 +957,7 @@ fn project_page(
                     setup::NAME_WORKSPACE,
                 )
                 .w(300.)
-                .placeholder(setup::NAME_WORKSPACE, p.ink_4)
+                .placeholder(setup::NAME_WORKSPACE, p.ink_3)
                 .on_edit({
                     let key = key.clone();
                     move |s: &mut App| {
@@ -995,7 +1004,8 @@ fn project_page(
                             words(page.folder_says.clone(), 12., REGULAR, p.ink_3)
                         })
                         .children(
-                            gone::from_words(group)
+                            group
+                                .from_words()
                                 .map(|says| words(says, QUIET_TYPE, REGULAR, p.ink_3)),
                         ),
                 ),
@@ -1041,10 +1051,23 @@ fn project_page(
                 let chat = chat.clone();
                 move |s: &mut App, _| named(s, window, &chat)
             });
-        let label = alfonso.and_then(|one| setup::model_label(models, one, &s.data.model_names));
+        let label = alfonso.and_then(|one| {
+            setup::model_label(models, one, &s.data.model_names).or_else(|| {
+                setup::has_to_choose(models, one).then(|| Label {
+                    name: setup::CHOOSE_MODEL.into(),
+                    detail: None,
+                })
+            })
+        });
         let model: El = match label {
             Some(label) => {
                 let chat = chat.clone();
+                let spoken = format!(
+                    "{}, {}, {}",
+                    setup::MODEL_MENU,
+                    label.spoken(),
+                    one.continues
+                );
                 choose_model::opener(choice(
                     s,
                     model_key(place),
@@ -1053,6 +1076,7 @@ fn project_page(
                     230.,
                     move |s, tx| open_models(s, chat.clone(), place, tx),
                 ))
+                .label(spoken)
             }
             None => no_model
                 .iter()
@@ -1357,11 +1381,13 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
                         .key("import049-review-about"),
                 )
                 .children(
-                    review::checks_words(&opened.setup, launching.map(|one| &one.launch)).map(
-                        |says| {
-                            words(says, QUIET_TYPE, REGULAR, p.ink_3).key("import049-review-checks")
-                        },
-                    ),
+                    refusal
+                        .and_then(|refusal| refusal.over_cards(s.data.operator_prompt()))
+                        .map(|why| {
+                            words(why.into_owned(), QUIET_TYPE, REGULAR, p.danger)
+                                .key("import049-refused-all")
+                                .role("status")
+                        }),
                 )
         }))
         .children(cards.iter().enumerate().map(|(at, one)| {
@@ -1420,7 +1446,12 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
                         .gap(S8)
                         .center_y()
                         .child(icon(&icons::BRAIN, 14., p.ink_3).a11y_hidden())
-                        .child(words(one.knowledge.clone(), 12., REGULAR, p.ink_2)),
+                        .child(
+                            words(one.knowledge.clone(), 12., REGULAR, p.ink_2)
+                                .grow(1.)
+                                .w(0.)
+                                .min_w(0.),
+                        ),
                 )
                 .children(folder)
                 .children(refused.map(|why| {
@@ -1493,9 +1524,18 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
                     .all(|one| on_card(one).is_none())
         })
         .map(|refusal| refusal.words.clone());
-    let off = super::programs::off_words(s, opened)
+    // Without the list of projects nobody can say which folders are projects
+    // already, so a press could send nothing.
+    let unlisted = s.data.projects.registry.is_none();
+    let off = unlisted
+        .then_some(alfonso_core::panes::projects::LIST_UNREAD)
+        .or_else(|| super::programs::off_words(s, opened))
         .map(str::to_owned)
-        .or_else(|| super::folders::off_words(s, opened, groups));
+        .or_else(|| super::folders::off_words(s, opened, groups))
+        .or_else(|| {
+            let stands = super::programs::stands(s, opened);
+            review::no_model_words(&opened.setup, &s.data.import049.models, stands)
+        });
     let note = match &off {
         Some(why) => Some((why.clone(), false)),
         None => failure.map(|why| (why, true)),
@@ -1566,7 +1606,7 @@ fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
             rules::CLOSE,
             Weight::Plain,
             true,
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         )];
         return (body, foot);
     };
@@ -1632,7 +1672,7 @@ fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
             rules::DONE,
             Weight::Primary,
             true,
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         )
     } else {
         button(
@@ -1641,7 +1681,7 @@ fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
             rules::CLOSE,
             Weight::Plain,
             true,
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         )
     }];
     (body, foot)
@@ -1685,6 +1725,63 @@ pub(super) fn stop_of<'a>(opened: &Opened, rows: &[&'a str]) -> Option<&'a str> 
         .copied()
 }
 
+/// How one of a run row's buttons is drawn: plain (`strong` false) or filled
+/// for a field replacement, with where Tab stops on it.
+struct RowActionSpec {
+    key: String,
+    label: &'static str,
+    strong: bool,
+    enabled: bool,
+    tab: i32,
+}
+
+/// Draws a run row's button, spoken as `<label>, <name>` so its name says
+/// which row's action it is.
+fn row_action(
+    s: &App,
+    name: &str,
+    spec: RowActionSpec,
+    action: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> El {
+    let p = &s.palette;
+    crate::ui::pressable(
+        row()
+            .key(spec.key)
+            .role("button")
+            .label(format!("{}, {name}", spec.label))
+            .focusable(spec.enabled)
+            .disabled(!spec.enabled)
+            .keyboard_focus_only()
+            .tab_index(spec.tab)
+            .cursor(crate::ui::hand_if(spec.enabled))
+            .h(CONTROL_REGULAR)
+            .px(S12)
+            .center()
+            .radius(6.)
+            .fill(if spec.strong { p.main_fill } else { p.sheet })
+            .border(
+                1.,
+                if spec.strong {
+                    p.main_fill
+                } else {
+                    p.control_rule
+                },
+            )
+            .border_layout()
+            .child(
+                words(
+                    spec.label,
+                    12.,
+                    MEDIUM,
+                    if spec.strong { p.main_ink } else { p.ink },
+                )
+                .nowrap()
+                .a11y_hidden(),
+            ),
+        action,
+    )
+}
+
 /// `stop` is the row at which Tab enters the rows.
 pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Option<&str>) -> El {
     let p = &s.palette;
@@ -1710,6 +1807,24 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
         el().size(28., 28.)
     };
     let retrying = opened.retrying.contains(&line.row);
+    let tab = if stop { BODY_TAB } else { -1 };
+    // Drawn before the row's own button, so Tab goes row, "Open the Catalog",
+    // Try again, and the arrows between rows are untouched.
+    let catalog_button = line.catalog_package.as_ref().map(|_| {
+        let row_id = line.row.clone();
+        row_action(
+            s,
+            &line.name,
+            RowActionSpec {
+                key: row_catalog_key(&line.row),
+                label: rules::OPEN_CATALOG,
+                strong: false,
+                enabled: !retrying,
+                tab,
+            },
+            move |s, tx| open_catalog(s, &row_id, tx),
+        )
+    });
     let button = line.button.as_ref().map(|button| {
         let (label, strong) = match button {
             Button::Open(_) | Button::Memories(_) => (rules::OPEN_ALFONSO, false),
@@ -1719,30 +1834,17 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
             ),
         };
         let row_id = line.row.clone();
-        let enabled = !retrying;
-        crate::ui::pressable(
-            row()
-                .key(row_button_key(&line.row))
-                .role("button")
-                .label(format!("{label}, {}", line.name))
-                .focusable(enabled)
-                .disabled(!enabled)
-                .keyboard_focus_only()
-                .tab_index(if stop { BODY_TAB } else { -1 })
-                .cursor(crate::ui::hand_if(enabled))
-                .h(CONTROL_REGULAR)
-                .px(S12)
-                .center()
-                .radius(6.)
-                .fill(if strong { p.main_fill } else { p.sheet })
-                .border(1., if strong { p.main_fill } else { p.control_rule })
-                .border_layout()
-                .child(
-                    words(label, 12., MEDIUM, if strong { p.main_ink } else { p.ink })
-                        .nowrap()
-                        .a11y_hidden(),
-                ),
-            move |s: &mut App, tx: &mut Tx| press_row(s, &row_id, tx),
+        row_action(
+            s,
+            &line.name,
+            RowActionSpec {
+                key: row_button_key(&line.row),
+                label,
+                strong,
+                enabled: !retrying,
+                tab,
+            },
+            move |s, tx| press_row(s, &row_id, tx),
         )
     });
     let dots = line.dots.as_ref().map(|dots| {
@@ -1766,13 +1868,18 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
     // A failure can explain both what stopped the import and what was
     // already created. Let the row grow rather than cutting off the result.
     let status = words(said, 12., REGULAR, if failed { p.danger } else { p.ink_3 });
+    // Rows without the extra button draw exactly as before.
+    let buttons = match (catalog_button, button) {
+        (None, button) => button.unwrap_or_else(|| el().w(74.).h(28.)),
+        (catalog, button) => row().gap(S8).center_y().children(catalog).children(button),
+    };
     let main = row()
         .key(row_key(&line.row))
         .role("group")
         .label(spoken)
         .focusable(true)
         // The arrows move through the rows; Tab stops at one of them, then
-        // at its button.
+        // at its button or buttons.
         .tab_index(if stop { BODY_TAB } else { -1 })
         .keyboard_focus_only()
         .w_full()
@@ -1828,7 +1935,7 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
                 })),
         )
         .children(dots)
-        .child(button.unwrap_or_else(|| el().w(74.).h(28.)));
+        .child(buttons);
     col()
         .w_full()
         .min_w(0.)

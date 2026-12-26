@@ -38,9 +38,9 @@ pub mod request;
 mod source;
 
 pub use body::{
-    Archive, BundledSkill, Fact, FactBody, Flow, FlowSource, FlowUpdate, Package, PackageRef,
-    PackageStatus, Publisher, RequestedBy, Review, ReviewUse, ReviewUser, ReviewedChange, Section,
-    SectionBody, Source, Subject, Unrecorded, Update, UpdateRow,
+    Archive, BundledSkill, Fact, FactBody, Flow, FlowSource, FlowUpdate, Growth, Package,
+    PackageRef, PackageStatus, Publisher, RequestedBy, Review, ReviewUse, ReviewUser,
+    ReviewedChange, Section, SectionBody, Source, Subject, Unrecorded, Update, UpdateRow,
 };
 pub use choices::{Need, Pick, PickOption, Picks};
 pub use compare::{COMPARE_REPLY_MAX, Comparison, DiffChange, FileDiff};
@@ -54,8 +54,9 @@ pub use outcome::{Applied, Status};
 pub use readiness::{Here, InstalledList, InstalledRow, PendingError, readiness};
 pub use refusal::{Code, Named, Refusal};
 pub use request::{
-    Change, SOURCE_LENGTH, accepting_shared_lists, apply, compare, get, prepare,
-    shared_lists_served, source, status,
+    Change, SOURCE_LENGTH, accepting_growth_text, accepting_shared_lists, accepting_signed_picks,
+    apply, compare, get, picked_grants, prepare, shared_lists_served, signed_picks_served, source,
+    status, with_grants,
 };
 pub use source::{CHUNK_MAX, Chunk, ENCODED_CHUNK_MAX, SOURCE_REPLY_MAX};
 

@@ -13,6 +13,9 @@ mod settle;
 pub(super) use settle::PendingToggle;
 pub use settle::ToggleAttempt;
 
+/// Said of a flow whose change got no answer and that couldn't be read either.
+pub(super) const UNCHECKED: &str = "Couldn’t check how the flow stands.";
+
 /// The actions Automations allows on one row. Unknown actions are ignored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AllowedActions {

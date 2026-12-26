@@ -12,10 +12,7 @@
 //! ignored test writes each screen's picture and laid-out boxes for
 //! comparison with reference pictures, which aren't in the repository.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::mpsc::Sender,
-};
+use std::{path::Path, sync::mpsc::Sender};
 
 use alfonso_core::{
     panes::settings::review::{PlanAnswer, PlanId},
@@ -55,7 +52,7 @@ const DRAFT_KEPT: &str =
     "Your draft is still here. Compare it with the latest limits before applying it.";
 const OVERRIDE_HERE: &str = "This computer keeps its own daily limit of $15.00.";
 const HUB_DRAFT: &str =
-    "Your draft stays here. Nothing will be sent automatically when the hub reconnects.";
+    "Your draft stays here. Nothing will be sent automatically when your main computer reconnects.";
 
 /// One screen. The first nine pair with reference pictures, named as
 /// those are; the rest are the review's other outcomes, in the same layout.
@@ -228,7 +225,7 @@ impl Shot {
             Self::Approve => [
                 &comparison[..],
                 &[
-                    "Confirm on this computer to save the shared limit.",
+                    "Verify it\u{2019}s you to save the shared limit.",
                     "Computers that are offline can apply it when they reconnect.",
                     OVERRIDE_HERE,
                 ],
@@ -258,17 +255,17 @@ impl Shot {
             Self::Offline => [&offline("The hub isn’t available.")[..], &[HUB_DRAFT]].concat(),
             Self::Lost => vec![
                 "Did the shared budget change?",
-                "The hub didn’t confirm the change.",
+                "Your main computer didn’t confirm the change.",
                 "The shared daily limit may already be $20.00. Try again sends the same change. It won’t replace a newer budget.",
             ],
             Self::Checking | Self::RetryChecking => {
                 [&comparison[..], &["Checking the shared budget…"]].concat()
             }
-            Self::Signing => [&comparison[..], &["Confirm on this computer…"]].concat(),
+            Self::Signing => [&comparison[..], &["Verify it\u{2019}s you…"]].concat(),
             Self::Saving => [&comparison[..], &["Saving the shared budget…"]].concat(),
             Self::Unconfirmed => vec![
                 "Did the shared budget change?",
-                "The hub didn’t confirm the change.",
+                "Your main computer didn’t confirm the change.",
                 "Check where it applies before making another change.",
             ],
             Self::Conflict => stale("Another change conflicts with this one."),
@@ -276,8 +273,8 @@ impl Shot {
             Self::Matches => offline("The shared budget already matches this change."),
             Self::CheckFailed => offline("Alfonso couldn’t check the current shared budget."),
             Self::PlanFailed => offline("Alfonso couldn’t prepare this change."),
-            Self::SignerCancelled => offline("Confirmation was cancelled."),
-            Self::SignerFailed => offline("This computer couldn’t confirm the change."),
+            Self::SignerCancelled => offline("Verifying it\u{2019}s you didn\u{2019}t complete."),
+            Self::SignerFailed => offline("This computer couldn’t ask you to verify it’s you."),
             Self::Ineligible => offline(crate::source::settings_reads::shared::NOT_SET_UP),
             Self::Flagged => vec![
                 "Shared budget",
@@ -639,13 +636,13 @@ fn build(shot: Shot, size: (f32, f32)) -> Built {
         Shot::SignerCancelled => signer_refused(
             size,
             CheckOutcome::CancelledOrDeclined,
-            "Confirmation was cancelled.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete.",
         )
         .into(),
         Shot::SignerFailed => signer_refused(
             size,
             CheckOutcome::Unavailable,
-            "This computer couldn’t confirm the change.",
+            "This computer couldn’t ask you to verify it’s you.",
         )
         .into(),
         Shot::Ineligible => ineligible(size).into(),
@@ -1270,48 +1267,6 @@ fn shared_budget_scenes_capture_filter_refuses_unknown_or_empty_names() {
             chosen(Some(refused)).is_err(),
             "{refused:?} was taken as a filter"
         );
-    }
-}
-
-/// Writes `<name>-<width>.png` and `<name>-<width>.json` for every screen
-/// at every size into the folder `SHARED_BUDGET_CAPTURE` names: the
-/// picture, and each element's laid-out box in window points with its key,
-/// role, words and label. `SHARED_BUDGET_SHOTS`, a comma-separated list of
-/// names, draws only those.
-#[test]
-#[ignore = "writes pictures and needs an off-screen GPU"]
-fn capture_shared_budget_scenes() {
-    let out = PathBuf::from(
-        std::env::var_os("SHARED_BUDGET_CAPTURE").expect("set SHARED_BUDGET_CAPTURE to a folder"),
-    );
-    let filter = std::env::var("SHARED_BUDGET_SHOTS").ok();
-    let shots = chosen(filter.as_deref()).unwrap_or_else(|refused| panic!("{refused}"));
-    std::fs::create_dir_all(&out).unwrap();
-    for shot in shots {
-        for size in SIZES {
-            let mut built = build(shot, size);
-            let stem = format!("{}-{}", shot.name(), size.0);
-            capture(&mut built.w.rt, size, &out, &stem);
-        }
-    }
-}
-
-#[test]
-#[ignore = "writes pictures and needs an off-screen GPU"]
-fn capture_shared_budget_spending() {
-    let out = PathBuf::from(std::env::var_os("SHARED_BUDGET_CAPTURE").unwrap());
-    std::fs::create_dir_all(&out).unwrap();
-    for shot in [Shot::Here, Shot::Shared, Shot::SharedEdit, Shot::Staged] {
-        for size in SIZES {
-            // Each capture uses a new renderer, so it needs a fresh window
-            // that hasn't already uploaded its glyphs to another renderer.
-            let mut built = build(shot, size);
-            report_eleven_dollars(&mut built.w, 15, false);
-            let stem = format!("{}-{}", shot.name(), size.0);
-            capture(&mut built.w.rt, size, &out, &stem);
-            built.w.no_confirmation();
-            assert!(built.w.publishes().is_empty());
-        }
     }
 }
 

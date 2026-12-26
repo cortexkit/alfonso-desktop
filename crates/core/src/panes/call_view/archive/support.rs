@@ -79,22 +79,9 @@ pub(in super::super) struct Status {
 
 impl Status {
     pub(in super::super) fn of(call: &Call<'_>) -> Self {
-        let mut outcome = call_dialog::outcome(call.part);
+        let outcome = call_dialog::outcome(call.part, call.runs);
         // A returned file is an answer even when it has no text beside it.
         let no_result = result(call).is_none() && !has_media(call);
-        if outcome.is_none()
-            && no_result
-            && matches!(
-                call.part,
-                transcript::Part::Tool {
-                    started_at_ms: Some(_),
-                    finished_at_ms: None,
-                    ..
-                }
-            )
-        {
-            outcome = Some(label("Running", Tone::Muted, true));
-        }
         let mut status = Self {
             outcome,
             first: None,

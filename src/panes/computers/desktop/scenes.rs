@@ -1,11 +1,12 @@
 //! Named account-card pictures hold only display facts, never a connection.
 
 use alfonso_core::panes::computers::desktop::{
-    Joining, KeyStore, PairState, Unpaired, Way, cant_ask,
+    Joining, KeyStore, NotOpened, PairState, Unpaired, Way, cant_ask,
 };
 use alfonso_core::panes::device_approvals::OwnRequest;
 
 use crate::state::App;
+use crate::views::Component;
 
 pub(crate) const GITHUB_CODE: crate::Scene = ("desktop-github-code", |s| show(s, Step::Browser));
 pub(crate) const GITHUB_WAITING: crate::Scene =
@@ -31,7 +32,21 @@ pub(crate) const KEY_STORE_MAC: crate::Scene = ("desktop-key-store-mac", |s| {
 pub(crate) const KEY_STORE_WINDOWS: crate::Scene = ("desktop-key-store-windows", |s| {
     show(s, Step::NoKeyStore(KeyStore::Windows))
 });
+pub(crate) const NOT_OPENED: crate::Scene = ("desktop-not-opened", |s| {
+    show(s, Step::NotOpened(NotOpened::Unusable))
+});
+pub(crate) const NEWER_ACCOUNT: crate::Scene = ("desktop-newer-account", |s| {
+    show(s, Step::NotOpened(NotOpened::Newer))
+});
 pub(crate) const TYPE_CODE: crate::Scene = ("desktop-type-code", |s| show(s, Step::TypeCode));
+/// The answer to a new request couldn't be checked, so nothing was saved.
+pub(crate) const KEY_UNPROVEN: crate::Scene =
+    ("desktop-key-unproven", |s| light(s, Step::KeyUnproven));
+/// The same after the request was approved on another device: it stays.
+pub(crate) const APPROVED_KEY_UNPROVEN: crate::Scene = ("desktop-approved-key-unproven", |s| {
+    light(s, Step::ApprovedKeyUnproven)
+});
+pub(crate) const HAS_ACCOUNT: crate::Scene = ("desktop-has-account", |s| show(s, Step::HasAccount));
 
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
@@ -50,6 +65,10 @@ pub(crate) enum Step {
     TypeCode,
     Sending,
     Failed,
+    KeyUnproven,
+    ApprovedKeyUnproven,
+    /// The address already has an account reached by two ways.
+    HasAccount,
     Approving,
     /// Waiting for approval, in the Computers place, where this computer's
     /// Device approvals lists this app's own request below the join card.
@@ -58,6 +77,8 @@ pub(crate) enum Step {
     Joined,
     Leaving,
     Cleanup,
+    /// The file of the saved account can't be opened.
+    NotOpened(NotOpened),
     Unavailable,
     Pairing,
     Compare,
@@ -135,6 +156,15 @@ impl Preview {
     }
 }
 
+fn light(s: &mut App, step: Step) {
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    show(s, step);
+}
+
+fn unproven_words() -> String {
+    alfonso_fed::desktop::refusal_words(&alfonso_fed::RuntimeError::AccountKeyUnproven)
+}
+
 pub(crate) fn show(s: &mut App, step: Step) {
     if matches!(step, Step::ApprovingHere) {
         own_request_listed(s);
@@ -190,6 +220,12 @@ pub(crate) fn show(s: &mut App, step: Step) {
         Step::Failed => Joining::Failed(
             "The sign-in provider had a problem. Try again, or choose another way.".into(),
         ),
+        Step::KeyUnproven => Joining::Failed(unproven_words()),
+        Step::ApprovedKeyUnproven => Joining::Unproven(unproven_words()),
+        Step::HasAccount => Joining::HasAccount {
+            ways: vec![Way::GitHub, Way::Passkey],
+            tried: Way::Email,
+        },
         Step::Approving => Joining::Approving {
             code: Some("418207963551".into()),
             own: None,
@@ -210,6 +246,7 @@ pub(crate) fn show(s: &mut App, step: Step) {
         }
         Step::Installing => Joining::Installing,
         Step::Cleanup => Joining::CleanupRequired,
+        Step::NotOpened(why) => Joining::NotOpened(why),
         Step::Unavailable => Joining::Unavailable { asking: false },
         _ => joined(),
     };
@@ -235,6 +272,29 @@ pub(crate) fn show(s: &mut App, step: Step) {
         progress: matches!(step, Step::Leaving).then_some(0.55),
         deletion: None,
     });
+}
+
+/// A paired computer's open row while this app is in no account, or in it and
+/// not paired with that computer.
+pub(crate) fn row_tells_why(s: &mut App, joined: bool) {
+    show(
+        s,
+        if joined {
+            Step::Joined
+        } else {
+            Step::NotJoined
+        },
+    );
+    let preview = s.panes.computers.desktop.preview.as_ref();
+    let Some(id) = preview.and_then(|preview| preview.target.clone()) else {
+        return;
+    };
+    let root = &s.view_of(crate::state::SCENE).root;
+    let mut panes = root.panes().into_iter();
+    let shown = panes.find(|(_, kind)| *kind == Component::Computers);
+    if let Some((pane, _)) = shown {
+        super::super::open_row(s, crate::state::SCENE, pane, &id);
+    }
 }
 
 /// The account at `step`, with the app's own pairing about the computer

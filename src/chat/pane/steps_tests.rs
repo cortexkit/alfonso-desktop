@@ -1,21 +1,21 @@
 //! What a change of the chat costs its pane in a real window, and that the
 //! reader's place stays where it is.
 
-use std::collections::HashMap;
-
 use rune::Runtime;
 
 use super::super::items::{Call, Entry, Reasoning, Said, Sign, Trailing, User};
 use super::super::levels::Kind;
 use super::checked::NAMES_READ;
 use super::*;
+use crate::screen_tests::gpu::Pictures;
 use crate::screen_tests::kept_rows::List as Counted;
-use crate::screen_tests::{rect_of, settle, window_of};
+use crate::screen_tests::{rect_of, settle, window_at_scale};
 use crate::shown::ShownBy;
 use crate::views::Component;
 
 const PANE: u64 = 2;
 const VIEW: &str = "chat-2";
+const SIZE: (f32, f32) = (840., 900.);
 
 fn call(id: &str, done: bool) -> Entry {
     Entry::Call(Call {
@@ -68,6 +68,7 @@ fn user(id: &str, text: &str) -> Item {
         id: id.into(),
         text: text.into(),
         quote: None,
+        changed_by: Vec::new(),
         about: None,
         photos: 0,
         files: Vec::new(),
@@ -107,7 +108,6 @@ fn conversation(rows: usize) -> Vec<Item> {
 struct Window {
     rt: Runtime<App>,
     agent: String,
-    messages: usize,
 }
 
 /// What a change cost, by count and never by time.
@@ -123,7 +123,13 @@ struct Cost {
 
 impl Window {
     fn new(items: Vec<Item>, level: Level, live: bool) -> Self {
-        let mut rt = window_of((838., 900.));
+        Self::at_scale(items, level, live, 1.)
+    }
+
+    fn at_scale(items: Vec<Item>, level: Level, live: bool, scale: f32) -> Self {
+        let mut rt = window_at_scale(SIZE, scale);
+        // Every row that is kept is built again and compared.
+        rt.verify_memos(rune::memo::MemoVerifyMode::STRICT);
         let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
         rt.update(|s, tx| {
             s.windows.get_mut(tx.window_key()).gate.look_only();
@@ -132,35 +138,27 @@ impl Window {
             s.chats.insert(agent.clone(), chat);
         });
         settle(&mut rt, 12);
-        Self {
-            rt,
-            agent,
-            messages: 1,
-        }
+        Self { rt, agent }
     }
 
     /// Hands the chat over as the data layer does.
     fn give(&mut self, items: Vec<Item>, live: bool) {
-        self.messages += 1;
-        let made = Made {
-            mark: self.messages as u64,
-            messages: self.messages,
-            simple_reads: 0,
-            says: false,
-        };
         let agent = &self.agent;
         self.rt.update(|s, _| {
             ShownBy::apply_key(&mut s.chats, agent, |store| {
                 let chat = store.get_mut(agent).unwrap();
-                chat.replace(items, live, "1 m".into(), made);
+                chat.replace(items, live, "1 m".into());
                 true
             });
         });
         settle(&mut self.rt, 4);
     }
 
-    fn chat(&self) -> &Chat {
-        &self.rt.state.chats[&self.agent]
+    fn chat(&self) -> &PaneChat {
+        let state = &self.rt.state;
+        state
+            .chat_reader(crate::state::FIRST, PANE, &self.agent)
+            .expect("the pane shows the chat")
     }
 
     fn cost(&mut self, change: impl FnOnce(&mut Self)) -> Cost {
@@ -363,6 +361,168 @@ fn the_row_the_person_reads_stays_in_its_place() {
     assert_eq!(&*line.name, "run:m");
 }
 
+type Pixel = [u8; 4];
+
+/// The ground from the call `first` down to the call `last`, in a picture
+/// `wide` pixels wide: its left, upper, right and lower lines.
+fn ground_of(
+    window: &Window,
+    picture: &[Pixel],
+    scale: f32,
+    first: &str,
+    last: &str,
+) -> [usize; 4] {
+    let wide = (SIZE.0 * scale) as usize;
+    let edges = |id: &str| {
+        let [x, y, w, h] = rect_of(&window.rt, &format!("row-{id}")).unwrap();
+        // Just inside the button, away from its words.
+        [x + 1., y + h / 2., x + w - 1., y + h / 2.].map(|at| (at * scale) as usize)
+    };
+    let ([left, up, right, _], [_, down, ..]) = (edges(first), edges(last));
+    let inside = picture[up * wide + left];
+    let ends = |from: usize, step: isize| {
+        let mut at = from;
+        while picture[at] == inside {
+            at = at.checked_add_signed(step).unwrap();
+        }
+        at
+    };
+    let row = wide as isize;
+    [
+        ends(up * wide + left, -1) % wide,
+        ends(up * wide + left, -row) / wide,
+        ends(up * wide + right, 1) % wide,
+        ends(down * wide + left, row) / wide,
+    ]
+}
+
+/// The rows of one block draw one ground together: its corners are those of a
+/// block in one row, and between them nothing shows where two rows meet, also
+/// where a row's height is no whole number of pixels.
+#[test]
+fn a_block_over_several_rows_stands_on_one_whole_ground() {
+    let items = vec![
+        user("asks", "Do it."),
+        calls(&["alone"]),
+        reply("between", "One is done."),
+        work(vec![
+            call("a", true),
+            thought("one"),
+            call("b", true),
+            thought("two"),
+            call("c", true),
+        ]),
+        reply("last", "All done."),
+    ];
+    for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
+        let mut window = Window::at_scale(items.clone(), Level::Everything, false, scale);
+        let (wide, high) = ((SIZE.0 * scale) as usize, (SIZE.1 * scale) as usize);
+        let bytes = Pictures::sized(wide as u32, high as u32).capture(&mut window.rt);
+        let picture: Vec<Pixel> = bytes.as_chunks().0.to_vec();
+        let alone = ground_of(&window, &picture, scale, "alone", "alone");
+        let block = ground_of(&window, &picture, scale, "a", "c");
+        assert_eq!((alone[0], alone[2]), (block[0], block[2]), "at {scale}");
+        let corner = (crate::ui::scale::RADIUS_PANEL * scale).ceil() as usize + 1;
+        let patch = |x: usize, y: usize| -> Vec<Pixel> {
+            (y..y + corner)
+                .flat_map(|y| picture[y * wide + x..][..corner].iter().copied())
+                .collect()
+        };
+        let corners = |[left, up, right, down]: [usize; 4]| {
+            let (right, down) = (right + 1 - corner, down + 1 - corner);
+            [(left, up), (right, up), (left, down), (right, down)].map(|(x, y)| patch(x, y))
+        };
+        for (at, (one, several)) in corners(alone).iter().zip(corners(block)).enumerate() {
+            assert!(*one == several, "corner {at} differs at {scale}");
+        }
+        // The page, the line, and the ground inside it, all the way down.
+        let [left, up, right, down] = block;
+        for x in [left - 1, left, left + 1, right - 1, right, right + 1] {
+            let column: std::collections::HashSet<Pixel> = (up + corner..=down - corner)
+                .map(|y| picture[y * wide + x])
+                .collect();
+            assert_eq!(column.len(), 1, "a seam in column {x} at {scale}");
+        }
+    }
+}
+
+/// A row draws the ground of the next one's upper edge, also when the row
+/// itself has just gone out of sight.
+#[test]
+fn the_ground_is_whole_while_its_rows_leave_the_top_of_the_pane() {
+    let words = |n: usize| user(&format!("u{n}"), "Go on.");
+    let mut items: Vec<Item> = (0..30).map(words).collect();
+    items.push(work(vec![
+        call("a", true),
+        thought("one"),
+        call("b", true),
+        call("c", true),
+    ]));
+    items.extend((30..60).map(words));
+    for scale in [1., 1.25] {
+        let mut window = Window::at_scale(items.clone(), Level::Everything, false, scale);
+        let (wide, high) = ((SIZE.0 * scale) as usize, (SIZE.1 * scale) as usize);
+        let mut pictures = Pictures::sized(wide as u32, high as u32);
+        window
+            .rt
+            .update(|_, tx| tx.scroll_key_to(format!("rows-{PANE}/a"), 0.));
+        settle(&mut window.rt, 8);
+        for step in 0..80 {
+            window.rt.update(|_, tx| tx.scroll_by(VIEW, 0., 1.));
+            settle(&mut window.rt, 2);
+            let [_, view, ..] = rect_of(&window.rt, VIEW).unwrap();
+            let [x, y, _, h] = rect_of(&window.rt, "row-c").unwrap();
+            let picture = pictures.capture(&mut window.rt);
+            let [_, top, ..] = rect_of(&window.rt, "row-a").unwrap_or_default();
+            // Between the ground's rounded corners, while they are in sight.
+            let round = crate::ui::scale::RADIUS_PANEL;
+            let from = ((top + round).max(view + 1.) * scale).ceil() as usize;
+            let to = ((y + h - round) * scale) as usize;
+            // Between the ground's line and what stands on it.
+            let x = ((x - 2.) * scale) as usize;
+            let pixel = |y: usize| &picture[(y * wide + x) * 4..][..4];
+            let gap = (from..to).find(|y| pixel(*y) != pixel(from));
+            assert_eq!(
+                gap.map(|y| (y, pixel(y))),
+                None,
+                "a gap in the ground from {from} to {to} at {scale}, step {step}"
+            );
+        }
+    }
+}
+
+/// The keyboard's ring stands whole round an entry with another one under it.
+#[test]
+fn the_ring_on_an_entry_is_not_covered_by_the_next_one() {
+    let items = vec![work(vec![
+        call("a", true),
+        call("b", true),
+        call("c", true),
+    ])];
+    let mut window = Window::new(items, Level::Everything, false);
+    let agent = window.agent.clone();
+    let mut pictures = Pictures::sized(SIZE.0 as u32, SIZE.1 as u32);
+    let before = pictures.capture(&mut window.rt);
+    window.rt.update(|s, tx| {
+        s.pick_chat_ring(tx.window_key(), PANE, &agent, Some("row-b".into()));
+        tx.focus(crate::holder::pane_key(PANE), true);
+    });
+    settle(&mut window.rt, 4);
+    let after = pictures.capture(&mut window.rt);
+    let [x, y, w, h] = rect_of(&window.rt, "row-b").unwrap();
+    // The ring is two points wide, two points away.
+    let differs = |y: f32| {
+        let at = (y as usize * SIZE.0 as usize + (x + w / 2.) as usize) * 4;
+        before[at..at + 4] != after[at..at + 4]
+    };
+    let lines = [-4., -3., -2., -1., 0., 1., 2., 3.];
+    let ring = [true, true, false, false, false, false, true, true];
+    let of = [y, y, y, y, y + h, y + h, y + h, y + h];
+    for ((line, is), of) in lines.into_iter().zip(ring).zip(of) {
+        assert_eq!(differs(of + line), is, "{line} from the edge at {of}");
+    }
+}
+
 /// The letters a drag selects, from inside a block of calls and across it,
 /// are the ones it selected while the block was one row of the list.
 #[test]
@@ -429,13 +589,7 @@ fn a_pane_that_missed_changes_takes_them_together() {
     for missed in [1, 5, 40] {
         let look = pane.look;
         for n in 0..missed {
-            let made = Made {
-                mark: 1,
-                messages: 1,
-                simple_reads: 0,
-                says: false,
-            };
-            chat.replace(words(missed * 100 + n), true, String::new(), made);
+            chat.replace(words(missed * 100 + n), true, String::new());
         }
         // The sync holds the rows to the ones made from the top.
         assert!(pane.sync(&chat, detail, level.view()).pane);
@@ -455,11 +609,8 @@ fn another_chat_under_the_same_subject_shows_its_own_rows_and_keeps_the_choices(
     let items = |words: &str| vec![calls(&["a"]), reply("r", words)];
     let chat = |words: &str| Chat::new(items(words), false, String::new(), level);
     let mut pane = PaneChat::new("a".into(), detail, level.view());
-    let choice = FoldChoice {
-        message: "m".into(),
-        open: Some(true),
-    };
-    pane.restore_folds(&HashMap::from([("run:a".to_owned(), choice)]));
+    pane.sync(&chat("Before"), detail, level.view());
+    pane.edit_with_own_parts(|pane, parts| pane.toggle_stretch("run:a", parts));
     // The numbers of the two chats' changes are the same.
     for words in ["One", "Two"] {
         pane.sync(&chat(words), detail, level.view());

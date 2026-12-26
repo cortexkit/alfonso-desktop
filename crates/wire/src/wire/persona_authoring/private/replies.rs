@@ -533,6 +533,16 @@ pub fn list_reply(reply: Result<&[u8], &CallError>) -> Result<PersonaList, Failu
     Ok(PersonaList { rows, complete })
 }
 
+/// The whole list a `persona.list_watch` snapshot carries, read by `persona.list`'s
+/// own reader. `read_snapshot` wraps the frame's bare `body` in the success
+/// envelope `list_reply` expects. In an incomplete list the rows that read are
+/// kept and `PersonaList::is_complete` says false, as for a direct read.
+pub fn decode_list_snapshot(bytes: &[u8]) -> Result<(PersonaList, Vec<String>), String> {
+    list_reply(Ok(bytes))
+        .map(|list| (list, Vec::new()))
+        .map_err(|failure| format!("persona.list_watch snapshot unreadable: {failure:?}"))
+}
+
 /// Marks every row that another row contradicts, whatever their order.
 fn mark_conflicts(rows: &mut [ListRow]) {
     let mut digests: BTreeMap<Digest, usize> = BTreeMap::new();

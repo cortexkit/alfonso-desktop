@@ -1,6 +1,7 @@
 //! What the Usage place shows from the daemon's provider quota readings.
 
 use crate::clock::Zone;
+use crate::phrases::capitalized;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -502,13 +503,6 @@ const TILE_MIN: f32 = 160.;
 const COLUMN: f32 = 780.;
 const CARD_MIN: f32 = 460.;
 const MAX_CARD_COLUMNS: usize = 4;
-
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
 
 /// How many tiles a row holds for `count` providers across `width`: as many
 /// as fit, then spread evenly over the rows that takes, so the last row isn't
@@ -1319,7 +1313,7 @@ fn ended(attempt: &Attempt) -> Option<ResetResult> {
 
 fn plan(entry: &Entry) -> Option<String> {
     let plan = entry.account_info.as_ref()?.plan_type.as_deref()?.trim();
-    (!plan.is_empty()).then(|| capitalised(plan))
+    (!plan.is_empty()).then(|| capitalized(plan))
 }
 
 fn reset_mark(count: u32) -> Option<String> {
@@ -1416,7 +1410,7 @@ pub fn account_dialog(
             starts_over: window
                 .resets_at
                 .and_then(|at| zone.at(at))
-                .map(|at| format!("Starts over {}", at.format("%-d %b %Y at %-H:%M"))),
+                .map(|at| format!("Starts over {}", at.format("%-d %b %Y at %H:%M"))),
         })
         .collect();
     dialog.unmetered = entry.unmetered.iter().map(unmetered).collect();
@@ -1853,7 +1847,7 @@ mod tests {
         assert_eq!(shown.limits[0].limit.line, "35% used · resets in 6d 8h");
         assert_eq!(
             shown.limits[0].starts_over.as_deref(),
-            Some("Starts over 9 Dec 2026 at 5:52")
+            Some("Starts over 9 Dec 2026 at 05:52")
         );
         assert_eq!(shown.limits[1].limit.line, "42% used");
         assert_eq!(shown.limits[1].starts_over, None);

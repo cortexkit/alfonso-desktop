@@ -7,6 +7,7 @@
 use super::rescope::{self, MOST_SCOPES};
 use super::{FleetChange, Opened, Operation, PluginCard, Reviewed, present};
 use crate::connect::{Need, review_needs};
+use crate::phrases::and_list;
 use crate::sign_ins::add_permission::{self, Ask, At, Phase};
 use crate::sign_ins::state::State as Vault;
 use crate::wire::projects::review::Scope;
@@ -38,9 +39,9 @@ pub fn needs(dialog: &Opened) -> Vec<Need> {
 
 /// The review whose installation `dialog` sent.
 fn installed(dialog: &Opened) -> Option<&Reviewed> {
-    dialog.approved().filter(|approved| {
-        add_permission::offered() && approved.opening().operation == Operation::Add
-    })
+    dialog
+        .approved()
+        .filter(|approved| approved.opening().operation == Operation::Add)
 }
 
 /// The plugins the review installs that sign in under `need`.
@@ -132,7 +133,7 @@ fn line(approved: &Reviewed, need: &Need, several: bool) -> String {
     let who = match names.as_slice() {
         [] => "The plugin needs".to_owned(),
         [one] => format!("{one} needs"),
-        [rest @ .., last] => format!("{} and {last} need", rest.join(", ")),
+        several => format!("{} need", and_list(several)),
     };
     let sign_in = if several {
         "these sign-ins"

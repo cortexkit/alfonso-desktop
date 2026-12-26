@@ -12,18 +12,17 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use alfonso_core::panes::details_dialog::harness::Listing;
 use alfonso_core::panes::import049::chats::{self, Group, GroupKey, Picks, Place};
-use alfonso_core::panes::import049::gone;
-use alfonso_core::panes::import049::launch::{Launch, Refusal};
+use alfonso_core::panes::import049::launch::{Launch, Refusal, Served};
 use alfonso_core::panes::import049::memories;
 use alfonso_core::panes::import049::no_model as no_model_rules;
+use alfonso_core::panes::import049::places::{Choices, Places};
 use alfonso_core::panes::import049::programs::{Installs, Missing};
 use alfonso_core::panes::import049::run::{self as rows, Button};
-use alfonso_core::panes::import049::setup::{self, Setup, Workspace};
+use alfonso_core::panes::import049::setup::{self, Listing, Setup, Workspace};
 use alfonso_core::panes::import049::{self as rules, ChatRef, Known, Stage};
 use alfonso_core::panes::model_dialog::Offers;
-use alfonso_core::wire::harness_switch::ModelRef;
+use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::import_run::NewAvatar;
 use alfonso_core::wire::mc_import::Scan;
 use alfonso_core::wire::outbox;
@@ -41,9 +40,10 @@ pub(crate) mod folders;
 mod memories_row;
 mod no_model;
 mod numbered;
+pub(crate) mod places;
 pub(crate) mod programs;
 pub(crate) mod scenes;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 pub(super) use draw::draw;
@@ -96,6 +96,13 @@ pub(crate) fn row_key(row: &str) -> String {
 
 pub(crate) fn row_button_key(row: &str) -> String {
     format!("import049-row-button-{row}")
+}
+
+/// The key of a failed row's "Open the Catalog" button. Deliberately not
+/// under `ROW`: `ROW` keys are the rows themselves, which arrows walk, Return
+/// retries and `row_at` remembers.
+pub(crate) fn row_catalog_key(row: &str) -> String {
+    format!("import049-catalog-{row}")
 }
 
 pub(crate) fn rename_key(row: &str) -> String {
@@ -152,8 +159,14 @@ pub struct Opened {
     /// The rows whose Try again is on its way, and why one was refused.
     pub(super) retrying: BTreeSet<String>,
     pub(super) retry_failed: BTreeMap<String, String>,
-    /// The folders chosen in place of ones that are gone.
-    pub(super) moved: gone::Moved,
+    /// What the person said of the folders that can't be projects as they
+    /// stand, and where the chats went when they left the chats' page: what is
+    /// read later doesn't move a project whose page they are on.
+    pub(super) choices: Choices,
+    pub(super) places: Option<Places>,
+    /// The project pages were set up without the list of projects, which
+    /// says what folders are projects already.
+    unlisted: bool,
     /// The page on which the projects' folders were last looked for, whether
     /// its window was the active one, and the folders.
     looked: Option<(Stage, bool, BTreeSet<String>)>,
@@ -203,7 +216,9 @@ impl Opened {
             retags: HashMap::new(),
             retrying: BTreeSet::new(),
             retry_failed: BTreeMap::new(),
-            moved: gone::Moved::new(),
+            choices: Choices::new(),
+            places: None,
+            unlisted: false,
             looked: None,
             chat_at: 0,
             row_at: None,
@@ -228,7 +243,8 @@ pub(crate) fn known(s: &App) -> Known {
     Known::read(s.data.projects.registry.as_ref(), &s.data.fleet, home())
 }
 
-/// The chats of `scan`, which is the one [`programs::scan`] gives, by project,
+/// The chats of `scan`, which is the one [`programs::scan`] gives, by the
+/// project they go into,
 /// each with its row for the project's memories and notes where this
 /// computer's Prefrontal takes a project without a chat.
 pub(super) fn groups<'a>(
@@ -237,6 +253,12 @@ pub(super) fn groups<'a>(
     scan: &'a Scan,
     known: &'a Known,
 ) -> Vec<Group<'a>> {
+    let mut groups = with_memories(s, opened, scan, known);
+    places::bring(s, opened, &mut groups, known);
+    groups
+}
+
+fn with_memories<'a>(s: &App, opened: &Opened, scan: &'a Scan, known: &'a Known) -> Vec<Group<'a>> {
     let mut groups = chats::groups(scan, known);
     if s.data.import049.memories_alone {
         memories::offer(
@@ -247,16 +269,12 @@ pub(super) fn groups<'a>(
             known,
         );
     }
-    gone::mark(&mut groups, &opened.moved, known.home.as_deref());
     groups
 }
 
 /// Whether the chats' page has a row the person can reach.
 pub(super) fn any_row(s: &App, opened: &Opened) -> bool {
-    programs::scan(s, opened).is_some_and(|scan| {
-        let known = known(s);
-        !chats::order(&groups(s, opened, &scan, &known)).is_empty()
-    })
+    places::order(s, opened).is_some_and(|order| !order.is_empty())
 }
 
 /// Whether Settings and the Projects place offer the sheet: Magic Context's
@@ -267,11 +285,12 @@ pub(crate) fn offered(s: &App) -> bool {
         || held.resumable().next().is_some()
 }
 
-/// Whether the command list finds the sheet. Unlike the two places, the list
-/// starts no scan, so before the first one it leads there too: the sheet
-/// itself then says whether there is an old store.
+/// Whether the command list has the row that opens the import. It also has it on
+/// a computer without any old chat, because the import's first page says where
+/// it looked. The row goes once every chat found has been imported.
 pub(crate) fn findable(s: &App) -> bool {
-    s.data.import049.scan.is_none() || offered(s)
+    let nothing_found = matches!(&s.data.import049.scan, Some(Ok(scan)) if scan.chats.is_empty());
+    s.data.import049.scan.is_none() || nothing_found || offered(s)
 }
 
 pub(super) fn opened(s: &App, which: impl Which) -> Option<&Opened> {
@@ -329,16 +348,17 @@ pub(super) fn model_choice<'a>(
         },
         list: match models.get(harness) {
             Some(Listing::Failed(_)) => choose_model::List::Failed,
-            _ if !setup::models_read(models, alfonso) => choose_model::List::Reading,
-            _ => choose_model::List::Read(Offers::Named(setup::offers(models, alfonso))),
+            _ => setup::offers(models, alfonso).map_or(choose_model::List::Reading, |list| {
+                choose_model::List::Read(Offers::Listed(list))
+            }),
         },
-        model: setup::model(models, alfonso).map(choose_model::plain),
+        model: setup::model(models, alfonso),
     })
 }
 
 /// Puts `model` on the Fonso that continues `chat`, also under the model
 /// dialog. Whether the sheet took it.
-pub(super) fn take_model(s: &mut App, which: WindowId, chat: &ChatRef, model: &ModelRef) -> bool {
+pub(super) fn take_model(s: &mut App, which: WindowId, chat: &ChatRef, model: &Selection) -> bool {
     let models = s.data.import049.models.clone();
     let window = s.windows.get_mut(which);
     window
@@ -356,7 +376,20 @@ pub(super) fn take_model(s: &mut App, which: WindowId, chat: &ChatRef, model: &M
                 .iter_mut()
                 .find_map(|project| project.alfonso_mut(chat))
         })
-        .is_some_and(|alfonso| setup::pick_named(&models, alfonso, model))
+        .is_some_and(|alfonso| setup::pick(&models, alfonso, model))
+}
+
+/// What a window keeps of the sheet it puts away. One that showed an import
+/// whose every chat is in has nothing left to come back to, and kept it would
+/// stand in the way of importing more. An import that ends while its sheet is
+/// away is shown once more.
+pub(super) fn kept(sheet: Box<Opened>, imports: &Shown<source::Held>) -> Option<Box<Opened>> {
+    let done = sheet
+        .run
+        .as_deref()
+        .and_then(|id| Shown::peek(imports).run(id))
+        .is_some_and(|run| run.state == alfonso_core::wire::import_run::RunState::Done);
+    (!done).then_some(sheet)
 }
 
 /// Opens the sheet in the window `tx` runs in, with the picks this window
@@ -423,6 +456,9 @@ fn go(s: &mut App, stage: Stage, focus: &str, tx: &mut Tx) {
     }
     if let Some(opened) = opened_mut(s, tx.window_key()) {
         opened.stage = stage;
+        if matches!(stage, Stage::Found | Stage::Chats) {
+            opened.places = None;
+        }
         // Another page puts the creature picker away unused.
         opened.choosing = None;
         crate::ui::focus_when_shown(tx, focus.to_owned());
@@ -543,9 +579,18 @@ pub(super) fn toggle_memories(s: &mut App, key: &GroupKey, tx: &mut Tx) {
     };
     let known = known(s);
     let groups = groups(s, sheet, &scan, &known);
-    if let Some(group) = groups.iter().find(|group| group.key == *key)
+    let Some(scan) = places::scan(s, sheet).map(Cow::into_owned) else {
+        return;
+    };
+    let folders = places::folders(s, sheet, &scan, &known);
+    // An old project's row stands under its folder, which is no project here.
+    if let Some(group) = groups
+        .iter()
+        .chain(&folders.groups)
+        .find(|group| group.key == *key && group.memories.is_some())
+        .cloned()
         && let Some(opened) = opened_mut(s, which)
-        && opened.picks.toggle_memories(group)
+        && opened.picks.toggle_memories(&group)
     {
         tx.instant();
     }
@@ -566,9 +611,22 @@ fn set_all(s: &mut App, select: bool, tx: &mut Tx) {
     let known = known(s);
     let groups =
         opened(s, tx.window_key()).map_or_else(Vec::new, |opened| groups(s, opened, &scan, &known));
+    let marked = opened(s, tx.window_key())
+        .and_then(|opened| places::scan(s, opened))
+        .map(Cow::into_owned);
+    let folders = opened(s, tx.window_key())
+        .zip(marked.as_ref())
+        .map_or_else(Vec::new, |(opened, scan)| {
+            places::folders(s, opened, scan, &known).groups
+        });
     if let Some(opened) = opened_mut(s, tx.window_key()) {
         opened.picks.set_all(&scan, select);
         opened.picks.set_all_memories(&groups, select);
+        let old: Vec<Group> = folders
+            .into_iter()
+            .filter(|group| group.going.is_some())
+            .collect();
+        opened.picks.set_all_memories(&old, select);
         crate::ui::focus(tx, if select { DESELECT_ALL } else { SELECT_ALL });
         tx.instant();
     }
@@ -595,21 +653,30 @@ fn page_focus(project: &setup::Project, groups: &[Group]) -> String {
 /// Set up the projects: a page for each project the picks reach, each
 /// Alfonso with a name field and a new avatar.
 pub(super) fn set_up(s: &mut App, tx: &mut Tx) {
-    let Some(scan) = opened(s, tx.window_key())
-        .and_then(|opened| programs::scan(s, opened))
-        .map(Cow::into_owned)
-    else {
-        return;
-    };
-    let known = known(s);
-    let groups =
-        opened(s, tx.window_key()).map_or_else(Vec::new, |opened| groups(s, opened, &scan, &known));
-    let Some(opened) = opened_mut(s, tx.window_key()) else {
-        return;
-    };
+    let which = s.windows.id_of(tx.window_key());
+    let focus = fill(s, which);
     // The projects are set up anew from the picks, so no chat was taken off
     // Review yet.
-    opened.taken.clear();
+    if let Some(opened) = opened_mut(s, which) {
+        opened.taken.clear();
+    }
+    if let Some(focus) = focus {
+        go(s, Stage::Project(0), &focus, tx);
+    }
+}
+
+/// Sets the project pages of the sheet in `which` up from the picks and what
+/// is known of their folders now, and gives the control that the first page
+/// starts on. None when there is no page to show.
+fn fill(s: &mut App, which: WindowId) -> Option<String> {
+    let scan = programs::scan(s, opened(s, which)?)?.into_owned();
+    let known = known(s);
+    let groups = groups(s, opened(s, which)?, &scan, &known);
+    let places = places::now(s, opened(s, which)?);
+    let unlisted = s.data.projects.registry.is_none();
+    let opened = opened_mut(s, which)?;
+    opened.places = Some(places);
+    opened.unlisted = unlisted;
     let make = opened.avatar;
     let mut failed = false;
     opened.setup.follow(&groups, &opened.picks, || {
@@ -623,7 +690,7 @@ pub(super) fn set_up(s: &mut App, tx: &mut Tx) {
         })
     });
     if failed || opened.setup.projects.is_empty() {
-        return;
+        return None;
     }
     for alfonso in opened.setup.projects.iter().flat_map(|one| &one.alfonsos) {
         opened
@@ -631,8 +698,92 @@ pub(super) fn set_up(s: &mut App, tx: &mut Tx) {
             .entry(alfonso.chat.clone())
             .or_insert_with(|| TextEdit::new(alfonso.name.clone()));
     }
-    let focus = page_focus(&opened.setup.projects[0], &groups);
-    go(s, Stage::Project(0), &focus, tx);
+    Some(page_focus(&opened.setup.projects[0], &groups))
+}
+
+/// Gives the page of the folder `old` to the project `new`, which it is now,
+/// with everything the person set on it.
+fn became(sheet: &mut Opened, old: &GroupKey, new: GroupKey) {
+    sheet.setup.renamed(old, &new);
+    sheet.picks.renamed(old, &new);
+    if let Some(field) = sheet.workspaces.remove(old) {
+        sheet.workspaces.insert(new, field);
+    }
+}
+
+/// Without the list of projects every folder has a page as one that isn't a
+/// project yet. Once the list is there, the pages of a sheet past the chats
+/// are set up from it: a folder that is a project becomes that project, in the
+/// workspace the project is in, and each chat keeps its name, model and
+/// creature.
+fn follow_list(s: &mut App, which: WindowId) -> bool {
+    let Some(sheet) = opened(s, which)
+        .filter(|sheet| sheet.unlisted && matches!(sheet.stage, Stage::Project(_) | Stage::Review))
+    else {
+        return false;
+    };
+    let Some(rows) = s.data.projects.registry.as_ref().map(|list| &list.projects) else {
+        return false;
+    };
+    let mut known = Vec::new();
+    for page in &sheet.setup.projects {
+        let GroupKey::Folder(path) = &page.key else {
+            continue;
+        };
+        let row = rows.iter().flatten().find(|row| {
+            let folders = alfonso_core::panes::projects::folders(row);
+            folders.iter().any(|folder| folder.path == path.as_str())
+        });
+        if let Some(row) = row
+            && let Some(id) = row.id()
+        {
+            let project = GroupKey::Project(id.to_owned());
+            known.push((page.key.clone(), project, row.workspace_id.clone()));
+        }
+    }
+    let sheet = opened_mut(s, which).expect("checked the sheet");
+    sheet.unlisted = false;
+    for (old, new, workspace) in known {
+        became(sheet, &old, new.clone());
+        let at = sheet.setup.projects.iter().position(|page| page.key == new);
+        if let Some(at) = at
+            && let Some(workspace) = workspace
+        {
+            sheet
+                .setup
+                .pick_workspace(at, Workspace::Existing(workspace));
+        }
+    }
+    // The page in sight, to stay on it.
+    let shown = match sheet.stage {
+        Stage::Project(at) => sheet.setup.projects.get(at).cloned(),
+        _ => None,
+    };
+    if fill(s, which).is_none() {
+        return true;
+    }
+    let sheet = opened_mut(s, which).expect("checked the sheet");
+    let pages = &sheet.setup.projects;
+    let at = match shown {
+        Some(shown) => {
+            let chat = shown.alfonsos.first().map(|one| &one.chat);
+            let same = |page: &setup::Project| {
+                page.key == shown.key || page.alfonsos.iter().any(|one| Some(&one.chat) == chat)
+            };
+            Some(pages.iter().position(same).unwrap_or_default())
+        }
+        // Review can't import a project with no workspace: its page asks.
+        None => pages
+            .iter()
+            .position(|page| page.workspace == Workspace::Unpicked),
+    };
+    if let Some(at) = at {
+        if sheet.stage == Stage::Review {
+            sheet.returns_to = Some(WORKSPACE.into());
+        }
+        sheet.stage = Stage::Project(at);
+    }
+    true
 }
 
 /// Next on a project's page: the next page, or the review after the last.
@@ -789,6 +940,10 @@ fn reviewed(s: &App, opened: &Opened) -> Option<Launch> {
         &s.data.import049.models,
         opened.key,
         opened.launching.as_ref().map(|held| &held.launch),
+        Served {
+            together: s.data.import049.registers_together,
+            old_projects: s.data.import049.old_projects,
+        },
     )
 }
 
@@ -973,6 +1128,39 @@ pub(super) fn press_row(s: &mut App, row: &str, tx: &mut Tx) {
     }
 }
 
+/// Open the Catalog on the package of the row's failed persona install: the
+/// sheet closes and the Catalog opens with that package picked under
+/// Personas. This changes nothing outside the app, so it passes no gate. The
+/// import itself is not cancelled or retried; the window keeps the sheet so
+/// Settings and Projects open it again as after any close.
+pub(super) fn open_catalog(s: &mut App, row: &str, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key())
+        .filter(|opened| opened.stage == Stage::Import && opened.preparing.is_none())
+    else {
+        return;
+    };
+    let projects = opened.projects.clone();
+    let Some(import) = opened.run.clone() else {
+        return;
+    };
+    let Some(package) = s.data.import049.run(&import).and_then(|run| {
+        run_view(s, &projects, run)
+            .groups
+            .into_iter()
+            .flat_map(|group| group.lines)
+            .find(|line| line.row == row)
+            .and_then(|line| line.catalog_package)
+    }) else {
+        return;
+    };
+    crate::panes::catalog::open_package(
+        s,
+        alfonso_core::panes::catalog::Chip::Personas,
+        &package,
+        tx,
+    );
+}
+
 /// The rows the arrows move through on the run's page, in order.
 fn run_rows(s: &App, which: impl Which) -> Vec<String> {
     let Some(opened) = opened(s, which) else {
@@ -1028,11 +1216,9 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let Some(sheet) = opened(s, tx.window_key()) else {
                 return false;
             };
-            let Some(scan) = programs::scan(s, sheet) else {
+            let Some(order) = places::order(s, sheet) else {
                 return false;
             };
-            let known = known(s);
-            let order = chats::order(&groups(s, sheet, &scan, &known));
             let at = focused
                 .as_deref()
                 .and_then(|key| key.strip_prefix("import049-chat-"))
@@ -1046,14 +1232,22 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     {
                         // A long list builds only the rows near sight, so a
                         // row far off is scrolled to first.
-                        tx.scroll_into_view(chat_key(place));
+                        tx.scroll_into_view(match order[place] {
+                            Place::Goes(_) => places::heading_key(place),
+                            _ => chat_key(place),
+                        });
                         crate::ui::focus_when_shown(tx, chat_key(place));
                         tx.instant();
                     }
                     true
                 }
                 Key::Text(text) if text == " " => {
-                    let Some(place) = at.and_then(|at| order.get(at)).cloned() else {
+                    let Some(place) = at
+                        .and_then(|at| order.get(at))
+                        // A menu opens on its own keys.
+                        .filter(|place| !matches!(place, Place::Goes(_)))
+                        .cloned()
+                    else {
                         return false;
                     };
                     // Taken here, before the row sees it, so one Space is
@@ -1062,6 +1256,7 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                         match place {
                             Place::Chat(chat) => toggle(s, &chat, tx),
                             Place::Memories(project) => toggle_memories(s, &project, tx),
+                            Place::Goes(_) => {}
                         }
                     }
                     true
@@ -1280,12 +1475,7 @@ fn follow_registrations(s: &mut App, which: WindowId) -> bool {
     for (at, id, workspace) in changes {
         if let Some(id) = id {
             let old = sheet.setup.projects[at].key.clone();
-            let new = GroupKey::Project(id);
-            sheet.setup.renamed(&old, &new);
-            sheet.picks.renamed(&old, &new);
-            if let Some(field) = sheet.workspaces.remove(&old) {
-                sheet.workspaces.insert(new, field);
-            }
+            became(sheet, &old, GroupKey::Project(id));
         }
         if let Some(id) = workspace {
             // Each project that picked it is among the changes.
@@ -1311,10 +1501,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed |= take_resume(s, tx);
     // The registry's list says which folders are projects already.
     if opened(s, which).is_some() {
-        read_registry(s);
+        crate::panes::projects::read_list(s);
+        changed |= follow_list(s, which);
         changed |= follow_registrations(s, which);
     }
-    if let Some(Ok(scan)) = &s.data.import049.scan
+    if let Some(Ok(scan)) = s.data.import049.fresh_scan()
         && opened(s, which).is_some_and(|opened| opened.picks.unseen(scan))
     {
         let scan = scan.clone();
@@ -1374,22 +1565,6 @@ fn keep_row(s: &mut App, which: WindowId, tx: &Tx) -> bool {
         _ => return false,
     }
     true
-}
-
-/// Reads the registry's list of projects and workspaces once, as the
-/// Projects place does on its first visit, when no window has read it.
-fn read_registry(s: &mut App) {
-    use crate::source::projects::{self as projects, ListRead, Read};
-    let held = &s.data.projects;
-    if held.registry.is_some()
-        || held.list_pending.is_some()
-        || held.failed
-        || !projects::connected(s)
-    {
-        return;
-    }
-    Shown::quiet(&mut s.data.projects).list_pending = Some(ListRead::Initial);
-    projects::read(s, Read::List(ListRead::Initial));
 }
 
 /// The avatars the open page shows, at the sizes it shows them.

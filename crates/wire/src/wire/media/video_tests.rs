@@ -12,9 +12,9 @@ macro_rules! recording {
 
 #[test]
 fn video_samples_decode_the_chat_page_and_original() {
-    let page = super::super::transcript::page(recording!("01-newest-page.json")).unwrap();
-    assert_eq!(page.messages.len(), 6);
-    for (message, name) in page.messages.iter().zip([
+    let page = super::super::transcript::page_messages(recording!("01-newest-page.json"));
+    assert_eq!(page.len(), 6);
+    for (message, name) in page.iter().zip([
         "IMG_0043.MOV",
         "clip.mp4",
         "turned.mp4",
@@ -43,9 +43,8 @@ fn video_samples_decode_the_chat_page_and_original() {
 /// Each file part of the recorded page with its digest and the video facts
 /// the page gives it.
 fn page_videos() -> Vec<(String, String, Option<VideoFacts>)> {
-    let page = super::super::transcript::page(recording!("01-newest-page.json")).unwrap();
-    page.messages
-        .iter()
+    let page = super::super::transcript::page_messages(recording!("01-newest-page.json"));
+    page.iter()
         .flat_map(|message| &message.parts)
         .filter_map(|part| match part {
             super::super::transcript::Part::File {

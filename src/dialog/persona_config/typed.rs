@@ -18,7 +18,7 @@ use super::draw::words;
 use super::{
     AccessAt, Opened, ability_key_at, ability_list, ability_list_at, opened, opened_mut, showing,
 };
-use crate::dialog::{BODY_TAB, Dialog};
+use crate::dialog::BODY_TAB;
 use crate::shown::Shown;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::REGULAR;
@@ -102,7 +102,7 @@ pub(super) fn section(
         )))
         .children(refused)
         .children(field.source.clone().map(|line| {
-            words(line, ROW_SIZE, ROW_LINE, REGULAR, p.warn)
+            words(line, ROW_SIZE, ROW_LINE, REGULAR, p.page_warning)
                 .wrap_anywhere()
                 .pt(S2)
         }))
@@ -200,10 +200,8 @@ fn in_draft(
 /// whenever the keyboard enters or leaves the field, so a change counted
 /// here would leave every such press doing nothing.
 fn editors_mut(s: &mut App, window: WindowId) -> Option<&mut Editors> {
-    match Shown::quiet(&mut s.windows.get_mut(window).dialog) {
-        Some(Dialog::PersonaConfig(page)) => Some(&mut *page.typed),
-        _ => None,
-    }
+    let dialog = Shown::quiet(&mut s.windows.get_mut(window).dialog);
+    Some(&mut *super::page_in_mut(dialog.as_mut()?)?.typed)
 }
 
 /// The editor behind the field `named` on the page in `window`, started from
@@ -268,6 +266,7 @@ fn entered(s: &mut App, named: &(String, String), drawn: &AccessAt, tx: &mut Tx)
         .abilities
         .enter(&list, &named.0, &choices, &named.1, &typed)
     {
+        page.changed_since = true;
         page.grant.take_if(|grant| grant.over());
         tx.instant();
     }

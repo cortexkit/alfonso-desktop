@@ -250,7 +250,7 @@ fn input(s: &App, edit: &TextEdit, key: &str, label: &str, placeholder: &str, ma
         .key(key.to_owned())
         .label(label.to_owned())
         .single_line()
-        .placeholder(placeholder.to_owned(), p.ink_4)
+        .placeholder(placeholder.to_owned(), p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)

@@ -56,7 +56,7 @@ fn a_chat_call_draws_the_aft_adapter_parts_on_view() {
         ("aft-move", "From"),
     ] {
         let mut rt = window_with_message((1180., 800.), message(sample(scene).unwrap()));
-        hit(&mut rt, "row-weather-call:0");
+        hit(&mut rt, "row-weather-call#k0:call");
         reached(&mut rt, |rt| {
             rt.elements()
                 .into_iter()
@@ -81,7 +81,7 @@ fn another_providers_call_still_draws_the_plain_view() {
             status: "completed",
         }),
     );
-    hit(&mut rt, "row-weather-call:0");
+    hit(&mut rt, "row-weather-call#k0:call");
     reached(&mut rt, |rt| {
         top_of(rt, "1: Weather station report.").is_some()
     });
@@ -103,10 +103,10 @@ fn call_highlights_a_2000_line_read_once_through_scroll_and_tab_changes() {
     let answer = (1..=2000).map(|n| format!("{n}: let n = {n};\n")).collect();
     let mut rt = window_with_message((1100., 800.), read_sample(answer));
     let before = HIGHLIGHT_RUNS.get();
-    hit(&mut rt, "row-weather-call:0");
+    hit(&mut rt, "row-weather-call#k0:call");
     reached(&mut rt, |rt| has_text(rt, "let n = 1;"));
     assert!(!has_text(&rt, "let n = 2000;"));
-    let scroller = format!("call-scroll-{:?}-View", opened(&rt).id);
+    let scroller = format!("call-scroll-{:?}-View", opened(&rt).call);
     rt.update(|_, tx| tx.scroll_to_instant(scroller.clone(), 0., 1_000_000.));
     reached(&mut rt, |rt| has_text(rt, "let n = 2000;"));
     assert!(!has_text(&rt, "let n = 1;"));
@@ -134,7 +134,7 @@ fn call_copies_the_selected_coloured_source_without_line_numbers() {
     rt.update(|s, _| {
         *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s))
     });
-    hit(&mut rt, "row-weather-call:0");
+    hit(&mut rt, "row-weather-call#k0:call");
     reached(&mut rt, |rt| has_text(rt, "let café = \"fog\";"));
     let node = rt
         .elements()

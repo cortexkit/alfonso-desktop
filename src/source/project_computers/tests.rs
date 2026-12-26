@@ -505,7 +505,7 @@ fn one_reconnect_between_frames_retires_both_directory_and_permission_reads() {
 
     let mut play = Play::new();
     let reply: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap();
     play.step(true);

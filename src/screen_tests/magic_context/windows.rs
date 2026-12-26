@@ -238,7 +238,12 @@ fn two_windows_on_magic_context_each_draw_their_own_tab_and_search() {
         &mut rt,
         &b,
         "A should list its searched memories and B its Dreamer runs",
-        |_, a, b| has_key(a, "mc-memory-2") && has_key(b, "mc-run-2"),
+        |s, a, b| {
+            // The words count once the person stopped typing for a moment.
+            s.windows.get(A).magic.memories.key().text == "threshold"
+                && has_key(a, "mc-memory-2")
+                && has_key(b, "mc-run-2")
+        },
     );
     assert!(
         !has_key(&in_a, "mc-run-2"),
@@ -413,7 +418,10 @@ fn a_bulk_run_from_one_window_shows_its_outcome_in_both_and_leaves_the_others_pi
     assert_eq!(runs.len(), 1, "B's press sent one run: {runs:?}");
     assert_eq!(runs[0]["id"], "project_memory_archive");
     assert_eq!(runs[0]["args"]["ids"], "2");
-    assert!(has_key(&in_b, "mc-selection"), "B keeps its pick bar");
+    // The list shows live memories only, so the archived one is not in it any
+    // more. Left picked, it would go with B's next delete, unseen.
+    assert!(!has_key(&in_b, "mc-selection"), "the archived is unpicked");
+    assert!(view_state(&rt.state, Some(&b)).3.is_empty());
     assert!(!has_key(&in_a, "mc-selection"), "A still has no picks");
     assert!(view_state(&rt.state, A).3.is_empty());
 }

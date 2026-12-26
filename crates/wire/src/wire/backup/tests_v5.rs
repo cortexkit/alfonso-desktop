@@ -549,3 +549,36 @@ fn backup_v5_the_move_asks_engram_alone_and_names_one_operation() {
     let moved: Moved = body(br#"{"result":{"moved":true}}"#, "move").unwrap();
     assert!(moved.moved);
 }
+
+/// A computer was removed, but the backup keys haven't changed since: the
+/// list has a row for it only while a person has to finish that.
+#[test]
+fn backup_an_unfinished_removal_has_a_row_and_an_operation() {
+    let rows = page::<Computer>(response("computers-key-change-needs-person"), "computer")
+        .unwrap()
+        .items;
+    let owed: Vec<_> = rows.iter().filter(|row| row.key_change_owed).collect();
+    let [removed] = owed[..] else {
+        panic!("one row is owed a key change");
+    };
+    assert!(removed.removed && !removed.this_computer);
+    assert_eq!((&removed.name, removed.state), (&None, None));
+    let id = removed.computer.as_str();
+    assert_eq!(
+        finish_removal(id),
+        (Op::BackupRevoke, json!({"devicePseudonym": id}))
+    );
+    let operation = finish_removal_operation(id);
+    assert_eq!(
+        (operation.kind, operation.target.as_str()),
+        ("engram.revoke", id)
+    );
+    for name in [
+        "overview-key-change-owed",
+        "overview-key-change-needs-person",
+    ] {
+        let overview: Overview = answer(response(name), "overview").unwrap();
+        assert_eq!(overview.state, State::Failing, "{name}");
+        assert_eq!(overview.code.as_deref(), Some("key_change_owed"), "{name}");
+    }
+}

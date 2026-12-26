@@ -1,3 +1,4 @@
+use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::panes::persona_config::{self as rules, Item, Tab, workers};
 use alfonso_core::wire::Op;
 use alfonso_core::wire::agent_configuration::{Hint, HintKind};
@@ -13,16 +14,17 @@ mod flow_save;
 mod flow_switches;
 mod flow_window;
 mod flows;
+mod in_details;
+mod plugin_sign;
 mod plugins;
 mod save_route;
 mod served_by;
 mod skills;
 mod tabs;
 
-/// What the row says for Prefrontal's recorded read, which has no skill
-/// inventory. It gives skills only as the persona lists them, which say
-/// nothing of what an existing Alfonso has, so the row names none.
-const FRESH_MADE_OF: &str = "13 capabilities, 2 flows, its memory profile";
+/// What the page says when the change is refused because the Fonso is moving.
+/// The sample window has read no fleet, so its Fonso has no name here.
+const MOVING: &str = "This Fonso is moving to another computer. Try again in a moment.";
 
 /// The details of the sample Alfonso, open, with Prefrontal answering a
 /// save with `configure`'s sample reply.
@@ -59,17 +61,44 @@ fn wait_for(rt: &mut Runtime<App>, what: &str, done: impl Fn(&Runtime<App>) -> b
     panic!("waited in vain for {what}");
 }
 
+/// Whether what the Alfonso is made of is in sight: on a page of its details,
+/// or as the dialog of its own.
 fn page_open(rt: &Runtime<App>) -> bool {
-    matches!(
-        &*rt.state.windows.first().dialog,
-        Some(Dialog::PersonaConfig(_))
-    )
+    opened(&rt.state, crate::state::FIRST).is_some_and(|page| match page.stand {
+        Stand::Dialog => true,
+        Stand::Details { shown, .. } => shown,
+    })
 }
 
-/// Opens the page from the Made of row, once the row has counted the read.
+/// Whether the details say that everything of the last Save is saved.
+fn page_done(rt: &Runtime<App>) -> bool {
+    opened(&rt.state, crate::state::FIRST).is_some_and(Opened::saved)
+}
+
+/// Opens the details of the window's Alfonso, unless they are open.
+fn open_details(rt: &mut Runtime<App>) {
+    if rt.state.windows.first().dialog.is_none() {
+        let id = rt.state.windows.first().focus.clone();
+        show(rt, &id);
+    }
+}
+
+/// The control that shows `tab`: in the strip, or in the details' list.
+fn control_of(rt: &Runtime<App>, tab: Tab) -> String {
+    let page = opened(&rt.state, crate::state::FIRST).expect("the page is open");
+    if page.inside() {
+        details::window::list_key(Part::of(tab))
+    } else {
+        tab_key(tab)
+    }
+}
+
+/// Shows the Tools page of the details and waits for its rows.
 fn open_page(rt: &mut Runtime<App>) {
-    wait_for(rt, "the Made of row's count", |rt| text(rt, FRESH_MADE_OF));
-    press(rt, crate::dialog::details::MADE_OF);
+    crate::dialog::details::tests::turn_to(
+        rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
     wait_for(rt, "the page's rows", |rt| {
         page_open(rt) && text(rt, "Code reading")
     });
@@ -84,7 +113,8 @@ fn shown_tab(rt: &Runtime<App>) -> Tab {
 
 /// Shows the tab `tab` with a press on it, and waits for its panel.
 fn show_tab(rt: &mut Runtime<App>, tab: Tab) {
-    press(rt, &tab_key(tab));
+    let control = control_of(rt, tab);
+    press(rt, &control);
     wait_for(rt, "the tab's panel", |rt| {
         shown_tab(rt) == tab && crate::screen_tests::rect_of(rt, &list_key(tab)).is_some()
     });
@@ -117,39 +147,27 @@ fn note(rt: &Runtime<App>) -> Option<String> {
     element(rt, |e| e.key.as_deref() == Some("persona-config-note")).and_then(|e| e.text)
 }
 
-/// The Made of row counts what Prefrontal's read checks, and Change… opens
-/// the page on that same read, over the details, on its Tools tab, and
-/// reads it once more, since opening the page asks for it afresh.
+/// The Tools page stands on the read that opening the details made, and
+/// going to it asks for nothing more.
 #[test]
-fn made_of_counts_the_read_and_opens_the_page_on_it() {
+fn the_tools_page_stands_on_the_one_read_of_the_opening() {
     let (mut rt, id, calls) = window("agent_moving");
     open_page(&mut rt);
     settle(&mut rt, 5);
     assert_eq!(
         sent(&calls, Op::CoreAgentConfiguration),
-        [json!({"agentId": id}), json!({"agentId": id})]
+        [json!({"agentId": id})]
     );
     let name = rt.state.agent(&id).unwrap().name.clone();
-    assert!(text(&rt, &rules::title(&name)));
     assert_eq!(shown_tab(&rt), Tab::Tools);
     assert!(text(&rt, "15 capabilities"));
     assert!(text(&rt, &rules::tools_about(&name).words));
-    assert!(
-        rt.state
-            .windows
-            .first()
-            .covered_dialogs
-            .iter()
-            .any(|(dialog, _)| matches!(dialog, Dialog::Details(_))),
-        "the details stay under the page"
-    );
 }
 
 #[test]
-fn details_made_of_keeps_its_count_when_reopened_before_a_fresh_answer() {
+fn details_keep_what_was_read_when_reopened_before_a_fresh_answer() {
     let (mut rt, id, calls) = window("agent_moving");
-    let count = FRESH_MADE_OF;
-    wait_for(&mut rt, "the Made of count", |rt| text(rt, count));
+    open_page(&mut rt);
     rt.key(KeyEvent::from(Key::Escape));
     wait_for(&mut rt, "Details to close", |rt| {
         rt.state.windows.first().dialog.is_none()
@@ -167,10 +185,9 @@ fn details_made_of_keeps_its_count_when_reopened_before_a_fresh_answer() {
         }));
     });
     rt.update(|s, tx| crate::dialog::details::open(s, &id, tx));
-    wait_for(&mut rt, "the reopened Details row", |rt| {
-        crate::screen_tests::rect_of(rt, crate::dialog::details::MADE_OF).is_some()
-    });
-    assert!(text(&rt, count), "Made of lost its count on return");
+    settle(&mut rt, 3);
+    crate::dialog::details::tests::turn_to(&mut rt, Part::Tools);
+    assert!(text(&rt, "Code reading"), "the rows went on return");
     wait_for(&mut rt, "the configuration refresh", |_| {
         sent(&calls, Op::CoreAgentConfiguration).len() == 2
     });
@@ -195,8 +212,7 @@ fn save_sends_the_batch_once_and_a_retry_keeps_its_key() {
     let _ = crate::gate::take_authorized();
     press(&mut rt, SAVE);
     wait_for(&mut rt, "the move refusal's words", |rt| {
-        note(rt).as_deref()
-            == Some("It is moving to another computer. Make the change after the move.")
+        note(rt).as_deref() == Some(MOVING)
     });
     settle(&mut rt, 30);
     let first = sent(&calls, Op::CoreAgentConfigure);
@@ -270,8 +286,7 @@ fn a_held_save_across_a_changed_then_restored_batch_does_nothing() {
     });
     // The move refusal leaves the page open; Return on Save saves again.
     wait_for(&mut rt, "the move refusal's words", |rt| {
-        note(rt).as_deref()
-            == Some("It is moving to another computer. Make the change after the move.")
+        note(rt).as_deref() == Some(MOVING)
     });
     rt.update(|_, tx| crate::ui::focus(tx, SAVE));
     settle(&mut rt, 3);
@@ -281,18 +296,16 @@ fn a_held_save_across_a_changed_then_restored_batch_does_nothing() {
     });
 }
 
-/// An accepted batch closes the page, back to the details, and the
-/// configuration is read again: the change now waits as the next plan.
+/// Once a batch is accepted the details say so, and the configuration is
+/// read again: the change now waits as the next plan.
 #[test]
-fn an_accepted_save_closes_the_page_and_reads_again() {
+fn an_accepted_save_says_so_and_reads_again() {
     let (mut rt, _, calls) = window("configure");
     open_page(&mut rt);
     press_row(&mut rt, &control_key(&shell(), "check"));
     let reads = sent(&calls, Op::CoreAgentConfiguration).len();
     press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(&mut rt, "the bar's word that it is saved", page_done);
     wait_for(&mut rt, "a read after the save", |_| {
         sent(&calls, Op::CoreAgentConfiguration).len() == reads + 1
     });
@@ -410,32 +423,21 @@ fn persona_role_shown(rt: &Runtime<App>) -> bool {
     text(rt, "persona-reader 1.0.0") && text(rt, workers::FROM_PERSONA)
 }
 
-/// The details alone read no worker roles. Opening the page reads them
-/// with the Alfonso's id and shows them, and each opening reads them again:
-/// they change in the Catalog, which nothing here watches.
+/// Opening the details reads the worker roles with the Alfonso's id, and
+/// their page shows them. Each opening reads them again: they change in the
+/// Catalog, which nothing here watches.
 #[test]
-fn opening_the_page_reads_the_worker_roles() {
+fn opening_the_details_reads_the_worker_roles() {
     let (mut rt, id, calls) = window("configure");
-    wait_for(&mut rt, "the Made of row's count", |rt| {
-        text(rt, FRESH_MADE_OF)
-    });
-    assert_eq!(worker_reads(&calls), 0, "the details read no worker roles");
-    open_page(&mut rt);
     show_tab(&mut rt, Tab::Workers);
     wait_for(&mut rt, "the persona's role", persona_role_shown);
     assert_eq!(sent(&calls, Op::CoreWorkerRoles), [json!({"agent_id": id})]);
     assert!(text(&rt, workers::WORKERS));
     assert!(text(&rt, workers::WORKERS_ABOUT));
     rt.update(crate::dialog::close);
-    // Frames drawn first, so the press lands on the details rather than on
-    // the page as it was last drawn.
     settle(&mut rt, 4);
-    assert!(
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_))),
-        "the details again"
-    );
-    open_page(&mut rt);
-    wait_for(&mut rt, "a second read as the page opens again", |_| {
+    show(&mut rt, &id);
+    wait_for(&mut rt, "a second read as the details open again", |_| {
         worker_reads(&calls) == 2
     });
 }

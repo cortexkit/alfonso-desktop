@@ -14,7 +14,7 @@ use super::*;
 use crate::dialog::restart::{LEAVE, RESTART, SAID};
 use crate::dialog::{CLOSE_BUTTON, SURFACE};
 use crate::panes::settings::{failed_update_page, restart_page};
-use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, offered, offers, rect_of, settle, top_of, window_of};
 use crate::shell::{UPDATED_CLOSE, WHATS_NEW};
 
 const LINK: &str = "https://github.com/cortexkit/aft/releases/tag/v0.1.1";
@@ -105,7 +105,7 @@ fn tab_to(rt: &mut Runtime<App>, name: &str) {
 
 /// Presses Restart Alfonso… on the page's row.
 fn ask(rt: &mut Runtime<App>) {
-    let row = labelled(rt, facts::RESTART).expect("the row's button");
+    let row = offered(rt, facts::RESTART).expect("the row's button");
     click(rt, row);
     settle(rt, 3);
     assert!(asks(rt), "the question opens");
@@ -376,7 +376,7 @@ fn the_keyboard_opens_answers_and_leaves_the_question() {
     let row = rt
         .elements()
         .into_iter()
-        .find(|e| e.label.as_deref() == Some(facts::RESTART) && !e.exiting)
+        .find(|e| e.focusable && offers(e, facts::RESTART))
         .and_then(|e| e.key)
         .unwrap();
     tab_to(&mut rt, &row);

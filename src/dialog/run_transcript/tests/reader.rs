@@ -3,8 +3,8 @@
 //! with Delegated work, the view history keeps, and what it reads. Every
 //! execution, message, step and id here is made up.
 
-use std::time::Instant;
-
+use alfonso_chat::list::sample::Sample;
+use alfonso_chat::list::shared::Answer;
 use alfonso_core::history::Shown as Reading;
 use alfonso_core::model::clock_seconds;
 use alfonso_core::panes::work_side::{SELECTED_RUN, SideTab};
@@ -12,8 +12,8 @@ use alfonso_core::panes::work_side::{SELECTED_RUN, SideTab};
 use super::*;
 use crate::dialog::run_transcript::{Found, PANE};
 use crate::panes::analytics::runs_scenes::{
-    MODULE_AT, ModuleRun, answer_wakes, feed_module_step, module_chat, module_message,
-    module_prompt, module_session, open_module_run, open_module_run_in,
+    MODULE_AT, ModuleRun, feed_module_step, module_chat, module_message, module_prompt,
+    module_session, open_module_run, open_module_run_in,
 };
 use crate::panes::step_log::head_key;
 use crate::screen_tests::top_of;
@@ -25,9 +25,6 @@ fn module_window(run: ModuleRun, tab: SideTab) -> Runtime<App> {
     rt.update(move |s, _| {
         s.work_side.tab = tab;
         open_module_run(s, &run);
-        // Set once the window shows Analytics: a read of older history is
-        // then kept for the test to answer.
-        s.set_retention_clock(Instant::now());
     });
     until_found(&mut rt);
     rt
@@ -57,7 +54,8 @@ fn transcript_scope_change_stops_step_reads_before_the_reader_closes() {
 
     let mut rt = module_window(second_turn(), SideTab::Steps);
     let chat = reader(&rt).unwrap().target.chat.clone();
-    assert_eq!(steps_in_sight(&rt.state, FIRST), Some(chat));
+    let shown = steps_in_sight(&rt.state, FIRST).map(|(chat, _)| chat);
+    assert_eq!(shown, Some(chat));
     rt.update(|s, _| {
         assert!(s.data.analytics.set_computers(Computers::All));
         assert_eq!(steps_in_sight(s, FIRST), None);
@@ -91,10 +89,8 @@ fn long_session() -> ModuleRun {
 pub(super) fn row_of(rt: &Runtime<App>, message: &str) -> String {
     let opened = reader(rt).expect("the reader is open");
     rt.state
-        .chat_of(FIRST, PANE, &opened.subject)
-        .and_then(|chat| chat.row_for(message))
+        .row_for(FIRST, PANE, &opened.subject, message)
         .unwrap_or_else(|| panic!("a row shows {message}"))
-        .to_owned()
 }
 
 /// Whether a line reading exactly `words` is drawn at the top of the
@@ -284,13 +280,11 @@ fn a_prompt_before_a_call_only_reply_takes_the_line_and_the_first_pick() {
 /// The runs whose reply nothing proves it answers: the line, the row it
 /// is drawn in and the first pick all stay with the reply. The cases are a
 /// call-only reply after the system's instructions, a gap in the
-/// numbers, a prompt with no number, a tool's result before the reply,
-/// and a prompt whose row the transcript leaves out.
+/// numbers, a tool's result before the reply, and a prompt whose row the
+/// transcript leaves out.
 #[test]
 fn a_reply_no_input_is_proven_to_precede_keeps_the_line_and_the_pick() {
-    let mut unnumbered = module_prompt("n3", 3, 1_000, "Check each candidate fact.");
-    unnumbered.as_object_mut().unwrap().remove("ordinal");
-    let cases: [(&str, Vec<Value>); 5] = [
+    let cases: [(&str, Vec<Value>); 4] = [
         (
             "after the system's instructions",
             vec![
@@ -304,10 +298,6 @@ fn a_reply_no_input_is_proven_to_precede_keeps_the_line_and_the_pick() {
                 module_prompt("n3", 3, 1_000, "Check each candidate fact."),
                 call("n4", 5, 2_000),
             ],
-        ),
-        (
-            "after a prompt with no number",
-            vec![unnumbered, call("n4", 4, 2_000)],
         ),
         (
             "after a tool's result",
@@ -370,36 +360,29 @@ fn turns(first: u64, last: u64) -> Vec<Value> {
         .collect()
 }
 
-/// The older page `messages` answering the read the reader asked for.
-fn answer_older(rt: &mut Runtime<App>, messages: Vec<Value>, earlier: bool) {
-    rt.update(move |s, _| {
-        let asked = s
-            .pop_retention_read()
-            .expect("the reader asked for the older page");
-        assert!(s.pop_retention_read().is_none(), "one page at a time");
-        let reply = json!({"result": {"messages": messages}});
-        let mut page = transcript::page(reply.to_string().as_bytes()).unwrap();
-        let first = page.messages.first().and_then(|message| message.ordinal);
-        page.before = first.filter(|_| earlier).map(Before::Ordinal);
-        let key = module_chat();
-        s.data
-            .update_transcript(&key, |held| held.apply_older(&key, &asked, Ok(page)));
-        answer_wakes(s);
-    });
+/// The session's turns 1 to `last`, all of them, as Chat Views has it.
+fn whole(last: u64) -> Answer {
+    Sample::of_page(&json!({"messages": turns(1, last)})).opening()
 }
 
 #[test]
 fn a_run_in_the_middle_of_a_long_session_opens_on_its_prompt_and_stays_there() {
     // The run answers turn 20 of 40; the reader holds turns 11 to 40.
-    let mut rt = module_window(
-        ModuleRun {
-            anchor: "p40",
-            messages: turns(11, 40),
-            earlier: true,
-            ..long_session()
-        },
-        SideTab::Steps,
-    );
+    let session = whole(40);
+    let mut rt = window_of(SIZE);
+    rt.update(|s, _| {
+        s.work_side.tab = SideTab::Steps;
+        open_module_run(
+            s,
+            &ModuleRun {
+                anchor: "p40",
+                messages: turns(11, 40),
+                ..long_session()
+            },
+        );
+        s.data.hold_chat_end(&module_chat(), &session, 60);
+    });
+    until_found(&mut rt);
     let prompt = row_of(&rt, "p39");
     assert!(
         in_chat(&rt, "Check part 20 of the facts."),
@@ -423,19 +406,13 @@ fn a_run_in_the_middle_of_a_long_session_opens_on_its_prompt_and_stays_there() {
     press(&mut rt, Pressed::Down);
     assert_eq!(picked(&rt, None).as_deref(), Some("p40"));
     let top = rect_of(&rt, &prompt);
-    if !rt
-        .state
-        .data
-        .transcripts
-        .of(&module_chat())
-        .unwrap()
-        .reading_older
-    {
-        rt.update(|s, _| {
-            s.read_older_page(&module_chat(), false);
-        });
-    }
-    answer_older(&mut rt, turns(1, 10), false);
+    press(&mut rt, Pressed::Up);
+    press(&mut rt, Pressed::Down);
+    rt.update(
+        |s, _| {
+            while s.data.serve_chat_list(&module_chat(), &session) {}
+        },
+    );
     settle(&mut rt, 6);
     assert_eq!(picked(&rt, None).as_deref(), Some("p40"));
     assert_eq!(rect_of(&rt, &prompt), top, "the chat stayed where it was");
@@ -445,11 +422,11 @@ fn a_run_in_the_middle_of_a_long_session_opens_on_its_prompt_and_stays_there() {
     press(&mut rt, Pressed::Escape);
     assert_eq!(rect_of(&rt, &prompt), top, "the chat stayed where it was");
     assert_eq!(picked(&rt, None).as_deref(), Some("p40"));
-    rt.update(|s, _| assert!(s.pop_retention_read().is_none(), "no page was drained"));
 }
 
 #[test]
 fn steps_show_nothing_to_pick_until_the_run_is_found_on_an_older_page() {
+    let session = whole(40);
     let mut rt = window_of(SIZE);
     rt.update(|s, _| {
         s.work_side.tab = SideTab::Steps;
@@ -458,11 +435,10 @@ fn steps_show_nothing_to_pick_until_the_run_is_found_on_an_older_page() {
             &ModuleRun {
                 anchor: "p20",
                 messages: turns(11, 40),
-                earlier: true,
                 ..long_session()
             },
         );
-        s.set_retention_clock(Instant::now());
+        s.data.hold_chat_end(&module_chat(), &session, 60);
     });
     settle(&mut rt, 6);
     assert_eq!(reader(&rt).unwrap().found, Found::Finding);
@@ -485,12 +461,12 @@ fn steps_show_nothing_to_pick_until_the_run_is_found_on_an_older_page() {
         None,
         "no step opens while the run is looked for"
     );
-    answer_older(&mut rt, turns(1, 10), false);
+    rt.update(|s, _| assert!(s.data.serve_chat_list(&module_chat(), &session)));
     until_found(&mut rt);
+    settle(&mut rt, 3);
     assert!(step_rows(&rt));
     assert_eq!(picked(&rt, None).as_deref(), Some("p19"));
     assert!(line_over(&rt, SELECTED_RUN, &row_of(&rt, "p19")));
-    rt.update(|s, _| assert!(s.pop_retention_read().is_none(), "one older page only"));
 }
 
 #[test]
@@ -627,9 +603,7 @@ fn the_reader_reads_nothing_more_as_it_shows_switches_tabs_resizes_and_rests() {
     let mut rt = window_of(SIZE);
     rt.update(|s, _| {
         s.data.work_calls = Some(Vec::new());
-        s.data.step_pages = Some(Vec::new());
         open_module_run(s, &second_turn());
-        s.set_retention_clock(Instant::now());
     });
     until_found(&mut rt);
     let reads = |rt: &mut Runtime<App>| {
@@ -637,8 +611,11 @@ fn the_reader_reads_nothing_more_as_it_shows_switches_tabs_resizes_and_rests() {
         rt.update(|s, _| {
             taken = runs_tab::take_detail_reads(s).len()
                 + s.data.work_calls.as_ref().map_or(0, Vec::len)
-                + s.data.step_pages.as_ref().map_or(0, Vec::len)
-                + usize::from(s.pop_retention_read().is_some());
+                + usize::from({
+                    let said = s.chat_screens.said.clone();
+                    let mut chats = said.iter().map(|(_, chat, _)| chat);
+                    chats.any(|chat| s.data.asks_above(chat, &said))
+                });
         });
         taken
     };

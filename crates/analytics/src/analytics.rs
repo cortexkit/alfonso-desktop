@@ -20,6 +20,8 @@ use std::{
 };
 
 use crate::clock::Zone;
+use crate::computer_labels::Machines;
+use crate::phrases::capitalized;
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 
@@ -324,8 +326,8 @@ pub struct PlanRow {
     pub title_whole: Option<String>,
     /// The line is one limit of the plan named on the line above.
     pub limit: bool,
-    /// The plan's fee over the table's period, as money. Empty on a limit's
-    /// line: the fee is the plan's, said once.
+    /// The plan's fee over the table's period, as money, or a dash when it
+    /// isn't known. Empty on a limit's line: the fee is the plan's, said once.
     pub fee: String,
     /// Whether the line has figures. A plan with lines for its limits has
     /// none of its own, because limits can't be added.
@@ -445,8 +447,14 @@ pub fn plan_table<'a>(
     };
     let mut rows = Vec::new();
     for plan in plans::plans(&read.report) {
-        let fee = crate::model::money("USD", plan.fee_nanos);
-        let said = format!("{}: fee {fee} for 7 days", plan.title);
+        let (fee, said) = match plan.fee_nanos {
+            Some(nanos) => {
+                let fee = crate::model::money("USD", nanos);
+                let said = format!("{}: fee {fee} for 7 days", plan.title);
+                (fee, said)
+            }
+            None => ("—".into(), format!("{}: fee not known", plan.title)),
+        };
         if let Some(whole) = plan.whole() {
             rows.push(figures(plan.title.clone(), None, fee, whole, said, false));
             continue;
@@ -553,9 +561,13 @@ pub fn quota_card_width(inner: f32) -> f32 {
 }
 
 /// Even an empty history can be missing a computer's readings.
-pub fn quota_computers(analytics: &Analytics) -> Option<coverage::Line> {
+pub fn quota_computers(analytics: &Analytics, computers: &Machines<'_>) -> Option<coverage::Line> {
     let read = analytics.quota.result.as_ref()?.as_ref().ok()?;
-    coverage::line(read.scoped_history()?.coverage()?)
+    let history = read.scoped_history()?;
+    if history.computers() != analytics.computers() {
+        return Some(coverage::only_this());
+    }
+    coverage::line(history.coverage()?, computers)
 }
 
 /// The quota plots in provider and window order, or the reason there are none.
@@ -563,6 +575,7 @@ pub fn quota_plots<'a>(
     analytics: &'a Analytics,
     unlinked: bool,
     names: &std::collections::HashMap<(String, String), String>,
+    computers: &Machines<'_>,
     zone: Zone,
 ) -> Result<QuotaPlots, Notice<'a>> {
     let read = read_or_notice(
@@ -571,7 +584,7 @@ pub fn quota_plots<'a>(
         "Quota history appears once the app reaches CortexKit.",
         "Reading quota history…",
     )?;
-    let charts = read.charts(names);
+    let charts = read.charts(names, computers);
     if charts.is_empty() {
         return Err(Notice::Empty(concat!(
             crate::module_name!(ASTROCYTE),
@@ -716,6 +729,7 @@ impl QuotaRead {
     fn charts(
         &self,
         names: &std::collections::HashMap<(String, String), String>,
+        computers: &Machines<'_>,
     ) -> Vec<QuotaChart> {
         let name = |window: &Window| account_label(window, names);
         match &self.history {
@@ -723,7 +737,7 @@ impl QuotaRead {
                 let owners = history
                     .coverage()
                     .filter(|c| c.entries().len() > 1)
-                    .map(coverage::names);
+                    .map(|c| coverage::names(c, computers));
                 quota_window_charts(
                     history.windows().iter().map(|series| {
                         let mut label = name(&series.window);
@@ -817,6 +831,8 @@ struct QuotaLive {
     issue: u64,
     pending: PendingRead<QuotaAsk>,
     error: Option<Failure>,
+    /// The next read is this computer's alone: the others couldn't be listed.
+    alone: bool,
 }
 
 /// One of the place's reads that follows the span shown: its last answer,
@@ -894,7 +910,7 @@ impl<T> SpanRead<T> {
 
 /// The person's choices in the place, kept across launches. A file saved
 /// before a choice existed starts that choice at its default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "SavedChoices", into = "SavedChoices")]
 pub struct Choices {
     pub span: Span,
@@ -905,6 +921,25 @@ pub struct Choices {
     pub explore: Option<(Grouping, Grouping)>,
     pub split_score_effort: bool,
     pub score_difficulty: scores::Difficulty,
+    /// Whose figures the place shows: every computer's until the person
+    /// picks this one.
+    pub computers: Computers,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            span: Span::default(),
+            tab: Tab::default(),
+            metric: spend::Metric::default(),
+            split: None,
+            compare: false,
+            explore: None,
+            split_score_effort: false,
+            score_difficulty: scores::Difficulty::default(),
+            computers: Computers::All,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -935,6 +970,8 @@ struct SavedChoices {
     split_score_effort: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     score_difficulty: Option<[u8; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    this_computer: bool,
 }
 
 impl From<SavedChoices> for Choices {
@@ -961,6 +998,11 @@ impl From<SavedChoices> for Choices {
                 .score_difficulty
                 .and_then(|[low, high]| scores::Difficulty::new(low, high))
                 .unwrap_or_default(),
+            computers: if saved.this_computer {
+                Computers::This
+            } else {
+                Computers::All
+            },
         }
     }
 }
@@ -984,6 +1026,7 @@ impl From<Choices> for SavedChoices {
                 .score_difficulty
                 .narrowed()
                 .then_some(choices.score_difficulty.bounds()),
+            this_computer: choices.computers == Computers::This,
         }
     }
 }
@@ -1151,7 +1194,7 @@ pub struct Analytics {
 impl Default for Analytics {
     fn default() -> Self {
         Self {
-            computers: Computers::This,
+            computers: Choices::default().computers,
             scope_visit: 0,
             span: Span::default(),
             tab: Tab::default(),
@@ -1261,6 +1304,7 @@ impl Analytics {
             other => other,
         };
         Analytics {
+            computers: choices.computers,
             span: choices.span,
             tab: choices.tab,
             metric: choices.metric,
@@ -1273,6 +1317,15 @@ impl Analytics {
                 .map(|(rows, columns)| (program(rows), program(columns))),
             ..Analytics::default()
         }
+    }
+
+    /// The place as it opens for somebody who picked This computer, with
+    /// nothing read yet. Replies recorded on one computer belong in it.
+    pub fn this_computer() -> Self {
+        Self::with(Choices {
+            computers: Computers::This,
+            ..Choices::default()
+        })
     }
 
     /// The choices to keep across launches. Steps down last only while the
@@ -1290,6 +1343,7 @@ impl Analytics {
             explore: self.explore,
             split_score_effort: self.split_score_effort,
             score_difficulty: self.score_difficulty,
+            computers: self.computers,
         }
     }
 
@@ -1589,7 +1643,7 @@ impl Analytics {
     }
 
     /// The biggest changes by the split, once both periods are read.
-    pub fn changes<Tz: TimeZone>(&self, at: DateTime<Tz>) -> Option<Vec<spend::Change>> {
+    pub fn changes<Tz: TimeZone>(&self, at: DateTime<Tz>) -> Option<spend::Moves> {
         let split = self.split();
         let current_key = self.key(vec![split], false, spend::RowUse::Buckets);
         let past_key = self.key(vec![split], true, spend::RowUse::Buckets);
@@ -1610,8 +1664,7 @@ impl Analytics {
             self.metric,
             &currency,
             at,
-            self.reports.used_daily_fallback(&current_key)
-                || self.reports.used_daily_fallback(&past_key),
+            self.reports.by_day(&current_key).is_some() || self.reports.by_day(&past_key).is_some(),
         ))
     }
 
@@ -1654,7 +1707,7 @@ impl Analytics {
                         })
                     }));
                 }
-                for change in self.changes(at).unwrap_or_default() {
+                for change in self.changes(at).unwrap_or_default().rows {
                     if let Some(steps) = single(split, &change.key) {
                         targets.push(Target {
                             place: Place::Changes,
@@ -2325,9 +2378,11 @@ impl Analytics {
         zone: &str,
         received: Instant,
     ) -> bool {
+        // A read of this computer alone can stand in for one of them all, so
+        // the reply is checked against what was asked, not what is shown.
         if result
             .as_ref()
-            .is_ok_and(|report| report.computers() != self.computers)
+            .is_ok_and(|report| report.computers() != ask.request.scope())
             || !self.wanted().contains(&ask.key)
         {
             return false;
@@ -2337,7 +2392,8 @@ impl Analytics {
             epoch: Some(epoch),
         };
         let floor = result.as_ref().ok().map(|report| {
-            let partial = report.coverage().is_some_and(|coverage| coverage.partial());
+            let partial = report.computers() != self.computers
+                || report.coverage().is_some_and(|coverage| coverage.partial());
             (report.report().first_recorded_ms, partial)
         });
         let Some(changed) = self
@@ -2453,6 +2509,7 @@ impl Analytics {
         self.quota_live.key = None;
         self.quota_live.pending = PendingRead::Idle;
         self.quota_live.error = None;
+        self.quota_live.alone = false;
         cleared
     }
 
@@ -2473,10 +2530,18 @@ impl Analytics {
             || matches!(self.quota_live.pending, PendingRead::Discarded)
         {
             self.quota_live.pending = PendingRead::Idle;
+            self.quota_live.alone = false;
             self.quota.reading = false;
             self.quota.asked = None;
         }
         let ask = Self::begin_span(self.span, &mut self.quota, now, clock).map(|bounds| {
+            // After a read of all computers was refused, this one is asked
+            // once. The read after that asks for all of them again.
+            let computers = if std::mem::take(&mut self.quota_live.alone) {
+                Computers::This
+            } else {
+                self.computers
+            };
             self.quota_live.issue = self
                 .quota_live
                 .issue
@@ -2484,7 +2549,7 @@ impl Analytics {
                 .expect("quota issues exhausted");
             let ask = QuotaAsk {
                 bounds,
-                computers: self.computers,
+                computers,
                 ticket: ReadTicket {
                     session: ReadSession {
                         scope_visit: self.scope_visit,
@@ -2541,6 +2606,19 @@ impl Analytics {
             return false;
         }
         self.quota_live.pending = PendingRead::Idle;
+        // Readings of every computer read earlier are worth more than this
+        // one's, so they stay, with the reason the latest read failed.
+        let every_computer_held = matches!(&self.quota.result, Some(Ok(read))
+            if read.scoped_history().is_some_and(|held| held.computers() == Computers::All));
+        if ask.computers == Computers::All
+            && !every_computer_held
+            && matches!(&result, Err(failure) if coverage::unlisted(failure))
+        {
+            self.quota_live.alone = true;
+            self.quota.reading = false;
+            self.quota.asked = None;
+            return false;
+        }
         match result {
             Ok(history) => {
                 let read = QuotaRead::new(ask.bounds, QuotaHistory::Scoped(history));
@@ -2738,11 +2816,7 @@ pub fn provider_name(provider: &str) -> String {
             if let Some((_, owners)) = OWNERS_SPELLING.iter().find(|(id, _)| *id == word) {
                 return (*owners).to_string();
             }
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
+            capitalized(word)
         })
         .collect::<Vec<String>>()
         .join(" ")
@@ -3030,7 +3104,7 @@ mod tests {
 
     #[test]
     fn a_read_for_another_span_or_a_stale_one_is_due_and_one_on_its_way_is_not() {
-        let mut analytics = Analytics::default();
+        let mut analytics = Analytics::this_computer();
         let now = at("2026-11-15T11:30:00+01:00");
         let ask = analytics.begin_quota(now).expect("never read");
         assert_eq!(ask.span, Span::Week);
@@ -3146,6 +3220,7 @@ mod tests {
             explore: Some((Grouping::Alfonso, Grouping::Harness)),
             split_score_effort: true,
             score_difficulty: scores::Difficulty::new(20, 80).expect("a narrowed range"),
+            computers: Computers::This,
         };
         let text = serde_json::to_string(&budgets).unwrap();
         let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -3261,7 +3336,26 @@ mod tests {
             explore: Some((Grouping::Alfonso, Grouping::Harness)),
             split_score_effort: true,
             score_difficulty: scores::Difficulty::new(20, 80).expect("a narrowed range"),
+            computers: Computers::All,
         }
+    }
+
+    /// The place opens on every computer's figures, also from a file saved
+    /// before the choice was kept. This computer, once picked, is kept.
+    #[test]
+    fn all_computers_until_the_person_picks_this_one_and_then_that_is_kept() {
+        assert_eq!(Analytics::default().computers(), Computers::All);
+        let before: Choices = serde_json::from_str(r#"{"tab":"explore"}"#).unwrap();
+        let mut analytics = Analytics::with(before);
+        assert_eq!(analytics.computers(), Computers::All);
+        assert!(analytics.set_computers(Computers::This));
+        let text = serde_json::to_string(&analytics.choices()).unwrap();
+        let kept: Choices = serde_json::from_str(&text).unwrap();
+        assert_eq!(Analytics::with(kept).computers(), Computers::This);
+        assert!(analytics.set_computers(Computers::All));
+        let text = serde_json::to_string(&analytics.choices()).unwrap();
+        let kept: Choices = serde_json::from_str(&text).unwrap();
+        assert_eq!(Analytics::with(kept).computers(), Computers::All);
     }
 
     #[test]

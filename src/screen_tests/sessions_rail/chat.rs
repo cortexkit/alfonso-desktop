@@ -17,15 +17,17 @@
 //! message or a stop once its window shows something else, or its session is
 //! gone. `readers` covers what the panes beside the Chat read of the session,
 //! and the dialogs they open; `cache` the Cache pane, which only some sessions
-//! have; `layout` those panes' tabs, dividers and zoom,
+//! have; `calls` the page a pressed call opens; `links` the files its words
+//! name; `model` the change of the session's model; `played` whole recorded chats,
+//! told notice by notice; `layout` those panes' tabs, dividers and zoom,
 //! and how a context map leads to a message in the Chat; `navigation` the
 //! mode in which keys move between those panes and resize them; and `keys` a
 //! whole chat with no pointer.
 
 use std::sync::Arc;
 
+use alfonso_chat::list::shared::{Kind as Is, View};
 use alfonso_core::wire::quick_chat::QuickChatKey;
-use alfonso_core::wire::transcript::{LastRun, Update};
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -38,19 +40,26 @@ use crate::state::{App, FIRST, Which};
 
 pub(super) mod apart;
 pub(super) mod cache;
+mod calls;
 mod departures;
 mod dictation;
 pub(super) mod files;
 mod holds;
 mod keys;
 mod layout;
+mod links;
+mod model;
 mod navigation;
 pub(super) mod panes;
+#[cfg(tests_in = "screens_chat")]
+mod played;
 pub(super) mod proof;
 pub(super) mod readers;
 mod receipts;
 mod replies;
 pub(super) mod sends;
+#[cfg(tests_in = "screens")]
+mod still;
 mod stops;
 mod visits;
 
@@ -109,11 +118,40 @@ pub(super) struct Chat {
     pub(super) chat: QuickChatKey,
 }
 
-/// Queues on `recorder` what `runner`'s chat is read with: its newest page,
-/// its transcript and display watches, which stay open, and its details,
-/// from `details`' set.
+/// Queues on `recorder` what `runner`'s chat is read with: the recorded page as
+/// the chat's list, whose watch stays open, and its details, from `details`'
+/// set.
 pub(super) fn queue_chat(recorder: &Recorder, runner: Runner, details: Archive) {
     queue_chat_with(recorder, runner, details, |_| {});
+}
+
+/// The recorded page of `runner`'s chat with `change` made to it.
+pub(super) fn recorded_page(runner: Runner, change: fn(&mut Value)) -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/phone-reader-quick-session-v1")
+        .join(runner.sample("01-page.json"));
+    let mut page = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    change(&mut page);
+    page
+}
+
+/// The messages the window holds of `chat`, each once, in order.
+pub(super) fn messages(rig: &Rig, chat: &QuickChatKey) -> Vec<String> {
+    let data = &rig.rt.state.data;
+    let Some(follow) = data.held_chat_list(&chat.listed()) else {
+        return Vec::new();
+    };
+    let runs = follow.held().runs(View::Full);
+    let entries = runs.iter().flat_map(|run| &run.entries);
+    let names = entries.filter(|entry| entry.kind != Is::Chat);
+    let mut names: Vec<String> = names.filter_map(|entry| entry.message.clone()).collect();
+    names.dedup();
+    names
+}
+
+/// How many messages the window holds of `chat`.
+pub(super) fn held(rig: &Rig, chat: &QuickChatKey) -> usize {
+    messages(rig, chat).len()
 }
 
 /// [`queue_chat`], with `change` made to the recorded page.
@@ -124,18 +162,7 @@ pub(super) fn queue_chat_with(
     change: fn(&mut Value),
 ) {
     let script = &recorder.script;
-    script.queue_altered(Archive::ChatV1, &runner.sample("01-page"), change);
-    script.queue_watch(
-        Archive::ChatV2,
-        &[runner.sample("03-watch-transcript-00").as_str()],
-    );
-    script.queue_watch(
-        Archive::ChatV2,
-        &[runner.sample("05-watch-display-00").as_str()],
-    );
-    // Held open: a refused watch is tried again after a second or more, which
-    // on a slow computer falls into whatever the test counts requests over.
-    script.queue_made_watch("session.notices_watch", Vec::new());
+    script.queue_list(&recorded_page(runner, change));
     script.queue_reply(details, &runner.sample("02-details"));
 }
 
@@ -218,12 +245,7 @@ pub(super) fn opened(runner: Runner, details: Archive) -> Chat {
     click_row(&mut rig.rt, A, "qs_a");
     let chat = shown(&rig).expect("the row's chat shows");
     rig.until("the chat read, with its details", |rig| {
-        let chats = &rig.host().chats;
-        chats
-            .transcripts
-            .of(&chat)
-            .is_some_and(|transcript| !transcript.messages.is_empty())
-            && chats.details(&chat).is_some()
+        held(rig, &chat) > 0 && rig.host().chats.details(&chat).is_some()
     });
     until_drawn(&mut rig, runner.reply());
     assert!(element(&rig.rt, &rows(&rig.rt)).is_some());
@@ -234,9 +256,14 @@ pub(super) fn opened(runner: Runner, details: Archive) -> Chat {
 /// answer to the person, or as a note on the work, or not at all.
 pub(super) fn shown_as(rig: &Rig, chat: &QuickChatKey, words: &str) -> Option<&'static str> {
     use crate::chat::items::Item;
-    let subject = crate::chat::subject::Subject::quick(chat);
-    let held = rig.rt.state.held_chat(subject.key())?;
-    held.items().iter().find_map(|item| match item {
+    use crate::chat::rows::Thing;
+    let of = alfonso_chat::list::screens::Reading::own(&chat.listed());
+    let drawn = &rig.rt.state.data.chat_drawn;
+    let items = drawn.things(&of).filter_map(|thing| match thing {
+        Thing::Item(item) => Some(&**item),
+        Thing::Entry(_) => None,
+    });
+    items.into_iter().find_map(|item| match item {
         Item::Commentary { text, .. } if text.contains(words) => Some("note"),
         Item::Reply(said) | Item::Said(said) if said.markdown.contains(words) => Some("answer"),
         _ => None,
@@ -444,25 +471,19 @@ pub(super) fn box_words(rig: &Rig, chat: &QuickChatKey) -> Option<String> {
         .map(|draft| draft.words.after.text.clone())
 }
 
-/// Puts a turn that can be stopped, run `run`, in `chat`, as the chat's
-/// transcript watch says one began.
-pub(super) fn running(rig: &mut Rig, chat: &QuickChatKey, run: &str) {
-    let (chat, run) = (chat.clone(), run.to_owned());
-    rig.rt.update(move |s, _| {
-        s.data
-            .quick_sessions
-            .chats
-            .transcripts
-            .update(&chat, |store, pair| {
-                store.apply_test(
-                    pair,
-                    Update::Run(LastRun {
-                        run_id: run,
-                        state: "active".into(),
-                        ..Default::default()
-                    }),
-                )
-            });
+/// Puts a turn that can be stopped, run `run`, in `chat`, as the watch of its
+/// list on `a` says one began.
+#[track_caller]
+pub(super) fn running(rig: &mut Rig, a: &Recorder, chat: &QuickChatKey, run: &str) {
+    a.tells(|list| {
+        list.stands(json!({
+            "activity": {"state": "busy"}, "lastRun": {"runId": run, "state": "active"},
+        }))
+    });
+    let listed = chat.listed();
+    rig.until("the turn begun", |rig| {
+        let run_now = rig.rt.state.data.chat_stoppable(&listed);
+        run_now.as_deref() == Some(run)
     });
     rig.frames(3);
 }
@@ -513,12 +534,21 @@ fn choosing_a_session_shows_its_chat_with_the_chat_panes_rows_and_back_restores_
     assert!(element(&rig.rt, &prompt(&rig.rt)).is_some());
     // The chat's rows are the chat pane's own, under the chat's own subject.
     let subject = crate::chat::subject::Subject::quick(&chat);
-    assert!(rig.rt.state.held_chat(subject.key()).is_some());
+    let pane = pane(&rig.rt);
+    let reader = rig.rt.state.chat_reader(FIRST, pane, subject.key());
+    assert!(reader.is_some());
     // The header names the computer, the folder and the persona.
     assert!(
         drawn_texts(&rig.rt)
             .iter()
             .any(|words| words.ends_with(" \u{b7} Studio \u{b7} /Projects/Example \u{b7} Chat"))
+    );
+
+    // So does the window's title, by the session's own.
+    let known = visit(&rig.rt).known.as_ref().expect("the row's words");
+    assert_eq!(
+        crate::shown::Shown::peek(&rig.rt.state.window_place).title(1),
+        Some(format!("Alfonso \u{2014} {}", known.title).as_str())
     );
 
     // Back: the page the window showed, as it was.
@@ -548,32 +578,28 @@ fn return_on_a_row_shows_its_chat_too() {
     until_drawn(&mut rig, "The sample shelf is ready.");
 }
 
-/// The chat stays in the app's chats across a whole poll that changes
-/// nothing, with nothing made again, and goes once no window shows it.
+/// A shown chat is drawn once across whole polls that change nothing. It stays
+/// held once no window shows it, for whoever comes back, and asks for nothing.
 #[test]
-fn a_shown_chat_survives_steady_polls_and_goes_when_no_window_shows_it() {
-    let mut opened = opened(Runner::ModelRunner, Archive::ChatV1);
-    let subject = crate::chat::subject::Subject::quick(&opened.chat);
-    let key = subject.key().to_owned();
-    opened.rig.settle();
-    let items = |rig: &Rig| {
-        rig.rt
-            .state
-            .held_chat(&key)
-            .map(|chat| Arc::as_ptr(chat.items()))
-    };
-    let made = items(&opened.rig);
-    assert!(made.is_some());
-    opened.rig.settle();
-    assert_eq!(
-        items(&opened.rig),
-        made,
-        "a steady poll made the chat again"
+fn a_shown_chat_survives_steady_polls_and_is_there_when_a_window_comes_back() {
+    let Chat { mut rig, a, chat } = opened(Runner::ModelRunner, Archive::ChatV1);
+    let of = alfonso_chat::list::screens::Reading::own(&chat.listed());
+    rig.settle();
+    let drawn = |rig: &Rig| rig.rt.state.data.chat_drawn.newest_number(&of);
+    let made = drawn(&rig);
+    rig.settle();
+    assert_eq!(drawn(&rig), made, "a steady poll made the chat again");
+    back(&mut rig.rt);
+    rig.settle();
+    assert_eq!(held(&rig, &chat), 2, "what was read is gone");
+    a.script.queue_list_again();
+    a.script
+        .queue_reply(Archive::ChatV1, "model-runner-02-details");
+    click_row(&mut rig.rt, A, "qs_a");
+    assert!(
+        drawn_text(&rig.rt, Runner::ModelRunner.reply()),
+        "the chat isn't there at once"
     );
-    back(&mut opened.rig.rt);
-    opened.rig.until("the chat let go", |rig| {
-        rig.rt.state.held_chat(&key).is_none()
-    });
 }
 
 /// A quick session's message box isn't saved while it is typed in, so its

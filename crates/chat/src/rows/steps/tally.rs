@@ -165,13 +165,15 @@ impl Counted {
             }
             // Anything else stands in the chat whatever the settings: the
             // person's words, the Alfonso's words to them and what it sends
-            // with them, an ask, a failure, and in a run's transcript the
-            // system's instructions and a module's prompt.
+            // with them, an ask, a voice call that ended, a failure, and in a
+            // run's transcript the system's instructions and a module's
+            // prompt.
             Item::User(_)
             | Item::Said(_)
             | Item::Reply(_)
             | Item::Ask(_)
             | Item::AskReply(_)
+            | Item::CallCard(_)
             | Item::Changes(_)
             | Item::Media { .. }
             | Item::Line(_)

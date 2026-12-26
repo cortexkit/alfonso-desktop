@@ -13,8 +13,14 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::clock::Zone;
+use crate::computer_labels::Machines;
+use crate::phrases::and_list;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod shared;
+
+pub use shared::Shared;
 
 const SAMPLE: &str = include_str!("../../../fixtures/sample.json");
 
@@ -153,6 +159,23 @@ pub struct Place {
 }
 
 impl Place {
+    /// The same place with each computer in it called what `computers` calls
+    /// it, so that whoever shows the place shows the name every page has.
+    pub fn named(&self, computers: &Machines<'_>) -> Self {
+        let label = |id: Option<&str>, name: &Option<String>| {
+            computers.label(id.unwrap_or_default(), name.as_deref())
+        };
+        Self {
+            holder_name: label(self.holder_box.as_deref(), &self.holder_name),
+            archived_on_name: label(self.archived_on.as_deref(), &self.archived_on_name),
+            moving: self.moving.as_ref().map(|moving| Moving {
+                peer_name: label(moving.peer.as_deref(), &moving.peer_name),
+                ..moving.clone()
+            }),
+            ..self.clone()
+        }
+    }
+
     pub fn is_archived(&self) -> bool {
         !self.stale && self.status == "archived"
     }
@@ -164,6 +187,9 @@ pub struct Moving {
     /// `source` while it leaves this computer, `receiver` while it comes to
     /// it.
     pub side: String,
+    /// The other computer's daemon box id; absent when Entorhinal leaves it out.
+    #[serde(default)]
+    pub peer: Option<String>,
     /// The other computer's display name.
     pub peer_name: Option<String>,
 }
@@ -356,15 +382,13 @@ impl Agent {
                 _ => None,
             })
             .collect();
-        let named = match parts.as_slice() {
-            [] => return None,
-            [one] => (*one).to_string(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        };
-        Some(format!(
-            "{} couldn\u{2019}t read its {named} just now.",
-            crate::module_names::PREFRONTAL,
-        ))
+        (!parts.is_empty()).then(|| {
+            format!(
+                "{} couldn\u{2019}t read its {} just now.",
+                crate::module_names::PREFRONTAL,
+                and_list(&parts)
+            )
+        })
     }
 }
 
@@ -1642,7 +1666,7 @@ pub struct Model {
     pub source: Source,
     pub now: i64,
     pub agents: Vec<Agent>,
-    pub boards: HashMap<String, Vec<Lane>>,
+    pub boards: HashMap<String, Shared<Vec<Lane>>>,
     pub asks: Vec<Ask>,
     /// What to say in place of "nothing waits" while the open asks haven't
     /// been read, or couldn't be. It stands here so that an empty Asks pane
@@ -1656,7 +1680,7 @@ pub struct Model {
     /// since it was drawn before closed asks were shown.
     #[serde(default)]
     pub closed_asks: HashMap<String, Vec<ClosedAsk>>,
-    pub cache: HashMap<String, Vec<Turn>>,
+    pub cache: HashMap<String, Shared<Vec<Turn>>>,
     pub context: HashMap<String, Context>,
     pub transcripts: HashMap<String, Vec<Entry>>,
     /// The Alfonsos whose parts differ from the model this one replaced
@@ -1815,7 +1839,7 @@ impl Model {
 
     /// A live model holding `agents` and their `cache`, with nothing yet for
     /// the parts no readable module serves.
-    pub fn live(now: i64, agents: Vec<Agent>, cache: HashMap<String, Vec<Turn>>) -> Self {
+    pub fn live(now: i64, agents: Vec<Agent>, cache: HashMap<String, Shared<Vec<Turn>>>) -> Self {
         Self {
             source: Source::Live,
             now,
@@ -1838,6 +1862,18 @@ impl Model {
     pub fn same_contents(&self, other: &Self) -> bool {
         let (agents, fleet) = self.changes_from(other);
         agents.is_empty() && !fleet
+    }
+
+    /// Whether each Alfonso is called and placed as in `before`, which holds
+    /// the same Alfonsos in the same order: its name, project and workspace.
+    pub fn places_as(&self, before: &Self) -> bool {
+        fn place(agent: &Agent) -> (&str, &str, &str, Option<&str>, Option<&Workspace>) {
+            let project = agent.project_id.as_deref();
+            let workspace = agent.workspace.as_ref();
+            (&agent.id, &agent.name, &agent.project, project, workspace)
+        }
+        let before = before.agents.iter().map(place);
+        self.agents.iter().map(place).eq(before)
     }
 
     /// Compares the displayed data with `before`. Returns the Alfonsos whose
@@ -1987,63 +2023,80 @@ impl Model {
     /// A chain that ends at such an ask no longer ends there, so the item
     /// stops naming that end too.
     pub fn end_answered_waits(&mut self, over: impl Fn(&str) -> bool) {
-        let waits = self
-            .boards
-            .values_mut()
-            .flatten()
-            .flat_map(|lane| &mut lane.items)
-            .filter_map(|item| item.wait.as_mut());
-        for wait in waits {
-            if !wait.ended && wait.ask().is_some_and(&over) {
-                wait.ended = true;
-            }
-            if wait
-                .root
+        let own = |wait: &Wait| !wait.ended && wait.ask().is_some_and(&over);
+        let root = |wait: &Wait| {
+            wait.root
                 .as_ref()
                 .and_then(WaitRoot::ask)
                 .is_some_and(&over)
-            {
-                wait.root = None;
-            }
-        }
+        };
+        self.change_waits(
+            |wait| own(wait) || root(wait),
+            |wait| {
+                wait.ended |= own(wait);
+                if root(wait) {
+                    wait.root = None;
+                }
+            },
+        );
     }
 
     /// Marks each board wait whose question, its own or the one its chain
     /// ends at, the person kept for later, and unmarks the rest. The board
     /// doesn't say which questions are kept; the asks held do.
     pub fn mark_kept_waits(&mut self) {
-        let kept: HashSet<&str> = self
+        let kept: HashSet<String> = self
             .asks
             .iter()
             .filter(|ask| ask.kept.is_some())
-            .map(|ask| ask.id.as_str())
+            .map(|ask| ask.id.clone())
             .collect();
-        let waits = self
-            .boards
-            .values_mut()
-            .flatten()
-            .flat_map(|lane| &mut lane.items)
-            .filter_map(|item| item.wait.as_mut());
-        for wait in waits {
-            let own = wait.ask().is_some_and(|id| kept.contains(id));
-            if wait.kept != own {
-                wait.kept = own;
-            }
-            if let Some(WaitRoot {
+        let own = |wait: &Wait| wait.ask().is_some_and(|id| kept.contains(id));
+        let end = |wait: &Wait| match &wait.root {
+            Some(WaitRoot {
                 end: WaitEnd::Ask { id, kept: end, .. },
                 ..
-            }) = &mut wait.root
-            {
-                let now = kept.contains(id.as_str());
-                if *end != now {
-                    *end = now;
+            }) => Some((*end, kept.contains(id.as_str()))),
+            _ => None,
+        };
+        self.change_waits(
+            |wait| wait.kept != own(wait) || end(wait).is_some_and(|(is, now)| is != now),
+            |wait| {
+                wait.kept = own(wait);
+                let now = end(wait).is_some_and(|(_, now)| now);
+                if let Some(WaitRoot {
+                    end: WaitEnd::Ask { kept, .. },
+                    ..
+                }) = &mut wait.root
+                {
+                    *kept = now;
                 }
+            },
+        );
+    }
+
+    /// Makes `change` to each board wait it is `due` for. A board none of
+    /// whose waits changes stays the one Prefrontal's read gave, uncopied.
+    fn change_waits(&mut self, due: impl Fn(&Wait) -> bool, change: impl Fn(&mut Wait)) {
+        for lanes in self.boards.values_mut() {
+            let mut waits = lanes
+                .iter()
+                .flat_map(|lane| &lane.items)
+                .filter_map(|item| item.wait.as_ref());
+            if !waits.any(&due) {
+                continue;
             }
+            lanes
+                .iter_mut()
+                .flat_map(|lane| &mut lane.items)
+                .filter_map(|item| item.wait.as_mut())
+                .filter(|wait| due(wait))
+                .for_each(&change);
         }
     }
 
     pub fn board(&self, id: &str) -> &[Lane] {
-        self.boards.get(id).map_or(&[], Vec::as_slice)
+        self.boards.get(id).map_or(&[], |lanes| lanes.as_slice())
     }
 
     /// `id`'s lanes in the order its board shows them: the lanes that need
@@ -2108,7 +2161,7 @@ impl Model {
     }
 
     pub fn turns(&self, id: &str) -> &[Turn] {
-        self.cache.get(id).map_or(&[], Vec::as_slice)
+        self.cache.get(id).map_or(&[], |turns| turns.as_slice())
     }
 
     pub fn transcript(&self, id: &str) -> &[Entry] {
@@ -2355,17 +2408,6 @@ pub fn tokens(n: f64) -> String {
         n if n >= 999.5e3 => format!("{:.1}m", n / 1e6).replace(".0m", "m"),
         n if n >= 999.5 => format!("{:.0}k", n / 1e3),
         n => format!("{n:.0}"),
-    }
-}
-
-/// A byte count with a unit, such as "870 B", "12 KB" or "1.2 MB". A count
-/// that rounds to 1,000 KB reads "1 MB".
-pub fn bytes(n: u64) -> String {
-    let n = n as f64;
-    match n {
-        n if n >= 999.5e3 => format!("{:.1} MB", n / 1e6).replace(".0 MB", " MB"),
-        n if n >= 1e3 => format!("{:.0} KB", n / 1e3),
-        n => format!("{n:.0} B"),
     }
 }
 
@@ -2647,6 +2689,7 @@ mod chip_tests {
         );
         agent.place.as_mut().unwrap().moving = Some(Moving {
             side: "source".into(),
+            peer: None,
             peer_name: Some("Other machine".into()),
         });
         assert_eq!(
@@ -2842,7 +2885,8 @@ mod tests {
             vec![
                 waiting,
                 lane("busy", vec![item(ItemState::Active, None, false)]),
-            ],
+            ]
+            .into(),
         );
         let order: Vec<String> = model
             .board_shown("agent_x")
@@ -2951,7 +2995,15 @@ mod tests {
                 title: "Lane".into(),
                 status: String::new(),
                 items: vec![item("answered"), item("open"), chained],
-            }],
+            }]
+            .into(),
+        );
+        let read = model.boards["agent_x"].clone();
+        model.end_answered_waits(|_| false);
+        model.mark_kept_waits();
+        assert!(
+            model.boards["agent_x"].same(&read),
+            "a board whose waits all stand is still the one that was read"
         );
         model.end_answered_waits(|id| id == "answered");
         let items = &model.board("agent_x")[0].items;
@@ -3023,7 +3075,8 @@ mod tests {
                 title: "Lane".into(),
                 status: String::new(),
                 items: vec![item(wait), item(chained)],
-            }],
+            }]
+            .into(),
         );
         let (needs, total, asks) = (
             model.needs(&ask.agent),
@@ -3399,17 +3452,6 @@ mod tests {
             (999_999_999., "1b"),
         ] {
             assert_eq!(tokens(count), words, "{count} tokens");
-        }
-        for (size, words) in [
-            (870, "870 B"),
-            (999, "999 B"),
-            (1_000, "1 KB"),
-            (999_499, "999 KB"),
-            (999_500, "1 MB"),
-            (999_999, "1 MB"),
-            (1_250_000, "1.2 MB"),
-        ] {
-            assert_eq!(bytes(size), words, "{size} bytes");
         }
         assert_eq!(percent(0.982), "98%");
         assert_eq!(percent(0.), "0%");

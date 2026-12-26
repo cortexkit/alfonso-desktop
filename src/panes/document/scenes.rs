@@ -23,7 +23,57 @@ pub(crate) const UNKNOWN_PATH: &str = "/Work/garden/plan.bin";
 pub(crate) const SIDE_PATH: &str = "/Work/garden/season.md";
 pub(super) const VIDEO: &[u8] = b"the bytes of the checked video";
 
-pub(crate) const FRONT_MATTER_SCENES: &[crate::Scene] = &[("document-front-matter", front_matter)];
+pub(crate) const FRONT_MATTER_SCENES: &[crate::Scene] = &[
+    ("document-front-matter", front_matter),
+    ("document-program-refused", program_refused),
+    ("link-names-another-site", |s| {
+        misled_link(s);
+    }),
+    ("link-names-another-site-asked", |s| {
+        misled_link(s);
+        let misled = alfonso_core::link_text::misled("github.com/login", MISLED);
+        crate::dialog::link_question::picture(s, misled.expect("they name two sites"));
+    }),
+];
+
+const MISLED: &str = "https://evil.example/login?next=%2Fbuilds%2F1225&from=github.com";
+
+/// A chat with a link whose words name another site than the one it leads to.
+fn misled_link(s: &mut App) {
+    let Some(agent) = crate::chat::scenes::show(s) else {
+        return;
+    };
+    let said = format!(
+        "The build is green. Its log is behind a sign-in: go to [github.com/login]({MISLED}) first, then open the newest run.\n\nThe [release notes](https://example.org/notes) list what changed."
+    );
+    let page = serde_json::json!({"messages": [
+        {"messageId": "asked", "ordinal": 1, "role": "user",
+         "parts": [{"type": "text", "text": "Where can I read the log of the last build?"}]},
+        {"messageId": "told", "ordinal": 2, "role": "assistant",
+         "completedAtMs": 2000, "createdAtMs": 2000,
+         "parts": [{"type": "message", "level": "chat", "callId": "say", "partIndex": 0,
+                    "partKey": "0", "text": said}]},
+    ]});
+    let level = crate::chat::levels::Level::Conversation;
+    crate::chat::scenes::give_page(s, &agent, &page, level);
+}
+
+/// A program whose name turns the reading direction round, which the
+/// computer's own apps didn't open.
+fn program_refused(s: &mut App) {
+    const PATH: &str = "/Work/garden/invoice\u{202e}fdp.jar";
+    s.documents.samples.insert(
+        PATH.into(),
+        Reply::File(b"PK\x03\x04\x14\0\x08\0".to_vec().into()),
+    );
+    open(s, file(PATH, None, false), None);
+    if let Some(view) = super::active_mut(&mut s.windows.scene_mut().dialog) {
+        view.action_error = Some(super::outside::action_failure(
+            alfonso_core::panes::document::FileCommand::OpenInDefaultApp,
+            alfonso_open_with::PROGRAM_REFUSAL.into(),
+        ));
+    }
+}
 
 fn front_matter(s: &mut App) {
     let source = "---\ntitle: 'North garden'\nseason: Spring\nweather: [sun, rain]\ncoordinates:\n  east: 12\n  north: 8\nfieldReferenceNumber: NC2026GardenSurveyAfterTheFirstRain\n---\n";
@@ -390,26 +440,16 @@ pub(super) fn changes_items(
     now: i64,
     zone: alfonso_core::clock::Zone,
 ) -> Vec<crate::chat::items::Item> {
-    use crate::chat::live;
-    use alfonso_core::wire::ask_calls::Standing;
-    let page = alfonso_core::wire::transcript::page(page).expect("pinned changes transcript");
-    live::items_with_origins(
-        &live::Held {
-            zone,
-            now,
-            messages: &page.messages,
-            wakes: &Default::default(),
-            notice_records: &Default::default(),
-            rode: &Default::default(),
-            writing: &[],
-            standing: &|_, _| (Standing::Open, None),
-            recipient: &|_, _| None,
-            live: false,
-        },
-        "sample",
-        &|_| None,
-    )
-    .0
+    use alfonso_chat::list::sample::Sample;
+    use alfonso_chat::rows::steps::Thing;
+    let page = crate::chat::scenes::reply(page);
+    let things = Sample::of_page(&page).things_at(now, zone).into_iter();
+    things
+        .filter_map(|thing| match thing {
+            Thing::Item(item) => Some((*item).clone()),
+            Thing::Entry(_) => None,
+        })
+        .collect()
 }
 
 pub(super) const CHANGES_PAGE: &[u8] =

@@ -13,7 +13,10 @@ use crate::gate::Operation;
 use crate::wire::computers::Computers;
 
 use super::desktop::Way;
-use super::{Card, LOCAL_ROW, RowButton, add_here, details, device_kind, device_name, platform};
+use super::{
+    Card, LOCAL_ROW, RowButton, add_here, details, device_kind, device_name, introductions,
+    platform,
+};
 
 /// Whether people get these pages. They are finished to look at but not
 /// connected: no request starts a removal, nothing reports how one goes, and
@@ -72,7 +75,7 @@ pub fn device(held: &Computers, id: &str) -> Option<Device> {
     if let Some(row) = listed.and_then(|list| list.devices.iter().find(|d| d.fingerprint == id)) {
         return (row.state != "unavailable").then(|| Device {
             fingerprint: id.to_owned(),
-            name: row.name.clone(),
+            name: super::called(held, id).to_owned(),
             kind: Kind::Computer,
             fonsos: Vec::new(),
         });
@@ -440,7 +443,7 @@ pub fn page(removal: &Removal, can_answer: bool, zone: Zone) -> Page {
                 Part::Compare(phrase.clone()),
                 line(add_here::SHOWS_OTHERS),
                 Part::Quiet(format!(
-                    "Nothing is removed before you confirm there. Good until {}.",
+                    "Nothing is removed before you verify it\u{2019}s you there. Good until {}.",
                     clock(*until_ms, zone)
                 )),
             ],
@@ -519,6 +522,19 @@ pub fn page(removal: &Removal, can_answer: bool, zone: Zone) -> Page {
         parts,
         buttons,
     }
+}
+
+/// What the last page adds once the computer is gone from the account: the
+/// computers that were paired here through it stay paired.
+pub fn still_paired(held: &Computers, removal: &Removal) -> Option<String> {
+    let State::Removed {
+        both_gone: true, ..
+    } = removal.state
+    else {
+        return None;
+    };
+    let device = &removal.device;
+    introductions::still_paired(held, &device.fingerprint, &device.name)
 }
 
 fn refused(device: &Device, reason: &Reason, zone: Zone) -> Page {

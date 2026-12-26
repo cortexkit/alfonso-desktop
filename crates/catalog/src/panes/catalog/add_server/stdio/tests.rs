@@ -180,22 +180,6 @@ fn a_name_is_held_to_the_rules_of_a_servers_name_and_must_give_a_slug() {
     );
 }
 
-#[test]
-fn the_slug_shows_only_when_it_differs_from_a_valid_name() {
-    let mut form = Form::default();
-    for (name, shown) in [
-        ("Notes index", Some("notes-index")),
-        ("Notes", Some("notes")),
-        ("notes-index", None),
-        ("", None),
-        ("★", None),
-        (" notes", None),
-    ] {
-        form.edit_name(name);
-        assert_eq!(form.slug_shown().as_deref(), shown, "{name:?}");
-    }
-}
-
 /// A slug is taken by the settings, in effect or in one layer alone, by an
 /// overview row's `server`, added or not, and by the package Service
 /// Connections would give it, which a remote server may hold.

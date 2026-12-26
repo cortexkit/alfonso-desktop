@@ -39,9 +39,8 @@ fn grant(id: &str, changes: bool) -> Value {
 
 fn toggled(rt: &mut Runtime<App>) {
     open_page(rt);
-    wait_for(rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
-    });
+    wait_for(rt, "what Calendar reads", |rt| text(rt, "Work \u{b7} 1"));
+    open_row(rt, CALENDAR);
     space(rt, ability_key(CALENDAR, "changes"));
     wait_for(rt, "one change", |rt| {
         note(rt).as_deref() == Some("1 change")
@@ -62,7 +61,9 @@ fn letting_calendar_make_changes_names_the_check_and_sends_one_grant() {
     assert!(text(&rt, &save_with_check()));
     let _ = crate::gate::take_authorized();
     press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| !page_open(rt));
+    wait_for(&mut rt, "the details again", |rt| {
+        super::super::page_done(rt)
+    });
     assert_eq!(sent(&calls, Op::AbilityAccessGrant), [grant(&id, true)]);
     assert_eq!(crate::gate::take_authorized().len(), 1);
 }
@@ -73,7 +74,9 @@ fn taking_changes_away_says_save_alone() {
     toggled(&mut rt);
     assert!(!text(&rt, &save_with_check()) && text(&rt, "Save"));
     press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| !page_open(rt));
+    wait_for(&mut rt, "the details again", |rt| {
+        super::super::page_done(rt)
+    });
     assert_eq!(sent(&calls, Op::AbilityAccessGrant), [grant(&id, false)]);
 }
 
@@ -101,6 +104,7 @@ fn a_list_without_changes_shows_no_tick() {
     let (mut rt, _, _) = window("unsupported", false);
     open_page(&mut rt);
     space(&mut rt, ability_key(CALENDAR, "check"));
+    open_row(&mut rt, CALENDAR);
     wait_for(&mut rt, "Calendar's list", |rt| {
         text(rt, "Calendars it may read")
     });

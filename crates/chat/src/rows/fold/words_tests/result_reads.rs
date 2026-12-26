@@ -9,17 +9,7 @@ fn recorded() -> (Vec<Entry>, HeldFacts) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/phone-reader-basal-tool-views-v3");
     let read = |file: &str| std::fs::read(path.join(file)).unwrap();
-    let messages = page(&read("01-page.json")).unwrap();
-    assert!(messages.unreadable.is_empty());
-    let (items, _) = recorded_items(&messages.messages, "Alma", 0, Zone::Utc);
-    let calls = items
-        .into_iter()
-        .flat_map(|item| match item {
-            Item::Work { entries, .. } => entries,
-            _ => Vec::new(),
-        })
-        .filter(|entry| matches!(entry, Entry::Call(_)))
-        .collect();
+    let calls = calls_of(&read("01-page.json"));
     let views = tool_display::views(&read("02-views.json")).unwrap();
     assert!(views.skipped.is_empty(), "{:?}", views.skipped);
     let mut facts = HeldFacts::default();

@@ -198,7 +198,7 @@ fn this_computers_card_lists_its_uses_against_its_own_connection() {
     assert!(
         operations.iter().all(|op| matches!(
             op.as_str(),
-            LOCAL | GET | "route.open" | "server.describe" | DEVICES
+            LOCAL | GET | "route.open" | "server.describe" | DEVICES | COMPUTERS
         )),
         "{operations:?}"
     );

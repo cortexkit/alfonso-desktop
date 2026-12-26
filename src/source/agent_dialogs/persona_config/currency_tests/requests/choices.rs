@@ -32,7 +32,7 @@ fn disputed() -> Value {
 fn open_with(on: On, item: Value) -> Page {
     let mut page = Page::details(on, true);
     page.make(|made| made["skillInventory"]["items"] = json!([item]));
-    page.open_made_of();
+    page.reopen();
     page.settled();
     page
 }

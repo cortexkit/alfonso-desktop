@@ -1,7 +1,7 @@
 //! The daemon schedules its own software checks. Only a press asks for a
 //! fresh one; the Catalog's timer must never start a second software check.
 
-use alfonso_core::wire::updates::Feed;
+use alfonso_core::wire::updates::{Feed, Report};
 
 use super::catalog_reads;
 use crate::{shown::Shown, state::App};
@@ -80,7 +80,14 @@ fn receive(s: &mut App) -> bool {
         }
         Default::default()
     };
-    if *Shown::peek(&s.data.software) == next {
+    let mut next = next;
+    let held = Shown::peek(&s.data.software);
+    // The watch ends now and then, and opens again with a whole report. Until
+    // that one is here, the last report is still what is known.
+    if let (Report::Snapshot(_), Report::Opening | Report::Unavailable) = (&held.0, &next.0) {
+        next.0 = held.0.clone();
+    }
+    if *held == next {
         return false;
     }
     *s.data.software = next;

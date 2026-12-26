@@ -52,9 +52,11 @@ fn row<'a>(follow: &'a Follow, place: Option<&'a Place>, names: &'a ModuleNames)
         name: "Alba",
         here: Here::this(),
         this_name: Some("Desk"),
+        computers: Default::default(),
         this_member: Some(HERE_BOX),
         place,
         follow,
+        away: false,
         names,
     }
 }
@@ -125,7 +127,12 @@ fn the_holders_list_leaves_out_the_holder_and_keeps_this_computer() {
         ],
     }))
     .unwrap();
-    let tiles = holder_tiles(&targets, STUDIO, &ModuleNames::default());
+    let tiles = holder_tiles(
+        &targets,
+        STUDIO,
+        &Default::default(),
+        &ModuleNames::default(),
+    );
     let members: Vec<&str> = tiles.iter().map(|tile| tile.member.as_str()).collect();
     assert_eq!(members, [HERE_BOX, OFFICE]);
     assert!(tiles[0].enabled, "this computer can take it");
@@ -135,7 +142,7 @@ fn the_holders_list_leaves_out_the_holder_and_keeps_this_computer() {
     );
     assert_eq!(
         sentence_from("Alba", "Studio", "Desk"),
-        "Move Alba from Studio to Desk. Confirm on this computer."
+        "Move Alba from Studio to Desk. This computer asks you to verify it\u{2019}s you."
     );
 }
 

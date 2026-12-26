@@ -395,7 +395,8 @@ impl StoredPictures {
                 if let Some(read) = &mut self.stand_in.said {
                     return Some(Step::Said(read(id)));
                 }
-                world.live?.read_say_picture(id).map(Step::Said)
+                let live = world.live?;
+                live.read_say_picture(world.data, id).map(Step::Said)
             }
         }
     }

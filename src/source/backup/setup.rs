@@ -11,6 +11,7 @@
 //! that turns the watch down isn't asked again until its link is replaced.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use alfonso_core::panes::backup::attempt::{Call, Press, Read, Standing};
 use alfonso_core::panes::backup::setup::Setup;
@@ -84,8 +85,9 @@ pub(crate) fn can_reach(s: &App, computer: Option<&str>) -> bool {
 /// that computer is still out. The caller has let exactly this press through
 /// the input gate.
 pub(crate) fn setup_press(s: &mut App, computer: Option<String>, press: Press) {
+    let now = crate::gate::now(s);
     let Some(sent) = standing_mut(&mut s.data.backup, computer.as_deref())
-        .and_then(|standing| standing.press(press, outbox::new_id))
+        .and_then(|standing| standing.press_at(press, now, outbox::new_id))
     else {
         return;
     };
@@ -193,7 +195,7 @@ pub(super) fn follow(s: &mut App, visible: bool) -> bool {
         .paired_entries()
         .into_iter()
         .map(|paired| {
-            let name = s.data.display_paired_name(paired.fingerprint);
+            let name = s.data.computer_label(paired.fingerprint);
             (
                 paired.fingerprint.to_owned(),
                 (paired.box_id.map(str::to_owned), name.map(str::to_owned)),
@@ -269,19 +271,20 @@ pub(super) fn peer_overview(
     computer: String,
     number: u64,
     overview: Overview,
+    now: Instant,
 ) -> bool {
     if held.links.get(&computer).map(|link| link.number) != Some(number) {
         return false;
     }
     if let Some(peer) = held.peers.get_mut(&computer) {
-        return peer.standing.notice(overview.setup);
+        return peer.standing.notice_at(overview.setup, now);
     }
     // An engram that can't turn on backup has nothing to show here.
     if overview.setup.is_none() {
         return false;
     }
     let mut standing = Standing::default();
-    standing.notice(overview.setup);
+    standing.notice_at(overview.setup, now);
     held.peers.insert(
         computer,
         Peer {
@@ -318,12 +321,13 @@ pub(super) fn answered(
     computer: Option<String>,
     sent: Call,
     result: Result<Setup, Failure>,
+    now: Instant,
 ) -> bool {
     let Some(standing) = standing_mut(held, computer.as_deref()) else {
         return false;
     };
     let before = standing.clone();
-    let read = standing.answered(&sent, result);
+    let read = standing.answered_at(&sent, result, now);
     let changed = *standing != before;
     held.owed_reads.extend(read.map(|read| (computer, read)));
     changed
@@ -336,6 +340,7 @@ pub(super) fn read(
     computer: Option<String>,
     read: Read,
     result: Result<Overview, Failure>,
+    now: Instant,
 ) -> bool {
     let setup = result
         .as_ref()
@@ -345,7 +350,7 @@ pub(super) fn read(
         return false;
     };
     let before = standing.clone();
-    standing.read(read, setup);
+    standing.read_at(read, setup, now);
     let changed = *standing != before;
     match result {
         // The rest of this computer's overview is as new as its setup.

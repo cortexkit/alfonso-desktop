@@ -103,7 +103,7 @@ fn details_unfolds_in_place_without_moving_the_reading_position() {
         opened.approval_folds.details = Some(false);
     });
     until(&mut rt, "the folded Details row", |rt| {
-        rect_of(rt, "ask-fact-0").is_none()
+        rect_of(rt, "ask-folded-fact-0").is_none()
     });
     rt.update(|_, tx| tx.scroll_to_bottom_instant(SCROLL));
     until(
@@ -111,13 +111,13 @@ fn details_unfolds_in_place_without_moving_the_reading_position() {
         "the folded details at the reading position",
         |rt| {
             rect_of(rt, DETAILS).is_some_and(|details| details[1] < rect_of(rt, FOOT).unwrap()[1])
-                && rect_of(rt, "ask-fact-0").is_none()
+                && rect_of(rt, "ask-folded-fact-0").is_none()
         },
     );
     let before = rect_of(&rt, DETAILS).unwrap()[1];
     hit(&mut rt, DETAILS, 0.);
     until(&mut rt, "the first fact in the open disclosure", |rt| {
-        rect_of(rt, "ask-fact-0").is_some()
+        rect_of(rt, "ask-folded-fact-0").is_some()
     });
     assert_eq!(rect_of(&rt, DETAILS).unwrap()[1], before);
 }
@@ -176,7 +176,7 @@ fn silence_line_wraps_as_literal_text_and_is_spoken_verbatim() {
     let (mut rt, id, _) = window(ApprovalScene::Consent, false);
     rt.set_viewport((1000., 700.), 1.);
     let request: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/flow-decision-phone-v1.3/decision-grant-lost-request.json"
+        "../../../../fixtures/flow-decision-phone-v1.4/decision-grant-lost-request.json"
     ))
     .unwrap();
     let filed = request["no_answer"]
@@ -225,40 +225,23 @@ fn show_all_changes_to_show_less() {
     assert!(top_of(&rt, "Show all").is_none());
 }
 
-/// A card's preview shows its first part above the answers; Show all, a
-/// control the keyboard reaches, opens the whole text there, and pressing it
-/// sends nothing.
+/// What an answer sends shows whole above the answers, with nothing to press
+/// first.
 #[test]
-fn show_all_opens_the_whole_preview_of_what_the_card_will_send() {
-    use crate::screen_tests::labelled;
-    use alfonso_core::panes::ask_dialog::approval::sheet::preview_excerpt;
-    use approval_view::sections::{PREVIEW_MORE, PREVIEW_TEXT};
+fn the_whole_text_a_card_will_send_stands_above_its_answers() {
+    use approval_view::sections::PREVIEW_TEXT;
 
     let (mut rt, id, wire) = window(ApprovalScene::Consent, false);
     rt.update(|s, _| {
         scenes::with_email_preview(s);
     });
     open_in_dialog(&mut rt, &id);
-    until(&mut rt, "the folded preview", |rt| {
-        rect_of(rt, PREVIEW_MORE).is_some()
+    until(&mut rt, "the preview", |rt| {
+        rect_of(rt, PREVIEW_TEXT).is_some()
     });
-    let excerpt = format!("{}\u{2026}", preview_excerpt(scenes::LONG_EMAIL).unwrap());
-    assert!(top_of(&rt, &excerpt).is_some(), "the preview's first part");
-    assert!(top_of(&rt, scenes::LONG_EMAIL).is_none());
-    assert!(
-        labelled(&rt, "Show all").is_some(),
-        "Show all is a control the keyboard reaches"
-    );
-    hit(&mut rt, PREVIEW_MORE, 0.);
-    until(&mut rt, "the whole preview", |rt| {
-        top_of(rt, scenes::LONG_EMAIL).is_some()
-    });
-    assert!(rect_of(&rt, PREVIEW_TEXT).is_some());
-    assert!(labelled(&rt, "Show less").is_some());
-    assert!(
-        wire.borrow().is_empty(),
-        "opening the preview sent an answer"
-    );
+    assert!(top_of(&rt, scenes::LONG_EMAIL).is_some());
+    assert!(top_of(&rt, "Show all").is_none());
+    assert!(wire.borrow().is_empty());
 }
 
 const EXPLANATION: &str = "Check the queue before changing the schedule for the morning rounds.\nCount each waiting job once.\nLeave a note when the count changes.\nKeep the last count if the queue cannot be reached.";
@@ -377,6 +360,15 @@ fn focus(rt: &mut Runtime<App>) -> Option<String> {
 #[test]
 fn digits_z_tab_space_and_escape_reach_the_approval_controls() {
     let (mut rt, id, wire) = window(ApprovalScene::Ordinary, true);
+    let card = id.clone();
+    // Something for Details to fold away.
+    rt.update(move |s, _| {
+        s.data.approvals.cards.get_mut(&card).unwrap().source =
+            Some(alfonso_core::wire::consent::Source {
+                language: None,
+                text: "open -a Editor".into(),
+            });
+    });
     open_in_dialog(&mut rt, &id);
     press(&mut rt, Key::Tab);
     assert_eq!(focus(&mut rt).as_deref(), Some("option-1"));
@@ -388,7 +380,7 @@ fn digits_z_tab_space_and_escape_reach_the_approval_controls() {
     assert_eq!(focus(&mut rt).as_deref(), Some(DETAILS));
     press(&mut rt, Key::Text(" ".into()));
     until(&mut rt, "details opened by Space", |rt| {
-        rect_of(rt, "ask-fact-0").is_some()
+        rect_of(rt, "approval-source").is_some()
     });
     number(&mut rt, "z");
     assert!(rect_of(&rt, "option-2").is_some());

@@ -132,9 +132,11 @@ impl Rig {
         self.question.page_answered(id, now, reply)
     }
 
+    /// The vault's list with the entries `ids`, all of the account the
+    /// recorded plan holds.
     fn keys(&mut self, id: u64, ids: &[&str]) -> bool {
-        let ids = ids.iter().map(|id| (*id).to_owned()).collect();
-        self.question.keys_answered(id, Some(ids))
+        let entries = ids.iter().map(|id| ((*id).to_owned(), ACCOUNT.to_owned()));
+        self.question.keys_answered(id, Some(entries.collect()))
     }
 
     fn save_key(&mut self) {

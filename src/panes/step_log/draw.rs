@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use alfonso_core::model;
 use alfonso_core::panes::chat_files;
 use alfonso_core::step_log::{
     self, Call, DetailCounts, Line, MessageDetails, Metrics, OpenedStep, Output, PartCard,
@@ -10,7 +9,9 @@ use alfonso_core::step_log::{
 };
 use alfonso_core::step_speed;
 use alfonso_core::wire::{steps::Fared, transcript::Key};
-use rune::{Anim, Color, Cursor, El, Span, Spring, TextStyle, Tx, col, el, rich, row, text};
+use rune::{
+    Anim, Color, Cursor, El, LiveText, Span, Spring, TextStyle, Tx, col, el, rich, row, text,
+};
 
 use super::{
     CARD_GAP, CARD_X, CARD_Y, END, FIGURE_NOTE, GUTTER, LOG_ROW, LOG_TIME, Log, ROW_X, head_key,
@@ -19,12 +20,14 @@ use super::{
 use crate::icons::{BRAIN, FILE_TEXT, IMAGE};
 use crate::palette::{Palette, step_json};
 use crate::state::App;
-use crate::ui::scale::{LINE_HEIGHT, META, S4, S6, S8, S10};
+use crate::ui::scale::{LINE_HEIGHT, META, S4, S6, S8, S10, STEP_TIME};
 use crate::ui::{BOLD, REGULAR, SEMIBOLD, icon};
 
 const SPEED_SIZE: f32 = 12.;
 
 pub(crate) struct Around<'a> {
+    /// The time of a running call, for a dialog to draw.
+    pub time: &'a dyn Fn(i64) -> Option<LiveText>,
     pub pane: u64,
     pub key: &'a Log,
     pub id: &'a str,
@@ -290,7 +293,7 @@ fn part_card(index: usize, a: &Around<'_>) -> El {
 fn shown_part(part: ShownPart, a: &Around<'_>) -> El {
     let ShownPart { index, card } = part;
     let (title, body) = match card {
-        PartCard::Call(content) => return call(content, index, a),
+        PartCard::Call(content) => return call(*content, index, a),
         PartCard::Quiet { title, text } => (title, quiet(text, a.p).selectable(true)),
         PartCard::Text { title, body, lines } => {
             let body = shown_text(body, false, index, a);
@@ -334,14 +337,31 @@ fn shown_text(output: Output, failed: bool, index: usize, a: &Around<'_>) -> El 
 fn call(content: Call, index: usize, a: &Around<'_>) -> El {
     let p = a.p;
     let label = |name| words(name, 11., REGULAR, p.ink_3);
+    let running = content.running_since.and_then(a.time);
+    let figures = match running {
+        // Only the number counts on. It stands where the time comes that the call
+        // took.
+        Some(time) => row()
+            .child(
+                text("")
+                    .font(STEP_TIME.features("'tnum' 1"))
+                    .color(p.ink_3)
+                    .nowrap()
+                    .live_text_reflow(&time)
+                    .a11y_hidden(),
+            )
+            .child(quiet(format!("\u{a0}\u{b7} {}", content.size), p)),
+        None => quiet(content.figures(), p),
+    };
     let mut card = part_card(index, a)
         .child(
             row()
                 .justify_between()
                 .center_y()
                 .child(mono(content.tool, 12., SEMIBOLD, p.ink).selectable(true))
-                .child(quiet(content.duration_size, p)),
+                .child(figures),
         )
+        .children(content.about.map(|name| quiet(name, p)))
         .child(label(content.input_label))
         .children(content.arguments_note.map(|note| quiet(note, p)))
         .child(match content.input {
@@ -393,7 +413,7 @@ fn code(text: String, json: bool, failed: bool, p: &Palette) -> El {
 /// session's opens nothing: the reader asks for a file by the chat's harness
 /// and session, which may be another chat's.
 fn files(files: Vec<ShownFile>, key: &str, log: &Log, p: &Palette) -> Option<El> {
-    let chat: Option<&Key> = log.chat();
+    let chat: Key = log.listed();
     (!files.is_empty()).then(|| {
         row()
             .flex_wrap()
@@ -402,7 +422,7 @@ fn files(files: Vec<ShownFile>, key: &str, log: &Log, p: &Palette) -> Option<El>
                 let is_image = file.is_image();
                 let name = file.bytes.map_or_else(
                     || file.name.clone(),
-                    |bytes| format!("{} · {}", file.name, model::bytes(bytes)),
+                    |bytes| format!("{} · {}", file.name, alfonso_core::sizes::size(bytes)),
                 );
                 let chip = row()
                     .key(format!("{key}-file-{at}"))
@@ -421,7 +441,7 @@ fn files(files: Vec<ShownFile>, key: &str, log: &Log, p: &Palette) -> Option<El>
                     ))
                     .child(words(name, 11.5, REGULAR, p.ink_2).max_w(220.).truncate());
                 // Only a stored digest gives a file something to open.
-                match chat_files::chip_document(&file, chat) {
+                match chat_files::chip_document(&file, Some(&chat)) {
                     Some(document) => chip
                         .role("button")
                         .label(chat_files::chip_open_label(&file.name))

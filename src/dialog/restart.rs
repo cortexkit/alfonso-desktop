@@ -59,7 +59,7 @@ pub(crate) fn open(s: &mut App, tx: &mut Tx) {
         return;
     }
     let opening = Shown::quiet(&mut s.app_update).next_opening();
-    s.open_dialog(
+    s.open_over_page(
         tx.window_key(),
         Dialog::RestartAlfonso(Box::new(Opened {
             version,

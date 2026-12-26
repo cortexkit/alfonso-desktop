@@ -7,17 +7,19 @@
 //! one window starts no other window repeats, and what comes back is kept
 //! for the whole app even after the window that pressed has closed. Each
 //! reply is read whole before anything else reads it. A grant is final:
-//! its one choice goes only while the press's own window still shows the
-//! very review the grant was made from, on the app's clock at that moment.
-//! Otherwise no choice goes, and the vault withdraws the card it holds
-//! open. Nothing is ever sent again by itself.
+//! its one choice goes by itself only while the press's own window still
+//! shows the very review the grant was made from, on the app's clock at that
+//! moment. Nothing is ever sent again by itself. While the vault holds the
+//! grant without an answer, or may hold it, the card offers one button, which
+//! goes on with that same Allow ([`go_on`]), also after a start of the app.
 
 use alfonso_core::fleet_secret_card::local::replies::{self, Chosen, Committed};
-use alfonso_core::fleet_secret_card::local::{AttemptKey, Handoff};
+use alfonso_core::fleet_secret_card::local::{Again, AttemptKey, Handoff, UNPROVEN};
 use alfonso_core::fleet_secret_card::readback::Target;
+use alfonso_core::gate::Press;
 use alfonso_core::panes::ask_dialog::approval;
 use alfonso_core::wire::asks::Refused;
-use alfonso_core::wire::consent::AnswerRequest;
+use alfonso_core::wire::consent::{AnswerRequest, Answered};
 use alfonso_core::wire::vault_answer::{self, Stopped};
 use subc_client_rs::CallError;
 
@@ -26,28 +28,24 @@ use super::fleet_readback::Route;
 use crate::source::FleetReply;
 #[cfg(test)]
 use crate::source::VaultReply;
-use crate::state::{App, WindowId};
+use crate::state::{App, Which, WindowId};
 
 /// Hands the commit the filing `key` holds to this computer's vault, once.
 /// With no connection to hand it to, nothing left, so the filing is free
 /// again, but only for a new press.
 pub(super) fn send_commit(s: &mut App, here: WindowId, key: &AttemptKey) {
-    let Some(request) = s
-        .panes
-        .ask_dialog
-        .fleet_attempts
-        .commit_of(key)
-        .map(|handoff| handoff.request().clone())
-    else {
+    let Some(commit) = s.panes.ask_dialog.fleet_attempts.commit(key) else {
         return;
     };
     #[cfg(test)]
     if let Some(wire) = s.panes.ask_dialog.vault_wire.clone() {
+        let request = commit.request();
         let (_, _, body) = alfonso_core::wire::request(request.op, &request.params);
         let reply = wire(request.op, body);
         let key = key.clone();
         s.panes.ask_dialog.vault_calls.push(Box::pin(async move {
             let reply = reply.await.unwrap_or_else(|_| lost());
+            commit.returned(&reply);
             VaultReply::Fleet(FleetReply::Commit { key, reply })
         }));
         return;
@@ -55,10 +53,77 @@ pub(super) fn send_commit(s: &mut App, here: WindowId, key: &AttemptKey) {
     let sent = s
         .live
         .as_ref()
-        .is_some_and(|live| live.send_fleet_commit(key.clone(), &request));
+        .is_some_and(|live| live.send_fleet_commit(key.clone(), commit));
     if !sent {
-        s.panes.ask_dialog.fleet_attempts.release(key, None);
-        tell(s, here, key, vault_answer::NEVER_REACHED.into());
+        let attempts = &mut s.panes.ask_dialog.fleet_attempts;
+        attempts.release(key);
+        // Still held: the vault may have had the same commit before.
+        let words = if attempts.went_over(key).is_some() {
+            Stopped::Unconfirmed.message()
+        } else {
+            vault_answer::NEVER_REACHED.into()
+        };
+        tell(s, here, key, words);
+    }
+}
+
+/// A press of the one button a fleet card offers while the vault holds its
+/// grant without an answer, or may hold it. It goes on with the very Allow
+/// that stopped: the same commit again, or the one choice made from the card
+/// as it is served now. It acts only on the filing that Allow was made for,
+/// listed here over the current connection, in the round the dialog shows,
+/// and it passes the window's gate as that card's Allow, like the press that
+/// began it.
+pub(super) fn go_on(s: &mut App, which: impl Which, control: &str, press: Press) {
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        return;
+    };
+    let approvals = &s.data.approvals;
+    let epoch = s.data.sign_ins_transport_epoch.filter(|epoch| *epoch != 0);
+    let Some(card) = approvals
+        .cards
+        .get(&opened.id)
+        .filter(|card| approvals.computer_of(&card.id).is_none())
+        .filter(|card| opened.approval_round == Some(card.round))
+        .cloned()
+    else {
+        return;
+    };
+    let (Some(epoch), Some((stopped, _))) =
+        (epoch, s.panes.ask_dialog.fleet_attempts.stopped(&card))
+    else {
+        return;
+    };
+    if approvals.fleet_served(&card.id) != Some(epoch) || super::answered_by_record(s, &card) {
+        return;
+    }
+    let operation = super::bound(
+        s,
+        which,
+        approval::operation(&card.id, &stopped.review().choice_named()),
+    );
+    #[cfg(test)]
+    {
+        s.panes.ask_dialog.last_answer_operation = Some(operation.clone());
+    }
+    if !s.allows_press(which, control, &operation, press) {
+        return;
+    }
+    if s.sample() {
+        return super::leave_sample(s, which, &card.id);
+    }
+    let Some(again) = s.panes.ask_dialog.fleet_attempts.again(&card, epoch) else {
+        return;
+    };
+    if let Some(opened) = super::waiting(s, which) {
+        let allow = opened.taken.options.iter().position(|option| option.grant);
+        opened.approval_sending = allow.map(|index| (index, card.round));
+        opened.answer_starts();
+    }
+    let here = s.windows.id_of(which);
+    match again {
+        Again::Commit(key) => send_commit(s, here, &key),
+        Again::Choice(key, request) => send_choice(s, here, &key, *request),
     }
 }
 
@@ -83,25 +148,17 @@ pub(in crate::panes::ask_dialog) fn returned(s: &mut App, here: WindowId, reply:
 /// already uses, with only what the outcome leaves possible shown.
 fn committed(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u8>, CallError>) {
     let received_at_ms = s.app_clock_ms();
-    let original = s
-        .panes
-        .ask_dialog
-        .fleet_attempts
-        .commit_of(key)
-        .map(read_back);
-    let Some((owner, outcome)) =
-        s.panes
-            .ask_dialog
-            .fleet_attempts
-            .commit_returned(key, reply, received_at_ms)
-    else {
+    let attempts = &mut s.panes.ask_dialog.fleet_attempts;
+    let original = read_back(attempts.went_over(key));
+    let Some(outcome) = attempts.commit_returned(key, reply, received_at_ms) else {
         return;
     };
     let words = match outcome {
-        Committed::Granted => return choose(s, here, owner, key),
+        Committed::Granted => return choose(s, here, key),
         Committed::Refused => vault_answer::NONE_ALLOWED.into(),
         Committed::Cancelled { refusal, .. } => Stopped::ConfirmationRefused(refusal).message(),
         Committed::NotSent => vault_answer::NEVER_REACHED.into(),
+        Committed::TooLate => vault_answer::ALLOW_AGAIN.into(),
         Committed::Uncertain => {
             // Only the filing's own list may yet tell whether it still
             // waits; nothing is sent again, whatever it tells.
@@ -115,25 +172,24 @@ fn committed(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u
 }
 
 /// The filing a local Allow's `handoff` was issued for, and the connection
-/// it went over, for the read of its list that alone may tell what became
-/// of it.
-fn read_back(handoff: &Handoff) -> (Target, Route) {
+/// its last step went over, for the read of its list that alone may tell what
+/// became of it.
+fn read_back(went: Option<(&Handoff, u64)>) -> Option<(Target, Route)> {
+    let (handoff, epoch) = went?;
     let review = handoff.review();
-    (
-        Target::new(review.card(), review.filing()),
-        Route::Local {
-            epoch: review.serving().epoch,
-        },
-    )
+    let target = Target::new(review.card(), review.filing());
+    Some((target, Route::Local { epoch }))
 }
 
 /// The one choice after the grant `key` holds, only if the press's own
 /// window still shows the opening it was made in, with the very review
 /// the grant was made from, open on the app's clock read now. Otherwise no
-/// choice goes, and the card says the vault holds the approval.
-fn choose(s: &mut App, here: WindowId, owner: WindowId, key: &AttemptKey) {
+/// choice goes until the person presses the card's button for it, and the
+/// card says the vault holds the approval.
+fn choose(s: &mut App, here: WindowId, key: &AttemptKey) {
     let now = s.app_clock_ms();
-    let current = if s.windows.has(owner) {
+    let owner = s.panes.ask_dialog.fleet_attempts.owner(key).copied();
+    let current = if let Some(owner) = owner.filter(|owner| s.windows.has(*owner)) {
         match &*s.windows.get(owner).dialog {
             Some(Dialog::Ask(opened)) if opened.id == key.card() => {
                 vault_home::fleet_review(s, opened, now).ok()
@@ -168,54 +224,59 @@ fn send_choice(s: &mut App, here: WindowId, key: &AttemptKey, request: AnswerReq
         }));
         return;
     }
+    let granted = s.panes.ask_dialog.fleet_attempts.written();
     let sent = match s.live.as_ref() {
-        Some(live) => live.send_fleet_choice(&mut s.data, key.clone(), request),
+        Some(live) => live.send_fleet_choice(&mut s.data, key.clone(), request, granted),
         None => false,
     };
     if !sent {
-        s.panes.ask_dialog.fleet_attempts.chose(key, false);
-        tell(
-            s,
-            here,
-            key,
-            held_unanswered(&crate::source::no_notice_link()),
-        );
+        let why = crate::source::no_notice_link();
+        let attempts = &mut s.panes.ask_dialog.fleet_attempts;
+        attempts.chose(key, &Chosen::NotSent, &why);
+        tell(s, here, key, held_unanswered(&why));
     }
 }
 
-/// Approvals' reply to the one choice `key` had on its way. Only the
-/// transport proving it never left leaves the grant with no choice handed
-/// off; a refusal alone in its reply is said on the card beside the grant
-/// it doesn't undo; anything else, an answer that looks taken included,
-/// proves nothing yet: the card says nothing new and offers nothing more,
-/// until its list drops it.
+/// Approvals' reply to the one choice `key` had on its way. Taken, it
+/// closes the card like any other answer: the vault had granted before.
+/// After anything else the grant stands without its answer, and the card
+/// says why, with the one button that sends the answer again. Approvals takes
+/// a repeated answer as already given.
+///
+/// Approvals tells its list's watch before it replies, so the card has
+/// often left the list by now.
 fn chosen(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u8>, CallError>) {
     let outcome = replies::chosen(reply);
-    let handed_off = outcome != Chosen::NotSent;
-    let original = s
-        .panes
-        .ask_dialog
-        .fleet_attempts
-        .handed_on()
-        .find(|(_, handoff)| handoff.review().key() == *key)
-        .map(|(_, handoff)| read_back(handoff));
-    if s.panes
-        .ask_dialog
-        .fleet_attempts
-        .chose(key, handed_off)
-        .is_none()
-    {
+    let why = match (&outcome, reply) {
+        (Chosen::NotSent, Err(error)) => alfonso_core::wire::out_of_reach("cingulate", error),
+        (Chosen::Refused(words), _) => words.clone(),
+        _ => UNPROVEN.into(),
+    };
+    let attempts = &mut s.panes.ask_dialog.fleet_attempts;
+    let original = read_back(attempts.went_over(key));
+    if !attempts.chose(key, &outcome, &why) {
         return;
     }
-    match (outcome, reply) {
-        (Chosen::NotSent, Err(error)) => tell(
-            s,
-            here,
-            key,
-            held_unanswered(&alfonso_core::wire::out_of_reach("cingulate", error)),
-        ),
-        (Chosen::Refused(words), _) => tell(s, here, key, held_unanswered(&words)),
-        _ => {
+    // Another filing may stand under the card's id by now, and its card must
+    // not close for this one's answer.
+    let still_listed = original.as_ref().is_none_or(|(target, route)| {
+        super::fleet_readback::still_the_filing(s, here, route, target)
+    });
+    match outcome {
+        Chosen::Taken if still_listed => {
+            let which = super::holder_or(s, key.card(), here);
+            super::apply_approval_outcome(
+                s,
+                which,
+                key.card(),
+                key.round().unwrap_or_default(),
+                approval::outcome(Ok(Answered::Taken)),
+                false,
+                true,
+            );
+        }
+        Chosen::NotSent | Chosen::Refused(_) => tell(s, here, key, held_unanswered(&why)),
+        Chosen::Taken | Chosen::Unproven => {
             if let Some((target, route)) = original {
                 super::fleet_readback::start(s, target, route, false);
             }
@@ -224,14 +285,14 @@ fn chosen(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u8>,
     }
 }
 
-/// Ends the sending row of the card `key` names, saying nothing on it:
-/// Approvals may have taken the answer, which only the card leaving its
-/// list shows for now, and nothing more is sent for the filing.
+/// Ends the sending row of the card `key` names with no word of its own:
+/// Approvals may have taken the answer, which the card leaving its list
+/// would show.
 fn unproven(s: &mut App, here: WindowId, key: &AttemptKey) {
     let which = super::holder_or(s, key.card(), here);
     let round = key.round().unwrap_or_default();
-    if let Some(opened) = super::waiting(s, which)
-        .filter(|opened| opened.id == key.card() && opened.approval_round == Some(round))
+    if let Some(opened) =
+        super::sending(s, which, key.card()).filter(|opened| opened.approval_round == Some(round))
     {
         opened.approval_sending = None;
         opened.exchange.sending = false;
@@ -242,10 +303,7 @@ fn unproven(s: &mut App, here: WindowId, key: &AttemptKey) {
 /// this press is known to have reached the card: the grant stands, and
 /// `why` says what happened to the answer.
 fn held_unanswered(why: &str) -> String {
-    Stopped::Unanswered(why.to_owned())
-        .message()
-        .trim_end()
-        .to_owned()
+    Stopped::Unanswered(why.to_owned()).message()
 }
 
 /// Says `words` on the card `key` names, in the window that shows it,

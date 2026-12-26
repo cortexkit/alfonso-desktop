@@ -151,22 +151,175 @@ pub enum PageStep {
     Refresh,
 }
 
+/// The most pages a list's refresh reads one after another. Past them, the
+/// rows further down stay as they were read before, until the person scrolls
+/// to the list's end.
+pub const REFRESH_PAGES: usize = 10;
+
+/// A list of memories read page by page. When it is read again from its
+/// first page, its rows stay as they are until as many have been read again,
+/// so a list somebody has scrolled far down in never gets shorter under
+/// them, and what they were looking at stays where it is.
+#[derive(Default)]
+pub struct Paged {
+    rows: Vec<Memory>,
+    next: Option<String>,
+    /// How many of the rows, from the first, the last read brought. Those
+    /// after them were read earlier, and `next` goes on in front of them.
+    current: usize,
+    refresh: Option<Refresh>,
+}
+
+/// The pages of a list read again so far, while the list still shows its
+/// earlier rows.
+struct Refresh {
+    rows: Vec<Memory>,
+    next: Option<String>,
+    pages: usize,
+}
+
+/// What a page did to the list it was read for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Took {
+    /// It was no page the list waits for.
+    Nothing,
+    /// The list's rows are other ones now.
+    Shown,
+    /// It is kept aside, and the list wants the page after this cursor
+    /// before it shows either.
+    ReadOn(String),
+}
+
+/// Adds the rows of a further page, leaving out any already there: a memory
+/// can move down the list's order between two reads.
+fn add_page(rows: &mut Vec<Memory>, page: Vec<Memory>) {
+    let held: HashSet<_> = rows.iter().map(|row| row.id).collect();
+    rows.extend(page.into_iter().filter(|row| !held.contains(&row.id)));
+}
+
+impl Paged {
+    /// A list whose first page is `rows`, with more after `next`.
+    pub fn new(rows: Vec<Memory>, next: Option<String>) -> Self {
+        let mut paged = Self::default();
+        paged.take(None, rows, next);
+        paged
+    }
+
+    pub fn rows(&self) -> &[Memory] {
+        &self.rows
+    }
+
+    /// Where the list goes on.
+    pub fn next(&self) -> Option<&str> {
+        self.next.as_deref()
+    }
+
+    /// Whether it is being read again and still shows its earlier rows.
+    pub fn refreshing(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    /// Stops reading it again, as when one of its pages couldn't be read.
+    pub fn stop_refresh(&mut self) {
+        self.refresh = None;
+    }
+
+    /// Takes the page read from `cursor`, or the first one.
+    pub fn take(&mut self, cursor: Option<&str>, page: Vec<Memory>, next: Option<String>) -> Took {
+        // A cursor that leads to itself would be read without end.
+        let next = next.filter(|next| Some(next.as_str()) != cursor);
+        match (cursor, &mut self.refresh) {
+            (None, refresh) => {
+                *refresh = Some(Refresh {
+                    rows: page,
+                    next,
+                    pages: 1,
+                });
+            }
+            (Some(cursor), Some(refresh)) => {
+                if refresh.next.as_deref() != Some(cursor) {
+                    return Took::Nothing;
+                }
+                add_page(&mut refresh.rows, page);
+                refresh.next = next;
+                refresh.pages += 1;
+            }
+            (Some(cursor), None) => {
+                if self.next.as_deref() != Some(cursor) {
+                    return Took::Nothing;
+                }
+                let earlier = self.rows.split_off(self.current);
+                add_page(&mut self.rows, page);
+                self.show(next, earlier);
+                return Took::Shown;
+            }
+        }
+        let refresh = self.refresh.as_ref().expect("just taken");
+        if let Some(next) = &refresh.next
+            && refresh.rows.len() < self.rows.len()
+            && refresh.pages < REFRESH_PAGES
+        {
+            return Took::ReadOn(next.clone());
+        }
+        let Refresh { rows, next, .. } = self.refresh.take().expect("just taken");
+        let mut earlier = std::mem::replace(&mut self.rows, rows);
+        // With as many rows as before, one missing went from the list or
+        // moved further down than it was read before.
+        if self.rows.len() >= earlier.len() {
+            earlier.clear();
+        }
+        self.show(next, earlier);
+        Took::Shown
+    }
+
+    /// Its rows are the list up to `next`; those of `earlier` they don't
+    /// name stay after them while the list goes on.
+    fn show(&mut self, next: Option<String>, earlier: Vec<Memory>) {
+        self.current = self.rows.len();
+        if next.is_some() {
+            add_page(&mut self.rows, earlier);
+        }
+        self.next = next;
+    }
+}
+
 #[derive(Default)]
 pub struct PageRows {
-    rows: Option<Vec<Memory>>,
+    paged: Option<Paged>,
     live: HashMap<u64, bool>,
-    next: Option<String>,
     pending: Option<u64>,
     failure: Option<Failure>,
 }
 
 impl PageRows {
     pub fn rows(&self) -> Option<&[Memory]> {
-        self.rows.as_deref()
+        Some(self.paged.as_ref()?.rows())
     }
 
     pub fn continues(&self) -> bool {
-        self.next.is_some()
+        self.paged.as_ref().is_some_and(|page| page.next.is_some())
+    }
+
+    /// Takes a page's rows. Whether a picked memory can be archived follows
+    /// them, except for rows read earlier, which keep what a later answer
+    /// said about them.
+    fn take(&mut self, cursor: Option<&str>, page: Vec<Memory>, next: Option<String>) {
+        let paged = self.paged.get_or_insert_default();
+        if paged.take(cursor, page, next) != Took::Shown {
+            return;
+        }
+        let earlier = std::mem::take(&mut self.live);
+        self.live = paged
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| {
+                let held = (at >= paged.current)
+                    .then(|| earlier.get(&row.id))
+                    .flatten();
+                (row.id, held.copied().unwrap_or_else(|| is_live(row)))
+            })
+            .collect();
     }
 
     pub fn failure(&self) -> Option<&Failure> {
@@ -293,23 +446,43 @@ impl PageStore {
                 self.pages.len() - 1
             }
         };
-        let page = &mut self.pages[at].1;
+        let page = &self.pages[at].1;
         if page.pending.is_some() {
             return None;
         }
         let cursor = match step {
-            PageStep::Start if page.rows.is_some() => return None,
-            PageStep::More => Some(page.next.clone()?),
+            PageStep::Start if page.paged.is_some() => return None,
+            PageStep::More => {
+                let page = page.paged.as_ref().filter(|page| !page.refreshing())?;
+                Some(page.next.clone()?)
+            }
             PageStep::Start | PageStep::Refresh => None,
         };
+        Some(self.begin(at, key, cursor))
+    }
+
+    fn begin(&mut self, at: usize, key: PageKey, cursor: Option<String>) -> PageRead {
+        let page = &mut self.pages[at].1;
         self.next_read += 1;
         let number = self.next_read;
         page.pending = Some(number);
-        Some(PageRead {
+        PageRead {
             key,
             number,
             cursor,
-        })
+        }
+    }
+
+    /// The next page to read before the list of `key`, which is being read
+    /// again, shows what it has read; see [`Paged`].
+    pub fn read_on(&mut self, key: &PageKey) -> Option<PageRead> {
+        let at = self.pages.iter().position(|(held, _)| held == key)?;
+        let page = &self.pages[at].1;
+        if page.pending.is_some() {
+            return None;
+        }
+        let cursor = page.paged.as_ref()?.refresh.as_ref()?.next.clone()?;
+        Some(self.begin(at, key.clone(), Some(cursor)))
     }
 
     /// A reply needs the page of the query it answers to still await that
@@ -327,21 +500,15 @@ impl PageStore {
             Ok(answer) if owns(&read.key.owner, &answer.level, &answer.owner) => {
                 let mut rows = answer.memories;
                 rows.retain(|row| owns(&read.key.owner, &row.level, &row.owner));
-                if read.cursor.is_none() {
-                    page.live.clear();
-                }
-                page.live
-                    .extend(rows.iter().map(|row| (row.id, is_live(row))));
-                if read.cursor.is_some() {
-                    page.rows.get_or_insert_with(Vec::new).extend(rows);
-                } else {
-                    page.rows = Some(rows);
-                }
-                page.next = answer.next;
+                page.take(read.cursor.as_deref(), rows, answer.next);
                 page.failure = None;
+                return true;
             }
             Ok(_) => page.failure = Some(Failure::Unreadable("wrong memory owner".into())),
             Err(failure) => page.failure = Some(failure),
+        }
+        if let Some(paged) = &mut page.paged {
+            paged.stop_refresh();
         }
         true
     }
@@ -359,7 +526,7 @@ impl PageStore {
         let returning = self.parked.take_if(|(key, _)| listed(key));
         let changed = returning.is_some();
         for (key, page) in self.pages.extract_if(.., |(key, _)| !listed(key)) {
-            if let Some(mut rows) = page.rows {
+            if let Some(Paged { mut rows, .. }) = page.paged {
                 // Keep card previews, not accumulated pages or full bodies.
                 // A fresh answer supplies pagination and the bulk action state.
                 rows.truncate(50);
@@ -371,7 +538,7 @@ impl PageStore {
                 self.parked = Some((
                     key,
                     PageRows {
-                        rows: Some(rows),
+                        paged: Some(Paged::new(rows, None)),
                         ..PageRows::default()
                     },
                 ));
@@ -553,6 +720,14 @@ impl MemoryView {
         self.pick_limit
     }
 
+    /// Picks exactly `ids`, the memories of a change that is still open.
+    pub fn pick_again(&mut self, ids: &[u64], store: &mut PageStore) {
+        self.clear_pick(store);
+        if self.picked.is_empty() {
+            self.picked = ids.to_vec();
+        }
+    }
+
     pub fn clear_pick(&mut self, store: &mut PageStore) {
         if self.bulk.as_ref().is_none_or(|run| run.answered) {
             self.bulk = None;
@@ -660,17 +835,20 @@ impl MemoryView {
 
     /// Record the ids submitted for this bulk run. A key change invalidates its local
     /// selection update, even if the run still changes data at the service.
+    /// `again` sends an earlier request once more, which the picked memories
+    /// may already have followed, so an archive needn't find them live.
     pub fn begin_bulk(
         &mut self,
         request_id: String,
         action: BulkAction,
         submitted: &[u64],
+        again: bool,
         store: &mut PageStore,
     ) -> bool {
         if self.picked != submitted
             || !self
                 .bulk_bar(store)
-                .is_some_and(|bar| bar.actions.contains(&action.action()))
+                .is_some_and(|bar| again || bar.actions.contains(&action.action()))
         {
             return false;
         }
@@ -733,12 +911,24 @@ impl MemoryView {
             self.clear_pick(store);
             return true;
         }
-        run.answered = true;
+        let reported = facts(reply.facts.as_deref().unwrap_or_default());
+        let sent = self.picked.len();
+        let archived = archived(reply).filter(|&archived| archived < sent);
+        if archived.is_some() {
+            // Some were left as they were, and the answer doesn't say which.
+            run.answered = true;
+        } else {
+            // The list, which shows live memories only, won't name these any
+            // more. Left picked, they would go with the next delete.
+            self.bulk = None;
+            self.clear_pick(store);
+        }
         store.set_outcome(Some(BulkOutcome {
             request_id: request_id.into(),
             owner: self.key.owner.clone(),
-            notice: None,
-            facts: facts(reply.facts.as_deref().unwrap_or_default()),
+            notice: archived
+                .map(|archived| format!("Archived {archived} of the {sent} picked memories.")),
+            facts: reported,
         }));
         true
     }
@@ -799,8 +989,9 @@ impl MemoryView {
         Some(&self.bulk.as_ref().filter(|run| run.answered)?.request_id)
     }
 
-    /// Remove a picked memory when a reread shows it archived. A filtered
-    /// or unfinished page cannot establish that a memory is gone.
+    /// After an archive that left some of the picked memories as they were:
+    /// remove a picked memory when a reread shows it archived. A filtered or
+    /// unfinished page cannot establish that a memory is gone.
     pub fn apply_bulk_reread(
         &mut self,
         request_id: &str,
@@ -887,6 +1078,75 @@ impl MemoryView {
         })
     }
 }
+
+/// How many memories an archive says it archived.
+fn archived(reply: &RunReply) -> Option<usize> {
+    reply
+        .facts
+        .iter()
+        .flatten()
+        .filter_map(|fact| serde_json::to_value(fact).ok())
+        .find(|fact| fact["label"] == "Memories archived")?["value"]
+        .as_f64()
+        .map(|count| count as usize)
+}
+
+/// How many memories the heading of a kind says it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindCount {
+    /// Every memory of the kind, as Magic Context counts them.
+    All(u64),
+    /// Those with the words searched for, as far as they are read; `more`
+    /// says that the kind goes on.
+    Hits { read: usize, more: bool },
+    /// The kind couldn't be searched.
+    Unread,
+}
+
+impl KindCount {
+    /// The count for a kind of `all` memories, of which `rows` are read and
+    /// more follow (`more`) or not. None while a search has found nothing
+    /// there, or not yet.
+    pub fn of(
+        all: u64,
+        searching: bool,
+        rows: Option<usize>,
+        more: bool,
+        failed: bool,
+    ) -> Option<Self> {
+        if !searching {
+            return Some(Self::All(all));
+        }
+        match rows {
+            Some(read) if read > 0 => Some(Self::Hits { read, more }),
+            _ => failed.then_some(Self::Unread),
+        }
+    }
+
+    pub fn words(self) -> String {
+        match self {
+            Self::All(count) => count.to_string(),
+            Self::Hits { read, more: false } => read.to_string(),
+            Self::Hits { read, more: true } => format!("{read}+"),
+            Self::Unread => "—".into(),
+        }
+    }
+
+    /// The line at the end of the kind's memories while more follow.
+    pub fn more_words(self) -> String {
+        match self {
+            Self::All(count) => super::more_in_category(count),
+            Self::Hits { .. } | Self::Unread => super::LOADING_MORE.into(),
+        }
+    }
+}
+
+/// In place of the list when a search found nothing in any kind.
+pub const NO_HITS: &str = "No memory contains these words.";
+
+/// How long a search waits after the last letter before it asks, so a word
+/// typed at once is asked for once.
+pub const SEARCH_PAUSE: f64 = 0.15;
 
 pub fn is_live(row: &Memory) -> bool {
     matches!(row.status.as_str(), "active" | "permanent")
@@ -1500,8 +1760,20 @@ mod tests {
             view.bulk_bar(&store).unwrap().actions,
             [Action::Delete, Action::Clear]
         );
-        assert!(!view.begin_bulk("wrong".into(), BulkAction::Archive, &[2, 6, 3], &mut store));
-        assert!(!view.begin_bulk("wrong".into(), BulkAction::Delete, &[2, 6], &mut store));
+        assert!(!view.begin_bulk(
+            "wrong".into(),
+            BulkAction::Archive,
+            &[2, 6, 3],
+            false,
+            &mut store
+        ));
+        assert!(!view.begin_bulk(
+            "wrong".into(),
+            BulkAction::Delete,
+            &[2, 6],
+            false,
+            &mut store
+        ));
     }
 
     fn run_reply(fixture: &str, applied: Option<u64>) -> RunReply {
@@ -1521,13 +1793,23 @@ mod tests {
         for id in [2, 6, 3] {
             view.toggle_pick(id, &mut store);
         }
-        assert!(view.begin_bulk("run".into(), BulkAction::Archive, &[2, 6, 3], &mut store));
+        assert!(view.begin_bulk(
+            "run".into(),
+            BulkAction::Archive,
+            &[2, 6, 3],
+            false,
+            &mut store
+        ));
         let owner = view.key().owner.clone();
         assert!(!view.apply_bulk_reread("run", &owner, &[], &mut store));
         let answer = run_reply(ARCHIVE, None);
         assert!(view.apply_bulk_reply("run", Ok(&answer), &mut store));
         assert_eq!(store.bulk_facts(&owner)[0].label, "Memories archived");
         assert_eq!(view.picked(), &[2, 6, 3]);
+        assert_eq!(
+            view.bulk_bar(&store).unwrap().notice,
+            Some("Archived 1 of the 3 picked memories.")
+        );
         assert_eq!(
             view.bulk_bar(&store).unwrap().actions,
             [Action::Archive, Action::Delete, Action::Clear]
@@ -1542,6 +1824,207 @@ mod tests {
             "unpick only a submitted id known to be archived"
         );
         assert_eq!(store.bulk_facts(&owner)[0].label, "Memories archived");
+    }
+
+    /// The list shows live memories only, so no later read names the archived
+    /// ones: left picked, they would be deleted with the next ones picked.
+    #[test]
+    fn an_archive_unpicks_what_it_was_sent_and_says_how_many_it_archived() {
+        let mut store = PageStore::default();
+        let mut view = view();
+        load(&view, &mut store, reply());
+        for id in [2, 6] {
+            view.toggle_pick(id, &mut store);
+        }
+        assert!(view.begin_bulk(
+            "run".into(),
+            BulkAction::Archive,
+            &[2, 6],
+            false,
+            &mut store
+        ));
+        let answer = run_reply(ARCHIVE, Some(2));
+        assert!(view.apply_bulk_reply("run", Ok(&answer), &mut store));
+        assert!(view.picked().is_empty());
+        assert!(view.bulk_bar(&store).is_none());
+        let owner = view.key().owner.clone();
+        assert_eq!(store.bulk_facts(&owner)[0].label, "Memories archived");
+        assert_eq!(store.bulk_notice(&owner), None);
+        assert_eq!(view.bulk_reread_id(), None);
+        view.toggle_pick(3, &mut store);
+        assert_eq!(view.bulk_bar(&store).unwrap().ids, [3]);
+    }
+
+    /// The archive may have run although its answer was lost, so the picked
+    /// memories needn't be live for the same request to be sent again.
+    #[test]
+    fn an_open_archive_is_sent_again_whatever_the_list_shows_by_now() {
+        let mut store = PageStore::default();
+        let mut view = view();
+        load(&view, &mut store, reply());
+        view.toggle_pick(3, &mut store);
+        view.pick_again(&[902, 903], &mut store);
+        assert_eq!(view.picked(), &[902, 903]);
+        let run = |view: &mut MemoryView, again, store: &mut PageStore| {
+            view.begin_bulk("run".into(), BulkAction::Archive, &[902, 903], again, store)
+        };
+        assert!(!run(&mut view, false, &mut store));
+        assert!(run(&mut view, true, &mut store));
+        let answer = run_reply(ARCHIVE, Some(2));
+        assert!(view.apply_bulk_reply("run", Ok(&answer), &mut store));
+        assert!(view.picked().is_empty());
+    }
+
+    /// Live memories `from` on, `count` of them, as one page.
+    fn rows(from: u64, count: u64) -> Vec<Memory> {
+        let sample = reply().memories.remove(0);
+        (from..from + count)
+            .map(|id| Memory {
+                id,
+                ..sample.clone()
+            })
+            .collect()
+    }
+
+    fn ids(rows: &[Memory]) -> Vec<u64> {
+        rows.iter().map(|row| row.id).collect()
+    }
+
+    fn page_of(rows: Vec<Memory>, next: Option<&str>) -> MemoryPage {
+        MemoryPage {
+            memories: rows,
+            next: next.map(str::to_owned),
+            ..reply()
+        }
+    }
+
+    /// The person is 300 memories down and has picked some there when a
+    /// Fonso adds a memory: the list keeps its rows until as many are read
+    /// again, and Archive stays with the picks throughout.
+    #[test]
+    fn a_list_read_again_keeps_its_length_and_what_is_picked_in_it() {
+        let mut store = PageStore::default();
+        let mut view = view();
+        load(&view, &mut store, page_of(rows(1, 200), Some("200")));
+        let more = view.begin_page(&mut store, None, PageStep::More).unwrap();
+        assert!(store.apply_page(&more, Ok(page_of(rows(201, 200), Some("400")))));
+        for id in [290, 300] {
+            view.toggle_pick(id, &mut store);
+        }
+        let held = |store: &PageStore| ids(view.page(store, None).unwrap().rows().unwrap());
+        let archives = |store: &PageStore| {
+            let bar = view.bulk_bar(store).unwrap();
+            bar.actions.contains(&Action::Archive)
+        };
+        assert_eq!(held(&store).len(), 400);
+
+        let again = view
+            .begin_page(&mut store, None, PageStep::Refresh)
+            .unwrap();
+        // Memory 1000 is new and leads the list.
+        let mut first = rows(1000, 1);
+        first.extend(rows(1, 199));
+        assert!(store.apply_page(&again, Ok(page_of(first, Some("199")))));
+        assert_eq!(held(&store), (1..=400).collect::<Vec<_>>(), "as it was");
+        assert!(archives(&store));
+        assert!(
+            view.begin_page(&mut store, None, PageStep::More).is_none(),
+            "nothing else is read in the middle of it"
+        );
+        let on = store.read_on(view.key()).unwrap();
+        assert_eq!(on.read().params()["cursor"], "199");
+        assert!(store.read_on(view.key()).is_none(), "one at a time");
+        assert!(store.apply_page(&on, Ok(page_of(rows(200, 200), Some("399")))));
+        assert!(store.read_on(view.key()).is_none());
+        let now: Vec<u64> = std::iter::once(1000).chain(1..=399).collect();
+        assert_eq!(held(&store), now);
+        assert!(archives(&store));
+        let more = view.begin_page(&mut store, None, PageStep::More).unwrap();
+        assert_eq!(more.read().params()["cursor"], "399");
+    }
+
+    #[test]
+    fn a_page_that_cant_be_read_ends_the_refresh_and_leaves_the_list_as_it_was() {
+        let mut store = PageStore::default();
+        let view = view();
+        load(&view, &mut store, page_of(rows(1, 200), Some("200")));
+        let more = view.begin_page(&mut store, None, PageStep::More).unwrap();
+        assert!(store.apply_page(&more, Ok(page_of(rows(201, 100), None))));
+        let again = view
+            .begin_page(&mut store, None, PageStep::Refresh)
+            .unwrap();
+        assert!(store.apply_page(&again, Ok(page_of(rows(1, 150), Some("150")))));
+        let on = store.read_on(view.key()).unwrap();
+        assert!(store.apply_page(&on, Err(Failure::Unreadable("broken".into()))));
+        assert!(store.read_on(view.key()).is_none());
+        let page = view.page(&store, None).unwrap();
+        assert_eq!(page.rows().unwrap().len(), 300);
+        assert!(page.failure().is_some() && !page.continues());
+    }
+
+    /// Past ten pages the rows further down stay as they were, and reading
+    /// on from there goes through them: those that are still in the list
+    /// are taken afresh, and those that went, go.
+    #[test]
+    fn a_long_list_is_read_again_ten_pages_far_and_the_rest_as_it_is_scrolled() {
+        let mut list = Paged::new(rows(1, 10), Some("10".into()));
+        for page in 1..15 {
+            let next = format!("{}", (page + 1) * 10);
+            assert_eq!(
+                list.take(
+                    Some(&format!("{}", page * 10)),
+                    rows(page * 10 + 1, 10),
+                    Some(next)
+                ),
+                Took::Shown
+            );
+        }
+        assert_eq!(ids(list.rows()), (1..=150).collect::<Vec<_>>());
+        let mut took = list.take(None, rows(1, 10), Some("10".into()));
+        let mut read = 1;
+        while let Took::ReadOn(cursor) = took {
+            let from: u64 = cursor.parse().unwrap();
+            assert!(list.refreshing());
+            took = list.take(
+                Some(&cursor),
+                rows(from + 1, 10),
+                Some(format!("{}", from + 10)),
+            );
+            read += 1;
+        }
+        assert_eq!((took, read), (Took::Shown, REFRESH_PAGES));
+        assert_eq!(ids(list.rows()), (1..=150).collect::<Vec<_>>());
+        assert_eq!(list.next(), Some("100"));
+
+        // 105 went since; everything after 120 did too.
+        let mut page = rows(101, 11);
+        page.remove(4);
+        assert_eq!(
+            list.take(Some("100"), page, Some("111".into())),
+            Took::Shown
+        );
+        assert_eq!(list.rows().len(), 150, "105 waits for the list's end");
+        assert_eq!(list.take(Some("111"), rows(112, 9), None), Took::Shown);
+        let left: Vec<u64> = (1..=120).filter(|id| *id != 105).collect();
+        assert_eq!(ids(list.rows()), left);
+        assert_eq!(list.next(), None);
+        assert_eq!(list.take(Some("100"), rows(1, 1), None), Took::Nothing);
+    }
+
+    #[test]
+    fn a_searchs_kinds_count_what_was_found_and_never_the_whole_kind() {
+        let kind = |rows, more, failed| KindCount::of(1012, true, rows, more, failed);
+        assert_eq!(
+            KindCount::of(1012, false, None, false, false).map(KindCount::words),
+            Some("1012".into())
+        );
+        assert_eq!(kind(None, false, false), None, "not read yet");
+        assert_eq!(kind(Some(0), false, false), None, "nothing found");
+        assert_eq!(kind(Some(2), false, false).unwrap().words(), "2");
+        let long = kind(Some(200), true, false).unwrap();
+        assert_eq!(long.words(), "200+");
+        assert_eq!(long.more_words(), "Loading more as you scroll");
+        assert_eq!(kind(None, false, true).unwrap().words(), "—");
     }
 
     fn not_in_subject() -> CommandFailure {
@@ -1561,7 +2044,7 @@ mod tests {
         view.toggle_pick(2, &mut store);
         view.toggle_pick(1, &mut store);
         let answer = not_in_subject();
-        assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 1], &mut store));
+        assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 1], false, &mut store));
         assert!(view.apply_bulk_reply("run", Err(&answer), &mut store));
         assert_eq!(view.picked(), &[2, 1]);
         let words = "Couldn't find 1 of the picked memories: The execute threshold defaults to 65% of the usable window.";
@@ -1578,7 +2061,7 @@ mod tests {
         load(&a, &mut store, page);
         a.toggle_pick(2, &mut store);
         a.toggle_pick(1, &mut store);
-        assert!(a.begin_bulk("run".into(), BulkAction::Delete, &[2, 1], &mut store));
+        assert!(a.begin_bulk("run".into(), BulkAction::Delete, &[2, 1], false, &mut store));
         assert!(a.apply_bulk_reply("run", Err(&not_in_subject()), &mut store));
         let owner = key().owner;
         let notice = store.bulk_notice(&owner).map(str::to_owned);
@@ -1605,7 +2088,13 @@ mod tests {
         assert_eq!(store.bulk_notice(&owner), None);
 
         a.toggle_pick(2, &mut store);
-        assert!(a.begin_bulk("archive".into(), BulkAction::Archive, &[2], &mut store));
+        assert!(a.begin_bulk(
+            "archive".into(),
+            BulkAction::Archive,
+            &[2],
+            false,
+            &mut store
+        ));
         assert!(a.apply_bulk_reply("archive", Ok(&run_reply(ARCHIVE, None)), &mut store));
         assert_eq!(store.bulk_facts(&owner)[0].label, "Memories archived");
         b.toggle_pick(3, &mut store);
@@ -1614,7 +2103,7 @@ mod tests {
             "Memories archived",
             "the other view's pick leaves the facts be"
         );
-        assert!(b.begin_bulk("other".into(), BulkAction::Archive, &[3], &mut store));
+        assert!(b.begin_bulk("other".into(), BulkAction::Archive, &[3], false, &mut store));
         assert!(
             store.bulk_facts(&owner).is_empty(),
             "a new run from any view replaces the outcome"
@@ -1630,7 +2119,7 @@ mod tests {
             view.toggle_pick(id, &mut store);
         }
         let answer = run_reply(DELETE, Some(2));
-        assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 6], &mut store));
+        assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 6], false, &mut store));
         assert!(view.apply_bulk_reply("run", Ok(&answer), &mut store));
         assert_eq!(store.bulk_notice(&view.key().owner), None);
         assert!(view.picked().is_empty());
@@ -1652,7 +2141,7 @@ mod tests {
         let answer =
             crate::wire::commands::decode(&serde_json::to_vec(&json!({"result": result})).unwrap())
                 .unwrap();
-        assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 6], &mut store));
+        assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 6], false, &mut store));
         assert!(view.apply_bulk_reply("run", Ok(&answer), &mut store));
         assert_eq!(view.picked(), &[2, 6]);
         assert_eq!(
@@ -1667,7 +2156,7 @@ mod tests {
         let mut view = view();
         load(&view, &mut store, reply());
         view.toggle_pick(2, &mut store);
-        assert!(view.begin_bulk("old".into(), BulkAction::Delete, &[2], &mut store));
+        assert!(view.begin_bulk("old".into(), BulkAction::Delete, &[2], false, &mut store));
         view.show(PageKey::new(Destination::You.owner()), &mut store);
         view.toggle_pick(2, &mut store);
         let answer = run_reply(DELETE, None);

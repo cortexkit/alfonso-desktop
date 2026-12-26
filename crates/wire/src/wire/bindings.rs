@@ -10,8 +10,9 @@
 //! number that is never used again. A caller tags each read, watch event
 //! and watch end with the number it was started on, and drops what arrives
 //! when [`Bindings::is_current`] says that number is no longer the
-//! Alfonso's. When a binding is replaced, the caller forgets what it keeps
-//! for that Alfonso before it reads through the new one.
+//! Alfonso's. When a binding to another computer replaces it, the caller
+//! forgets what it keeps for that Alfonso before it reads through the new
+//! one. A new link to the same computer changes only the number.
 //!
 //! Nothing here starts a read or holds any of an Alfonso's data.
 
@@ -118,8 +119,9 @@ pub enum LinkAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Unchanged,
-    /// The caller forgets what it keeps for the Alfonso and closes its reads
-    /// and watches; with a `new` number it then opens them on that binding.
+    /// The caller closes the Alfonso's reads and watches, and forgets what it
+    /// keeps for it if another computer holds it now; with a `new` number it
+    /// then opens them on that binding.
     /// `old` is absent when the Alfonso was undecided or waiting, and `new`
     /// when it is waiting now. Waiting on a different computer than before
     /// is a replacement with neither.

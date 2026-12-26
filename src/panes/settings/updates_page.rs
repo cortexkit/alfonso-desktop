@@ -19,12 +19,13 @@ use std::rc::Rc;
 use alfonso_core::panes::settings::updates::{
     self as rules, Action, PackageUpdate, Row, Section, Shown, Updates,
 };
+use alfonso_core::spoken;
 use rune::{Cursor, El, Tx, col, row};
 
 use super::Edge;
 use super::toolbar::styled;
 use crate::panes::catalog::review;
-use crate::source::catalog_reads::discovered_updates;
+use crate::source::catalog_reads::{discovered_updates, drawn_updates};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
     RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, S24, SETTINGS_ROW_TITLE, TITLE, UPDATES_CATALOG_ROW,
@@ -73,7 +74,8 @@ impl Source {
     }
 
     /// What section `part` shows. While an update of this computer runs,
-    /// its row stands in place of what a check found.
+    /// its row stands in place of what a check found. One that ended badly
+    /// while nobody looked has a row above that.
     fn shown(&self, s: &App, part: Part) -> Shown {
         if part != Part::Catalog
             && let Some(line) = &s.data.update_outside.line
@@ -86,11 +88,17 @@ impl Source {
                 },
             };
         }
-        if part == Part::Computer && self.record.is_none() {
+        let mut shown = if part == Part::Computer && self.record.is_none() {
             self.facts.computer_report(self.installs)
         } else {
             part.shown(&self.facts)
+        };
+        if part == Part::Computer
+            && let Some(ended) = &s.data.update_outside.ended
+        {
+            shown.rows.insert(0, ended.clone());
         }
+        shown
     }
 }
 
@@ -121,9 +129,10 @@ fn act(s: &mut App, action: Action, tx: &mut Tx) {
             }
         }
         Action::RestartAlfonso => crate::dialog::restart::open(s, tx),
-        // The dialog shows the plan first, or the run while one is on. This
-        // press starts neither.
-        Action::UpdateThisComputer | Action::ShowUpdate => crate::dialog::update::open(s, tx),
+        // The dialog shows the plan first, or the run while one is on. These
+        // presses start neither.
+        Action::UpdateThisComputer => crate::dialog::update::open_plan(s, tx),
+        Action::ShowUpdate => crate::dialog::update::open(s, tx),
         // A live row opens its package review in card_row, and Update all…
         // its own in all_button: both tie the press to the offer read that
         // drew them.
@@ -255,7 +264,8 @@ fn identity(value: &impl Hash) -> u64 {
 /// on the old one never presses its replacement.
 pub(super) fn row_key(pane: u64, part: Part, line: &Row) -> String {
     // The running update's row says something new every few seconds, and its
-    // button always shows the same run, so the keyboard stays on it.
+    // button always shows the same run, also once it has ended, so the
+    // keyboard stays on it.
     if shows_run(line) {
         return format!("settings-updates-running-{pane}");
     }
@@ -266,7 +276,8 @@ pub(super) fn row_key(pane: u64, part: Part, line: &Row) -> String {
     )
 }
 
-/// Whether `line` is the row of an update that runs now.
+/// Whether `line` is the row of an update that runs now, or that ended while
+/// nobody looked.
 fn shows_run(line: &Row) -> bool {
     matches!(line.action, Some((_, Action::ShowUpdate)))
 }
@@ -483,7 +494,7 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
             .key(piece_key(pane, part, i))
         })
         .collect();
-    let switch = (part == Part::Catalog && (s.live.is_some() || discovered_updates(s).is_some()))
+    let switch = (part == Part::Catalog && (s.live.is_some() || drawn_updates(s).is_some()))
         .then(|| automatic::card(s, pane));
     let caption = shown.caption.filter(|_| switch.is_none());
     let captioned = caption.is_some();
@@ -565,6 +576,8 @@ fn card_row(
         - 1.;
     let key = row_key(pane, part, &line);
     let drawn = Drawn::Row(part, line.clone());
+    // The rows of a part have the same button, so each says what it is for.
+    let about = line.title.clone().unwrap_or_else(|| line.detail.clone());
     let mut detail = line.detail;
     if let Some(reason) = reason {
         detail.push_str("  ·  ");
@@ -579,24 +592,29 @@ fn card_row(
                 .min_w(0.)
                 .wrap_anywhere()
         }))
-        .child(
+        .children((!detail.is_empty()).then(|| {
             styled(detail, UPDATES_DETAIL, p.ink_3)
                 .min_w(0.)
-                .wrap_anywhere(),
-        );
+                .wrap_anywhere()
+        }));
     let control = line.action.map(|(label, action)| {
         if let Action::ReviewUpdate { package, from, to } = &action
-            && (s.live.is_some() || discovered_updates(s).is_some())
+            && (s.live.is_some() || drawn_updates(s).is_some())
         {
             // A live review must name one whole offer from the read that
-            // drew this row. The same words can survive a reconnection.
-            let Some(stamp) = discovered_updates(s).map(|offers| offers.stamp().clone()) else {
-                return action::button(p, label, Weight::Plain, Size::Compact, false).key(key);
+            // drew this row. The same words can survive a reconnection. The
+            // button stands as it did while the offers are read again, and
+            // a press then opens nothing.
+            let Some(stamp) = drawn_updates(s).map(|offers| offers.stamp().clone()) else {
+                return action::button(p, label, Weight::Plain, Size::Compact, false)
+                    .key(key)
+                    .label(spoken::about_text(label, &about));
             };
             let container = review::offer_row(&stamp, package);
             let (package, from, to) = (package.clone(), from.clone(), to.clone());
-            let control =
-                action::button(p, label, Weight::Plain, Size::Compact, true).key(key.clone());
+            let control = action::button(p, label, Weight::Plain, Size::Compact, true)
+                .key(key.clone())
+                .label(spoken::about_text(label, &about));
             return container.child(crate::ui::pressable(
                 control,
                 move |s: &mut App, tx: &mut Tx| {
@@ -617,7 +635,7 @@ fn card_row(
                 },
             ));
         }
-        button(s, label, action, key, drawn)
+        button(s, label, action, key, drawn).label(spoken::about_text(label, &about))
     });
     let top = part.text_top(facts) - top_edge;
     let content = if width < NARROW {
@@ -650,7 +668,7 @@ fn all_button(s: &App, pane: u64, words: &'static str, action: Action) -> El {
     let p = &s.palette;
     let key = all_key(pane);
     let drawn = Drawn::All(action.clone());
-    let live = s.live.is_some() || discovered_updates(s).is_some();
+    let live = s.live.is_some() || drawn_updates(s).is_some();
     let packages: Option<Vec<PackageUpdate>> = match &action {
         Action::UpdateAll(packages) if live => Some(packages.clone()),
         _ => None,
@@ -658,7 +676,7 @@ fn all_button(s: &App, pane: u64, words: &'static str, action: Action) -> El {
     let Some(packages) = packages else {
         return button(s, words, action, key, drawn);
     };
-    let Some(stamp) = discovered_updates(s).map(|offers| offers.stamp().clone()) else {
+    let Some(stamp) = drawn_updates(s).map(|offers| offers.stamp().clone()) else {
         return action::button(p, words, Weight::Plain, Size::Compact, false).key(key);
     };
     // As beside each row, a press begun before a new read never lands on

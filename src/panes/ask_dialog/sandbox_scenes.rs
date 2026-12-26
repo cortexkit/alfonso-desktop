@@ -16,6 +16,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("sandbox-approval-not-here", |s| show(s, Picture::NotHere)),
     ("sandbox-approval-long", |s| show(s, Picture::Long)),
+    ("sandbox-approval-30-lines", |s| {
+        show(s, Picture::ThirtyLines)
+    }),
     ("sandbox-always-rest", |s| show(s, Picture::AlwaysRest)),
     ("sandbox-always-worktrees", |s| {
         show(s, Picture::AlwaysWorktrees)
@@ -38,6 +41,8 @@ enum Picture {
     Lookalike,
     NotHere,
     Long,
+    /// A command of more lines than the card has room for.
+    ThirtyLines,
     /// The card with its third answer, "Always allow these programs for
     /// this project", for a project without other worktrees.
     AlwaysRest,
@@ -68,6 +73,45 @@ pub(crate) fn vector(now: i64, lookalike: bool) -> Value {
     }
     record
 }
+
+/// The same card as [`vector`], for a command of 30 lines.
+pub(crate) fn thirty_lines(now: i64) -> Value {
+    let mut record = vector(now, false);
+    record["sandboxEscape"]["command"] = json!(THIRTY_LINES);
+    record
+}
+
+const THIRTY_LINES: &str = "\
+set -euo pipefail
+export ORCHARD_SEASON=autumn
+export ORCHARD_REPORTS=/example/orchard/reports
+mkdir -p \"$ORCHARD_REPORTS\"
+
+for garden in north south east west; do
+  echo \"Counting the $garden garden\"
+  orchard count --garden \"$garden\" --season \"$ORCHARD_SEASON\" \\
+    --out \"$ORCHARD_REPORTS/$garden.json\"
+done
+
+orchard check \"$ORCHARD_REPORTS\" --strict
+orchard merge \"$ORCHARD_REPORTS\" --out \"$ORCHARD_REPORTS/all.json\"
+
+if [ -f \"$ORCHARD_REPORTS/missing.txt\" ]; then
+  echo \"Some trees were not counted:\"
+  cat \"$ORCHARD_REPORTS/missing.txt\"
+fi
+
+git -C /example/orchard add reports
+git -C /example/orchard commit -m \"Count the $ORCHARD_SEASON trees\"
+git -C /example/orchard pull --rebase
+git -C /example/orchard push origin main
+
+orchard publish \"$ORCHARD_REPORTS/all.json\" --to garden-club
+orchard notify --group helpers --message \"The count is in.\"
+
+rm -rf /example/orchard/reports/drafts
+rm -rf /example/orchard/reports/archive
+echo \"Done.\"";
 
 /// The same card as [`vector`], served with its third answer from the
 /// `always.json` sample: its option and the programs it allows in the
@@ -114,6 +158,7 @@ fn show(s: &mut App, picture: Picture) {
         | Picture::AlwaysTicked
         | Picture::AlwaysChecking
         | Picture::AlwaysLongNames => always_vector(s.model.now, true),
+        Picture::ThirtyLines => thirty_lines(s.model.now),
         _ => vector(s.model.now, matches!(picture, Picture::Lookalike)),
     };
     if matches!(picture, Picture::AlwaysLong) {

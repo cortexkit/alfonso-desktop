@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Row, RowRejection};
-use crate::wire::head_model::Selection;
 
 #[derive(Debug, Default)]
 pub(super) struct Rows(BTreeMap<String, Entry>);
@@ -34,6 +33,8 @@ pub(super) enum Source {
     Page { epoch: u64 },
     /// The receipt of the open that created the session.
     OpenReceipt,
+    /// The answer to a change of the session's model.
+    ModelReceipt,
 }
 
 impl Entry {
@@ -86,6 +87,9 @@ impl Rows {
                 known.display_issued = issued;
                 known.row.title = row.title;
                 known.row.computer.name = row.computer.name;
+                known.row.model = row.model;
+                known.row.activity = row.activity;
+                known.row.last_activity_at_ms = row.last_activity_at_ms;
             }
         } else if !entry.retired {
             entry.known = Some(Known {
@@ -106,6 +110,15 @@ impl Rows {
             known.accepted = Some(epoch);
         }
         Ok(())
+    }
+
+    /// Whether something asked for after `issued` said what this live row
+    /// shows now.
+    pub(super) fn shown_since(&self, id: &str, issued: u64) -> bool {
+        self.0
+            .get(id)
+            .and_then(Entry::live)
+            .is_some_and(|known| known.display_issued > issued)
     }
 
     /// Whether a list page of the watch `epoch` accepted this live row, with
@@ -186,6 +199,8 @@ fn same_chat(a: &Row, b: &Row) -> bool {
     a.session == b.session && a.harness == b.harness
 }
 
+/// Whether two rows with one ID agree on everything about a session that
+/// never changes. Its model isn't among that: the person may change it.
 fn same_evidence(a: &Row, b: &Row) -> bool {
     a.session == b.session
         && a.runner == b.runner
@@ -193,14 +208,9 @@ fn same_evidence(a: &Row, b: &Row) -> bool {
         && a.project_id == b.project_id
         && a.folder == b.folder
         && a.own_folder == b.own_folder
-        && same_model(&a.model, &b.model)
         && a.open_request_key == b.open_request_key
         && a.created_at_ms == b.created_at_ms
         && a.persona == b.persona
         && a.persona_version == b.persona_version
         && a.persona_incarnation == b.persona_incarnation
-}
-
-pub(in super::super) fn same_model(a: &Selection, b: &Selection) -> bool {
-    a.provider == b.provider && a.model == b.model && a.variant == b.variant && a.tier() == b.tier()
 }

@@ -1272,7 +1272,7 @@ fn the_review_says_what_applying_does_and_promises_no_question_it_cant_know_of()
     };
     assert_eq!(
         note(&on, FoldersInternet, &[NOTES]),
-        "This computer will ask you to confirm. The server will then restart with internet access on."
+        "This computer asks you to verify it\u{2019}s you. The server will then restart with internet access on."
     );
     assert_eq!(
         note(&off, FoldersInternet, &[NOTES]),
@@ -1280,11 +1280,11 @@ fn the_review_says_what_applying_does_and_promises_no_question_it_cant_know_of()
     );
     assert_eq!(
         note(&on, Full, &[]),
-        "This computer will ask you to confirm. The server will then restart without a sandbox."
+        "This computer asks you to verify it\u{2019}s you. The server will then restart without a sandbox."
     );
     assert_eq!(
         note(&on, FoldersInternet, &[NOTES, "/srv/shared"]),
-        "This computer will ask you to confirm. The server will then restart with the new sandbox."
+        "This computer asks you to verify it\u{2019}s you. The server will then restart with the new sandbox."
     );
     let mut online = Held::new(&online_entry());
     for stamped in [true, false] {
@@ -2026,4 +2026,38 @@ fn neither_button_beside_a_failed_start_changes_the_sandbox() {
     );
     assert!(!sides.held("notes"));
     assert_eq!(sides.review().err(), Some(Blocked::WorkingFolderOutside));
+}
+
+#[test]
+fn a_plan_that_says_nothing_to_approve_or_leaves_a_part_out_is_not_applied() {
+    let mut control = opened(FoldersOffline, &[NOTES]);
+    pick(&mut control, FoldersInternet, &[NOTES]);
+    let control_press = press(&mut control);
+    let control_plan = internet_plan(FoldersOffline, FoldersInternet, &json!({}));
+    assert_eq!(
+        applies(&control.planned(control_press, Planned::Plans(vec![control_plan]))),
+        1
+    );
+
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut sides = opened(FoldersOffline, &[NOTES]);
+        pick(&mut sides, FoldersInternet, &[NOTES]);
+        let number = press(&mut sides);
+        let mut plan = internet_plan(FoldersOffline, FoldersInternet, &json!({}));
+        if kind == "nothing_to_approve" {
+            plan.nothing_to_approve = true;
+        } else {
+            plan.waiting_modules = vec![crate::wire::settings::WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: "Chat Views is off, so its changed settings wait until it runs again."
+                    .into(),
+            }]
+            .into();
+        }
+        let requests = sides.planned(number, Planned::Plans(vec![plan]));
+        assert_eq!(applies(&requests), 0, "{kind}: {requests:?}");
+        assert_eq!(requests, [Request::Discard(DIGEST.into())], "{kind}");
+        assert_eq!(sides.said(), Some(&Said::Mismatch), "{kind}");
+    }
 }

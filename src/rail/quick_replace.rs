@@ -251,7 +251,7 @@ fn make(p: &Palette, sheet: &Sheet, place: &str) -> Option<El> {
 
 /// One way to make a persona: its icon and words on a line of its own.
 fn way(p: &Palette, key: &'static str, glyph: &'static rune::Icon, words: &str, on: bool) -> El {
-    let ink = if on { p.ink } else { p.ink_4 };
+    let ink = if on { p.ink } else { p.faint_words() };
     row()
         .key(key)
         .role("button")

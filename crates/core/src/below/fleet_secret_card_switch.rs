@@ -147,14 +147,14 @@ fn every_other_recorded_card_is_answered_the_same_either_way() {
             }
         }
     }
+    // These sets also contain cards of kinds this app no longer asks for, so
+    // the check above covers only the kinds still on its answer list.
     for kind in [
-        "broker_action",
         "config_plan",
         "consent",
         "flow_decision",
         "flow_install",
         "grant",
-        "manifest_binding",
         "package",
         "sandbox_escape",
         "secret_use",

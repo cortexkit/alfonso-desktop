@@ -25,13 +25,7 @@ impl<'a> Request<'a> {
         }
         let input = serde_json::from_str(call.raw.input.value.as_deref()?).ok()?;
         let text = call.raw.output.value.as_deref();
-        let ended = outcome(call.part).or_else(|| {
-            text.is_none().then_some(Outcome {
-                label: "Running".into(),
-                tone: Tone::Muted,
-                running: true,
-            })
-        });
+        let ended = outcome(call.part, call.runs);
         Some(Self {
             input,
             text,

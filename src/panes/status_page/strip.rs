@@ -33,6 +33,32 @@ pub(super) struct Line {
     pub(super) fix: Option<Fix>,
 }
 
+/// The strip's buttons for the same `lines`, `hints` and `paid_choice` as
+/// [`draw`] takes, in the order it draws them.
+pub(super) fn stops(
+    lines: &[Line],
+    hints: &[Hint],
+    paid_choice: Option<&PaidChoice>,
+) -> Vec<String> {
+    let decide = paid_choice.filter(|entry| entry.can_decide());
+    let mut keys: Vec<String> = decide.map(|_| DECIDE.to_owned()).into_iter().collect();
+    for hint in hints {
+        keys.extend([set_up_key(hint.feature), close_key(hint.feature)]);
+    }
+    for Line {
+        id, command, fix, ..
+    } in lines
+    {
+        if fix.is_some() {
+            keys.push(fix_key(id));
+        } else if command.is_some() {
+            keys.push(copy_key(id));
+        }
+        keys.push(details_key(id));
+    }
+    keys
+}
+
 /// Storage has no module to open or command to run. Keep it in the same
 /// list without offering to open the folder that holds the person's data.
 pub(super) fn draw(
@@ -280,7 +306,7 @@ fn copy_button(id: &str, name: &str, command: String, p: &Palette) -> El {
             Some(&icons::COPY),
             true,
         )
-        .key(format!("status-copy-{id}"))
+        .key(copy_key(id))
         .label(format!("{words} for {name}")),
         move |s: &mut App, tx| crate::panes::document::copy_text(s, command.clone(), tx),
     )
@@ -312,6 +338,14 @@ fn fix_button(id: &str, name: &str, fix: Fix, p: &Palette) -> El {
     )
 }
 
+fn copy_key(id: &str) -> String {
+    format!("status-copy-{id}")
+}
+
+fn details_key(id: &str) -> String {
+    format!("status-details-{id}")
+}
+
 /// The key of the fix's button on module `id`'s line, which its press is
 /// recorded under.
 pub(super) fn fix_key(id: &str) -> String {
@@ -322,7 +356,7 @@ fn details_button(id: String, name: &str, window: WindowId, pane: u64, p: &Palet
     let words = "Details";
     pressable(
         action::pointer_focus(p, words, Weight::Plain, Size::Compact, None, true)
-            .key(format!("status-details-{id}"))
+            .key(details_key(&id))
             .label(format!("{words} of {name}")),
         move |s: &mut App, tx| {
             reach(s, window, pane, &id, super::now(tx), tx);

@@ -64,6 +64,7 @@ fn permissions_installed_module_provider_and_approvals_lists_agree() {
         alfonso: None,
         names: &names,
         computers: None,
+        called: &Default::default(),
         connections: Connections::default(),
         computer: None,
         zone: Zone::Utc,
@@ -167,4 +168,42 @@ fn permissions_installed_module_labels_never_supply_builtin_identity() {
         id: "prefrontal".into(),
         label: Some("Approvals".into())
     }));
+}
+
+/// A module that was allowed and runs can still be missing from the chats. Its
+/// row says so in the provider's words, and no other row does.
+#[test]
+fn an_allowed_module_that_does_not_work_says_why() {
+    let list = read(include_str!(
+        "../../../../../fixtures/module-hooks-permission-v1/permissions-list-problem.json"
+    ));
+    let rows = &list["reply"]["result"]["grants"];
+    let said: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| permissions::grant(row).unwrap().problem)
+        .collect();
+    let words = rows[0]["problem"]["text"].as_str().unwrap();
+    assert_eq!(said, [Some(words.to_owned()), None]);
+    // A reason this app has no words for is no reason to guess any.
+    let mut wordless = rows[0].clone();
+    wordless["problem"].as_object_mut().unwrap().remove("text");
+    assert_eq!(permissions::grant(&wordless).unwrap().problem, None);
+}
+
+/// A "Don't allow" can stop a permission without being in the list itself. The
+/// row then says that it has no effect, as it says any other trouble.
+#[test]
+fn a_permission_stopped_by_a_rule_that_is_not_listed_says_so() {
+    let list = read(include_str!(
+        "../../../../../fixtures/permissions-sign-v1.5/list.json"
+    ));
+    let rows = &list["with_the_feature"]["reply"]["modules"][0]["grants"];
+    let stopped = permissions::grant(&rows[1]).unwrap();
+    assert_eq!(
+        stopped.problem.as_deref(),
+        Some("Has no effect now: a \"Don't allow\" stops it.")
+    );
+    assert_eq!(permissions::grant(&rows[0]).unwrap().problem, None);
 }

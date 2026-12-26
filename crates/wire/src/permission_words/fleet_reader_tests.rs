@@ -144,9 +144,9 @@ fn each_recorded_switch_permission_decodes_and_shows_its_row() {
             "{at}: {words:?}"
         );
         assert!(
-            row.resource.value.contains("x.test"),
+            row.resource.as_ref().unwrap().value.contains("x.test"),
             "{at}: {}",
-            row.resource.value
+            row.resource.as_ref().unwrap().value
         );
         let id = decoded(grant["record_b64url"].as_str().unwrap())["id"].clone();
         assert!(!ids.contains(&id), "{at}: three separate permissions");
@@ -211,9 +211,9 @@ fn a_recorded_flow_grant_row_names_its_key_method_and_destination() {
         assert_eq!(row.subject_kind, kind, "{case}");
         assert!(row.heading.contains(named), "{case}: {}", row.heading);
         assert!(
-            row.resource.value.contains(host),
+            row.resource.as_ref().unwrap().value.contains(host),
             "{case}: {}",
-            row.resource.value
+            row.resource.as_ref().unwrap().value
         );
         assert_eq!(methods(row), ["GET"], "{case}");
     }

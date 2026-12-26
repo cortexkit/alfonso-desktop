@@ -21,9 +21,8 @@ fn key() -> Key {
 }
 
 /// Each `say` item of a page, with the id of the message that sends it.
-fn say_items(page: &transcript::Page) -> Vec<(String, SayMedia)> {
-    page.messages
-        .iter()
+fn say_items(page: &[transcript::Message]) -> Vec<(String, SayMedia)> {
+    page.iter()
         .flat_map(|message| {
             message.parts.iter().filter_map(move |part| match part {
                 Part::Message(said) => Some((message.message_id.clone(), said.media.clone())),
@@ -49,7 +48,7 @@ fn facts(codec: &str) -> VideoFacts {
 
 #[test]
 fn a_say_page_gives_facts_only_on_the_videos_occipital_read() {
-    let page = transcript::page(recording!("01-newest-page.json")).unwrap();
+    let page = transcript::page_messages(recording!("01-newest-page.json"));
     let items: Vec<_> = say_items(&page)
         .into_iter()
         .map(|(message, item)| {
@@ -230,7 +229,9 @@ fn an_unreadable_video_on_a_say_file_is_logged_and_left_off() {
     body["result"]["messages"][1]["parts"][0]["media"][0]["video"] = json!({"width": "wide"});
     let mut page = None;
     let lines = crate::log::capture(|| {
-        page = Some(transcript::page(&serde_json::to_vec(&body).unwrap()).unwrap());
+        page = Some(transcript::page_messages(
+            &serde_json::to_vec(&body).unwrap(),
+        ));
     });
     let items = say_items(&page.unwrap());
     assert_eq!(items.len(), 4, "every item still shows");

@@ -17,8 +17,9 @@
 //! the same way: the values typed are erased, and the vault forgets what
 //! was reviewed or started from it
 //! ([`alfonso_core::sign_ins::state::State::invalidate_personal_opening`]),
-//! sending nothing. A sign-in that went to the browser is then left to
-//! expire.
+//! sending nothing. The vault's session is then left to expire. Only a
+//! sign-in whose page the person opened goes on without its review, in
+//! Sign-ins & keys, unless they pressed Back or Cancel ([`let_go`]).
 
 use alfonso_core::connect::{self, Need};
 use alfonso_core::gate::Press;
@@ -192,7 +193,7 @@ pub(in crate::panes::sign_ins) fn open_for(
 ) -> Option<u64> {
     let (review, assessment) = review(s, window)?;
     let vault = &s.panes.sign_ins.vault;
-    if need.resource.is_some() || vault.unrecognised() || vault.panel().is_some() {
+    if need.resource.is_some() || vault.unrecognised() || vault.sign_in_open() {
         return None;
     }
     let entry = entry(s, &need.provider)?;
@@ -226,6 +227,36 @@ pub(in crate::panes::sign_ins) fn drop_setup(state: &mut super::State) {
     }
 }
 
+/// The review the step stood in is gone: a sign-in in the browser goes on
+/// without the step, and anything else ends with it.
+fn let_go(state: &mut super::State) {
+    let goes_on = state
+        .card_setup
+        .as_ref()
+        .and_then(|setup| started_panel(state, setup))
+        .is_some_and(Panel::in_browser);
+    if goes_on {
+        state.card_setup = None;
+    } else {
+        drop_setup(state);
+    }
+}
+
+/// The page a sign-in was begun on, or the window `gone`, is left while the
+/// vault stays open: the step goes with its window. One in another window
+/// stays while its card does (`stays`), with what was typed in it, and so
+/// does one whose sign-in runs there.
+pub(super) fn step_away(state: &mut super::State, gone: Option<WindowId>, stays: bool) {
+    let Some(setup) = &state.card_setup else {
+        return;
+    };
+    if Some(setup.window) == gone {
+        let_go(state);
+    } else if !stays && started_panel(state, setup).is_none() {
+        drop_setup(state);
+    }
+}
+
 /// Lets the step go when the dialog over `window` leaves: closed, or
 /// replaced by another, even another review of the same plugin.
 pub(crate) fn left(s: &mut App, window: WindowId) {
@@ -234,7 +265,7 @@ pub(crate) fn left(s: &mut App, window: WindowId) {
         .as_ref()
         .is_some_and(|setup| setup.window == window)
     {
-        drop_setup(&mut s.panes.sign_ins);
+        let_go(&mut s.panes.sign_ins);
     }
 }
 
@@ -260,7 +291,7 @@ pub(super) fn update(s: &mut App) -> bool {
     };
     let finished = setup.started && started_panel(state, setup).is_none();
     if finished || !current(s, setup) {
-        drop_setup(&mut s.panes.sign_ins);
+        let_go(&mut s.panes.sign_ins);
         return true;
     }
     false
@@ -468,7 +499,7 @@ fn press(s: &mut App, drawn: Bound, tx: &mut Tx) {
     let state = &mut *s.panes.sign_ins;
     // What can be told before the values leave their fields is told here,
     // so the person doesn't type them again; the press checks it again.
-    let review = if state.vault.panel().is_some() {
+    let review = if state.vault.sign_in_open() {
         Err(ReviewRefusal::PanelOpen)
     } else if state.vault.personal_start_pending() {
         Err(ReviewRefusal::StartOutstanding)

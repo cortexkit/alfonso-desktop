@@ -1,5 +1,7 @@
 //! The pages, words and keyboard picks of Settings, without a window.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use crate::panes::settings::state::SettingsState;
@@ -401,6 +403,17 @@ pub const SETUP_ROWS: [(&str, &str, &str); 2] = [
         "Run setup…",
     ),
 ];
+/// The Setup page's list of what an earlier setup left undone.
+pub const UNFINISHED: &str = "Not finished yet";
+/// The list's button, which runs setup again for what it can take up.
+pub const FINISH_SETUP: &str = "Finish setup…";
+
+/// Whether another run of setup takes up any of `rows`. The person does the
+/// others elsewhere, as their own words say.
+pub fn setup_finishes(rows: &[crate::stack::Unfinished]) -> bool {
+    rows.iter().any(|row| row.in_setup)
+}
+
 /// Which setup each of [`SETUP_ROWS`] starts.
 pub const SETUP_ENTRIES: [crate::setup::inputs::Entry; 2] = [
     crate::setup::inputs::Entry::Choose,
@@ -543,12 +556,12 @@ pub fn module_command(row: &ModuleRow, names: &ModuleNames) -> String {
 }
 
 /// Settings' own pages with a row of their own in the command list, in the
-/// order of the list down the left: every one but Appearance, which the row
-/// that opens Settings leads to, and Spending, which is a link to Budgets.
+/// order of the list down the left: every one but Spending, which is a link to
+/// Budgets.
 pub fn own_commands(own: Listed) -> Vec<(Page, String)> {
     navigation_from(Vec::new(), true, own)
         .into_iter()
-        .filter(|item| !matches!(item.page, Page::Appearance | Page::Spending))
+        .filter(|item| item.page != Page::Spending)
         .map(|item| (item.page, item.label))
         .collect()
 }
@@ -556,7 +569,15 @@ pub fn own_commands(own: Listed) -> Vec<(Page, String)> {
 /// Other words a person may type for `page` in the command list.
 pub fn command_aliases(page: &Page) -> Option<&'static str> {
     match page {
+        Page::Appearance => Some("theme, light, warm, accent, color, app icon, microphone"),
+        Page::Setup => Some("install parts, repair, set up again"),
+        Page::ComputerPermissions => {
+            Some("macos, accessibility, screen recording, full disk access, calendar, contacts")
+        }
+        Page::Updates => Some("new version, upgrade"),
         Page::Safety => Some("open, balanced, careful, locked"),
+        Page::Approval => Some("protect settings, lock, approve changes, settings approval"),
+        Page::Licenses => Some("open source"),
         _ => None,
     }
 }
@@ -581,9 +602,36 @@ pub const SETTING_GONE: &str = "This setting is no longer available.";
 pub const MODULE_NOT_MANAGED: &str = "No settings are available here.";
 /// What the page of a module that declares an empty schema says: the module
 /// is on CortexKit's settings but has nothing a person sets.
-pub const MODULE_NO_SETTINGS: &str = "This module has no settings.";
+pub const MODULE_NO_SETTINGS: &str = crate::wire::settings::NO_DESCRIPTION;
 /// What a module's page says while waiting for its settings.
 pub const MODULE_READING: &str = "Reading its settings\u{2026}";
+
+/// What stands on a module's page while there is no description of its
+/// settings to build it from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undescribed<'a> {
+    /// It has no settings.
+    NoSettings,
+    /// The description couldn't be read, for this reason. It may be later.
+    Unread(Cow<'a, str>),
+}
+
+/// What the kept reason `why` for a description that couldn't be read comes to
+/// on the page of the module called `title`. CortexKit's service gives one
+/// refusal for a module that isn't running and for one without settings;
+/// whether the module `runs`, as the modules were listed last, tells them
+/// apart.
+pub fn undescribed<'a>(why: &'a str, runs: Option<bool>, title: &str) -> Undescribed<'a> {
+    if why != MODULE_NO_SETTINGS {
+        return Undescribed::Unread(why.into());
+    }
+    match runs {
+        Some(true) => Undescribed::NoSettings,
+        Some(false) => Undescribed::Unread(crate::wire::stopped(title).into()),
+        None => Undescribed::Unread(format!("{title} couldn\u{2019}t give its settings.").into()),
+    }
+}
+
 /// The heading above refused projects below the settings.
 pub const REFUSED_HEADING: &str = "Refused project settings";
 /// The label of the button for managing Magic Context settings elsewhere.
@@ -828,36 +876,6 @@ pub fn status_words(row: &ModuleRow, refused_projects: usize) -> Option<String> 
         // module's page says the reason.
         Status::Other(_) if row.status_reason.is_some() => "Needs attention".into(),
         Status::Other(raw) => raw.clone(),
-    })
-}
-
-/// How many settings a module's pages show, one per row: "14 settings",
-/// "1 setting", or "No settings" for a module that declares none.
-pub fn setting_count(schema: &Schema) -> String {
-    let count: usize = form_sections(&schema.fields)
-        .iter()
-        .map(|section| forms::page_rows(&section.fields).len())
-        .sum();
-    match count {
-        0 => "No settings".into(),
-        1 => "1 setting".into(),
-        n => format!("{n} settings"),
-    }
-}
-
-/// What the end of a module's row on the All modules page says: its state
-/// when that needs the person, else how many settings it has, or a dash
-/// while its settings haven't been read.
-pub fn module_summary(state: &SettingsState, row: &ModuleRow) -> String {
-    let refused = state
-        .modules
-        .as_ref()
-        .and_then(|modules| modules.as_ref().ok())
-        .map_or(0, |modules| {
-            modules.refused_projects(&row.module_id).count()
-        });
-    status_words(row, refused).unwrap_or_else(|| {
-        read_schema(state, &row.module_id).map_or_else(|| ABSENT.into(), setting_count)
     })
 }
 

@@ -1,26 +1,18 @@
-use std::{path::Path, time::Instant};
-
-use alfonso_core::wire::{
-    ask_calls::Standing,
-    notices,
-    transcript::{Readable, Transcripts, Update, page},
-    wake,
-};
+use alfonso_chat::list::sample::Sample;
+use alfonso_chat::rows::steps::Thing;
+use alfonso_core::clock::Zone;
 use rune::Runtime;
 
 use super::{settle, window_of};
 use crate::{
-    chat::{items::Item, levels::Level, live, pane::Made},
+    chat::{items::Item, levels::Level, scenes::reply},
     state::App,
 };
 
 fn sample(name: &str) -> Vec<u8> {
-    std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/phone-reader-wake-notice-record-v2")
-            .join(format!("{name}.json")),
-    )
-    .unwrap()
+    let folder = "fixtures/phone-reader-wake-notice-record-v2";
+    let path = format!("{}/{folder}/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(path).unwrap()
 }
 
 fn tool_result(collapse: bool, second: bool) -> Runtime<App> {
@@ -67,17 +59,10 @@ fn tool_result(collapse: bool, second: bool) -> Runtime<App> {
         view.kind_mut(Kind::Rides).collapse = collapse;
         s.chat_levels.set(Level::Everything, view);
         s.chat_pick(tx.window_key(), &agent, Level::Everything);
-        s.chats.get_mut(&agent).unwrap().replace(
-            vec![work],
-            false,
-            String::new(),
-            Made {
-                mark: 992,
-                messages: 1,
-                simple_reads: 0,
-                says: false,
-            },
-        );
+        s.chats
+            .get_mut(&agent)
+            .unwrap()
+            .replace(vec![work], false, String::new());
         tx.focus(crate::holder::pane_key(2), false);
     });
     settle(&mut rt, 8);
@@ -147,43 +132,20 @@ struct Shown {
 /// arrivals in the order they are drawn.
 fn pointed_wake_window() -> (Runtime<App>, Vec<Shown>) {
     let key = ("opencode2".into(), "ses_aft_notice_samples".into());
-    let now = Instant::now();
-    let mut chats = Transcripts::with_notice_records(true);
-    chats.apply_test(&key, Update::Readable(Readable::Ready));
-    chats.apply_test(&key, Update::Page(page(&sample("01-page")).unwrap()));
-    let asked = chats.begin_wakes(&key, now).unwrap();
-    chats.apply_wakes(
-        &key,
-        &asked,
-        wake::decode_records(&sample("02-wake-records")).map_err(wake::ReadError::Failed),
-        now,
-    );
-    let calls = ["ck_one".into()];
-    chats.begin_notices(&key, &calls);
-    chats.apply_notices(&key, &calls, notices::decode(&sample("04-notices-riding")));
-    let chat = chats.of(&key).unwrap();
-    let held = live::Held {
-        zone: alfonso_core::clock::Zone::Utc,
-        // The newest message's day is today, as when the chat was recorded.
-        now: chat
-            .messages
-            .iter()
-            .filter_map(|message| message.created_at_ms)
-            .max()
-            .unwrap_or(0),
-        messages: &chat.messages,
-        wakes: &chat.wakes,
-        notice_records: &chat.notice_records,
-        rode: &chat.notices,
-        writing: &[],
-        standing: &|_, _| (Standing::Checking, None),
-        recipient: &|_, _| None,
-        live: false,
-    };
-    let items = live::items(&held, "Fonso", &|_| None);
-    let arrivals = items.iter().filter_map(|item| match item {
-        Item::Arrivals(arrivals) => Some(arrivals),
-        _ => None,
+    let page = reply(&sample("01-page"));
+    let mut chat = Sample::of_page(&page);
+    let _ = chat.knows(&reply(&sample("02-wake-records")));
+    let _ = chat.knows(&reply(&sample("04-notices-riding")));
+    // The newest message's day is today, as when the chat was recorded.
+    let times = page["messages"].as_array().into_iter().flatten();
+    let now = times.filter_map(|m| m["createdAtMs"].as_i64()).max();
+    let things = chat.things_at(now.unwrap_or(0), Zone::Utc);
+    let arrivals = things.iter().filter_map(|thing| match thing {
+        Thing::Item(item) => match &**item {
+            Item::Arrivals(arrivals) => Some(arrivals),
+            _ => None,
+        },
+        Thing::Entry(_) => None,
     });
     let rows = arrivals
         .flat_map(|block| &block.rows)
@@ -200,18 +162,9 @@ fn pointed_wake_window() -> (Runtime<App>, Vec<Shown>) {
     rt.update(move |s, tx| {
         let agent = crate::rail::order(&s.model, None)[0].id.clone();
         s.show_alone(agent.clone());
+        crate::chat::served::lives_in(s, &agent, &key);
+        s.data.hold_chat_list(&key, &chat);
         s.chat_pick(tx.window_key(), &agent, Level::Everything);
-        s.chats.get_mut(&agent).unwrap().replace(
-            items,
-            false,
-            String::new(),
-            Made {
-                mark: 991,
-                messages: 7,
-                simple_reads: 0,
-                says: false,
-            },
-        );
         tx.focus(crate::holder::pane_key(2), false);
     });
     settle(&mut rt, 4);
@@ -267,17 +220,4 @@ fn a_watch_that_matched_is_not_drawn_as_a_command_that_ended() {
     // A command that finished still says so.
     assert_eq!(rows[1].subject.as_deref(), Some("Ended"));
     assert_eq!(rows[1].words, "Upload TestFlight 428 \u{b7} 22 m 00 s");
-}
-
-#[test]
-#[ignore = "writes a PNG and needs an off-screen GPU"]
-fn capture_pointed_wake_chat() {
-    use rune::render::write_png;
-
-    let path =
-        std::path::PathBuf::from(std::env::var_os("WAKE_CAPTURE").expect("set WAKE_CAPTURE"));
-    let (mut rt, _) = pointed_wake_window();
-    let (width, height) = (1250, 1000);
-    let pixels = super::gpu::Pictures::sized(width, height).capture(&mut rt);
-    write_png(&path, width, height, &pixels).unwrap();
 }

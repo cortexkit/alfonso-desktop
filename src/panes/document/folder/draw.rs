@@ -45,7 +45,7 @@ pub(in crate::panes::document) fn frame(
     let width = s.documents.layout.width_for(rules::WIDTH, wide);
     crate::panes::document::draw_width(s, width);
     let path = folder.model.path();
-    let title = rules::name(path);
+    let title = super::super::draw::as_it_is(rules::name(path));
     let shown_path = rules::shown_path(
         path,
         s.documents
@@ -54,12 +54,15 @@ pub(in crate::panes::document) fn frame(
             .and_then(std::path::Path::to_str),
     );
     let columns = folder.model.columns(width);
-    let mut head = Head::new(s, title).key_title("folder-name");
+    let mut head = Head::new(s, title.clone()).key_title("folder-name");
     head.tile = Some(head_tile(&icons::FOLDER, p.sheet_3, p.ink_2));
     head.fill = Some(p.sheet);
     head.subtitle_content = Some(
         frame_text(
-            rules::detail(&shown_path, folder.model.listing()),
+            rules::detail(
+                &super::super::draw::as_it_is(&shown_path),
+                folder.model.listing(),
+            ),
             12.,
             16.,
             REGULAR,
@@ -147,7 +150,7 @@ pub(in crate::panes::document) fn frame(
     }
     Frame {
         width,
-        label: title.into(),
+        label: title,
         ground: Ground::Flat(p.sheet),
         focus_surface: true,
         scroll: false,
@@ -279,12 +282,13 @@ fn entry(s: &InWindow, at: usize) -> El {
     let directory = entry.kind == Kind::Folder;
     let picked = folder.model.cursor() == Some(at);
     let size = rules::entry_size(entry);
+    let name = super::super::draw::as_it_is(&entry.name);
     let label = if directory {
-        format!("{}, folder", entry.name)
+        format!("{name}, folder")
     } else if let Some(size) = &size {
-        format!("{}, {size}", entry.name)
+        format!("{name}, {size}")
     } else {
-        entry.name.clone()
+        name.clone()
     };
     let mut line = row()
         .key(format!("folder-row-{at}"))
@@ -316,7 +320,7 @@ fn entry(s: &InWindow, at: usize) -> El {
             .a11y_hidden(),
         )
         .child(
-            frame_text(&entry.name, 13., 18., REGULAR, p.ink)
+            frame_text(name, 13., 18., REGULAR, p.ink)
                 .grow(1.)
                 .min_w(0.)
                 .shrink()
@@ -374,12 +378,18 @@ fn preview(
                 .border_layout()
                 .child(icon(&icons::FILE_TEXT, 16., p.ink_2).a11y_hidden())
                 .child(
-                    frame_text(&view.title, 13., 18., MEDIUM, p.ink)
-                        .key("folder-picked-name")
-                        .grow(1.)
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
+                    frame_text(
+                        super::super::draw::as_it_is(&view.title),
+                        13.,
+                        18.,
+                        MEDIUM,
+                        p.ink,
+                    )
+                    .key("folder-picked-name")
+                    .grow(1.)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
                 )
                 .child(
                     frame_text(detail, 12., 16., REGULAR, p.ink_3)

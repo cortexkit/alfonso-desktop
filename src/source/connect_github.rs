@@ -23,11 +23,12 @@ use alfonso_core::gate::Operation;
 use alfonso_core::github_relay::{self as said, Answer, Event, Line};
 use alfonso_core::setup::inputs::Ck;
 use alfonso_core::sign_ins::connect_github::run::{Again, Connection, Next};
-use alfonso_core::sign_ins::connect_github::{Action, OFFERED, State};
+use alfonso_core::sign_ins::connect_github::{Action, State};
 use alfonso_core::wire::connections::coverage::Coverage;
 use rune::{Tx, Waker};
 
 use super::ck;
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
 use crate::views::Component;
@@ -173,10 +174,6 @@ fn change<T>(s: &mut App, change: impl FnOnce(&mut Driver) -> T) -> (T, bool) {
     (result, changed)
 }
 
-pub(crate) fn offered(s: &App) -> bool {
-    OFFERED || cfg!(test) || s.run().uses_sample_data()
-}
-
 pub(crate) fn missing_sign_in() -> State {
     State::Refused {
         code: "account_login_required".into(),
@@ -184,17 +181,15 @@ pub(crate) fn missing_sign_in() -> State {
     }
 }
 
-/// Whether the app may start `ck` here: only while the connection is
-/// offered, and only for the person's own live window, never for a sample, a
-/// scene, a window a script drives, a copy started to look at a build, or
-/// the setup program.
+/// Whether the app may start `ck` here: only for the person's own live window,
+/// never for a sample, a scene, a window a script drives, a copy started to
+/// look at a build, or the setup program.
 fn may_start(s: &App) -> bool {
     #[cfg(all(test, tests_in = "source"))]
     if driver(s).script.is_some() {
         return true;
     }
-    offered(s)
-        && s.live.is_some()
+    s.live.is_some()
         && s.run()
             .read_live(|| s.run().desktop(|| ()))
             .flatten()
@@ -205,7 +200,7 @@ fn may_start(s: &App) -> bool {
 /// can only reach its action by passing the window's usual gate. Returns
 /// whether it did.
 pub(crate) fn press(s: &mut App, control: &str, action: Action, tx: &mut Tx) -> bool {
-    if !offered(s) || !Shown::peek(&s.data.github_connection).state.takes(action) {
+    if !Shown::peek(&s.data.github_connection).state.takes(action) {
         return false;
     }
     let connection = &driver(s).connection;
@@ -442,7 +437,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
-    let now = tx.clock();
+    let now = shared_clock::now(s, tx).seconds();
     match arrived {
         Arrived::Status(number, answer) => {
             if driver(s).reading != Some(number) {
@@ -591,7 +586,7 @@ fn look(s: &mut App) -> bool {
 /// A connection reported broken is asked about once more after half a
 /// minute, before a page says so.
 fn recheck(s: &mut App, tx: &mut Tx) {
-    let now = tx.clock();
+    let now = shared_clock::now(s, tx).seconds();
     let driver = quiet(s);
     let Some(at) = driver.connection.recheck_at() else {
         return;

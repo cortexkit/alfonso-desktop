@@ -142,7 +142,7 @@ fn paired_setup_distinguishes_same_key_lost_mismatch_and_failed_status() {
             |s| match case {
                 Permission::Lost => offer(s) == Some((GrantSetupAction::Again, A.into())),
                 Permission::RegisteredElsewhere => {
-                    setup(s) == Some(Setup::Status(StatusNote::Paired(case)))
+                    setup(s) == Some(Setup::Status(StatusNote::PairedKey { gone: false }))
                 }
                 _ => setup(s) == Some(Setup::CheckAgain(StatusNote::Paired(case))),
             },
@@ -267,6 +267,7 @@ fn assert_local_registration_probe(daemon: &StatusService) {
             LOCAL
                 | "server.describe"
                 | DEVICES
+                | COMPUTERS
                 | "route.open"
                 | "callosum.pairing_candidates_watch"
                 | "callosum.pairing_candidates_read"
@@ -630,7 +631,7 @@ fn local_bound_refresh_replaces_unbound_status_without_reopening_the_review() {
     assert!(daemon.operations().iter().all(|op| {
         matches!(
             op.as_str(),
-            LOCAL | ANSWER | "consent.get" | "route.open" | "server.describe" | DEVICES
+            LOCAL | ANSWER | "consent.get" | "route.open" | "server.describe" | DEVICES | COMPUTERS
         )
     }));
 }

@@ -10,7 +10,6 @@
 use alfonso_core::panes::settings::updates::UPDATE_FROM_APP;
 use alfonso_core::panes::setup::{Follow, part_in_progress};
 use alfonso_core::panes::update::{self as rules, Act, Page};
-use alfonso_core::wire::reconnect::Unlinked;
 use alfonso_core::wire::update_restart;
 use rune::{Key, KeyEvent, Mods, Tx};
 
@@ -67,10 +66,27 @@ fn shown_elsewhere(s: &App, except: Option<WindowId>) -> bool {
         })
 }
 
+/// Opens the dialog in the window pressed in, for the row about a run: over
+/// the run that is on, or over the end that nobody has seen. Nothing is
+/// started.
+pub(crate) fn open(s: &mut App, tx: &mut Tx) {
+    let read = Shown::peek(&s.data.update);
+    if read.unseen_end().is_none() {
+        return open_plan(s, tx);
+    }
+    // Refused for a reason that a newly read plan shows.
+    if let Some(note) = read.run.as_ref().and_then(rules::Run::plan_again) {
+        let run = s.run();
+        s.update_run
+            .read_plan(&mut s.data, s.live.as_ref(), run, Some(note));
+    }
+    show_over(s, s.windows.id_of(tx.window_key()));
+}
+
 /// Opens the dialog in the window pressed in: over the run that is on, or
 /// over a plan read afresh. A plan or a result another window shows is
 /// shown here too. Nothing is started.
-pub(crate) fn open(s: &mut App, tx: &mut Tx) {
+pub(crate) fn open_plan(s: &mut App, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
     show(s, which);
 }
@@ -218,17 +234,18 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     let run = s.run();
+    let shown = shown_elsewhere(s, None);
+    s.update_run.unwatched = !shown;
     let mut changed = s.update_run.take(&mut s.data, s.live.as_ref(), run);
     // Without a link the services may be stopped for an update that runs.
-    let no_link = UPDATE_FROM_APP
-        && matches!(
-            crate::module_health::unlinked(s),
-            Some(Unlinked::Unavailable(_))
-        );
+    let no_link = UPDATE_FROM_APP && crate::module_health::no_link::stays_away(s);
     s.update_run
         .find_running(&mut s.data, s.live.as_ref(), run, no_link);
+    if shown {
+        s.update_run.saw(&mut s.data);
+    }
     changed |= outside(s, tx);
-    if !shown_elsewhere(s, None) {
+    if !shown {
         s.update_run.forget(&mut s.data);
     }
     settle_keyboard(s, which, tx);
@@ -242,17 +259,19 @@ fn outside(s: &mut App, tx: &mut Tx) -> bool {
     let link_up =
         Shown::peek(&s.data.link).is_connected() && !Shown::peek(&s.data.health).link_dropped();
     let shown = Shown::peek(&s.data.update).run.as_ref();
+    let clock = crate::shared_clock::now(s, tx);
     let restarting = s.update_run.restart.look(
         shown.and_then(rules::Run::restart_state),
         link_up,
-        tx.clock(),
+        clock.seconds(),
     );
     let next = Outside {
         line: shown.and_then(rules::Run::outside_line),
+        ended: Shown::peek(&s.data.update).unseen_end(),
         restarting,
     };
     if let Some(deadline) = s.update_run.restart.deadline() {
-        tx.wake_at(deadline);
+        tx.wake_at(clock.wake(deadline));
     }
     // Failed calls get their words on other threads. Only a window with a
     // connection of its own has such calls.

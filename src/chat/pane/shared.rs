@@ -5,7 +5,8 @@ use std::cell::{Ref, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
-use super::super::call_facts::HeldFacts;
+use alfonso_chat::transcript::NoFacts;
+
 use super::super::items::{Entry, Item, Trailing};
 use super::super::rows::{Parts, Touched};
 
@@ -14,8 +15,8 @@ use super::super::rows::{Parts, Touched};
 /// sight can miss more; it then goes over the whole chat once.
 const KEPT: usize = 32;
 
-/// The parts of one chat. The chat's own reader and the reader of each pane
-/// on it hold the same ones, and only the chat changes them.
+/// The parts of one chat. The chat and the reader of each pane on it hold
+/// the same ones, and only the chat changes them.
 #[derive(Clone, Default)]
 pub(super) struct SharedParts(Rc<RefCell<Parts>>);
 
@@ -24,8 +25,31 @@ impl SharedParts {
         self.0.borrow()
     }
 
+    pub fn put(&self, parts: Parts) {
+        *self.0.borrow_mut() = parts;
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The parts of a chat for as long as somebody reads them.
+pub(crate) enum PartsNow<'a> {
+    /// The ones a chat and its panes hold together.
+    Held(Ref<'a, Parts>),
+    /// The ones of the part of a list that a pane stands in.
+    Listed(&'a Parts),
+}
+
+impl std::ops::Deref for PartsNow<'_> {
+    type Target = Parts;
+
+    fn deref(&self) -> &Parts {
+        match self {
+            Self::Held(parts) => parts,
+            Self::Listed(parts) => parts,
+        }
     }
 }
 
@@ -50,7 +74,7 @@ impl Shared {
     /// Takes the chat's items, the first `held` of which are its own and not
     /// messages on their way. `live` is whether the Alfonso works. Returns
     /// whether they changed.
-    pub fn take(&mut self, items: &[Item], held: usize, live: bool, facts: &HeldFacts) -> bool {
+    pub fn take(&mut self, items: &[Item], held: usize, live: bool) -> bool {
         let open = if live {
             still_open(&items[..held.min(items.len())])
         } else {
@@ -60,28 +84,9 @@ impl Shared {
             .parts
             .0
             .borrow_mut()
-            .take(items, &|key| open.contains(key), facts);
+            .take(items, &|key| open.contains(key), &NoFacts);
         self.any = !items.is_empty();
         self.log.note(touched)
-    }
-
-    /// Takes `facts` in place of the ones held `before`, and has the calls
-    /// they word say what they are now.
-    pub fn reword(&mut self, before: &HeldFacts, facts: &HeldFacts) {
-        let calls: HashSet<&str> = [
-            (&before.records, &facts.records),
-            (&before.starts, &facts.starts),
-        ]
-        .into_iter()
-        .flat_map(|(old, new)| differing(old, new))
-        .collect();
-        let pins = differing(&before.summaries, &facts.summaries);
-        let (records, views) = {
-            let mut parts = self.parts.0.borrow_mut();
-            (parts.records(calls, facts), parts.views(pins, facts))
-        };
-        self.log.note(records);
-        self.log.note(views);
     }
 
     /// The number of the last change.
@@ -114,18 +119,6 @@ impl Log {
         self.last.push_back(touched);
         true
     }
-}
-
-/// The keys whose values differ between two maps.
-fn differing<'a, V: PartialEq>(
-    old: &'a std::collections::BTreeMap<String, V>,
-    new: &'a std::collections::BTreeMap<String, V>,
-) -> impl Iterator<Item = &'a str> {
-    let changed = new
-        .iter()
-        .filter(|(key, value)| old.get(*key) != Some(*value));
-    let gone = old.keys().filter(|key| !new.contains_key(*key));
-    changed.map(|(key, _)| key).chain(gone).map(String::as_str)
 }
 
 /// The keys of the parts of a reply being written that likely change next:

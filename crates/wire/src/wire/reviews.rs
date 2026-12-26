@@ -34,6 +34,7 @@ use serde_json::Value;
 use subc_client_rs::CallError;
 
 use super::conn::{Conn, Write};
+use super::rooms::Retry;
 use super::{Op, call_options};
 
 /// The shortest time between two reads of one review.
@@ -41,6 +42,16 @@ pub const REREAD: Duration = Duration::from_secs(30);
 
 /// The longest reply Prefrontal takes, in bytes.
 pub const REPLY_MAX: usize = 8192;
+
+/// Said under a code change whose stored files are gone. Prefrontal reads
+/// them only from the copy it stored when the review began, never from the
+/// repository, so they don't come back.
+pub const FILES_NOT_KEPT: &str = "The files of this change weren\u{2019}t kept.";
+
+/// How many reads of a code change's files in a row end in `store_error`
+/// before the app says that they weren't kept. Versions of Prefrontal up to
+/// December 2026 answer so for a stored copy that is missing on the disk, too.
+const STORE_ERRORS_MOST: u32 = 5;
 
 /// A review, as `review.get` returns it.
 #[derive(Clone, Debug, PartialEq)]
@@ -458,14 +469,77 @@ pub struct Held {
     pub changes: Option<Changes>,
     /// Why the last read of the changes failed.
     pub changes_failed: Option<String>,
-    reading_changes: bool,
+    changes_pause: Option<ChangesPause>,
+    /// The round whose files are being read.
+    reading_changes: Option<u64>,
     /// Why the last read failed; a review read before stays.
     pub failed: Option<String>,
     asked: Option<Instant>,
     reading: bool,
 }
 
+/// When the files of a code change are asked for again, after a read of
+/// those as of `round` failed.
+#[derive(Debug)]
+struct ChangesPause {
+    round: u64,
+    /// The read was of a page after the first.
+    later: bool,
+    /// None when they were refused for good.
+    retry: Option<Retry>,
+    /// How many reads in a row ended in `store_error`.
+    store_errors: u32,
+    /// The window was asked to look again once the pause is over.
+    wake_asked: bool,
+}
+
+impl ChangesPause {
+    fn may_ask(&self, now: Instant) -> bool {
+        self.retry
+            .is_some_and(|retry| !Retry::waits(Some(retry), now))
+    }
+}
+
 impl Held {
+    /// Why the files as of `round`, or their next page, are missing here. None
+    /// while those files are held and no more of them were asked for.
+    pub fn changes_missing(&self, round: Option<u64>) -> Option<&str> {
+        let held = self
+            .changes
+            .as_ref()
+            .is_some_and(|c| Some(c.round) == round);
+        let later = self.changes_pause.as_ref().is_some_and(|p| p.later);
+        self.changes_failed.as_deref().filter(|_| later || !held)
+    }
+
+    /// Takes why a read of the files as of `round`, of a `later` page or the
+    /// first, failed at `now`. Returns what to say of it.
+    fn pause_changes(&mut self, (round, later): (u64, bool), why: Unread, now: Instant) -> String {
+        let last = self.changes_pause.take().filter(|last| last.round == round);
+        let (retry, store_errors) = last.map_or((None, 0), |last| (last.retry, last.store_errors));
+        let store_errors = match &why {
+            Unread::StoreError(_) => store_errors + 1,
+            _ => 0,
+        };
+        let (words, retry) = match why {
+            Unread::NoReview(words) | Unread::ForGood(words) => (words, None),
+            Unread::StoreError(_) if store_errors >= STORE_ERRORS_MOST => {
+                (FILES_NOT_KEPT.into(), Some(Retry::longest(now)))
+            }
+            Unread::StoreError(words) | Unread::Failed(words) => {
+                (words, Some(Retry::after(retry, now)))
+            }
+        };
+        self.changes_pause = Some(ChangesPause {
+            round,
+            later,
+            retry,
+            store_errors,
+            wake_asked: false,
+        });
+        words
+    }
+
     fn replace_detail(&mut self, detail: Detail) -> bool {
         if self.detail.as_ref() == Some(&detail) {
             return false;
@@ -541,19 +615,38 @@ impl Reviews {
     }
 
     /// Whether the files of code-change review `review` as of round `round`
-    /// should be read: they are neither held for that round nor on their
-    /// way. A code change, once stored for a round, does not change.
-    pub fn wants_changes(&self, review: &str, round: u64) -> bool {
-        !self.by_id.get(review).is_some_and(|h| {
-            h.reading_changes || h.changes.as_ref().is_some_and(|c| c.round == round)
+    /// should be read at `now`: they are neither held for that round nor on
+    /// their way, and a read of them that failed isn't pausing or refused for
+    /// good. A code change, once stored for a round, does not change.
+    pub fn wants_changes(&self, review: &str, round: u64, now: Instant) -> bool {
+        self.by_id.get(review).is_none_or(|held| {
+            let pause = held.changes_pause.as_ref();
+            held.reading_changes.is_none()
+                && held.changes.as_ref().is_none_or(|c| c.round != round)
+                && pause.is_none_or(|pause| pause.round != round || pause.may_ask(now))
         })
+    }
+
+    /// How long each pause of a failed read of files still lasts at `now`,
+    /// for the caller to wake the window then. A pause is returned only the
+    /// first time, so that each gets one wake.
+    pub fn changes_wakes(&mut self, now: Instant) -> Vec<Duration> {
+        self.by_id
+            .values_mut()
+            .filter_map(|held| {
+                let pause = held.changes_pause.as_mut()?;
+                let asked = std::mem::replace(&mut pause.wake_asked, true);
+                let left = pause.retry?.left(now);
+                (!asked).then_some(left)
+            })
+            .collect()
     }
 
     /// The round and cursor of review `review`'s next page of files, if
     /// there is one and none is on its way.
     pub fn next_changes(&self, review: &str) -> Option<(u64, String)> {
         let held = self.by_id.get(review)?;
-        if held.reading_changes {
+        if held.reading_changes.is_some() {
             return None;
         }
         held.changes
@@ -561,12 +654,14 @@ impl Reviews {
             .and_then(|c| Some((c.round, c.next.clone()?)))
     }
 
-    /// Records a read of review `review`'s files as under way.
-    pub fn begin_changes(&mut self, review: &str) {
-        self.by_id
-            .entry(review.to_string())
-            .or_default()
-            .reading_changes = true;
+    /// Records a read of review `review`'s files as of `round` as under way.
+    /// Why another round's couldn't be read says nothing of these.
+    pub fn begin_changes(&mut self, review: &str, round: u64) {
+        let held = self.by_id.entry(review.to_string()).or_default();
+        held.reading_changes = Some(round);
+        if held.changes_pause.take_if(|p| p.round != round).is_some() {
+            held.changes_failed = None;
+        }
     }
 
     /// Applies a page of review `review`'s files: a `later` page adds to the
@@ -575,17 +670,21 @@ impl Reviews {
     pub fn apply_changes(
         &mut self,
         review: String,
-        result: Result<Changes, String>,
+        result: Result<Changes, Unread>,
         later: bool,
+        now: Instant,
     ) -> bool {
         let held = self.by_id.entry(review.clone()).or_default();
-        let ended = std::mem::take(&mut held.reading_changes);
+        let round = held.reading_changes.take();
+        let ended = round.is_some();
         let changed = match result {
             Ok(page) => {
+                held.changes_pause = None;
                 let recovered = held.changes_failed.take().is_some();
                 merge(&mut held.changes, page, later) || recovered
             }
-            Err(reason) => {
+            Err(why) => {
+                let reason = held.pause_changes((round.unwrap_or_default(), later), why, now);
                 log_line!("reviews: {review}: {reason}");
                 if held.changes_failed.as_ref() == Some(&reason) {
                     false
@@ -632,7 +731,7 @@ fn describe_for(error: &CallError, write: Option<Op>) -> String {
         super::log_write_refusal("prefrontal", op.name(), refusal);
     }
     match refusal.code.as_str() {
-        "review_not_found" => "This review is gone.".into(),
+        code if super::change_move::record_missing(code) => GONE.into(),
         "note_not_found" => "This note is gone.".into(),
         "too_large" => format!(
             "The reply is too long: {} takes up to {} bytes.",
@@ -676,14 +775,50 @@ pub enum Unread {
     /// The computer asked knows no such review. One the Fonso moved away from
     /// answers the same ([`super::review_moves`]).
     NoReview(String),
+    /// The files of this round of a code change will never be read.
+    ForGood(String),
+    /// Prefrontal's store failed. For a while, or because the stored copy of
+    /// a code change is missing on the disk: the answer doesn't say which.
+    StoreError(String),
     Failed(String),
+}
+
+pub const GONE: &str = "This review is gone.";
+
+impl Unread {
+    pub fn words(self) -> String {
+        match self {
+            Self::NoReview(words)
+            | Self::ForGood(words)
+            | Self::StoreError(words)
+            | Self::Failed(words) => words,
+        }
+    }
 }
 
 /// Why a read of a review was refused or never answered.
 pub fn unread(error: &CallError) -> Unread {
     let words = describe(error);
     match error {
-        CallError::Module(refusal) if refusal.code == "review_not_found" => Unread::NoReview(words),
+        CallError::Module(refusal) if super::change_move::record_missing(&refusal.code) => {
+            Unread::NoReview(words)
+        }
+        _ => Unread::Failed(words),
+    }
+}
+
+/// Why a read of a code change's files was refused or never answered, and
+/// whether the same read can still succeed later.
+pub fn changes_unread(error: &CallError) -> Unread {
+    let CallError::Module(refusal) = error else {
+        return unread(error);
+    };
+    let words = describe(error);
+    match refusal.code.as_str() {
+        "snapshot_missing" | "artifact_not_found" => Unread::ForGood(FILES_NOT_KEPT.into()),
+        "round_not_found" | "not_a_diff" => Unread::ForGood(words),
+        code if super::change_move::record_missing(code) => Unread::NoReview(words),
+        "store_error" => Unread::StoreError(words),
         _ => Unread::Failed(words),
     }
 }
@@ -710,7 +845,7 @@ pub async fn fetch_changes(
     let bytes = conn
         .call(Op::CoreReviewDiff, &params, call_options())
         .await
-        .map_err(|error| unread(&error))?;
+        .map_err(|error| changes_unread(&error))?;
     decode_changes(&bytes).map_err(Unread::Failed)
 }
 
@@ -1136,6 +1271,9 @@ pub enum NotSent {
     /// request can have been, and moved along, so the request stays as it
     /// was built and goes to where the Fonso lives on the next press.
     Moved(String),
+    /// A refusal the caller can explain using the Fonso's name and, when
+    /// known, the destination computer's name.
+    MoveRefusal(super::change_move::Refusal, String),
     /// The computer knows no such review, with why, in words for the
     /// person. A computer the Fonso moved away from answers the same as one
     /// where the review never was, so only the answer of the computer it
@@ -1182,6 +1320,9 @@ pub fn round_refusal(op: Op, error: &CallError) -> NotSent {
         "invalid_subject" => "Only text documents take notes.".into(),
         _ => describe_for(error, Some(op)),
     };
+    if let Some(moved) = super::change_move::Refusal::from_error(error) {
+        return NotSent::MoveRefusal(moved, reason);
+    }
     // A refusal of one item names it, so the person can see which to fix.
     let item = refusal.detail.as_ref().and_then(|detail| {
         Some((
@@ -1201,14 +1342,7 @@ pub fn round_refusal(op: Op, error: &CallError) -> NotSent {
         None if matches!(refusal.code.as_str(), "store_busy" | "catalog_read_pending") => {
             NotSent::NotNow(reason)
         }
-        None if matches!(
-            refusal.code.as_str(),
-            "agent_move_frozen" | "agent_move_released"
-        ) =>
-        {
-            NotSent::Moved(reason)
-        }
-        None if refusal.code == "review_not_found" => NotSent::NoReview(reason),
+        None if super::change_move::record_missing(&refusal.code) => NotSent::NoReview(reason),
         None => NotSent::Refused(reason),
     }
 }
@@ -1247,21 +1381,106 @@ pub mod tests {
         let mut reviews = Reviews::default();
         let exchange = vector(fixture!("reviews-v1/diff-review.json"));
         let detail = || decode_detail(&body(&exchange["create"]["reply"]["review"]));
-        let files = || decode_changes(&body(&exchange["firstPage"]["reply"]));
+        let files =
+            || decode_changes(&body(&exchange["firstPage"]["reply"])).map_err(Unread::Failed);
         let id = || "review".to_string();
         let failed = || "offline".to_string();
+        let now = Instant::now();
         assert!(reviews.apply_read(id(), detail()));
         assert!(!reviews.apply_read(id(), detail()));
         assert!(reviews.apply_read(id(), Err(failed())));
         assert!(!reviews.apply_read(id(), Err(failed())));
         assert!(reviews.apply_read(id(), detail()));
-        assert!(reviews.apply_changes(id(), files(), false));
-        assert!(!reviews.apply_changes(id(), files(), false));
-        assert!(reviews.apply_changes(id(), Err(failed()), false));
-        assert!(!reviews.apply_changes(id(), Err(failed()), false));
-        assert!(reviews.apply_changes(id(), files(), false));
-        assert!(reviews.apply_changes(id(), Ok(Changes::default()), false));
-        assert!(!reviews.apply_changes(id(), Ok(Changes::default()), false));
+        let offline = || Err(Unread::Failed(failed()));
+        assert!(reviews.apply_changes(id(), files(), false, now));
+        assert!(!reviews.apply_changes(id(), files(), false, now));
+        assert!(reviews.apply_changes(id(), offline(), false, now));
+        assert!(!reviews.apply_changes(id(), offline(), false, now));
+        assert!(reviews.apply_changes(id(), files(), false, now));
+        assert!(reviews.apply_changes(id(), Ok(Changes::default()), false, now));
+        assert!(!reviews.apply_changes(id(), Ok(Changes::default()), false, now));
+    }
+
+    /// How a read of files that `review.diff` refused with `code` ended.
+    #[cfg(test)]
+    fn refused(code: &str) -> Result<Changes, Unread> {
+        let refusal = serde_json::json!({ "code": code, "message": "no" });
+        let error = CallError::Module(serde_json::from_value(refusal).unwrap());
+        Err(changes_unread(&error))
+    }
+
+    /// Asks for round `round`'s files at each second of `seconds` when they
+    /// are wanted, each time refused with `code`. Returns when it asked.
+    #[cfg(test)]
+    fn asked_at(
+        reviews: &mut Reviews,
+        round: u64,
+        code: &str,
+        (start, seconds): (Instant, std::ops::Range<u64>),
+    ) -> Vec<u64> {
+        seconds
+            .filter(|&second| {
+                let now = start + Duration::from_secs(second);
+                let wanted = reviews.wants_changes("review", round, now);
+                if wanted {
+                    reviews.begin_changes("review", round);
+                    reviews.apply_changes("review".into(), refused(code), false, now);
+                }
+                wanted
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_read_of_files_is_asked_again_after_a_pause_that_grows_to_a_minute() {
+        let start = Instant::now();
+        let mut reviews = Reviews::default();
+        let asked = asked_at(&mut reviews, 2, "module_warming", (start, 0..260));
+        assert_eq!(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183, 243]);
+        let now = start + Duration::from_secs(243);
+        assert_eq!(reviews.changes_wakes(now), [Retry::MOST], "to wake for");
+        assert!(reviews.changes_wakes(now).is_empty(), "once");
+        // Another round's files are another read.
+        assert!(reviews.wants_changes("review", 3, now));
+        reviews.begin_changes("review", 3);
+        assert_eq!(reviews.by_id["review"].changes_failed, None);
+    }
+
+    #[test]
+    fn files_refused_for_good_are_never_asked_for_again_in_that_round() {
+        for (code, not_kept) in [
+            ("snapshot_missing", true),
+            ("artifact_not_found", true),
+            ("round_not_found", false),
+            ("not_a_diff", false),
+            ("review_not_found", false),
+        ] {
+            let mut reviews = Reviews::default();
+            let start = Instant::now();
+            let asked = asked_at(&mut reviews, 1, code, (start, 0..4000));
+            assert_eq!(asked, [0], "{code}");
+            assert!(reviews.changes_wakes(start).is_empty(), "{code}");
+            let said = reviews.by_id["review"].changes_failed.as_deref();
+            assert_eq!(said == Some(FILES_NOT_KEPT), not_kept, "{code}: {said:?}");
+            assert!(reviews.wants_changes("review", 2, start), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_store_that_keeps_failing_says_the_files_werent_kept_and_goes_on_asking() {
+        let start = Instant::now();
+        let mut reviews = Reviews::default();
+        let said = |reviews: &Reviews| reviews.by_id["review"].changes_failed.clone();
+        let asked = asked_at(&mut reviews, 1, "store_error", (start, 0..15));
+        assert_eq!(asked, [0, 1, 3, 7]);
+        assert_ne!(said(&reviews).as_deref(), Some(FILES_NOT_KEPT));
+        let asked = asked_at(&mut reviews, 1, "store_error", (start, 15..140));
+        assert_eq!(
+            asked,
+            [15, 75, 135],
+            "at the longest pause from the fifth on"
+        );
+        assert_eq!(said(&reviews).as_deref(), Some(FILES_NOT_KEPT));
     }
 
     #[test]
@@ -1597,10 +1816,10 @@ pub mod tests {
 
             let error = serde_json::from_value(exchange["error"].clone()).unwrap();
             let refusal = round_refusal(round.op(), &CallError::Module(error));
-            let (NotSent::Moved(reason) | NotSent::NoReview(reason)) = &refusal else {
+            let (NotSent::MoveRefusal(_, reason) | NotSent::NoReview(reason)) = &refusal else {
                 panic!("{name}: {refusal:?}")
             };
-            assert_eq!(matches!(refusal, NotSent::Moved(_)), name != "moved");
+            assert_eq!(matches!(refusal, NotSent::MoveRefusal(..)), name != "moved");
             assert!(
                 !reason.contains('_') && !reason.contains("ddd"),
                 "{name} reads {reason}"

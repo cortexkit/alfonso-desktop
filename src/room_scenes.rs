@@ -135,6 +135,16 @@ pub(crate) fn room_newest_sample(s: &mut App) {
     *s.data.room_rows_version += 1;
 }
 
+/// The top of a room whose earlier posts couldn't be read.
+pub(crate) fn room_earlier_failed(s: &mut App) {
+    room_newest_sample(s);
+    let feed = s.sample_picked_room_feed();
+    let read = feed.read.as_mut().unwrap().as_mut().unwrap();
+    read.events.drain(..28);
+    feed.older_failed = Some("Agent Coordination can\u{2019}t be reached right now.".into());
+    *s.data.room_rows_version += 1;
+}
+
 pub(crate) fn room_posts_readings(s: &mut App) {
     use alfonso_core::wire::rooms;
     use serde_json::{Value, json};

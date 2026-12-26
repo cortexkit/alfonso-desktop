@@ -1,3 +1,4 @@
+use crate::computer_labels::{Known, Names};
 use serde_json::{Value, json};
 
 use super::super::recorded;
@@ -20,7 +21,7 @@ fn sent_to(id: &str, computers: Vec<Value>) -> Value {
 /// The inventory listing `rows`, and every computer in it.
 fn machines_in(rows: Vec<Value>) -> (Vec<Grant>, Machines) {
     let inventory = recorded::whole(&recorded::listing(rows, "v"));
-    let machines = Machines::of(&inventory);
+    let machines = Machines::of(&inventory, &Default::default());
     (inventory.grants, machines)
 }
 
@@ -65,7 +66,7 @@ fn a_prefix_has_eight_characters_or_as_many_as_tell_the_computers_apart() {
     // The recorded computers differ only in their last character, so each
     // shows its whole id.
     let inventory = recorded::whole(&recorded::reply("applied"));
-    let machines = Machines::of(&inventory);
+    let machines = Machines::of(&inventory, &Default::default());
     assert_eq!(
         machines.prefix(&recorded::machine("a")),
         recorded::machine("a")
@@ -73,13 +74,13 @@ fn a_prefix_has_eight_characters_or_as_many_as_tell_the_computers_apart() {
     // Alone in its list, a computer shows eight characters.
     let inventory = recorded::whole(&recorded::reply("pending"));
     assert_eq!(
-        Machines::of(&inventory).prefix(&recorded::machine("a")),
+        Machines::of(&inventory, &Default::default()).prefix(&recorded::machine("a")),
         "00000000"
     );
 }
 
 #[test]
-fn a_computer_is_named_alone_only_by_a_paired_name_no_other_computer_has() {
+fn a_computer_only_this_list_knows_goes_by_a_paired_name_and_an_id_where_two_share_it() {
     let (grants, machines) = machines_in(vec![
         sent_to(
             "first",
@@ -95,7 +96,7 @@ fn a_computer_is_named_alone_only_by_a_paired_name_no_other_computer_has() {
                 entry("cccccccc03", Some("Laptop"), None),
                 entry("dddddddd04", Some("Laptop 2"), Some("remote")),
                 entry("eeeeeeee05", Some("Twin"), Some("paired")),
-                entry("ffffffff06", Some("Twin"), Some("paired")),
+                entry("ffffffff06", Some("twin"), Some("paired")),
             ],
         ),
         // The same computer in another row, by the same name, is no clash.
@@ -104,62 +105,67 @@ fn a_computer_is_named_alone_only_by_a_paired_name_no_other_computer_has() {
             vec![entry("f358a05c11", Some("Studio"), Some("paired"))],
         ),
     ]);
-    let each: Vec<(String, String, Option<String>)> = computers(&grants)
-        .iter()
-        .map(|c| (machines.label(c), machines.name(c), machines.plain_name(c)))
-        .collect();
-    let unnamed = |label: &str| (label.to_owned(), label.to_owned(), None);
+    let listed = computers(&grants);
+    let labels: Vec<_> = listed.iter().map(|c| machines.label(c)).collect();
     assert_eq!(
-        each,
+        labels,
         [
-            (
-                "Studio \u{b7} f358a05c".to_owned(),
-                "Studio".to_owned(),
-                Some("Studio".to_owned())
-            ),
-            unnamed("Unknown computer \u{b7} 75bc40e3"),
-            unnamed("Unknown computer \u{b7} aaaaaaaa"),
-            unnamed("Unknown computer \u{b7} bbbbbbbb"),
-            unnamed("Unknown computer \u{b7} cccccccc"),
-            unnamed("Unknown computer \u{b7} dddddddd"),
-            unnamed("Twin \u{b7} eeeeeeee"),
-            unnamed("Twin \u{b7} ffffffff"),
+            "Studio",
+            "Unknown computer \u{b7} 75bc40e3",
+            "Unknown computer \u{b7} aaaaaaaa",
+            "Unknown computer \u{b7} bbbbbbbb",
+            "Unknown computer \u{b7} cccccccc",
+            "Unknown computer \u{b7} dddddddd",
+            "Twin \u{b7} eeeeeeee",
+            "twin \u{b7} ffffffff",
         ]
     );
-    assert_eq!(
-        Machines::shown_name(&computers(&grants)[1]),
-        UNKNOWN_COMPUTER
-    );
-
-    // A name given to another computer under any source clashes too.
-    let (grants, machines) = machines_in(vec![sent_to(
-        "row",
-        vec![
-            entry("f358a05c11", Some("Studio"), Some("paired")),
-            entry("75bc40e322", Some("Studio"), Some("unknown")),
-        ],
-    )]);
-    assert_eq!(
-        machines.name(&computers(&grants)[0]),
-        "Studio \u{b7} f358a05c"
-    );
+    let alone: Vec<_> = listed.iter().filter_map(|c| machines.plain(c)).collect();
+    assert_eq!(alone, ["Studio"]);
 }
 
 #[test]
-fn a_name_already_carrying_its_prefix_shows_it_once() {
-    let (grants, machines) = machines_in(vec![sent_to(
-        "row",
-        vec![
-            entry("f358a05c11", Some("Studio f358a05c"), Some("paired")),
-            entry("75bc40e322", Some("Portable"), Some("paired")),
-        ],
-    )]);
-    let studio = &computers(&grants)[0];
-    assert_eq!(machines.label(studio), "Studio f358a05c");
-    assert_eq!(machines.row_prefix(studio), None);
+fn a_computer_connected_devices_knows_goes_by_its_label_whatever_name_the_list_sends() {
+    let known = [
+        ("key-studio", "Workshop", true),
+        ("aaaaaaaa9999", "Twin", true),
+        ("bbbbbbbb9999", "Twin", true),
+    ];
+    let names = Names::new(
+        None,
+        known.map(|(id, name, live)| Known {
+            id,
+            name: Some(name),
+            live,
+        }),
+    );
+    let machine_ids = [
+        ("f358a05c11", "key-studio"),
+        ("eeeeeeee05", "aaaaaaaa9999"),
+        ("ffffffff06", "bbbbbbbb9999"),
+    ];
+    let inventory = recorded::whole(&recorded::listing(
+        vec![sent_to(
+            "row",
+            vec![
+                entry("f358a05c11", Some("Studio"), Some("paired")),
+                entry("eeeeeeee05", Some("Twin"), Some("paired")),
+                entry("ffffffff06", None, Some("unknown")),
+            ],
+        )],
+        "v",
+    ));
+    let machines = Machines::of(
+        &inventory,
+        &computer_labels::Machines::new(&names, machine_ids),
+    );
+    let labels: Vec<_> = computers(&inventory.grants)
+        .iter()
+        .map(|c| machines.label(c))
+        .collect();
     assert_eq!(
-        machines.row_prefix(&computers(&grants)[1]).as_deref(),
-        Some("75bc40e3")
+        labels,
+        ["Workshop", "Twin \u{b7} aaaaaaaa", "Twin \u{b7} bbbbbbbb"]
     );
 }
 
@@ -184,25 +190,18 @@ fn sixty_four_computers_whose_ids_start_alike_are_each_told_apart() {
     assert_eq!(listed.len(), 64);
     let prefixes: BTreeSet<String> = ids.iter().map(|id| machines.prefix(id)).collect();
     assert_eq!(prefixes.len(), 64, "no two computers share a prefix");
-    for (computer, id) in listed.iter().zip(&ids) {
+    for id in &ids {
         let prefix = machines.prefix(id);
         assert!(prefix.chars().count() >= 8 && id.starts_with(&prefix));
-        let label = machines.label(computer);
-        assert_eq!(label.matches(&prefix).count(), 1, "{label}");
-        assert_eq!(machines.name(computer).matches(&prefix).count(), {
-            usize::from(machines.plain_name(computer).is_none())
-        });
     }
+    let labels: BTreeSet<String> = listed.iter().map(|c| machines.label(c)).collect();
+    assert_eq!(labels.len(), 64, "no two computers read the same");
+    assert_eq!(machines.label(&listed[63]), "Computer 64");
     assert_eq!(
-        machines.label(&listed[63]),
-        format!("Computer 64 \u{b7} {}", machines.prefix(&ids[63]))
-    );
-    assert_eq!(machines.name(&listed[63]), "Computer 64");
-    assert_eq!(
-        machines.name(&listed[61]),
+        machines.label(&listed[61]),
         format!("Twin \u{b7} {}", machines.prefix(&ids[61]))
     );
-    assert!(machines.label(&listed[0]).starts_with(&long));
+    assert_eq!(machines.label(&listed[0]), long.trim());
 }
 
 #[test]

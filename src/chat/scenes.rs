@@ -1,25 +1,31 @@
 //! Named pictures of the chat. These use the built-in design sample and put pretend
 //! sends straight into the outbox, never into the path a person's Send press takes.
 
-use std::collections::HashMap;
-
+use alfonso_chat::list::follow::Failure;
 use alfonso_core::attachments::{self, Staged};
 use alfonso_core::panes::chat_files::Target;
-use alfonso_core::wire::ask_calls::Standing;
 use alfonso_core::wire::context::{self, SessionRef, States};
 use alfonso_core::wire::outbox::{self, SendState};
 use alfonso_core::wire::transcript;
+use serde_json::{Value, json};
 
+use super::levels::Level;
+use crate::source::chat_list::Sample;
 use crate::state::App;
 use crate::views::{self, Component};
 
+pub(crate) mod call_card;
 pub(crate) mod cards;
 mod context_recording;
 pub(crate) mod model_list;
 mod ring;
+pub(crate) mod running_call;
 pub(crate) mod say_video;
 pub(crate) mod speed;
 pub(crate) mod video;
+#[cfg(test)]
+#[cfg(test)]
+pub(crate) use context_recording::marks_messages;
 #[cfg(test)]
 pub(crate) use context_recording::{hold_chat, marks_states};
 pub(crate) use context_recording::{marks_scene, not_sent_scene};
@@ -105,51 +111,80 @@ pub(crate) fn running_session(s: &mut App, agent: &str) -> transcript::Key {
     });
     let row = serde_json::from_value(row).expect("a row of the fleet reads");
     s.data.residences.rows.insert(agent.into(), row);
-    let _ = s.data.transcripts.acquire(&key, true);
+    hold_page(s, &key, &reply(MESSAGES));
     key
+}
+
+/// A recorded chat's newest page, for a scene that is about something beside
+/// its messages.
+const MESSAGES: &[u8] =
+    include_bytes!("../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json");
+
+/// A recorded reply, without the `result` around it.
+pub(crate) fn reply(recorded: &[u8]) -> Value {
+    let mut reply: Value = serde_json::from_slice(recorded).expect("a recorded reply reads");
+    match reply.get_mut("result") {
+        Some(result) => result.take(),
+        None => reply,
+    }
+}
+
+/// The first of the messages that a recorded page lists as waiting or given back.
+pub(crate) fn queued(recorded: &[u8]) -> transcript::QueuedSend {
+    let first = reply(recorded)["queuedSends"][0].take();
+    serde_json::from_value(first).expect("the page lists a message")
+}
+
+/// Gives the Fonso `agent` the chat of a recorded page, at `level`. It is a
+/// saved chat: it reads as on the day its newest message was written.
+pub(crate) fn give_page(s: &mut App, agent: &str, page: &Value, level: Level) {
+    s.hold_saved_chat(agent, page);
+    s.chat_pick(s.windows.first_id(), agent, level);
+}
+
+/// Holds the chat of a recorded page as its list.
+pub(crate) fn hold_page(s: &mut App, chat: &transcript::Key, page: &Value) -> Sample {
+    let sample = Sample::of_page(page);
+    s.data.hold_chat_list(chat, &sample);
+    sample
 }
 
 /// Installs a recorded session's facts without following it or sending to it.
 pub(crate) fn running_turn(s: &mut App, agent: &str) -> transcript::Key {
     let key = running_session(s, agent);
-    // The recording holds a bare page; wrap it in `result` as the chat service does.
-    let recorded = include_str!("../../fixtures/phone-session-facts-v4/newest-page-model.json");
-    let reply = format!(r#"{{"result":{recorded}}}"#);
-    let page = transcript::page(reply.as_bytes()).expect("the recorded page reads");
-    s.data.transcripts.apply_facts(&key, page);
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Readable(transcript::Readable::Ready),
-    );
+    hold_page(s, &key, &running_page());
     key
+}
+
+/// The page of [`running_turn`].
+pub(crate) fn running_page() -> Value {
+    let recorded = include_bytes!("../../fixtures/phone-session-facts-v4/newest-page-model.json");
+    let mut page = reply(MESSAGES);
+    let facts = reply(recorded);
+    for (name, fact) in facts.as_object().expect("a page has members") {
+        if name != "messages" {
+            page[name] = fact.clone();
+        }
+    }
+    page
 }
 
 pub(crate) fn retrying_run(s: &mut App, agent: &str, received: i64, length: i64) {
     let key = running_session(s, agent);
-    let recorded: serde_json::Value = serde_json::from_slice(include_bytes!(
+    let recorded = reply(include_bytes!(
         "../../fixtures/phone-reader-run-awaits-v3/15-details-provider-retry.json"
-    ))
-    .expect("the recorded details read");
-    let mut run: transcript::LastRun =
-        serde_json::from_value(recorded["result"]["lastRun"].clone())
-            .expect("the recorded run reads");
-    let wait = run.awaits.as_mut().expect("the run waits to retry");
-    wait.next_ms = Some(wait.since_ms + length);
-    let mut page = transcript::page(include_bytes!(
-        "../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-    ))
-    .expect("the recorded messages read");
-    page.last_run = Some(run);
-    page.activity = Some(alfonso_core::wire::residence::Activity::Busy);
-    s.data
-        .transcripts
-        .apply_update_at(&key, 0, transcript::Update::Page(page), received);
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Readable(transcript::Readable::Ready),
-    );
+    ));
+    let mut page = reply(MESSAGES);
+    page["lastRun"] = recorded["lastRun"].clone();
+    // While the runner waits for its provider, no call runs.
+    let rows = page["messages"].as_array_mut().expect("a page has rows");
+    rows.retain(|row| row["messageId"] != "m7");
+    let wait = &mut page["lastRun"]["awaits"];
+    let since = wait["sinceMs"].as_i64().expect("the run waits to retry");
+    wait["nextMs"] = (since + length).into();
+    page["activity"] = "busy".into();
+    let sample = Sample::of_page(&page);
+    s.data.hold_chat_list_at(&key, &sample, received);
     s.project_recorded_chat();
 }
 
@@ -176,19 +211,9 @@ pub fn spend_paused(s: &mut App, card: bool) {
         .map(|limit| limit.resets_at_ms)
         .expect("the run names its limit");
     s.pin_sample_time(reset - (2 * 60 + 14) * 60_000);
-    let mut page = transcript::page(include_bytes!(
-        "../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-    ))
-    .expect("the recorded messages read");
-    page.last_run = Some(run);
-    s.data
-        .transcripts
-        .apply_update(&key, 0, transcript::Update::Page(page));
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Readable(transcript::Readable::Ready),
-    );
+    let mut page = reply(MESSAGES);
+    page["lastRun"] = facts["lastRun"].clone();
+    hold_page(s, &key, &page);
     s.project_recorded_chat();
 }
 
@@ -259,7 +284,7 @@ pub fn paired(s: &mut App, scene: Paired) {
             Vec::new(),
             s.model.now,
             false,
-            &s.data.transcripts,
+            None,
         );
         sent.state = alfonso_core::wire::outbox::SendState::Elsewhere;
         s.data.outbox.sent.push(sent);
@@ -278,6 +303,36 @@ pub fn focus_paired(s: &mut App) {
     let agent = s.windows.scene().focus.to_string();
     let key = running_session(s, &agent);
     s.data.scene_away(&agent, "Workshop", true, &key);
+}
+
+/// The Focus page of a Fonso that moved to Birch, whose chat can't be reached
+/// there: the app isn't connected to Birch, or Birch is off. The panes about
+/// its session have nothing, as after a real move.
+pub fn moved_away(s: &mut App, off: bool) {
+    if !s.sample() {
+        return;
+    }
+    s.show_page("Focus");
+    let agent = s.windows.scene().focus.to_string();
+    s.data
+        .scene_birch(Some(crate::source::moved_away::BIRCH[2]));
+    let place = s.data.scene_on_birch(&agent);
+    if off {
+        let heard = s.model.now - 3 * 3_600_000;
+        s.data.scene_birch_off(&agent, heard);
+    }
+    let place = place.named(&s.data.machines());
+    let model = &mut s.model;
+    model.boards.remove(&agent);
+    model.work.remove(&agent);
+    model.timeline.remove(&agent);
+    model.closed_asks.remove(&agent);
+    model.cache.remove(&agent);
+    model.context.remove(&agent);
+    model.asks.retain(|ask| ask.agent != agent);
+    if let Some(row) = model.agents.iter_mut().find(|row| row.id == agent) {
+        row.place = Some(place);
+    }
 }
 
 /// An Alfonso held on Workshop that asks the person nothing, in a group
@@ -442,7 +497,7 @@ pub(crate) fn fallback_round(s: &mut App, scene: Round, narrow: bool) {
         model_names::id(plan, Some("anthropic")),
         model_names::id(answering, Some("anthropic")),
     );
-    // The recorded session, idle, whose chat the sample still draws.
+    // An idle session with a recorded page, whose facts name the round.
     let key = ("broca".to_string(), "alfonso:s1".to_string());
     let row = serde_json::json!({
         "agentId": agent, "activity": "idle",
@@ -450,22 +505,17 @@ pub(crate) fn fallback_round(s: &mut App, scene: Round, narrow: bool) {
     });
     let row = serde_json::from_value(row).expect("a row of the fleet reads");
     s.data.residences.rows.insert(agent.clone(), row);
-    let _ = s.data.transcripts.acquire(&key, true);
+    let mut page = reply(MESSAGES);
     if scene != Round::Plan {
-        let round = transcript::FallbackRound {
-            requested: requested.clone(),
-            answered: answered.clone(),
-            since_ms: 1_800_000_000_000,
-            end: transcript::RoundEnd::Idle {
-                until_ms: 1_800_000_300_000,
-            },
-            category: (scene != Round::Unknown).then(|| "cyber".into()),
-            remaining_replies: Some(9),
-        };
-        s.data
-            .transcripts
-            .apply_update(&key, 0, transcript::Update::Fallback(Some(round)));
+        page["fallback"] = json!({
+            "requested": requested, "answered": answered, "sinceMs": 1_800_000_000_000_u64,
+            "until": "idle", "untilMs": 1_800_000_300_000_u64, "remainingReplies": 9,
+        });
+        if scene != Round::Unknown {
+            page["fallback"]["category"] = "cyber".into();
+        }
     }
+    hold_page(s, &key, &page);
     if narrow {
         narrow_pane(s);
     }
@@ -562,7 +612,7 @@ pub fn left_out(s: &mut App) {
         Target {
             writes_chat: true,
             accepts: Some(&types),
-            elsewhere: Some("The observatory's calibration computer"),
+            elsewhere: Some("The observatory's calibration computer".into()),
         },
     );
 }
@@ -585,7 +635,7 @@ fn with_standing(s: &mut App, state: SendState) {
         files,
         s.model.now,
         false,
-        &s.data.transcripts,
+        None,
     );
     sent.state = state;
     s.data.outbox.sent.push(sent);
@@ -630,15 +680,7 @@ pub(crate) fn refusal(s: &mut App, scene: Refusal) {
     } else {
         "Did the printer script keep the old slips beside the new ones?".into()
     };
-    let mut sent = outbox::new_sent(
-        &agent,
-        &key,
-        words,
-        Vec::new(),
-        s.model.now,
-        false,
-        &s.data.transcripts,
-    );
+    let mut sent = outbox::new_sent(&agent, &key, words, Vec::new(), s.model.now, false, None);
     sent.id = REFUSED_CHAT_ID.into();
     sent.state = match scene {
         Refusal::Final | Refusal::Long => {
@@ -661,11 +703,9 @@ pub(crate) fn refusal(s: &mut App, scene: Refusal) {
     sent.not_before = minutes.map(|minutes| s.clock.now() + minutes * 60_000);
     s.data.outbox.sent.push(sent);
     if matches!(scene, Refusal::Doctor | Refusal::DoctorNarrow) {
-        let page = alfonso_core::wire::transcript::page(include_bytes!(
+        let mut refusal = queued(include_bytes!(
             "../../fixtures/phone-reader-send-host-refused-v1/02-newest-page.json"
-        ))
-        .expect("the pinned reply describes a queued message the host refused");
-        let mut refusal = page.queued.into_iter().next().expect("one queued refusal");
+        ));
         refusal.client_message_id = REFUSED_CHAT_ID.into();
         s.data
             .outbox
@@ -703,7 +743,7 @@ pub(crate) fn unsent(s: &mut App, scene: Unsent) {
         Vec::new(),
         s.model.now,
         false,
-        &s.data.transcripts,
+        None,
     );
     sent.id = REFUSED_CHAT_ID.into();
     s.data.outbox.sent.push(sent);
@@ -775,9 +815,10 @@ pub fn waiting(s: &mut App) {
             Vec::new(),
             s.model.now,
             true,
-            &s.data.transcripts,
+            None,
         );
         sent.state = SendState::Taken;
+        sent.steer = true;
         sent.into_turn = true;
         s.data.outbox.sent.push(sent);
     }
@@ -809,9 +850,6 @@ fn typing(s: &mut App, waiting: bool) {
 /// A running turn from a recorded page that lists two messages as movable
 /// into it, and those two messages waiting behind it in the outbox.
 fn wait_behind_the_turn(s: &mut App, agent: &str) {
-    use alfonso_core::wire::residence::Activity;
-    use transcript::{Readable, Sender, Update};
-
     let key = ("broca".to_string(), "ses_head".to_string());
     let row = serde_json::json!({
         "agentId": agent,
@@ -820,23 +858,14 @@ fn wait_behind_the_turn(s: &mut App, agent: &str) {
     });
     let row = serde_json::from_value(row).expect("a row of the fleet reads");
     s.data.residences.rows.insert(agent.into(), row);
-    let _ = s.data.transcripts.acquire(&key, true);
-    let page = transcript::page(include_bytes!(
+    let mut page = reply(include_bytes!(
         "../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
-    ))
-    .expect("the recorded page reads");
-    for update in [
-        Update::Readable(Readable::Ready),
-        Update::Page(page),
-        Update::Activity(Activity::Busy),
-        Update::Sender(Sender {
-            modes: vec!["steer".into()],
-            promote: true,
-            ..Sender::default()
-        }),
-    ] {
-        s.data.transcripts.apply_update(&key, 0, update);
-    }
+    ));
+    page["activity"] = "busy".into();
+    page["sender"] = json!({"modes": ["steer"], "promote": true});
+    let mut sample = Sample::of_page(&page);
+    let _ = sample.waits(&waiting_in(&page, &WAITING_MESSAGES));
+    s.data.hold_chat_list(&key, &sample);
     for (index, (id, words)) in ["c-first", "c-second"]
         .into_iter()
         .zip(WAITING_MESSAGES)
@@ -849,12 +878,27 @@ fn wait_behind_the_turn(s: &mut App, agent: &str) {
             Vec::new(),
             s.model.now + index as i64,
             false,
-            &s.data.transcripts,
+            None,
         );
         sent.id = id.into();
         sent.state = SendState::Taken;
         s.data.outbox.sent.push(sent);
     }
+}
+
+/// The messages that `page` lists as waiting, with their words, as entries.
+pub(crate) fn waiting_in(page: &Value, words: &[&str]) -> Vec<Value> {
+    let sends = page["queuedSends"].as_array().into_iter().flatten();
+    let entries = sends.zip(words).map(|(send, words)| {
+        let mut content = send.clone();
+        content["text"] = (*words).into();
+        content["parts"] = json!([{"type": "text", "text": words}]);
+        json!({
+            "id": send["clientMessageId"], "kind": "person", "simple": true,
+            "state": "waiting", "content": content,
+        })
+    });
+    entries.collect()
 }
 
 pub fn unlocking(s: &mut App) {
@@ -870,38 +914,31 @@ pub fn unlocking(s: &mut App) {
         agent,
         serde_json::from_value(row).expect("a row of the fleet reads"),
     );
-    let _ = s.data.transcripts.acquire(&key, false);
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Unlocking {
-            cause: transcript::Unlocking::KeyUnavailable,
-            diagnostic: "The sample chat's key is still loading".into(),
-        },
-    );
+    let locked = Failure::Refused {
+        code: "key_unavailable".into(),
+        message: "The sample chat's key is still loading".into(),
+        detail: None,
+    };
+    s.data.refuse_chat_list(&key, locked);
 }
 
-pub(crate) fn quote_page() -> transcript::Page {
-    transcript::page(include_bytes!(
+pub(crate) fn quote_page() -> Value {
+    reply(include_bytes!(
         "../../fixtures/phone-reader-say-v3/01-newest-page.json"
     ))
-    .expect("recorded chat page")
 }
 
 /// The transcript and quote are from a recorded page. The draft and any
 /// staged file are local to the picture, as when they are typed or picked.
 pub fn quoting(s: &mut App, two: bool, staged: bool, long: bool) {
     let Some(agent) = show(s) else { return };
-    let name = &s.agent(&agent).unwrap().name;
-    let chat = super::pane::Chat::from_messages(
-        &quote_page().messages,
-        name,
-        super::levels::Level::Conversation,
-        s.zone(),
-    );
-    let passage = chat.newest_reply().expect("the recorded reply has words");
-    s.put_chat(&agent, chat);
+    let page = quote_page();
+    give_page(s, &agent, &page, Level::Conversation);
     let which = s.windows.first_id();
+    s.draw_chat_lists();
+    let passage = s
+        .newest_reply(which, 2, &agent)
+        .expect("the recorded reply has words");
     let own = &mut s.chat_box_mut(which, &agent).unwrap().editor.draft;
     own.add(&passage);
     if two {
@@ -937,67 +974,43 @@ pub fn quoting(s: &mut App, two: bool, staged: bool, long: bool) {
 /// A chat reply carries a landscape and a portrait, with notes and a web link.
 pub fn say_media(s: &mut App) {
     let Some(agent) = show(s) else { return };
-    let mut messages = transcript::page(include_bytes!(
+    let mut page = reply(include_bytes!(
         "../../fixtures/phone-reader-say-v3/07-exact-read-with-records.json"
-    ))
-    .unwrap()
-    .messages;
-    let said = messages
-        .iter_mut()
-        .flat_map(|message| &mut message.parts)
-        .find_map(|part| {
-            if let transcript::Part::Message(said) = part {
-                Some(said)
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    said.text =
+    ));
+    let messages = page["messages"].as_array_mut().into_iter().flatten();
+    let parts = messages.filter_map(|message| message["parts"].as_array_mut());
+    let mut parts = parts.flatten();
+    let said = parts
+        .find(|part| part["type"] == "message")
+        .expect("a message the Fonso sent");
+    said["text"] =
         "Here are the two maps from the northern ridge, with the measurements and the field guide."
             .into();
-    said.reply_to = None;
+    said["replyTo"] = Value::Null;
     let long = "ObservatoryCalibrationAndMeasurementReferencesForTheFarNorthernRidge";
     let pictures = [
         ("scene-ridge", [390, 240], format!("{long}Landscape.png")),
         ("scene-trail", [210, 320], format!("{long}Portrait.png")),
     ];
-    said.media = pictures
+    let mut media: Vec<Value> = pictures
         .iter()
-        .map(|(id, [w, h], name)| transcript::SayMedia {
-            kind: "image".into(),
-            artifact: Some((*id).into()),
-            name: Some(name.clone()),
-            width: Some(*w),
-            height: Some(*h),
-            ..Default::default()
+        .map(|(id, [w, h], name)| {
+            json!({"kind": "image", "artifact": id, "name": name, "width": w, "height": h})
         })
-        .chain([
-            transcript::SayMedia {
-                kind: "file".into(),
-                artifact: Some("scene-measurements".into()),
-                name: Some(format!("{long}FieldMeasurements.csv")),
-                byte_count: Some(8345),
-                ..Default::default()
-            },
-            transcript::SayMedia {
-                kind: "link".into(),
-                title: Some(format!("{long}FieldGuide")),
-                url: Some("https://example.com/field-guide".into()),
-                ..Default::default()
-            },
-        ])
         .collect();
+    media.push(json!({
+        "kind": "file", "artifact": "scene-measurements",
+        "name": format!("{long}FieldMeasurements.csv"), "byteCount": 8345,
+    }));
+    media.push(json!({
+        "kind": "link", "title": format!("{long}FieldGuide"),
+        "url": "https://example.com/field-guide",
+    }));
+    said["media"] = media.into();
     for (n, (id, [w, h], _)) in pictures.into_iter().enumerate() {
         super::say_media::scene_picture(s, id, map_png(w, h, n), [w, h]);
     }
-    let chat = super::pane::Chat::from_messages(
-        &messages,
-        &s.agent(&agent).unwrap().name,
-        super::levels::Level::Conversation,
-        s.zone(),
-    );
-    s.put_chat(&agent, chat);
+    give_page(s, &agent, &page, Level::Conversation);
 }
 
 /// What the Model fallback scenes show of the models.
@@ -1011,6 +1024,19 @@ pub(crate) enum Fallback {
     Long,
 }
 
+/// The recorded replies of [`model_fallback`], as a page. They were recorded
+/// before replies said that they are the answer to the person, and these are.
+pub(crate) fn fallback_page() -> Value {
+    let mut page = reply(include_bytes!(
+        "../../fixtures/phone-reader-fallback-reason-v2/01-newest-page.json"
+    ));
+    let messages = page["messages"].as_array_mut().into_iter().flatten();
+    for reply in messages.filter(|message| message["role"] == "assistant") {
+        reply["replyMethod"] = "text".into();
+    }
+    page
+}
+
 /// Replies another model wrote after the one asked for refused, as
 /// Occipital served them (`phone-reader-fallback-reason-v2`): one for each
 /// reason it records, and one with no reason. Each has the note saying so
@@ -1018,11 +1044,7 @@ pub(crate) enum Fallback {
 pub(crate) fn model_fallback(s: &mut App, scene: Fallback) {
     use alfonso_core::wire::model_names::ModelName;
     let Some(agent) = show(s) else { return };
-    let mut messages = transcript::page(include_bytes!(
-        "../../fixtures/phone-reader-fallback-reason-v2/01-newest-page.json"
-    ))
-    .expect("recorded fallback page")
-    .messages;
+    let mut page = fallback_page();
     let long = "ObservatoryCalibrationAndMeasurementOfTheFarNorthernRidge";
     let mut names = vec![
         ("claude-opus-4-8".to_string(), "Claude Opus 4.8".to_string()),
@@ -1031,13 +1053,11 @@ pub(crate) fn model_fallback(s: &mut App, scene: Fallback) {
     if scene == Fallback::Long {
         for (id, name) in &mut names {
             let model = format!("{id}-{long}");
-            for fallback in messages
-                .iter_mut()
-                .filter_map(|m| m.model_fallback.as_mut())
-            {
-                for stored in [&mut fallback.requested, &mut fallback.answered] {
-                    if stored == id {
-                        stored.clone_from(&model);
+            let messages = page["messages"].as_array_mut().into_iter().flatten();
+            for fallback in messages.filter_map(|m| m.get_mut("modelFallback")) {
+                for stored in ["requested", "answered"] {
+                    if fallback[stored] == **id {
+                        fallback[stored] = model.as_str().into();
                     }
                 }
             }
@@ -1057,25 +1077,16 @@ pub(crate) fn model_fallback(s: &mut App, scene: Fallback) {
                 (id, Some(named))
             }));
     }
-    let chat = super::pane::Chat::from_messages(
-        &messages,
-        &s.agent(&agent).unwrap().name,
-        super::levels::Level::Conversation,
-        s.zone(),
-    );
-    s.put_chat(&agent, chat);
+    give_page(s, &agent, &page, Level::Conversation);
 }
 
-pub(crate) fn recorded_failures() -> transcript::Page {
-    // The recording holds the bare answer; `page` reads the
-    // reply envelope that carries it through the daemon.
-    let bare: serde_json::Value = serde_json::from_slice(include_bytes!(
+pub(crate) fn recorded_failures() -> Value {
+    let mut page = reply(include_bytes!(
         "../../fixtures/phone-reader/opencode-failed-assistant.json"
-    ))
-    .expect("recorded failed replies");
-    let bytes = serde_json::to_vec(&serde_json::json!({ "result": bare })).unwrap();
-    let mut page = transcript::page(&bytes).expect("recorded failed reply page");
-    page.messages.sort_by_key(|message| message.ordinal);
+    ));
+    let messages = page["messages"].as_array_mut();
+    let messages = messages.expect("recorded failed replies");
+    messages.sort_by_key(|message| message["ordinal"].as_u64());
     page
 }
 
@@ -1091,15 +1102,11 @@ pub fn what_it_said(s: &mut App, long: bool) {
         "Please go on.",
     ];
     let mut lines = cake_chat.into_iter();
-    for message in &mut page.messages {
-        for part in &mut message.parts {
-            if let transcript::Part::Text(text) = part {
-                *text = lines
-                    .next()
-                    .unwrap_or("Looking up a cake recipe now.")
-                    .to_owned();
-            }
-        }
+    let messages = page["messages"].as_array_mut().into_iter().flatten();
+    let parts = messages.filter_map(|message| message["parts"].as_array_mut());
+    for part in parts.flatten().filter(|part| part["type"] == "text") {
+        let line = lines.next().unwrap_or("Looking up a cake recipe now.");
+        part["text"] = line.into();
     }
     if long {
         let long = "ObservatoryPreviewAccessibilityCalibrationForTheFarNorthernRange".repeat(3);
@@ -1109,22 +1116,16 @@ pub fn what_it_said(s: &mut App, long: bool) {
             .find(|a| a.id == agent)
             .unwrap()
             .name = long.clone();
-        let error = page
-            .messages
-            .last_mut()
-            .and_then(|m| m.error.as_mut())
-            .unwrap();
-        error.message = format!("The runner could not load {long} before it was time to answer.");
+        let last = page["messages"]
+            .as_array_mut()
+            .and_then(|all| all.last_mut());
+        last.unwrap()["error"]["message"] =
+            format!("The runner could not load {long} before it was time to answer.").into();
     }
-    let name = &s.agent(&agent).unwrap().name;
-    let mut chat = super::pane::Chat::from_messages(
-        &page.messages,
-        name,
-        super::levels::Level::Conversation,
-        s.zone(),
-    );
-    chat.toggle_newest_said();
-    s.chats.insert(agent, chat);
+    give_page(s, &agent, &page, Level::Conversation);
+    let window = s.windows.first_id();
+    s.sync_chat_panes(window);
+    s.edit_chat_reader(window, 2, &agent, super::pane::PaneChat::toggle_newest_said);
     s.pane_focus(None, 2, true);
 }
 
@@ -1214,38 +1215,16 @@ pub fn detail(s: &mut App, scene: u8) {
 pub fn hand_off(s: &mut App) {
     use super::levels::{Detail, Level};
     let Some(agent) = show(s) else { return };
-    let messages = transcript::page(include_bytes!(
+    let page = reply(include_bytes!(
         "../../fixtures/phone-reader-simple-hand-off-v6/02-full-page.json"
-    ))
-    .expect("the recorded page reads")
-    .messages;
-    let records = alfonso_core::wire::wake::decode_records(include_bytes!(
+    ));
+    let records = reply(include_bytes!(
         "../../fixtures/phone-reader-simple-hand-off-v6/03-hand-off-records.json"
-    ))
-    .expect("the recorded records read");
-    let notice_records = records
-        .notices
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, record)| (id, Some(record)))
-        .collect();
-    let held = super::live::Held {
-        zone: s.zone(),
-        now: s.model.now,
-        messages: &messages,
-        wakes: &HashMap::new(),
-        notice_records: &notice_records,
-        rode: &HashMap::new(),
-        writing: &[],
-        standing: &|_, _| (Standing::Checking, None),
-        recipient: &|_, _| None,
-        live: false,
-    };
-    let name = s.agent(&agent).unwrap().name.clone();
-    let (items, origins) = super::live::items_with_origins(&held, &name, &|_| None);
-    let mut chat = super::pane::Chat::new(items, false, String::new(), Level::Conversation);
-    chat.set_origins(origins, true);
-    s.put_chat(&agent, chat);
+    ));
+    let chat = s.saved_chat_of(&agent);
+    let mut sample = Sample::of_page(&page);
+    let _ = sample.knows(&records);
+    s.data.hold_chat_list(&chat, &sample);
     let mut tree = s.windows.scene().view.root.clone();
     let (_, root) = tree.group_mut(1).unwrap();
     root.set_chat_detail(
@@ -1323,4 +1302,10 @@ pub(crate) fn not_readable(s: &mut App) {
     )
     .unwrap();
     s.data.refuse_chat_read(&key, refusal);
+    let refusal = Failure::Refused {
+        code: NotReadable::CODE.into(),
+        message: "the sample chat's owner has not allowed apps to read it".into(),
+        detail: None,
+    };
+    s.data.refuse_chat_list(&key, refusal);
 }

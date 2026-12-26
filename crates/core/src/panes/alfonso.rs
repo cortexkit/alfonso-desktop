@@ -3,7 +3,7 @@
 //! The measured pane chooses the placement of its name, state and needs.
 //! After the head is laid out, the remaining height chooses the detail lines.
 
-use crate::model::{Agent, AgentState, Model, ago};
+use crate::model::{Agent, AgentState, ago};
 
 /// Below this height the pane is a single line.
 const ONE_LINE: f32 = 84.;
@@ -100,13 +100,6 @@ pub fn model_words(agent: &Agent) -> String {
         .unwrap_or_else(|| agent.model.clone())
 }
 
-/// How many asks and approvals of `agent` wait on the person, for the
-/// pane's count. `None` when nothing waits, so no count is drawn.
-pub fn needs_count(model: &Model, agent: &str) -> Option<usize> {
-    let count = model.needs(agent);
-    (count > 0).then_some(count)
-}
-
 /// How the state chip reads, which a front end turns into its colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateTone {
@@ -154,6 +147,7 @@ pub fn state_words(agent: &Agent, now: i64, short: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Model;
 
     #[test]
     fn form_uses_the_measured_height_and_width() {
@@ -214,17 +208,6 @@ mod tests {
                 " couldn’t read its board and asks just now."
             )
         );
-    }
-
-    #[test]
-    fn the_needs_count_only_shows_when_something_waits() {
-        let mut model = Model::sample(0);
-        model.asks.clear();
-        let id = model.agents[0].id.clone();
-        model.agents[0].pending = Some(0);
-        assert_eq!(needs_count(&model, &id), None);
-        model.agents[0].pending = Some(2);
-        assert_eq!(needs_count(&model, &id), Some(2));
     }
 
     #[test]

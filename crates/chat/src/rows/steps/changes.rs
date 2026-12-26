@@ -179,7 +179,7 @@ impl Changing {
 
 /// Which of `places` can stay when the others move, for as many as possible
 /// to stay: the longest run of them that only rises.
-pub(in crate::rows) fn rising<T: Ord + Copy>(places: &[T]) -> Vec<bool> {
+pub(super) fn rising<T: Ord + Copy>(places: &[T]) -> Vec<bool> {
     // The end of the best run of each length so far, and what each place
     // follows in its best run.
     let mut ends: Vec<usize> = Vec::new();

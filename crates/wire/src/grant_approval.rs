@@ -11,6 +11,7 @@ use chrono::TimeZone;
 
 use crate::{
     approval_registration::{GrantBinding, LiveRoutes, Rules as Registration},
+    approvals_under_way::UnderWay,
     gate::Operation,
     wire::consent::Approvals,
 };
@@ -27,6 +28,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod under_way;
 
 use checks::{ChoiceFacts, OpenFacts};
 pub use confirmation::{ConfirmationFacts, ConfirmationTargets};
@@ -165,6 +167,9 @@ impl AllowRegistration {
 #[derive(Default)]
 pub struct Rules {
     state: Arc<Mutex<State>>,
+    /// Where a delivery that asks a vault first is kept as well, for the next
+    /// start of the app.
+    under_way: UnderWay,
 }
 
 impl Rules {

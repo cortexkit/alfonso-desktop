@@ -1,14 +1,16 @@
 //! What the context map says and which boxes its keys reach, independently of drawing.
 
 use crate::clock::Zone;
+use crate::phrases::capitalized;
 use std::collections::HashMap;
 
-use crate::context_map::{self, Block, Grouping, Kind, Rect, Source};
+use crate::context_map::{self, Block, CallSize, Grouping, Kind, Rect, Source};
 use crate::model::{number, percent, tokens, written_at};
 use crate::tool_label::tool_label;
 use crate::wire::context::{Breakdown, Meta};
-use crate::wire::map_states::MapRead;
-use crate::wire::transcript::{Message, Part, Transcript};
+use crate::wire::map_states::{Holds, MapRead};
+use crate::wire::transcript::{Message, Part};
+use alfonso_chat::list::messages::Messages;
 
 pub const TITLE: &str = "Context map";
 pub const TOOLBAR: f32 = 30.;
@@ -17,7 +19,11 @@ const WITH_LEGEND: f32 = 620.;
 pub const LIVE_ONLY: &str = "The context map shows a live session.";
 pub const READING: &str = "Reading…";
 pub const UNMANAGED: &str = "Magic Context doesn’t manage this session.";
-const OPEN_HINT: &str = "Click, or Enter, opens it in the chat.";
+const OPEN_HINT: &str = if cfg!(target_os = "macos") {
+    "Click, or Return, opens it in the chat."
+} else {
+    "Click, or Enter, opens it in the chat."
+};
 const POINT_HINT: &str = "Point at a box to see what it is.";
 
 /// The pane's choices and pointers. Reading the view does not change them.
@@ -25,10 +31,22 @@ const POINT_HINT: &str = "Point at a box to see what it is.";
 pub struct State {
     grouping: Grouping,
     conversation: bool,
-    picked: Option<usize>,
+    picked: Option<Picked>,
     hovered: Option<usize>,
     lit: Option<Kind>,
 }
+
+/// The box reached. A step of the session adds boxes and takes others out, so
+/// it is held by what it stands for; its place among them only tells it from
+/// others that stand for nothing of their own.
+#[derive(Clone, Debug, PartialEq)]
+struct Picked {
+    index: usize,
+    stands_for: StandsFor,
+}
+
+/// The kind of a box and what of the session it shows.
+type StandsFor = (Kind, Option<Source>);
 
 impl State {
     pub fn toggle_grouping(&mut self) {
@@ -50,8 +68,23 @@ impl State {
         self.hovered = None;
     }
 
-    pub fn pick(&mut self, index: usize) {
-        self.picked = Some(index);
+    /// Picks box `index` of those `navigation` goes through.
+    pub fn pick(&mut self, index: usize, navigation: &Navigation) {
+        self.picked = navigation.boxes.get(index).map(|stands_for| Picked {
+            index,
+            stands_for: stands_for.clone(),
+        });
+    }
+
+    /// Where the box reached stands among those `navigation` goes through;
+    /// none once it is gone.
+    fn at(&self, navigation: &Navigation) -> Option<usize> {
+        let picked = self.picked.as_ref()?;
+        let boxes = &navigation.boxes;
+        if boxes.get(picked.index) == Some(&picked.stands_for) {
+            return Some(picked.index);
+        }
+        boxes.iter().position(|held| *held == picked.stands_for)
     }
 
     pub fn hover_box(&mut self, index: usize, over: bool) {
@@ -77,7 +110,7 @@ impl State {
             return;
         };
         let at = self
-            .picked
+            .at(navigation)
             .and_then(|picked| order.iter().position(|i| *i == picked));
         let next = match (by, at) {
             (isize::MIN, _) => 0,
@@ -86,15 +119,11 @@ impl State {
             (_, None) => last,
             (by, Some(at)) => (at as isize + by).clamp(0, last as isize) as usize,
         };
-        self.pick(order[next]);
+        self.pick(order[next], navigation);
     }
 
     pub fn picked(&self, navigation: &Navigation) -> Option<MessageTarget> {
-        navigation.targets.get(self.picked?)?.clone()
-    }
-
-    fn highlighted(&self) -> Option<usize> {
-        self.hovered.or(self.picked)
+        navigation.targets.get(self.at(navigation)?)?.clone()
     }
 }
 
@@ -116,8 +145,18 @@ pub enum Readings<'a> {
 pub struct Session<'a> {
     pub breakdown: Option<&'a Result<Breakdown, String>>,
     pub meta: Option<&'a Result<Meta, String>>,
-    pub transcript: Option<&'a Transcript>,
+    pub messages: Option<&'a Messages>,
     pub states: Option<&'a MapRead>,
+}
+
+/// What a map shows of a session, made from what was read of it. An app keeps
+/// it while nothing it was made from changed: pointing at a box changes the
+/// [`State`] alone.
+pub struct Content {
+    /// Each box with its name.
+    boxes: Vec<(Block, String)>,
+    /// How full the context is, for the toolbar.
+    fill: String,
 }
 
 /// What opening a box asks the front end to reveal in the chat.
@@ -129,6 +168,7 @@ pub struct MessageTarget(pub String);
 pub struct Navigation {
     order: Vec<usize>,
     targets: Vec<Option<MessageTarget>>,
+    boxes: Vec<StandsFor>,
 }
 
 impl Navigation {
@@ -143,13 +183,12 @@ impl Navigation {
         Self {
             order,
             targets: blocks.iter().map(target).collect(),
+            boxes: blocks
+                .iter()
+                .map(|block| (block.kind.clone(), block.source.clone()))
+                .collect(),
         }
     }
-}
-
-pub enum Shown {
-    Notice(String),
-    Map(Box<Map>),
 }
 
 pub struct Map {
@@ -214,68 +253,64 @@ pub enum Hint {
     },
 }
 
-/// Projects one pane without changing the readings or the pane's choices.
-/// `now` tells today's messages from older ones where a box says when its
-/// message was written.
-pub fn show(state: &State, readings: Readings<'_>, room: Room, now: i64, zone: Zone) -> Shown {
-    let notice = |text: &str| Shown::Notice(text.to_owned());
+/// What `readings` have for a map, or the words in its place.
+pub fn content(readings: Readings<'_>) -> Result<Content, String> {
     let session = match readings {
-        Readings::Sample => return notice(LIVE_ONLY),
-        Readings::NoSession(notice) => return Shown::Notice(notice),
-        Readings::AwaitingRunner => return notice(READING),
+        Readings::Sample => return Err(LIVE_ONLY.into()),
+        Readings::NoSession(notice) => return Err(notice),
+        Readings::AwaitingRunner => return Err(READING.into()),
         Readings::Session(session) => session,
     };
     let breakdown = match session.breakdown {
-        Some(Ok(breakdown)) if !breakdown.managed => return notice(UNMANAGED),
+        Some(Ok(breakdown)) if !breakdown.managed => return Err(UNMANAGED.into()),
         Some(Ok(breakdown)) => breakdown,
-        Some(Err(reason)) => return notice(reason),
-        None => return notice(READING),
+        Some(Err(reason)) => return Err(reason.clone()),
+        None => return Err(READING.into()),
     };
     let meta = session.meta.and_then(|r| r.as_ref().ok());
-    let messages = session.transcript.map_or(&[][..], |t| &t.messages);
-    let held: Vec<String> = messages.iter().map(|m| m.message_id.clone()).collect();
-    let older = session.transcript.is_some_and(|t| t.older.is_some());
-    let read = session.states.map(|states| states.read(&held, older));
+    let holds = session.messages.map(Holds::from);
+    let messages = session.messages.map_or(&[][..], Messages::all);
+    let held = holds.map_or(&[][..], |holds| holds.names);
+    let older = holds.is_some_and(|holds| holds.older);
+    let read = session.states.map(|states| states.read(held, older));
     let read = context_map::Read {
         breakdown,
-        messages: messages
+        messages: held
             .iter()
-            .filter_map(|message| {
-                let state = read.as_ref()?.states.get(message.message_id.as_str())?;
-                Some((message, *state))
+            .filter_map(|name| {
+                let messages = session.messages?;
+                Some(context_map::Live {
+                    message: messages.message(name)?,
+                    state: read.as_ref()?.states.get(name.as_str())?,
+                    stored: messages.stored_parts(name),
+                })
             })
             .collect(),
         complete: read.as_ref().is_some_and(|read| read.complete),
     };
     let blocks = context_map::blocks(&read);
     if blocks.is_empty() {
-        return notice(READING);
+        return Err(READING.into());
     }
-    Shown::Map(Box::new(present(
-        state, room, breakdown, meta, blocks, messages, now, zone,
-    )))
+    let labels = labels(&blocks, messages);
+    Ok(Content {
+        boxes: blocks.into_iter().zip(labels).collect(),
+        fill: fill_line(breakdown, meta),
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn present(
-    state: &State,
-    room: Room,
-    breakdown: &Breakdown,
-    meta: Option<&Meta>,
-    mut blocks: Vec<Block>,
-    messages: &[Message],
-    now: i64,
-    zone: Zone,
-) -> Map {
+/// Projects one pane without changing what was read or the pane's choices.
+/// `now` tells today's messages from older ones where a box says when its
+/// message was written.
+pub fn show(state: &State, content: &Content, room: Room, now: i64, zone: Zone) -> Map {
     // The denominator stays the whole context even when only the conversation is shown.
-    let total = blocks.iter().map(|b| b.tokens).sum();
-    if state.conversation {
-        blocks.retain(Block::in_conversation);
-    }
-    let conversation = state
+    let total: u64 = content.boxes.iter().map(|(block, _)| block.tokens).sum();
+    let shown = content.boxes.iter();
+    let shown = shown.filter(|(block, _)| !state.conversation || block.in_conversation());
+    let (blocks, labels): (Vec<Block>, Vec<String>) = shown.cloned().unzip();
+    let conversation: Option<u64> = state
         .conversation
         .then(|| blocks.iter().map(|b| b.tokens).sum());
-    let labels = labels(&blocks, messages);
     let with_legend = room.size[0] >= WITH_LEGEND;
     let alongside = if with_legend {
         LEGEND_WIDTH + room.gutter
@@ -285,14 +320,26 @@ fn present(
     let w = (room.size[0] - 2. * room.gutter - alongside).max(0.);
     let h = (room.size[1] - room.head - TOOLBAR - room.gutter).max(0.);
     let rects = context_map::layout(&blocks, state.grouping, Rect { x: 0., y: 0., w, h });
+    let navigation = Navigation::new(&blocks);
+    let picked = state.at(&navigation);
     let highlighted = state
-        .highlighted()
+        .hovered
+        .or(picked)
         .and_then(|i| Some((blocks.get(i)?, labels.get(i)?)));
     let toolbar = match (with_legend, highlighted) {
         (false, Some((block, label))) => {
             ToolbarLine::Highlight(format!("{label} \u{b7} {}", share_line(block, total)))
         }
-        _ => ToolbarLine::Fill(fill_line(breakdown, meta, conversation)),
+        _ => {
+            let mut line = content.fill.clone();
+            if let Some(conversation) = conversation {
+                line.push_str(&format!(
+                    " \u{b7} conversation {}",
+                    tokens(conversation as f64)
+                ));
+            }
+            ToolbarLine::Fill(line)
+        }
     };
     let boxes = blocks
         .iter()
@@ -309,7 +356,7 @@ fn present(
                 rect,
                 kind: block.kind.clone(),
                 dim: state.lit.as_ref().is_some_and(|lit| *lit != block.kind),
-                picked: state.picked == Some(index),
+                picked: picked == Some(index),
                 stamped: block.stamped,
                 words: (rect.w > 70. && rect.h > 34.).then(|| label.clone()),
                 size: (rect.w > 40. && rect.h > 16.).then(|| tokens(block.tokens as f64)),
@@ -331,7 +378,7 @@ fn present(
         ],
         boxes,
         legend: with_legend.then(|| legend(state, &blocks, total, highlighted, now, zone)),
-        navigation: Navigation::new(&blocks),
+        navigation,
     }
 }
 
@@ -391,9 +438,8 @@ fn legend(
     }
 }
 
-/// "421k of 872k · 48% · reduces at 65%": the readings that are known, and
-/// the conversation's count when it is shown alone.
-fn fill_line(breakdown: &Breakdown, meta: Option<&Meta>, conversation: Option<u64>) -> String {
+/// "421k of 872k · 48% · reduces at 65%": the readings that are known.
+fn fill_line(breakdown: &Breakdown, meta: Option<&Meta>) -> String {
     let used = breakdown.total.as_ref().and_then(|c| c.tokens);
     let window = breakdown.window.as_ref().and_then(|c| c.tokens);
     let mut line = match (used, window) {
@@ -408,12 +454,6 @@ fn fill_line(breakdown: &Breakdown, meta: Option<&Meta>, conversation: Option<u6
     };
     if let Some(threshold) = meta.and_then(|m| m.execute_threshold.as_ref()) {
         line.push_str(&format!(" \u{b7} reduces at {:.0}%", threshold.percentage));
-    }
-    if let Some(conversation) = conversation {
-        line.push_str(&format!(
-            " \u{b7} conversation {}",
-            tokens(conversation as f64)
-        ));
     }
     line
 }
@@ -434,14 +474,20 @@ fn what(block: &Block, now: i64, zone: Zone) -> String {
 }
 
 /// "1.2k tokens · 3% of the context", marked as estimated when Magic
-/// Context estimated it.
+/// Context estimated it. Of a call, where both are known, what the model wrote
+/// and what came back: "Call 1,204 · Result 310 tokens · 3% of the context".
 fn share_line(block: &Block, total: u64) -> String {
-    format!(
-        "{}{} tokens \u{b7} {} of the context",
-        if block.estimate { "~" } else { "" },
-        tokens(block.tokens as f64),
-        percent(block.tokens as f64 / total.max(1) as f64)
-    )
+    let about = if block.estimate { "~" } else { "" };
+    let size = match block.call {
+        Some(CallSize { call, result }) => format!(
+            "Call {about}{} \u{b7} Result {about}{}",
+            number(call as f64),
+            number(result as f64)
+        ),
+        None => format!("{about}{}", tokens(block.tokens as f64)),
+    };
+    let share = percent(block.tokens as f64 / total.max(1) as f64);
+    format!("{size} tokens \u{b7} {share} of the context")
 }
 
 /// The tooltip of a box: what it is, its name and its share.
@@ -475,13 +521,7 @@ fn kind_name(kind: &Kind) -> String {
         Kind::ProjectDocs => "Project docs".into(),
         Kind::Profile => "Your profile".into(),
         Kind::RunnerNotes => "Runner notes".into(),
-        Kind::Head(name) => {
-            let words = name.replace('_', " ");
-            let mut chars = words.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        }
+        Kind::Head(name) => capitalized(&name.replace('_', " ")),
         Kind::SuperSummary => "Super summaries".into(),
         Kind::Summary => "Summaries".into(),
         Kind::YourText => "Your messages".into(),
@@ -569,6 +609,7 @@ mod tests {
             tokens,
             estimate: false,
             stamped: false,
+            call: None,
             source: None,
             at_ms: None,
         }
@@ -645,25 +686,40 @@ mod tests {
         let navigation = Navigation::new(&[block(5), block(50), block(20)]);
         let mut map = State::default();
         map.step(&navigation, 1);
-        assert_eq!(map.picked, Some(1), "the first press reaches the largest");
+        let at = |map: &State| map.at(&navigation);
+        assert_eq!(at(&map), Some(1), "the first press reaches the largest");
         map.step(&navigation, 1);
-        assert_eq!(map.picked, Some(2));
+        assert_eq!(at(&map), Some(2));
         map.step(&navigation, isize::MAX);
-        assert_eq!(map.picked, Some(0), "the end is the smallest");
+        assert_eq!(at(&map), Some(0), "the end is the smallest");
         map.step(&navigation, 1);
-        assert_eq!(map.picked, Some(0), "past the end stays there");
+        assert_eq!(at(&map), Some(0), "past the end stays there");
+    }
+
+    /// A step adds a message before the one reached and takes one out: Enter
+    /// still opens the message that was reached, not the one now at its place.
+    #[test]
+    fn the_box_reached_is_its_message_wherever_a_step_moves_it() {
+        let of = |id: &str| Block {
+            source: Some(Source::Message {
+                id: id.into(),
+                part: Some(0),
+            }),
+            ..block(20)
+        };
+        let before = Navigation::new(&[of("a"), of("b"), of("c")]);
+        let mut map = State::default();
+        map.pick(1, &before);
+        let opens = |blocks: &[Block]| map.picked(&Navigation::new(blocks));
+        let b = Some(MessageTarget("b".into()));
+        assert_eq!(opens(&[of("a"), of("b"), of("c")]), b);
+        assert_eq!(opens(&[block(9), of("new"), of("a"), of("b")]), b);
+        assert_eq!(opens(&[of("b"), of("c")]), b);
+        assert_eq!(opens(&[of("a"), of("c")]), None, "it is gone");
     }
 
     #[test]
     fn the_two_forms_put_the_box_detail_in_different_places() {
-        let breakdown = Breakdown {
-            managed: true,
-            total: None,
-            window: None,
-            parts: Vec::new(),
-            unattributed: None,
-            items: None,
-        };
         let room = |w| Room {
             size: [w, 400.],
             head: 32.,
@@ -676,19 +732,12 @@ mod tests {
             part: None,
         });
         let mut state = State::default();
-        state.pick(0);
-        let draw = |w| {
-            present(
-                &state,
-                room(w),
-                &breakdown,
-                None,
-                vec![report.clone()],
-                &[],
-                0,
-                crate::clock::Zone::Local,
-            )
+        state.pick(0, &Navigation::new(std::slice::from_ref(&report)));
+        let content = Content {
+            boxes: vec![(report, "Replies".into())],
+            fill: String::new(),
         };
+        let draw = |w| show(&state, &content, room(w), 0, crate::clock::Zone::Local);
         let thin = draw(619.);
         assert!(thin.legend.is_none());
         let ToolbarLine::Highlight(line) = thin.toolbar else {
@@ -711,5 +760,150 @@ mod tests {
             state.picked(&wide.navigation),
             Some(MessageTarget("first".into()))
         );
+    }
+
+    /// In the recorded chat of every runner, a call is found in its own message by
+    /// what Magic Context calls it there, and is named with what it did. Only
+    /// messages with something of their own are asked about.
+    #[test]
+    fn a_call_is_one_named_box_on_every_runner() {
+        use crate::wire::context::{SessionRef, States};
+        use crate::wire::map_states::MapStates;
+        use alfonso_chat::list::shared::{Answer, Entry, Held, Kind as Entered, Stretch, Taken};
+        use alfonso_chat::list::shown::Place;
+        use serde_json::{Value, json};
+
+        // Whether Magic Context calls a call by its id there, or by its place.
+        let chats = [
+            (
+                "broca",
+                false,
+                fixture!("chat-list-played-draft-6/anthropic.json"),
+            ),
+            (
+                "broca",
+                false,
+                fixture!("chat-list-played-draft-6/gemini.json"),
+            ),
+            (
+                "broca",
+                false,
+                fixture!("chat-list-played-draft-6/openai-chat.json"),
+            ),
+            (
+                "broca",
+                false,
+                fixture!("chat-list-played-draft-6/openai-responses.json"),
+            ),
+            (
+                "opencode2",
+                false,
+                fixture!("chat-list-played-draft-6/opencode2.json"),
+            ),
+            (
+                "claude-code",
+                true,
+                fixture!("chat-list-played-draft-6/claude-code.json"),
+            ),
+            ("pi", true, fixture!("chat-list-played-draft-6/pi.json")),
+            (
+                "antigravity",
+                true,
+                fixture!("chat-list-played-draft-6/antigravity.json"),
+            ),
+        ];
+        for (harness, by_id, chat) in chats {
+            let chat: Value = serde_json::from_str(chat).unwrap();
+            let screen: Vec<Entry> = serde_json::from_value(chat["screen"].clone()).unwrap();
+            let mut whole = Answer::told("a", Default::default(), 0, u64::MAX / 2);
+            whole.after = None;
+            whole.stretches = vec![Stretch::new(None, None)];
+            whole.entries.clone_from(&screen);
+            let mut held = Held::new();
+            assert_eq!(held.opened(&whole), Taken::Done);
+            let mut messages = Messages::default();
+            messages.take(&held, 1, Place::End);
+
+            let session = SessionRef {
+                harness: harness.into(),
+                runner: "runner".into(),
+                session: "s".into(),
+            };
+            let mut maps = MapStates::default();
+            maps.acquire(&session);
+            let now = std::time::Instant::now();
+            let request = maps.request(&session, &messages, now).unwrap();
+            let asked = request.params()["message_ids"].clone();
+            assert_eq!(asked, json!(messages.stored()), "{harness}");
+            for entry in &screen {
+                let result = entry.content.get("resultMessage");
+                let asked = asked.as_array().unwrap();
+                assert!(result.is_none_or(|result| !asked.contains(result)));
+            }
+            let states = messages.stored().iter().map(|name| {
+                let calls = screen.iter().filter(|entry| {
+                    entry.kind == Entered::Call && entry.message.as_ref() == Some(name)
+                });
+                let items = calls.map(|call| {
+                    let key = match by_id {
+                        true => call.content["callId"].clone(),
+                        false => json!(call.part),
+                    };
+                    json!({"kind": "tool", "part_ref": {"part_key": key}, "source": "runner",
+                        "state": "live", "tokens": 310, "call_tokens": 1_204,
+                        "tool": call.content["tool"]})
+                });
+                let items: Vec<Value> = items.collect();
+                serde_json::from_value(json!({"message_id": name, "state": "raw",
+                    "stamped_parts": [], "dropped_parts": [], "items": items}))
+                .unwrap()
+            });
+            let states = States::Ready {
+                version: "v".into(),
+                compartments: Vec::new(),
+                messages: states.collect(),
+                unreadable: Vec::new(),
+            };
+            maps.begin(&request, now);
+            maps.apply(&request, Ok(states));
+            let breakdown = serde_json::from_str::<Value>(fixture!(
+                "mc-app-read-samples-v18/token-breakdown.json"
+            ))
+            .unwrap();
+            let breakdown = serde_json::to_vec(&breakdown["response"]["result"]).unwrap();
+            let breakdown = crate::wire::context::breakdown(&breakdown);
+            let content = content(Readings::Session(Session {
+                breakdown: Some(&breakdown),
+                meta: None,
+                messages: Some(&messages),
+                states: maps.of(&session),
+            }));
+            let content = content.unwrap_or_else(|why| panic!("{harness}: {why}"));
+            let calls = content.boxes.iter();
+            let calls: Vec<_> = calls
+                .filter(|(block, _)| matches!(block.kind, Kind::Tool(_)))
+                .collect();
+            assert_eq!(calls.len(), messages.calls().count(), "{harness}");
+            assert!(!calls.is_empty());
+            for ((block, label), call) in calls.into_iter().zip(messages.calls()) {
+                let source = Source::Message {
+                    id: call.message.message_id.clone(),
+                    part: call.message.parts.iter().position(|part| part == call.part),
+                };
+                assert_eq!(block.source, Some(source), "{harness}");
+                let Part::Tool {
+                    tool, arguments, ..
+                } = call.part
+                else {
+                    panic!("a call is a tool's");
+                };
+                assert_eq!(*label, tool_label(tool, arguments.as_deref()));
+                assert_eq!(block.tokens, 1_514);
+                assert!(
+                    share_line(block, 15_140)
+                        .starts_with("Call 1,204 \u{b7} Result 310 tokens \u{b7} 10%")
+                );
+            }
+        }
     }
 }

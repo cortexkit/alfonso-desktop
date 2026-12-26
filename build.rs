@@ -9,13 +9,18 @@ use std::{env, fs, path::Path};
 /// The areas of the window's tests that a run can leave out. A test file
 /// belongs to the area its `#[cfg(tests_in = "…")]` names; the tests of small
 /// areas name none and are always compiled.
-const TEST_AREAS: [&str; 15] = [
+const TEST_AREAS: [&str; 21] = [
     "add_server",
+    "analytics",
     "ask_dialog",
     "call",
     "catalog",
     "computers",
+    "details",
+    "dialogs",
     "document",
+    "paired_reads",
+    "panes",
     "persona",
     "projects",
     "room_posts",
@@ -23,6 +28,7 @@ const TEST_AREAS: [&str; 15] = [
     "screens_chat",
     "screens_windows",
     "settings",
+    "settings_reads",
     "sign_ins",
     "source",
 ];

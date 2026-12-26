@@ -329,3 +329,112 @@ fn a_presence_answer_goes_to_the_paired_computer_as_one_change() {
         );
     }
 }
+
+/// Set up for Test VM when Test VM's vault holds this app back:
+/// `secret.phone_keys_register` reads the recorded `detail.reason`
+/// `"vault_hold"` as its own case and still says the set-up held words (with
+/// the command and "then set up again here"), never that Test VM can't be
+/// reached, and doesn't ask the vault again by itself. A plain
+/// `fed_not_exposed` without the reason (an older computer) still reads the
+/// same way as it does today.
+#[test]
+fn set_up_on_a_held_vault_says_the_hold_and_is_not_asked_again_by_itself() {
+    use alfonso_core::approval_registration::Vault;
+    use alfonso_core::panes::approval_key as words;
+
+    let v26: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/callosum-desktop-approver-v2.6/cases.json"
+    ))
+    .unwrap();
+    let v21: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/callosum-desktop-approver-v2.1/cases.json"
+    ))
+    .unwrap();
+    let ops_v2: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/remote-pairing-ops-v2/ops.json"
+    ))
+    .unwrap();
+    let ops_error = ops_v2["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "vault-hold-dispatch-refused")
+        .unwrap()["outcome"]["error"]
+        .clone();
+
+    let held_reply: serde_json::Value =
+        serde_json::from_str(v26["vault_hold"]["held"]["reply"].as_str().unwrap()).unwrap();
+    let plain_reply: serde_json::Value =
+        serde_json::from_str(v21["vault_hold"]["held"]["reply"].as_str().unwrap()).unwrap();
+
+    enum Answer {
+        Frame(serde_json::Value),
+        Fed(LinkError),
+    }
+    let cases = [
+        Answer::Frame(held_reply.clone()),
+        Answer::Frame(ops_error),
+        Answer::Frame(plain_reply),
+        Answer::Fed(LinkError::Refused {
+            code: held_reply["code"].as_str().unwrap().into(),
+            message: held_reply["message"].as_str().unwrap().into(),
+            detail: held_reply
+                .get("detail")
+                .map(|d| serde_json::to_vec(d).unwrap()),
+        }),
+        Answer::Frame(json!({"code": "fed_not_exposed", "message": "not exposed"})),
+    ];
+
+    for case in cases {
+        let vm = Recorder::new();
+        vm.events("callosum.presence_watch", Vec::new());
+        match case {
+            Answer::Frame(value) => {
+                let frame = serde_json::to_vec(&value).unwrap();
+                vm.refuse_when(REGISTER, json!({}), &frame);
+            }
+            Answer::Fed(error) => {
+                vm.fed_error(REGISTER, error);
+            }
+        }
+        let mut w = window_with_card_open(&vm);
+        let link = generation(&w);
+        w.rt.update(|s, _| {
+            let seat = owner::Seat {
+                window: s.windows.first_id(),
+                surface: owner::Surface::Card(super::CARD.into()),
+                control: "option-1".into(),
+            };
+            let keys = &mut s.data.approval_keys;
+            keys.test_bind(WORKSHOP, &pairing(), false);
+            keys.test_status_over(WORKSHOP, link, StatusReply::None(pairing()));
+            presses::set_up(s, seat, WORKSHOP, Press::Direct);
+            let keys = &mut s.data.approval_keys;
+            let Some(Action::Confirm(ticket, _)) = keys.test_take_action() else {
+                panic!("set-up confirms here first");
+            };
+            let facts = RegisteredFacts {
+                pairing: pairing(),
+                approval_key_fingerprint: keys.test_fingerprint(),
+            };
+            keys.test_confirmed(&ticket, Ok(ConfirmReply::Registered(facts)));
+            assert!(keys.test_planned().contains(&"vault"));
+        });
+        w.until("the vault hold recorded", |rt| {
+            rt.state.data.approval_keys.view(WORKSHOP).vault.as_ref() == Some(&Vault::Held)
+        });
+        w.idle();
+
+        assert_eq!(sent(&vm, REGISTER), (1, 0), "asked once, never in a loop");
+        assert_eq!(sent(&w.here, REGISTER), (0, 0), "never asked here");
+        let view = w.rt.state.data.approval_keys.view(WORKSHOP);
+        let fp = pairing().device_fingerprint.clone();
+        assert_eq!(view.app.as_deref(), Some(fp.as_str()));
+        let facts = view.facts(super::TEST_VM, "here", System::Mac);
+        let other = super::TEST_VM;
+        let expected = format!(
+            "Alfonso on this computer may not use {other}\u{2019}s sign-ins and keys yet. On {other}, run `ck callosum vault-hold clear {fp}`, then set up again here."
+        );
+        assert_eq!(words::refusal(&facts).map(|r| r.words), Some(expected));
+    }
+}

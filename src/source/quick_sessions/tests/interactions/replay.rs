@@ -130,29 +130,6 @@ async fn paired_recorder_serves_management_and_both_chat_recordings() {
         );
         captured.push((refused, Kind::Change(None)));
 
-        for (sample, op) in [
-            ("03-watch-transcript", Op::OccipitalTranscriptWatch),
-            ("05-watch-display", Op::OccipitalDisplayWatch),
-        ] {
-            let samples = [
-                format!("{runner}-{sample}-00"),
-                format!("{runner}-{sample}-01"),
-            ];
-            let request = recorder
-                .script
-                .queue_watch(Archive::ChatV2, &samples.each_ref().map(String::as_str));
-            let mut watch = conn
-                .watch(op, &request["params"], Default::default())
-                .await
-                .unwrap();
-            for _ in 0..2 {
-                let next = tokio::time::timeout(Duration::from_secs(2), watch.next())
-                    .await
-                    .unwrap();
-                assert!(next.is_some());
-            }
-            captured.push((request, Kind::Watch));
-        }
         let actual: Vec<_> = recorder
             .take_captured()
             .into_iter()

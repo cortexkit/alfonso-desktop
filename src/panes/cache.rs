@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::{About, Drawn, room};
+use crate::dialog::line_width;
 use crate::holder::pane_key;
 use crate::palette::Palette;
 use crate::shown::Shown;
@@ -33,7 +34,7 @@ use crate::source::cache_reads::Demand;
 use crate::source::quick_sessions::area::{self, visit::CachePanes};
 use crate::state::{App, InWindow, Which};
 use crate::ui::scale::{META, S4, S16};
-use crate::ui::{REGULAR, SEMIBOLD, accent, label, said_as_shown};
+use crate::ui::{REGULAR, SEMIBOLD, accent, label, said_as_shown, typed};
 use crate::views::Component;
 use alfonso_core::views::PANE_HEADER as HEAD;
 
@@ -43,6 +44,8 @@ const STRIP_GAP: f32 = 12.;
 const STRIP_Y: f32 = 10.;
 const FIGURES_H: f32 = 22.;
 const HIT_SIZE: f32 = 14.;
+/// What stands after each figure and says what it counts.
+const FIGURE_WORDS: f32 = 11.5;
 const GRID_GAP: f32 = 3.;
 const CARD_GAP: f32 = 8.;
 const CARD_AROUND: f32 = HEAD + FIGURES_H + CARD_GAP + STRIP_Y;
@@ -675,8 +678,32 @@ fn grid_steps(ledger: &Ledger, mut grid: Grid) -> (Vec<Step>, Grid) {
     (ledger.steps(from..ledger.len()), grid)
 }
 
-/// The figures of the steps in sight, and with `ranged` which those are.
-fn totals_line(figures: Figures, ranged: bool, p: &Palette) -> El {
+/// The line of totals for the steps in sight: how much of their prompts came
+/// from the cache, how many of them lost it (busts), and with `ranged` which
+/// steps they are. `room` is the line's width in points. Where the first two
+/// don't fit in it, only the part from the cache is drawn and the number of
+/// busts goes to the tooltip: a number cut at the pane's edge would read as
+/// a smaller one.
+fn totals_line(figures: Figures, ranged: bool, room: f32, p: &Palette) -> El {
+    let wide = |value: &str, words: &str| {
+        line_width(value, HIT_SIZE, HIT_SIZE, SEMIBOLD)
+            + S4
+            + line_width(words, FIGURE_WORDS, FIGURE_WORDS, REGULAR)
+    };
+    let both =
+        wide(&figures.hit, figures.hit_label) + S16 + wide(&figures.busts, figures.bust_label)
+            <= room;
+    let detail = if both {
+        figures.detail
+    } else {
+        let Figures {
+            detail,
+            busts,
+            bust_label,
+            ..
+        } = &figures;
+        format!("{detail}, {busts} {bust_label}")
+    };
     let figure = |value: String, words, colour| {
         row()
             .gap(S4)
@@ -685,19 +712,21 @@ fn totals_line(figures: Figures, ranged: bool, p: &Palette) -> El {
                 line(value.clone(), HIT_SIZE, HIT_SIZE, SEMIBOLD, colour),
                 &value,
             ))
-            .child(line(words, 11.5, 11.5, REGULAR, p.ink_3))
+            .child(line(words, FIGURE_WORDS, FIGURE_WORDS, REGULAR, p.ink_3))
     };
     row()
         .h(FIGURES_H)
         .center_y()
         .gap(S16)
         .child(figure(figures.hit, figures.hit_label, p.ink))
-        .child(figure(
-            figures.busts,
-            figures.bust_label,
-            if figures.warn { p.danger } else { p.ink },
-        ))
-        .children(ranged.then(|| {
+        .children(both.then(|| {
+            figure(
+                figures.busts,
+                figures.bust_label,
+                if figures.warn { p.danger } else { p.ink },
+            )
+        }))
+        .children((ranged && both).then(|| {
             text(figures.range)
                 .font(META)
                 .color(p.ink_3)
@@ -705,7 +734,7 @@ fn totals_line(figures: Figures, ranged: bool, p: &Palette) -> El {
                 .shrink()
                 .truncate()
         }))
-        .help(figures.detail)
+        .help(detail)
 }
 
 fn squares(v: &View, grid: Grid) -> El {
@@ -1010,7 +1039,12 @@ fn draw(s: &InWindow, pane: u64, [w, h]: [f32; 2], source: Source) -> Drawn {
                 .px(GUTTER)
                 .pb(STRIP_Y)
                 .gap(CARD_GAP)
-                .child(totals_line(rules::totals(shown).figures(range), false, p))
+                .child(totals_line(
+                    rules::totals(shown).figures(range),
+                    false,
+                    width,
+                    p,
+                ))
                 .child(squares(&v, grid))
         }
         CacheRep::Full => chart::full(s, v, cache, w, h),
@@ -1052,17 +1086,15 @@ pub(super) fn quick_key(s: &mut App, pane: u64, about: &About, ev: &KeyEvent, tx
 }
 
 fn key_for(state: &mut State, pane: u64, key: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let unmodified = ev.mods == Mods::default();
-    let plus = matches!(&ev.key, Key::Text(text) if text == "+")
-        && ev.mods
-            == Mods {
-                shift: true,
-                ..Mods::default()
-            };
-    if !(unmodified || plus) {
+    let zoom = typed::sign(ev).filter(|sign| matches!(*sign, "=" | "+" | "-"));
+    if ev.mods != Mods::default() && zoom.is_none() {
         return false;
     }
     let cache = state.panes.get_mut().entry(pane).or_default();
+    if let Some(sign) = zoom {
+        cache.zoom.change(sign != "-");
+        return true;
+    }
     let letter = match &ev.key {
         Key::Text(text) => text.as_str(),
         _ => "",
@@ -1094,10 +1126,6 @@ fn key_for(state: &mut State, pane: u64, key: &str, ev: &KeyEvent, tx: &mut Tx) 
             if cache.key == key {
                 cache.open(Folds::toggle);
             }
-            return true;
-        }
-        Key::Text(text) if matches!(text.as_str(), "=" | "+" | "-") => {
-            cache.zoom.change(text != "-");
             return true;
         }
         Key::Left => -1,

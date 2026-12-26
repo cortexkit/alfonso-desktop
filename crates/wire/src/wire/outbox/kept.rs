@@ -1,7 +1,7 @@
-//! What the drafts file keeps of the messages Occipital hasn't taken, so a
+//! What the drafts file keeps of the messages their chats don't have yet, so a
 //! restart loses none of their words and sends none of them as a new
-//! message. A message is kept from before its first request leaves until
-//! Occipital takes it, or the person deletes it or takes it back to edit.
+//! message. A message is kept from before its first request leaves until its
+//! chat has it, or the person deletes it or takes it back to edit.
 //! Sends a move deferred keep their own file and rules ([`super::MovingSends`]).
 
 use std::collections::BTreeMap;
@@ -9,11 +9,15 @@ use std::ops::Not;
 
 use serde::{Deserialize, Serialize};
 
-use super::moving::file::files;
+use super::list::Listed;
 use super::waiting::Waiting;
 use super::{Key, Outbox, Promote, Readable, SendState, Sent, Upload};
-use crate::attachments::Staged;
+use crate::wire::files;
 use crate::wire::transcript::ModelList;
+
+mod saved_file;
+
+pub use saved_file::{SavedFile, is_sha256};
 
 /// One message as the drafts file keeps it: its words, files and how far
 /// their uploads got, where it went and how, and how far it got.
@@ -33,8 +37,8 @@ pub struct SavedMessage {
     attachment_model: Option<String>,
     /// The words, quotes included, as they were sent.
     text: String,
-    #[serde(default, with = "files", skip_serializing_if = "Vec::is_empty")]
-    files: Vec<Staged>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<SavedFile>,
     /// How far each file's upload got, so a file Occipital already holds
     /// is not sent again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -45,8 +49,6 @@ pub struct SavedMessage {
     #[serde(default, skip_serializing_if = "Not::not")]
     into_turn: bool,
     at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    after: Option<u64>,
     state: SendState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     not_before: Option<i64>,
@@ -78,19 +80,24 @@ pub struct SavedMessage {
     model_list: Option<ModelList>,
     #[serde(default, skip_serializing_if = "Not::not")]
     uncertain: bool,
+    /// Chat Views said that it never had it, and the app can't be sure that
+    /// it was asked about the right message. Only the person sends it again,
+    /// after a restart as well.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    never_seen: bool,
+    /// The chat's list had an entry of it, which somebody may withdraw while
+    /// the app is closed.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    had_entry: bool,
 }
 
 impl SavedMessage {
-    /// What the file keeps of `sent`: none once Occipital took it, for a
-    /// send a move deferred, or for one refused for its files, whose words
-    /// went back to the message box.
+    /// What the file keeps of `sent`: none for a send a move deferred, or for
+    /// one refused for its files, whose words went back to the message box. One
+    /// that Occipital took stays until its chat has it, since it can still be
+    /// refused after a restart, and its words are here alone.
     fn of(sent: &Sent) -> Option<Self> {
-        if sent.movement.is_some()
-            || matches!(
-                sent.state,
-                SendState::Taken | SendState::Held | SendState::TooManyFiles(_)
-            )
-        {
+        if sent.movement.is_some() || matches!(sent.state, SendState::TooManyFiles(_)) {
             return None;
         }
         Some(Self {
@@ -100,12 +107,19 @@ impl SavedMessage {
             runner: sent.runner.clone(),
             attachment_model: sent.attachment_model.clone(),
             text: sent.text.clone(),
-            files: sent.files.clone(),
+            files: sent
+                .files
+                .iter()
+                .enumerate()
+                .map(|(at, file)| match sent.missing(at) {
+                    Some(sha256) => SavedFile::missing(file, sha256),
+                    None => SavedFile::of(file),
+                })
+                .collect(),
             uploads: sent.uploads.clone(),
             steer: sent.steer,
             into_turn: sent.into_turn,
             at: sent.at,
-            after: sent.after,
             state: sent.state.clone(),
             not_before: sent.not_before,
             renew: sent.renew,
@@ -125,16 +139,39 @@ impl SavedMessage {
                 .and_then(|waiting| waiting.counts_from),
             model_list: sent.model_list,
             uncertain: sent.uncertain,
+            never_seen: sent.listed.never_seen(),
+            had_entry: sent.listed.had_entry(),
         })
+    }
+
+    pub fn files(&self) -> &[SavedFile] {
+        &self.files
+    }
+
+    pub fn files_mut(&mut self) -> &mut [SavedFile] {
+        &mut self.files
     }
 
     /// The message as it comes back for `agent`. One that was on its way
     /// when the app closed may have arrived, so it comes back as one whose
     /// answer was lost, for the reason `closed`, and goes again only on a
-    /// press. One that waited waits again.
+    /// press. One that waited waits again. One with a file whose bytes are
+    /// gone can't go again as it was written: it stays as one that couldn't
+    /// be sent, to edit or delete. Had it arrived all the same, its chat
+    /// takes it off when it is read.
     fn restored(&self, agent: &str, closed: &str) -> Sent {
         let sending = self.state == SendState::Sending;
-        let state = if sending {
+        let missing: Vec<_> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.is_missing())
+            .map(|(at, file)| (at, file.sha256().unwrap_or_default().to_owned()))
+            .collect();
+        let whole = missing.is_empty();
+        let state = if !whole {
+            SendState::NotSent(files::Failure::Missing.words())
+        } else if sending {
             SendState::Unknown(closed.to_string())
         } else {
             self.state.clone()
@@ -150,20 +187,20 @@ impl SavedMessage {
             attachment_model: self.attachment_model.clone(),
             readable: Readable::default(),
             text: self.text.clone(),
-            uploads: if self.uploads.len() == self.files.len() {
+            uploads: if whole && self.uploads.len() == self.files.len() {
                 self.uploads.clone()
             } else {
                 vec![Upload::NotDone; self.files.len()]
             },
-            files: self.files.clone(),
+            files: self.files.iter().map(SavedFile::staged).collect(),
+            missing,
             steer: self.steer,
             into_turn: self.into_turn,
             at: self.at,
-            after: self.after,
             state,
             refusal: None,
-            not_before: self.not_before,
-            renew: self.renew,
+            not_before: self.not_before.filter(|_| whole),
+            renew: whole && self.renew,
             promote: Promote::Not,
             ready: false,
             attempted: None,
@@ -172,6 +209,8 @@ impl SavedMessage {
             model_list: self.model_list,
             uncertain: self.uncertain || sending,
             resuming: None,
+            listed: Listed::restored(self.never_seen && !sending, self.had_entry),
+            earlier_ids: Vec::new(),
         };
         if let Some(unreachable) = self.waits
             && let SendState::TryLater(reason) = &sent.state

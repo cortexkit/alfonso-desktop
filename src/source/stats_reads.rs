@@ -153,7 +153,7 @@ fn computers(data: &Data, here: bool) -> Vec<Computer> {
     let link = Shown::peek(&data.persona_list);
     let here = Computer {
         place: Place::Here,
-        name: Shown::peek(&data.this_computer).clone(),
+        name: data.this_label().map(str::to_owned),
         link: match Shown::peek(&data.link) {
             Daemon::Connecting => Link::Opening,
             // The number of this connection, which it gives up once lost.

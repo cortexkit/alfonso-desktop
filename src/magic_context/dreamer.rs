@@ -1,9 +1,15 @@
 //! A project's Dreamer tab: its tasks in a list on the left, and the runs
 //! of the task picked there on the right, each list scrolling on its own.
 
+use alfonso_core::magic_context::{
+    dispatch::{EARLIER_CHANGE_WAITS, TRY_AGAIN},
+    panes::change_there,
+};
+use alfonso_core::phrases::capitalized;
 use alfonso_core::{
     magic_context::dreamer::{self, Mark, MoreRuns, RunRow, TaskState},
     model::left_phrase,
+    spoken,
     wire::{commands::AppPreviewRequest, memories::DreamerStatus},
 };
 use rune::{Color, Cursor, El, ScrollSpec, Span, TextStyle, Tx, col, el, row, text};
@@ -82,7 +88,7 @@ pub(super) fn idle_view(s: &InWindow) -> Option<El> {
             .min_w(0.)
             .scroll(ScrollSpec::default())
             .child(
-                idle_words(s, status(s.magic()), OPEN_SETTINGS)
+                idle_words(s, status(s.magic()), OPEN_SETTINGS, None)
                     .px(S24)
                     .pt(28.)
                     .pb(S12),
@@ -94,8 +100,14 @@ pub(super) fn idle_view(s: &InWindow) -> Option<El> {
 /// Context's status tells it, and a button to the Magic Context settings,
 /// where the projects it maintains are listed. The Dreamer tab and a
 /// Dreamer pane both show it; `button_key` keys the button, so two in one
-/// window stay apart.
-pub(super) fn idle_words(s: &App, status: Option<&DreamerStatus>, button_key: &str) -> El {
+/// window stay apart. For a paired computer's dreamer, `computer` names it,
+/// and a line says to make the change there in place of the button.
+pub(super) fn idle_words(
+    s: &App,
+    status: Option<&DreamerStatus>,
+    button_key: &str,
+    computer: Option<&str>,
+) -> El {
     let (title, note) = dreamer::idle_words(status);
     col()
         .gap(S8)
@@ -110,7 +122,12 @@ pub(super) fn idle_words(s: &App, status: Option<&DreamerStatus>, button_key: &s
                 .min_w(0.)
                 .wrap(),
         )
-        .child(button(s, button_key, dreamer::OPEN_SETTINGS, open_settings).mt(4.))
+        .child(match computer {
+            Some(computer) => styled(change_there(computer), TEXT, s.palette.ink_3)
+                .min_w(0.)
+                .wrap(),
+            None => button(s, button_key, dreamer::OPEN_SETTINGS, open_settings).mt(4.),
+        })
 }
 
 fn open_settings(s: &mut App, tx: &mut Tx) {
@@ -321,16 +338,19 @@ fn show_command(
 ) -> El {
     if available(s, slot, &params) {
         let glyph = matches!(slot, Slot::Run(_)).then_some(&UNDO_2);
-        return bind_command(s, slot, key, spoken, Some(params), None, |ready| {
-            control(s, key, words, super::Weight::Plain, glyph, ready).label(spoken)
+        return bind_command(s, slot, key, spoken, Some(params), None, |ready, said| {
+            // Try again takes the place of the button's own words.
+            let words = if said == TRY_AGAIN { said } else { words };
+            control(s, key, words, super::Weight::Plain, glyph, ready).label(said)
         });
     }
-    let notice = s
-        .magic()
-        .view
-        .commands
-        .get(&slot)
-        .and_then(|dispatch| dispatch.words(&params));
+    let notice = s.magic().view.commands.get(&slot).and_then(|dispatch| {
+        if dispatch.unsettled(&params.id).is_some() {
+            Some(EARLIER_CHANGE_WAITS)
+        } else {
+            dispatch.words(&params)
+        }
+    });
     col()
         .min_w(0.)
         .shrink()
@@ -548,22 +568,13 @@ fn runs_heading(s: &InWindow) -> El {
     .pb(RUNS_HEADING_BELOW)
 }
 
-/// A phrase as a row's title starts it: with a capital.
-fn title_case(words: String) -> String {
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => words,
-    }
-}
-
 fn run(s: &InWindow, project: &str, at: usize) -> El {
     let seen = s.magic();
     let p = &s.palette;
     let row_data = &seen.runs().unwrap().runs[at];
     let run = RunRow::from(row_data);
     let task_name = task_name(seen, &row_data.task);
-    let started = title_case(alfonso_core::model::ago_phrase(
+    let started = capitalized(&alfonso_core::model::ago_phrase(
         s.model.now,
         run.started_at_ms,
     ));
@@ -655,14 +666,37 @@ pub(super) fn open_memory(s: &mut App, project: String, id: u64, tx: &mut Tx) {
 /// Opens the memories of `project` on the Magic Context page of the window
 /// `tx` runs in.
 pub(crate) fn open_memories(s: &mut App, project: String, tx: &mut Tx) {
-    use alfonso_core::magic_context::place::{Destination, TITLE, Tab};
+    open_project_tab(
+        s,
+        project,
+        alfonso_core::magic_context::place::Tab::Memories,
+        tx,
+    );
+}
+
+pub(crate) fn open_dreamer(s: &mut App, project: String, tx: &mut Tx) {
+    open_project_tab(
+        s,
+        project,
+        alfonso_core::magic_context::place::Tab::Dreamer,
+        tx,
+    );
+}
+
+fn open_project_tab(
+    s: &mut App,
+    project: String,
+    tab: alfonso_core::magic_context::place::Tab,
+    tx: &mut Tx,
+) {
+    use alfonso_core::magic_context::place::{Destination, TITLE};
     let window = s.windows.id_of(tx.window_key());
     s.show_view_in(window, crate::views::place_key(TITLE));
     s.change_magic(window, |view, pages| {
         view.select(Destination::Project(project), pages);
-        view.select_tab(Tab::Memories);
+        view.select_tab(tab);
     });
-    crate::ui::focus_when_shown(tx, "mc-tab-Memories");
+    crate::ui::focus_when_shown(tx, format!("mc-tab-{}", tab.words()));
     s.wake_for_poll();
 }
 
@@ -765,7 +799,7 @@ fn not_applied(s: &InWindow, project: &str, at: usize) -> El {
             row()
                 .key(details_key(at))
                 .role("button")
-                .label("Details")
+                .label(spoken::about_text("Details", &text))
                 .expanded(open)
                 .focusable(true)
                 .cursor(Cursor::Pointer)

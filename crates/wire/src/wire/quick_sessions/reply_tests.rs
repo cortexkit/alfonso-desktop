@@ -3,11 +3,8 @@ use super::*;
 mod outcomes;
 mod personas;
 
-const SESSIONS: &str = "quick-sessions-v1.3";
-const PERSONAS: &str = "session-personas-v1";
-/// The sets that add sessions without a project.
-const NO_PROJECT: &str = "quick-sessions-v1-no-project-pretag";
-const NO_PROJECT_PERSONAS: &str = "session-personas-v1-no-project-pretag";
+const SESSIONS: &str = "quick-sessions-v1.4";
+const PERSONAS: &str = "session-personas-v1.3";
 
 fn bytes(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
@@ -112,6 +109,51 @@ fn row_model_options_round_trip_without_changing_the_model_path() {
 }
 
 #[test]
+fn recorded_list_distinguishes_working_idle_and_unknown_activity() {
+    let first = decode_list(&bytes(&recording(SESSIONS, "list.json")["reply"])).unwrap();
+    let last = decode_list(&bytes(
+        &recording(SESSIONS, "list-final-page.json")["reply"],
+    ))
+    .unwrap();
+    assert!(first.dropped.is_empty() && last.dropped.is_empty());
+    assert_eq!(first.sessions[0].activity, Some(Activity::Working));
+    assert_eq!(
+        first.sessions[0].last_activity_at_ms,
+        Some(1_800_000_090_000)
+    );
+    assert_eq!(first.sessions[1].activity, Some(Activity::Idle));
+    assert_eq!(
+        first.sessions[1].last_activity_at_ms,
+        Some(1_800_000_061_000)
+    );
+    assert_eq!(last.sessions[0].activity, None);
+    assert_eq!(last.sessions[0].last_activity_at_ms, None);
+}
+
+#[test]
+fn an_unknown_activity_word_keeps_the_row_but_wrong_types_do_not() {
+    let mut row = chat_row();
+    row["activity"] = json!("future-state");
+    row["last_activity_at_ms"] = json!(123);
+    let decoded = decode_open(&open_body(row.clone())).unwrap();
+    assert_eq!(decoded.activity, None);
+    assert_eq!(decoded.last_activity_at_ms, Some(123));
+    for (field, wrong) in [
+        ("activity", Value::Null),
+        ("activity", json!(true)),
+        ("last_activity_at_ms", Value::Null),
+        ("last_activity_at_ms", json!("123")),
+    ] {
+        let mut malformed = row.clone();
+        malformed[field] = wrong;
+        assert!(matches!(
+            decode_open(&open_body(malformed)),
+            Err(RowError::Shape(_))
+        ));
+    }
+}
+
+#[test]
 fn only_an_omitted_cursor_is_terminal_and_a_fresh_cursor_is_opaque() {
     let page = decode_list(br#"{"result":{"sessions":[]}}"#).unwrap();
     assert!(page.sessions.is_empty() && page.dropped.is_empty());
@@ -131,7 +173,7 @@ fn only_an_omitted_cursor_is_terminal_and_a_fresh_cursor_is_opaque() {
 #[test]
 fn recorded_watch_baselines_and_changes_are_bare_objects() {
     let watch = recording(SESSIONS, "watch.json");
-    for (recording, version) in [(&watch["notices"][0], 0), (&watch["reconnect"][0], 3)] {
+    for (recording, version) in [(&watch["notices"][0], 0), (&watch["reconnect"][0], 6)] {
         assert_eq!(
             decode_notice(&bytes(recording)).unwrap(),
             Notice {
@@ -152,7 +194,7 @@ fn recorded_watch_baselines_and_changes_are_bare_objects() {
     assert_eq!(
         decode_notice(&bytes(&watch["reconnect"][1])).unwrap(),
         Notice {
-            version: 4,
+            version: 7,
             changed: None,
             deleted: Some(vec!["qs_chat".into()]),
         }
@@ -237,16 +279,39 @@ fn a_row_without_a_project_is_kept_with_a_folder_and_refused_without_one() {
     }
 }
 
+/// A computer says each of these by a member of its answer, and one that can't
+/// leaves the member out. Pictures and tests say it as the recording does.
 #[test]
-fn only_true_says_that_a_computer_opens_sessions_without_a_project() {
+fn only_true_says_what_a_computer_does_with_sessions() {
     let recorded = recording(PERSONAS, "read-default.json")["reply"].clone();
-    assert!(!decode_personas(&bytes(&recorded)).unwrap().without_project);
-    let mut offers = recorded.clone();
-    described::offers_without_project(&mut offers["result"]);
-    assert!(decode_personas(&bytes(&offers)).unwrap().without_project);
-    for other in [json!(false), Value::Null, json!("true")] {
-        offers["result"][WITHOUT_PROJECT] = other;
-        assert!(!decode_personas(&bytes(&offers)).unwrap().without_project);
+    let says = |reply: &Value| {
+        let read = decode_personas(&bytes(reply)).unwrap();
+        (read.without_project, read.set_model)
+    };
+    assert_eq!(says(&recorded), (true, true));
+    let without = |member: &str| {
+        let mut reply = recorded.clone();
+        reply["result"].as_object_mut().unwrap().remove(member);
+        reply
+    };
+    type Add = fn(&mut Value);
+    let add: [(&str, Add, (bool, bool)); 2] = [
+        (
+            WITHOUT_PROJECT,
+            described::offers_without_project,
+            (false, true),
+        ),
+        (SET_MODEL, described::changes_models, (true, false)),
+    ];
+    for (member, make, expected) in add {
+        let mut reply = without(member);
+        assert_eq!(says(&reply), expected, "without {member}");
+        make(&mut reply["result"]);
+        assert_eq!(reply, recorded, "{member} as it is recorded");
+        for other in [json!(false), Value::Null, json!("true")] {
+            reply["result"][member] = other;
+            assert_eq!(says(&reply), expected, "{member}");
+        }
     }
 }
 
@@ -266,11 +331,10 @@ fn recorded_sessions_without_a_project_say_whose_folder_they_have() {
             described::in_picked_folder,
         ),
     ] {
-        let reply = recording(NO_PROJECT, file)["reply"].clone();
+        let reply = recording(SESSIONS, file)["reply"].clone();
         let row = decode_open(&bytes(&reply)).unwrap();
         assert_eq!((row.project_id, row.own_folder), (None, own), "{file}");
-        let mut made =
-            recording(NO_PROJECT, "open-chat.json")["reply"]["result"]["session"].clone();
+        let mut made = recording(SESSIONS, "open-chat.json")["reply"]["result"]["session"].clone();
         make(&mut made);
         let members = |row: &Value| -> Vec<String> {
             let mut members: Vec<String> = row.as_object().unwrap().keys().cloned().collect();
@@ -286,7 +350,7 @@ fn recorded_sessions_without_a_project_say_whose_folder_they_have() {
 #[test]
 fn every_recorded_row_has_its_title() {
     for file in ["list.json", "list-final-page.json", "list-private.json"] {
-        let page = decode_list(&bytes(&recording(NO_PROJECT, file)["reply"])).unwrap();
+        let page = decode_list(&bytes(&recording(SESSIONS, file)["reply"])).unwrap();
         assert!(page.dropped.is_empty(), "{file}");
         assert!(!page.sessions.is_empty(), "{file}");
         assert!(
@@ -297,16 +361,15 @@ fn every_recorded_row_has_its_title() {
 }
 
 #[test]
-fn recorded_personas_say_that_no_project_is_needed() {
+fn recorded_personas_say_what_the_computer_does_with_sessions() {
     for file in [
         "read-default.json",
         "read-stored.json",
         "read-not-installed.json",
+        "read-unsupported.json",
     ] {
-        let reply = recording(NO_PROJECT_PERSONAS, file)["reply"].clone();
-        assert!(
-            decode_personas(&bytes(&reply)).unwrap().without_project,
-            "{file}"
-        );
+        let reply = recording(PERSONAS, file)["reply"].clone();
+        let read = decode_personas(&bytes(&reply)).unwrap();
+        assert!(read.without_project && read.set_model, "{file}");
     }
 }

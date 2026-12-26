@@ -2,6 +2,7 @@
 
 use std::{borrow::Cow, cmp::Reverse, sync::Arc};
 
+use crate::phrases::capitalized;
 use crate::{
     clock::Zone,
     magic_context::{
@@ -29,11 +30,27 @@ pub struct Home {
     /// The paired computer the notes are read from, named by the app with
     /// the link they are read over, or none for this computer. The notes of
     /// one chat read over two links are two lists, so a late answer over an
-    /// old link never lands in the list read over the new one.
+    /// old link never lands in the list read over the new one. While there
+    /// is no link, the name is the computer's alone.
     pub place: Option<String>,
+    /// That computer, whatever link it is read over.
+    pub computer: Option<String>,
 }
 
 impl Home {
+    /// Whether the notes are the same ones, read over another link: what is
+    /// held for `other` can be shown until this home's own read answers.
+    pub fn same_notes(&self, other: &Self) -> bool {
+        self.project == other.project
+            && self.session == other.session
+            && self.computer == other.computer
+    }
+
+    /// Whether the paired computer that holds the notes has no link now.
+    pub fn waits(&self) -> bool {
+        self.computer.is_some() && self.place == self.computer
+    }
+
     pub fn read(&self, cursor: Option<String>) -> Read<NotePage> {
         memories::notes_for_home(
             &self.project,
@@ -74,7 +91,14 @@ impl Home {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct List {
     rows: Option<Arc<Vec<Note>>>,
+    /// How many of the rows, from the first, the latest reading has given so
+    /// far. Those after them come from the reading before it, and stand until
+    /// the page that names them is read again.
+    fresh: usize,
     next: Option<String>,
+    /// The reading before this one gave every note, and this one's first page
+    /// gave the same notes again, so the rows held still are all there are.
+    all_held: bool,
     refused: bool,
 }
 
@@ -84,10 +108,21 @@ impl List {
     }
 
     /// The bare number of notes held, for the pane's head beside its title as
-    /// the Asks pane shows its count; none before a read has answered, and
-    /// none for an empty list, whose body says so.
+    /// the Asks pane shows its count, with a plus while more follow; none
+    /// before a read has answered, and none for an empty list, whose body
+    /// says so.
     pub fn count(&self) -> Option<String> {
-        header_count(self.rows().len())
+        let more = if self.next.is_some() && !self.all_held {
+            "+"
+        } else {
+            ""
+        };
+        header_count(self.rows().len()).map(|count| count + more)
+    }
+
+    /// Whether every note is read, so that one it doesn't name is gone.
+    pub fn whole(&self) -> bool {
+        self.rows.is_some() && self.next.is_none() && !self.refused
     }
 
     pub fn words(&self) -> Option<&'static str> {
@@ -114,7 +149,7 @@ impl List {
 
     pub fn cursor_near(&self, visible_end: usize) -> Option<&str> {
         const NEAR: usize = 3;
-        (!self.refused && visible_end.saturating_add(NEAR) >= self.rows().len())
+        (!self.refused && visible_end.saturating_add(NEAR) >= self.fresh)
             .then_some(self.next.as_deref())
             .flatten()
     }
@@ -136,10 +171,16 @@ impl List {
                 return;
             }
         };
-        if cursor.is_none() {
-            self.rows = None;
-        }
+        let had_all = self.all_held || (self.rows.is_some() && self.next.is_none());
+        self.all_held = match cursor {
+            None => had_all && self.rows().starts_with(&page.notes),
+            Some(_) => self.all_held,
+        };
         let rows = Arc::make_mut(self.rows.get_or_insert_with(Arc::default));
+        let before = rows.split_off(match cursor {
+            None => 0,
+            Some(_) => self.fresh.min(rows.len()),
+        });
         for note in page.notes {
             if let Some(previous) = rows.iter_mut().find(|row| row.id == note.id) {
                 if note.updated_at > previous.updated_at {
@@ -149,8 +190,20 @@ impl List {
                 rows.push(note);
             }
         }
-        rows.sort_by_key(|note| Reverse((note.updated_at, note.id)));
+        let place = |note: &Note| Reverse((note.updated_at, note.id));
+        rows.sort_by_key(place);
+        self.fresh = rows.len();
         self.next = page.next.filter(|next| Some(next.as_str()) != cursor);
+        // A person who scrolled past this page keeps the notes under it.
+        if self.next.is_some()
+            && let Some(last) = rows.last().map(place)
+        {
+            let after = before.into_iter().filter(|note| place(note) > last);
+            let after: Vec<_> = after
+                .filter(|note| rows.iter().all(|row| row.id != note.id))
+                .collect();
+            rows.extend(after);
+        }
         self.refused = false;
     }
 
@@ -184,7 +237,7 @@ impl List {
             return None;
         }
         let at = before.rows().iter().position(|note| note.id == id)?;
-        (at < self.rows().len() || self.next.is_none()).then_some(at)
+        (at < self.fresh || self.next.is_none()).then_some(at)
     }
 }
 
@@ -312,10 +365,9 @@ pub fn kind(note: &Note) -> String {
         "smart" => "Smart note",
         _ => "Note",
     };
-    let mut status = note.status.trim().chars();
-    match status.next() {
-        Some(first) => format!("{kind} · {}{}", first.to_uppercase(), status.as_str()),
-        None => kind.to_owned(),
+    match note.status.trim() {
+        "" => kind.to_owned(),
+        status => format!("{kind} · {}", capitalized(status)),
     }
 }
 
@@ -361,6 +413,7 @@ mod tests {
                 session: "s".into(),
             },
             place: None,
+            computer: None,
         }
     }
 
@@ -404,7 +457,8 @@ mod tests {
         );
         assert_eq!(first_line(&list.rows()[0]), "Newer");
         assert_eq!(age(14 * 3_600_000 + 30, &list.rows()[0]), "14 h");
-        assert_eq!(list.count().as_deref(), Some("2"));
+        assert_eq!(list.count().as_deref(), Some("2+"), "more follow");
+        assert!(!list.whole());
         let cursor = list.cursor_near(2).unwrap();
         let mut more = query.params().clone();
         more["cursor"] = "older".into();
@@ -423,6 +477,8 @@ mod tests {
             [1, 2]
         );
         assert!(list.cursor_near(2).is_none());
+        assert_eq!(list.count().as_deref(), Some("2"));
+        assert!(list.whole());
     }
 
     #[test]
@@ -458,12 +514,68 @@ mod tests {
         );
         assert_eq!(list.words(), Some(READ_FAILED));
         assert!(list.empty("Fonso").is_none(), "a refusal is not empty");
-        assert_eq!(list.count().as_deref(), Some("1"));
+        assert_eq!(list.count().as_deref(), Some("1+"), "older ones remain");
         assert_eq!(list.rows()[0].content, "Keep this");
         assert!(
             list.cursor_near(1).is_none(),
             "do not retry a refusal just because the row stays in sight"
         );
+    }
+
+    fn page_of(ids: std::ops::Range<i64>, next: Option<&str>) -> NotePage {
+        serde_json::from_value(json!({
+            "notes": ids.map(|id| json!({"id":id,"content":"N","type":"session",
+                "status":"active","created_at":1,"updated_at":100 - id})).collect::<Vec<_>>(),
+            "next": next,
+        }))
+        .unwrap()
+    }
+
+    fn ids(list: &List) -> Vec<u64> {
+        list.rows().iter().map(|note| note.id).collect()
+    }
+
+    /// The pane is read again from its first page. A person further down
+    /// keeps the notes in sight until the page that names them is read too.
+    #[test]
+    fn a_first_page_read_again_keeps_the_notes_under_it() {
+        let mut list = List::default();
+        list.answer(None, Ok(page_of(1..4, Some("more"))));
+        list.answer(Some("more"), Ok(page_of(4..7, None)));
+        assert_eq!(ids(&list), [1, 2, 3, 4, 5, 6]);
+        list.answer(None, Ok(page_of(1..4, Some("more"))));
+        assert_eq!(ids(&list), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(list.count().as_deref(), Some("6"), "nothing changed");
+        assert!(!list.whole(), "the rest isn't confirmed yet");
+        assert_eq!(list.cursor_near(0), Some("more"), "the rest is confirmed");
+        // The fifth was dismissed meanwhile.
+        let mut second = page_of(4..7, None);
+        second.notes.retain(|note| note.id != 5);
+        let before = list.clone();
+        list.answer(Some("more"), Ok(second));
+        assert_eq!(ids(&list), [1, 2, 3, 4, 6]);
+        assert_eq!(list.gone(&before, 5), Some(4));
+        assert!(list.cursor_near(5).is_none());
+        assert_eq!(list.count().as_deref(), Some("5"));
+        // A first page that differs says nothing of how many follow it.
+        list.answer(None, Ok(page_of(0..3, Some("more"))));
+        assert_eq!(list.count().as_deref(), Some("6+"));
+    }
+
+    #[test]
+    fn another_link_to_the_same_computer_reads_the_same_notes() {
+        let over = |place: Option<&str>, computer: Option<&str>| Home {
+            place: place.map(str::to_owned),
+            computer: computer.map(str::to_owned),
+            ..home()
+        };
+        let first = over(Some("workshop over link 1"), Some("workshop"));
+        let second = over(Some("workshop over link 2"), Some("workshop"));
+        let without = over(Some("workshop"), Some("workshop"));
+        assert!(first.same_notes(&second) && first.same_notes(&without));
+        assert!(without.waits() && !first.waits() && !home().waits());
+        assert!(!first.same_notes(&over(Some("shed over link 1"), Some("shed"))));
+        assert!(!first.same_notes(&home()));
     }
 
     fn note(kind: &str, status: &str, created_at: i64, updated_at: i64) -> Note {

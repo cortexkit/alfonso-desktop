@@ -145,7 +145,8 @@ impl Reads {
             live.take(&mut s.data, &mut s.chat_files);
             let mut demand = Demand::in_sight(s);
             demand.marked.insert(agent.to_owned());
-            live.read_flows(&mut s.data, demand, tx);
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, demand, now, tx);
         });
     }
 }

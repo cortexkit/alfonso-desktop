@@ -492,10 +492,15 @@ fn long_unbroken_words_hide_no_control_and_keep_every_spoken_name() {
                     .collect();
                 assert!(covered.is_empty(), "{at}: words drawn over it: {covered:?}");
                 let heard = spoken(&rt);
+                // The tool's title follows the words of its row's buttons.
+                let with_title = alfonso_core::spoken::about(&words, "");
                 assert!(
                     heard.iter().any(|(key, heard_role, name)| *key == control
                         && heard_role == role
-                        && *name == words),
+                        && (*name == words
+                            || name
+                                .strip_prefix(&with_title)
+                                .is_some_and(|t| !t.is_empty()))),
                     "{at} is heard as a {role} saying {words:?}"
                 );
                 let (_, role, name) = heard

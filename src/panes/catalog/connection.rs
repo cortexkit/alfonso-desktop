@@ -17,6 +17,7 @@
 //! was drawn does nothing.
 
 use alfonso_core::connect::{self, End, Need};
+use alfonso_core::panes::catalog::CONNECTIONS_OFFLINE;
 use alfonso_core::panes::catalog::review::rescope;
 use alfonso_core::panes::connections::{self as rules, KeyFacts, Matched, Tone};
 use alfonso_core::sign_ins::add_permission::{self as parts, Ask, At};
@@ -222,7 +223,7 @@ pub(super) fn warning_line(p: &crate::palette::Palette, words: impl Into<String>
         .center_y()
         .child(super::dot(p.warn))
         .child(
-            styled(words.into(), scale::META, p.warn)
+            styled(words.into(), scale::META, p.page_warning)
                 .min_w(0.)
                 .shrink()
                 .truncate(),
@@ -242,13 +243,21 @@ pub(super) fn permission_key(pane: u64) -> String {
 /// The side's Connection section for the plugin `package`.
 pub(super) fn section(s: &InWindow, pane: u64, package: &Package) -> Option<El> {
     let matched = matched(s, package)?;
-    Some(connection_section(
-        s,
-        pane,
-        matched,
-        Drawn::of(s, &package.name, matched),
-        service_name(package),
-    ))
+    Some(
+        connection_section(
+            s,
+            pane,
+            matched,
+            Drawn::of(s, &package.name, matched),
+            service_name(package),
+        )
+        .children(super::side::ask_for_access::row_for(
+            s,
+            pane,
+            &package.name,
+            matched.connection,
+        )),
+    )
 }
 
 /// The name a sign-in the plugin `package`'s section starts goes under,
@@ -290,7 +299,7 @@ fn connection_section(
     let section = rules::section(matched.shown, facts, matched.problem);
     let (ink, style) = match section.tone {
         Tone::Ok => (p.ok, scale::LABEL),
-        Tone::Warn => (p.warn, scale::TEXT),
+        Tone::Warn => (p.page_warning, scale::TEXT),
         Tone::Quiet => (p.ink_3, scale::TEXT),
     };
     let lacking = drawn
@@ -346,6 +355,9 @@ fn connection_section(
     };
     let words = matched.shown.button();
     let name = name.to_owned();
+    // A sign-in to a server's address starts from what Service Connections
+    // says of it, so while that can't be read a press would do nothing.
+    let away = drawn.server.is_some() && s.data.connections.failed;
     let button = section.button.filter(|_| offered).map(|primary| {
         let control = control.clone();
         let weight = if primary {
@@ -364,7 +376,7 @@ fn connection_section(
             row()
         };
         wrapper.child(
-            super::command(p, words, weight, Size::Form, true)
+            super::command(p, words, weight, Size::Form, !away)
                 .key(control.clone())
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     sign_in_again(s, &drawn, &name, &control, tx)
@@ -390,6 +402,7 @@ fn connection_section(
                 .and_then(|(line, _)| line)
                 .map(|words| super::manage::quiet(words, p)),
         )
+        .children((away && button.is_some()).then(|| super::manage::quiet(CONNECTIONS_OFFLINE, p)))
         .children(button)
         .children(step)
         .children(section.after.map(|words| super::manage::quiet(words, p)))
@@ -449,11 +462,7 @@ fn sign_in_again(s: &mut App, drawn: &Drawn, name: &str, control: &str, tx: &mut
     match (&drawn.credential, &drawn.row) {
         // Add permission that can't ask for exactly what is lacking here only
         // shows the sign-in.
-        (Some(id), Some(row)) if drawn.here && drawn.lacks.is_none() => {
-            // The vault offers Sign in again on a row it finds working only
-            // while that row is open, as it is when the person opens it in
-            // Sign-ins & keys; the window shows it open there next.
-            s.panes.sign_ins.vault.open_row(id);
+        (Some(_), Some(row)) if drawn.here && drawn.lacks.is_none() => {
             crate::panes::sign_ins::sign_in_again_row(s, row, control, tx)
         }
         (Some(id), Some(_)) => crate::panes::sign_ins::open_on(s, id, tx),

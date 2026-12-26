@@ -22,19 +22,10 @@ use super::chats::{Group, GroupKey, empty_group};
 use super::memories::{Memories, kept_out};
 use super::{Known, count};
 
-/// Whether the app asks for the numbers. While this is false the chats' page
-/// stands as it was without them.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests.
-fn offered() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
-}
-
 /// Whether the app reads the list here: only where the Magic Context in
 /// `catalog` names the operation.
 pub fn served(catalog: &CatalogList) -> bool {
-    offered() && serves(catalog, Op::McImportProjects)
+    serves(catalog, Op::McImportProjects)
 }
 
 /// Under the list when a program didn't answer that knows of chats.
@@ -94,11 +85,20 @@ fn whole(read: &Projects) -> bool {
 }
 
 /// The quiet lines under the list, of what isn't in it. A store that isn't
-/// there or can't be read is said on the sheet's first page.
-pub fn notes(read: &Projects) -> Vec<String> {
+/// there or can't be read is said on the sheet's first page. `listed` is
+/// whether the projects without a folder have rows of their own
+/// ([`super::places`]).
+pub fn notes(read: &Projects, listed: bool) -> Vec<String> {
     if read.store.state != StoreState::Plugin {
         return Vec::new();
     }
+    let rows = read.projects_without_folder.iter().flatten();
+    let without = rows
+        .filter(|_| listed)
+        .fold(read.without_folder, |left, project| Counts {
+            memories: left.memories.saturating_sub(project.counts.memories),
+            notes: left.notes.saturating_sub(project.counts.notes),
+        });
     let mut notes = Vec::new();
     if read.truncated {
         notes.push(CUT.to_owned());
@@ -106,8 +106,8 @@ pub fn notes(read: &Projects) -> Vec<String> {
     if !answered(read) {
         // What has no folder may then only have one the silent program knows.
         notes.push(MAY_BE_MISSING.to_owned());
-    } else if !nothing(read.without_folder) {
-        let Counts { memories, notes: n } = read.without_folder;
+    } else if !nothing(without) {
+        let Counts { memories, notes: n } = without;
         let whose = if memories.saturating_add(n) == 1 {
             "belongs to a project whose folder wasn’t found"
         } else {
@@ -120,7 +120,7 @@ pub fn notes(read: &Projects) -> Vec<String> {
                 "memories and notes",
             )
         } else {
-            row_words(read.without_folder)
+            row_words(without)
         };
         notes.push(format!("{what} {whose}."));
     }
@@ -191,6 +191,7 @@ pub(super) fn place<'a>(
                 group.memories = Some(Memories {
                     counts: Some(counts),
                     first,
+                    waits: false,
                 });
             }
             (None, Some(folder)) => group.elsewhere = Some(folder),
@@ -198,6 +199,7 @@ pub(super) fn place<'a>(
                 group.memories = Some(Memories {
                     counts: None,
                     first,
+                    waits: false,
                 });
             }
             (None, None) => {}

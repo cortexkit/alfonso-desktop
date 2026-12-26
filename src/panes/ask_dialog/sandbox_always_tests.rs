@@ -22,7 +22,7 @@ const BOX: &str = "sandbox-worktrees";
 const BOX_LABEL: &str = "Also in this project\u{2019}s other worktrees";
 const LABEL: &str = "Always allow these programs for this project";
 const WARNING: &str = "The Fonso can make these programs run any code, through their options or the project's build files, with your full access.";
-const CONFIRM: &str = "Confirm on this computer…";
+const CONFIRM: &str = "Verify it\u{2019}s you…";
 type Wire = Rc<RefCell<Vec<Arc<AnswerRequest>>>>;
 
 fn samples() -> Value {

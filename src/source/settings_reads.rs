@@ -47,6 +47,7 @@ pub(crate) use eligibility::offline as remote_builds_offline;
 /// Routing's lists of the models a Settings model choice offers, and their
 /// names.
 mod model_offers;
+mod schema_retries;
 pub(crate) mod shared;
 
 pub(crate) use model_offers::{Answer as ModelAnswer, take_model_names, take_model_offers};
@@ -130,7 +131,12 @@ enum Warmup {
 pub(super) struct Inbox {
     transport: Transport,
     operator_prompt: Option<rules::OperatorPrompt>,
+    /// Whether the service listed the capability for running the
+    /// `operator_prompt` setup part alone.
+    operator_prompt_setup: bool,
     operator_prompt_due: bool,
+    /// Windows whose operator-prompt sheet closed, waiting for `ready`.
+    operator_setup_recheck: Vec<crate::state::WindowId>,
     levels: LevelInbox,
     watch_resynced: bool,
     watch_generation: u64,
@@ -167,6 +173,7 @@ struct LevelInbox {
     recovering: BTreeSet<DraftKey>,
     schemas_reading: HashSet<String>,
     schemas_requested: HashSet<String>,
+    schema_retries: schema_retries::Retries,
     // Two changes can arrive before the next draw. Keep both transitions:
     // restoring a mark must not restore a page the first change retired.
     replaced_schemas: BTreeMap<String, Vec<Schema>>,
@@ -286,10 +293,8 @@ pub(super) fn connection_changed(data: &mut Data, state: &ConnectionState) {
     if inbox.transport != transport {
         inbox.transport = transport;
         inbox.operator_prompt = None;
+        inbox.operator_prompt_setup = false;
         inbox.operator_prompt_due = false;
-        if data.disk.is_some() {
-            *data.disk = None;
-        }
         inbox.next_watch();
         data.approval_keys.shared_description(None);
         inbox.watch_resynced = false;
@@ -302,6 +307,7 @@ pub(super) fn connection_changed(data: &mut Data, state: &ConnectionState) {
         level.due.extend(level.recovering.iter().cloned());
         level.schemas_reading.clear();
         level.schemas_requested.clear();
+        level.schema_retries.link_changed();
         level.registry.invalidate();
         level.registry.retried_anchor = false;
         level.vault_due |= level.vault_reading || !level.key_rows.is_empty();
@@ -328,6 +334,27 @@ impl Data {
         self.settings_reads.operator_prompt.as_ref()
     }
 
+    /// Whether `server.describe` listed the capability for running the
+    /// `operator_prompt` setup part alone.
+    pub(crate) fn operator_prompt_setup_capability(&self) -> bool {
+        self.settings_reads.operator_prompt_setup
+    }
+
+    pub(crate) fn mark_operator_setup_recheck(&mut self, window: crate::state::WindowId) {
+        let inbox = Shown::quiet(&mut self.settings_reads);
+        if !inbox.operator_setup_recheck.contains(&window) {
+            inbox.operator_setup_recheck.push(window);
+        }
+    }
+
+    pub(crate) fn operator_setup_recheck_windows(&self) -> Vec<crate::state::WindowId> {
+        self.settings_reads.operator_setup_recheck.clone()
+    }
+
+    pub(crate) fn take_operator_setup_recheck(&mut self) -> Vec<crate::state::WindowId> {
+        std::mem::take(&mut Shown::quiet(&mut self.settings_reads).operator_setup_recheck)
+    }
+
     /// Word a refusal from the last answer; ask again in case setup has changed.
     pub(crate) fn operator_prompt_after_refusal(
         &mut self,
@@ -349,10 +376,11 @@ impl Data {
 /// another window.
 pub(crate) struct Demand {
     windows: Vec<WindowDemand>,
-    /// Some window shows Sign-ins & keys, which follows the Credential
-    /// Vault's `secrets_sync` setting. It holds the settings watch open and
-    /// asks for nothing else of Settings.
-    sign_ins: bool,
+    /// Some window shows a place that needs only what the settings watch
+    /// tells: Sign-ins & keys, which follows the Credential Vault's
+    /// `secrets_sync` setting, or the command list, which has a row for each
+    /// module's page. It holds the watch open and asks for nothing else.
+    watch_alone: bool,
 }
 
 /// What one window shows of Settings: the module and level it draws, the
@@ -388,6 +416,9 @@ pub(crate) struct WindowDemand {
     /// computer's Spending Tracker takes its settings from here.
     budgets: bool,
     budgets_key: Option<DraftKey>,
+    /// Where the level of questions stands that holds for the Fonso whose
+    /// details the window shows, while that Fonso follows Settings.
+    level_key: Option<DraftKey>,
     /// The pointer of the preferred account order the window's page shows,
     /// if it shows one: Routing's accounts are read for it.
     account_order: Option<String>,
@@ -398,14 +429,20 @@ impl Demand {
     pub(crate) fn of(windows: Vec<WindowDemand>) -> Self {
         Self {
             windows,
-            sign_ins: false,
+            watch_alone: false,
         }
     }
 
-    /// The demand with Sign-ins & keys shown in some window or not.
-    pub(crate) fn with_sign_ins(mut self, shown: bool) -> Self {
-        self.sign_ins = shown;
+    /// The demand with a place shown in some window, or not, that needs only
+    /// the watch.
+    pub(crate) fn with_watch_alone(mut self, shown: bool) -> Self {
+        self.watch_alone = shown;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watches_alone(&self) -> bool {
+        self.watch_alone && !self.shown()
     }
 
     fn shown(&self) -> bool {
@@ -429,6 +466,15 @@ impl Demand {
             }
         }
         keys
+    }
+
+    /// The levels the shown details follow. They are read apart from the pages
+    /// of Settings: nothing is edited there, so no project's own part of the
+    /// person's settings is read with them.
+    fn level_keys(&self) -> impl Iterator<Item = &DraftKey> {
+        self.windows
+            .iter()
+            .filter_map(|window| window.level_key.as_ref())
     }
 
     /// Whether `window`, while it is open, may cause a request that only
@@ -505,6 +551,7 @@ impl WindowDemand {
             checking: false,
             budgets: false,
             budgets_key: None,
+            level_key: None,
             account_order: None,
         }
     }
@@ -514,6 +561,13 @@ impl WindowDemand {
     pub(crate) fn with_budgets(mut self, budgets: bool, key: Option<DraftKey>) -> Self {
         self.budgets = budgets;
         self.budgets_key = key.filter(|_| budgets);
+        self
+    }
+
+    /// Reads the settings at `key` as long as the window shows the details of
+    /// a Fonso that follows them, and again whenever they change.
+    pub(crate) fn with_level(mut self, key: Option<DraftKey>) -> Self {
+        self.level_key = key;
         self
     }
 
@@ -668,6 +722,7 @@ impl Driver {
 
     /// The selected module's proof, independent of the window's cached name
     /// and of the user document used to stage the eventual edit.
+    #[cfg(test)]
     pub(crate) fn personal_project(
         data: &Data,
         module: &str,
@@ -677,6 +732,13 @@ impl Driver {
         listing.filter(|_| !failed)?;
         Self::level_reads(data)
             .personal_proof(&data.settings, &DraftKey::personal_project(module, id))
+    }
+
+    /// The label a project's own rows are drawn under, also while its proof
+    /// is read again. Only [`Self::personal_project`] permits a change.
+    pub(crate) fn personal_drawn<'a>(data: &'a Data, module: &str, id: &str) -> Option<&'a str> {
+        Self::level_reads(data)
+            .personal_drawn(&data.settings, &DraftKey::personal_project(module, id))
     }
 
     /// Install recorded replies through the same pair checks as live reads.
@@ -1051,7 +1113,8 @@ impl Driver {
 
     /// Window `which`'s press of Read again on the page of `key`: that one
     /// module's settings at that one scope are read once more, unless a read
-    /// of them is under way. Only a window showing `key` asks. A read is all
+    /// of them is under way, and what the module can be set to as well where
+    /// that couldn't be read. Only a window showing `key` asks. A read is all
     /// it does: no draft changes and nothing is written. The answer lands on
     /// `key` alone, however the window has moved since, and an answer to an
     /// earlier read never replaces a later one's.
@@ -1060,12 +1123,29 @@ impl Driver {
             return;
         }
         let mut asked = false;
+        let module = &key.module_id;
+        let undescribed = matches!(s.data.settings.schemas.get(module), Some(Err(_)));
+        if undescribed
+            && !s
+                .data
+                .settings_reads
+                .levels
+                .schemas_reading
+                .contains(module)
+        {
+            // The page says it is being read again, until the answer.
+            s.data.settings.schemas.remove(module);
+            let level = &mut Shown::quiet(&mut s.data.settings_reads).levels;
+            level.schemas_requested.remove(module);
+            asked = true;
+        }
         Shown::apply(&mut s.data.settings_reads, |inbox| {
             let level = &mut inbox.levels;
             if level.reading.contains(key) {
                 return false;
             }
-            asked = level.due.insert(key.clone());
+            let due = level.due.insert(key.clone());
+            asked |= due;
             // After a project moves, the workspace read stays due but cannot
             // start on the rejected listing. Once the automatic retry is
             // spent, Read again must request the list that can unblock it.
@@ -1075,8 +1155,9 @@ impl Driver {
             {
                 level.registry.due = true;
                 asked = true;
+                return true;
             }
-            asked
+            due
         });
         if asked {
             s.wake_for_poll();
@@ -1228,14 +1309,19 @@ impl Driver {
             }
         }
         let shown = demand.shown();
-        if linked {
+        let schemas_due = if linked {
+            let due = Self::retry_schemas(data, now);
             self.poll_levels(live, data, shown);
-        }
+            due
+        } else {
+            None
+        };
         let mut changed = false;
         let mut close_due = None;
-        // Sign-ins & keys holds the watch open too, for the vault's
-        // `secrets_sync` alone: it asks for no level, model or schema.
-        let wanted = shown || demand.sign_ins;
+        // Sign-ins & keys and the command list hold the watch open too, and
+        // ask for no level, model or schema.
+        // So do the details of a Fonso that follows a level in Settings.
+        let wanted = shown || demand.watch_alone || demand.level_keys().next().is_some();
         if wanted {
             self.hidden_until = None;
         } else if self.following {
@@ -1293,6 +1379,7 @@ impl Driver {
                 .into_iter()
                 .chain(warm_due)
                 .chain(offers_due)
+                .chain(schemas_due)
                 .min(),
         )
     }
@@ -1447,6 +1534,9 @@ impl Driver {
                 })
                 .collect();
             keys.extend(personal.into_iter().map(|key| (key, None)));
+            for key in demand.level_keys() {
+                keys.entry(key.clone()).or_insert(None);
+            }
             let arrived: Vec<DraftKey> = keys
                 .keys()
                 .filter(|key| !level.shown.contains_key(*key))
@@ -1520,6 +1610,27 @@ impl Driver {
             level.budgets = budgets;
             cancelled || changed || menu_changed || searched_changed
         });
+    }
+
+    /// Has the descriptions that couldn't be read asked for again whose module
+    /// a window shows: at once as its page comes into sight or the module
+    /// starts, and after a pause while the page stays. Returns how long the
+    /// next one still waits.
+    fn retry_schemas(data: &mut Data, now: Instant) -> Option<Duration> {
+        let level = &mut Shown::quiet(&mut data.settings_reads).levels;
+        let state = Shown::peek(&data.settings);
+        let shown = level.shown.keys().map(|key| &key.module_id).collect();
+        let failed = |module: &String| {
+            matches!(state.schemas.get(module), Some(Err(_)))
+                && !level.schemas_reading.contains(module)
+        };
+        let names = Shown::peek(&data.module_names);
+        let runs = |module: &String| names.runs(module).unwrap_or(true);
+        let (due, wait) = level.schema_retries.poll(&shown, failed, runs, now);
+        for module in due {
+            level.schemas_requested.remove(&module);
+        }
+        wait
     }
 
     fn poll_levels(&mut self, live: Option<&Live>, data: &mut Data, shown: bool) {
@@ -1648,6 +1759,8 @@ impl Driver {
                 && level.schemas_requested.insert(module.clone())
             {
                 level.schemas_reading.insert(module.clone());
+                let runs = Shown::peek(&data.module_names).runs(module);
+                level.schema_retries.asked(module, runs.unwrap_or(true));
                 self.send(live, Request::Schema(module.clone()));
             }
         }
@@ -1691,21 +1804,31 @@ impl Driver {
                             description
                                 .get_or_try_init(|| rules::describe_typed(&consumer))
                                 .await
-                                .map(|d| (d.disk.clone(), d.operator_prompt.clone()))
+                                .map(|d| {
+                                    (
+                                        d.disk.clone(),
+                                        d.operator_prompt.clone(),
+                                        d.operator_prompt_setup,
+                                    )
+                                })
                         } else {
                             rules::describe_typed(&consumer)
                                 .await
-                                .map(|d| (d.disk, d.operator_prompt))
+                                .map(|d| (d.disk, d.operator_prompt, d.operator_prompt_setup))
                         };
                         if consumer.current_epoch() != epoch {
                             return;
                         }
                         match answer {
-                            Ok((disk, prompt)) => {
+                            Ok((disk, prompt, operator_prompt_setup)) => {
                                 if !out.change(move |data| {
                                     if data.settings_reads.transport == transport {
                                         take_news(data, rules::News::Disk(disk));
-                                        take_operator_prompt(data, prompt);
+                                        take_operator_prompt_offer(
+                                            data,
+                                            prompt,
+                                            operator_prompt_setup,
+                                        );
                                     }
                                 }) {
                                     return;
@@ -1790,6 +1913,17 @@ impl Driver {
                     {
                         Ok(described) => described,
                         Err(why) => {
+                            if transport == Transport::Restored(epoch)
+                                && consumer.current_epoch() == epoch
+                            {
+                                out.change(move |data| {
+                                    if data.settings_reads.transport == transport
+                                        && data.sign_ins_transport_epoch == Some(epoch)
+                                    {
+                                        data.approval_keys.shared_description_answered(epoch, None);
+                                    }
+                                });
+                            }
                             publish(rules::News::Failed(why));
                             return;
                         }
@@ -1797,12 +1931,13 @@ impl Driver {
                     // A description returned after reconnect cannot describe the new link.
                     if transport == Transport::Restored(epoch) && consumer.current_epoch() == epoch
                     {
-                        let machine = described.machine_id.clone().map(|id| (epoch, id));
+                        let machine = described.machine_id.clone();
                         out.change(move |data| {
                             if data.settings_reads.transport == transport
                                 && data.sign_ins_transport_epoch == Some(epoch)
                             {
-                                data.approval_keys.shared_description(machine);
+                                data.approval_keys
+                                    .shared_description_answered(epoch, machine);
                             }
                         });
                     }
@@ -1862,7 +1997,9 @@ impl Driver {
                     let reply = consumer
                         .config_schema(module.clone())
                         .await
-                        .map_err(settings_read_failed)
+                        .map_err(|error| {
+                            alfonso_core::wire::settings::schema_failure(&module, &error)
+                        })
                         .and_then(|reply| schema_of(reply).map_err(unreadable));
                     out.change(move |data| {
                         if data.settings_reads.transport == transport {
@@ -2110,6 +2247,7 @@ pub(crate) fn take_schema(data: &mut Data, module: String, reply: Result<Schema,
             Err(rules::UNREADABLE.into())
         }
     });
+    level.schema_retries.answered(&module, reply.is_ok());
     Shown::apply(&mut data.settings, |state| {
         if let (Some(Ok(previous)), Ok(next)) = (state.schemas.get(&module), &reply)
             && previous.schema_digest != next.schema_digest
@@ -2286,11 +2424,20 @@ pub(crate) fn take_level_apply(data: &mut Data, id: &review::ApplyId, answer: re
 }
 
 pub(crate) fn take_operator_prompt(data: &mut Data, prompt: Option<rules::OperatorPrompt>) {
+    take_operator_prompt_offer(data, prompt, false);
+}
+
+pub(crate) fn take_operator_prompt_offer(
+    data: &mut Data,
+    prompt: Option<rules::OperatorPrompt>,
+    operator_prompt_setup: bool,
+) {
     Shown::apply(&mut data.settings_reads, |inbox| {
-        if inbox.operator_prompt == prompt {
+        if inbox.operator_prompt == prompt && inbox.operator_prompt_setup == operator_prompt_setup {
             return false;
         }
         inbox.operator_prompt = prompt;
+        inbox.operator_prompt_setup = operator_prompt_setup;
         true
     });
 }
@@ -2469,6 +2616,7 @@ pub(crate) fn take_watch(data: &mut Data, event: WatchEvent) {
     super::settings_approval::read_again(data);
 }
 
+#[cfg(tests_in = "settings_reads")]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2656,6 +2804,7 @@ mod tests {
                 checking: false,
                 budgets: false,
                 budgets_key: None,
+                level_key: None,
                 account_order: None,
             }]),
         );
@@ -3983,6 +4132,94 @@ mod tests {
         );
     }
 
+    /// Without the description of its settings a module's page has nothing to
+    /// show. One that couldn't be read is asked for again as its page opens,
+    /// and while it stays open after a pause that grows, never at every poll.
+    #[test]
+    fn a_description_that_couldnt_be_read_is_asked_for_again_while_its_page_shows() {
+        let (mut driver, mut data) = driver();
+        let page = DraftKey::new("a", Level::User);
+        let page = Some(&page);
+        let mut asked = |data: &mut Data, page: Option<&DraftKey>, after: u64| {
+            driver.now = driver.now.map(|now| now + Duration::from_secs(after));
+            let batch = poll(&mut driver, data, page, None, false);
+            let schemas = batch
+                .iter()
+                .filter(|request| matches!(request, Request::Schema(_)));
+            schemas.count()
+        };
+        let refuse = |data: &mut Data, why: &str| {
+            take_schema(data, "a".into(), Err(why.into()));
+            assert_eq!(data.settings.schemas["a"], Err(why.to_owned()));
+        };
+        assert_eq!(asked(&mut data, page, 0), 1);
+        refuse(
+            &mut data,
+            "AI Model Routing isn\u{2019}t running right now.",
+        );
+        assert_eq!(asked(&mut data, page, 0), 0, "asked again at once");
+        assert_eq!(asked(&mut data, page, 29), 0);
+        assert_eq!(asked(&mut data, page, 1), 1);
+        // The words follow the last refusal, and the pause grows.
+        refuse(
+            &mut data,
+            "AI Model Routing couldn\u{2019}t give its settings.",
+        );
+        assert_eq!(asked(&mut data, page, 0), 0);
+        assert_eq!(asked(&mut data, page, 59), 0);
+        assert_eq!(asked(&mut data, page, 1), 1);
+        refuse(&mut data, "AI Model Routing didn\u{2019}t answer in time.");
+        assert_eq!(asked(&mut data, page, 1), 0);
+        assert_eq!(asked(&mut data, None, 1), 0);
+        assert_eq!(asked(&mut data, page, 1), 1, "opening the page asks");
+        take_schema(&mut data, "a".into(), Ok(schema()));
+        assert_eq!(asked(&mut data, page, 10_000), 0);
+        assert_eq!(asked(&mut data, None, 1), 0);
+        assert_eq!(asked(&mut data, page, 1), 0, "it is held now");
+    }
+
+    /// Without settings protection the service knows a module's settings only
+    /// while it runs. One that starts under its open page is asked at once,
+    /// also when it started before the refusal came.
+    #[test]
+    fn a_description_is_asked_for_again_as_its_module_starts() {
+        let (mut driver, mut data) = driver();
+        let page = DraftKey::new("a", Level::User);
+        let mut asked = |data: &mut Data, after: u64| {
+            driver.now = driver.now.map(|now| now + Duration::from_secs(after));
+            let batch = poll(&mut driver, data, Some(&page), None, false);
+            batch.contains(&Request::Schema("a".into()))
+        };
+        let lists = |data: &mut Data, state: &str| {
+            let list = json!({"op": "catalog.list", "generation": 3, "modules": [{
+                "module_id": "a", "roles": [], "control_ops": [], "state": state,
+                "ready": state == "running", "nonce_verified": true,
+            }]});
+            let list = serde_json::from_value(list).unwrap();
+            let names = alfonso_core::wire::health::ModuleNames::from_catalog(&list);
+            data.apply_module_names(names);
+        };
+        let refuse = |data: &mut Data| {
+            let why = alfonso_core::wire::settings::NO_DESCRIPTION;
+            take_schema(data, "a".into(), Err(why.into()));
+        };
+        lists(&mut data, "stopped");
+        assert!(asked(&mut data, 0));
+        refuse(&mut data);
+        assert!(!asked(&mut data, 0), "it still isn't running");
+        lists(&mut data, "running");
+        assert!(asked(&mut data, 0));
+        refuse(&mut data);
+        assert!(!asked(&mut data, 0), "it runs and has no settings");
+
+        lists(&mut data, "stopped");
+        assert!(!asked(&mut data, 0));
+        assert!(asked(&mut data, 1_000));
+        lists(&mut data, "running");
+        refuse(&mut data);
+        assert!(asked(&mut data, 0), "it started while it was asked");
+    }
+
     #[test]
     fn settings_reads_schema_roster_and_vault_inventory_have_independent_demands() {
         let (mut driver, mut data) = driver();
@@ -4521,6 +4758,7 @@ mod tests {
                 checking: false,
                 budgets: false,
                 budgets_key: None,
+                level_key: None,
                 account_order: None,
             }])
         };
@@ -4583,6 +4821,7 @@ mod tests {
             checking: false,
             budgets: false,
             budgets_key: None,
+            level_key: None,
             account_order: None,
         };
         let looking = Demand::of(vec![window(1, false, false), window(2, true, true)]);
@@ -4629,6 +4868,7 @@ mod tests {
             checking: false,
             budgets: false,
             budgets_key: None,
+            level_key: None,
             account_order: None,
         }
     }
@@ -4727,7 +4967,11 @@ mod tests {
         for _ in 0..3 {
             idle.poll(None, &mut idle_data, Demand::of(Vec::new()));
             idle_asked.extend(calls(&mut idle));
-            sign_ins.poll(None, &mut data, Demand::of(Vec::new()).with_sign_ins(true));
+            sign_ins.poll(
+                None,
+                &mut data,
+                Demand::of(Vec::new()).with_watch_alone(true),
+            );
             asked.extend(calls(&mut sign_ins));
         }
         assert_eq!(watches(&idle_asked), 0);
@@ -4755,14 +4999,59 @@ mod tests {
             checking: false,
             budgets: false,
             budgets_key: None,
+            level_key: None,
             account_order: None,
         };
         sign_ins.poll(
             None,
             &mut data,
-            Demand::of(vec![settings]).with_sign_ins(true),
+            Demand::of(vec![settings]).with_watch_alone(true),
         );
         assert_eq!(watches(&calls(&mut sign_ins)), 0, "a second watch opened");
+    }
+
+    /// The details of a Fonso that follows Settings ask for the one level that
+    /// holds for it, once, and again when the module says that it changed.
+    #[test]
+    fn details_read_the_level_they_follow_once_and_after_each_change() {
+        let (mut driver, mut data) = driver();
+        let key = DraftKey::new("prefrontal", Level::Project("P".into()));
+        let window = || searching(1, true, Vec::new()).with_level(Some(key.clone()));
+        let mut asked = Vec::new();
+        let mut poll = |driver: &mut Driver, data: &mut Data| {
+            driver.poll(None, data, Demand::of(vec![window()]));
+            asked.extend(calls(driver));
+            std::mem::take(&mut asked)
+        };
+        let mut first = Vec::new();
+        for _ in 0..3 {
+            first.extend(poll(&mut driver, &mut data));
+        }
+        let shows = |calls: &[Request]| {
+            calls
+                .iter()
+                .filter(|call| matches!(call, Request::Shows(read) if *read.key() == key))
+                .count()
+        };
+        assert_eq!((watches(&first), shows(&first)), (1, 1), "{first:?}");
+        answer_pair(&mut data, &read_for(&first, &key), 1);
+        assert_eq!(shows(&poll(&mut driver, &mut data)), 0, "it is read");
+        take_watch(
+            &mut data,
+            alfonso_core::wire::settings::decode_watch(
+                &serde_json::to_vec(&json!({
+                    "event": "change", "module_id": "prefrontal", "status": "adopted",
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
+        );
+        let mut again = Vec::new();
+        for _ in 0..3 {
+            again.extend(poll(&mut driver, &mut data));
+        }
+        assert_eq!(shows(&again), 1, "{again:?}");
     }
 
     /// A change to the Credential Vault's settings, and a resync, make its
@@ -4772,7 +5061,11 @@ mod tests {
     fn the_vault_settings_count_moves_on_the_vaults_change_and_on_a_watch_gap() {
         let (mut sign_ins, mut data) = driver();
         let start = vault_settings_seen(&data);
-        sign_ins.poll(None, &mut data, Demand::of(Vec::new()).with_sign_ins(true));
+        sign_ins.poll(
+            None,
+            &mut data,
+            Demand::of(Vec::new()).with_watch_alone(true),
+        );
         let opened = vault_settings_seen(&data);
         assert!(opened > start, "the watch opening is a gap");
         let change = |module: &str| {

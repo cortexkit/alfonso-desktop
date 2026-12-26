@@ -21,12 +21,13 @@ use std::time::Instant;
 use alfonso_core::gate::{Awaiting, Operation, PresenceFacts, Press};
 use alfonso_core::panes::approval_key::{self as words, System};
 use alfonso_core::presence_approval::{
-    AnswerError, Availability, Decision, ExitReason, ReviewAnswerStatus, SignError,
+    AnswerError, Availability, Decision, ExitReason, ReviewAnswerStatus, SignError, hard_end_ms,
 };
+use alfonso_core::wire::consent::served_time::Clock;
 use alfonso_core::wire::paired_approval::presence::PresenceRequest;
 use rune::Tx;
 
-use super::{ApprovalKeys, Planned, store};
+use super::{ApprovalKeys, Planned, filing_now, store};
 use crate::state::{App, Which};
 
 /// How long a request that ended stays in sight, saying why, before it goes.
@@ -66,11 +67,9 @@ pub(crate) enum Phase {
         until: i64,
     },
     /// This computer no longer answers for the asking computer (Turn off):
-    /// it shows nowhere, and is kept until `until`, its hard end, only so
+    /// it shows nowhere, and is kept until the request's hard end, only so
     /// the rules' copy isn't taken for a new request.
-    Dropped {
-        until: i64,
-    },
+    Dropped,
 }
 
 pub(super) fn exited(
@@ -153,7 +152,7 @@ pub(super) fn ended_with(
     now: i64,
 ) {
     if let Some(held) = keys.requests.get_mut(key)
-        && !matches!(held.phase, Phase::Dropped { .. })
+        && held.phase != Phase::Dropped
     {
         held.phase = Phase::Ended {
             words,
@@ -168,7 +167,7 @@ pub(super) fn not_signed(
     error: AnswerError,
     unsigned: Option<store::Unsigned>,
     system: System,
-    now: i64,
+    (now, clock): (i64, Clock),
 ) {
     let Some(held) = keys.requests.get_mut(key) else {
         return;
@@ -180,7 +179,7 @@ pub(super) fn not_signed(
         return;
     };
     if held.request.broadcast_name().is_some() && matches!(error, AnswerError::Sign(_)) {
-        keys.dismiss_shared(key, now);
+        keys.dismiss_shared(key, now, clock);
         return;
     }
     held.phase = Phase::Open;
@@ -249,7 +248,7 @@ fn signer(s: &App, key: &(String, String)) -> Option<store::Signer> {
 
 /// Starts the signature the consumed press authorized.
 fn start(s: &mut App, which: impl Which, key: &(String, String), direct: bool) -> bool {
-    let now = s.app_clock_ms().max(0) as u64;
+    let now = filing_now(s.data.approvals.clock_on(Some(&key.0)), s.app_clock_ms());
     let Some(signer) = signer(s, key) else {
         return false;
     };
@@ -291,7 +290,7 @@ fn start(s: &mut App, which: impl Which, key: &(String, String), direct: bool) -
 /// The operation Approve on `key`'s request would authorize now.
 pub(crate) fn approve_operation(s: &App, key: &(String, String)) -> Option<Operation> {
     let keys = &s.data.approval_keys;
-    let now = s.app_clock_ms().max(0) as u64;
+    let now = filing_now(s.data.approvals.clock_on(Some(&key.0)), s.app_clock_ms());
     keys.presence
         .prepare(&keys.registration, &key.0, &key.1, Decision::Approve, now)
         .ok()
@@ -307,12 +306,8 @@ pub(crate) fn authorize(
     press: Press,
 ) -> bool {
     let now = crate::gate::now(s);
-    match s
-        .windows
-        .get_mut(which)
-        .gate
-        .authorize(operation.clone(), press, now)
-    {
+    let gate = s.gate_for(which, operation);
+    match gate.authorize(operation.clone(), press, now) {
         Ok(()) => {
             #[cfg(test)]
             crate::gate::passed(operation.clone());
@@ -360,7 +355,7 @@ pub(crate) fn decline(
     press: Press,
 ) {
     let which = s.windows.id_of(which);
-    let now = s.app_clock_ms().max(0) as u64;
+    let now = filing_now(s.data.approvals.clock_on(Some(&key.0)), s.app_clock_ms());
     let keys = &s.data.approval_keys;
     let Ok(prepared) =
         keys.presence
@@ -429,35 +424,25 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     keep_waits(s);
     let review_arrivals = close_review_waits(s);
-    if s.data.approval_keys.requests.is_empty()
-        && s.data
-            .approval_keys
-            .presence
-            .rows(&s.data.approval_keys.registration, 0)
-            .next()
-            .is_none()
-    {
-        // A request that left between polls may still hold a dialog open.
-        crate::dialog::presence::close_gone(s);
-        let now = s.app_clock_ms();
-        return update_waiting(s, now);
-    }
     let now = s.app_clock_ms();
+    let approvals = &*s.data.approvals;
+    let now_on = |computer: &str| filing_now(approvals.clock_on(Some(computer)), now);
     let keys = &mut s.data.approval_keys;
     let mut changed = false;
-    for exit in keys.presence.expire(now.max(0) as u64) {
+    for exit in keys.presence.expire(now_on) {
         keys.exited(exit, now);
         changed = true;
     }
     let before = keys.requests.len();
     keys.requests.retain(|_, held| match held.phase {
-        Phase::Ended { until, .. } | Phase::Dropped { until } => now < until,
+        Phase::Ended { until, .. } => now < until,
+        Phase::Dropped => now_on(&held.computer) < hard_end_ms(&held.request),
         _ => true,
     });
     changed |= keys.requests.len() != before;
     let rows: Vec<(String, PresenceRequest)> = keys
         .presence
-        .rows(&keys.registration, now.max(0) as u64)
+        .rows(&keys.registration, now_on)
         .map(|row| (row.computer.to_owned(), row.request.clone()))
         .collect();
     // A disconnected device has no say in a shared request. Remove its
@@ -465,7 +450,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let before = keys.requests.len();
     keys.requests.retain(|(computer, id), held| {
         held.request.broadcast_name().is_none()
-            || matches!(held.phase, Phase::Ended { .. } | Phase::Dropped { .. })
+            || matches!(held.phase, Phase::Ended { .. } | Phase::Dropped)
             || rows
                 .iter()
                 .any(|(source, request)| source == computer && request.request_id == *id)
@@ -543,17 +528,47 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         crate::dialog::presence::close_gone(s);
         return update_waiting(s, now) || changed;
     }
-    let keys = &mut s.data.approval_keys;
-    // One tick a second while a request is in sight, for its countdown.
-    if *crate::shown::Shown::peek(&keys.cells.clock) / 1000 != now / 1000 {
-        *keys.cells.clock = now;
-    }
-    tx.wake_at(tx.clock() + (1000 - now.rem_euclid(1000)) as f64 / 1000.);
+    wake_for_countdown(s, tx, now);
     if changed {
-        keys.changed();
+        s.data.approval_keys.changed();
     }
     crate::dialog::presence::close_gone(s);
     update_waiting(s, now) || changed
+}
+
+fn wake_for_countdown(s: &mut App, tx: &mut Tx, now: i64) {
+    let keys = &mut s.data.approval_keys;
+    let before = *crate::shown::Shown::peek(&keys.cells.clock);
+    let mut redraw = false;
+    let mut wake_in = None;
+    for held in keys.requests.values() {
+        let clock = s.data.approvals.clock_on(Some(&held.computer));
+        let left =
+            |local| i128::from(held.request.expires_at_ms) - i128::from(clock.their_time(local));
+        let remaining = left(now);
+        let delay = match held.phase {
+            Phase::Ended { until, .. } => i128::from(until) - i128::from(now),
+            _ if remaining > 0 && held.phase != Phase::Dropped => {
+                // The countdown rounds up, so its next tick is measured back
+                // from the filing computer's deadline, not a local second.
+                redraw |= (left(before).max(0) + 999) / 1000 != (remaining + 999) / 1000;
+                (remaining - 1) % 1000 + 1
+            }
+            _ => {
+                redraw |= remaining <= 0 && left(before) > 0;
+                i128::from(hard_end_ms(&held.request)) - i128::from(clock.their_time(now))
+            }
+        };
+        if delay > 0 {
+            wake_in = Some(wake_in.map_or(delay, |earliest: i128| earliest.min(delay)));
+        }
+    }
+    if redraw && before != now {
+        *keys.cells.clock = now;
+    }
+    if let Some(delay) = wake_in {
+        tx.wake_at(tx.clock() + delay as f64 / 1000.);
+    }
 }
 
 /// The requests closed without an answer, for Approvals in the title bar:
@@ -587,7 +602,8 @@ fn update_waiting(s: &mut App, now: i64) -> bool {
             held.offered
                 && held.request.broadcast_name().is_none()
                 && held.phase == Phase::Open
-                && (now.max(0) as u64) < held.request.expires_at_ms
+                && filing_now(s.data.approvals.clock_on(Some(&key.0)), now)
+                    < held.request.expires_at_ms
                 && !shown.contains(key)
         })
         .map(
@@ -601,6 +617,7 @@ fn update_waiting(s: &mut App, now: i64) -> bool {
                 ),
                 summary: confirmation(&held.request.summary),
                 expires_at_ms: held.request.expires_at_ms as i64,
+                clock: s.data.approvals.clock_on(Some(computer)),
             },
         )
         .collect();
@@ -795,13 +812,10 @@ pub(crate) fn press_expecting(
     close_review_waits(s);
     let now = crate::gate::now(s);
     let which = s.windows.id_of(which);
-    if let Err(refusal) = s.windows.get_mut(which).gate.press_expecting_presence(
-        operation,
-        press,
-        facts.clone(),
-        awaiting,
-        now,
-    ) {
+    let gate = s.gate_for(which, operation);
+    if let Err(refusal) =
+        gate.press_expecting_presence(operation, press, facts.clone(), awaiting, now)
+    {
         alfonso_core::log_line!("gate: the press on {control} did nothing: {refusal:?}");
         return Some(false);
     }
@@ -1393,7 +1407,7 @@ mod paired_review_driver_tests {
             PresenceWatchMode::Reviews,
             &serde_json::to_vec(notice).unwrap(),
             (ReceiptClock::new(WALL, now), Some(route)),
-            (WALL, now),
+            (WALL, now, Clock::default()),
         );
     }
 
@@ -1871,7 +1885,7 @@ mod paired_review_driver_tests {
                 PresenceWatchMode::Reviews,
                 &serde_json::to_vec(&full).unwrap(),
                 (ReceiptClock::new(WALL, first), None),
-                (WALL, first),
+                (WALL, first, Clock::default()),
             );
             feed(&mut keys, PEER, &visit, &shortened, later);
             let drawn = authority(&keys, later);

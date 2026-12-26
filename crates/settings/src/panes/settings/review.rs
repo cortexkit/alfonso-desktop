@@ -245,7 +245,7 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
         } else if sent && !plan.unstamped && module == "daemon" {
             // Only edits to the daemon's own settings can go to the phone
             // from this dialog. A module edit never leaves this computer.
-            "Waiting for you to confirm it on this computer or on your phone."
+            "Waiting for you to verify it\u{2019}s you on this computer, or to approve it on your phone."
         } else if sent {
             words::APPLYING
         } else if plan.unstamped {
@@ -254,10 +254,10 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
         } else if module == "daemon" {
             "Approving opens the system prompt on this computer for a small change, \
              or a card on your phone."
-        } else if plan.tightening_only {
-            "This computer may apply this change without asking you to confirm."
+        } else if !plan.asks() {
+            "This computer may apply this change without asking you to verify it\u{2019}s you."
         } else {
-            "Confirm this change on this computer."
+            "This computer asks you to verify it\u{2019}s you."
         },
         failure: failure.map(str::to_owned),
         id: id.clone(),
@@ -1833,9 +1833,9 @@ mod level_tests {
             assert_eq!(
                 before.sentence,
                 if tighter {
-                    "This computer may apply this change without asking you to confirm."
+                    "This computer may apply this change without asking you to verify it\u{2019}s you."
                 } else {
-                    "Confirm this change on this computer."
+                    "This computer asks you to verify it\u{2019}s you."
                 }
             );
             assert_eq!(before.approve.unwrap().label, "Apply change");
@@ -1844,6 +1844,22 @@ mod level_tests {
             assert!(during.sent);
         }
         plan.tightening_only = false;
+        // An ordinary setting, in its module's own word.
+        let fields = plan.raw["plan"]["changeset"]["fields"].as_array();
+        let ordinary = serde_json::json!({"direction": "ordinary"});
+        let all = vec![ordinary; fields.unwrap().len()];
+        plan.raw["field_directions"] = all.into();
+        assert!(
+            card("demo", &plan, false)
+                .sentence
+                .contains("without asking")
+        );
+        plan.raw["field_directions"][0]["direction"] = "unknown".into();
+        assert!(
+            !card("demo", &plan, false)
+                .sentence
+                .contains("without asking")
+        );
         plan.fields[0].module_id = "daemon".into();
         assert!(card("daemon", &plan, false).sentence.contains("phone"));
         assert!(card("daemon", &plan, true).sentence.contains("phone"));

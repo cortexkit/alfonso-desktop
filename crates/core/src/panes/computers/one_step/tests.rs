@@ -66,12 +66,12 @@ fn this_app_at_rest_and_confirming() {
 
     let waiting = three([Standing::Waiting, Standing::Waiting, Standing::Waiting]);
     let asking = card(HERE, Who::ThisApp, &Step::Confirming, &waiting, false, None);
-    assert_eq!(asking.title, "Confirm on mac-garden");
+    assert_eq!(asking.title, "Verify it\u{2019}s you on mac-garden");
     assert_eq!(
         asking.words.as_deref(),
         Some(
             "mac-garden asks you to verify it\u{2019}s you once, for all 3 computers. Nothing \
-             is sent to them before you confirm."
+             is sent to them before that."
         )
     );
     assert_eq!(
@@ -154,7 +154,7 @@ fn this_app_pairing_done_and_declined() {
     assert_eq!(declined.title, "Nothing was paired.");
     assert_eq!(
         declined.words.as_deref(),
-        Some("You didn’t confirm on mac-garden, so nothing went to your computers.")
+        Some("Verifying it’s you didn’t complete, so nothing went to your computers.")
     );
     assert_eq!(labels(&declined), [("Pair with your computers", "p")]);
 }
@@ -297,14 +297,14 @@ fn a_phones_row_card_through_its_steps() {
         asking.words.as_deref(),
         Some(
             "mac-garden asks you to verify it\u{2019}s you once, for both computers. Nothing \
-             is sent to them before you confirm."
+             is sent to them before that."
         )
     );
     assert_eq!(
         asking.note.as_deref(),
         Some(
             "Each computer gives Ada’s iPhone its standard phone access. Using the vault there \
-             still waits for a confirmation on that computer."
+             still waits until you verify it\u{2019}s you on that computer."
         )
     );
 

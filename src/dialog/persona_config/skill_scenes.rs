@@ -51,7 +51,7 @@ pub(super) fn reply(inventory: Option<Value>) -> Value {
     reply
 }
 
-fn read(inventory: Option<Value>) -> Configuration {
+pub(super) fn read(inventory: Option<Value>) -> Configuration {
     wire::agent_configuration_reply(Ok(reply(inventory).to_string().into_bytes()))
         .expect("the synthetic read decodes")
 }

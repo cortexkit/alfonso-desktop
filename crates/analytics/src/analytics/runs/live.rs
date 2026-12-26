@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone};
 
-use super::super::{Analytics, Span, range::midnight};
+use super::super::{Analytics, Span, coverage, range::midnight};
 use super::filters::Seen;
 use super::transfer::{self, Blocked, Origin, Transfer};
+use crate::computer_labels::Machines;
 use crate::wire::analytics::computers::Computers;
 use crate::wire::runs::v2::{
     Applied, Detail, DetailPages, DetailRequest, DetailTicket, Execution, ExecutionKey, Failure,
@@ -164,6 +165,10 @@ pub struct Window {
     /// The list, kept while the window hides so it can show again at once.
     listing: Option<Listing>,
     scope_visit: Option<u64>,
+    /// All computers are chosen, but they couldn't be listed, so the list is
+    /// of this one's runs. All are asked for again at the next visit or
+    /// connection, not while the person reads this list.
+    alone: bool,
     link: Option<Link>,
     /// Only a visible All listing gets a deadline between walks from the top.
     refresh_at: Option<Instant>,
@@ -323,13 +328,26 @@ impl Window {
         self.detail.as_ref()
     }
 
+    /// The computers whose runs this window reads under the shared choice.
+    fn computers(&self, chosen: Computers) -> Computers {
+        if self.alone { Computers::This } else { chosen }
+    }
+
+    /// Which computers the list covers, where that needs saying.
+    pub fn computers_line(&self, computers: &Machines<'_>) -> Option<coverage::Line> {
+        if self.alone {
+            return Some(coverage::only_this());
+        }
+        coverage::line(self.listing()?.coverage()?, computers)
+    }
+
     /// Windows share the computer selection. Another window can change it
     /// before the next poll replaces this list.
     pub fn shows_computers(&self, analytics: &Analytics) -> bool {
         self.scope_visit == Some(analytics.scope_visit())
             && self
                 .listing()
-                .is_some_and(|list| list.computers() == analytics.computers())
+                .is_some_and(|list| list.computers() == self.computers(analytics.computers()))
     }
 
     /// Only This computer can open a local transcript. A run listed under
@@ -349,7 +367,7 @@ impl Window {
     /// must not give an old detail a new action.
     pub fn local_transcript_link(&self, analytics: &Analytics) -> Option<Link> {
         if !self.shows_computers(analytics)
-            || analytics.computers() != Computers::This
+            || self.computers(analytics.computers()) != Computers::This
             || self.detail.is_none()
             || !self.allows_local_transcript()
         {
@@ -490,6 +508,7 @@ impl Window {
             return false;
         }
         self.listing = None;
+        self.alone = false;
         self.detail = None;
         self.visiting = false;
         self.refresh_at = None;
@@ -559,9 +578,9 @@ impl Window {
             && self.link == receipt.link
             && receipt.link == Some(receipt.sent)
             && self.scope_visit == Some(receipt.analytics.scope_visit())
-            && self
-                .listing()
-                .is_some_and(|listing| listing.computers() == receipt.analytics.computers())
+            && self.listing().is_some_and(|listing| {
+                listing.computers() == self.computers(receipt.analytics.computers())
+            })
     }
 
     fn shows_receipt_range(&self, receipt: &Receipt<'_>) -> bool {
@@ -672,6 +691,9 @@ impl<W: Clone + Eq + Hash> Live<W> {
             let window = self.windows.entry(id.clone()).or_default();
             let scope_moved = window.sync_scope_visit(scope_visit);
             let old_link = std::mem::replace(&mut window.link, link);
+            if !window.visiting || (link.is_some() && link != old_link) {
+                window.alone = false;
+            }
             // Other dates end the comparison with the Explore figure.
             let compared = window.compared;
             let dates_moved =
@@ -693,7 +715,7 @@ impl<W: Clone + Eq + Hash> Live<W> {
                     include_unmanaged: window.include_unmanaged,
                 },
             });
-            let visit_moved = window.sync(scope, computers);
+            let visit_moved = window.sync(scope, window.computers(computers));
             if link.is_none() {
                 window.refresh_at = None;
             } else if !visit_moved && link != old_link {
@@ -870,6 +892,11 @@ impl<W: Clone + Eq + Hash> Live<W> {
         let Some(window) = self.receiving_list(window, receipt, &ticket) else {
             return false;
         };
+        if window.stands_alone(&reply) {
+            // The next sync visits this computer's list in place of that one.
+            window.alone = true;
+            return false;
+        }
         let mut refresh_at = window.refresh_at;
         let changed = window.took(|listing, note| {
             let (applied, completion) = listing.apply_scoped_page_observed(ticket, reply, note);
@@ -946,6 +973,15 @@ impl<W: Clone + Eq + Hash> Live<W> {
 }
 
 impl Window {
+    /// Whether this computer's runs are the best there is after `reply`: the
+    /// others couldn't be listed, and nothing of them has been read before.
+    fn stands_alone(&self, reply: &Result<ScopedListPage, ScopedFailure>) -> bool {
+        matches!(reply, Err(ScopedFailure::Failure(reason)) if coverage::runs_unlisted(reason))
+            && self.listing().is_some_and(|listing| {
+                listing.computers() == Computers::All && listing.totals().is_none()
+            })
+    }
+
     fn took_detail(&mut self, apply: impl FnOnce(&mut DetailPages) -> bool) -> bool {
         let Some(pages) = self.detail.as_mut().filter(|_| self.visiting) else {
             return false;
@@ -1028,7 +1064,7 @@ mod scoped_tests {
     const NEW_LINK: Link = Link { epoch: 41, ..LINK };
 
     fn fleet() -> Analytics {
-        let mut analytics = Analytics::default();
+        let mut analytics = Analytics::this_computer();
         analytics.set_computers(Computers::All);
         analytics
     }
@@ -1558,9 +1594,54 @@ mod scoped_tests {
         due_top(&mut live, landed + seconds(300));
     }
 
+    fn unlisted() -> ScopedFailure {
+        Failure::Refused {
+            code: crate::wire::runs::v2::Refusal::Other("fleet_unavailable".into()),
+            message: "no roster".into(),
+        }
+        .into()
+    }
+
+    /// All computers are what the place opens on. Where they can't be listed,
+    /// this computer's runs are read in their place, once a visit.
+    #[test]
+    fn this_computers_runs_stand_in_while_the_others_cannot_be_listed() {
+        let analytics = fleet();
+        let receipt = current(&analytics);
+        let mut live = showing(&analytics);
+        let (ticket, request) = one(&mut live);
+        assert_eq!(request.params().unwrap()["computers"], "fleet");
+        assert!(!live.apply_scoped_page(&1, &receipt, ticket, Err(unlisted()), clock()));
+        let shown = || vec![(1, SHOWN)];
+        assert_eq!(live.sync_scoped(shown(), Some(LINK), &analytics), [1]);
+        let local = one(&mut live);
+        assert!(local.1.params().unwrap().get("computers").is_none());
+        assert!(answer(&mut live, 1, &receipt, local, LOCAL_FIRST));
+        let window = live.window(&1).unwrap();
+        assert!(window.shows_computers(&analytics));
+        assert!(!listing(&live).is_empty());
+        assert_eq!(
+            window.computers_line(&Machines::default()),
+            Some(coverage::only_this())
+        );
+        assert!(live.sync_scoped(shown(), Some(LINK), &analytics).is_empty());
+
+        // Coming back to Runs asks for all of them again.
+        live.sync_scoped(vec![(1, Sight::Hidden)], Some(LINK), &analytics);
+        live.sync_scoped(shown(), Some(LINK), &analytics);
+        let (_, request) = one(&mut live);
+        assert_eq!(request.params().unwrap()["computers"], "fleet");
+        assert_eq!(
+            live.window(&1)
+                .unwrap()
+                .computers_line(&Machines::default()),
+            None
+        );
+    }
+
     #[test]
     fn this_keeps_notice_driven_reads_without_a_deadline() {
-        let analytics = Analytics::default();
+        let analytics = Analytics::this_computer();
         let receipt = current(&analytics);
         let mut live = showing(&analytics);
         let first = one(&mut live);
@@ -1882,7 +1963,7 @@ mod scoped_tests {
 
     #[test]
     fn discarded_runs_page_is_due_after_a_calendar_round_trip_before_sync() {
-        for analytics in [Analytics::default(), fleet()] {
+        for analytics in [Analytics::this_computer(), fleet()] {
             let mut live = showing(&analytics);
             let first = one(&mut live);
             let input = match analytics.computers() {
@@ -1954,7 +2035,7 @@ mod scoped_tests {
 
     #[test]
     fn a_discarded_tail_waits_for_sight_and_an_old_discard_cannot_release_its_replacement() {
-        for analytics in [Analytics::default(), fleet()] {
+        for analytics in [Analytics::this_computer(), fleet()] {
             let mut live = showing(&analytics);
             let receipt = current(&analytics);
             let hidden = Receipt {
@@ -2001,7 +2082,7 @@ mod scoped_tests {
 
     #[test]
     fn discarded_local_rows_release_their_sight_and_replacement_demands() {
-        let analytics = Analytics::default();
+        let analytics = Analytics::this_computer();
         let mut live = showing(&analytics);
         let receipt = current(&analytics);
         let hidden = Receipt {
@@ -2073,7 +2154,7 @@ mod scoped_tests {
 
     #[test]
     fn a_discard_cannot_release_a_newer_refresh_for_a_row_that_left_and_returned() {
-        let analytics = Analytics::default();
+        let analytics = Analytics::this_computer();
         let mut live = showing(&analytics);
         let receipt = current(&analytics);
         let first = one(&mut live);
@@ -2139,7 +2220,7 @@ mod scoped_tests {
 
     #[test]
     fn a_discard_for_an_old_detail_opening_leaves_the_new_opening_pending() {
-        for analytics in [Analytics::default(), fleet()] {
+        for analytics in [Analytics::this_computer(), fleet()] {
             let mut live = showing(&analytics);
             let first = one(&mut live);
             let input = match analytics.computers() {
@@ -2170,7 +2251,7 @@ mod scoped_tests {
 
     #[test]
     fn discarding_replies_cannot_restart_a_stopped_listing() {
-        let analytics = Analytics::default();
+        let analytics = Analytics::this_computer();
         let mut live = showing(&analytics);
         let receipt = current(&analytics);
         let first = one(&mut live);
@@ -2218,7 +2299,7 @@ mod scoped_tests {
 
     #[test]
     fn this_reattachment_reissues_pending_head_tail_rows_and_calls_without_a_new_visit() {
-        let analytics = Analytics::default();
+        let analytics = Analytics::this_computer();
         let mut live = showing(&analytics);
         let first = one(&mut live);
         assert!(first.1.params().unwrap().get("computers").is_none());
@@ -2343,7 +2424,7 @@ mod scoped_tests {
 
     #[test]
     fn seeing_the_drop_preserves_the_open_visit_but_allows_no_reads_until_reattachment() {
-        for analytics in [Analytics::default(), fleet()] {
+        for analytics in [Analytics::this_computer(), fleet()] {
             let mut live = showing(&analytics);
             let page = match analytics.computers() {
                 Computers::This => LOCAL_FIRST.to_vec(),

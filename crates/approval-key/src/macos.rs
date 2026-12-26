@@ -9,7 +9,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::{
     ApprovalPublic, DepositPublic, GuardKind, KeyError, KeyKind, KeyStore, Slot,
-    store::{Check, Record, SlotId, SystemCalls},
+    store::{Check, Record, Signatures, SlotId, SystemCalls},
 };
 
 mod native;
@@ -52,8 +52,9 @@ trait Keychain: Send + Sync {
         group: &str,
         expected: &ApprovalPublic,
         bytes: &[u8],
+        also: Option<&[u8]>,
         reason: &str,
-    ) -> Result<Vec<u8>, KeyError>;
+    ) -> Result<Signatures, KeyError>;
 }
 
 struct MacStore<S>(S);
@@ -121,14 +122,16 @@ impl<S: Keychain> SystemCalls for MacStore<S> {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
+        also: Option<&[u8]>,
         reason: &str,
         _check: Check<'_>,
-    ) -> Result<Vec<u8>, KeyError> {
+    ) -> Result<Signatures, KeyError> {
         self.0.sign(
             &slot.namespace,
             self.access_group(&slot.namespace)?,
             expected,
             bytes,
+            also,
             reason,
         )
     }

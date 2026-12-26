@@ -27,8 +27,6 @@ use crate::source::routing_page::tests::{
 use crate::state::{App, FIRST};
 use crate::views::SETTINGS_PLACE;
 
-mod pictures;
-
 const OPUS: &str = "anthropic/claude-opus-5-6";
 const SOL: &str = "openai/gpt-6.2-sol";
 const SOL_KEY: &str = "openai-platform/gpt-6.2-sol";

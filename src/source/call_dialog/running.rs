@@ -12,10 +12,13 @@
 //! copied, and the pane is handed only the words, so another holder of
 //! these facts can take this one's place without changing it.
 
+use alfonso_chat::list::now::Now;
 use alfonso_core::panes::call_dialog::cache::Cache;
 use alfonso_core::wire::tool_display::{PinView, ToolDisplay};
-use alfonso_core::wire::transcript::{self, CallFacts, Key, NoFacts, Running};
+use alfonso_core::wire::transcript::{self, CallFacts, Key, Running};
 use serde_json::Value;
+
+use crate::shown::Shown;
 
 /// A window's dialog cell ID, its version, and the call data it holds.
 /// Two windows can have the same version but show different data.
@@ -114,27 +117,41 @@ impl Inputs {
     }
 }
 
-/// The moving line's words for chat `chat`, whose reader says `running`
-/// runs now. `displays` are what the call dialogs open on the same chat
-/// read.
+/// The call dialogs open on `chat` in any window.
+pub(crate) fn dialogs_on<'a>(
+    windows: &'a crate::state::window::Windows,
+    chat: &'a Key,
+) -> impl Iterator<Item = OpenDialog<'a>> {
+    windows
+        .iter()
+        .filter_map(move |window| match Shown::peek(&window.dialog) {
+            Some(crate::dialog::Dialog::Call(opened)) if opened.chat.as_ref() == Some(chat) => {
+                let cell = &window.dialog;
+                Some((Shown::id(cell), Shown::version(cell), &opened.reads.display))
+            }
+            _ => None,
+        })
+}
+
+/// The moving line's words for chat `chat`, whose list says how it stands and what
+/// is recorded of the call that is `running` now. `displays` are what the call
+/// dialogs open on the same chat read.
 pub(crate) fn words<'a>(
     chat: &Key,
+    now: &Now,
     running: Option<&Running>,
     cache: &Cache,
     displays: impl Iterator<Item = &'a ToolDisplay>,
 ) -> String {
     #[cfg(test)]
     WORKED.with(|worked| worked.set(worked.get() + 1));
-    let Some(running) = running else {
-        return transcript::moving_words(None, &NoFacts);
-    };
     let held = Held {
         chat,
         cache,
-        pin: running.pin.as_deref(),
+        pin: running.and_then(|running| running.pin.as_deref()),
         displays: displays.collect(),
     };
-    transcript::moving_words(Some(running), &held)
+    transcript::moving_words(running, &now.call_facts(&held))
 }
 
 #[cfg(test)]
@@ -155,14 +172,12 @@ struct Held<'a> {
 impl Held<'_> {
     // Both windows can show the same call. Pick by the revision that
     // supplied the fields, not by which window happened to open first.
-    fn newest(&self, call: &str, field: impl Fn(&ToolDisplay) -> Option<&Value>) -> Option<&Value> {
+    fn newest(&self, field: impl Fn(&ToolDisplay) -> Option<&Value>) -> Option<&Value> {
         self.displays
             .iter()
             .filter_map(|display| {
                 let value = field(display)?;
-                let revision = self
-                    .pin
-                    .and_then(|pin| display.record_view_revision(self.chat, call, pin));
+                let revision = self.pin.and_then(|pin| display.view_revision(pin));
                 Some((revision, value))
             })
             .max_by_key(|(revision, _)| *revision)
@@ -196,12 +211,10 @@ impl CallFacts for Held<'_> {
     }
 
     fn record(&self, call_key: &str) -> Option<&Value> {
-        self.newest(call_key, |display| {
-            display.record(self.chat, call_key)?.record.as_ref()
-        })
+        self.newest(|display| display.record(self.chat, call_key)?.record.as_ref())
     }
 
     fn start(&self, call_key: &str) -> Option<&Value> {
-        self.newest(call_key, |display| display.kept_start(self.chat, call_key))
+        self.newest(|display| display.kept_start(self.chat, call_key))
     }
 }

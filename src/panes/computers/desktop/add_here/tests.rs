@@ -29,6 +29,7 @@ macro_rules! recorded {
     };
 }
 
+mod saved;
 mod with_sign_in;
 
 const NOT_IN: (Option<i32>, &str) = (Some(0), recorded!("status-not-in-an-account.json"));
@@ -234,7 +235,7 @@ fn an_unknown_status_shows_nothing_new() {
             "{status:?} showed the card"
         );
         assert!(shows(&rt, desktop_rules::MEMBER));
-        assert!(!still_to_do(&rt.state));
+        assert!(!place(&rt.state).to_do());
     }
 }
 

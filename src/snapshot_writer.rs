@@ -13,14 +13,23 @@ use std::time::{Duration, Instant};
 
 use alfonso_core::saved_copies::write_private;
 
-type Job = Box<dyn FnOnce() -> bool + Send>;
+/// The write of one snapshot. It says whether the disk took it.
+struct Job {
+    write: Box<dyn FnMut() -> bool + Send>,
+    /// It is made again when it failed, until the disk takes it or a newer
+    /// snapshot of its file does.
+    again: bool,
+}
 
 /// How long a quit waits for the files still being written.
 pub(crate) const AT_QUIT: Duration = Duration::from_secs(2);
 
 /// How long a request waits for the file that has to hold it before it
 /// leaves. A disk that takes longer doesn't stop the person's message.
-const BEFORE_A_SEND: Duration = Duration::from_secs(5);
+pub(crate) const BEFORE_A_SEND: Duration = Duration::from_secs(5);
+
+/// How long a snapshot that the disk didn't take waits for its next try.
+const AGAIN_AFTER: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
 
 #[derive(Default)]
 struct Slot {
@@ -43,14 +52,24 @@ struct Shared {
 pub(super) struct Writes(Option<Writer>);
 
 impl Writes {
+    /// Queues one try at writing a snapshot. A caller that keeps the state
+    /// asks [`Self::failed`] and queues it again itself.
     pub(super) fn queue(&mut self, job: impl FnOnce() -> bool + Send + 'static) -> io::Result<()> {
+        let mut once = Some(job);
+        self.add(Job {
+            write: Box::new(move || once.take().is_some_and(|write| write())),
+            again: false,
+        })
+    }
+
+    fn add(&mut self, job: Job) -> io::Result<()> {
         if self.0.is_none() {
             self.0 = Some(Writer::start()?);
         }
         let writer = self.0.as_ref().unwrap();
         {
             let mut slot = writer.shared.slot.lock().unwrap();
-            slot.next = Some(Box::new(job));
+            slot.next = Some(job);
             slot.queued += 1;
         }
         match writer.wake.try_send(()) {
@@ -77,6 +96,18 @@ impl Writes {
         // a synchronous save so an older rename can never overwrite it.
         drop(writer.wake);
         writer.thread.join().is_ok() && !writer.shared.slot.lock().unwrap().failed
+    }
+
+    /// Has a snapshot that the disk didn't take tried again now.
+    fn try_again(&self) {
+        let Some(writer) = &self.0 else { return };
+        let mut slot = writer.shared.slot.lock().unwrap();
+        if slot.failed {
+            slot.queued += 1;
+            drop(slot);
+            // With a wake already waiting, that one does it.
+            let _ = writer.wake.try_send(());
+        }
     }
 
     /// What was queued so far, to wait for; none before the first save.
@@ -107,19 +138,34 @@ impl Writer {
         let thread = thread::Builder::new()
             .name("snapshot-save".into())
             .spawn(move || {
-                while ready.recv().is_ok() {
-                    let (job, upto) = {
+                let mut owed: Option<Job> = None;
+                loop {
+                    let ended = if owed.is_some() {
+                        let woken = ready.recv_timeout(AGAIN_AFTER);
+                        woken == Err(mpsc::RecvTimeoutError::Disconnected)
+                    } else {
+                        ready.recv().is_err()
+                    };
+                    let (next, upto) = {
                         let mut slot = held.slot.lock().unwrap();
                         (slot.next.take(), slot.queued)
                     };
-                    if let Some(write) = job {
+                    // A newer snapshot takes the place of the one still owed.
+                    let failed = next.or_else(|| owed.take()).map(|mut job| {
                         // Neither the file nor the error log is touched under the lock.
-                        let failed = !write();
-                        let mut slot = held.slot.lock().unwrap();
-                        slot.failed = failed;
-                        slot.answered = upto;
-                        drop(slot);
-                        held.answered.notify_all();
+                        let failed = !(job.write)();
+                        owed = Some(job).filter(|job| failed && job.again);
+                        failed
+                    });
+                    // With nothing left to write, what somebody waits for was
+                    // written by the try before.
+                    let mut slot = held.slot.lock().unwrap();
+                    slot.failed = failed.unwrap_or(slot.failed);
+                    slot.answered = upto;
+                    drop(slot);
+                    held.answered.notify_all();
+                    if ended {
+                        break;
                     }
                 }
             })?;
@@ -174,7 +220,9 @@ pub(crate) async fn before_a_send(queued: Option<Queued>) {
 /// The app's own files that change as the person works, such as the unsent
 /// drafts and the pages, each with its queue ([`Writes`]). A file is written
 /// away from the window's thread, whole beside the old one and then moved
-/// over it, so neither a crash nor a full disk leaves half of one.
+/// over it, so neither a crash nor a full disk leaves half of one. What the
+/// disk doesn't take is tried again until it does, so that words written
+/// while it was full or another program held the file aren't lost.
 #[derive(Clone, Default)]
 pub(crate) struct Saves {
     files: Arc<Mutex<HashMap<PathBuf, Writes>>>,
@@ -203,24 +251,32 @@ impl Saves {
         });
     }
 
-    /// Has `write` write `file`. Of the writes that wait while the disk is
-    /// slow only the newest is made.
+    /// Has `write` write `file`, again after a while when it fails. Of the
+    /// writes that wait while the disk is slow only the newest is made.
     pub(crate) fn queue(
         &self,
         file: &Path,
-        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+        mut write: impl FnMut() -> Result<(), String> + Send + 'static,
     ) {
         let name = file.to_owned();
+        // A disk that stays full says so once, not at every try.
+        let mut said = None;
         let job = move || match write() {
             Ok(()) => true,
             Err(error) => {
-                alfonso_core::log_line!("could not save {}: {error}", name.display());
+                if said.as_ref() != Some(&error) {
+                    alfonso_core::log_line!("could not save {}: {error}", name.display());
+                    said = Some(error);
+                }
                 false
             }
         };
         let started = {
             let mut files = self.files.lock().unwrap();
-            files.entry(file.to_owned()).or_default().queue(job)
+            files.entry(file.to_owned()).or_default().add(Job {
+                write: Box::new(job),
+                again: true,
+            })
         };
         if let Err(error) = started {
             alfonso_core::log_line!("could not start saving {}: {error}", file.display());
@@ -237,9 +293,13 @@ impl Saves {
     }
 
     /// Blocks until the disk has answered for everything queued so far, for
-    /// at most `limit`. For a quit, whose process ends right after.
+    /// at most `limit`, and once more for what it didn't take before. For a
+    /// quit, whose process ends right after.
     pub(crate) fn wait(&self, limit: Duration) {
         let deadline = Instant::now() + limit;
+        for writes in self.files.lock().unwrap().values() {
+            writes.try_again();
+        }
         let queued: Vec<_> = self
             .files
             .lock()
@@ -319,6 +379,30 @@ mod tests {
         go.send(()).unwrap();
         saves.wait(LONG);
         assert_eq!(wrote.try_iter().collect::<Vec<_>>(), ["last"]);
+    }
+
+    /// What the disk didn't take, the drafts and the pages alike, is tried
+    /// again by itself, and at once by a quit.
+    #[test]
+    fn a_save_that_failed_is_still_owed() {
+        let folder = Folder::new("failed");
+        for (name, quits) in [("drafts.json", true), ("views.json", false)] {
+            let saves = Saves::apart();
+            let file = folder.0.join(name);
+            std::fs::create_dir_all(file.join("in the way")).unwrap();
+            saves.save(&file, b"the last words".to_vec());
+            saves.wait(LONG);
+            assert!(file.is_dir(), "the save failed");
+            std::fs::remove_dir_all(&file).unwrap();
+            if quits {
+                saves.wait(LONG);
+            }
+            let end = Instant::now() + if quits { Duration::ZERO } else { LONG };
+            while !file.exists() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(std::fs::read(&file).unwrap(), b"the last words", "{name}");
+        }
     }
 
     /// A quit waits for what is still being written, and not without end.

@@ -14,19 +14,21 @@
 
 use std::collections::BTreeMap;
 
-use crate::wire::harness_switch::ModelRef;
+use crate::wire::head_model::Selection;
 use crate::wire::import_run::NewAvatar;
 use crate::wire::mc_import::Chat;
-use crate::wire::model_names::Names;
 
 use super::chats::{Group, GroupKey, Picks, key};
 use super::found::{Off, off};
 use super::programs::Stands;
-use super::{ChatRef, Known, harness_words, no_model, runner_of};
-use crate::panes::details_dialog::harness::{Label, Listing, Offered, label};
+use super::{ChatRef, Known, harness_words, no_model};
 use crate::panes::hire::name_fits;
-use crate::panes::paid_fold;
 
+mod models;
+pub use models::{
+    CHOOSE_MODEL, List, Listing, Models, has_to_choose, model, model_label, models_needed, offers,
+    pick, revisit_models, runs_on, speeds_offered,
+};
 mod workspaces;
 pub(super) use workspaces::same_name;
 
@@ -75,9 +77,10 @@ pub enum Workspace {
 pub struct Alfonso {
     pub chat: ChatRef,
     pub name: String,
-    /// The model the person picked; until they pick one, the first the
-    /// hire form would offer on its harness.
-    pub model: Option<ModelRef>,
+    /// The model the person picked, with its effort and speed; until they
+    /// pick one, it starts on the first the hire form would offer on its
+    /// harness.
+    pub model: Option<Selection>,
     pub avatar: NewAvatar,
 }
 
@@ -149,6 +152,11 @@ impl Setup {
         mut avatar: impl FnMut() -> NewAvatar,
     ) {
         let mut held = std::mem::take(&mut self.projects);
+        // A chat can go into another project now, and keeps its name there.
+        let mut alfonsos: Vec<Alfonso> = held
+            .iter_mut()
+            .flat_map(|project| std::mem::take(&mut project.alfonsos))
+            .collect();
         for group in groups {
             let picked = group.picked(picks);
             if picked.is_empty() && !group.alone(picks) {
@@ -166,7 +174,6 @@ impl Setup {
                     alfonsos: Vec::new(),
                 },
             };
-            let mut alfonsos = std::mem::take(&mut project.alfonsos);
             project.alfonsos = picked
                 .iter()
                 .map(|chat| {
@@ -253,104 +260,6 @@ pub fn workspace_of(project: &Project, group: &Group) -> Workspace {
     )
 }
 
-/// Routing's model lists, by the harness an Alfonso runs on.
-pub type Models = BTreeMap<String, Listing>;
-
-/// A sign-in made away from the sheet can make a previously empty list
-/// usable. Reopen just those reads on return, never on every frame. Keep a
-/// good list (and its selection) or a read that's still in flight.
-pub fn revisit_models(models: &mut Models) -> bool {
-    let before = models.len();
-    models.retain(|_, list| match list {
-        Listing::Failed(_) => false,
-        Listing::Read(rows) => !rows.is_empty(),
-        Listing::InFlight | Listing::Queued => true,
-    });
-    models.len() != before
-}
-
-/// The models routing offers an Alfonso continuing a chat of `harness`.
-fn offered<'a>(models: &'a Models, harness: &str) -> &'a [Offered] {
-    match runner_of(harness).and_then(|(_, runs)| models.get(runs)) {
-        Some(Listing::Read(offered)) => offered,
-        _ => &[],
-    }
-}
-
-/// The model an Alfonso starts on: the one picked while it is offered, else
-/// the first the hire form starts on, the plan's models before those
-/// paid per use.
-pub fn model<'a>(models: &'a Models, alfonso: &'a Alfonso) -> Option<&'a ModelRef> {
-    let offered = offered(models, &alfonso.chat.harness);
-    place(offered, alfonso).map(|at| &offered[at].model)
-}
-
-/// Where [`model`] stands in routing's list for `alfonso`, found by provider
-/// and model, never by the name shown.
-fn place(offered: &[Offered], alfonso: &Alfonso) -> Option<usize> {
-    alfonso
-        .model
-        .as_ref()
-        .and_then(|picked| offered.iter().position(|one| one.model == *picked))
-        .or_else(|| paid_fold::first(offered.len(), |at| offered[at].paid()))
-}
-
-/// The model an Alfonso starts on, as its Model field names it.
-pub fn model_label(models: &Models, alfonso: &Alfonso, names: &Names) -> Option<Label> {
-    let offered = offered(models, &alfonso.chat.harness);
-    label(offered, place(offered, alfonso)?, names)
-}
-
-/// The routing harnesses whose model lists the pages need.
-pub fn models_needed(setup: &Setup) -> Vec<&'static str> {
-    let mut needed: Vec<&'static str> = Vec::new();
-    for alfonso in setup.projects.iter().flat_map(|project| &project.alfonsos) {
-        if let Some((_, runs)) = runner_of(&alfonso.chat.harness)
-            && !needed.contains(&runs)
-        {
-            needed.push(runs);
-        }
-    }
-    needed
-}
-
-/// The models offered to `alfonso`, in routing's order; none until the list
-/// is read.
-pub fn offers<'a>(models: &'a Models, alfonso: &Alfonso) -> &'a [Offered] {
-    offered(models, &alfonso.chat.harness)
-}
-
-/// Whether the list of what `alfonso` may run was read, be it empty.
-pub fn models_read(models: &Models, alfonso: &Alfonso) -> bool {
-    runs_on(alfonso).is_some_and(|runs| matches!(models.get(runs), Some(Listing::Read(_))))
-}
-
-/// The harness `alfonso` will run on, by the name routing knows it by.
-pub fn runs_on(alfonso: &Alfonso) -> Option<&'static str> {
-    runner_of(&alfonso.chat.harness).map(|(_, runs)| runs)
-}
-
-/// Picks the model `wanted` names exactly for `alfonso`, while it is offered.
-/// False when nothing changed.
-pub fn pick_named(models: &Models, alfonso: &mut Alfonso, wanted: &ModelRef) -> bool {
-    offers(models, alfonso)
-        .iter()
-        .position(|one| one.model == *wanted)
-        .is_some_and(|at| pick_model(models, alfonso, at))
-}
-
-/// Picks the model at `at` of routing's list for `alfonso`.
-pub fn pick_model(models: &Models, alfonso: &mut Alfonso, at: usize) -> bool {
-    let Some(one) = offered(models, &alfonso.chat.harness).get(at) else {
-        return false;
-    };
-    if alfonso.model.as_ref() == Some(&one.model) {
-        return false;
-    }
-    alfonso.model = Some(one.model.clone());
-    true
-}
-
 /// One choice of the Head row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeadChoice {
@@ -431,6 +340,8 @@ pub fn page(project: &Project, group: &Group, known: &Known, at: usize, total: u
         })
         .collect();
     let reports = reports_to(project, group);
+    // The page says it once where it is true of all of them.
+    let together = group.from_words().is_some();
     let cards = project
         .ordered()
         .into_iter()
@@ -440,7 +351,10 @@ pub fn page(project: &Project, group: &Group, known: &Known, at: usize, total: u
                 chat: one.chat.clone(),
                 head,
                 role: if head { HEAD.into() } else { reports.clone() },
-                continues: format!("Continues {}", title(&one.chat)),
+                continues: match group.chat_from(&one.chat).filter(|_| !together) {
+                    Some(from) => format!("Continues {} \u{b7} {from}", title(&one.chat)),
+                    None => format!("Continues {}", title(&one.chat)),
+                },
                 harness: harness_words(&one.chat.harness),
             }
         })
@@ -556,7 +470,10 @@ pub fn missing(
     };
     let wanted: Vec<&str> = workspace.into_iter().chain(names).collect();
     if !wanted.is_empty() {
-        return Some(format!("{}.", super::sentence(&wanted.join(" and "))));
+        return Some(format!(
+            "{}.",
+            crate::phrases::capitalized(&wanted.join(" and "))
+        ));
     }
     if project.alfonsos.iter().any(|one| !name_fits(&one.name)) {
         return Some("Give each name 1 to 24 characters.".into());
@@ -569,6 +486,13 @@ pub fn missing(
             > 1
     }) {
         return Some("Give each Fonso its own name.".into());
+    }
+    let mut olds: Vec<&str> = super::launch::came_from(project, group).collect();
+    olds.extend(group.olds.iter().map(|old| old.id.as_str()));
+    olds.sort_unstable();
+    olds.dedup();
+    if olds.len() > super::places::MOST {
+        return Some("Put at most 200 old projects into one.".into());
     }
     no_model::missing(project, models, stands)
 }

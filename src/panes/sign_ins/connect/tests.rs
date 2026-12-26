@@ -963,3 +963,109 @@ fn an_mcp_row_on_an_approval_card_names_what_its_heading_names() {
                 .is_some_and(|label| label.starts_with(&row.name))
     }));
 }
+
+fn disabled(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} is drawn"))
+        .disabled
+}
+
+fn lines(rt: &Runtime<App>) -> usize {
+    rt.elements()
+        .iter()
+        .filter(|e| !e.exiting && e.text.as_deref() == Some(words::ANOTHER_OPEN))
+        .count()
+}
+
+/// While a sign-in begun elsewhere is open, a row, its key form and its
+/// voice-and-media step say so, and their buttons wait. Once it failed they
+/// start their own.
+#[test]
+fn a_row_its_form_and_its_step_wait_for_another_sign_in() {
+    use crate::panes::sign_ins::scenes::goes_on;
+
+    let mut rt = window(Look::Rest);
+    let notion = super::button_key(&need("notion"));
+    assert_eq!(lines(&rt), 0);
+    let mut watch = None;
+    rt.update(|s, _| watch = Some(goes_on::another(s)));
+    settle(&mut rt, 3);
+    assert_eq!(lines(&rt), 2, "one for each row with a button");
+    assert!(disabled(&rt, &notion));
+    press(&mut rt, &notion);
+    rt.update(|s, _| samples::open_key_form(s));
+    settle(&mut rt, 3);
+    assert_eq!(lines(&rt), 2, "the form says it in its row's place");
+    assert!(rect_of(&rt, &super::draw::waits_key(&need(PROVIDERS[0]))).is_some());
+    press(&mut rt, &super::draw::add_key(&need(PROVIDERS[0])));
+    assert!(writes().is_empty());
+
+    let watch = watch.unwrap();
+    rt.update(move |s, _| goes_on::expires(s, &watch));
+    settle(&mut rt, 3);
+    assert_eq!(lines(&rt), 0);
+    press(&mut rt, &notion);
+    assert_eq!(sent(WriteKind::Start).len(), 1);
+
+    let openai = need("openai");
+    let mut rt = media_window(REFERENCE, &samples::safety_catalog("ask"));
+    press(&mut rt, &super::button_key(&openai));
+    rt.update(|s, _| {
+        goes_on::another(s);
+    });
+    settle(&mut rt, 3);
+    let go_on = super::draw::continue_key(&openai);
+    assert!(rect_of(&rt, &super::draw::waits_key(&openai)).is_some());
+    assert!(disabled(&rt, &go_on));
+    press(&mut rt, &go_on);
+    assert!(writes().is_empty());
+}
+
+/// A row's sign-in in the browser goes on when its card closes, and stands in
+/// Sign-ins & keys. One whose page wasn't opened yet goes with the card, and
+/// so does one that failed in sight.
+#[test]
+fn a_rows_sign_in_in_the_browser_outlasts_its_card() {
+    use crate::panes::sign_ins::{TITLE, scenes::goes_on, session};
+
+    for (opened, fails) in [(true, false), (false, false), (true, true)] {
+        let mut rt = window(Look::Rest);
+        rt.update(|s, _| route::open_for_test(s));
+        press(&mut rt, &super::button_key(&need("notion")));
+        let id = sent(WriteKind::Start)[0].0;
+        rt.update(move |s, tx| {
+            let body = json!({"result": {"session": "s-1", "mode": "loopback",
+                "url": "https://notion.example/sign-in"}});
+            let body = Ok(serde_json::to_vec(&body).unwrap());
+            route::apply(s, Arrival::Write(id, WriteKind::Start, body), tx);
+        });
+        settle(&mut rt, 3);
+        if opened {
+            press(&mut rt, session::PAGE);
+        }
+        if fails {
+            let watch = ROUTE.with_borrow(|route| route.session.clone().unwrap());
+            rt.update(move |s, _| goes_on::expires(s, &watch));
+            settle(&mut rt, 3);
+        }
+        key(&mut rt, Key::Escape);
+        assert!(rt.state.windows.first().dialog.is_none(), "the card closed");
+        settle(&mut rt, 3);
+        let on = opened && !fails;
+        let what = format!("opened: {opened}, fails: {fails}");
+        assert_eq!(route::is_open(&rt.state), on, "{what}");
+        assert_eq!(
+            rt.state.panes.sign_ins.vault.panel().is_some(),
+            on,
+            "{what}"
+        );
+        assert!(sent(WriteKind::Cancel).is_empty(), "{what}");
+        if on {
+            rt.update(|s, tx| s.press_view(crate::views::place_key(TITLE), tx));
+            settle(&mut rt, 3);
+            assert!(shows(&rt, words::OPEN_PAGE) && shows(&rt, words::CANCEL));
+        }
+    }
+}

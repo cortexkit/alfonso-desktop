@@ -134,10 +134,7 @@ impl Flows {
         self.toggles.remove(&attempt.id);
         if self.toggle_read_counts(&attempt.scope, read) {
             if result.is_err() {
-                self.failed = Some((
-                    attempt.id.clone(),
-                    "Couldn’t check how the flow stands.".into(),
-                ));
+                self.failed = Some((attempt.id.clone(), super::UNCHECKED.into()));
             } else if let Some(watch) = self.watches.get_mut(&attempt.scope) {
                 // This reply has no watch digest. The next notice must be
                 // read even if it names the state last read from the watch.

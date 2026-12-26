@@ -17,9 +17,10 @@
 //!   none, where the computer opens sessions without one
 //!   ([`offers_no_project`]). Where it doesn't, the project of the Fonso the
 //!   window shows is chosen, if this computer has it.
-//! - Another computer starts with none of them but the persona, whose exact
-//!   selector is kept, and a project the person picked themselves, where that
-//!   computer has it. Else it has no project, where that is offered there.
+//! - Another computer keeps what it can: the persona, by its exact selector,
+//!   the program, the model where it is offered there, and a project the
+//!   person picked themselves, where that computer has it. Else it has the
+//!   first model offered there, and no project, where that is offered.
 //! - Send ([`send`]) is pressed for a review core made of exactly what the
 //!   form shows. Every change of a word, a choice, a list or the link makes
 //!   a new review, and a press for an earlier one sends nothing.
@@ -133,8 +134,11 @@ struct Fills {
     /// without one.
     needed: Option<String>,
     /// Whether the runner's first model is chosen with it, as in Hire, until
-    /// a model is taken back or the computer changes.
+    /// a model is taken back.
     models: bool,
+    /// The model to choose before the first one, if it is offered: the one
+    /// the form had on another computer.
+    model: Option<Selection>,
     persona: bool,
 }
 
@@ -221,6 +225,8 @@ pub(crate) struct Form {
     /// that message made a session and the form holds other words or choices,
     /// which are a draft of their own.
     pressed: Option<(String, Picks)>,
+    /// The id that message goes under, and when the person pressed for it.
+    message: Option<(String, i64)>,
     /// Whether that press's end is still to be acted on.
     awaited: bool,
     /// Stops the last press's request from leaving once its link changed.
@@ -230,6 +236,34 @@ pub(crate) struct Form {
 impl Form {
     pub(crate) fn words(&self) -> &TextEdit {
         &self.words
+    }
+
+    /// Whether it says nothing yet.
+    fn blank(&self) -> bool {
+        self.words.text.trim().is_empty()
+    }
+
+    /// What the person still has to choose before the words in the box can go,
+    /// the first in the form's own order. None while the form is about to choose
+    /// it, and while the box is empty: then nobody wonders why Send takes no
+    /// press.
+    pub(crate) fn lacks(&self) -> Option<&'static str> {
+        let (picks, fills) = (&self.picks, &self.fills);
+        let placed = picks.project.is_some() || picks.no_project;
+        let words = if self.blank() {
+            return None;
+        } else if picks.owner.is_none() {
+            "Choose a computer to send this."
+        } else if !placed && !fills.place {
+            "Choose a project to send this."
+        } else if picks.model.is_none() && !fills.models {
+            "Choose a model to send this."
+        } else if picks.persona.is_none() && !fills.persona {
+            "Choose a persona to send this."
+        } else {
+            return None;
+        };
+        Some(words)
     }
 
     pub(crate) fn picks(&self) -> &Picks {
@@ -344,8 +378,10 @@ impl Form {
                     );
                 }
                 None if self.fills.models => {
+                    let had = self.fills.model.take();
+                    let had = had.filter(|model| models.offers(model));
                     self.set(Picks {
-                        model: models.first(),
+                        model: had.or_else(|| models.first()),
                         ..self.picks.clone()
                     });
                 }
@@ -456,7 +492,8 @@ pub(super) fn title_of(title: &str, persona: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Forms {
     /// The forms each window opened, by window number. They stay until the
-    /// window closes or their session's chat opens.
+    /// window closes or their session's chat opens; one with no words goes
+    /// with the area it stands in.
     windows: BTreeMap<u64, Vec<OpenDraftId>>,
     /// The last draft id given to a form; ids are never given twice.
     last: u64,
@@ -483,9 +520,7 @@ impl Forms {
     /// Whether a form out of sight still keeps words the person can come back
     /// to.
     pub(crate) fn holds_words(&self) -> bool {
-        self.held
-            .values()
-            .any(|form| !form.words.text.trim().is_empty())
+        self.held.values().any(|form| !form.blank())
     }
 
     /// The computers whose personas the forms in sight show.
@@ -565,6 +600,7 @@ pub(super) fn create(s: &mut App, which: impl Which, owner: Option<OwnerKey>) ->
                 project,
                 needed,
                 models: true,
+                model: None,
                 persona: true,
             },
             own_project: None,
@@ -575,6 +611,7 @@ pub(super) fn create(s: &mut App, which: impl Which, owner: Option<OwnerKey>) ->
             basis: None,
             review: None,
             pressed: None,
+            message: None,
             awaited: false,
             out: None,
         },
@@ -587,7 +624,7 @@ pub(super) fn create(s: &mut App, which: impl Which, owner: Option<OwnerKey>) ->
 /// was refused, never left this computer, or made another session than it
 /// asked for or one deleted since. Each keeps its words, and says what became
 /// of them, for the person to come back to. A form whose Send was never
-/// pressed is not one of them.
+/// pressed is not one of them: New opens it again ([`unsent`]).
 pub(super) fn unsettled(s: &App, which: impl Which) -> Vec<OpenDraftId> {
     let forms = &s.data.quick_sessions.forms;
     let sent = |id: &OpenDraftId| {
@@ -598,6 +635,48 @@ pub(super) fn unsettled(s: &App, which: impl Which) -> Vec<OpenDraftId> {
     };
     let opened = forms.windows.get(&s.windows.number(which));
     opened.into_iter().flatten().copied().filter(sent).collect()
+}
+
+/// The form window `which` opened last of those that hold words and whose Send
+/// was never pressed, but for `shown`, the one it shows: what New opens again.
+/// Nothing else leads back to it once the area it was written in closed.
+pub(super) fn unsent(
+    s: &App,
+    which: impl Which,
+    shown: Option<OpenDraftId>,
+) -> Option<OpenDraftId> {
+    let forms = &s.data.quick_sessions.forms;
+    let opened = forms.windows.get(&s.windows.number(which))?;
+    opened.iter().rev().copied().find(|id| {
+        Some(*id) != shown
+            && forms
+                .held
+                .get(id)
+                .is_some_and(|form| form.pressed.is_none() && !form.blank())
+    })
+}
+
+/// Lets go of the forms window `which` opened that hold no words and whose
+/// Send was never pressed: nothing opens one again.
+pub(super) fn drop_blank(s: &mut App, which: impl Which) {
+    let forms = &s.data.quick_sessions.forms;
+    let opened = forms.windows.get(&s.windows.number(which));
+    let blank: Vec<OpenDraftId> = opened
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|id| {
+            forms
+                .held
+                .get(id)
+                .is_some_and(|form| form.pressed.is_none() && form.blank())
+        })
+        .collect();
+    for id in blank {
+        let host = &mut s.data.quick_sessions;
+        host.forms.drop_form(id);
+        host.engine.close_open_draft(id);
+    }
 }
 
 /// Whether window `which` shows a form for a first message.
@@ -701,7 +780,7 @@ pub(crate) fn computers(s: &App) -> Vec<Choice> {
                 }
                 let label = candidate
                     .and_then(|candidate| labels.peer(candidate.machine))
-                    .or_else(|| s.data.paired_computer_name(entry.fingerprint))?;
+                    .or_else(|| s.data.computer_label(entry.fingerprint))?;
                 Some(Choice {
                     label: label.to_owned(),
                     reach: readiness::reach(s, owner.as_ref(), Some(entry.fingerprint)),
@@ -731,21 +810,13 @@ fn reach_of(s: &App, owner: &OwnerKey) -> Reach {
     }
 }
 
-/// Gives `name` the one name the app has for each computer.
+/// Gives `name` what each computer is called.
 fn with_labels<T>(s: &App, name: impl FnOnce(&Labels) -> T) -> T {
     let directory = Shown::peek(&s.data.project_computers);
     let computers = Computers::new(directory.this_computer(), s.data.links.paired_entries());
-    let own = s
-        .data
-        .computers
-        .inventory
-        .as_ref()
-        .and_then(|inventory| inventory.name.as_deref())
-        .map(|name| s.data.display_computer_name(name));
     name(&Labels::new(
         &computers,
-        own,
-        |fingerprint| s.data.display_paired_name(fingerprint),
+        s.data.computer_names(),
         directory.directory(),
     ))
 }
@@ -758,6 +829,18 @@ pub(crate) fn computer_label(s: &App, owner: &OwnerKey) -> String {
             .machine(owner.as_str())
             .map_or_else(|| "The computer".to_owned(), str::to_owned)
     })
+}
+
+/// What the computer `owner` of a session is called, where the session's row
+/// names it `sent`.
+pub(crate) fn owner_called(s: &App, owner: &OwnerKey, sent: &str) -> String {
+    let called = s.data.machines().label(owner.as_str(), Some(sent));
+    called.unwrap_or_else(|| "The computer".to_owned())
+}
+
+pub(crate) fn model_computer(s: &App, owner: &OwnerKey) -> Option<String> {
+    let here = Shown::peek(&s.data.project_computers).this_computer();
+    (here != Some(owner.as_str())).then(|| computer_label(s, owner))
 }
 
 /// Puts form `id` on computer `owner`. Everything chosen on another
@@ -789,12 +872,14 @@ pub(crate) fn pick_computer(s: &mut App, id: OpenDraftId, owner: &OwnerKey) {
             form.fills = Fills {
                 place: true,
                 project: form.own_project.clone(),
+                models: true,
+                model: form.picks.model.clone(),
                 ..Fills::default()
             };
         }
         Some(Picks {
             persona: form.picks.persona.clone(),
-            harness: form.picks.harness.filter(|_| !had),
+            harness: form.picks.harness.or(Some(MODEL_RUNNER)),
             owner: Some(owner),
             ..Picks::default()
         })
@@ -1097,8 +1182,11 @@ pub(super) fn note_sight(s: &mut App) {
 /// Brings every form to the links and answers as the pass left them: takes
 /// what was read, takes back or makes choices, reads what is due, and acts
 /// on the ends of the messages sent. Whether what a window shows changed.
-pub(super) fn poll(s: &mut App) -> bool {
-    if s.data.quick_sessions.forms.held.is_empty() {
+pub(super) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
+    // A running session's model is picked from the lists forms pick from.
+    let pickers = crate::dialog::choose_model::over_sessions(s);
+    let forms = &s.data.quick_sessions.forms;
+    if forms.held.is_empty() && pickers.is_empty() && forms.reads.is_empty() {
         return false;
     }
     let owners: BTreeSet<OwnerKey> = s
@@ -1110,15 +1198,14 @@ pub(super) fn poll(s: &mut App) -> bool {
         .filter_map(|form| form.picks.owner.clone())
         .collect();
     let routes: BTreeMap<OwnerKey, Binding> = owners
-        .into_iter()
-        .filter_map(|owner| {
-            let route = ready_for(s, &owner)?.binding.clone();
-            Some((owner, route))
-        })
+        .iter()
+        .chain(pickers.iter().map(|(owner, _)| owner))
+        .filter_map(|owner| Some((owner.clone(), ready_for(s, owner)?.binding.clone())))
         .collect();
     let Some(live) = s.live.as_ref() else {
         return false;
     };
+    let now = crate::gate::now(s);
     let Host { engine, forms, .. } = &mut s.data.quick_sessions;
     let Forms {
         held,
@@ -1126,7 +1213,7 @@ pub(super) fn poll(s: &mut App) -> bool {
         in_sight,
         ..
     } = forms;
-    let mut changed = reads.take(&routes);
+    let mut changed = reads.take(&routes, now);
     for (id, form) in held.iter_mut() {
         if let Some(out) = &form.out {
             out.follow(&routes);
@@ -1147,9 +1234,14 @@ pub(super) fn poll(s: &mut App) -> bool {
             && let Some(owner) = &form.picks.owner
         {
             reads.want(owner, form.picks.harness);
+            reads.retry_pending(owner, form.picks.harness, now, tx);
         }
     }
-    reads.start(live, &routes);
+    for (owner, harness) in &pickers {
+        reads.want(owner, Some(harness));
+        reads.retry_pending(owner, Some(harness), now, tx);
+    }
+    reads.start(live, &routes, &owners);
     let ids: Vec<OpenDraftId> = held.keys().copied().collect();
     for &id in &ids {
         changed |= sync(s, id);
@@ -1252,6 +1344,18 @@ pub(super) fn scene(
         form.follow(engine, reads);
     }
     sync(s, id);
+}
+
+/// Has a picture's computer have given its lists over `route`, for a model
+/// picker over a session that runs there.
+pub(super) fn scene_lists(
+    s: &mut App,
+    route: &Binding,
+    listing: &alfonso_core::wire::projects::Listing,
+    models: alfonso_core::wire::head_model::Choices,
+) {
+    let reads = &mut s.data.quick_sessions.forms.reads;
+    reads.scene(route, listing, (MODEL_RUNNER, models));
 }
 
 /// Has a picture's form `id` stand as after its computer refused the message
@@ -1478,6 +1582,14 @@ pub(crate) fn persona_line(s: &App, id: OpenDraftId) -> PersonaLine {
     } else {
         PersonaLine::Unfit(title(slot))
     }
+}
+
+/// Reads the models of `owner`'s runner for `harness` again, for a picker
+/// that opened over a running session.
+pub(super) fn reread_models(s: &mut App, owner: &OwnerKey, harness: &'static str) {
+    let forms = &mut s.data.quick_sessions.forms;
+    forms.reads.reread_models(owner, harness);
+    s.wake_for_poll();
 }
 
 /// The lists form `id` chooses from, for its fields.

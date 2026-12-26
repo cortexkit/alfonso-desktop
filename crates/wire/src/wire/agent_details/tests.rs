@@ -13,6 +13,15 @@ fn response(record: &Value) -> Result<Vec<u8>, CallError> {
     }
 }
 
+/// How the refusal `code` reads. The recordings' check of the person names no
+/// reason, which stands for a computer that couldn't ask.
+fn refused(code: &str) -> Failure {
+    match code {
+        "operator_presence_unavailable" => Failure::CannotAsk,
+        code => Failure::Refused(code.into()),
+    }
+}
+
 #[test]
 fn details_identity_writes_match_every_rename_and_dispose_record() {
     let mut checked = 0;
@@ -29,9 +38,7 @@ fn details_identity_writes_match_every_rename_and_dispose_record() {
         let key = params["request_key"].as_str().unwrap();
         let case = record["case"].as_str().unwrap();
         let reply = &record["reply"]["result"];
-        let refusal = record["reply"]["code"]
-            .as_str()
-            .map(|code| Failure::Refused(code.into()));
+        let refusal = record["reply"]["code"].as_str().map(refused);
         let req = match method {
             "agent.rename" => {
                 let name = params["name"].as_str().unwrap();
@@ -109,7 +116,7 @@ fn details_avatar_writes_match_all_seven_records() {
         let parsed = set_avatar_reply(response(&record));
         if let Some(code) = record["reply"]["code"].as_str() {
             assert!(
-                matches!(parsed, Err(Failure::Refused(refused)) if refused == code),
+                matches!(&parsed, Err(failure) if *failure == refused(code)),
                 "{case}: the reply was not decoded as {code}"
             );
         } else {

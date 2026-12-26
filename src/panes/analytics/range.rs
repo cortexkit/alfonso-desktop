@@ -6,7 +6,7 @@ use rune::{Align, Color, Cursor, Cx, El, Key, KeyEvent, Mods, Side, Tx, col, el,
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, ScrollBar};
 
 use super::{at, line};
-use crate::state::Which;
+use crate::state::{InWindow, Which};
 use crate::ui::scale::{S2, S4, S8, S10, S12};
 use crate::{
     icons,
@@ -30,10 +30,25 @@ pub(super) struct Opened {
     previous: crate::title_panel::Focus,
 }
 
-/// A window draws the picker only if it shows the pane that opened it.
-/// A different Analytics pane alone must not trigger a new date lookup.
-pub(crate) fn open_pane(s: &App) -> Option<u64> {
-    s.panes.analytics.range.as_ref().map(|opened| opened.pane)
+/// The calendar open in the window `which`. Another window that shows the
+/// same page opens its own.
+fn held(s: &App, which: impl Which) -> Option<&Opened> {
+    s.windows.get(which).panes.analytics.range.as_ref()
+}
+
+fn held_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
+    s.windows.get_mut(which).panes.analytics.range.as_mut()
+}
+
+/// The pane the calendar of the window `which` was opened from, while the
+/// window shows it. A different Analytics pane alone must not trigger a new
+/// date lookup.
+pub(crate) fn open_pane(s: &App, which: impl Which) -> Option<u64> {
+    let pane = held(s, which)?.pane;
+    let shown = s.shown_panes(which);
+    shown
+        .contains(&(pane, Component::Analytics))
+        .then_some(pane)
 }
 
 fn limits(s: &App) -> rules::Limits {
@@ -58,7 +73,7 @@ pub(super) fn day_key(day: NaiveDate) -> String {
 /// As high as the title bar's buttons.
 const BUTTON_H: f32 = 30.;
 
-fn button_look(s: &App) -> Button {
+fn button_look(s: &InWindow) -> Button {
     let p = &s.palette;
     let span = s.data.analytics.span;
     let today = at(s).date_naive();
@@ -67,7 +82,7 @@ fn button_look(s: &App) -> Button {
     let name = span.quick_name();
     let (ink, quiet) = (p.ink, p.ink_3);
     Button::new(words)
-        .expanded(s.panes.analytics.range.is_some())
+        .expanded(held(s, s.id()).is_some())
         .label_with(move |_, _| {
             let dates = line(
                 dates,
@@ -87,7 +102,7 @@ fn button_look(s: &App) -> Button {
         })
 }
 
-pub(super) fn button(s: &App, pane: u64, note: Option<&str>) -> El {
+pub(super) fn button(s: &InWindow, pane: u64, note: Option<&str>) -> El {
     button_look(s)
         .on_press(move |s: &mut App, tx: &mut Tx| open(s, pane, tx))
         .build(&s.kit)
@@ -107,7 +122,7 @@ pub(super) fn button(s: &App, pane: u64, note: Option<&str>) -> El {
 
 /// The date button between its two arrows, which move the span by its own
 /// length. The three wrap as one when the tabs' line has no room for them.
-pub(super) fn controls(s: &App, pane: u64, note: Option<&str>) -> El {
+pub(super) fn controls(s: &InWindow, pane: u64, note: Option<&str>) -> El {
     let left = rules::Step::LEFT;
     row()
         .center_y()
@@ -163,12 +178,13 @@ pub(super) fn step_span(s: &mut App, step: rules::Step, tx: &mut Tx) {
 }
 
 pub(super) fn open(s: &mut App, pane: u64, tx: &mut Tx) {
-    if s.panes.analytics.range.is_some() {
+    let window = s.windows.id_of(tx.window_key());
+    if held(s, window).is_some() {
         close(s, tx);
         return;
     }
     let calendar = rules::Calendar::open(s.data.analytics.span, limits(s));
-    s.panes.analytics.range = Some(Opened {
+    s.windows.get_mut(window).panes.analytics.range = Some(Opened {
         pane,
         calendar,
         narrow: false,
@@ -180,7 +196,10 @@ pub(super) fn open(s: &mut App, pane: u64, tx: &mut Tx) {
 }
 
 fn close(s: &mut App, tx: &mut Tx) {
-    if let Some(opened) = s.panes.analytics.range.take() {
+    let window = s.windows.id_of(tx.window_key());
+    if held(s, window).is_some()
+        && let Some(opened) = s.windows.get_mut(window).panes.analytics.range.take()
+    {
         opened.previous.restore(tx);
     }
 }
@@ -203,7 +222,7 @@ fn focus(calendar: &rules::Calendar, tx: &mut Tx) {
 
 fn pick(s: &mut App, day: NaiveDate, tx: &mut Tx) {
     let limits = limits(s);
-    if let Some(picker) = s.panes.analytics.range.as_mut() {
+    if let Some(picker) = held_mut(s, tx.window_key()) {
         if let Some(span) = picker.calendar.pick(day, limits) {
             apply(s, span, tx);
         } else {
@@ -213,7 +232,8 @@ fn pick(s: &mut App, day: NaiveDate, tx: &mut Tx) {
 }
 
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.panes.analytics.range.is_none() {
+    let window = s.windows.id_of(tx.window_key());
+    if open_pane(s, window).is_none() {
         return false;
     }
     let limits = limits(s);
@@ -227,7 +247,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    let Some(picker) = s.panes.analytics.range.as_mut() else {
+    let Some(picker) = held_mut(s, window) else {
         return false;
     };
     if ev.key == Key::Escape {
@@ -273,15 +293,10 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>) {
-    let Some(opened) = &s.panes.analytics.range else {
+    let id = s.windows.id_of(which);
+    let (Some(opened), Some(_)) = (held(s, id), open_pane(s, id)) else {
         return;
     };
-    if !s
-        .shown_panes(which)
-        .contains(&(opened.pane, Component::Analytics))
-    {
-        return;
-    }
     let window = crate::title_panel::size(cx).map_or(960., |[w, _]| w);
     let narrow = window < NARROW;
     let width = (if narrow { 320_f32 } else { 760_f32 }).min((window - 20.).max(1.));
@@ -340,10 +355,15 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                 .w_full()
                 .min_w(0.)
                 .child(
-                    line(footer, 13., REGULAR, if warning { p.warn } else { p.ink })
-                        .min_w(0.)
-                        .shrink()
-                        .wrap(),
+                    line(
+                        footer,
+                        13.,
+                        REGULAR,
+                        if warning { p.page_warning } else { p.ink },
+                    )
+                    .min_w(0.)
+                    .shrink()
+                    .wrap(),
                 )
                 .children((!narrow).then(|| el().grow(1.).min_w(0.)))
                 .children((!narrow).then(|| line(calendar.hint(limits), 12., REGULAR, p.ink_3))),
@@ -386,12 +406,10 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
         // No clip here: Rune clips a node's own shadow with its children,
         // and this panel's shadow is what lifts it off the page.
         .on_layout_tx(move |s: &mut App, _, _| {
-            if s.panes
-                .analytics
-                .range
-                .as_ref()
-                .is_some_and(|opened| opened.narrow != narrow)
-                && let Some(opened) = &mut s.panes.analytics.range
+            // The last frame of a window that has just closed is laid out too.
+            if s.windows.has(id)
+                && held(s, id).is_some_and(|opened| opened.narrow != narrow)
+                && let Some(opened) = held_mut(s, id)
             {
                 opened.narrow = narrow;
             }
@@ -490,7 +508,7 @@ fn month(s: &App, model: Month) -> El {
         .disabled(!model.calendar.can_turn(forward, model.limits, model.narrow))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             let limits = limits(s);
-            if let Some(picker) = &mut s.panes.analytics.range {
+            if let Some(picker) = held_mut(s, tx.window_key()) {
                 picker.calendar.turn(forward, limits, picker.narrow);
                 focus(&picker.calendar, tx);
             }
@@ -584,8 +602,8 @@ fn day_cell(s: &App, model: Month, day: NaiveDate) -> El {
         .tab_index(-1)
         .no_focus_ring()
         .focus_selected(mark != DayMark::Outside)
-        .on_hover_change(move |s: &mut App, over, _| {
-            if let Some(shown) = &mut s.panes.analytics.range {
+        .on_hover_change(move |s: &mut App, over, tx| {
+            if let Some(shown) = held_mut(s, tx.window_key()) {
                 // A leave can be delivered after a neighbouring cell enters.
                 shown.hover_day(day, over);
             }
@@ -619,7 +637,7 @@ fn day_cell(s: &App, model: Month, day: NaiveDate) -> El {
                     if filled {
                         p.sheet
                     } else if off {
-                        p.ink_4
+                        p.faint_words()
                     } else {
                         p.ink
                     },
@@ -690,7 +708,7 @@ pub(crate) fn scene(s: &mut App, kind: &str) {
         }
         _ => {}
     }
-    s.panes.analytics.range = Some(Opened {
+    s.windows.scene_mut().panes.analytics.range = Some(Opened {
         pane,
         calendar,
         narrow: false,

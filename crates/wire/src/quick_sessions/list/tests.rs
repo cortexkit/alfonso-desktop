@@ -24,7 +24,7 @@ fn recording(archive: &str, name: &str) -> Value {
 }
 
 fn session_recording(name: &str) -> Value {
-    recording("quick-sessions-v1.3", name)
+    recording("quick-sessions-v1.4", name)
 }
 
 /// The recorded row, with an ID and a chat of its own.

@@ -82,7 +82,7 @@ fn line(s: &InWindow, opened: &Opened, ask: &Ask, going: Waiting) -> Option<El> 
     let ink = match said.tone {
         Tone::Plain => p.ink_2,
         Tone::Refused => p.danger,
-        Tone::Unknown => p.warn,
+        Tone::Unknown => p.page_warning,
     };
     if !said.offers_without {
         return Some(line(said.words, ink));

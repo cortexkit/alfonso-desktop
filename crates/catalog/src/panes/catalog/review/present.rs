@@ -16,9 +16,10 @@ use super::assess::on_github;
 use super::words::{self, Noun};
 use super::{
     ACCESS_UNCHECKED, Access, Assessment, Compared, FleetChange, FlowCard, NOT_CHECKED, NOT_OURS,
-    Operation, Outside, Part, PluginAccess, PluginCard, Reviewed, Together,
+    NewAccess, Operation, Outside, Part, PluginAccess, PluginCard, Reviewed, Together,
 };
 use crate::panes::catalog::package_label;
+use crate::phrases::{and_list, capitalized};
 use crate::wire::persona_authoring::github_skill;
 use crate::wire::projects::catalog_uses::UserKind;
 use crate::wire::projects::review::{DiffChange, Need, PackageRef, Pick, ReviewUse};
@@ -221,12 +222,12 @@ fn github_body(repository: &str, skills: &[&str]) -> String {
         .map(|skill| format!("\u{201c}{skill}\u{201d}"))
         .collect();
     let subject = match named.as_slice() {
-        [one] => format!("The skill {one} comes"),
-        [first @ .., last] => format!("The skills {} and {last} come", first.join(", ")),
         [] => String::new(),
+        [one] => format!("The skill {one} comes"),
+        several => format!("The skills {} come", and_list(several)),
     };
     format!(
-        "{subject} from {}. This computer will ask you to confirm.",
+        "{subject} from {}. This computer asks you to verify it\u{2019}s you.",
         on_github(repository)
     )
 }
@@ -236,12 +237,12 @@ fn github_body(repository: &str, skills: &[&str]) -> String {
 pub fn not_ours_body(outside: &Outside, root: &str) -> String {
     if outside.package == root {
         format!(
-            "The publisher is {}. This computer will ask you to confirm.",
+            "The publisher is {}. This computer asks you to verify it\u{2019}s you.",
             outside.scope
         )
     } else {
         format!(
-            "{} {} is published by {}. This computer will ask you to confirm.",
+            "{} {} is published by {}. This computer asks you to verify it\u{2019}s you.",
             outside.package, outside.version, outside.scope
         )
     }
@@ -328,6 +329,8 @@ pub enum Block<'a> {
     /// A line under the package's identity.
     Lead(String),
     Callout(Callout),
+    /// A flow's new access, with the box that allows it.
+    NewAccess(&'a NewAccess),
     Package(PackageRow),
     Caption(String),
     Flow(FlowView<'a>),
@@ -381,6 +384,7 @@ pub fn blocks<'a>(reviewed: &'a Reviewed, operation: Operation, noun: Noun) -> V
         words::unchecked(&review.incomplete, Some(&review.subject))
     };
     callouts(assessment, root, &unchecked, &mut blocks);
+    blocks.extend(assessment.new_access.iter().map(Block::NewAccess));
     // The warning over a review of this one plugin already says its access
     // couldn't be checked; its card doesn't say it again.
     let quiet = lone.is_some()
@@ -785,14 +789,6 @@ fn packages(assessment: &Assessment, root: &str, noun: Noun, blocks: &mut Vec<Bl
     }
 }
 
-fn capitalized(word: &str) -> String {
-    let mut letters = word.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
-}
-
 /// Each module's part, beside its packages. `quiet` is for a review of one
 /// plugin whose own warning already says its access couldn't be checked;
 /// `title` is the release's own title, which the review's heading shows.
@@ -835,7 +831,9 @@ fn parts<'a>(
                     blocks.push(Block::Caption(label.clone()));
                 }
                 for card in cards {
-                    blocks.push(Block::Flow(flow(card, comparable(&card.package))));
+                    let asked =
+                        (assessment.new_access.iter()).any(|one| one.package == card.package);
+                    blocks.push(Block::Flow(flow(card, comparable(&card.package), asked)));
                 }
             }
             Part::Plugins { label, plugins, .. } => {
@@ -893,7 +891,9 @@ fn listed(items: &[String]) -> String {
     }
 }
 
-fn flow(card: &FlowCard, comparable: bool) -> FlowView<'_> {
+/// `asked` is whether the review asks the person, over its cards, to allow what
+/// the flow may do beyond its installed version.
+fn flow(card: &FlowCard, comparable: bool, asked: bool) -> FlowView<'_> {
     let mut facts = vec![
         Fact {
             label: CAN_READ,
@@ -909,11 +909,14 @@ fn flow(card: &FlowCard, comparable: bool) -> FlowView<'_> {
         facts.push(Fact {
             label: "Permissions",
             words: match access {
-                Access::NoChange => "No additional access.",
-                Access::Wider(words) => words.as_str(),
-                Access::Unchecked => "The change in access could not be verified.",
-            }
-            .into(),
+                Access::NoChange => "No additional access.".into(),
+                Access::Wider(_) if asked => "More than before, for you to allow above.".into(),
+                Access::Wider(lines) => {
+                    let lines: Vec<_> = lines.iter().map(|line| line.words.as_str()).collect();
+                    lines.join("\n")
+                }
+                Access::Unchecked => "The change in access could not be verified.".into(),
+            },
         });
     }
     FlowView {

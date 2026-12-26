@@ -29,6 +29,7 @@
 //! a matching local chat. Its steps and billing session can come from the
 //! same ledger, so neither proves a chat binding for the other.
 
+use alfonso_chat::list::shared::Kind;
 use alfonso_core::analytics::runs::words;
 use alfonso_core::history::RunIdentity;
 use alfonso_core::model::harness_name;
@@ -38,7 +39,7 @@ use alfonso_core::wire::runs::v2::{
 use alfonso_core::wire::runs::{Item, Reference};
 use alfonso_core::wire::steps::Steps;
 use alfonso_core::wire::steps::run_start::{self, Call};
-use alfonso_core::wire::transcript::{Key, Message, Readable, Role, State, Transcripts};
+use alfonso_core::wire::transcript::Key;
 
 /// The detail's button, which opens a run's transcript or the menu of runs.
 pub(crate) const OPEN: &str = "Open transcript";
@@ -404,68 +405,23 @@ pub(crate) fn anchor(steps: &Steps, chat: &Key, run_id: &str) -> Option<String> 
         .map(|(_, _, message)| message.to_owned())
 }
 
-/// Whether a run can open at `message`, the message with the exact id the
-/// run opens at, which is `opening` to the run. The entry the service
-/// recorded the run opening with can be anyone's, the prompt included.
-/// Anything else must be a reply the model wrote: a message the person,
-/// the system, a module or a tool wrote never stands for the run's reply,
+/// Whether a run can open at a message whose first entry is of `kind`, the
+/// message with the exact id the run opens at, which is `opening` to the run.
+/// The entry the service recorded the run opening with can be anyone's, the
+/// prompt included. Anything else must be a reply the model wrote: a message the
+/// person, the system, a module or a tool wrote never stands for the run's reply,
 /// and no reply near it stands in.
-pub(crate) fn opens_at(message: &Message, opening: Opening) -> bool {
-    if opening == Opening::Start {
-        return true;
-    }
-    let marks = &message.marks;
-    message.role == Role::Assistant
-        && marks.speaks_for.is_none()
-        && marks.notice.is_none()
-        && marks.sent_by.is_none()
-        && !marks.hand_off
-}
-
-/// How the search for a run's first message in its transcript stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Finding {
-    /// The chat isn't held yet, or a read of it is out.
-    Wait,
-    /// The message isn't among those held; the page before them is next.
-    ReadOlder,
-    /// The chat holds the message.
-    Held,
-    /// The chat can't be read, or holds everything back to its start and
-    /// the message isn't in it.
-    Missing,
-}
-
-/// Where the search for message `message` in chat `chat` stands.
-pub(crate) fn finding(transcripts: &Transcripts, chat: &Key, message: &str) -> Finding {
-    if transcripts.is_not_readable(chat) {
-        return Finding::Missing;
-    }
-    let Some(held) = transcripts.of(chat) else {
-        return Finding::Wait;
-    };
-    if held.messages.iter().any(|row| row.message_id == message) {
-        return Finding::Held;
-    }
-    if matches!(held.readable, Readable::NotReadable | Readable::Unsupported)
-        || matches!(held.state, State::Failed(_))
-    {
-        return Finding::Missing;
-    }
-    if held.reading_older
+pub(crate) fn opens_at(kind: Kind, opening: Opening) -> bool {
+    opening == Opening::Start
         || matches!(
-            held.state,
-            State::Idle | State::Loading | State::Unlocking(_)
+            kind,
+            Kind::Say
+                | Kind::Passage
+                | Kind::Thinking
+                | Kind::Call
+                | Kind::File
+                | Kind::Empty
+                | Kind::Closing
+                | Kind::Unreadable
         )
-    {
-        return Finding::Wait;
-    }
-    if held.older.is_none() || matches!(held.state, State::Empty(_)) || held.older_error.is_some() {
-        return Finding::Missing;
-    }
-    if transcripts.older_request(chat).is_some() {
-        Finding::ReadOlder
-    } else {
-        Finding::Wait
-    }
 }

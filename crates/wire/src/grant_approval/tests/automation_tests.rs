@@ -19,6 +19,8 @@ use crate::wire::{
     vault_cards::{SignedReply, signed_reply},
 };
 
+mod under_way_tests;
+
 /// When the recorded cards were filed and answered.
 const FILED: i64 = 1_800_000_000_000;
 
@@ -26,23 +28,23 @@ type Reply = Result<Vec<u8>, PairedError>;
 
 fn book(card: &str) -> Value {
     let text = match card {
-        "two-keys" => fixture!("flow-install-grants-v2.1-pretag/two-keys.json"),
+        "two-keys" => fixture!("flow-install-grants-v2.3/two-keys.json"),
         "two-keys-and-connection" => {
-            fixture!("flow-install-grants-v2.1-pretag/two-keys-and-connection.json")
+            fixture!("flow-install-grants-v2.3/two-keys-and-connection.json")
         }
-        "one-key" => fixture!("flow-install-grants-v2.1-pretag/one-key.json"),
+        "one-key" => fixture!("flow-install-grants-v2.3/one-key.json"),
         "one-key-and-connection" => {
-            fixture!("flow-install-grants-v2.1-pretag/one-key-and-connection.json")
+            fixture!("flow-install-grants-v2.3/one-key-and-connection.json")
         }
         "real-mixed-flow-and-connection" => {
-            fixture!("flow-install-grants-v2.1-pretag/real-mixed-flow-and-connection.json")
+            fixture!("flow-install-grants-v2.3/real-mixed-flow-and-connection.json")
         }
-        "real-two-keys" => fixture!("flow-install-grants-v2.1-pretag/real-two-keys.json"),
-        "signing-input" => fixture!("flow-install-grants-v2.1-pretag/signing-input.json"),
-        "rsa-answer" => fixture!("flow-install-grants-v2.1-pretag/rsa-answer.json"),
-        "refusals" => fixture!("flow-install-grants-v2.1-pretag/refusals.json"),
-        "member" => fixture!("flow-install-grants-v2.1-pretag/signature-list-member.json"),
-        "permission-member" => fixture!("grant-card-batch-v2/signature-list-member.json"),
+        "real-two-keys" => fixture!("flow-install-grants-v2.3/real-two-keys.json"),
+        "signing-input" => fixture!("flow-install-grants-v2.3/signing-input.json"),
+        "rsa-answer" => fixture!("flow-install-grants-v2.3/rsa-answer.json"),
+        "refusals" => fixture!("flow-install-grants-v2.3/refusals.json"),
+        "member" => fixture!("flow-install-grants-v2.3/signature-list-member.json"),
+        "permission-member" => fixture!("grant-card-batch-v2.3-pretag/signature-list-member.json"),
         "vault" => fixture!("secret-approve-digests-v1/cases.json"),
         _ => fixture!("flow-install-grants-v1.6/fleet-connect-only.json"),
     };
@@ -295,6 +297,68 @@ fn the_recorded_cards_give_the_recorded_text_vault_call_and_answer() {
         }
     }
     assert_eq!(checked, 16);
+}
+
+#[test]
+fn a_paired_vault_envelope_and_a_shared_record_keep_separate_clocks() {
+    use crate::wire::consent::served_time::Reading;
+    use sha2::{Digest, Sha256};
+
+    let vault_now = FILED + 5_000;
+    let sign = |name, skew| {
+        let card = served(name);
+        let mut fixture = listed(card.clone());
+        let _ = software_p256(&mut fixture);
+        let clock = &mut fixture.approvals;
+        if skew != 0 {
+            let reading = Reading::for_tests(vault_now, Instant::now());
+            assert!(clock.learn_clock(Some(COMPUTER), Some(reading), vault_now + skew));
+        }
+        let local_now = clock.clock_on(Some(COMPUTER)).our_time(vault_now);
+        let current = fixture.at(local_now, &Utc);
+        let mut rules = Rules::default();
+        let opening = rules.open(&current, OWNER, &fixture.id).unwrap();
+        let Started::Sign(job) = start(&mut rules, &current, &opening, Decision::Allow) else {
+            panic!("the paired card signs");
+        };
+        let signed = job.run(&TestSigner(|input: SigningInput<'_>| Ok(signed(&input))));
+        rules.signing_finished(&current, signed).unwrap()
+    };
+
+    for skew in [-600_000, 600_000] {
+        let card = "one-key-and-connection";
+        let served = served(card);
+        let record = served["flowInstall"]["secrets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|item| item.get("grant"))
+            .unwrap();
+        let record = b64(&record["record_b64url"]);
+        let fields: Value = serde_json::from_slice(&record).unwrap();
+        assert_eq!(fields["issued_at_ms"], FILED);
+
+        let mixed = sign(card, skew);
+        let vault = mixed.vault_params().unwrap();
+        let envelope = b64(&vault["envelope_b64url"]);
+        let fields: Value = serde_json::from_slice(&envelope).unwrap();
+        assert_eq!(fields["issued_at_ms"], vault_now);
+        assert_eq!(
+            fields["grant_expires_at_ms"], 0,
+            "version grants have no timed end"
+        );
+        let mut digests = [record, envelope].map(|bytes| hex::encode(Sha256::digest(bytes)));
+        digests.sort_unstable();
+        assert_eq!(vault["digests"], json!(digests));
+        assert_eq!(
+            mixed.params()["grantListSignature"]["digests"],
+            json!(digests)
+        );
+
+        let keys = sign("one-key", skew);
+        assert!(keys.vault_params().is_none());
+        assert_eq!(keys.params(), sign("one-key", 0).params());
+    }
 }
 
 /// A card with one key is signed and answered as one record always was.
@@ -872,6 +936,80 @@ async fn a_refusal_of_the_vault_stops_before_approvals_and_the_card_stays() {
                 .prepare(&fixture.at(FILED, &Utc), &opening, Decision::Allow)
                 .is_ok()
         );
+    }
+}
+
+/// A vault refusal carrying `detail.reason` `"vault_hold"` is its own outcome:
+/// nothing goes to Approvals, the slot is freed for a press rather than held
+/// unfinished for Check again or automatic recovery, and the vault isn't
+/// asked again until the person presses. A refusal without that reason keeps
+/// the outcomes it had.
+#[tokio::test]
+async fn a_held_vault_refusal_is_its_own_outcome_and_unheld_ones_stay_as_they_were() {
+    fn refused_body(value: &Value) -> Reply {
+        Err(PairedError::Refused {
+            code: value["code"].as_str().unwrap().into(),
+            message: value["message"].as_str().unwrap().into(),
+            detail: value.get("detail").filter(|d| !d.is_null()).cloned(),
+        })
+    }
+
+    let approver: Value =
+        serde_json::from_str(fixture!("callosum-desktop-approver-v2.6/cases.json")).unwrap();
+    let from_approver: Value =
+        serde_json::from_str(approver["vault_hold"]["held"]["reply"].as_str().unwrap()).unwrap();
+    let ops: Value = serde_json::from_str(fixture!("remote-pairing-ops-v2/ops.json")).unwrap();
+    let from_ops = ops["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "vault-hold-dispatch-refused")
+        .unwrap()["outcome"]["error"]
+        .clone();
+
+    // Both recorded refusals with the reason, each once per fresh card.
+    for value in [from_approver, from_ops] {
+        let (link, routes) = computer();
+        let fixture = keyed(routes);
+        let mut rules = Rules::default();
+        let opening = opened(&mut rules, &fixture);
+        link.answers(refused_body(&value));
+        let handoff = sent(&fixture, &mut rules, &opening).await;
+        assert_eq!(finished(handoff).await, AnswerOutcome::VaultHeld);
+        assert_eq!(link.modules(), ["claustrum"], "nothing goes to Approvals");
+        assert_eq!(phase(&rules, &fixture), Some(SlotPhase::Free));
+        assert!(rules.holds(&opening));
+        assert!(
+            rules
+                .prepare(&fixture.at(FILED, &Utc), &opening, Decision::Allow)
+                .is_ok(),
+            "Allow can be pressed again"
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(link.modules(), ["claustrum"], "not asked again by itself");
+    }
+
+    // Without the reason: `Module` stays the generic vault refusal and
+    // `NotSent` (what a plain `fed_not_exposed` verdict becomes) stays NotSent.
+    for (reply, expected) in [
+        (
+            refused_body(&json!({"code": "fed_not_exposed", "message": "not exposed"})),
+            AnswerOutcome::VaultRefused("Nothing was allowed. The vault refused this approval."),
+        ),
+        (
+            Err(PairedError::NotSent(PairedFailure::CannotBeReached)),
+            AnswerOutcome::NotSent,
+        ),
+    ] {
+        let (link, routes) = computer();
+        let fixture = keyed(routes);
+        let mut rules = Rules::default();
+        let opening = opened(&mut rules, &fixture);
+        link.answers(reply);
+        let handoff = sent(&fixture, &mut rules, &opening).await;
+        assert_eq!(finished(handoff).await, expected);
+        assert_eq!(link.modules(), ["claustrum"]);
+        assert_eq!(phase(&rules, &fixture), Some(SlotPhase::Free));
     }
 }
 

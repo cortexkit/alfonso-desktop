@@ -68,17 +68,6 @@ impl SectionNotice {
     }
 }
 
-fn method_not_offered(code: &str) -> bool {
-    matches!(
-        code,
-        "unknown_method"
-            | "unknown_operation"
-            | "unknown_op"
-            | "method_not_found"
-            | "not_implemented"
-    )
-}
-
 #[derive(Clone, Copy)]
 enum Phase {
     Starting(WatchAttempt),
@@ -172,7 +161,7 @@ impl<W: Clone + Eq> LogWatches<W> {
     }
 
     pub fn processes_refused(&mut self, visit: &DetailsVisit<W>, code: &str) {
-        if method_not_offered(code)
+        if crate::wire::not_offered(code)
             && let Some(details) = self.details.iter_mut().find(|d| d.demand.visit == *visit)
         {
             details.processes_not_offered = true;
@@ -208,7 +197,7 @@ impl<W: Clone + Eq> LogWatches<W> {
         code: &str,
         now: Instant,
     ) -> Vec<Action<W>> {
-        if !method_not_offered(code) {
+        if !crate::wire::not_offered(code) {
             return Vec::new();
         }
         if self.watches.iter().any(|watch| {
@@ -350,7 +339,7 @@ impl<W: Clone + Eq> LogWatches<W> {
         let watch = &mut self.watches[index];
         match end {
             WatchEnd::Refused("module_removed") => watch.phase = Phase::Removed,
-            WatchEnd::Refused(code) if method_not_offered(code) => {
+            WatchEnd::Refused(code) if crate::wire::not_offered(code) => {
                 let watch = self.watches.remove(index);
                 for details in &mut self.details {
                     if log_session(details).is_some_and(|session| session.request == watch.request)
@@ -802,7 +791,7 @@ mod tests {
             "unknown_operation",
             "unknown_op",
             "method_not_found",
-            "not_implemented",
+            "unsupported_request",
         ] {
             let now = Instant::now();
             let mut watches = LogWatches::default();

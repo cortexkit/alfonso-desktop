@@ -34,7 +34,7 @@ use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
     CATALOG_ORIGIN, CATALOG_ROW_GAP, RADIUS_CONTROL, S4, S6, S8, S10, S12, TITLE, TOOL_DESCRIPTION,
 };
-use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
+use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, typed};
 use crate::views::Component;
 
 #[cfg(all(test, tests_in = "catalog"))]
@@ -52,8 +52,6 @@ pub(crate) mod manage;
 mod manage_tests;
 pub(crate) mod mark;
 mod persona_card;
-#[cfg(all(test, tests_in = "catalog"))]
-mod persona_pictures;
 pub(crate) mod persona_scenes;
 pub(crate) mod personas;
 #[cfg(all(test, tests_in = "catalog"))]
@@ -155,6 +153,7 @@ fn slot_key(pane: u64, item: &Item) -> String {
         Item::Row(pick) => format!("catalog-slot-{pane}-{}", row_key(pane, pick)),
         Item::Note(_) | Item::Empty(_) => format!("catalog-slot-{pane}-note"),
         Item::Offline => format!("catalog-slot-{pane}-offline"),
+        Item::PersonasUnread => format!("catalog-slot-{pane}-personas-unread"),
         Item::Switch => format!("catalog-slot-{pane}-switch"),
         Item::Caption => format!("catalog-slot-{pane}-caption"),
         Item::DirectoryNote(_) => format!("catalog-slot-{pane}-directory-note"),
@@ -165,6 +164,30 @@ fn slot_key(pane: u64, item: &Item) -> String {
 /// Whether the person's level shows the open directory's switch.
 pub(crate) fn directory_offered(s: &App) -> bool {
     rules::directory_offered(s.data.profile.savviness())
+}
+
+/// Closes every dialog open in the window `tx` runs in and shows the Catalog
+/// place there, as a link to the Catalog from a dialog does.
+pub(crate) fn open_place(s: &mut App, tx: &mut Tx) {
+    while s.windows.get(tx.window_key()).dialog.is_some() {
+        s.close_dialog(tx.window_key());
+    }
+    s.open_view_keyed(rules::TITLE, tx);
+}
+
+/// Shows the Catalog place with `package` picked under the kind chip `chip`,
+/// with the window's dialogs closed first. Writes the chip and the pick only
+/// when they differ from what the window already holds.
+pub(crate) fn open_package(s: &mut App, chip: Chip, package: &str, tx: &mut Tx) {
+    open_place(s, tx);
+    let own = &mut s.windows.get_mut(tx.window_key()).panes.catalog;
+    if own.chip != chip {
+        own.chip = chip;
+    }
+    let pick = Pick::Package(package.to_owned());
+    if own.pick.as_ref() != Some(&pick) {
+        own.pick = Some(pick);
+    }
 }
 
 /// How the projects use `package`, a memory pack for projects, once every
@@ -304,10 +327,9 @@ pub(crate) fn approval_enabled(s: &App, which: impl Which) -> bool {
             .is_some_and(|origin| origin.service.is_some() && origin.computer.is_some())
 }
 
-/// This computer's name, as the current directory gives it for the
-/// computer the local connection is proven to be on; none while that isn't
-/// known, or when the directory names it in more than one way. A display
-/// name only, never an id.
+/// What the computer that the local connection is proven to be on is called,
+/// or by the one name the current directory has for it; none while neither is
+/// known. A display name only, never an id.
 pub(crate) fn approval_computer_name(s: &App) -> Option<String> {
     let machine = crate::source::project_computers::approval_origin(&s.data)?.computer?;
     let directory = s.data.project_computers.current_directory()?;
@@ -320,8 +342,9 @@ pub(crate) fn approval_computer_name(s: &App) -> Option<String> {
         .filter(|computer| computer.machine == machine)
         .filter_map(|computer| computer.name.as_deref().map(str::trim))
         .filter(|name| !name.is_empty());
-    let name = names.next()?;
-    names.all(|other| other == name).then(|| name.to_owned())
+    let first = names.next();
+    let sent = first.filter(|name| names.all(|other| other == *name));
+    s.data.machines().label(&machine, sent)
 }
 
 /// The key of the button that opens the review of approving `subject`
@@ -367,6 +390,8 @@ enum Item {
     Empty(Empty),
     /// The catalog can't be reached, with Try again.
     Offline,
+    /// The person's own personas couldn't be read, with Try again.
+    PersonasUnread,
     Switch,
     Caption,
     DirectoryNote(&'static str),
@@ -386,6 +411,9 @@ fn items(s: &App, which: impl Which) -> Vec<Item> {
     if held.list == Reading::Failed && own.chip != Chip::McpServers {
         items.push(Item::Offline);
     }
+    if matches!(own.chip, Chip::All | Chip::Personas) && s.data.persona_list.unread() {
+        items.push(Item::PersonasUnread);
+    }
     let private = personas::shown_private(s, which);
     let servers = shown_servers(s, which);
     let local_servers = shown_local_servers(s, which);
@@ -400,7 +428,9 @@ fn items(s: &App, which: impl Which) -> Vec<Item> {
     } else {
         held.packages.is_some()
     };
-    if !read && (servers_only || held.list != Reading::Failed) {
+    if servers_only && !read && s.data.connections.failed {
+        items.push(Item::Note(rules::CONNECTIONS_OFFLINE.into()));
+    } else if !read && (servers_only || held.list != Reading::Failed) {
         items.push(Item::Note(rules::READING.into()));
     }
     items.extend(
@@ -590,11 +620,19 @@ fn item(s: &InWindow, pane: u64, item: &Item, room: Option<[f32; 2]>) -> El {
             let glyph = icons::module_icon(Some("package"));
             super::empty(p, glyph, empty, room, |short| note(short, p).wrap())
         }
-        Item::Offline => offline(s, rules::OFFLINE),
+        Item::Offline => offline(s, rules::OFFLINE, "catalog-try-again", try_again),
+        Item::PersonasUnread => offline(
+            s,
+            rules::PERSONAS_UNREAD,
+            "catalog-try-personas-again",
+            crate::source::persona_list::try_again,
+        ),
         Item::Switch => switch(s, pane),
         Item::Caption => caption(rules::DIRECTORY, p).pt(S4),
         Item::DirectoryNote(words) => note(words, p).wrap(),
-        Item::DirectoryOffline => offline(s, rules::DIRECTORY_OFFLINE),
+        Item::DirectoryOffline => {
+            offline(s, rules::DIRECTORY_OFFLINE, "catalog-try-again", try_again)
+        }
     }
 }
 
@@ -658,9 +696,9 @@ fn status_row(s: &InWindow, pane: u64, line: &approval::StatusLine) -> El {
         .child(button)
 }
 
-/// A sentence that the catalog or the directory can't be reached, and the
-/// button that reads it again.
-fn offline(s: &InWindow, words: &str) -> El {
+/// A sentence that the catalog, the directory or the person's own personas
+/// can't be read, and the button, keyed `key`, that reads them again.
+fn offline(s: &InWindow, words: &str, key: &'static str, again: fn(&mut App)) -> El {
     let p = &s.palette;
     col()
         .w_full()
@@ -670,8 +708,8 @@ fn offline(s: &InWindow, words: &str) -> El {
         .child(
             row().child(
                 command(p, rules::TRY_AGAIN, Weight::Plain, Size::Form, true)
-                    .on_press(|s: &mut App, _: &mut Tx| try_again(s))
-                    .key("catalog-try-again"),
+                    .on_press(move |s: &mut App, _: &mut Tx| again(s))
+                    .key(key),
             ),
         )
 }
@@ -698,7 +736,7 @@ pub(crate) fn publisher_mark(first_party: bool, words: String, p: &Palette) -> E
     let (glyph, ink, fill) = if first_party {
         ("badge-check", p.ink_2, p.neutral_wash)
     } else {
-        ("shield-alert", p.warn, p.warn.alpha(0.10))
+        ("shield-alert", p.page_warning, p.warn.alpha(0.10))
     };
     badge(Some(icons::module_icon(Some(glyph))), words, ink, fill)
 }
@@ -1164,7 +1202,7 @@ fn entry_row(s: &InWindow, pane: u64, entry: &Entry) -> El {
                         .wrap_anywhere(),
                 )
                 .child(
-                    line(rules::NOT_REVIEWED, 11., REGULAR, p.warn)
+                    line(rules::NOT_REVIEWED, 11., REGULAR, p.page_warning)
                         .min_w(0.)
                         .wrap(),
                 ),
@@ -1310,7 +1348,7 @@ fn search(s: &InWindow, pane: u64) -> El {
     .key(search_key(pane))
     .label(rules::SEARCH)
     .single_line()
-    .placeholder(rules::SEARCH, p.ink_4)
+    .placeholder(rules::SEARCH, p.ink_3)
     .color(p.ink)
     .caret(p.ink, p.text_selection)
     .min_w(0.)
@@ -1392,12 +1430,15 @@ pub(crate) fn side_hints(s: &InWindow) -> alfonso_core::pane_keys::Hints {
 }
 
 pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if typed::sign(ev) == Some("/") {
+        crate::ui::focus(tx, search_key(pane));
+        return true;
+    }
     if ev.mods != Mods::default() {
         return false;
     }
     let window = tx.window_key();
     match &ev.key {
-        Key::Text(key) if key == "/" => crate::ui::focus(tx, search_key(pane)),
         Key::Text(key)
             if key == "m" && own(s, window).chip == Chip::McpServers && directory_offered(s) =>
         {
@@ -1811,6 +1852,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     review::poll(s, tx) || together || changed || offers || closed || private || preview
 }
 
+#[cfg(tests_in = "catalog")]
 #[cfg(test)]
 mod approval_tests {
     //! Approving a release on this computer from Catalog, in a window: what the

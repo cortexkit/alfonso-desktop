@@ -4,7 +4,7 @@
 //! (`fixtures/phone-reader-catalog-withdrawn-v1`). Nothing is sent.
 
 use alfonso_core::wire::outbox::{self, SendState};
-use alfonso_core::wire::transcript::{self, ModelList};
+use alfonso_core::wire::transcript::ModelList;
 
 use crate::state::App;
 
@@ -84,7 +84,7 @@ fn message(s: &mut App, computer: &str, state: SendState) -> bool {
         Vec::new(),
         s.model.now,
         false,
-        &s.data.transcripts,
+        None,
     );
     sent.id = SENT.into();
     sent.state = state;
@@ -136,8 +136,7 @@ fn given_back(s: &mut App, computer: &str, recorded: &[u8]) {
         return;
     }
     let wall = s.clock.now();
-    let page = transcript::page(recorded).expect("the recorded page reads");
-    let mut entry = page.queued.into_iter().next().expect("one send given back");
+    let mut entry = super::queued(recorded);
     entry.client_message_id = SENT.into();
     entry.ended_at_ms = Some(wall - 60_000);
     s.data.outbox.apply_queue_entry(SENT, &entry, wall);
@@ -149,17 +148,11 @@ fn stopped(s: &mut App, computer: &str, recorded: &[u8]) {
     let Some(agent) = super::show(s) else { return };
     *s.data.this_computer = Some(computer.into());
     let key = super::running_session(s, &agent);
-    let page = transcript::page(recorded).expect("the recorded page reads");
-    if let Some(at) = page.messages.iter().filter_map(|m| m.created_at_ms).max() {
+    let page = super::reply(recorded);
+    let messages = page["messages"].as_array().into_iter().flatten();
+    if let Some(at) = messages.filter_map(|m| m["createdAtMs"].as_i64()).max() {
         s.pin_sample_time(at + 60_000);
     }
-    s.data
-        .transcripts
-        .apply_update(&key, 0, transcript::Update::Page(page));
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Readable(transcript::Readable::Ready),
-    );
+    super::hold_page(s, &key, &page);
     s.project_recorded_chat();
 }

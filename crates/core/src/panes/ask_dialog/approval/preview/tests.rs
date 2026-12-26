@@ -310,7 +310,7 @@ fn a_card_without_a_readable_marker_opens_nothing() {
 fn every_text_service_connections_files_opens_and_can_be_allowed() {
     let filed = |name: &str| -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/approval-card-previews-v1-pretag")
+            .join("../../fixtures/approval-card-previews-v1")
             .join(name);
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     };

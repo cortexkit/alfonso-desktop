@@ -19,18 +19,15 @@ use tokio::task::AbortHandle;
 use super::{Data, Live};
 use crate::state::App;
 
-pub(super) fn observe_introductions(data: &mut Data, epoch: Option<u64>) {
-    if data.computers.introduction_epoch != epoch {
-        data.computers.introduction_epoch = epoch;
+/// Takes the connection whose catalog lists introductions, or none.
+pub(super) fn observe_introductions(data: &mut Data, served: Option<u64>) {
+    if data.computers.introduction_epoch != served {
+        data.computers.introduction_epoch = served;
     }
 }
 
 /// A press sends exactly the pair and names it was drawn with, on the connection
 /// that offered introductions. The service, not Alfonso, asks for verification.
-#[expect(
-    dead_code,
-    reason = "the Computers page must offer the control before this is called"
-)]
 pub(crate) fn introduce(s: &mut App, shown: &rules::Review, control: &str, tx: &rune::Tx) {
     let Some(pair) = rules::press(&s.data.computers, shown) else {
         return;
@@ -38,6 +35,23 @@ pub(crate) fn introduce(s: &mut App, shown: &rules::Review, control: &str, tx: &
     let Some(epoch) = s.data.computers.introduction_epoch else {
         return;
     };
+    #[cfg(test)]
+    if s.computer_call.is_some() {
+        if !s.allows(control, &shown.operation(), tx) {
+            return;
+        }
+        let before = begin_introduction(&mut s.data, &pair);
+        let Some(transport) = s.computer_call.as_mut() else {
+            return;
+        };
+        let answer = recorded(introductions::send_using(&pair, |op, params, options| {
+            reply(transport(op, request(op, &params), Some(options.timeout)))
+        }));
+        if let Some(answer) = answer {
+            finish_introduction(&mut s.data, epoch, pair, shown.names(), before, answer);
+        }
+        return;
+    }
     let Some(live) = &*s.live else { return };
     let Some(consumer) = live
         .consumer
@@ -52,31 +66,55 @@ pub(crate) fn introduce(s: &mut App, shown: &rules::Review, control: &str, tx: &
     if !s.allows(control, &shown.operation(), tx) {
         return;
     }
-    let before = s.data.computers.inventory.clone();
+    let before = begin_introduction(&mut s.data, &pair);
     let names = shown.names();
-    s.data.computers.introduction.sending = Some(pair.clone());
-    s.data.computers.introduction.failed = None;
     runtime.spawn(async move {
         let answer = introductions::send(&consumer, epoch, &pair).await;
         let current = consumer.current_epoch() == epoch;
         out.change(move |data| {
-            let held = &mut *data.computers;
-            if held.introduction.sending.as_ref() != Some(&pair) {
-                return;
-            }
-            held.introduction.sending = None;
-            if current && held.introduction_epoch == Some(epoch) {
-                held.introduction.failed =
-                    answer.result.err().map(|failure| (pair, names, failure));
-                // The watch can already have given the page a newer inventory.
-                if held.inventory == before
-                    && let Some(inventory) = answer.inventory
-                {
-                    held.apply_devices(computers::DeviceEvent::Snapshot(inventory));
-                }
+            if current {
+                finish_introduction(data, epoch, pair, names, before, answer);
+            } else if data.computers.introduction.sending.as_ref() == Some(&pair) {
+                data.computers.introduction.sending = None;
             }
         });
     });
+}
+
+/// Records the introduction of `pair` as on its way, and gives what the page
+/// knew of the computers then.
+fn begin_introduction(data: &mut Data, pair: &introductions::Pair) -> Option<computers::Inventory> {
+    let held = &mut *data.computers;
+    held.introduction.sending = Some(pair.clone());
+    held.introduction.failed = None;
+    held.inventory.clone()
+}
+
+/// Applies how the introduction of `pair` went. `before` is what the page knew
+/// of the computers when it was sent.
+fn finish_introduction(
+    data: &mut Data,
+    epoch: u64,
+    pair: introductions::Pair,
+    names: [String; 2],
+    before: Option<computers::Inventory>,
+    answer: introductions::Answer,
+) {
+    let held = &mut *data.computers;
+    if held.introduction.sending.as_ref() != Some(&pair) {
+        return;
+    }
+    held.introduction.sending = None;
+    if held.introduction_epoch != Some(epoch) {
+        return;
+    }
+    held.introduction.failed = answer.result.err().map(|failure| (pair, names, failure));
+    // The watch can already have given the page a newer inventory.
+    if held.inventory == before
+        && let Some(inventory) = answer.inventory
+    {
+        held.apply_devices(computers::DeviceEvent::Snapshot(inventory));
+    }
 }
 
 #[derive(Default)]
@@ -300,7 +338,7 @@ pub(crate) fn send(s: &mut App, write: Write) {
         .computers
         .introduction_epoch
         .filter(|_| changes_computers);
-    if changes_computers && (!rules::offered() || epoch.is_none()) {
+    if changes_computers && epoch.is_none() {
         return;
     }
     let op = write.op();

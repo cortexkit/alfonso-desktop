@@ -95,14 +95,58 @@ fn names() -> BTreeMap<String, String> {
 
 static NOBODY: BTreeMap<String, String> = BTreeMap::new();
 
+/// The rows of a recorded run, as the page shows them, after `change` to the
+/// chat's row.
+fn recorded_chat(sample: &str, change: impl FnOnce(&mut Value)) -> run::Line {
+    let payload: Value = serde_json::from_str(sample).unwrap();
+    let mut reply = payload["replies"][0].clone();
+    change(&mut reply["import"]["rows"][1]);
+    let reply = serde_json::to_vec(&json!({ "result": reply })).unwrap();
+    let run = crate::wire::import_run::status_reply(Ok(reply)).unwrap();
+    run::view(&run, &names(), nobody()).groups[0].lines[1].clone()
+}
+
+/// Converting a chat of OpenCode 1 can take minutes, so its row counts the
+/// messages. Without counts, as while another chat is converted first, and for
+/// counts of a form this app doesn't know, it says the step alone.
+#[test]
+fn a_chat_that_is_converted_counts_its_messages() {
+    let counts = fixture!("import-run-app-v1/status-converting.json");
+    let line = recorded_chat(counts, |_| {});
+    assert_eq!(line.mark, Mark::Running);
+    assert_eq!(
+        line.says,
+        "Preparing the chat \u{b7} 12,400 of 88,000 messages"
+    );
+    let waits = fixture!("import-run-app-v1/status-converting-waits.json");
+    assert_eq!(recorded_chat(waits, |_| {}).says, "Preparing the chat");
+    for (converting, says) in [
+        (
+            json!({"done_messages": 0, "all_messages": 1}),
+            "Preparing the chat \u{b7} 0 of 1 message",
+        ),
+        (
+            json!({"done_messages": 9, "all_messages": 8}),
+            "Preparing the chat \u{b7} 8 of 8 messages",
+        ),
+        (
+            json!({"done_messages": 0, "all_messages": 0}),
+            "Preparing the chat",
+        ),
+        (json!({"done_messages": 7}), "Preparing the chat"),
+        (json!("soon"), "Preparing the chat"),
+    ] {
+        let line = recorded_chat(counts, |row| row["converting"] = converting);
+        assert_eq!(line.says, says);
+    }
+}
+
 /// On a new computer the first chats wait until the persona's package is
 /// installed. That is nothing the person has to answer, so the row runs on.
 #[test]
 fn a_chat_says_that_its_persona_is_installed_first() {
-    let payload: Value = serde_json::from_str(fixture!(
-        "import-run-app-v1-installing-pretag/status-installing-persona.json"
-    ))
-    .unwrap();
+    let payload: Value =
+        serde_json::from_str(fixture!("import-run-app-v1/status-installing-persona.json")).unwrap();
     let line = |installing: Option<Value>| {
         let mut reply = payload["replies"][0].clone();
         let row = reply["import"]["rows"][1].as_object_mut().unwrap();
@@ -889,4 +933,179 @@ fn the_import_keeps_the_last_name_seen_for_each_supervisor() {
     assert!(run::remember(&mut seen, &run, |_| Some("Ada Lovelace")));
     assert_eq!(seen["agent_ada"], "Ada Lovelace");
     assert_eq!(seen["agent_unknown"], "Ada Lovelace");
+}
+
+const PERSONA_PACKAGE: &str = "@cortexkit/persona-swe-head";
+const PERSONA_MESSAGE: &str =
+    "The publisher of this persona has to be trusted before it can be installed.";
+
+/// A run of one project's finished knowledge and its failed chat, whose stop
+/// is `stop`.
+fn persona_run(stop: Value) -> Run {
+    let mut chat = status_row("status-name-conflict.json", 1);
+    chat["stopped"] = stop;
+    run_of(
+        "status-name-conflict.json",
+        vec![status_row("status-name-conflict.json", 0), chat],
+    )
+}
+
+fn persona_stop(reason: Value, package: Option<Value>, retryable: Option<bool>) -> Value {
+    let mut detail = json!({"reason": reason});
+    if let Some(package) = package {
+        detail["package"] = package;
+    }
+    let mut stop = json!({
+        "code": "persona_install_failed",
+        "message": PERSONA_MESSAGE,
+        "detail": detail,
+    });
+    if let Some(retryable) = retryable {
+        stop["retryable"] = json!(retryable);
+    }
+    stop
+}
+
+/// A row whose persona's package couldn't install, for a reason the Catalog
+/// resolves and with a package named, offers "Open the Catalog" beside Try
+/// again. The sentence under the row stays the service's own, and Return and
+/// the foot's hint still mean Try again.
+#[test]
+fn a_persona_install_stop_offers_the_catalog_beside_try_again() {
+    for reason in [
+        "publisher_trust_required",
+        "publisher_not_trusted",
+        "hire_catalog_pick_required",
+        "pick_invalid",
+        "review_too_large",
+    ] {
+        for retryable in [None, Some(true)] {
+            let run = persona_run(persona_stop(
+                json!(reason),
+                Some(json!(PERSONA_PACKAGE)),
+                retryable,
+            ));
+            let view = run::view(&run, &names(), nobody());
+            let line = &view.groups[0].lines[1];
+            assert_eq!(line.mark, Mark::Failed, "{reason}");
+            assert_eq!(
+                line.catalog_package.as_deref(),
+                Some(PERSONA_PACKAGE),
+                "{reason}"
+            );
+            assert_eq!(line.button, Some(Button::TryAgain), "{reason}");
+            assert_eq!(line.retry_edits, RetryEdits::default(), "{reason}");
+            assert_eq!(line.says, "Couldn't make the Fonso.", "{reason}");
+            assert_eq!(line.why.as_deref(), Some(PERSONA_MESSAGE), "{reason}");
+            assert_eq!(run::return_does(line), Some("Try again"), "{reason}");
+            assert_eq!(run::foot_return(&view), Some("Try again"), "{reason}");
+        }
+    }
+}
+
+/// Every other reason, `pin_conflict`, a missing or blank or unreadable
+/// package, another stop code or a row that didn't fail leaves the row
+/// without "Open the Catalog", just as it was.
+#[test]
+fn a_persona_install_stop_without_a_resolvable_package_has_no_catalog_button() {
+    let check = |stop: Value, label: &str| {
+        let run = persona_run(stop);
+        let view = run::view(&run, &names(), nobody());
+        let line = &view.groups[0].lines[1];
+        assert_eq!(line.catalog_package, None, "{label}");
+        line.button.clone()
+    };
+
+    assert_eq!(
+        check(
+            persona_stop(
+                json!("pin_conflict"),
+                Some(json!(PERSONA_PACKAGE)),
+                Some(true)
+            ),
+            "pin_conflict, retryable"
+        ),
+        Some(Button::TryAgain)
+    );
+    assert_eq!(
+        check(
+            persona_stop(
+                json!("pin_conflict"),
+                Some(json!(PERSONA_PACKAGE)),
+                Some(false)
+            ),
+            "pin_conflict, not retryable"
+        ),
+        None
+    );
+
+    for reason in [
+        "publisher_trust_required",
+        "publisher_not_trusted",
+        "hire_catalog_pick_required",
+        "pick_invalid",
+        "review_too_large",
+    ] {
+        assert_eq!(
+            check(persona_stop(json!(reason), None, Some(true)), reason),
+            Some(Button::TryAgain),
+            "{reason} without a package"
+        );
+        for blank in ["", "   "] {
+            assert_eq!(
+                check(
+                    persona_stop(json!(reason), Some(json!(blank)), Some(true)),
+                    reason
+                ),
+                Some(Button::TryAgain),
+                "{reason} with a blank package"
+            );
+        }
+    }
+
+    // An unfamiliar shape of either detail member reads as absent (the wire
+    // decoder's doing) and offers nothing new.
+    assert_eq!(
+        check(
+            persona_stop(
+                json!("pick_invalid"),
+                Some(json!({"name": PERSONA_PACKAGE})),
+                Some(true)
+            ),
+            "package of an odd shape"
+        ),
+        Some(Button::TryAgain)
+    );
+    assert_eq!(
+        check(
+            persona_stop(json!(7), Some(json!(PERSONA_PACKAGE)), Some(true)),
+            "reason of an odd shape"
+        ),
+        Some(Button::TryAgain)
+    );
+
+    for code in ["pin_conflict", "name_conflict", "unsupported"] {
+        let mut stop = persona_stop(
+            json!("publisher_trust_required"),
+            Some(json!(PERSONA_PACKAGE)),
+            Some(true),
+        );
+        stop["code"] = json!(code);
+        assert_eq!(
+            check(stop, code),
+            Some(Button::TryAgain),
+            "code {code} keeps only Try again"
+        );
+    }
+
+    // A row that is not failed never offers it, even with a matching stop.
+    let mut run = persona_run(persona_stop(
+        json!("publisher_trust_required"),
+        Some(json!(PERSONA_PACKAGE)),
+        Some(true),
+    ));
+    run.rows[1].state = RowState::Running;
+    let line = &run::view(&run, &names(), nobody()).groups[0].lines[1];
+    assert_eq!(line.catalog_package, None);
+    assert_eq!(line.button, None);
 }

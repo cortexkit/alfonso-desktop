@@ -3,10 +3,11 @@ use super::{
         Call, CompletionMark, Fold, Format, Icon, Outcome, Part, StateKind, Tone, View, field,
         line_count, output,
     },
-    Fields, duration,
+    Fields, duration, limit,
     request::{Request, fact, hint, number, title_outcome, word},
     task_id,
 };
+use crate::phrases::capitalized;
 
 const TASK_FIELDS: &[(&str, &str)] = &[
     ("taskId", "Task"),
@@ -39,7 +40,7 @@ fn task_view(call: &Call<'_>, watching: bool) -> Option<View> {
     let stored = held(call);
     let command = stored.word("command");
     let ask = if watching {
-        "Wait on a background command"
+        "Wait for a background command"
     } else {
         "Check a background command"
     };
@@ -79,7 +80,7 @@ fn task_view(call: &Call<'_>, watching: bool) -> Option<View> {
         fact(
             Some(Icon::Timer),
             None,
-            format!("For at most {}", duration(ms)),
+            format!("For at most {}", limit(ms)),
         )
     }));
     facts.extend(
@@ -305,9 +306,5 @@ fn press_key(key: &str) -> String {
     if let Some(letter) = key.strip_prefix("ctrl-") {
         return format!("Press Ctrl+{}", letter.to_uppercase());
     }
-    let mut letters = key.chars();
-    let initial = letters
-        .next()
-        .map_or_else(String::new, |letter| letter.to_uppercase().to_string());
-    format!("Press {initial}{}", letters.as_str())
+    format!("Press {}", capitalized(key))
 }

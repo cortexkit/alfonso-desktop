@@ -30,8 +30,8 @@ pub const JOINS_TOO: &str =
 /// Whether a sign-in picked now also adds this computer: only where it is
 /// known to be in no account, and nothing adds it already.
 pub fn joins_too(joining: &Joining, here: Option<&Standing>, run: Option<&Run>) -> bool {
-    *joining == Joining::Choosing
-        && here == Some(&Standing::NotIn)
+    matches!(joining, Joining::Choosing | Joining::HasAccount { .. })
+        && here.is_some_and(Standing::can_join)
         && !run.is_some_and(Run::running)
 }
 
@@ -90,7 +90,7 @@ impl Turn {
             end_run: match run.step {
                 // The page the program names turns an emailed code away, so
                 // the person isn't sent there.
-                Step::Browser { .. } => run.way.method().is_none(),
+                Step::Browser { .. } => run.way == Some(Way::Email),
                 // A `ck` too old for this still knows the way with a second
                 // sign-in, which the page offers without a run.
                 Step::Outdated => true,

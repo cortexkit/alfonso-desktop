@@ -333,6 +333,23 @@ mod fleet {
     /// The cursor each subscription after the first was opened with, when
     /// the first one delivers `items` and ends.
     async fn reopened_with(items: Vec<Vec<u8>>, pages: Vec<Vec<u8>>) -> Vec<Value> {
+        reopened_after(items, pages, None).await
+    }
+
+    /// The same, when the first one ends with `error`.
+    async fn reopened_after(
+        items: Vec<Vec<u8>>,
+        pages: Vec<Vec<u8>>,
+        error: Option<CallError>,
+    ) -> Vec<Value> {
+        let held = error.map(|error| {
+            let (release, resume) = oneshot::channel();
+            release.send(()).unwrap();
+            HeldEnd {
+                resume,
+                local_error: Some(error),
+            }
+        });
         let (open, mut openings) = mpsc::unbounded_channel();
         let link = Arc::new(Scripted {
             openings: Mutex::new(VecDeque::from([items])),
@@ -350,7 +367,7 @@ mod fleet {
             Received::default(),
             move |delivery| send.send(delivery).is_ok(),
             false,
-            None,
+            held,
         ));
         openings.recv().await.unwrap();
         openings.recv().await.unwrap();
@@ -456,6 +473,45 @@ mod fleet {
         )
         .await;
         assert_eq!(watched[1].get("cursor"), None);
+    }
+
+    /// Approvals answers a cursor with what changed since and nothing else, and
+    /// a permission card can only be answered while the whole list was read
+    /// since the watch was last lost. So a watch lost with one pending, or
+    /// lost with a failure, subscribes afresh: otherwise every such card
+    /// would show without its buttons until Alfonso starts again.
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_that_lost_the_proof_of_permission_cards_reads_the_list_again() {
+        let ordinary = json!({"elicitationId": "plain", "state": "pending", "options": []});
+        let ordinary = || item(json!({"type": "changed", "card": ordinary, "cursor": 3}));
+        let grants: Value = serde_json::from_str(fixture!("grant-card-v2.3/cases.json")).unwrap();
+        let grant = &grants["cases"][2]["get"]["reply"]["result"];
+        assert!(card_from_bytes(&item(grant.clone())).unwrap().is_framed());
+        let watched = reopened_with(
+            vec![item(json!({"type": "changed", "card": grant, "cursor": 7}))],
+            vec![],
+        )
+        .await;
+        assert_eq!(watched[1].get("cursor"), None, "one was pending");
+
+        // Nothing but the route went: what was read of the list still counts.
+        let gone = Some(super::super::super::route_dead_for_test());
+        let watched = reopened_after(vec![ordinary()], vec![], gone).await;
+        assert_eq!(watched[1]["cursor"], 3);
+        let late = Some(CallError::Module(subc_protocol::ErrorBody::new(
+            "internal_error",
+            "too late",
+        )));
+        let watched = reopened_after(vec![ordinary()], vec![], late).await;
+        assert_eq!(watched[1].get("cursor"), None, "it ended with a failure");
+
+        // The full read itself failed, which the watch asks for only once.
+        let watched = reopened_with(
+            vec![ordinary(), item(json!({"type": "reread"}))],
+            vec![b"not a list".to_vec()],
+        )
+        .await;
+        assert_eq!(watched[1].get("cursor"), None, "the list couldn't be read");
     }
 
     /// A route over a fresh link allocation of paired computer [`PAIRED`]

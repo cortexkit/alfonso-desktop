@@ -114,7 +114,7 @@ fn a_session_shown_with_no_list_held_takes_one_of_its_own() {
         .collect();
     let at = |method: &str| order.iter().position(|sent| sent == method);
     assert!(
-        at("session.list") < at("session.transcript_page") && at("session.list").is_some(),
+        at("session.list") < at("session.chat_watch") && at("session.list").is_some(),
         "{order:?}"
     );
 }
@@ -174,6 +174,7 @@ pub(super) fn first_message(rig: &mut Rig, runner: Runner) -> Value {
     let (project, folders) = (words("project_id"), vec![words("folder")]);
     let models = Choices {
         catalog_version: "example-catalog".into(),
+        empty_reason: None,
         runner_module: runner.clone(),
         models: vec![Choice {
             provider: model.provider.clone(),

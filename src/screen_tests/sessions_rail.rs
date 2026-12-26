@@ -26,6 +26,7 @@ use crate::source::quick_sessions::recorders::{Recorder, row};
 use crate::source::quick_sessions::tests::{A, B, Rig};
 use crate::state::App;
 
+mod activity;
 mod chat;
 mod comparison;
 mod delete;
@@ -85,6 +86,18 @@ pub(super) fn showing(size: (f32, f32)) -> Rig {
     press_switch(&mut rig, SESSIONS);
     assert!(rig.rt.state.windows.first().quick_sessions.sessions);
     rig
+}
+
+/// Has the window connected to this computer's CortexKit. Without a connection
+/// the page that says so takes the whole window after a moment, rail and all.
+pub(super) fn linked(rig: &mut Rig) {
+    rig.rt.update(|s, _| {
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 4,
+            ready: 4,
+        };
+    });
+    settle(&mut rig.rt, 2);
 }
 
 /// A window showing the Sessions of computers A and B, with `a` and `b`

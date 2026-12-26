@@ -72,7 +72,8 @@ fn digit(rt: &mut Runtime<App>, digit: &str) {
 #[test]
 fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
     let rt = scene("approval-lasting-email", (1440., 900.));
-    let line = "Cedar may send email with Gmail to zoe@example.com \u{b7} on studio and laptop";
+    let line = "Cedar may send email with Gmail to zoe@example.com \u{b7} on studio and laptop \u{b7} \
+                Until you revoke it";
     says(&rt, &[line, "Always allow emails to zoe@example.com"]);
     let always = answer(&rt, 2);
     assert_eq!(
@@ -89,7 +90,7 @@ fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
         "Cedar may open example.com and everything below it",
         "Cedar may open www.example.org only",
         "Cedar may open example.net and everything below it",
-        "On studio and laptop",
+        "On studio and laptop \u{b7} Until you revoke it",
     ];
     says(&rt, &lines);
     let tops: Vec<f32> = lines.iter().filter_map(|line| top_of(&rt, line)).collect();
@@ -103,8 +104,8 @@ fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
     says(
         &rt,
         &[
-            "Cedar may open example.com and everything below it \u{b7} on studio and laptop. From \
-             then on, a press is enough for everyday permissions.",
+            "Cedar may open example.com and everything below it \u{b7} on studio and laptop \u{b7} \
+             Until you revoke it. From then on, a press is enough for everyday permissions.",
             computer_check::badge(),
         ],
     );
@@ -112,7 +113,8 @@ fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
     let long = rt.elements().into_iter().any(|e| {
         e.text.as_deref().is_some_and(|text| {
             text.ends_with(
-                "\u{b7} on studio, laptop and 1 computer that studio doesn\u{2019}t know",
+                "\u{b7} on studio, laptop and 1 computer that studio doesn\u{2019}t know \u{b7} \
+                 Until you revoke it",
             )
         })
     });
@@ -196,7 +198,7 @@ fn allow_waits_until_the_words_for_these_ticks_stand_there() {
         lasting_scenes::prepared(s, Some(1), Some(said(&["Cedar may use Gmail"], &[])))
     });
     settle(&mut rt, 2);
-    let line = "Cedar may use Gmail \u{b7} on studio and laptop";
+    let line = "Cedar may use Gmail \u{b7} on studio and laptop \u{b7} Until you revoke it";
     says(&rt, &[line]);
     assert!(answer(&rt, 1).focusable);
     // The block stands between the ticks and the answers.

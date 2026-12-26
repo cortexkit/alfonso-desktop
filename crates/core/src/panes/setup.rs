@@ -5,16 +5,20 @@
 
 use crate::doctor::{Completion, ErrorEvent};
 use crate::gate::Operation;
+use crate::phrases::capitalized;
 use crate::setup::inputs::Entry;
 use crate::setup::state::{Open, Outcome, Part, SetupState};
 use crate::setup::{
-    Action, Choice, NoteKind, PartState, Plan, Question, QuestionKind, SecretRequest, Select,
-    SummaryNote,
+    Action, Choice, NoteKind, PartState, Plan, Protection, Question, QuestionKind, SecretRequest,
+    Select, SummaryNote,
 };
+pub use crate::sizes::size;
+use crate::stack::Unfinished;
 
 use super::doctor::StartFailure;
 
 pub mod open_app;
+pub mod operator_prompt;
 pub mod program;
 pub mod safety;
 #[cfg(test)]
@@ -22,15 +26,21 @@ mod tests;
 
 pub const TITLE: &str = "Set up CortexKit";
 pub const WORKING: &str = "Setting up CortexKit";
+/// The same for a run of one part, whose sheet is already named after it.
+pub const WORKING_ON_ONE: &str = "Setting this up";
 pub const ON_THIS_COMPUTER: &str = "on this computer";
 pub const KEEP_USING: &str = "You can keep using this computer. Setup asks when it needs you.";
-pub const PROMPT_TITLE: &str = "Confirm on this computer";
+pub const PROMPT_TITLE: &str = "Verify it\u{2019}s you";
 pub const PROMPT_NOTE: &str =
     "The prompt comes from the computer, not from Alfonso. Setup waits until you answer it.";
 pub use crate::setup::program::ALREADY as DONE;
 pub const NEXT: &str = "NEXT";
 /// Over the parts that are installed but can't do all of their work yet.
 pub const NOT_READY: &str = "NOT READY YET";
+/// How settings protection stands once setup is through.
+pub const PROTECTION_ON: &str =
+    "Settings protection is on: changes to important settings ask you first.";
+pub const PROTECTION_OFF: &str = "Settings protection is off.";
 pub const RECOVERY_KEY: &str = "Recovery key";
 pub const RECOVERY_KEY_LATER: &str = "Not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.";
 pub const STOPPING: &str = "Stopping setup";
@@ -54,6 +64,10 @@ pub const OPEN_LOG: &str = "Open the setup log";
 pub const CLOSE: &str = "Close";
 pub const CHOOSE: &str = "Choose";
 pub const NEXT_WORD: &str = "Next word";
+/// Setup's word for a part whose file is on its way, and what the row says
+/// once the whole file is here.
+const DOWNLOADING: &str = "Downloading";
+const DOWNLOADED: &str = "Downloaded";
 pub const WAITING_TO_INSTALL: &str = "Waiting to install";
 pub const WAITING_TO_UPDATE: &str = "Waiting to update";
 pub const WAITING_TO_SET_UP: &str = "Waiting to set up";
@@ -114,16 +128,6 @@ pub fn parts_heading(count: usize) -> String {
     }
 }
 
-/// A download size in the sheet's words: "252 B", "38 MB", "1.4 GB".
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{} KB", bytes.div_ceil(1_000)),
-        1_000_000..1_000_000_000 => format!("{} MB", (bytes as f64 / 1e6).round()),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
-    }
-}
-
 /// The head's second line: "CortexKit 0.17.10 · on this computer", once
 /// setup has said which release it sets up.
 pub fn subtitle(state: &SetupState) -> Option<String> {
@@ -131,17 +135,9 @@ pub fn subtitle(state: &SetupState) -> Option<String> {
     Some(format!("CortexKit {version} · {ON_THIS_COMPUTER}"))
 }
 
-/// A stream phrase as the start of a line: "downloading" reads
-/// "Downloading". Only the first letter changes.
-pub fn sentence_case(phrase: &str) -> String {
-    let mut letters = phrase.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
-}
-
 /// What a part's row says under its name: the plan's phrase until setup
-/// reports on it, then setup's own words, with the bytes moved so far.
+/// reports on it, then setup's own words, with the bytes moved so far. Once
+/// all of them are here it is downloaded, until setup names its next step.
 /// While setup is carrying the plan out ([`under_way`]), a part it hasn't
 /// reached yet says it waits its turn instead of what the plan would do.
 pub fn part_line(part: &Part, under_way: bool) -> String {
@@ -149,10 +145,17 @@ pub fn part_line(part: &Part, under_way: bool) -> String {
         return under_way
             .then(|| waiting(&part.plan.action))
             .flatten()
-            .map_or_else(|| sentence_case(&part.plan.planned), str::to_owned);
+            .map_or_else(|| capitalized(&part.plan.planned), str::to_owned);
     };
-    let text = sentence_case(text);
+    let text = capitalized(text);
     match (&part.state, part.done_bytes, part.total_bytes) {
+        (Some(PartState::Working), Some(done), Some(total)) if total > 0 && done >= total => {
+            if text == DOWNLOADING {
+                DOWNLOADED.into()
+            } else {
+                text
+            }
+        }
         (Some(PartState::Working), Some(done), Some(total)) => {
             format!("{text}, {} of {}", size(done), size(total))
         }
@@ -283,7 +286,7 @@ pub fn plan_line(plan: &Plan, version: Option<&str>) -> String {
     };
     let mut line = match version {
         Some(version) => format!("CortexKit {version}, {parts}."),
-        None => format!("{}.", sentence_case(&parts)),
+        None => format!("{}.", capitalized(&parts)),
     };
     if plan.total_download_bytes > 0 {
         line.push_str(&format!(
@@ -388,9 +391,97 @@ pub fn not_ready(state: &SetupState) -> Vec<(&str, String)> {
                 .text
                 .as_deref()
                 .filter(|text| !text.trim().is_empty())?;
-            Some((part.plan.name.as_str(), sentence_case(text)))
+            Some((part.plan.name.as_str(), capitalized(text)))
         })
         .collect()
+}
+
+/// What the last page names as missing: the parts that can't do all of their
+/// work yet ([`not_ready`]), then what `ck` lists as left undone and the page
+/// doesn't name already. A part setup reported on stands for everything `ck`
+/// lists under the same id, since its sentence speaks of all of it, and a
+/// follow-up about the recovery key or the safety level names those two.
+pub fn missing<'a>(state: &'a SetupState, unfinished: &'a [Unfinished]) -> Vec<(&'a str, String)> {
+    let named = |component: &str| {
+        let follow_up = match component {
+            "recovery_key" => Some(NoteKind::RecoveryKey),
+            "safety_level" => Some(NoteKind::SafetyLevel),
+            _ => None,
+        };
+        follow_up.is_some_and(|kind| state.notes.iter().any(|note| note.kind == kind))
+            || state.parts.iter().any(|part| {
+                part.state == Some(PartState::Limited) && part.plan.component == component
+            })
+    };
+    let mut rows = not_ready(state);
+    rows.extend(
+        unfinished
+            .iter()
+            .filter(|row| !named(&row.component))
+            .map(|row| (row.name.as_str(), row.text.clone())),
+    );
+    rows
+}
+
+/// The last page's words about settings protection. None when setup said
+/// nothing of it.
+pub fn protection_line(state: &SetupState) -> Option<String> {
+    Some(
+        match state.summary.as_ref()?.settings_protection.as_ref()? {
+            Protection::On => PROTECTION_ON.into(),
+            Protection::Off(None) => PROTECTION_OFF.into(),
+            Protection::Off(Some(reason)) => format!("{PROTECTION_OFF} {reason}"),
+        },
+    )
+}
+
+/// Why the part that stopped setup isn't there: the error setup ended with,
+/// which says what to do next, or what it said of the part itself.
+pub fn failure_line<'a>(part: &'a Part, state: &'a SetupState) -> Option<&'a str> {
+    let error = state.error.as_ref().map(|error| error.sentence.as_str());
+    error.or(part.text.as_deref())
+}
+
+/// A question's text under one heading, or before the first one.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Passage<'a> {
+    pub heading: Option<&'a str>,
+    pub lines: Vec<&'a str>,
+}
+
+/// A question's body with its headings told apart from the text under them.
+pub fn passages(question: &Question) -> Vec<Passage<'_>> {
+    let mut passages: Vec<Passage<'_>> = Vec::new();
+    for (at, line) in question.body.iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if is_heading(question, at, line) {
+            passages.push(Passage {
+                heading: Some(line),
+                lines: Vec::new(),
+            });
+        } else {
+            if passages.is_empty() {
+                passages.push(Passage::default());
+            }
+            passages.last_mut().unwrap().lines.push(line);
+        }
+    }
+    passages
+}
+
+/// Whether entry `at` of `question`'s body is a heading. The administrator's
+/// question had headings before `ck` marked them: there, an entry that
+/// doesn't end as a sentence does is one.
+fn is_heading(question: &Question, at: usize, line: &str) -> bool {
+    match &question.headings {
+        Some(headings) => headings.contains(&at),
+        None => {
+            question.kind == QuestionKind::OperatorPrompt
+                && !line.trim_end().ends_with(['.', '?', '!', '…', ':'])
+        }
+    }
 }
 
 /// What the right side shows now.
@@ -418,6 +509,11 @@ pub enum Step<'a> {
     Working,
     Stopping,
     Done,
+    /// The one part of a run that sets up only this computer's check that
+    /// it can ask ended with that check working.
+    OperatorPromptDone(&'a Part),
+    /// That one part ended left for later or with part of it undone.
+    OperatorPromptLimited(&'a Part),
     PartFailed(&'a Part),
     Stopped,
     NothingChanged,
@@ -490,6 +586,12 @@ pub fn title(step: &Step<'_>) -> Option<String> {
         Step::Starting | Step::Working | Step::Prompt(_) => WORKING.into(),
         Step::Stopping => STOPPING.into(),
         Step::Done => DONE.into(),
+        Step::OperatorPromptDone(_) => operator_prompt::DONE_TITLE.into(),
+        Step::OperatorPromptLimited(_) => return None,
+        // An older version of a part to update is still there.
+        Step::PartFailed(part) if part.plan.action == Action::Update => {
+            format!("{} wasn't updated", part.plan.name)
+        }
         Step::PartFailed(part) => format!("{} wasn't set up", part.plan.name),
         Step::Stopped => STOPPED.into(),
         Step::NothingChanged => NOTHING_CHANGED.into(),
@@ -530,6 +632,8 @@ pub enum Act {
     Start(Entry),
     OpenLog,
     Close,
+    /// Puts the command an administrator can run on the clipboard. Never runs it.
+    CopyCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -730,6 +834,20 @@ pub fn foot(step: &Step<'_>, words_ready: bool, log: bool) -> Foot {
             escape: close(),
         },
         Step::Done | Step::NothingChanged | Step::TooOld => Foot {
+            buttons: vec![button(CLOSE, Act::Close, Weight::Primary)],
+            hints: vec![return_hint(CLOSE)],
+            escape: close(),
+        },
+        Step::OperatorPromptDone(_) => Foot {
+            buttons: vec![button(
+                operator_prompt::DONE_BUTTON,
+                Act::Close,
+                Weight::Primary,
+            )],
+            hints: vec![return_hint(operator_prompt::DONE_BUTTON)],
+            escape: close(),
+        },
+        Step::OperatorPromptLimited(_) => Foot {
             buttons: vec![button(CLOSE, Act::Close, Weight::Primary)],
             hints: vec![return_hint(CLOSE)],
             escape: close(),

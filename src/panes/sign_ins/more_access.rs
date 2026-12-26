@@ -28,8 +28,8 @@ pub(crate) mod samples;
 
 use super::{actions, connect, list};
 use crate::dialog::Dialog;
-use crate::panes::ask_dialog::Opened;
 use crate::panes::ask_dialog::approval_view::{self as sheet_view, SMALL};
+use crate::panes::ask_dialog::{Opened, sight};
 use crate::shown::Shown;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
@@ -200,6 +200,9 @@ fn press(s: &mut App, id: &str, drawn: &SignIn, tx: &mut Tx) {
     else {
         return;
     };
+    if sight::unread(s, window) {
+        return;
+    }
     let name = service(s, card, sign_in).unwrap_or_else(|| rules::UNNAMED.into());
     let (card, sign_in) = (card.id.clone(), sign_in.clone());
     actions::control(s, BUTTON, tx, move |state, input| {
@@ -265,7 +268,11 @@ pub(crate) fn number_key(s: &mut App, tx: &mut Tx) {
         && state.vault.may_start_for_card()
         && state.more_access.endings.standing(&id) != Some(Standing::Checking)
     {
-        press(s, &id, &drawn, tx);
+        if sight::unread(s, window) {
+            sight::scroll_on(s, tx);
+        } else {
+            press(s, &id, &drawn, tx);
+        }
     }
 }
 
@@ -354,14 +361,17 @@ pub(crate) fn answer(s: &InWindow, opened: &Opened) -> Option<El> {
         ));
     }
     let waits = rules::button(card).is_some() && s.data.approvals.cards.contains_key(&card.id);
-    let ready = waits && state.vault.may_start_for_card();
+    // Signing in gives the access the card lists, so it waits until the end of
+    // the card was in sight, as any answer that allows something does.
+    let unread = waits && state.vault.may_start_for_card() && opened.sight.waits();
+    let ready = waits && state.vault.may_start_for_card() && !unread;
     let (line, ink) = match standing {
         Some(Standing::Again { line, failed }) => {
             (line.to_owned(), if failed { p.danger } else { p.ink_2 })
         }
         _ if waits && state.vault.unrecognised() => (words::UNRECOGNISED_TITLE.into(), p.ink_2),
-        _ if waits && (state.vault.panel().is_some() || state.vault.flow_key_busy()) => {
-            (rules::busy(), p.ink_2)
+        _ if waits && (state.vault.sign_in_open() || state.vault.flow_key_busy()) => {
+            (rules::ANOTHER_OPEN.into(), p.ink_2)
         }
         _ => (rules::what_it_does(service.as_deref(), fonso), p.ink_2),
     };
@@ -387,7 +397,13 @@ pub(crate) fn answer(s: &InWindow, opened: &Opened) -> Option<El> {
         )
         .children(ready.then(|| crate::ui::key_cap_in(number, p.ink_3, p)))
         .on_press(move |s: &mut App, tx: &mut Tx| press(s, &id, &drawn, tx));
-    Some(if ready { button } else { button.opacity(0.4) })
+    Some(if ready {
+        button
+    } else if unread {
+        sight::quiet(button, &sign_in.label).opacity(0.4)
+    } else {
+        button.opacity(0.4)
+    })
 }
 
 /// A row that takes no press, in the button's place: a sign, what is

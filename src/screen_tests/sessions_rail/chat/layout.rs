@@ -383,8 +383,7 @@ fn row_of_message(rig: &Rig, id: &str) -> Option<String> {
     let pane = pane(&rig.rt);
     let chat = &visit(&rig.rt).shown.chat;
     let subject = crate::chat::subject::Subject::quick(chat);
-    let reader = rig.rt.state.chat_of(FIRST, pane, &subject)?;
-    Some(reader.row_for(id)?.to_owned())
+    rig.rt.state.row_for(FIRST, pane, &subject, id)
 }
 
 /// How far the row of message `id` stands below the top of the Chat's rows,
@@ -438,8 +437,10 @@ fn a_map_leads_to_the_message_drawn_and_ends_its_own_zoom() {
                 .parse()
                 .unwrap();
             focus(&mut rig.rt, &pane_key(map));
-            rig.rt
-                .update(move |s, _| crate::panes::context_map::pick_for_test(s, map, index));
+            rig.rt.update(move |s, _| {
+                let about = crate::panes::About::quick(area::visit(s, FIRST).unwrap());
+                crate::panes::context_map::pick_for_test(s, FIRST, map, &about, index)
+            });
             key(&mut rig, Key::Enter);
         } else {
             crate::screen_tests::click(&mut rig.rt, boxed.rect);
@@ -454,17 +455,16 @@ fn a_map_leads_to_the_message_drawn_and_ends_its_own_zoom() {
 
 /// The same session in two windows: a message in work folded away opens that
 /// work in the window that asked, and the other keeps its folds, its panes
-/// and its zoom. One the chat's level hides is stood for by the row its turn
-/// ends in. One the chat no longer holds only brings the Chat into sight. The
-/// session's level stays throughout.
+/// and its zoom. One the chat's level hides is stood for by the row above it, as
+/// in a Fonso's chat. One the chat no longer holds only brings the Chat into
+/// sight. The session's level stays throughout.
 #[test]
 fn a_reveal_changes_the_one_window_and_never_the_level() {
     fn worked(page: &mut Value) {
         long(page);
         let rows = page["result"]["messages"].as_array_mut().unwrap();
-        // A turn of the person's words, two calls and the answer, and one of
-        // a call with what it gave back in a message of its own.
-        for at in [3, 4, 13] {
+        // A turn of the person's words, two calls and the answer.
+        for at in [3, 4] {
             rows[at]["role"] = "assistant".into();
             rows[at].as_object_mut().unwrap().remove("sentBy");
             rows[at]["parts"] = json!([{
@@ -472,10 +472,6 @@ fn a_reveal_changes_the_one_window_and_never_the_level() {
                 "callId": format!("c{at}"), "arguments": "{}", "status": "completed",
             }]);
         }
-        rows[14]["role"] = "tool".into();
-        rows[14].as_object_mut().unwrap().remove("sentBy");
-        rows[14]["parts"] = json!([]);
-        rows[14]["text"] = "".into();
         for row in rows.iter_mut().filter(|row| row["role"] == "assistant") {
             row["replyMethod"] = "text".into();
         }
@@ -512,7 +508,7 @@ fn a_reveal_changes_the_one_window_and_never_the_level() {
         (
             visit.zoomed(),
             visit.tree().clone(),
-            reader.map(|reader| reader.fold_choices().len()),
+            reader.map(|reader| reader.opened_parts()),
         )
     };
     let reveal = |rig: &mut Rig, message: &'static str| {
@@ -529,7 +525,7 @@ fn a_reveal_changes_the_one_window_and_never_the_level() {
     let folded = |rig: &Rig| {
         let pane = pane(&rig.rt);
         let reader = rig.rt.state.chat_reader(FIRST, pane, &subject).unwrap();
-        reader.fold_choices().len()
+        reader.opened_parts()
     };
     assert_eq!(folded(&rig), 0);
     reveal(&mut rig, "m3");
@@ -539,15 +535,11 @@ fn a_reveal_changes_the_one_window_and_never_the_level() {
     assert_eq!(other(&rig), quiet);
     assert_eq!(level(&rig), Level::Work);
 
-    reveal(&mut rig, "m14");
-    assert_eq!(folded(&rig), 2, "the call stayed folded");
-    let below = below_top(&rig, "m13").expect("the row of the call it answers");
-    assert!((-4. ..60.).contains(&below), "{below}");
-
     set(&mut rig, Level::Conversation);
     assert!(row_of_message(&rig, "m3").is_none(), "the level shows it");
     reveal(&mut rig, "m3");
-    let below = below_top(&rig, "m5").expect("the turn's answer");
+    // What the module sent just above the work is hidden at this level, too.
+    let below = below_top(&rig, "m1").expect("the answer above the work");
     assert!((-4. ..60.).contains(&below), "{below}");
     assert_eq!(level(&rig), Level::Conversation);
 

@@ -809,8 +809,9 @@ pub enum Refused {
     SkillInventoryStale,
     /// A source needed by a changed skill is no longer available.
     SkillSourceUnavailable,
-    /// The Alfonso is moving to another computer.
-    Moving,
+    /// The Alfonso is moving or has moved. The app names the Alfonso and
+    /// the destination when it knows them, not the daemon's holder id.
+    Move(super::change_move::Refusal, Option<String>),
     /// A delivery the item doesn't allow.
     DeliveryNotAllowed,
     /// An item the persona doesn't let the person change.
@@ -846,6 +847,9 @@ pub enum Refused {
 /// Use the detail to classify a refusal, but log only a known reason: the
 /// service can echo the contents of the request in any free-form field.
 fn refused_by(source: &str, code: &str, detail: Option<&Value>) -> Refused {
+    if let Some(refusal) = super::change_move::Refusal::from_code(code, detail) {
+        return Refused::Move(refusal, None);
+    }
     let (refusal, reason) = match code {
         known @ "configuration_writes_unavailable" => (Refused::WritesUnavailable, known),
         known @ "configuration_changed" => (
@@ -858,7 +862,6 @@ fn refused_by(source: &str, code: &str, detail: Option<&Value>) -> Refused {
         ),
         known @ "skill_inventory_stale" => (Refused::SkillInventoryStale, known),
         known @ "skill_source_unavailable" => (Refused::SkillSourceUnavailable, known),
-        known @ "agent_moving" => (Refused::Moving, known),
         known @ "delivery_not_allowed" => (Refused::DeliveryNotAllowed, known),
         known @ "item_locked" => (Refused::Locked, known),
         known @ "served_by_unknown" => (Refused::ServedByUnknown, known),

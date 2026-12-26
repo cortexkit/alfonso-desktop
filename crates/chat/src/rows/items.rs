@@ -149,6 +149,14 @@ pub struct Call {
     pub pinned: Option<Arc<Pinned>>,
 }
 
+impl Call {
+    /// When it began, while it runs and that is known.
+    pub fn running_since(&self) -> Option<i64> {
+        let runs = matches!(self.trailing, Some(Trailing::Running { .. }));
+        Some(self.at).filter(|at| runs && *at > 0)
+    }
+}
+
 /// What the Alfonso is doing while a call runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Doing {
@@ -345,6 +353,40 @@ pub struct AskCard {
     pub stands: String,
 }
 
+/// A voice call that ended, as its card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallCard {
+    pub id: String,
+    /// "Call · 6 min".
+    pub title: String,
+    /// When it began, and what a press does, or why a press does nothing.
+    pub under: String,
+    pub call: Arc<crate::call_record::CallRecord>,
+    /// The messages the call sent the Alfonso, of those the chat holds.
+    pub passed_on: Vec<PassedOn>,
+}
+
+impl CallCard {
+    /// Whether a press opens what was said.
+    pub fn opens(&self) -> bool {
+        self.call.has_words()
+    }
+
+    /// Both lines, for a screen reader.
+    pub fn label(&self) -> String {
+        format!("{}. {}", self.title, self.under)
+    }
+}
+
+/// A message that a voice call sent the Alfonso.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassedOn {
+    /// The stored message's name, by which the chat goes to it.
+    pub message: String,
+    /// The person's words in it.
+    pub words: String,
+}
+
 /// A pointer to an entry in an ask, not a copy of the entry in the chat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskReplyCard {
@@ -454,6 +496,9 @@ pub struct User {
     pub text: String,
     /// The Alfonso's words the person quoted, inside the message.
     pub quote: Option<String>,
+    /// The modules that changed the message before the model got it, by their
+    /// ids and in the order they did it. `text` is the changed text then.
+    pub changed_by: Vec<String>,
     pub about: Option<About>,
     pub photos: usize,
     pub files: Vec<MessageFile>,
@@ -655,6 +700,7 @@ pub enum Item {
     Message(Arrival),
     Ask(AskCard),
     AskReply(AskReplyCard),
+    CallCard(CallCard),
     Changes(Changes),
     Media {
         id: String,
@@ -699,6 +745,7 @@ impl Item {
             Item::Message(arrival) => &arrival.id,
             Item::Ask(ask) => &ask.id,
             Item::AskReply(reply) => &reply.id,
+            Item::CallCard(call) => &call.id,
             Item::Line(line) => &line.id,
             Item::Prompt(prompt) => &prompt.id,
             Item::HandOff { line, .. } => line.id(),

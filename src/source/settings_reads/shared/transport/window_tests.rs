@@ -32,19 +32,27 @@ use crate::{
     },
 };
 
+#[cfg(tests_in = "settings_reads")]
 mod first_apply;
+#[cfg(tests_in = "settings_reads")]
 mod first_read;
+#[cfg(tests_in = "settings_reads")]
 mod races;
+#[cfg(tests_in = "settings_reads")]
 mod reconnect;
+#[cfg(tests_in = "settings_reads")]
 mod results;
+#[cfg(tests_in = "settings_reads")]
 mod retry;
 mod samples;
 // Render the actual review over recorded replies. A look-only window
 // deliberately has no Apply button, so it cannot model these controls.
+#[cfg(tests_in = "settings_reads")]
 #[path = "../../../../panes/analytics/budget_shared_scenes.rs"]
 mod scenes;
 pub(in crate::source) mod service;
 pub(in crate::source::settings_reads::shared) mod status;
+#[cfg(tests_in = "settings_reads")]
 mod units;
 
 use samples::{DAY, MACHINE, REGISTERED, Samples};

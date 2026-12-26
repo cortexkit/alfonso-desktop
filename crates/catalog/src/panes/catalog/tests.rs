@@ -738,7 +738,7 @@ fn a_compatible_ability_offers_install_until_installed() {
     assert_eq!(action.press, install::Press::Review);
     assert_eq!(
         action.line,
-        "Installs on your computers that support this ability. It stays off until you choose what a Fonso may access and confirm on that computer."
+        "Installs on your computers that support this ability. It stays off until you choose what a Fonso may access and verify it\u{2019}s you on that computer."
     );
     assert!(install::action(&package, true).is_none());
     for platform in ["macos", "windows", "linux", "freebsd"] {

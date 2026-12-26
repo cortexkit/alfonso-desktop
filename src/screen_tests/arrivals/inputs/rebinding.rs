@@ -2,12 +2,9 @@
 //! fleet: nothing without a link to be had, and nothing while what the
 //! decisions depend on is unchanged.
 
-use std::time::Instant;
-
 use rune::Runtime;
 
 use super::{agent_case, live_page, queue};
-use crate::shown::Shown;
 use crate::source::reach::fake::Recorder;
 use crate::state::App;
 
@@ -122,32 +119,4 @@ fn with_links_a_poll_decides_again_only_after_an_input_changed() {
     rt.update(|s, _| runs = s.data.take_rebind_runs());
     assert_eq!(runs, (1, 1));
     assert!(rt.state.data.elsewhere(&agent));
-}
-
-/// Prints what a poll's call costs on the busy fleet with no link to be
-/// had, and what the same work cost before it was skipped.
-#[test]
-#[ignore = "prints microseconds a call; run with --release --ignored --nocapture"]
-fn rebind_cost_on_the_busy_fleet() {
-    let (mut rt, _link) = live_page("Focus");
-    const CALLS: u32 = 1_000;
-    let mut report = String::new();
-    rt.update(|s, _| {
-        let live = Shown::quiet(&mut s.live).as_mut().unwrap();
-        let started = Instant::now();
-        for _ in 0..CALLS {
-            live.rebind_now(&mut s.data);
-        }
-        let every_time = started.elapsed().as_secs_f64() * 1e6 / f64::from(CALLS);
-        let started = Instant::now();
-        for _ in 0..CALLS {
-            live.rebind(&mut s.data);
-        }
-        let gated = started.elapsed().as_secs_f64() * 1e6 / f64::from(CALLS);
-        report = format!(
-            "REBIND agents={} worked out every call: {every_time:.2} us; as a poll calls it: {gated:.3} us",
-            s.data.residences.rows.len()
-        );
-    });
-    println!("{report}");
 }

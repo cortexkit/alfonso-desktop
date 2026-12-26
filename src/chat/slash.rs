@@ -2,15 +2,16 @@
 
 use std::cell::RefCell;
 
-use alfonso_core::panes::command_sheet as rules;
-use alfonso_core::wire::commands::{AppPreviewRequest, ListedCommand, Subject};
+use alfonso_core::panes::command_sheet::{self as rules, LocalSlash, Slash, SlashItem};
+use alfonso_core::views::PageInfo as _;
+use alfonso_core::wire::commands::AppPreviewRequest;
 use rune::{Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use super::chat_ref::ChatRef;
 use crate::composer_mentions::{self, BoxAt};
 use crate::source::command_reads;
 use crate::state::{App, Which};
-use crate::ui::scale::{S2, S4, S6, S8, S10};
+use crate::ui::scale::{BODY, S2, S4, S6, S8, S10};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 const LIST: &str = "chat-slash-list";
@@ -24,6 +25,7 @@ pub(crate) struct Window {
     owner: Option<BoxAt>,
     at: usize,
     closed: bool,
+    finished: bool,
     previews: RefCell<Vec<AppPreviewRequest>>,
 }
 
@@ -31,21 +33,26 @@ pub(crate) fn edited(s: &mut App, which: impl Which, owner: &BoxAt) {
     let BoxAt::Chat { agent, .. } = owner else {
         return;
     };
-    if s.composer(agent)
-        .and_then(|chat| rules::filter(&chat.draft.text))
-        .is_none()
-    {
+    if input(s, agent).is_none() {
         // Ordinary words do not own a command list. Retire a previous list,
         // but don't invalidate other boxes when the first letter is typed.
         blurred(s, which, owner);
         return;
     }
     let window = &*s.windows.get(which).composer_commands;
-    if window.owner.as_ref() != Some(owner) || window.closed || window.at != 0 {
+    let opening = window.owner.as_ref() != Some(owner) || window.closed;
+    if opening || window.at != 0 || window.finished {
         let window = &mut *s.windows.get_mut(which).composer_commands;
         window.owner = Some(owner.clone());
         window.closed = false;
         window.at = 0;
+        window.finished = false;
+    }
+    if opening
+        && let Some(chat) = s.data.chat_of(agent)
+        && let Some((subject, _)) = command_reads::known(s, &chat)
+    {
+        s.data.commands.all.invalidate(&subject);
     }
     // The overlay and composer draw from the owner, pick and draft. These
     // preview requests only tell the poll which command details to read.
@@ -65,44 +72,92 @@ pub(crate) fn blurred(s: &mut App, which: impl Which, owner: &BoxAt) {
     }
 }
 
-fn offered<'a>(s: &'a App, owner: &BoxAt) -> Option<(Subject, Vec<&'a ListedCommand>)> {
-    let BoxAt::Chat { agent, .. } = owner else {
-        return None;
-    };
-    s.held_chat(agent).filter(|chat| !chat.recorded)?;
-    // A module's commands run on this computer, which doesn't hold an
-    // Alfonso read from another one.
-    if s.data.waiting_to_write(agent) {
+fn input<'a>(s: &'a App, agent: &str) -> Option<Slash<'a>> {
+    if s.chat_is_recorded(agent) || !s.holds_chat(agent) {
         return None;
     }
-    let filter = rules::filter(&s.composer(agent)?.draft.text)?;
-    let (subject, listed) = command_reads::known(s, &s.data.chat_of(agent)?)?;
-    let listed = rules::offered(listed, filter);
-    (!listed.is_empty()).then_some((subject, listed))
+    // A module's commands run on this computer, which doesn't hold an
+    // Alfonso read from another one.
+    if s.data.out_of_hand(agent) {
+        return None;
+    }
+    rules::slash(
+        &s.composer(agent)?.draft.text,
+        *s.data.sample_context_commands,
+    )
 }
 
-pub(crate) fn is_open(s: &App, which: impl Which, owner: &BoxAt) -> bool {
+/// A miss in the reserved namespace is not a chat message, even if the command
+/// suggestions were dismissed or the person pressed a send control outside the field.
+pub(crate) fn unknown_context_command(s: &App, agent: &str) -> bool {
+    let Some(input) = input(s, agent).filter(Slash::namespaced) else {
+        return false;
+    };
+    let known = s
+        .data
+        .chat_of(agent)
+        .and_then(|chat| command_reads::known(s, &chat));
+    matches!(
+        input
+            .rows(known.map_or(&[], |(_, listed)| listed), true)
+            .as_slice(),
+        [SlashItem::Local(LocalSlash::Unknown)]
+    )
+}
+
+fn active(s: &App, which: impl Which, owner: &BoxAt) -> bool {
     s.windows.get(which).dialog.is_none()
         && s.windows.get(which).menu.is_none()
         && !s.windows.get(which).notices_panel.is_open()
         && !s.windows.get(which).composer_commands.closed
         && s.windows.get(which).composer_commands.owner.as_ref() == Some(owner)
         && !composer_mentions::is_open(s, which, owner)
-        && offered(s, owner).is_some()
+}
+
+fn offered<'a>(s: &'a App, which: impl Which, owner: &BoxAt) -> Option<Offered<'a>> {
+    if !active(s, which, owner) {
+        return None;
+    }
+    let BoxAt::Chat { agent, .. } = owner else {
+        return None;
+    };
+    let input = input(s, agent)?;
+    let known = s
+        .data
+        .chat_of(agent)
+        .and_then(|chat| command_reads::known(s, &chat));
+    let rows = input.rows(
+        known.as_ref().map_or(&[], |(_, listed)| *listed),
+        s.windows.get(which).composer_commands.finished,
+    );
+    Some(Offered {
+        input,
+        rows,
+        subject: known.map(|(subject, _)| subject),
+    })
+}
+
+struct Offered<'a> {
+    input: Slash<'a>,
+    rows: Vec<SlashItem<'a>>,
+    subject: Option<alfonso_core::wire::commands::Subject>,
+}
+
+pub(crate) fn is_open(s: &App, which: impl Which, owner: &BoxAt) -> bool {
+    offered(s, which, owner)
+        .is_some_and(|offered| !offered.rows.is_empty() || offered.input.namespaced())
 }
 
 pub(crate) fn visible(s: &App, which: impl Which) -> Vec<AppPreviewRequest> {
-    let Some(owner) = s
-        .windows
-        .get(which)
-        .composer_commands
-        .owner
-        .as_ref()
-        .filter(|owner| is_open(s, which, owner))
-    else {
+    let Some(owner) = s.windows.get(which).composer_commands.owner.as_ref() else {
         return Vec::new();
     };
-    let Some((subject, listed)) = offered(s, owner) else {
+    let Some(Offered {
+        subject: Some(subject),
+        rows,
+        ..
+    }) = offered(s, which, owner)
+    else {
         return Vec::new();
     };
     s.windows
@@ -113,8 +168,10 @@ pub(crate) fn visible(s: &App, which: impl Which) -> Vec<AppPreviewRequest> {
         .iter()
         .filter(|params| {
             params.subject == subject
-                && listed.iter().any(|command| {
-                    command.module == params.module && command.command.id == params.id
+                && rows.iter().any(|row| {
+                    matches!(row, SlashItem::Command(command) if {
+                        command.module == params.module && command.command.id == params.id
+                    })
                 })
         })
         .cloned()
@@ -143,37 +200,79 @@ fn pick(s: &mut App, index: Option<usize>, tx: &mut Tx) -> bool {
     let Some(owner @ BoxAt::Chat { agent, .. }) = owner.as_ref() else {
         return false;
     };
-    if !is_open(s, tx.window_key(), owner) {
-        return false;
-    }
-    let Some((_, listed)) = offered(s, owner) else {
+    let Some(Offered { input, rows, .. }) = offered(s, tx.window_key(), owner) else {
         return false;
     };
-    let Some(command) =
-        listed.get(index.unwrap_or(s.windows.get(tx.window_key()).composer_commands.at))
+    let Some(item) = rows.get(index.unwrap_or(s.windows.get(tx.window_key()).composer_commands.at))
     else {
-        return true;
+        return !rows.is_empty();
     };
-    let (module, id) = (command.module.clone(), command.command.id.clone());
-    let Some(chat) = s.data.chat_of(agent) else {
-        return true;
+    let link = match item {
+        SlashItem::Local(LocalSlash::Unknown) => return true,
+        SlashItem::Local(link) => Some(*link),
+        SlashItem::Command(command) => {
+            use crate::dialog::one_holder::{By, Landed};
+            let (module, id) = (command.module.clone(), command.command.id.clone());
+            let rest = input.rest().map(str::to_owned);
+            let Some(chat) = s.data.chat_of(agent) else {
+                return true;
+            };
+            let opened = crate::dialog::command_sheet::open_with_rest(
+                s,
+                By::Press(tx),
+                &chat,
+                (&module, &id),
+                agent,
+                Some(owner.key()),
+                rest.as_deref(),
+            );
+            if opened.is_none() || rest.is_some() && !matches!(opened, Some(Landed::Here(_))) {
+                return true;
+            }
+            None
+        }
     };
-    if !crate::dialog::command_sheet::open(
-        s,
-        crate::dialog::one_holder::By::Press(tx),
-        &chat,
-        &module,
-        &id,
-        agent,
-        Some(owner.key()),
-    ) {
-        return true;
-    }
     s.chat_draft_field(tx.window_key(), agent, None).clear();
     s.keep_chat_draft(tx.window_key(), agent);
     close(s, tx.window_key());
+    if let Some(link) = link {
+        navigate(s, agent, link, tx);
+    }
     tx.instant();
     true
+}
+
+fn navigate(s: &mut App, agent: &str, link: LocalSlash, tx: &mut Tx) {
+    if link == LocalSlash::Dreamer
+        && let Some(project) = s
+            .agent(agent)
+            .and_then(|row| row.project_id.clone())
+            .filter(|id| !id.is_empty())
+    {
+        crate::magic_context::open_dreamer(s, project, tx);
+        return;
+    }
+    let window = s.windows.id_of(tx.window_key());
+    if s.view_of(window).template_name() != "Focus" {
+        let focus = s
+            .views()
+            .iter()
+            .find(|view| view.is_page() && view.template_name() == "Focus")
+            .map(|view| view.id.clone());
+        if let Some(focus) = focus {
+            s.open_view(&focus, tx);
+        }
+    }
+    s.show_alfonso(agent, tx);
+    let root = &s.view_of(window).root;
+    if let Some((pane, _)) = s
+        .focused_group_of(window)
+        .into_iter()
+        .flat_map(|group| root.group_panes(group))
+        .find(|(_, part)| *part == crate::views::Component::Context)
+    {
+        crate::ui::focus_when_shown(tx, crate::holder::pane_key(pane));
+    }
 }
 
 /// A submit with the list open picks a command instead of sending a message.
@@ -187,7 +286,33 @@ pub(crate) fn submit(s: &mut App, pane: u64, chat: ChatRef, tx: &mut Tx) -> bool
         pane,
         agent: agent.into(),
     };
-    is_open(s, tx.window_key(), &owner) && tx.focus_within(&owner.key()) && pick(s, None, tx)
+    let which = tx.window_key();
+    if unknown_context_command(s, agent) {
+        let window = &*s.windows.get(which).composer_commands;
+        if window.owner.as_ref() != Some(&owner) || window.closed || !window.finished {
+            let window = &mut *s.windows.get_mut(which).composer_commands;
+            window.owner = Some(owner.clone());
+            window.closed = false;
+            window.finished = true;
+            window.at = 0;
+            crate::ui::focus_when_shown(tx, owner.key());
+            tx.instant();
+        }
+        return true;
+    }
+    if !tx.focus_within(&owner.key()) || !is_open(s, which, &owner) {
+        return false;
+    }
+    if input(s, agent).is_some_and(|input| input.namespaced()) {
+        if !s.windows.get(which).composer_commands.finished {
+            let state = &mut *s.windows.get_mut(which).composer_commands;
+            state.finished = true;
+            state.at = 0;
+            tx.instant();
+        }
+        return pick(s, Some(0), tx);
+    }
+    pick(s, None, tx)
 }
 
 pub(crate) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -207,10 +332,14 @@ pub(crate) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !mods.cmd && !mods.alt && !mods.ctrl && !mods.logo;
     match event.key {
         Key::Up | Key::Down if plain && !mods.shift => {
-            let (_, listed) = offered(s, owner).expect("the open list has rows");
+            let Some(offered) =
+                offered(s, tx.window_key(), owner).filter(|offered| !offered.rows.is_empty())
+            else {
+                return false;
+            };
             let at = rules::step(
                 s.windows.get(tx.window_key()).composer_commands.at,
-                listed.len(),
+                offered.rows.len(),
                 if event.key == Key::Up { -1 } else { 1 },
             );
             if at != s.windows.get(tx.window_key()).composer_commands.at {
@@ -243,7 +372,8 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
         .owner
         .as_ref()
         .and_then(|owner| {
-            if !is_open(s, which, owner) {
+            let Offered { rows, subject, .. } = offered(s, which, owner)?;
+            if rows.is_empty() {
                 return None;
             }
             let BoxAt::Chat { pane, .. } = owner else {
@@ -252,7 +382,6 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
             let window = cx.layout_size("kit-root")?;
             let card = cx.layout(&super::pane::prompt_key(*pane))?;
             let _ = cx.caret(&owner.key())?;
-            let (subject, rows) = offered(s, owner)?;
             Some((window, card, subject, rows))
         });
     let mut shown = Vec::new();
@@ -269,12 +398,34 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
             .composer_commands
             .at
             .min(listed.len() - 1);
+        let can_pick = !matches!(listed[picked], SlashItem::Local(LocalSlash::Unknown));
         let rows = listed
             .into_iter()
             .enumerate()
-            .map(|(index, command)| {
-                let args = rules::params(&subject, &command.module, &command.command);
+            .map(|(index, item)| {
                 let row_key = row_key(index);
+                if matches!(item, SlashItem::Local(LocalSlash::Unknown)) {
+                    return row()
+                        .key(row_key)
+                        .role("label")
+                        .label(LocalSlash::Unknown.title())
+                        .min_h(ROW_HEIGHT)
+                        .w_full()
+                        .center_y()
+                        .px(S10)
+                        .child(
+                            line(LocalSlash::Unknown.title(), BODY.size, REGULAR, p.ink_2)
+                                .min_w(0.)
+                                .shrink()
+                                .wrap(),
+                        );
+                }
+                let args = match item {
+                    SlashItem::Command(command) => subject.as_ref().and_then(|subject| {
+                        rules::params(subject, &command.module, &command.command)
+                    }),
+                    SlashItem::Local(_) => None,
+                };
                 if let Some(args) = &args {
                     let in_sight = match (viewport, cx.layout(&row_key)) {
                         (Some([_, top, _, high]), Some([_, at, _, h])) => {
@@ -286,7 +437,17 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                         shown.push(args.clone());
                     }
                 }
-                let words = rules::slash_row(&s.data.commands.all, command, args.as_ref());
+                let words = match item {
+                    SlashItem::Command(command) => {
+                        rules::slash_row(&s.data.commands.all, command, args.as_ref())
+                    }
+                    SlashItem::Local(link) => rules::SlashRow {
+                        title: link.title().into(),
+                        line: link.detail().into(),
+                        module: String::new(),
+                        available: true,
+                    },
+                };
                 let (title, detail) = if words.available {
                     (p.ink, p.ink_2)
                 } else {
@@ -365,49 +526,51 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
                 .child(line(key, 11., SEMIBOLD, p.ink_2))
                 .child(line(what, 11., REGULAR, p.ink_3))
         };
-        layer.push(
-            col()
-                .key(LIST)
-                .role("listbox")
-                .label("Commands for this chat")
-                .active_descendant(row_key(picked))
-                .pin(Some(left), None, None, Some(bottom))
-                .w(width)
-                .padding(S6)
-                .radius(12.)
-                .fill(p.sheet)
-                .border(1., p.rule)
-                .border_layout()
-                .instant_changes()
-                .child(
-                    line("COMMANDS FOR THIS CHAT", 10.5, SEMIBOLD, p.ink_3)
-                        .px(S10)
-                        .py(S4),
-                )
-                .child(
-                    col()
-                        .key(ROWS)
-                        .w_full()
-                        .max_h(rows_height)
-                        .min_h(0.)
-                        .shrink()
-                        .scroll(ScrollSpec::default())
-                        .children(rows),
-                )
-                .child(
-                    row()
-                        .gap(14.)
-                        .px(S10)
-                        .pt(S6)
-                        .pb(S2)
-                        .mt(4.)
-                        .border_sides([1., 0., 0., 0.], p.rule)
-                        .border_layout()
-                        .child(hint("↑↓", "choose"))
-                        .child(hint("Enter", "open"))
-                        .child(hint("Esc", "close")),
-                ),
-        );
+        let list = col()
+            .key(LIST)
+            .role("listbox")
+            .label("Commands for this chat")
+            .pin(Some(left), None, None, Some(bottom))
+            .w(width)
+            .padding(S6)
+            .radius(12.)
+            .fill(p.sheet)
+            .border(1., p.rule)
+            .border_layout()
+            .instant_changes()
+            .child(
+                line("COMMANDS FOR THIS CHAT", 10.5, SEMIBOLD, p.ink_3)
+                    .px(S10)
+                    .py(S4),
+            )
+            .child(
+                col()
+                    .key(ROWS)
+                    .w_full()
+                    .max_h(rows_height)
+                    .min_h(0.)
+                    .shrink()
+                    .scroll(ScrollSpec::default())
+                    .children(rows),
+            )
+            .child(
+                row()
+                    .gap(14.)
+                    .px(S10)
+                    .pt(S6)
+                    .pb(S2)
+                    .mt(4.)
+                    .border_sides([1., 0., 0., 0.], p.rule)
+                    .border_layout()
+                    .children(can_pick.then(|| hint("↑↓", "choose")))
+                    .children(can_pick.then(|| hint(alfonso_core::input::RETURN, "open")))
+                    .child(hint("Esc", "close")),
+            );
+        layer.push(if can_pick {
+            list.active_descendant(row_key(picked))
+        } else {
+            list
+        });
     }
     if *s.windows.get(which).composer_commands.previews.borrow() != shown {
         s.windows

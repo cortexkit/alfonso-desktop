@@ -1828,6 +1828,21 @@ fn one_more(rt: &mut Runtime<App>) {
     settle(rt, 3);
 }
 
+/// Without another try, a room the person has read stays bold in the list
+/// until something else happens in it.
+#[test]
+fn a_read_position_whose_answer_was_lost_goes_again_after_a_pause() {
+    let (mut rt, _) = room_window(Answer::Lost);
+    rt.update(|s, _| s.data.rooms.rows.get_mut(ROOM).unwrap().unread = Some(2));
+    rt.window_focus(true);
+    settle(&mut rt, 2);
+    let head = rt.state.data.rooms.rows[ROOM].head_seq;
+    assert_eq!(marks(&rt), [head], "the next try waits");
+    std::thread::sleep(std::time::Duration::from_millis(1010));
+    settle(&mut rt, 2);
+    assert_eq!(marks(&rt), [head, head]);
+}
+
 #[test]
 fn the_read_position_moves_while_the_newest_post_is_in_sight_in_the_active_window() {
     let (mut rt, pane) = room_window(Answer::Taken);

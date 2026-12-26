@@ -3,9 +3,11 @@
 //! says of a run outside it. `ck` does the update; the words here stand
 //! around what it says.
 
+use super::settings::updates::{Action, Row};
 pub use super::settings::updates::{RUNNING, SHOW};
 use crate::doctor::Completion;
 use crate::gate::Operation;
+use crate::phrases::capitalized;
 use crate::setup::state::{Part, SetupState};
 use crate::setup::upgrade::{
     CutOff, Ended, Finish, Last, Named, NeedsApproval, NoChange, Outcome, Planned, Preview,
@@ -14,7 +16,7 @@ use crate::setup::upgrade::{
 use crate::setup::{Line, PartState, Phase, PlanPart};
 
 use super::doctor::{CANT_START, NOT_FOUND, StartFailure};
-use super::setup::{part_in_progress, sentence_case, size};
+use super::setup::{part_in_progress, size};
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +50,8 @@ pub const EVERYTHING_CURRENT: &str = "Everything is up to date.";
 pub const FAILED: &str = "The update failed";
 pub const STOPPED_SHORT: &str = "The update stopped before it finished.";
 pub const UNSEEN: &str = "Alfonso couldn\u{2019}t see how the update ended";
+/// Under [`UNSEEN`] in the Updates page's row, whose button is Show.
+pub const LOOKS_AGAIN: &str = "It may still be running. Show looks again.";
 pub const UNSEEN_NOTE: &str =
     "Look at the Updates page again in a minute. It shows what is installed.";
 pub const VERIFY: &str = "Verify it\u{2019}s you to update";
@@ -332,13 +336,13 @@ impl Run {
     }
 
     /// The Updates page's line for the run: what it does, and which part of
-    /// how many it is at. None once the run is over.
+    /// how many it is at. None once the run is over or out of sight.
     pub fn outside_line(&self) -> Option<String> {
-        if self.over() {
+        if self.over() || self.out_of_sight() {
             return None;
         }
         if self.state.prompt.is_some() {
-            return Some("Waiting for you to confirm".into());
+            return Some("Waiting for you to verify it\u{2019}s you".into());
         }
         let counted = |doing: &str| {
             part_in_progress(&self.state).map_or_else(
@@ -356,6 +360,38 @@ impl Run {
             Some(Phase::Sharing | Phase::Other(_)) => "Updating".into(),
         })
     }
+}
+
+/// The Updates page's row for a run that didn't end well, or that the app
+/// can't see any more: the dialog's title, and what the dialog says of it.
+/// None while the run goes on in sight, and after a good end.
+pub fn end_row(run: &Run) -> Option<Row> {
+    let (title, detail) = match (run.plan_again(), page(&Plan::None, Some(run))) {
+        (Some(note), _) => (NOTHING_CHANGED, note),
+        (None, Page::Failed(why) | Page::CantPlan(why)) => (FAILED, why.to_owned()),
+        (None, Page::TooOld) => (FAILED, TOO_OLD.to_owned()),
+        (None, Page::Partly) => {
+            let failed = (run.end_rows().into_iter())
+                .find(|part| part.state == Some(PartState::Failed))
+                .and_then(|part| Some(format!("{} \u{b7} {}", part.plan.name, end_line(part)?)));
+            let stays = || run.stays().first().map(|part| part.sentence.clone());
+            (PARTLY, failed.or_else(stays).unwrap_or_default())
+        }
+        (None, Page::NothingChanged { up_to_date: false }) => {
+            let stays = run.stays().iter().map(|part| part.sentence.clone());
+            let lines: Vec<_> = unchanged_lines(run).into_iter().chain(stays).collect();
+            (NOTHING_CHANGED, lines.join(" "))
+        }
+        // The dialog's sentence for these sends the person to the very page
+        // that this row stands on.
+        (None, Page::Unseen | Page::OutOfSight) => (UNSEEN, LOOKS_AGAIN.to_owned()),
+        _ => return None,
+    };
+    Some(Row {
+        title: Some(title.into()),
+        detail,
+        action: Some((SHOW, Action::ShowUpdate)),
+    })
 }
 
 /// What the dialog shows now.
@@ -575,7 +611,7 @@ pub fn backup_line(plan: &Preview) -> String {
 /// What a part's row says once the run is over. None where `ck` never said
 /// how the part ended.
 pub fn end_line(part: &Part) -> Option<String> {
-    part.text.as_deref().map(sentence_case)
+    part.text.as_deref().map(capitalized)
 }
 
 /// The service's own sentences to show on a page that changed nothing:

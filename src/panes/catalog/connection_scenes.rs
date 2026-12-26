@@ -33,7 +33,94 @@ pub(crate) const SCENES: &[crate::Scene] = &[
             "someone.with.a.very.long.address.that.must.wrap@long-company-names.example",
         )
     }),
+    ("catalog-ask-for-access-on", |s| access(s, ACCESS_ON)),
+    ("catalog-ask-for-access-off", |s| access(s, ACCESS_OFF)),
+    ("catalog-ask-for-access-open", access_open),
+    ("catalog-ask-for-access-refused", access_refused),
+    ("catalog-ask-for-access-warm", |s| {
+        access_open(s);
+        s.pick_theme(alfonso_core::appearance::Theme::Warm);
+    }),
+    ("catalog-ask-for-access-long", |s| {
+        access_open(s);
+        let rows = &mut s.data.connections.overview.as_mut().unwrap().connections;
+        rows[0]
+            .needs_access
+            .as_mut()
+            .unwrap()
+            .scopes
+            .push("read-access-for-a-long-service-name".repeat(6));
+        for package in s
+            .data
+            .cloud_catalog
+            .packages
+            .iter_mut()
+            .flatten()
+            .filter(|row| row.name == CLOUDFLARE)
+        {
+            package.title = Some("CloudflareWithANameThatWillNotFitOnOneLine".repeat(3));
+        }
+        hold_rows(
+            s,
+            vec![account(
+                "oauth:mcp:mcp.example.test",
+                "Cloudflare",
+                &"a-very-long-sign-in-name".repeat(5),
+            )],
+        );
+    }),
 ];
+
+const CLOUDFLARE: &str = "@cortexkit/plugin-cloudflare";
+pub(super) const ACCESS_ON: &[u8] =
+    include_bytes!("../../../fixtures/plugin-more-access-v1.1/overview-nothing-open.json");
+pub(super) const ACCESS_OFF: &[u8] =
+    include_bytes!("../../../fixtures/plugin-more-access-v1.1/overview-switched-off.json");
+const ACCESS_OPEN: &[u8] =
+    include_bytes!("../../../fixtures/plugin-more-access-v1.1/overview-open-request.json");
+
+fn access(s: &mut App, overview: &[u8]) {
+    level(s, Savviness::Technical);
+    story(s, Chip::Plugins, Some(Pick::Package(CLOUDFLARE.into())));
+    s.data.connections.overview =
+        Some(alfonso_core::wire::connections::decode_overview(overview).unwrap());
+    installed_as_counted(s);
+    hold_rows(
+        s,
+        vec![account(
+            "oauth:mcp:mcp.example.test",
+            "Cloudflare",
+            "mcp.example.test",
+        )],
+    );
+}
+
+fn access_open(s: &mut App) {
+    use crate::panes::ask_dialog::more_access_scenes as cards;
+    access(s, ACCESS_OPEN);
+    let card = cards::card(s, &cards::cloudflare());
+    s.data
+        .approvals
+        .apply(alfonso_core::wire::consent::Update::All(vec![card]));
+    s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+}
+
+fn access_refused(s: &mut App) {
+    use alfonso_core::panes::catalog::ask_for_access::SignIn;
+    use alfonso_core::wire::connections::ask_for_access::SetError;
+    access(s, ACCESS_OFF);
+    let held = &mut s.data.connections;
+    let sign_in = SignIn::of(&held.overview.as_ref().unwrap().connections[0]);
+    held.access_preferences.sending(sign_in.clone());
+    held.access_preferences.settled(
+        &sign_in,
+        Err(SetError::Refused {
+            code: "not_found".into(),
+            message: "The sign-in was removed.".into(),
+        }),
+        None,
+    );
+}
 
 fn linear(s: &mut App, state: &str, long: bool) {
     level(s, Savviness::Technical);

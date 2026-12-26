@@ -19,7 +19,7 @@ fn span(days: u64, last: NaiveDate) -> Span {
 }
 
 fn explore(days: u64, last: NaiveDate) -> Shown<Analytics> {
-    let mut held = Shown::<Analytics>::default();
+    let mut held = Shown::new(Analytics::this_computer());
     held.apply_shortcut(Shortcut::Tab(Tab::Explore));
     held.set_span(span(days, last));
     held
@@ -175,6 +175,7 @@ fn only_leaving_in_every_window_counts_as_a_page_return() {
     let (mut rt, second) = two_windows();
     rt.update(|s, tx| {
         s.model.source = Source::Live;
+        *s.data.analytics = Analytics::this_computer();
         s.data.analytics.apply_shortcut(Shortcut::Tab(Tab::Explore));
         s.data
             .analytics

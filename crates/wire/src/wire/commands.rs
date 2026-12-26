@@ -2,6 +2,7 @@
 
 pub mod magic_context;
 
+use crate::phrases::capitalized;
 use std::time::{Duration, Instant};
 
 pub use cortexkit_role_user_commands::{
@@ -50,27 +51,29 @@ impl Failure {
         }
     }
 
-    pub fn try_again(&self) -> bool {
-        matches!(
-            self.code(),
-            Some("command_unavailable" | "command_outcome_unknown" | "unavailable")
-        ) || matches!(
-            self,
-            Self::Call {
-                outcome_unknown: true,
-                ..
-            }
-        )
+    /// Whether a run that ended this way may have run all the same: it was
+    /// sent, and no answer to it came back.
+    pub fn outcome_unknown(&self) -> bool {
+        self.code() == Some("command_outcome_unknown")
+            || matches!(
+                self,
+                Self::Call {
+                    outcome_unknown: true,
+                    ..
+                }
+            )
+    }
+
+    /// Whether it leaves open what became of an earlier try of the same
+    /// request: this one wasn't answered, or never reached its command.
+    fn leaves_open(&self) -> bool {
+        self.outcome_unknown()
+            || matches!(self, Self::Call { .. })
+            || matches!(self.code(), Some("command_unavailable" | "unavailable"))
     }
 
     pub fn words(&self) -> &'static str {
-        if matches!(
-            self,
-            Self::Call {
-                outcome_unknown: true,
-                ..
-            }
-        ) {
+        if self.outcome_unknown() {
             refusal_words("command_outcome_unknown")
         } else {
             refusal_words(self.code().unwrap_or(""))
@@ -390,12 +393,7 @@ pub fn module_name(module: &str) -> String {
     module
         .split(['-', '_'])
         .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut letters = word.chars();
-            letters.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(letters).collect()
-            })
-        })
+        .map(capitalized)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -481,6 +479,8 @@ pub enum AttemptState {
     Answered(RunReply),
     Refused {
         failure: Failure,
+        /// The run may have happened, so only this very request, under its
+        /// own id, may be sent again.
         try_again: bool,
     },
     Stale,
@@ -494,6 +494,10 @@ pub enum AttemptState {
 pub struct Attempt {
     pub request: AppRunRequest,
     pub state: AttemptState,
+    /// Whether an answer to it was ever lost. From then on it keeps its id
+    /// until it is answered: `command_unavailable` and `unavailable` prove
+    /// that nothing ran, but only of the try they answer.
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -862,6 +866,7 @@ impl Commands {
             self.attempts.push(Attempt {
                 request: request.clone(),
                 state: AttemptState::Waiting,
+                lost: false,
             });
         }
     }
@@ -903,10 +908,23 @@ impl Commands {
         } else {
             match result {
                 Ok(reply) => AttemptState::Answered(reply),
-                Err(failure) => AttemptState::Refused {
-                    try_again: failure.try_again(),
-                    failure,
-                },
+                Err(failure) => {
+                    attempt.lost |= failure.outcome_unknown();
+                    let try_again = attempt.lost && failure.leaves_open();
+                    AttemptState::Refused {
+                        failure: if try_again && !failure.outcome_unknown() {
+                            // What this try says about itself doesn't hold
+                            // for the one that was lost.
+                            Failure::Call {
+                                message: format!("lost before, and now: {failure:?}"),
+                                outcome_unknown: true,
+                            }
+                        } else {
+                            failure
+                        },
+                        try_again,
+                    }
+                }
             }
         };
         (stale || not_ready).then(|| attempt.request.subject.clone())
@@ -1587,8 +1605,6 @@ mod tests {
     fn try_again_preserves_the_complete_body_and_request_id() {
         for failure in [
             refused("command_outcome_unknown"),
-            refused("unavailable"),
-            refused("command_unavailable"),
             Failure::from_call(subc_client_rs::CallError::OutcomeUnknown("lost".into())),
         ] {
             let (mut all, params, _) = ready();
@@ -1609,6 +1625,48 @@ mod tests {
                 matches!(all.attempt(&run.request_id).unwrap().state, AttemptState::Answered(ref r) if r.outcome == "scheduled")
             );
             assert!(all.try_again_request(&run.request_id).is_none());
+        }
+    }
+
+    /// Both codes prove that nothing ran, so the next press is a new
+    /// request. After an answer was lost they prove it of the repeat alone:
+    /// the first try keeps its id until it is answered.
+    #[test]
+    fn a_run_that_never_ran_starts_anew_unless_an_answer_to_it_was_lost() {
+        for code in ["command_unavailable", "unavailable"] {
+            let (mut all, params, _) = ready();
+            let first = all.run_request(&params).unwrap();
+            all.begin_run(&first);
+            all.apply_run(&first.request_id, Err(refused(code)));
+            assert!(all.try_again_request(&first.request_id).is_none());
+            let second = all.run_request(&params).unwrap();
+            assert_ne!(first.request_id, second.request_id, "{code}");
+
+            all.begin_run(&second);
+            all.apply_run(&second.request_id, Err(refused("command_outcome_unknown")));
+            let not_sent = Failure::Call {
+                message: "no link".into(),
+                outcome_unknown: false,
+            };
+            for failure in [refused(code), not_sent] {
+                let again = all.try_again_request(&second.request_id).unwrap();
+                all.begin_run(&again);
+                all.apply_run(&second.request_id, Err(failure));
+                assert!(all.run_request(&params).is_none());
+                let AttemptState::Refused { failure, try_again } =
+                    &all.attempt(&second.request_id).unwrap().state
+                else {
+                    panic!("still open")
+                };
+                assert!(try_again);
+                assert!(failure.words().starts_with("No answer came back"));
+            }
+            let again = all.try_again_request(&second.request_id).unwrap();
+            assert_eq!(again, second);
+            all.begin_run(&again);
+            all.apply_run(&second.request_id, Err(refused("invalid_params")));
+            assert!(all.try_again_request(&second.request_id).is_none());
+            assert!(all.run_request(&params).is_some(), "it was answered");
         }
     }
 
@@ -1706,7 +1764,7 @@ mod tests {
         ] {
             let failure: Failure = decode::<Preview>(&serde_json::to_vec(&json!({"code": code, "message": "no", "detail": {"moduleCode": "future_module_code"}, "future": true})).unwrap()).unwrap_err();
             assert_eq!(failure.code(), Some(code));
-            assert!(!failure.try_again());
+            assert!(!failure.outcome_unknown() && !failure.leaves_open());
             let Failure::Refused(body) = failure else {
                 panic!("not a refusal")
             };

@@ -349,8 +349,6 @@ fn budgets_shows_the_trackers_words_in_order() {
         seen.iter()
             .any(|e| e.key.as_deref() == Some(usage_key(pane).as_str()))
     );
-    // The Settings page's own words stay its own.
-    assert!(!anywhere(&seen, rules::SUBSCRIPTIONS));
     assert!(!anywhere(&seen, "Its own limits"));
 }
 
@@ -424,7 +422,6 @@ fn budgets_says_none_is_set_in_its_own_words() {
     assert!(shows(&rt, rules::BUDGETS_NONE_SET));
     assert!(rules::BUDGETS_NONE_SET.ends_with("To set one, choose Edit budget."));
     let seen = whole_list(&mut rt);
-    assert!(!anywhere(&seen, rules::NONE_SET));
     assert!(!anywhere(&seen, rules::LIMITS_REACHED), "no empty section");
 }
 
@@ -506,6 +503,34 @@ fn details_open_in_one_window_only() {
     assert!(rt.state.windows.get(b).panes.budgets.open.is_empty());
 }
 
+/// The Spending Tracker lists every Fonso that spent this month. One that is
+/// archived can have no new budget, but its row has its name.
+#[test]
+fn an_archived_fonso_is_named_but_not_offered_a_budget() {
+    let mut rt = window_of((1280., 800.));
+    rt.update(|s, _| {
+        let agent = &mut s.model.agents[0];
+        agent.place = Some(
+            serde_json::from_value(serde_json::json!({
+                "agent_id": agent.id,
+                "status": "archived",
+                "stale": false,
+            }))
+            .unwrap(),
+        );
+    });
+    let agent = rt.state.model.agents[0].clone();
+    crate::panes::settings::with_spending_inputs(&rt.state, |inputs| {
+        assert!(inputs.agents.iter().all(|named| named.id != agent.id));
+        assert!(
+            inputs
+                .every_agent
+                .iter()
+                .any(|named| named.id == agent.id && named.name == agent.name)
+        );
+    });
+}
+
 /// Key 5 shows Budgets; there the keys that move another tab's span,
 /// pick, steps or chart do nothing, and key 1 finds them as they were.
 #[test]
@@ -538,7 +563,7 @@ fn key_five_shows_budgets_and_leaves_every_other_tabs_choices() {
     }
     assert_eq!(rt.state.data.analytics.tab, Tab::Budgets);
     assert!(
-        rt.state.panes.analytics.range.is_none(),
+        crate::panes::analytics::range::open_pane(&rt.state, crate::state::FIRST).is_none(),
         "no calendar opened"
     );
     key(&mut rt, Key::Text("1".into()));

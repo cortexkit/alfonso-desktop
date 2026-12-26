@@ -175,28 +175,38 @@ fn an_alfonso_whose_home_isnt_known_yet_is_in_the_way() {
     assert_eq!((lived_in(s, A), lived_in(s, HERE)), (false, false));
 }
 
-/// A chat the app holds a copy of counts, though no list names it.
+/// A chat the app holds or shows counts, though no list of sessions names it.
 #[test]
-fn a_held_copy_of_another_session_with_those_steps_is_in_the_way() {
+fn another_held_session_with_those_steps_is_in_the_way() {
+    use alfonso_chat::list::sample::Sample;
+
     let (mut rig, _) = rig(at_home("broca", Some("home")));
     let shown = ShownChat {
         row: crate::source::quick_sessions::tests::row_key(A, "qs_a"),
         chat: chat(A, RUNNER, "opencode2", SESSION),
     };
+    let page = serde_json::json!({"messages": []});
     let mut in_the_way = |other: Option<QuickChatKey>| {
         rig.rt.update(|s, _| {
-            let store = &mut s.data.quick_sessions.chats.transcripts;
-            *store = alfonso_core::wire::quick_chat::QuickTranscripts::default();
+            crate::shown::ShownBy::quiet(&mut s.data.chat_lists).forget_all();
             for held in other.into_iter().chain([shown.chat.clone()]) {
-                store.acquire(&held, false);
+                s.data
+                    .hold_chat_list(&held.listed(), &Sample::of_page(&page));
             }
         });
         known_elsewhere(&rig.rt.state, &shown)
     };
-    assert!(!in_the_way(None), "its own copy");
+    assert!(!in_the_way(None), "its own list");
     assert!(in_the_way(Some(chat(A, RUNNER, "opencode", SESSION))));
-    assert!(in_the_way(Some(chat(A, "broca", "opencode2", SESSION))));
     assert!(!in_the_way(Some(chat(A, RUNNER, "opencode", "another"))));
     assert!(!in_the_way(Some(chat(A, RUNNER, "pi", SESSION))));
     assert!(!in_the_way(Some(chat(B, RUNNER, "opencode2", SESSION))));
+    // Another program's session has the same name for its list. A window that shows
+    // it tells the two apart.
+    rig.rt.update(|s, _| {
+        let same = chat(A, "broca", "opencode2", SESSION);
+        assert_eq!(same.listed(), shown.chat.listed());
+        s.data.quick_sessions.chats.show_for_test(&same);
+    });
+    assert!(known_elsewhere(&rig.rt.state, &shown));
 }

@@ -11,6 +11,10 @@
 //! a new workspace's next step is always that project. Nothing is
 //! made before the press on Hire; that one press then makes the workspace
 //! or project and, once it is made, the hire.
+//!
+//! Prefrontal hires only into a workspace. So for a listed project that
+//! belongs to none, the steps ask which one it should go into, and the press
+//! on Hire moves it there before the hire.
 
 use crate::commands::{Lead, Row, Section, filter};
 use crate::gate::Operation;
@@ -18,7 +22,7 @@ use crate::wire::Op;
 use crate::wire::agent_details::PersonaChoices;
 use crate::wire::fleet::Fleet;
 use crate::wire::projects::{
-    ApprovalState, Failure, Listing, NewProject, NewWorkspace, Pending, Workspace,
+    ApprovalState, Failure, Listing, NewProject, NewWorkspace, Pending, Workspace, Write,
 };
 
 use super::{details_dialog::Reading, hire::Form, projects as places};
@@ -34,6 +38,12 @@ pub struct Personas {
 }
 
 impl Personas {
+    pub fn resume_read(&mut self) {
+        if self.read == Reading::InFlight {
+            self.read = Reading::Queued;
+        }
+    }
+
     pub fn due(&self, in_hire: bool) -> bool {
         self.read == Reading::Queued || (in_hire && self.read == Reading::Failed && !self.retried)
     }
@@ -96,6 +106,29 @@ pub const UNREAD: &str = "The workspaces can't be read right now.";
 /// a workspace or project before the hire ([`operation`]).
 pub const KIND: &str = "alfonso.new";
 
+// Keep the question out of the shipped app until its wording and layout are approved.
+const OFFERED: bool = false;
+
+/// Whether a hire into a project that belongs to no workspace asks for one
+/// first. Prefrontal hires only into a workspace, so without the question
+/// such a hire is refused once its whole form is filled in.
+pub fn asks_for_workspace() -> bool {
+    OFFERED || cfg!(any(test, feature = "test-support"))
+}
+
+/// The name of project `id` when a hire into it needs a workspace picked
+/// first: the registry lists it in none. None for any other project, and
+/// while the registry didn't list the workspaces there are to pick from.
+pub fn unplaced<'a>(list: &'a Listing, id: &str) -> Option<&'a str> {
+    list.workspaces.as_ref()?;
+    let project = list.project(id)?;
+    project
+        .workspace_id
+        .as_deref()
+        .is_none_or(str::is_empty)
+        .then_some(project.name.as_str())
+}
+
 /// The workspace the new Alfonso goes into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Space {
@@ -135,6 +168,9 @@ impl Space {
 pub enum Spot {
     /// A project the registry lists.
     Project { id: String, name: String },
+    /// A project the registry lists in no workspace, which the press on Hire
+    /// moves into the workspace picked for it.
+    Unplaced { id: String, name: String },
     /// A project the press on Hire makes: from the folder the picker gave,
     /// named after the folder, or with no folder (`None`), by the name
     /// typed.
@@ -151,7 +187,7 @@ impl Spot {
     /// for a workspace head, which is over the workspace's projects.
     pub fn crumb(&self) -> Option<String> {
         match self {
-            Self::Project { name, .. } => Some(name.clone()),
+            Self::Project { name, .. } | Self::Unplaced { name, .. } => Some(name.clone()),
             Self::NewProject { name, .. } => Some(marked_new(name)),
             Self::WorkspaceHead => None,
         }
@@ -171,6 +207,9 @@ pub enum Step {
     /// Pick a project of the workspace, make one from a folder, or hire
     /// the workspace's head.
     Project(Space),
+    /// Pick or make the workspace that this listed project, which belongs to
+    /// none, goes into.
+    WorkspaceFor { id: String, name: String },
     /// The hire form, filled for the place picked.
     Hire(Space, Spot),
 }
@@ -367,6 +406,18 @@ pub fn leads(workspace: &str) -> String {
     format!("Leads every project in {workspace}, reports to you")
 }
 
+/// The question over the workspaces a project that belongs to none can go
+/// into.
+pub fn which_workspace(project: &str) -> String {
+    format!("Which workspace should {project} go into?")
+}
+
+/// What a new workspace's row says when a project that is already there goes
+/// into it.
+pub fn made_with(project: &str) -> String {
+    format!("Its first project is {project}")
+}
+
 pub fn create_workspace(name: &str) -> String {
     format!("Create workspace \u{201c}{name}\u{201d}")
 }
@@ -376,14 +427,17 @@ pub fn create_project(name: &str) -> String {
 }
 
 /// The rows of the list step `step` shows, for what is typed: those whose
-/// words match, in their sections. While the workspace step has a name
-/// typed that no workspace has, its last row makes one by that name.
+/// words match, in their sections. While a step that lists the workspaces has
+/// a name typed that no workspace has, its last row makes one by that name.
+/// The question for a project that belongs to none lists the same workspaces
+/// but "No workspace", where the project is already.
 pub fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick>>> {
     let name = typed.trim();
     let sections = match (step, choices) {
-        (Step::Workspace, Choices::Workspaces(listed)) => {
+        (Step::Workspace | Step::WorkspaceFor { .. }, Choices::Workspaces(listed)) => {
             let mut rows: Vec<Row<Pick>> = listed
                 .iter()
+                .filter(|space| *step == Step::Workspace || space.id.is_some())
                 .map(|space| {
                     Row::new(
                         space.name.clone(),
@@ -456,7 +510,12 @@ pub fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick
     .into_iter()
     .map(|section| section.with_entries(|row: &Row<Pick>| row.clone()))
     .collect();
-    if let (Step::Workspace, Choices::Workspaces(listed)) = (step, choices)
+    let next = match step {
+        Step::Workspace => Some(FIRST_PROJECT.to_owned()),
+        Step::WorkspaceFor { name, .. } => Some(made_with(name)),
+        _ => None,
+    };
+    if let (Some(next), Choices::Workspaces(listed)) = (next, choices)
         && !name.is_empty()
         && !listed
             .iter()
@@ -467,7 +526,7 @@ pub fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick
             Lead::Blank,
             Pick::Space(Space::New { name: name.into() }),
         )
-        .detail(FIRST_PROJECT);
+        .detail(next);
         match matching.first_mut() {
             Some(section) => section.entries.push(create),
             None => matching.push(Section::untitled(vec![create])),
@@ -527,9 +586,10 @@ pub enum Back {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flow {
     step: Step,
-    /// What was typed in the command list, at the workspace step and at the
-    /// project step, kept while a later step shows.
-    typed: [String; 3],
+    /// What was typed in the command list, at the workspace step, at the
+    /// project step and at the question of which workspace a project goes
+    /// into, kept while a later step shows.
+    typed: [String; 4],
     /// How many times the step changed: each step's content takes a new
     /// name from it, so its entrance plays afresh.
     changes: u64,
@@ -543,9 +603,23 @@ impl Flow {
     pub fn new(typed: &str) -> Self {
         Self {
             step: Step::Workspace,
-            typed: [typed.into(), String::new(), String::new()],
+            typed: [typed.into(), String::new(), String::new(), String::new()],
             changes: 1,
             went_back: false,
+        }
+    }
+
+    /// The question of which workspace project `id`, called `name`, goes
+    /// into, with the steps before it answered. Going back shows them, each
+    /// with nothing typed.
+    pub fn asking_workspace(id: &str, name: &str) -> Self {
+        Self {
+            step: Step::WorkspaceFor {
+                id: id.into(),
+                name: name.into(),
+            },
+            changes: 1,
+            ..Self::default()
         }
     }
 
@@ -577,6 +651,7 @@ impl Flow {
         match &self.step {
             Step::Workspace => {}
             Step::Project(space) => crumbs.push(space.crumb()),
+            Step::WorkspaceFor { name, .. } => crumbs.push(name.clone()),
             Step::Hire(space, spot) => {
                 crumbs.push(space.crumb());
                 crumbs.extend(spot.crumb());
@@ -588,8 +663,17 @@ impl Flow {
     /// What the search asks for at a list step.
     pub fn placeholder(&self) -> &'static str {
         match self.step {
-            Step::Workspace => PICK_WORKSPACE,
+            Step::Workspace | Step::WorkspaceFor { .. } => PICK_WORKSPACE,
             _ => PICK_PROJECT,
+        }
+    }
+
+    /// The question a list step stands under, where its rows alone don't say
+    /// what they are picked for.
+    pub fn question(&self) -> Option<String> {
+        match &self.step {
+            Step::WorkspaceFor { name, .. } => Some(which_workspace(name)),
+            _ => None,
         }
     }
 
@@ -603,6 +687,32 @@ impl Flow {
         }
     }
 
+    /// Goes on from the projects in no workspace to the question of which one
+    /// project `id`, called `name`, goes into, keeping `typed` for coming
+    /// back.
+    pub fn enter_workspace_for(&mut self, id: String, name: String, typed: &str) {
+        if self.step == Step::Project(Space::Unassigned) {
+            self.typed[2] = typed.into();
+            self.typed[3].clear();
+            self.go(Step::WorkspaceFor { id, name }, false);
+        }
+    }
+
+    /// Goes on from that question to the hire form, with `space` picked for
+    /// the project, keeping `typed` for coming back.
+    pub fn enter_hire_into(&mut self, space: Space, typed: &str) {
+        if let Step::WorkspaceFor { id, name } = &self.step
+            && space != Space::Unassigned
+        {
+            let spot = Spot::Unplaced {
+                id: id.clone(),
+                name: name.clone(),
+            };
+            self.typed[3] = typed.into();
+            self.go(Step::Hire(space, spot), false);
+        }
+    }
+
     /// Goes on from the project step to the hire form for `spot`, keeping
     /// `typed` for coming back.
     pub fn enter_hire(&mut self, spot: Spot, typed: &str) {
@@ -613,8 +723,9 @@ impl Flow {
         }
     }
 
-    /// The press on Hire made the new workspace and project: they are
-    /// listed ones from now on, by the ids they were made under.
+    /// The press on Hire made the new workspace and project, or moved the
+    /// project into its workspace: they are listed ones from now on, by the
+    /// ids they were made under.
     pub fn made(&mut self, workspace: Option<&str>, project: &str) {
         if let Step::Hire(space, spot) = &mut self.step {
             if let (Space::New { name }, Some(id)) = (&*space, workspace) {
@@ -623,7 +734,7 @@ impl Flow {
                     name: name.clone(),
                 };
             }
-            if let Spot::NewProject { name, .. } = &*spot {
+            if let Spot::NewProject { name, .. } | Spot::Unplaced { name, .. } = &*spot {
                 *spot = Spot::Project {
                     id: project.into(),
                     name: name.clone(),
@@ -632,17 +743,25 @@ impl Flow {
         }
     }
 
-    /// Goes back one step: from the hire form to the project step, from
-    /// there to the workspace step, and from there to the command list.
+    /// Goes back one step: from the hire form to the project step, or to the
+    /// question of which workspace the project goes into, from there to the
+    /// projects in none, from the project step to the workspace step, and
+    /// from there to the command list.
     pub fn back(&mut self) -> Back {
         let back = match &self.step {
             Step::Workspace => return Back::ToList(self.typed[0].clone()),
             Step::Project(_) => Step::Workspace,
+            Step::WorkspaceFor { .. } => Step::Project(Space::Unassigned),
+            Step::Hire(_, Spot::Unplaced { id, name }) => Step::WorkspaceFor {
+                id: id.clone(),
+                name: name.clone(),
+            },
             Step::Hire(space, _) => Step::Project(space.clone()),
         };
         self.go(back, true);
         Back::ToStep(match self.step {
             Step::Workspace => self.typed[1].clone(),
+            Step::WorkspaceFor { .. } => self.typed[3].clone(),
             _ => self.typed[2].clone(),
         })
     }
@@ -654,8 +773,8 @@ impl Flow {
     }
 
     /// What Esc does with `typed` in the search: it empties a search first,
-    /// then goes back a step. In the hire form it goes back to the project
-    /// step, where the form's words wait for the person's return.
+    /// then goes back a step. In the hire form it goes back to the step
+    /// before, where the form's words wait for the person's return.
     pub fn escape(&self, typed: &str) -> Escape {
         match self.step {
             Step::Hire(..) => Escape::Back,
@@ -689,12 +808,14 @@ pub struct NewIds {
 }
 
 /// The ids for what `space` and `spot` make, free in `list`; none when
-/// they make nothing, or while the registry hasn't listed what holds ids.
+/// they make nothing, or while the registry hasn't listed what holds ids. A
+/// project that is only moved keeps the id it has.
 pub fn new_ids(list: &Listing, space: &Space, spot: &Spot, fallback: &str) -> Option<NewIds> {
-    let Spot::NewProject { name, .. } = spot else {
-        return None;
+    let project = match spot {
+        Spot::NewProject { name, .. } => places::new_project_id(list, name, fallback)?,
+        Spot::Unplaced { id, .. } => id.clone(),
+        Spot::Project { .. } | Spot::WorkspaceHead => return None,
     };
-    let project = places::new_project_id(list, name, fallback)?;
     let workspace = match space {
         Space::Listed { .. } => None,
         Space::New { name } => Some(places::new_workspace_id(list, name, fallback)?),
@@ -703,18 +824,38 @@ pub fn new_ids(list: &Listing, space: &Space, spot: &Spot, fallback: &str) -> Op
     Some(NewIds { project, workspace })
 }
 
-/// The request keys of the writes that make the place, one for each.
+/// The request keys of the writes that make the place, one for each: the
+/// project's registration, and its move into a workspace.
 pub struct Keys<'a> {
     pub project: &'a str,
     pub workspace: &'a str,
 }
 
 /// The writes that make the place the hire goes into, in the order they
-/// go: the project from its folder, then the new workspace it makes. None
-/// when the hire goes into a place that is already made.
+/// go: the project from its folder, then the new workspace it makes; for a
+/// project in no workspace only its move into the one picked, which makes a
+/// new workspace. None when the hire goes into a place that is already made.
 pub fn place_writes(space: &Space, spot: &Spot, ids: &NewIds, keys: Keys<'_>) -> Option<Pending> {
-    let Spot::NewProject { name, folder } = spot else {
-        return None;
+    let (name, folder) = match spot {
+        Spot::NewProject { name, folder } => (name, folder),
+        Spot::Unplaced { id, .. } => {
+            return match (space, ids.workspace.as_deref()) {
+                (Space::Listed { id: workspace, .. }, _) => {
+                    Write::assign(id, workspace, Some(keys.workspace)).map(Pending::one)
+                }
+                (Space::New { name }, Some(workspace)) => Some(Pending::new_workspace_for(
+                    id,
+                    NewWorkspace {
+                        id: workspace,
+                        name,
+                        key: keys.workspace,
+                        folder: None,
+                    },
+                )),
+                (Space::New { .. }, None) | (Space::Unassigned, _) => None,
+            };
+        }
+        Spot::Project { .. } | Spot::WorkspaceHead => return None,
     };
     let project = NewProject {
         id: &ids.project,
@@ -752,10 +893,18 @@ pub fn operation(place: Option<&Pending>, hire: Operation) -> Operation {
 }
 
 /// The steps the hire's page lists before the hire's own, done once the
-/// place is made: making the project, and the new workspace with it.
+/// place is made: making the project, and the new workspace with it, or
+/// moving a project that belongs to no workspace.
 pub fn place_steps(space: &Space, spot: &Spot) -> Vec<String> {
-    let Spot::NewProject { name, .. } = spot else {
-        return Vec::new();
+    let name = match (spot, space) {
+        (Spot::NewProject { name, .. }, _) => name,
+        (Spot::Unplaced { .. }, Space::New { name }) => {
+            return vec![format!("Make workspace {name}")];
+        }
+        (Spot::Unplaced { name, .. }, _) => {
+            return vec![format!("Move {name} to {}", space.name())];
+        }
+        (Spot::Project { .. } | Spot::WorkspaceHead, _) => return Vec::new(),
     };
     let mut steps = vec![format!("Add project {name}")];
     if let Space::New { name } = space {
@@ -773,7 +922,8 @@ pub fn place_refused(pending: &Pending, failure: &Failure, space: &Space, spot: 
 
 /// [`place_refused`] with `words` for the refusal, where the app words it
 /// with names it holds, as for a project with no folder
-/// ([`places::no_folder::refusal`]).
+/// ([`places::no_folder::refusal`]) or a move that a Fonso's name keeps from
+/// happening ([`places::move_refused`]).
 pub fn place_refused_in(
     pending: &Pending,
     failure: &Failure,
@@ -782,12 +932,22 @@ pub fn place_refused_in(
     spot: &Spot,
 ) -> String {
     let project = match spot {
-        Spot::NewProject { name, .. } | Spot::Project { name, .. } => name.as_str(),
+        Spot::NewProject { name, .. }
+        | Spot::Project { name, .. }
+        | Spot::Unplaced { name, .. } => name.as_str(),
         Spot::WorkspaceHead => space.name(),
     };
     let workspace = space.name();
     let unanswered = *failure == Failure::Unanswered;
     let what = match (pending.next_op(), unanswered) {
+        _ if matches!(spot, Spot::Unplaced { .. }) => match (space, unanswered) {
+            (Space::New { .. }, false) => format!("Workspace {workspace} wasn't created."),
+            (Space::New { .. }, true) => {
+                format!("No answer came about making workspace {workspace}.")
+            }
+            (_, false) => format!("{project} wasn't moved to {workspace}."),
+            (_, true) => format!("No answer came about moving {project} to {workspace}."),
+        },
         (Some(Op::ProjectAssignWorkspace), false) => {
             format!("{project} was added, but workspace {workspace} wasn't created.")
         }

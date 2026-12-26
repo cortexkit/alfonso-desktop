@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
-use super::super::launch::{Launch, Refusal};
+use super::super::launch::{Launch, Refusal, Served};
 use super::super::no_model::{self, Act, NoModel};
 use super::super::programs::{Missing, Stands, became_ready, kept_out_words};
 use super::super::review;
@@ -20,7 +20,7 @@ const GARDEN: &str = "/home/ada/Work/garden";
 const SHOP: &str = "/home/ada/Work/shop";
 const NOTES: &str = "/home/ada/Work/old-notes";
 
-fn walk_scan() -> Scan {
+pub(super) fn walk_scan() -> Scan {
     Scan {
         chats: vec![
             chat("opencode2", "Before the move", NOTES, HOUR),
@@ -32,7 +32,7 @@ fn walk_scan() -> Scan {
     }
 }
 
-fn nothing_known() -> Known {
+pub(super) fn nothing_known() -> Known {
     Known {
         home: Some("/home/ada".into()),
         ..Known::default()
@@ -40,7 +40,7 @@ fn nothing_known() -> Known {
 }
 
 /// The three pages with every name filled and no workspace picked.
-fn pages(groups: &[chats::Group], scan: &Scan) -> Setup {
+pub(super) fn pages(groups: &[chats::Group], scan: &Scan) -> Setup {
     let mut picks = Picks::default();
     picks.seed(scan);
     let mut setup = Setup::default();
@@ -96,7 +96,7 @@ fn shop_with(
 
 #[test]
 fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
-    let empty = list(ModelList::Read(Vec::new()));
+    let empty = list(ModelList::EMPTY);
     let failed = list(ModelList::Failed("Routing isn't running right now.".into()));
     let install = Some(("Install OpenCode 2".to_owned(), Act::Install(OPENCODE)));
     let later = "Its models show once OpenCode 2 is installed.";
@@ -154,9 +154,12 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
         (
             "status-opencode-ready",
             &empty,
-            "No model is offered for OpenCode 2 yet. Sign in to a service or add a key.",
-            Some(("Open Sign-ins & keys".to_owned(), Act::SignIns)),
-            "No model is offered for OpenCode 2 yet.",
+            "No sign-in or key here works with OpenCode 2. Add one, or sign in again.",
+            Some((
+                "Open Sign-ins & keys".to_owned(),
+                Act::Open(crate::panes::empty_models::Open::SignIns),
+            )),
+            "No sign-in or key here works with OpenCode 2. Add one, or sign in again.",
             Some("No model for Till yet."),
         ),
         (
@@ -209,6 +212,28 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
     // Review installs it first.
     let missing = Programs::shown(rows("status-opencode-missing"));
     assert_eq!(shop(&models(), &missing), (Vec::new(), None));
+}
+
+#[test]
+fn empty_model_reasons_take_precedence_over_the_import_startup_guess() {
+    use crate::panes::empty_models;
+    let ready = Programs::shown(rows("status-opencode-ready"));
+    for (choices, open) in empty_models::examples() {
+        let reason = choices.empty_reason;
+        let models = list(ModelList::read(choices, false));
+        let (shown, _) = shop_with(&models, &ready, &BTreeSet::from(["opencode2"]));
+        let expected = empty_models::notice(
+            "OpenCode 2",
+            reason.unwrap_or(crate::wire::head_model::EmptyReason::ListPending),
+            None,
+        );
+        assert_eq!(shown[0].words, expected.words);
+        assert_eq!(
+            shown[0].act.as_ref().map(|(_, act)| act),
+            reason.and(open).map(Act::Open).as_ref()
+        );
+        assert_eq!(shown[1].act, None);
+    }
 }
 
 #[test]
@@ -343,7 +368,7 @@ fn the_next_page_starts_with_an_existing_workspace_too() {
     );
 }
 
-fn registry() -> Registry {
+pub(super) fn registry() -> Registry {
     serde_json::from_value(json!({"workspaces": [], "projects": []})).unwrap()
 }
 
@@ -353,43 +378,46 @@ fn send(
     launch: &mut Launch,
     answer: impl Fn(&str) -> Result<(), CallError>,
 ) -> Result<(), Refusal> {
-    use std::task::{Context, Poll, Waker};
-    let names = launch.projects.clone();
-    for write in launch.writes_mut() {
-        let sent = {
-            let mut sent = std::pin::pin!(write.send_with(|request| {
-                let body: Value = serde_json::from_slice(&request.body()).unwrap();
-                let params = &body["params"];
-                let reply = answer(params["projectId"].as_str().unwrap()).map(|()| {
-                    let reply = match request.op() {
-                        Op::ProjectRegister => json!({
-                            "projectId": params["projectId"], "name": params["name"],
-                            "roots": params["roots"], "folderApprovals": null,
-                            "generation": 2, "noop": false,
-                        }),
-                        _ => json!({
-                            "projectId": params["projectId"],
-                            "workspaceId": params["workspaceId"],
-                            "generation": 3, "noop": false,
-                        }),
-                    };
-                    json!({"result": reply}).to_string().into_bytes()
-                });
-                std::future::ready(reply.map_err(CheckedCall))
-            }));
-            match sent.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-                Poll::Ready(sent) => sent,
-                Poll::Pending => unreachable!(),
-            }
-        };
-        if let Err(stop) = sent {
-            return Err(Refusal::of_write(write, &stop, &names));
-        }
-    }
-    Ok(())
+    register(launch, |op, params| {
+        answer(params["projectId"].as_str().unwrap()).map(|()| one_reply(op, params))
+    })
 }
 
-fn refused(code: &str, detail: Value) -> CallError {
+/// What the registry answers to one project's own change.
+pub(super) fn one_reply(op: Op, params: &Value) -> Value {
+    match op {
+        Op::ProjectRegister => json!({
+            "projectId": params["projectId"], "name": params["name"],
+            "roots": params["roots"], "folderApprovals": null,
+            "generation": 2, "noop": false,
+        }),
+        _ => json!({
+            "projectId": params["projectId"],
+            "workspaceId": params["workspaceId"],
+            "generation": 3, "noop": false,
+        }),
+    }
+}
+
+/// Sends the registry's changes of `launch` with the results `answer` gives.
+pub(super) fn register(
+    launch: &mut Launch,
+    answer: impl Fn(Op, &Value) -> Result<Value, CallError>,
+) -> Result<(), Refusal> {
+    use std::task::{Context, Poll, Waker};
+    let mut sent = std::pin::pin!(launch.register(|request| {
+        let body: Value = serde_json::from_slice(&request.body()).unwrap();
+        let reply = answer(request.op(), &body["params"])
+            .map(|reply| json!({"result": reply}).to_string().into_bytes());
+        std::future::ready(reply.map_err(CheckedCall))
+    }));
+    match sent.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(sent) => sent,
+        Poll::Pending => unreachable!(),
+    }
+}
+
+pub(super) fn refused(code: &str, detail: Value) -> CallError {
     CallError::Module(
         serde_json::from_value(json!({
             "code": code, "message": "not worded for people", "detail": detail,
@@ -399,7 +427,7 @@ fn refused(code: &str, detail: Value) -> CallError {
 }
 
 /// The three projects, all in the new workspace Home.
-fn in_home(groups: &[chats::Group], scan: &Scan) -> Setup {
+pub(super) fn in_home(groups: &[chats::Group], scan: &Scan) -> Setup {
     let mut setup = pages(groups, scan);
     name_new(&mut setup, 0, "Home");
     setup.start_with_the_last(1, groups);
@@ -419,6 +447,7 @@ fn review_of(setup: &Setup, groups: &[chats::Group], before: Option<&Launch>) ->
             format!("k{n}")
         },
         before,
+        Served::default(),
     )
     .unwrap()
 }
@@ -439,11 +468,6 @@ fn an_import_that_stops_says_where_and_why_and_goes_on_with_the_rest() {
             .all(|card| card.sub == "Home workspace \u{b7} new project"),
         "{cards:?}"
     );
-    assert_eq!(
-        review::checks_words(&setup, None).as_deref(),
-        Some("Your computer asks 3 times to verify it’s you, once for each new project.")
-    );
-
     let mut launch = review_of(&setup, &groups, None);
     // Only the first press can add the workspace, and only once.
     assert_eq!(
@@ -490,11 +514,6 @@ fn an_import_that_stops_says_where_and_why_and_goes_on_with_the_rest() {
             .collect::<Vec<_>>()
     };
     assert_eq!(added(&launch), [true, true, false]);
-    assert_eq!(
-        review::checks_words(&setup, Some(&launch)),
-        None,
-        "one is left"
-    );
 
     // The next press sends the shop and the start, and a second stop keeps
     // what the first said was added.
@@ -548,7 +567,7 @@ fn each_stop_has_its_reason_in_the_words_of_the_projects_place() {
             "operator_presence_unavailable",
             json!({"reason": "no_presence"}),
             "old-notes wasn’t added.",
-            "old-notes wasn’t added. This computer can't confirm that it is you, so nothing was \
+            "old-notes wasn’t added. This computer can’t ask you to verify it’s you, so nothing was \
              changed."
                 .to_owned(),
             true,
@@ -557,8 +576,7 @@ fn each_stop_has_its_reason_in_the_words_of_the_projects_place() {
             "operator_presence_unavailable",
             json!({"reason": "queue_full"}),
             "old-notes wasn’t added.",
-            "old-notes wasn’t added. Another confirmation is still open. Answer it, then try \
-             again."
+            "old-notes wasn’t added. Verify it’s you is already open for something else. Answer it, then try again."
                 .to_owned(),
             false,
         ),
@@ -588,20 +606,20 @@ fn each_stop_has_its_reason_in_the_words_of_the_projects_place() {
     ] {
         let refusal = stop(code, detail);
         assert_eq!(refusal.words, foot, "{code}");
-        assert_eq!(refusal.on_card, card, "{code}");
+        assert_eq!(refusal.cards[0].words, card, "{code}");
         assert_eq!(refusal.cannot_ask, cannot_ask, "{code}");
-        assert_eq!(refusal.project.as_deref(), Some("pj-old-notes"));
+        assert_eq!(refusal.cards[0].project, "pj-old-notes");
     }
 
     // No answer: the same bytes go again under the same key.
-    let mut launch = review_of(&setup, &groups, None);
+    let launch = review_of(&setup, &groups, None);
     let names = launch.projects.clone();
-    let write = &launch.writes_mut()[0];
+    let write = &launch.writes()[0];
     let lost = CheckedStop::from(crate::wire::projects::Failure::Unanswered);
     let refusal = Refusal::of_write(write, &lost, &names);
     assert_eq!(refusal.words, "No answer came about adding old-notes.");
     assert_eq!(
-        refusal.on_card,
+        refusal.cards[0].words,
         format!("No answer came about adding old-notes. {go_on}")
     );
 

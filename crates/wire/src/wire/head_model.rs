@@ -44,6 +44,15 @@ impl Selection {
     pub fn tier(&self) -> &str {
         self.service_tier.as_deref().unwrap_or(STANDARD)
     }
+
+    /// Whether `other` runs the same way: a tier it doesn't name is the
+    /// usual one.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.model == other.model
+            && self.variant == other.variant
+            && self.tier() == other.tier()
+    }
 }
 
 /// The usual service tier, which a selection naming none runs at.
@@ -119,6 +128,15 @@ impl<'de> Deserialize<'de> for Billing {
     }
 }
 
+/// Why routing couldn't offer a model in an otherwise successful reply.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EmptyReason {
+    ListPending,
+    NoLoginFits,
+    SwitchedOff,
+}
+
 /// What an agent on `runner_module` may choose from, as routing lists it:
 /// only models an account reachable through that runner can serve and its
 /// policy lets the person's agents use. [`choices`] sorts them by provider
@@ -130,6 +148,18 @@ pub struct Choices {
     pub catalog_version: String,
     pub runner_module: String,
     pub models: Vec<Choice>,
+    /// Older routing versions, and answers that don't know why, omit this.
+    #[serde(default, rename = "empty", deserialize_with = "decode_empty_reason")]
+    pub empty_reason: Option<EmptyReason>,
+}
+
+fn decode_empty_reason<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<EmptyReason>, D::Error> {
+    let val = Value::deserialize(decoder)?;
+    Ok(val
+        .get("reason")
+        .and_then(|reason| EmptyReason::deserialize(reason).ok()))
 }
 
 /// The lists routing last sent, by runner and harness, kept while the app
@@ -170,6 +200,9 @@ fn rank(names: &mut [String], known: &[&str]) {
 pub fn choices(body: &[u8]) -> Result<Choices, String> {
     let mut choices: Choices = super::decode(body)
         .map_err(|error| format!("a model list this app cannot read: {error}"))?;
+    if !choices.models.is_empty() {
+        choices.empty_reason = None;
+    }
     choices
         .models
         .sort_by(|a, b| (&a.provider, &a.model).cmp(&(&b.provider, &b.model)));
@@ -331,6 +364,7 @@ pub enum Refused {
     /// message, which it writes for the person to read. The Alfonso keeps its
     /// selection.
     Declined(String),
+    Move(super::change_move::Refusal),
     /// Prefrontal gave no answer, so the change may or may not have gone
     /// through; the Alfonso's details say which once read again.
     Unknown(String),
@@ -351,6 +385,8 @@ pub fn refused(error: &CallError) -> Refused {
             super::log_write_refusal("prefrontal", Op::CoreRunnerHeadSetModel.name(), refusal);
             if UNSUPPORTED.contains(&refusal.code.as_str()) {
                 Refused::Unsupported("This Fonso’s runner can’t change its model.".into())
+            } else if let Some(refusal) = super::change_move::Refusal::from_error(error) {
+                Refused::Move(refusal)
             } else {
                 Refused::Declined(
                     super::refusal_words(
@@ -424,6 +460,58 @@ mod tests {
         } else {
             Ok(serde_json::to_vec(&pair["reply"]).unwrap())
         }
+    }
+
+    #[tokio::test]
+    async fn empty_head_choices_replay() {
+        let pairs: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/route-head-choices-empty-v1/empty.json"
+        ))
+        .unwrap();
+        for (name, reason) in [
+            ("list-pending", Some(EmptyReason::ListPending)),
+            ("no-login-fits", Some(EmptyReason::NoLoginFits)),
+            ("switched-off", Some(EmptyReason::SwitchedOff)),
+            ("unknown-runner", None),
+        ] {
+            let pair = &pairs[name];
+            let request = &pair["request"];
+            assert_eq!(request["method"], Op::RoutingHeadChoices.name());
+            let runner = request["params"]["runner_module"].as_str().unwrap();
+            let listed = read_choices_using(runner, None, |params| {
+                assert_eq!(params, request["params"]);
+                std::future::ready(routing_reply(pair))
+            })
+            .await
+            .unwrap();
+            assert_eq!(listed.runner_module, runner);
+            assert_eq!(listed.catalog_version, "41");
+            assert!(listed.models.is_empty());
+            assert_eq!(listed.empty_reason, reason, "{name}");
+            assert_eq!(
+                super::super::harness_switch::choices_reply(routing_reply(pair)).unwrap(),
+                listed
+            );
+        }
+    }
+
+    #[test]
+    fn empty_head_choices_ignores_unknown_reasons_and_reasons_beside_models() {
+        let read = |result| {
+            choices(&serde_json::to_vec(&serde_json::json!({"result": result})).unwrap()).unwrap()
+        };
+        let mut result = serde_json::json!({
+            "runner_module": "example-picker", "catalog_version": "41", "models": [],
+            "empty": {"reason": "a_future_reason"}
+        });
+        assert_eq!(read(result.clone()).empty_reason, None);
+        result["empty"]["reason"] = "list_pending".into();
+        result["models"] = serde_json::json!([
+            {"provider": "example", "model": "model", "service_tiers": ["standard"]}
+        ]);
+        let listed = read(result);
+        assert_eq!(listed.models.len(), 1);
+        assert_eq!(listed.empty_reason, None);
     }
 
     #[test]

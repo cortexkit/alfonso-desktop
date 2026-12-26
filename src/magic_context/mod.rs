@@ -1,6 +1,7 @@
 //! The Magic Context place, including the memory list and its detail column.
 
 mod dreamer;
+pub(crate) mod home;
 mod memories;
 pub(crate) mod notes;
 mod panes;
@@ -9,15 +10,21 @@ mod simulator;
 mod workspace_scenes;
 mod you;
 
-pub(crate) use dreamer::open_memories;
+pub(crate) use dreamer::{open_dreamer, open_memories};
+pub(crate) use memories::settle_text;
 pub(crate) use panes::{group_key, group_pane};
 pub(crate) use place::draw_projects;
 pub(crate) use simulator::SCENES as SIMULATOR_SCENES;
 pub(crate) use workspace_scenes::SCENES as WORKSPACE_SCENES;
 
 use alfonso_core::{
-    magic_context::{category_words, dispatch::Step, memories::Platform, place::Action},
-    wire::commands::AppPreviewRequest,
+    magic_context::{
+        category_words,
+        dispatch::{Control, EARLIER_CHANGE_WAITS, OTHER_MEMORY_WAITS, SHOW_IT, Step, TRY_AGAIN},
+        memories::Platform,
+        place::Action,
+    },
+    wire::commands::{AppPreviewRequest, Commands},
 };
 use rune::{
     Cursor, El, GrowthSpec, Key, KeyEvent, Mods, PhysicalInput, ScrollSpec, Tx, col, el, row,
@@ -26,7 +33,7 @@ use std::{ops::Range, rc::Rc};
 
 use crate::state::InWindow;
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{S2, S24};
+use crate::ui::scale::{META, S2, S6, S24};
 use crate::{
     icons, menu,
     panes::Drawn,
@@ -164,12 +171,79 @@ fn tab_list(
     )
 }
 
+/// What a press on the button for `params` sends now: `params`, or, once
+/// more, an earlier run of the same command whose answer was lost. None
+/// while neither can go.
+fn ready_control(s: &InWindow, slot: Slot, params: &AppPreviewRequest) -> Option<Control> {
+    let dispatch = s.magic().view.commands.get(&slot)?;
+    let Some(open) = dispatch.unsettled(&params.id) else {
+        return dispatch.control(params);
+    };
+    // Of a history's many Undo buttons, only the one that was pressed.
+    let revision = params.args.get("revision");
+    open.again
+        .filter(|again| again.params().args.get("revision") == revision)
+}
+
+/// Whether an earlier run of `params`' command on the very thing in sight
+/// waits to be sent once more.
+fn goes_again(s: &InWindow, slot: Slot, params: &AppPreviewRequest) -> bool {
+    ready_control(s, slot, params).is_some_and(|control| control.goes_again())
+}
+
 fn available(s: &InWindow, slot: Slot, params: &AppPreviewRequest) -> bool {
-    s.magic()
-        .view
-        .commands
-        .get(&slot)
-        .is_some_and(|dispatch| dispatch.control(params).is_some())
+    ready_control(s, slot, params).is_some()
+}
+
+/// What the first of `buttons` that waits for a change to something else
+/// waits for: the memories, or the note, by their numbers.
+fn waits_for<'a>(
+    s: &InWindow,
+    slot: Slot,
+    buttons: impl IntoIterator<Item = &'a AppPreviewRequest>,
+) -> Option<Vec<u64>> {
+    let dispatch = s.magic().view.commands.get(&slot)?;
+    buttons.into_iter().find_map(|params| {
+        let open = dispatch.unsettled(&params.id)?;
+        open.again.is_none().then_some(open.ids)
+    })
+}
+
+/// The line under buttons that wait for a change to something else, with
+/// the link to it (keyed `key`), which `show` follows.
+fn waits_line(
+    s: &App,
+    key: &'static str,
+    memory: bool,
+    show: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> El {
+    let p = &s.palette;
+    let why = if memory {
+        OTHER_MEMORY_WAITS
+    } else {
+        EARLIER_CHANGE_WAITS
+    };
+    let link = row()
+        .key(key)
+        .role("button")
+        .label(SHOW_IT)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .child(rune::text(SHOW_IT).font(META).color(p.link_ink));
+    row()
+        .w_full()
+        .min_w(0.)
+        .flex_wrap()
+        .gap(S6)
+        .child(
+            rune::text(why)
+                .font(META)
+                .color(p.ink_3)
+                .wrap()
+                .min_w(0.)
+                .shrink(),
+        )
+        .child(pressable(link, show))
 }
 
 fn chevron(s: &App, open: bool) -> El {
@@ -269,7 +343,7 @@ fn command(
     params: Option<AppPreviewRequest>,
     unavailable: Option<&str>,
 ) -> El {
-    bind_command(s, slot, key, words, params, unavailable, |ready| {
+    bind_command(s, slot, key, words, params, unavailable, |ready, words| {
         control(s, key, words, Weight::Plain, None, ready)
     })
 }
@@ -287,9 +361,14 @@ fn detail_command(
         Action::Undo => (Weight::Plain, Some(&icons::UNDO_2)),
         _ => return command(s, Slot::Detail, key, words, params, None),
     };
-    bind_command(s, Slot::Detail, key, words, params, None, |ready| {
-        control(s, key, words, weight, glyph, ready)
-    })
+    // A history's row has no room for the long line beside a Try again; it
+    // stands under the history.
+    let again = params
+        .as_ref()
+        .is_some_and(|params| goes_again(s, Slot::Detail, params));
+    let face = |ready: bool, words: &str| control(s, key, words, weight, glyph, ready);
+    let (c, notice) = bound_command(s, Slot::Detail, key, words, params, None, face);
+    with_notice(s, c, notice.filter(|_| !again))
 }
 
 fn bind_command(
@@ -299,17 +378,23 @@ fn bind_command(
     words: &str,
     params: Option<AppPreviewRequest>,
     unavailable: Option<&str>,
-    face: impl FnOnce(bool) -> El,
+    face: impl FnOnce(bool, &str) -> El,
 ) -> El {
     let (c, notice) = bound_command(s, slot, key, words, params, unavailable, face);
+    with_notice(s, c, notice)
+}
+
+fn with_notice(s: &App, button: El, notice: Option<&str>) -> El {
     col()
         .gap(S2)
-        .child(c)
+        .child(button)
         .children(notice.map(|notice| label(notice, 11., REGULAR, s.palette.ink_3)))
 }
 
-/// A command's face and handlers use the same readiness decision. A refused
-/// preview or run can also have a message beside the disabled control.
+/// A command's face and handlers use the same readiness decision: `face`
+/// draws the button with its words, which are Try again while an earlier run
+/// on the same thing is still open. A refused preview or run can also have a
+/// message beside the disabled control.
 fn bound_command(
     s: &InWindow,
     slot: Slot,
@@ -317,15 +402,28 @@ fn bound_command(
     words: &str,
     params: Option<AppPreviewRequest>,
     unavailable: Option<&str>,
-    face: impl FnOnce(bool) -> El,
+    face: impl FnOnce(bool, &str) -> El,
 ) -> (El, Option<&'static str>) {
     let window = s.id();
     let dispatch = s.magic().view.commands.get(&slot);
-    let notice = params
+    let open = params
         .as_ref()
-        .and_then(|params| dispatch.and_then(|dispatch| dispatch.words(params)));
-    let ready = params.and_then(|params| Some((dispatch?.control(&params)?, params)));
-    let c = face(ready.is_some());
+        .and_then(|params| dispatch?.unsettled(&params.id));
+    let ready = params
+        .as_ref()
+        .and_then(|params| Some((ready_control(s, slot, params)?, params.clone())));
+    let again = ready
+        .as_ref()
+        .is_some_and(|(control, _)| control.goes_again());
+    let notice = match (open, slot) {
+        (Some(open), _) if again => Some(open.words),
+        // What these buttons wait for stands under them, with a link to it.
+        (Some(_), Slot::Detail | Slot::Bulk | Slot::Note(_)) => None,
+        (Some(_), _) => Some(EARLIER_CHANGE_WAITS),
+        (None, _) => params.as_ref().and_then(|params| dispatch?.words(params)),
+    };
+    let words = if again { TRY_AGAIN } else { words };
+    let c = face(ready.is_some(), words);
     let Some((shown, params)) = ready else {
         return (c.label(unavailable.unwrap_or(words).to_owned()), notice);
     };
@@ -437,27 +535,79 @@ fn selector(s: &InWindow, key: &str, words: &str, spoken: &'static str) -> El {
     menu::trigger(face, open)
 }
 
+/// The categories the menu under `key` lists, each with its label. The
+/// filter over the list has those in use; a memory's own picker has every
+/// one its command takes, as the command itself names them, so that the
+/// first memory of a kind can be put there.
+fn categories_for(seen: Seen, key: &str) -> Vec<(String, String)> {
+    let named = |category: &String| (category.clone(), category_words(category));
+    let in_use = || {
+        let stats = seen.stats().into_iter();
+        stats
+            .flat_map(|stats| stats.by_category.keys().map(named))
+            .collect()
+    };
+    let noticed = key
+        .strip_prefix("mc-keep-in-")
+        .and_then(|id| id.parse::<u64>().ok());
+    let (slot, command, current) = match noticed {
+        Some(id) => {
+            let proposed = seen
+                .held
+                .observations
+                .as_deref()
+                .and_then(|rows| rows.iter().find(|row| row.id == id))
+                .and_then(|row| row.proposed_category.as_ref());
+            let command = Commands::observation_promote(id, "").ok();
+            (Slot::Observation(id), command, proposed)
+        }
+        None if key == memories::EDIT_CATEGORY => {
+            let memory = seen.detail().map(|detail| &detail.memory);
+            let command = memory.and_then(|memory| {
+                let subject = seen.view.destination.subject();
+                Commands::memory_edit(&subject, memory.id, None, None, None).ok()
+            });
+            (Slot::Detail, command, memory.map(|memory| &memory.category))
+        }
+        None => return in_use(),
+    };
+    let mut choices = command
+        .zip(seen.view.commands.get(&slot))
+        .map(|(command, dispatch)| dispatch.choices(&command.id, "category"))
+        .unwrap_or_default();
+    // Before the command is read, those in use are better than none.
+    if choices.is_empty() {
+        choices = in_use();
+    }
+    if let Some(current) = current
+        && !choices.iter().any(|(value, _)| value == current)
+    {
+        choices.push(named(current));
+    }
+    choices
+}
+
+/// The category the picker of a memory under `key` shows: the one the person
+/// picked there, else the memory's. None for the filter over the list.
+fn category_shown<'a>(seen: Seen<'a>, key: &str) -> Option<&'a str> {
+    if key == memories::EDIT_CATEGORY {
+        let picked = seen.view.draft.as_ref()?.category.as_ref();
+        return Some(picked.unwrap_or(&seen.detail()?.memory.category));
+    }
+    let id: u64 = key.strip_prefix("mc-keep-in-")?.parse().ok()?;
+    let rows = seen.held.observations.as_deref()?;
+    seen.view
+        .keep_category(rows.iter().find(|row| row.id == id)?)
+}
+
 fn open_categories(s: &mut App, tx: &mut Tx, key: &str, spoken: &'static str) {
     let seen = s.magic_context(tx.window_key());
-    let mut keys: Vec<String> = seen
-        .stats()
-        .into_iter()
-        .flat_map(|stats| stats.by_category.keys().cloned())
-        .collect();
+    let choices = categories_for(seen, key);
+    // A memory's own picker starts on the category it shows, so that opening
+    // it and pressing Return changes nothing.
+    let filed = category_shown(seen, key)
+        .and_then(|shown| choices.iter().position(|(value, _)| value == shown));
     let target = key.to_owned();
-    if let Some(id) = key
-        .strip_prefix("mc-keep-in-")
-        .and_then(|id| id.parse::<u64>().ok())
-        && let Some(proposed) = seen
-            .held
-            .observations
-            .as_deref()
-            .and_then(|rows| rows.iter().find(|row| row.id == id))
-            .and_then(|row| row.proposed_category.clone())
-        && !keys.contains(&proposed)
-    {
-        keys.push(proposed);
-    }
     let mut items = Vec::new();
     if key == memories::CATEGORY {
         items.push(menu::Item::action(
@@ -470,9 +620,9 @@ fn open_categories(s: &mut App, tx: &mut Tx, key: &str, spoken: &'static str) {
             },
         ));
     }
-    items.extend(keys.into_iter().map(|category| {
+    items.extend(choices.into_iter().map(|(category, label)| {
         let target = target.clone();
-        menu::Item::action(category_words(&category), move |s, tx| {
+        menu::Item::action(label, move |s, tx| {
             let window = tx.window_key();
             if target == memories::CATEGORY {
                 s.change_magic(window, |view, pages| {
@@ -499,7 +649,8 @@ fn open_categories(s: &mut App, tx: &mut Tx, key: &str, spoken: &'static str) {
     }));
     if !items.is_empty() {
         menu::Opened::new(key.to_owned(), spoken, items)
-            .highlight_first()
+            .checked(filed)
+            .highlight_checked()
             .show(s, tx);
     }
 }

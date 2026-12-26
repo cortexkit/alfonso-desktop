@@ -40,6 +40,20 @@ pub(super) struct Attempt {
     cancel: Option<Arc<CancelWrite>>,
 }
 
+impl Attempt {
+    /// The attempt of a press from before the app started: it belongs to no
+    /// opening, and no opening has the number 0.
+    pub(super) fn from_before(token: u64, facts: Arc<OpenFacts>, choice: ChoiceFacts) -> Self {
+        Self {
+            token,
+            opening: 0,
+            choice: Arc::new(choice),
+            facts,
+            cancel: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct StatusBasis {
     pub(super) token: u64,
@@ -299,7 +313,17 @@ impl State {
             .as_ref()
             .is_some_and(|cancel| cancel.cancelled());
         match fold {
-            Fold::NotSent | Fold::Refused | Fold::VaultRefused(_) => slot.release(),
+            // Approvals didn't take the answer, and the vault's grant stands
+            // all the same: a Decline now would say "no access" beside it.
+            Fold::Refused if whole.asks_vault() => {
+                slot.phase = Phase::Unfinished {
+                    attempt: attempt.clone(),
+                    whole: whole.clone(),
+                }
+            }
+            Fold::NotSent | Fold::Refused | Fold::VaultRefused(_) | Fold::VaultHeld => {
+                slot.release()
+            }
             Fold::Unfinished => {
                 slot.phase = Phase::Unfinished {
                     attempt: attempt.clone(),
@@ -343,6 +367,24 @@ impl State {
         attempt.facts = facts;
         slot.phase = Phase::Outstanding(attempt.clone());
         Some((attempt, whole))
+    }
+
+    /// Holds `whole`, a delivery from before the app started, as unfinished
+    /// for `key`, unless something else already answers the card.
+    pub(super) fn bring_back(&mut self, key: SlotKey, attempt: Attempt, whole: Arc<Whole>) -> bool {
+        let deadline_ms = attempt.facts.deadline_ms;
+        let slot = self.slots.entry(key).or_insert(Slot {
+            release: 0,
+            deadline_ms,
+            phase: Phase::Free,
+        });
+        if !matches!(slot.phase, Phase::Free) {
+            return false;
+        }
+        // A press prepared before counts for the slot as it was then.
+        slot.release();
+        slot.phase = Phase::Unfinished { attempt, whole };
+        true
     }
 
     pub(super) fn unfinished(&self, key: &SlotKey) -> Option<&OpenFacts> {

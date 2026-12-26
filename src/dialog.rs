@@ -42,6 +42,7 @@ pub(crate) mod approve_tools;
 mod avatar_picker;
 pub(crate) mod budget;
 pub(crate) mod call;
+pub(crate) mod call_words;
 pub(crate) mod choose_model;
 pub(crate) mod command_sheet;
 pub(crate) mod connection_rules;
@@ -49,7 +50,7 @@ pub(crate) mod context_part;
 pub(crate) mod conversation;
 pub(crate) mod details;
 pub(crate) mod doctor;
-pub(crate) mod email_rule;
+pub(crate) mod empty_models;
 pub(crate) mod folder_browser;
 mod forms;
 #[cfg(test)]
@@ -57,6 +58,7 @@ mod frame_tests;
 pub(crate) mod harness_program;
 pub(crate) mod hire;
 pub(crate) mod import049;
+pub(crate) mod link_question;
 pub(crate) mod model;
 #[cfg(test)]
 mod model_tests;
@@ -142,9 +144,6 @@ pub enum Dialog {
     PersonaConfig(Box<persona_config::Opened>),
     /// The name, avatar, persona, project memory and retirement of one Alfonso.
     Details(Box<details::Opened>),
-    /// Making a Fonso's own GitHub bot, from its details: whose repositories
-    /// it works in, then the steps.
-    OwnBot(Box<own_bot::Opened>),
     /// The form that hires an Alfonso, and the steps while it is made.
     Hire(Box<hire::Opened>),
     /// Importing chats and project knowledge from Magic Context 0.49: the
@@ -200,6 +199,8 @@ pub enum Dialog {
     Call(Box<call::Opened>),
     /// The messages two Alfonsos wrote to each other.
     Conversation(Box<conversation::Opened>),
+    /// Everything that was said on a voice call.
+    CallWords(Box<call_words::Opened>),
     /// The held text that a card in the chat is about.
     Words(Box<words::Opened>),
     /// The review of a change made in a module's settings file outside the
@@ -268,6 +269,8 @@ pub enum Dialog {
     /// Confirming permissions that count on several computers and wait for
     /// the person on this one, or lifting a "no" that holds on several.
     PermissionConfirm(Box<permission_confirm::Opened>),
+    /// Whether to open a link whose words name another site than its own.
+    LinkQuestion(Box<link_question::Opened>),
     /// An ordinary permission with removal consequences to review.
     PermissionNote(Box<crate::panes::permissions::removal_note::Opened>),
     /// Whether to delete the history of answers on one computer.
@@ -275,7 +278,6 @@ pub enum Dialog {
     /// The standing rule that lets a Fonso send email without asking: who,
     /// through which computer, way of sending and address, to whom, and the
     /// sentence that says what it allows.
-    EmailRule(Box<email_rule::Opened>),
     /// Choosing which value of a synced key, sign-in or secret to keep,
     /// when the person's computers saved different values under its name,
     /// from its row on Sign-ins & keys.
@@ -357,6 +359,7 @@ impl Dialog {
             Self::Work(opened) => Some(opened.reading()),
             Self::Call(opened) => opened.reading(),
             Self::Conversation(opened) => Some(opened.reading()),
+            Self::CallWords(opened) => Some(opened.reading()),
             Self::Words(opened) => Some(opened.reading()),
             Self::Room(opened) => Some(Shown::Room(opened.request.clone())),
             Self::Document(opened) => Some(opened.reading()),
@@ -400,7 +403,6 @@ impl Dialog {
             | Self::Model(_)
             | Self::ChooseModel(_)
             | Self::PersonaConfig(_)
-            | Self::OwnBot(_)
             | Self::Hire(_)
             | Self::Import049(_)
             | Self::Restore(_)
@@ -422,9 +424,9 @@ impl Dialog {
             | Self::Budget(_)
             | Self::PermissionReview(_)
             | Self::PermissionConfirm(_)
+            | Self::LinkQuestion(_)
             | Self::PermissionNote(_)
             | Self::DeleteHistory(_)
-            | Self::EmailRule(_)
             | Self::Versions(_)
             | Self::AccountPick(_)
             | Self::PersonaEditor(_)
@@ -458,11 +460,29 @@ impl Dialog {
         }
     }
 
+    /// Whether it shows calls of tools with the time each takes.
+    pub(crate) fn shows_calls(&self) -> bool {
+        matches!(self, Self::Call(_) | Self::Step(_))
+    }
+
     /// Whether history can close the dialog and show it again later
     /// without losing anything: a reading with none of its own forms open. A
     /// quick session's is closed for good, and nothing in it is half done.
     pub(crate) fn at_rest(&self) -> bool {
         (self.reading().is_some() || self.of_visit().is_some()) && !self.form_open()
+    }
+
+    /// Whether it is drawn as a reading, with the history's arrows beside it.
+    /// A reading's keyboard scope lies on another element than a form's, and
+    /// Rune ends every held drag when a new scope opens. So a form that opens
+    /// with a drag is drawn as one only once the pointer lets go: otherwise
+    /// the drag that opens it is lost.
+    fn drawn_as_reading(&self) -> bool {
+        (self.reading().is_some() || self.of_visit().is_some())
+            && match self {
+                Self::Details(opened) => !opened.form_stays(),
+                _ => true,
+            }
     }
 
     /// The visit to a quick session whose pane opened the dialog, if one
@@ -472,6 +492,7 @@ impl Dialog {
         match self {
             Self::ContextPart(opened) => opened.at(),
             Self::Step(opened) => opened.at(),
+            Self::Call(opened) => opened.at(),
             _ => None,
         }
     }
@@ -693,10 +714,10 @@ impl Head {
         };
         let subtitle = self.subtitle_content.or_else(|| {
             self.subtitle.map(|line| {
-                frame_text(line, 12., 16., REGULAR, p.ink_3)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate()
+                // A line may name the computer something is on, whose id stays.
+                crate::ui::computer_name(s, &line, |part| {
+                    frame_text(part, 12., 16., REGULAR, p.ink_3)
+                })
             })
         });
         row()
@@ -761,6 +782,10 @@ pub(crate) struct Foot {
     bindings: Vec<HintBinding>,
     escape: Option<&'static str>,
     hide_escape_hint: bool,
+    /// The room at the foot's two ends.
+    inset: f32,
+    /// The foot's height where it must be the same with and without buttons.
+    height: Option<f32>,
 }
 
 struct HintBinding {
@@ -786,6 +811,8 @@ impl Foot {
             bindings: Vec::new(),
             escape: None,
             hide_escape_hint: false,
+            inset: FOOT_INSET,
+            height: None,
         }
     }
 
@@ -860,7 +887,15 @@ impl Foot {
             .chain(&self.leading)
             .map(|a| a.width + 8.)
             .sum::<f32>();
-        (width - 32. - actions - esc.map_or(0., hint_width)).max(0.)
+        (width - 2. * self.inset - actions - esc.map_or(0., hint_width)).max(0.)
+    }
+
+    /// The foot of a dialog that keeps it `height` tall whatever is in it,
+    /// `inset` in from its ends.
+    pub(crate) fn standing(mut self, s: &App, width: f32, inset: f32, height: f32) -> El {
+        self.inset = inset;
+        self.height = Some(height);
+        self.draw(s, width)
     }
 
     fn draw(self, s: &App, width: f32) -> El {
@@ -900,7 +935,7 @@ impl Foot {
         let line =
             row()
                 .w_full()
-                .px(FOOT_INSET)
+                .px(self.inset)
                 // Buttons keep as much room below them as beside them, so they
                 // don't crowd the dialog's bottom corner; a line of key hints
                 // alone stays a slim strip.
@@ -944,6 +979,10 @@ impl Foot {
                     }
                 }))
                 .children(self.actions.into_iter().map(|a| a.control));
+        let line = match self.height {
+            Some(height) => line.py(0.).h(height).shrink_by(0.),
+            None => line,
+        };
         match self.under {
             None => framed(line),
             Some(under) => framed(
@@ -1199,8 +1238,6 @@ impl App {
         // even when another review takes its place.
         let window = self.windows.id_of(which);
         crate::panes::sign_ins::card_setup_left(self, window);
-        // The email rule forms this replaces or clears from under it.
-        let email_forms = email_rule::openings_in(self, window);
         // A version chooser's dialog that goes lets go of its chooser.
         if let Some(Dialog::Versions(opened)) = self.windows.get(which).dialog.as_ref() {
             let book = crate::panes::sign_ins::versions::book(opened);
@@ -1211,7 +1248,11 @@ impl App {
         crate::panes::sign_ins::cost_edit::closing(self, window);
         details::archive::leave(self, which);
         restore::leave(self, which);
-        if !matches!(dialog, Dialog::Doctor(_)) && self.data.doctor.is_some() {
+        // This window's own Doctor ends when another dialog takes its place.
+        // Another window's goes on.
+        if !matches!(dialog, Dialog::Doctor(_))
+            && self.window_holds(&one_holder::Held::Doctor, window)
+        {
             doctor::close(self, which);
         }
         if matches!(
@@ -1233,33 +1274,24 @@ impl App {
         // dialog takes its place, or the place of one over it.
         for (under, _) in std::mem::take(&mut *window.covered_dialogs) {
             if let Dialog::Import049(sheet) = under {
-                *window.import049 = Some(sheet);
+                *window.import049 = import049::kept(sheet, &self.data.import049);
             }
         }
         // A recovery key's words are on screen only in their own dialog.
         window.recovery_words = None;
         if let Some(Dialog::Import049(sheet)) = window.dialog.take() {
-            *window.import049 = Some(sheet);
+            *window.import049 = import049::kept(sheet, &self.data.import049);
         }
         *window.dialog = Some(dialog);
-        let chart = match &*window.dialog {
-            Some(Dialog::RunChart(opened)) => {
-                Some(crate::source::run_chart_reads::Read::new(&opened.run))
-            }
-            _ => None,
-        };
-        *self.data.run_chart = chart;
-        self.arrival_read_failure = None;
+        window.arrival_read_failure = None;
+        self.settle_run_charts();
         // A Budgets dialog this replaced, or cleared from under the one it
         // replaced, gives back what it held; so does a Settings review.
         crate::panes::analytics::budget_edit::reconcile(self);
         settings_review::reconcile(self);
         crate::panes::settings::sheet::reconcile(self);
-        // An email rule form this replaced, or cleared from under the one it
-        // replaced, stops its press and any save not yet handed on.
-        let window = self.windows.id_of(which);
-        email_rule::settle(self, window, email_forms);
         // So does a Runs detail: its window stops reading it.
+        let window = self.windows.id_of(which);
         run_detail::release(self, window);
         self.wake_permission_review(window);
     }
@@ -1299,7 +1331,6 @@ impl App {
         focus: Option<String>,
     ) {
         self.cancel_command_hold(which);
-        let email_forms = email_rule::openings_in(self, self.windows.id_of(which));
         let window = self.windows.get_mut(which);
         window.departures += 1;
         window.work_search.leave();
@@ -1320,10 +1351,18 @@ impl App {
             window.covered_dialogs.push((under, focus));
         }
         *window.dialog = Some(dialog);
-        // An email rule form now under the reader takes no press until it
-        // shows again.
-        email_rule::settle(self, self.windows.id_of(which), email_forms);
         self.wake_permission_review(which);
+    }
+
+    /// Opens `dialog` where a page may take the whole window. The page hides
+    /// the workspace's own dialog and gives it back later, so `dialog` covers
+    /// that one. Replacing it would lose what the person typed there.
+    pub(crate) fn open_over_page(&mut self, which: impl Which, dialog: Dialog) {
+        if crate::module_health::takes_window(self) {
+            self.cover_with_reader(which, dialog, None);
+        } else {
+            self.open_dialog(which, dialog);
+        }
     }
 
     /// Closes the dialog open over the window `which`. Rune's modal gives
@@ -1343,11 +1382,14 @@ impl App {
                     held.request.broadcast_name().is_some()
                         && !matches!(
                             held.phase,
-                            crate::source::approval_key::presence_ui::Phase::Dropped { .. }
+                            crate::source::approval_key::presence_ui::Phase::Dropped
                         )
                 })
             {
-                self.data.approval_keys.dismiss_shared(&opened.key, now);
+                let clock = self.data.approvals.clock_on(Some(&opened.key.0));
+                self.data
+                    .approval_keys
+                    .dismiss_shared(&opened.key, now, clock);
             }
         } else {
             self.windows.get_mut(which).gate.drop_presence();
@@ -1367,7 +1409,6 @@ impl App {
         }
         let window = self.windows.id_of(which);
         crate::panes::sign_ins::card_setup_left(self, window);
-        let email_forms = email_rule::openings_in(self, window);
         // A version chooser's dialog that goes lets go of its chooser.
         if let Some(Dialog::Versions(opened)) = self.windows.get(which).dialog.as_ref() {
             let book = crate::panes::sign_ins::versions::book(opened);
@@ -1411,34 +1452,41 @@ impl App {
         if matches!(*window.dialog, Some(Dialog::Import049(_)))
             && let Some(Dialog::Import049(sheet)) = window.dialog.take()
         {
-            *window.import049 = Some(sheet);
+            *window.import049 = import049::kept(sheet, &self.data.import049);
         }
         *window.dialog = window.covered_dialogs.pop().map(|(under, _)| under);
-        // A run chart's read lasts while its dialog is open, also under a
-        // document that covers it.
-        let chart = |dialog: &Dialog| matches!(dialog, Dialog::RunChart(_));
-        let charted = window.dialog.as_ref().is_some_and(chart)
-            || window.covered_dialogs.iter().any(|(under, _)| chart(under));
         if leaves_reading {
-            self.arrival_read_failure = None;
+            window.arrival_read_failure = None;
         }
-        if !charted {
-            *self.data.run_chart = None;
-        }
+        self.settle_run_charts();
         // A Budgets dialog this closed gives back what it held; so does a
         // Settings review, and a Runs detail, whose window stops reading it.
         crate::panes::analytics::budget_edit::reconcile(self);
         settings_review::reconcile(self);
         crate::panes::settings::sheet::reconcile(self);
-        // An email rule form that closed stops its press and any save not yet
-        // handed on; one that shows again is drawn as a new revision.
         let window = self.windows.id_of(which);
-        email_rule::settle(self, window, email_forms);
         run_detail::release(self, window);
         self.wake_permission_review(window);
         if hands_back {
             persona_editor::hand_back(self, window);
         }
+    }
+
+    /// Closes the dialog in the window `which` that `is` recognises. One that
+    /// another dialog covers goes from under it, and what the person looks
+    /// at on top of it stays open.
+    pub(crate) fn close_dialog_that(&mut self, which: impl Which, is: impl Fn(&Dialog) -> bool) {
+        let here = self.windows.id_of(which);
+        let window = self.windows.get(here);
+        if window.dialog.as_ref().is_some_and(&is) {
+            return self.close_dialog(here);
+        }
+        let mut covered = window.covered_dialogs.iter();
+        let Some(at) = covered.rposition(|(dialog, _)| is(dialog)) else {
+            return;
+        };
+        document_notes::keep_replies(self, here, document_notes::Closing::Under(at));
+        self.windows.get_mut(here).covered_dialogs.remove(at);
     }
 
     /// Closes the dialogs in the window `which` that a quick session's pane
@@ -1480,9 +1528,9 @@ pub fn draw(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     stack::draw(s, cx, layer);
 }
 
-/// Draws the window's open doctor into `layer` without the dialog under it:
-/// that one belongs to the workspace, which the page the doctor stands over
-/// hides. The holder it is drawn in is the one [`draw`] gives it, so Rune
+/// Draws the window's open dialog into `layer` without the ones under it:
+/// those belong to the workspace, which the page this one stands over hides.
+/// The holder it is drawn in is the one [`draw`] gives it, so Rune
 /// keeps its keyboard and its scroll as the page comes and goes beneath it.
 pub(crate) fn draw_alone(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     let Some(top) = &*s.window().dialog else {
@@ -1495,7 +1543,7 @@ pub(crate) fn draw_alone(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     };
     draw_one(s, cx, top, place, &mut drawn);
     let holder = |key: String| el().key(key).absolute(0., 0.).w_full().h_full();
-    let level = level_of(s, s.id(), |dialog| matches!(dialog, Dialog::Doctor(_)));
+    let level = stack::level_key(s.window().covered_dialogs.len());
     layer.push(holder("dialog-levels".into()).child(holder(level).children(drawn)));
 }
 
@@ -1509,10 +1557,11 @@ fn draw_one(
     layer: &mut Vec<El>,
 ) {
     let covered = place.covered;
+    s.running_calls.dialog_begins(s.id());
     let inset = place.inset;
     // A reading with one of its own forms open is drawn as a form until
     // that form closes: the history arrows wait, as they do for any form.
-    let reading = dialog.at_rest();
+    let reading = dialog.drawn_as_reading();
     let full = cx.layout_size(ROOT).unwrap_or([0., 0.]);
     // A dialog inset from the window's top and bottom lays itself out for a
     // window shorter by twice the inset, so one whose height is a share of
@@ -1558,8 +1607,7 @@ fn draw_one(
         Dialog::ChooseModel(opened) => choose_model::draw(s, opened).into(),
         Dialog::PlanChange(opened) => plan_change::draw(s, opened, window).into(),
         Dialog::PersonaConfig(opened) => persona_config::draw(s, opened, window).into(),
-        Dialog::Details(opened) => details::draw(s, opened).into(),
-        Dialog::OwnBot(opened) => own_bot::draw(s, opened).into(),
+        Dialog::Details(opened) => details::draw(s, opened, window),
         Dialog::Hire(opened) => hire::draw(s, opened).into(),
         Dialog::Import049(opened) => import049::draw(s, opened).into(),
         Dialog::Restore(opened) => restore::draw(s, opened).into(),
@@ -1586,6 +1634,7 @@ fn draw_one(
         Dialog::Step(opened) => step::draw(s, opened, window).into(),
         Dialog::Call(opened) => call::draw(s, opened, window).into(),
         Dialog::Conversation(opened) => conversation::draw(s, opened, window).into(),
+        Dialog::CallWords(opened) => call_words::draw(s, opened, window).into(),
         Dialog::Words(opened) => words::draw(s, opened, window).into(),
         Dialog::Room(opened) => room::draw(s, opened, window).into(),
         Dialog::Budget(opened) => budget::draw(s, opened).into(),
@@ -1593,11 +1642,11 @@ fn draw_one(
         Dialog::RunTranscript(opened) => run_transcript::draw(s, opened, window).into(),
         Dialog::PermissionReview(opened) => permission_review::draw(s, opened).into(),
         Dialog::PermissionConfirm(opened) => permission_confirm::draw(s, opened).into(),
+        Dialog::LinkQuestion(opened) => link_question::draw(s, opened).into(),
         Dialog::PermissionNote(opened) => permission_review::draw_note(s, opened).into(),
         Dialog::DeleteHistory(opened) => {
             crate::panes::permissions::history::delete::draw(s, opened).into()
         }
-        Dialog::EmailRule(opened) => email_rule::draw(s, opened, window).into(),
         Dialog::Versions(opened) => crate::panes::sign_ins::versions::draw(s, opened).into(),
         Dialog::AccountPick(opened) => {
             crate::panes::settings::account_pick::draw(s, opened, window).into()
@@ -1690,7 +1739,7 @@ fn draw_one(
     };
     let width = fit(surface.width);
     let call = matches!(dialog, Dialog::Call(_));
-    let conversation = matches!(dialog, Dialog::Conversation(_));
+    let conversation = matches!(dialog, Dialog::Conversation(_) | Dialog::CallWords(_));
     let words = matches!(dialog, Dialog::Words(_));
     let room = matches!(dialog, Dialog::Room(_));
     let approval = matches!(dialog, Dialog::Ask(opened) if opened.is_approval());
@@ -1824,10 +1873,14 @@ fn draw_one(
         panel.tab_index(-1)
     } else if matches!(
         dialog,
-        Dialog::HarnessProgram(_) | Dialog::PermissionConfirm(_)
+        Dialog::HarnessProgram(_) | Dialog::PermissionConfirm(_) | Dialog::LinkQuestion(_)
     ) {
         // First of its controls, so it opens with the keyboard on no button
         // and Tab goes on to the first of them.
+        panel.tab_index(BODY_TAB)
+    } else if matches!(dialog, Dialog::Details(_)) && surface.chrome.focus_surface {
+        // Before the list of pages: where a page inside takes away the control
+        // that held the keyboard, the arrows and Return stay that page's.
         panel.tab_index(BODY_TAB)
     } else {
         panel
@@ -1865,6 +1918,12 @@ fn draw_one(
     } else {
         panel.modal_tx(true, close)
     };
+    let (top, panel) = match dialog {
+        Dialog::Ask(opened) if approval && !covered => {
+            opened.keep_approval_top(full, MARGIN + inset, panel)
+        }
+        _ => (None, panel),
+    };
     let host = col()
         .key("dialog-layer")
         .absolute(0., 0.)
@@ -1893,7 +1952,6 @@ fn draw_one(
                 | Dialog::PermissionConfirm(_)
                 | Dialog::PermissionNote(_)
                 | Dialog::DeleteHistory(_)
-                | Dialog::EmailRule(_)
                 | Dialog::Versions(_)
                 | Dialog::AccountPick(_)
                 | Dialog::PersonaEditor(_)
@@ -1915,13 +1973,16 @@ fn draw_one(
     let centered = centered || matches!(dialog, Dialog::RemovalReview(hosted) if hosted.centred());
     let above = el()
         .key("dialog-above")
-        .h(if centered {
-            0.
-        } else {
-            (high / 10. - MARGIN).max(0.)
-        })
+        .h(top.unwrap_or_else(|| {
+            if centered {
+                0.
+            } else {
+                (high / 10. - MARGIN).max(0.)
+            }
+        }))
+        .min_h(0.)
         .shrink();
-    let host = if centered {
+    let host = if centered && top.is_none() {
         host.justify_center()
     } else {
         host
@@ -1945,7 +2006,7 @@ pub(crate) fn close_pressed(s: &mut App, tx: &mut Tx) {
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
-    if persona_editor::discard::ask(s, tx) {
+    if persona_editor::discard::ask(s, tx) || details::window::holds(s, tx) {
         return;
     }
     close_now(s, tx);
@@ -1995,6 +2056,7 @@ fn close_now(s: &mut App, tx: &mut Tx) {
         Some(Dialog::ConnectionRules(opened)) => opened.return_focus.clone(),
         Some(Dialog::Call(opened)) => opened.return_focus.clone(),
         Some(Dialog::Words(opened)) => opened.card.clone(),
+        Some(Dialog::CallWords(opened)) => opened.return_to(),
         Some(Dialog::Room(opened)) => opened.return_focus.clone(),
         Some(Dialog::SettingsProtection(button)) => Some(button.clone()),
         Some(Dialog::SettingsApproval(button)) => Some(
@@ -2034,7 +2096,7 @@ fn close_now(s: &mut App, tx: &mut Tx) {
     let return_to_pane = match &*s.windows.get(tx.window_key()).dialog {
         Some(Dialog::Document(view)) => view.return_to_pane,
         Some(Dialog::PermissionReview(opened)) => Some(opened.pane()),
-        Some(Dialog::PermissionConfirm(opened)) => Some(opened.pane()),
+        Some(Dialog::PermissionConfirm(opened)) => opened.pane(),
         Some(Dialog::PermissionNote(opened)) => Some(opened.pane()),
         Some(Dialog::DeleteHistory(opened)) => Some(opened.pane()),
         _ => None,
@@ -2066,9 +2128,12 @@ fn close_now(s: &mut App, tx: &mut Tx) {
     crate::panes::settings::sheet::closing(s, tx);
     s.close_dialog(tx.window_key());
     // What had the keyboard before is hidden with the workspace. The page
-    // for a copy Subconscious doesn't recognise asks for the keyboard itself
-    // once nothing stands over it.
-    if crate::module_health::recovery::shows(s).is_some() {
+    // that hides it asks for the keyboard itself once nothing stands over it,
+    // unless the doctor was opened with a button of the page.
+    if crate::module_health::takes_window(s) {
+        if let Some(origin @ doctor::ReturnTo::Notice) = doctor_origin {
+            origin.focus(s, tx);
+        }
         return;
     }
     if let Some(pane) = runs_origin {
@@ -2095,20 +2160,22 @@ fn close_now(s: &mut App, tx: &mut Tx) {
 /// A dialog that acts on an Alfonso closes when its original destination
 /// changes. A Usage account dialog closes if its account is no longer listed.
 /// A Settings review closes once what it showed is over, and so does Approve
-/// tools once they are approved or their list is gone. While the page for a copy Subconscious
-/// doesn't recognise hides the workspace, its dialogs stay as they are, and
-/// this waits until they show again.
+/// tools once they are approved or their list is gone. While a page takes the
+/// whole window, the dialogs it hides stay as they are, and this waits until
+/// they show again.
 pub(crate) fn close_if_away(s: &mut App, tx: &mut Tx) -> bool {
-    if crate::module_health::recovery::shows(s).is_some() {
+    if crate::module_health::takes_window(s)
+        && !crate::module_health::dialog_stands_over(s, tx.window_key())
+    {
         return false;
     }
     // A request limit's provider that is no longer offered is unpicked
     // before the window draws again.
     let unpicked = crate::panes::settings::sheet::follow(s, tx.window_key());
+    model::follow_link(s, s.windows.id_of(tx.window_key()), tx);
     let away = match &*s.windows.get(tx.window_key()).dialog {
         Some(Dialog::Model(opened)) => opened.left(s),
         Some(Dialog::Details(opened)) => opened.left(s),
-        Some(Dialog::OwnBot(opened)) => opened.left(s),
         Some(Dialog::StopEverything(opened)) => opened.left(s),
         Some(Dialog::CommandSheet(opened)) => opened.left(s),
         Some(Dialog::PlanChange(opened)) => opened.left(s),
@@ -2339,7 +2406,7 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // Return while the question itself holds the keyboard only closes it,
         // so a Return that was on its way to something else confirms nothing.
         // With a button focused it is that button's press instead.
-        Some(Dialog::Confirm(_) | Dialog::RemoveRegistration(_)) => {
+        Some(Dialog::Confirm(_) | Dialog::RemoveRegistration(_) | Dialog::LinkQuestion(_)) => {
             if ev.key != Key::Enter || ev.mods != Mods::default() || tx.focused() != Some(SURFACE) {
                 return false;
             }
@@ -2358,12 +2425,13 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some(Dialog::Step(_)) => step::key(s, ev, tx),
         Some(Dialog::Call(_)) => call::key(s, ev, tx),
         Some(Dialog::Conversation(_)) => conversation::key(s, ev, tx),
+        Some(Dialog::CallWords(_)) => call_words::key(ev, tx),
         Some(Dialog::Words(_)) => words::key(s, ev, tx),
         Some(Dialog::Room(_)) => room::key(s, ev, tx),
         Some(Dialog::MagicNote(_)) => crate::magic_context::notes::dialog::key(s, ev, tx),
         Some(Dialog::PlanChange(_)) => plan_change::key(s, ev, tx),
         Some(Dialog::PersonaConfig(_)) => persona_config::key(s, ev, tx),
-        Some(Dialog::OwnBot(_)) => own_bot::key(s, ev, tx),
+        Some(Dialog::Details(_)) => details::after_key(s, ev, tx),
         Some(Dialog::PersonaEditor(_)) => persona_editor::key(s, ev, tx),
         Some(
             Dialog::PersonaDiscard(_)
@@ -2392,7 +2460,6 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             | Dialog::RenamePage(_)
             | Dialog::Model(_)
             | Dialog::ChooseModel(_)
-            | Dialog::Details(_)
             | Dialog::Hire(_)
             | Dialog::Import049(_)
             | Dialog::Restore(_)
@@ -2411,7 +2478,6 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             | Dialog::Budget(_)
             | Dialog::RunDetail(_)
             | Dialog::AddServer(_)
-            | Dialog::EmailRule(_)
             | Dialog::PermissionConfirm(_)
             | Dialog::Doctor(_),
         )
@@ -2506,11 +2572,9 @@ pub(crate) fn poll_agent_dialogs(s: &mut App, tx: &mut Tx) -> bool {
     // close.
     changed |= permission_review::poll(s);
     changed |= crate::panes::permissions::history::delete::poll(s);
-    // Each email rule form takes what its computers offer now, tells the
-    // save what it draws, and its press, once its senders are read again,
-    // goes on to be saved. This runs at every poll, also with no form open,
-    // so a rule already on its way settles.
-    changed |= email_rule::poll(s, tx);
+    // What the dialog that confirms permissions or lifts a "no" is to sign
+    // follows the list and the connection.
+    changed |= permission_confirm::poll(s, tx);
     // A version chooser whose value was kept, or whose name has nothing
     // left to choose, closes.
     changed |= crate::panes::sign_ins::versions::poll(s);

@@ -1,0 +1,44 @@
+{
+  "event": "resync",
+  "modules": [
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "gated": true,
+      "module_id": "a",
+      "schema_digest": "sha256:50f4d8ad093176c1878045c8a9819005b09492f01ca2c3fc2342d0a2394e3ef4",
+      "status": "adopted"
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "gated": true,
+      "module_id": "a",
+      "project_id": "A",
+      "schema_digest": "sha256:50f4d8ad093176c1878045c8a9819005b09492f01ca2c3fc2342d0a2394e3ef4",
+      "status": "adopted",
+      "workspace_id": "W"
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "gated": true,
+      "module_id": "a",
+      "project_id": "B",
+      "schema_digest": "sha256:50f4d8ad093176c1878045c8a9819005b09492f01ca2c3fc2342d0a2394e3ef4",
+      "status": "adopted",
+      "workspace_id": "W"
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "display_name": "CortexKit service",
+      "gated": true,
+      "module_id": "daemon",
+      "schema_digest": "sha256:73f6cf74e88a2604f3994b9d90b98180cf17a009f98af679f18f5a922b2016b8",
+      "status": "adopted"
+    }
+  ],
+  "op": "config.watch",
+  "stamped": false
+}

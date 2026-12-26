@@ -1,0 +1,98 @@
+//! The card a saved request leaves when there is no program to show its code.
+
+use crate::account_login::{JoinRequest, JoinState};
+use crate::clock::Zone;
+use crate::times::{days_from, local};
+
+use super::{Act, Part, Place, Shown, Tone, button, line};
+
+#[derive(Clone, Copy, Default)]
+pub struct WaitingWords {
+    pub now_ms: i64,
+    pub zone: Zone,
+    pub busy: bool,
+    pub cancelled: bool,
+    /// The app itself is in no account, so its own list of device approvals
+    /// can't show the request.
+    pub app_out: bool,
+}
+
+impl WaitingWords {
+    /// Where the person approves this computer, without the full stop.
+    pub(super) fn approve(self) -> &'static str {
+        if self.app_out {
+            "Approve this computer on your phone or on another computer of yours"
+        } else {
+            "Approve this computer on your phone, or below under Device approvals"
+        }
+    }
+
+    pub(super) fn called_off(self) -> Option<Part> {
+        self.cancelled
+            .then(|| line("The last request was called off.", Tone::Quiet))
+    }
+}
+
+pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
+    let (title, parts) = match request.state {
+        JoinState::Waiting => (
+            "Waiting for approval",
+            std::iter::once(line(
+                if facts.busy {
+                    "This computer is being added right now.".to_owned()
+                } else {
+                    format!("{}.", facts.approve())
+                },
+                Tone::Main,
+            ))
+            .chain(deadline(Place::Joining(request), facts))
+            .chain([Part::Buttons(vec![super::Button {
+                enabled: !facts.busy,
+                ..button("here-show-code", "Show the code", true, Act::Add)
+            }])])
+            .collect(),
+        ),
+        JoinState::Approved => (
+            "Approved",
+            vec![line(
+                "This computer is being added. That can take some minutes.",
+                Tone::Main,
+            )],
+        ),
+        JoinState::Unknown => (
+            "This computer asked to join your account",
+            vec![line(
+                "How the request stands couldn't be checked. Alfonso asks again by itself.",
+                Tone::Main,
+            )],
+        ),
+        JoinState::Cancelled => unreachable!("a cancelled request goes back to the Add card"),
+    };
+    Shown::Card {
+        title: title.into(),
+        parts,
+    }
+}
+
+pub(super) fn deadline(place: Place<'_>, facts: WaitingWords) -> Option<Part> {
+    let Place::Joining(request) = place else {
+        return None;
+    };
+    let ms = request.by_itself_at_ms?;
+    let at = local(ms, facts.zone)?;
+    let now = local(facts.now_ms, facts.zone)?;
+    let when = if ms <= facts.now_ms {
+        "any minute now".into()
+    } else {
+        let clock = at.format("%H:%M");
+        match days_from(now.date_naive(), at.date_naive()) {
+            0 => format!("today at {clock}"),
+            1 => format!("tomorrow at {clock}"),
+            _ => format!("on {} at {clock}", at.format("%-d %B")),
+        }
+    };
+    Some(line(
+        format!("Without an answer, it's added by itself {when}."),
+        Tone::Quiet,
+    ))
+}

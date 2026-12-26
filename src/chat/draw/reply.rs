@@ -16,15 +16,16 @@ use crate::ui::{
 
 pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
     let s = a.s;
-    let from = a.agent.and_then(|agent| s.data.chat_of(&agent.id));
+    let chat = a.key.to_owned();
     let link = move |s: &mut App, href: &str, tx: &mut Tx| {
-        document::open_link(s, href, from.clone(), None, tx)
+        let origin = crate::chat::origin::of_chat(s, &chat, tx);
+        document::open_link(s, href, origin, None, tx)
     };
     let live = said.rich.as_ref().is_some_and(|(_, live)| *live);
     let markdown = |source: String, block: usize, room: f32| {
         let style = ui::markdown_fonts(ui::markdown_style(s), body);
         let id = format!("chat-diagram-{}-{}-{block}", a.pane, said.id);
-        ui::with_diagrams(ui::reply_prose(source, link.clone()), style, room, id)
+        ui::with_diagrams(ui::reply_prose(s, source, link.clone()), style, room, id)
     };
     let Some(blocks) = said.rich.as_ref().and_then(|(stamp, _)| {
         if live {
@@ -39,7 +40,7 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
     let prose = |part: Markdown, index, room| {
         let marks = part.decorations.into_iter().map(|style| {
             let ink = colour(p, style.tone);
-            let highlight = Highlight::new().fg(ink);
+            let highlight = Highlight::new().fg(p.in_words(ink));
             let highlight = if style.badge {
                 highlight
                     .bg(ink.alpha(0.12))
@@ -130,7 +131,7 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
                     .radius(RADIUS_CARD)
                     .fill(ink.alpha(0.08))
                     .child(el().pin(Some(0.), Some(0.), None, Some(0.)).w(S2).fill(ink))
-                    .children(line(title, TITLE, ink))
+                    .children(line(title, TITLE, p.in_words(ink)))
                     .children(line(description, body, p.ink))
                     .children(
                         (!content.source.is_empty())
@@ -147,6 +148,7 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
                     alfonso_core::links::target(&href),
                     alfonso_core::links::Target::Web(_)
                 ) && !live;
+                let address = alfonso_core::visible_text::confirmation(&href);
                 let mut card = col()
                     .w_full()
                     .min_w(0.)
@@ -156,11 +158,12 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
                     .radius(RADIUS_CARD)
                     .fill(p.sheet)
                     .border(1., p.rule)
-                    .label(format!("{title}, {href}"))
-                    .children(line(title, TITLE, p.link_ink))
+                    .label(format!("{title}, {address}"))
+                    .children(line(title.clone(), TITLE, p.link_ink))
                     .children(line(description, body, p.ink_2))
-                    .children(line(href.clone(), TEXT, p.ink_3));
+                    .children(line(address, TEXT, p.ink_3));
                 if active {
+                    let link = link.clone();
                     card = card
                         .role("link")
                         .focusable(true)
@@ -168,7 +171,9 @@ pub(super) fn draw(said: &Said, a: &Around, body: TextStyle, width: f32) -> El {
                         .cursor(Cursor::Pointer)
                         .hover(p.sheet_2)
                         .on_press(move |s: &mut App, tx: &mut Tx| {
-                            document::open_link(s, &href, None, None, tx)
+                            let (link, to) = (link.clone(), href.clone());
+                            let open = move |s: &mut App, tx: &mut Tx| link(s, &to, tx);
+                            ui::links::follow(s, &title, &href, open, tx);
                         });
                 }
                 card

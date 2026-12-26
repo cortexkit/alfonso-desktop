@@ -15,7 +15,7 @@ pub const ARMED_FOR: Duration = Duration::from_secs(5);
 pub const HOLD: Duration = crate::hold::DURATION;
 
 /// Words shown while the daemon may be waiting on its system prompt.
-pub const SYSTEM_PROMPT: &str = "Confirm on the system prompt if one appears.";
+pub const SYSTEM_PROMPT: &str = "Verify it\u{2019}s you if this computer asks.";
 
 /// The change addressed by a key in the Computers place.
 pub enum ActionKey {
@@ -113,6 +113,8 @@ pub fn unpair_label(resting: &str, armed: bool, busy: bool) -> &str {
 pub struct ComputerChanges<'a> {
     /// An unpair has not received an answer yet.
     pub unpairing: bool,
+    /// Another device's unpair hasn't: this one can go once it has.
+    pub unpair_waits: bool,
     /// Why an unpair did not finish.
     pub unpair_failure: Option<&'a str>,
     /// The module and share whose switch is changing.
@@ -129,9 +131,14 @@ pub fn computer_changes<'a>(state: &'a Computers, fingerprint: &str) -> Computer
             .filter(|(f, _)| f == fingerprint)
             .map(|(_, reason)| reason.as_str())
     };
+    let unpairing = super::unpair::under_way(state, fingerprint);
     ComputerChanges {
-        unpairing: super::unpair::under_way(state, fingerprint),
-        unpair_failure: failure(&state.failed),
+        unpairing,
+        unpair_waits: !unpairing && state.unpair_under_way(),
+        // A computer can also have been ticked in the question about another
+        // one.
+        unpair_failure: failure(&state.failed)
+            .or_else(|| super::unpair::device_failure(state, fingerprint)),
         sharing: state
             .sharing
             .as_ref()
@@ -161,6 +168,8 @@ pub enum SwitchPick<'a> {
         /// The kind of device whose permission would change.
         class: Class,
     },
+    /// Permission to add computers, after those two, where the service has it.
+    Computers,
 }
 
 /// Resolves a zero-based digit position in the switches on a paired computer.
@@ -173,6 +182,10 @@ pub fn switch_pick<'a>(
     let device = details(state.inventory.as_ref(), fingerprint);
     let shares = device.and_then(|d| d.shares.as_deref()).unwrap_or_default();
     let class = match index.checked_sub(shares.len()) {
+        Some(2) => {
+            return super::introductions::adds_computers(state, fingerprint)
+                .then_some(SwitchPick::Computers);
+        }
         Some(0) => Some(Class::Phone),
         Some(1) => Some(Class::App),
         _ => None,

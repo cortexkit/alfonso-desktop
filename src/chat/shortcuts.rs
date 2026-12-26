@@ -86,7 +86,10 @@ pub(super) fn voice_spot(which: WindowId, pane: u64, chat: ChatRef) -> crate::vo
 /// [`voice_spot`], where the box offers a voice message now.
 fn voice_offered(s: &App, which: WindowId, pane: u64, chat: ChatRef) -> Option<crate::voice::Spot> {
     let offered = match chat {
-        ChatRef::Agent(_) => crate::voice::offered(s, &voice_spot(which, pane, chat)),
+        ChatRef::Agent(_) => {
+            super::composer::takes_words(s, chat)
+                && crate::voice::offered(s, &voice_spot(which, pane, chat))
+        }
         ChatRef::Quick(chat) => super::quick::voice_offered(s, which, chat),
     };
     offered.then(|| voice_spot(which, pane, chat))
@@ -130,6 +133,11 @@ pub(crate) fn typing_in(s: &App, tx: &Tx) -> Option<(u64, String)> {
 /// Whether one of the message box's fields holds the keyboard: its last
 /// field, or one standing above a quote.
 fn in_box(s: &App, pane: u64, chat: ChatRef, tx: &Tx) -> bool {
+    field_in_use(s, pane, chat, tx).is_some()
+}
+
+/// The key of the message box's field that holds the keyboard, if one does.
+pub(super) fn field_in_use(s: &App, pane: u64, chat: ChatRef, tx: &Tx) -> Option<String> {
     let quotes = match chat {
         ChatRef::Agent(agent) => s.composer(agent).map_or(0, |chat| chat.draft.quotes.len()),
         ChatRef::Quick(chat) => s
@@ -140,7 +148,9 @@ fn in_box(s: &App, pane: u64, chat: ChatRef, tx: &Tx) -> bool {
             .map_or(0, |draft| draft.words.quotes.len()),
     };
     let keys = super::composer::keys(pane, chat);
-    tx.focus_within(&keys.after) || (0..quotes).any(|at| tx.focus_within(&keys.before(at)))
+    std::iter::once(keys.after.clone())
+        .chain((0..quotes).map(|at| keys.before(at)))
+        .find(|field| tx.focus_within(field))
 }
 
 /// Records which Chat pane's message box holds the keyboard of the window
@@ -208,9 +218,8 @@ pub(super) fn watch_selection(viewport: El, pane: u64) -> El {
 pub(crate) fn hints<'a>(s: &InWindow, pane: u64, chat: impl Into<ChatRef<'a>>) -> Vec<Hint> {
     let chat = chat.into();
     let subject = chat.subject();
-    let held = s.held_chat(subject.key());
-    let ringed_message = s
-        .chat_reader(s.id(), pane, subject.key())
+    let reader = s.chat_reader(s.id(), pane, subject.key());
+    let ringed_message = reader
         .and_then(|chat| chat.ringed_kind())
         .is_some_and(|kind| matches!(kind, Kind::Message));
     let (box_there, look, model) = match chat {
@@ -223,7 +232,8 @@ pub(crate) fn hints<'a>(s: &InWindow, pane: u64, chat: impl Into<ChatRef<'a>>) -
         ChatRef::Quick(_) => (
             true,
             s.window().quick_look.as_ref().map(|look| &look.chat),
-            false,
+            super::quick::changes_model(s, s.id())
+                && voice_offered(s, s.id(), pane, chat).is_none(),
         ),
     };
     // Quote takes the selected words, else the ringed message, else the
@@ -232,15 +242,16 @@ pub(crate) fn hints<'a>(s: &InWindow, pane: u64, chat: impl Into<ChatRef<'a>>) -
     // builds the bar no more than it did.
     let quote = box_there
         && super::composer::takes_words(s, chat)
-        && held.is_some_and(|chat| {
-            !chat.recorded
-                && (*s.window().chat_selected == Some(pane) || ringed_message || chat.has_reply())
-        });
+        && reader.is_some()
+        && !s.chat_is_recorded(subject.key())
+        && (*s.window().chat_selected == Some(pane)
+            || ringed_message
+            || s.has_reply(s.id(), pane, subject.key()));
     let mut hints = chat_ring::typing_hints(
         cfg!(target_os = "macos"),
         Typing {
             draft_only: look.is_some_and(|look| look.draft_only),
-            send_now: held.and_then(|chat| chat.sendable_now()).is_some(),
+            send_now: reader.and_then(|chat| chat.sendable_now()).is_some(),
             quote,
             model,
             running: look.is_some_and(|look| look.running),

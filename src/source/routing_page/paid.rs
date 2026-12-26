@@ -8,11 +8,13 @@
 //! connection is up and routing serves its page there, because a key can
 //! also arrive without this app. It says only that something changed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use alfonso_core::panes::settings::routing_page::draft::LinkId;
-use alfonso_core::panes::settings::routing_page::paid_choice::{Question, Request, Turn};
+use alfonso_core::panes::settings::routing_page::paid_choice::{
+    Entries, Question, Request, Turn, account_of,
+};
 use alfonso_core::panes::settings::routing_page::save::{ApplyAnswer, PlanAnswer};
 use alfonso_core::wire::routing_page::{self as wire, Failure, Page};
 use alfonso_core::wire::settings::{Edit, digest, lifecycle};
@@ -24,16 +26,16 @@ use crate::dialog::{Dialog, paid_choice as dialog};
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
 
-/// How long after the watch of the vault's list ended it is opened again,
-/// and how often in a row without a word from it. The vault may be starting
-/// again, or not be there at all.
+/// How long after the watch of the vault's list ended it is opened again. The
+/// pause doubles each time the vault gave no word, up to about five minutes:
+/// it may be starting again, or not be there at all.
 const WATCH_AGAIN: Duration = Duration::from_secs(10);
-const WATCH_TRIES: u8 = 6;
+const WATCH_DOUBLES: u8 = 5;
 
 /// What came back, by the number of the request it answers.
 pub(crate) enum Answer {
     Page(u64, Instant, Box<Result<Page, Failure>>),
-    Keys(u64, Option<BTreeSet<String>>),
+    Keys(u64, Option<Entries>),
     Planned(u64, PlanAnswer),
     Applied(u64, ApplyAnswer),
 }
@@ -321,12 +323,16 @@ async fn ask(consumer: &SubcConsumer, request: Request) -> Option<Answer> {
     })
 }
 
-/// The ids in the vault's list.
-async fn keys(consumer: &SubcConsumer) -> Option<BTreeSet<String>> {
+/// The entries in the vault's list.
+async fn keys(consumer: &SubcConsumer) -> Option<Entries> {
     let (target, identity, body) = daemon::request(Op::ConnectorsList, &serde_json::json!({}));
     let reply = daemon::call(consumer, target, identity, body, daemon::call_options()).await;
     let rows = connectors::decode_list(&reply.ok()?).ok()?;
-    Some(rows.into_iter().map(|row| row.id).collect())
+    let entry = |row: connectors::Connector| {
+        let account = account_of(row.account_id.as_deref(), &row.id).to_owned();
+        (row.id, account)
+    };
+    Some(rows.into_iter().map(entry).collect())
 }
 
 pub(crate) fn take(data: &mut Data, answer: Answer) {
@@ -359,7 +365,7 @@ fn follow_vault(s: &mut App) -> Option<Duration> {
             ..Watch::default()
         };
     }
-    if !up || watch.open || watch.tries >= WATCH_TRIES {
+    if !up || watch.open {
         return None;
     }
     let now = Instant::now();
@@ -395,8 +401,8 @@ fn follow_vault(s: &mut App) -> Option<Duration> {
             let watch = &mut Shown::quiet(&mut data.routing_page).paid.watch;
             if watch.link == Some(link) {
                 watch.open = false;
-                watch.tries += 1;
-                watch.again = Some(Instant::now() + WATCH_AGAIN);
+                watch.again = Some(Instant::now() + WATCH_AGAIN * (1 << watch.tries));
+                watch.tries = (watch.tries + 1).min(WATCH_DOUBLES);
             }
         });
     });

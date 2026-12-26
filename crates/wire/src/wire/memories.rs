@@ -259,10 +259,6 @@ pub fn dreamer_status(project: &str) -> Read<DreamerStatus> {
     read(Op::McDreamerStatus, json!({"project": project}))
 }
 
-pub fn dreamer_docs_proposal(project: &str) -> Read<DocsProposal> {
-    read(Op::McDreamerDocsProposal, json!({"project": project}))
-}
-
 pub fn dreamer_runs(project: &str, task: Option<&str>, paging: Paging) -> Read<RunPage> {
     let mut params = json!({"project": project});
     if let Some(task) = task {
@@ -352,22 +348,6 @@ pub struct Stats {
     pub total: u64,
     /// Only global owners report observations awaiting review.
     pub pending_observations: Option<u64>,
-}
-
-impl Stats {
-    /// The counts of a project Magic Context has no chat in. It answers
-    /// `project_unknown` for such a project, and a project nothing was ever
-    /// said in has no memories, so the app shows it as empty rather than as a
-    /// read that failed.
-    pub fn none_for(project: &str) -> Self {
-        Self {
-            level: Level::Project,
-            owner: project.into(),
-            by_category: BTreeMap::new(),
-            total: 0,
-            pending_observations: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -463,17 +443,6 @@ pub struct MemoryPage {
     pub next: Option<String>,
 }
 
-impl MemoryPage {
-    pub fn none_for(project: &str) -> Self {
-        Self {
-            level: Level::Project,
-            owner: project.into(),
-            memories: Vec::new(),
-            next: None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Observation {
     pub id: u64,
@@ -525,49 +494,6 @@ pub struct DreamerStatus {
     pub lock: Option<DreamerLock>,
     #[serde(deserialize_with = "rows")]
     pub tasks: Vec<Task>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct DocsProposal {
-    /// A known project with no pending proposal returns null.
-    pub proposal: Option<PendingDocsProposal>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct PendingDocsProposal {
-    pub id: u64,
-    pub created_at_ms: i64,
-    /// Keep future status words visible instead of rejecting the proposal.
-    pub status: String,
-    #[serde(deserialize_with = "rows")]
-    pub documents: Vec<ProposedDocument>,
-    #[serde(deserialize_with = "rows")]
-    pub dropped: Vec<DroppedDocumentChange>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ProposedDocument {
-    pub name: String,
-    pub diff: String,
-    #[serde(deserialize_with = "rows")]
-    pub changes: Vec<DocumentChange>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct DocumentChange {
-    /// Keep future action words visible instead of dropping the change.
-    pub action: String,
-    pub heading: String,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct DroppedDocumentChange {
-    pub file: String,
-    /// Rejected changes can also name actions the app does not yet know.
-    pub action: String,
-    pub heading: String,
-    pub reason: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

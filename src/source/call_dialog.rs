@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use alfonso_chat::list::messages::Messages;
+use alfonso_chat::list::shared::{Entry, State as EntryState};
 use alfonso_core::{
     context_parts::{Part, Row},
     panes::{
@@ -26,14 +28,15 @@ use alfonso_core::{
 };
 
 use super::{Live, reach::Reached};
+use crate::shown::ShownBy;
 use crate::state::Which;
 use crate::{
+    chat::subject::Subject,
     dialog::{Dialog, call},
     state::App,
 };
 
 mod driver;
-pub(crate) mod live;
 pub(crate) mod named_reads;
 mod opened_page;
 pub(crate) mod running;
@@ -42,9 +45,11 @@ mod running_tests;
 mod search_titles;
 #[cfg(all(test, tests_in = "source"))]
 mod search_titles_tests;
-pub(crate) use search_titles::{Searches, Stamp as SearchStamp, search_titles};
+pub(crate) use search_titles::{Searches, Stamp as SearchStamp, dialog_heads, list_titles};
 pub(crate) mod shell;
 use driver::{Driver, Input};
+pub(crate) use opened_page::CallLink;
+pub(crate) use opened_page::Over;
 use opened_page::{Flight, Following, Route};
 #[cfg(all(test, tests_in = "source"))]
 mod cache_tests;
@@ -174,13 +179,12 @@ pub(crate) struct Reads {
     pub errors: Vec<String>,
     /// Recorded scenes and saved transcripts do not start live requests.
     pub offline: bool,
-    /// The open call is not among its chat's stored messages: a call opened
-    /// from the reply still streaming in, whose message is stored only
-    /// once it is written. Its whole message can't be read until then, so
-    /// the dialog draws what the stream holds instead of waiting for it.
+    /// The call's message isn't stored: its reply is still being written.
+    /// The whole message can't be read until then, so the dialog draws what
+    /// the chat's list has instead of waiting for it.
     pub(crate) unstored: bool,
     /// The page reads of the call the window shows, or is about to show,
-    /// from its first reads to each one its live watch asks for again, as
+    /// from its first reads to each one that a change of the call asks for, as
     /// this one opening of the call decides them. A call read ahead makes
     /// its first page reads without one, through `attempted` and `pages`.
     pub(crate) opening: Option<Opening>,
@@ -191,11 +195,11 @@ pub(crate) struct Reads {
     flights: Vec<Flight>,
     /// The link those reads went over.
     route: Option<Route>,
-    /// When the call was selected, numbered among every window's
-    /// selections ([`live::Watches::select`]).
-    pub(crate) selection: u64,
-    /// Whether the selection asked for a live watch, and whether it left
-    /// its View since while its page still listened.
+    /// The version and the state of the call's entry in the chat's list when what
+    /// is recorded of the call was last taken from it.
+    entry: Option<(u64, EntryState)>,
+    /// Whether the call's page was in sight, and went out of it since while it could
+    /// still change.
     following: Following,
     /// The call was last seen while its page could still change
     /// ([`CallAnswer::provisional`]): the first opening of these reads
@@ -248,8 +252,7 @@ impl Reads {
             && exact.unavailable.is_none()
             && id
                 .in_whole(part, &exact.message)
-                .and_then(rules::outcome)
-                .is_some_and(|o| !o.running)
+                .is_some_and(rules::has_ended)
         {
             self.exact = other.exact.clone();
             self.exact_size = other.exact_size;
@@ -299,9 +302,8 @@ impl Reads {
         }
     }
 
-    /// Whether a first read of the page is on its way. A refresh the
-    /// call's live watch asked for is not: what the page holds already
-    /// draws meanwhile.
+    /// Whether a first read of the page is on its way. A later one
+    /// is not: what the page holds already draws meanwhile.
     pub fn reading_page(&self) -> bool {
         !self.pages.is_empty() || self.flights.iter().any(Flight::first)
     }
@@ -314,7 +316,7 @@ impl Reads {
             return true;
         }
         match &self.opening {
-            Some(opening) if live::same_call(opening.call(), call) => {
+            Some(opening) if opened_page::same_call(opening.call(), call) => {
                 opening.reading(&self.display)
             }
             _ => page::reads(&self.display, chat, call)
@@ -367,13 +369,18 @@ impl Reads {
             || !self.offline && !self.unstored && self.exact.is_none()
     }
 
+    /// Whether the call's result may still come with a read of its message that
+    /// is on its way.
+    pub(crate) fn reads_the_result(&self) -> bool {
+        self.reading_whole() || self.exact_job.is_some()
+    }
+
     /// A complete transcript adapter can draw before optional reads finish,
     /// but a provisional view must wait for the data that replaces it.
     pub(crate) fn ready_to_draw(
         &self,
         chat: &Key,
-        id: &CallId,
-        part: &transcript::Part,
+        (id, part, runs): (&CallId, &transcript::Part, bool),
         now: u64,
         zone: alfonso_core::clock::Zone,
     ) -> bool {
@@ -399,9 +406,12 @@ impl Reads {
                 raw: &raw,
                 record: key.and_then(|key| self.display.record(chat, key)),
                 detail: key.and_then(|key| self.display.kept_detail(chat, key)),
+                runs,
                 now,
                 zone,
                 reading_whole: self.reading_whole(),
+                // The dialog waits only for how the page looks, not for its times.
+                counted: false,
                 page_reading: pinned
                     .as_ref()
                     .is_some_and(|call| self.page_due(chat, call)),
@@ -434,24 +444,33 @@ impl Reads {
     pub(crate) fn prepare(
         s: &mut App,
         chat: &Key,
-        id: &CallId,
-        part: &transcript::Part,
+        entry: &str,
+        (id, part): (&CallId, &transcript::Part),
     ) -> (Self, Option<Self>) {
         let held = s.data.exact_steps.of(chat, &id.message).cloned();
-        if s.data.transcripts.is_not_readable(chat) {
+        if s.data.chat_refused(chat) {
             return (Self::default(), None);
         }
-        Self::prepare_cached(&mut s.data.call_cache, held, chat, id, part)
+        let list = ShownBy::peek(&s.data.chat_lists).held(chat);
+        let entry = list.and_then(|list| list.entry(entry));
+        Self::prepare_cached(&mut s.data.call_cache, held, chat, (id, part, entry))
     }
 
     fn prepare_cached(
         cache: &mut Cache,
         held: Option<ExactRead>,
         chat: &Key,
-        id: &CallId,
-        part: &transcript::Part,
+        (id, part, entry): (&CallId, &transcript::Part, Option<&Entry>),
     ) -> (Self, Option<Self>) {
-        let mut reads = Self::default();
+        // Whether a detail is read depends on what is recorded of the call.
+        let fresh = || {
+            let mut reads = Self::default();
+            if let Some(entry) = entry {
+                reads.take_entry(chat, entry);
+            }
+            reads
+        };
+        let mut reads = fresh();
         let mut answer = cache.call(chat, &CallKey::of(id, part)).unwrap_or_default();
         if answer.exact.is_none() {
             answer.exact = cache.exact(chat, &id.message);
@@ -472,16 +491,16 @@ impl Reads {
         }
         if needs_refresh {
             if answer.complete && reads.ready(chat, part) {
-                let mut refresh = Self::default();
+                let mut refresh = fresh();
                 refresh.seed_pages(cache, chat, part, &[]);
                 refresh.reenter = reenter;
                 return (reads, Some(refresh));
             }
             reads.exact = None;
             reads.exact_size = None;
-            // Partially loaded running records do not become final just
+            // What the page read while the call ran does not become final just
             // because the next exact read says the call has ended.
-            reads = Self::default();
+            reads = fresh();
             reads.seed_pages(cache, chat, part, &[]);
         }
         if reads.exact.is_none()
@@ -489,8 +508,7 @@ impl Reads {
             && exact.unavailable.is_none()
             && id
                 .in_whole(part, &exact.message)
-                .and_then(rules::outcome)
-                .is_some_and(|o| !o.running)
+                .is_some_and(rules::has_ended)
         {
             reads.exact = Some(ExactRead::Answer(Ok(exact)));
             reads
@@ -512,15 +530,9 @@ impl Reads {
         let Some(call) = tool_display::Call::of(part) else {
             return;
         };
-        // The views reply can reveal the template and per-call operations.
-        // A resumed search's records, read for its stored query alone, are
-        // served from what the cache kept of the call too.
+        // The views reply can reveal the template and the detail.
         for _ in 0..2 {
-            let query = page::stored_query_read(&self.display, chat, &call);
-            for read in page::reads(&self.display, chat, &call)
-                .into_iter()
-                .chain(query)
-            {
+            for read in page::reads(&self.display, chat, &call) {
                 if let Some(bytes) = cache.page(chat, &read).or_else(|| {
                     pages
                         .iter()
@@ -535,18 +547,50 @@ impl Reads {
                     }
                     self.after_landing(cache, chat, &read, Ok(bytes), errors, true);
                     self.attempted.insert(read.clone());
-                    self.measurements.set(read.op(), Cost::Cache);
+                    self.measurements.page(&read, Cost::Cache);
                 }
             }
         }
+    }
+
+    /// Takes what the call's entry says is recorded of the call, when the entry is
+    /// another version than the last time, and tells the page's reads. True when it
+    /// says something else.
+    fn take_entry(&mut self, chat: &Key, entry: &Entry) -> bool {
+        let version = Some((entry.rev, entry.state));
+        let was = std::mem::replace(&mut self.entry, version);
+        if was == version {
+            return false;
+        }
+        let key = entry.content.get("callKey").and_then(|key| key.as_str());
+        let records = tool_display::entry_records(&entry.content);
+        let mut changed = false;
+        if let (Some(key), Some(records)) = (key, records) {
+            changed = self.display.land_entry(chat, key, records);
+            // The next window that opens this call begins with it.
+            let read = Read::Records(chat.clone(), vec![key.to_owned()]);
+            if changed && let Some(accepted) = self.display.accepted(&read) {
+                self.keep_answer(&read, accepted.into());
+            }
+        }
+        if let Some(opening) = &mut self.opening {
+            opening.entry_changed();
+        }
+        let ended = was.is_some_and(|(_, was)| was != entry.state);
+        if (changed || ended)
+            && let Some(named) = &mut self.named
+        {
+            named.call_changed();
+        }
+        self.published &= !changed;
+        changed
     }
 
     fn seed_whole(&mut self, cache: &mut Cache, chat: &Key, id: &CallId, part: &transcript::Part) {
         if let Some((exact, size)) = cache.exact(chat, &id.message)
             && id
                 .in_whole(part, &exact.message)
-                .and_then(rules::outcome)
-                .is_some_and(|o| !o.running)
+                .is_some_and(rules::has_ended)
         {
             self.exact = Some(ExactRead::Answer(Ok(exact)));
             self.exact_size = Some(size);
@@ -603,9 +647,8 @@ impl Reads {
 
     /// Keeps what a reply settled for the call's next open: what the
     /// display accepted of it ([`ToolDisplay::accepted`]), never the body
-    /// itself. A start record, live output, a record that conflicts with
-    /// the one held and a late body that says no detail is kept are left
-    /// out; an open that can't rebuild the page from what is kept reads it
+    /// itself. A detail read while the call ran and a late body that says no detail
+    /// is kept are left out; an open that can't rebuild the page from what is kept reads it
     /// again.
     fn keep(&mut self, cache: &mut Cache, chat: &Key, read: &Read, bytes: Arc<[u8]>) {
         match read {
@@ -619,11 +662,13 @@ impl Reads {
                     cache.keep_page(chat, read, accepted.into());
                 }
             }
-            Read::Records(..) | Read::Detail(..) => {
+            Read::Detail(..) => {
                 if let Some(accepted) = self.display.accepted(read) {
                     self.keep_answer(read, accepted.into());
                 }
             }
+            // No page reads them.
+            Read::Records(..) => {}
         }
     }
 
@@ -633,7 +678,12 @@ impl Reads {
         self.kept_pages.push((read.clone(), bytes));
     }
 
-    fn publish(&mut self, cache: &mut Cache, chat: &Key, id: &CallId, part: &transcript::Part) {
+    fn publish(
+        &mut self,
+        cache: &mut Cache,
+        chat: &Key,
+        (id, part, runs): (&CallId, &transcript::Part, bool),
+    ) {
         if self.published {
             return;
         }
@@ -654,12 +704,11 @@ impl Reads {
                 .is_none_or(|opening| opening.errors().next().is_none())
             && tool_display::Call::of(part)
                 .is_none_or(|call| page::reads(&self.display, chat, &call).is_empty());
-        let ended = exact
-            .as_ref()
-            .and_then(|(exact, _)| id.in_whole(part, &exact.message))
-            .and_then(rules::outcome)
-            .or_else(|| rules::outcome(part))
-            .is_some_and(|outcome| !outcome.running);
+        let ended = !runs
+            || exact
+                .as_ref()
+                .and_then(|(exact, _)| id.in_whole(part, &exact.message))
+                .is_some_and(rules::has_ended);
         let key = CallKey::of(id, part);
         if exact.is_none()
             && cache
@@ -713,7 +762,7 @@ impl Reads {
     /// a page whose record and detail are not both settled (what a cache
     /// keeps of them, [`ToolDisplay::record_settled`] and
     /// [`ToolDisplay::detail_settled`]), and the call still runs or its page
-    /// holds a start record or live output, which stand in only until the
+    /// holds a start record, which stands in only until the
     /// call settles. A finished call whose provider writes no detail is not
     /// provisional: nothing more is coming for it.
     fn provisional(&self, chat: &Key, call: &tool_display::Call, ended: bool) -> bool {
@@ -723,10 +772,7 @@ impl Reads {
         );
         let settled = self.display.record_settled(chat, &call.key)
             && self.display.detail_settled(chat, &call.key);
-        page && !settled
-            && (!ended
-                || self.display.kept_start(chat, &call.key).is_some()
-                || self.display.kept_live(chat, &call.key).is_some())
+        page && !settled && (!ended || self.display.kept_start(chat, &call.key).is_some())
     }
 }
 
@@ -747,33 +793,37 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some(chat) = opened.chat.clone() else {
         return false;
     };
-    // A call opened from the Shells pane looks further back in its chat
-    // until it is found, or says it isn't there.
-    if call::seek(s, which) {
+    // Finds the call in its chat again, or looks for one that isn't there yet.
+    let mut changed = call::follow(s, which);
+    if changed {
         crate::shown::Shown::apply(&mut s.windows.get_mut(which).dialog, |_| true);
-        return true;
+        s.wake_for_poll();
     }
     let Some(Dialog::Call(opened)) = &*s.windows.get(which).dialog else {
-        return false;
+        return changed;
     };
-    if s.data.transcripts.is_not_readable(&chat) {
+    if s.data.chat_refused(&chat) || call::closed_to_apps(&s.data, &chat) {
         if !opened.holds_read_content() {
-            return false;
+            return changed;
         }
         if let Some(opened) = call::active_mut(s, which) {
             opened.forget_read_content();
         }
         return true;
     }
-    // Whether the call the window shows asks for a live watch now, worked
-    // out as the shared watches are.
-    let asked = live::demand(s, which).is_some();
-    // The chat is read from the computer its Alfonso is read from.
+    if opened.entry().is_none() {
+        return changed;
+    }
+    let in_sight = opened_page::page_in_sight(s, which);
+    // The chat is read from the computer its Alfonso is read from, a quick
+    // session's from its own.
+    let quick = matches!(opened.subject, Some(Subject::Quick(_)));
     let reached = s
         .live
         .as_ref()
         .and_then(|live| live.reach_chat(&mut s.data, &chat));
     let route = Route::now(&s.data, reached.as_ref());
+    let start_over = quick && opened.over.replaced(&s.data, &route);
     // Whether the page this window's View shows may have its named reads
     // now, worked out before anything is landed or sent.
     let named = named_reads::plan(s, which, reached.as_ref());
@@ -786,15 +836,24 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             .as_ref()
             .is_some_and(|step| step.reads.on_old_link(&s.data)),
     );
-    let held = s.data.transcripts.of(&chat);
-    let found = held.and_then(|held| opened.stored(held));
-    let unstored = held.is_some() && found.is_none();
+    let around = opened.around().map(str::to_owned);
+    // The messages alone are borrowed: what the reads bring is written beside
+    // them below.
+    let held = ShownBy::peek(&s.data.chat_messages).of(&chat, around.as_deref());
+    let list = ShownBy::peek(&s.data.chat_lists).held(&chat);
+    let found = held.and_then(|held| opened.held(held));
+    let unstored = found
+        .as_ref()
+        .is_none_or(|found| found.message.ordinal.is_none());
     let agent = opened
         .worker_agent()
         .or(opened.agent.as_deref())
         .or_else(|| s.data.chat_agent(&chat));
-    let local =
-        !s.data.chat_elsewhere(&chat) && !agent.is_some_and(|agent| s.data.elsewhere(agent));
+    // A quick session has no Fonso to tell its computer, but its link does.
+    let paired = |reached: &Reached| reached.conn.paired_fingerprint().is_some();
+    let local = !s.data.chat_elsewhere(&chat)
+        && !agent.is_some_and(|agent| s.data.elsewhere(agent))
+        && !reached.as_ref().is_some_and(paired);
     let agent = agent.map(str::to_owned);
     let known_context = s
         .data
@@ -805,10 +864,20 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some(Dialog::Call(opened)) =
         crate::shown::Shown::quiet(&mut s.windows.get_mut(which).dialog).as_mut()
     else {
-        return false;
+        return changed;
     };
     let cache = &mut s.data.call_cache;
     let ahead = &s.data.call_ahead;
+    if quick {
+        opened.over = Over::now(&route);
+    }
+    if start_over {
+        opened.reads.start_over();
+        if let Some(step) = &mut opened.pending_step {
+            step.reads.start_over();
+        }
+        opened.ahead.clear();
+    }
     if old_links.0 {
         opened.reads.relink();
     }
@@ -821,25 +890,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         now,
         live: s.live.as_ref(),
         reached: reached.as_ref(),
+        quick,
         shells: crate::shown::Shown::peek(&s.data.shells),
-        watches: &mut s.data.call_live,
         route,
-        asked,
+        in_sight,
         #[cfg(test)]
         calls: s.data.call_dialog_calls.as_mut(),
     };
-    let mut changed = driver.context(cache, &chat, &mut opened.reads, known_context);
+    changed |= driver.context(cache, &chat, &mut opened.reads, known_context);
     if opened.reads.unstored != unstored {
         opened.reads.unstored = unstored;
-        changed = true;
-    }
-    if let Some((id, _, _)) = found.as_ref() {
-        opened.found(id);
-    }
-    if !opened.holds_read_content()
-        && let Some((_, _, part)) = found.as_ref()
-    {
-        opened.restore_read_content(part);
         changed = true;
     }
     let result = selected::Poll {
@@ -849,6 +909,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         exact_steps: &s.data.exact_steps,
         chat: &chat,
         held,
+        list,
         local,
         agent: agent.as_deref(),
         view_clock,

@@ -1067,6 +1067,7 @@ fn selectable_source_tracking_does_not_change_the_documents_picture() {
         markdown_with(
             &crate::state::InWindow::new(&view.0, crate::state::FIRST),
             rune_kit::markdown::Markdown::new(DOC).track_source(view.1),
+            (DOC, None),
             |_, _, _| {},
         )
         .key("parity-markdown")
@@ -1216,6 +1217,84 @@ fn earlier_rounds_and_replies_stay_visible_and_only_certain_passages_move_to_a_n
     assert!(top_of(&rt, "The measurements agree.").is_some());
     settle(&mut rt, 48);
     assert!(!rt.frame(1. / 60.), "the reader requests no frame at rest");
+}
+
+/// The computer a review is on can be away when Send is pressed. Nothing was
+/// sent then, so the notes can be changed and removed, unlike those of a round
+/// that may have arrived at an earlier try.
+#[test]
+fn notes_that_couldnt_leave_stay_the_persons_to_change() {
+    use alfonso_core::wire::notes::Last;
+
+    const REVIEW: &str = "review_path";
+    let mut rt = reader(1280.);
+    draft(&mut rt);
+    let key = shown(&rt.state, crate::state::FIRST).unwrap().0.key.clone();
+    // A window of a test has no link to any computer.
+    let press = move |rt: &mut Runtime<App>| {
+        let key = key.clone();
+        rt.update(move |s, tx| {
+            let mut notes = s.drafts.notes(&key).cloned().unwrap();
+            notes.freeze_round(None);
+            save(s, tx.window_key(), &key, notes);
+            dispatch(s, tx.window_key(), key, Some(REVIEW.into()), None, None);
+        });
+        settle(rt, 3);
+    };
+    let said = |rt: &Runtime<App>| match &held(rt).last {
+        Some(Last::Refused(why)) => why.clone(),
+        last => panic!("{last:?}"),
+    };
+    rt.update(|s, _| {
+        s.data.scene_paired("shed");
+        s.data.review_found(REVIEW, Some("shed"), None);
+    });
+    press(&mut rt);
+    assert!(held(&rt).round.is_none() && !held(&rt).in_flight("d1"));
+    assert!(rect_of(&rt, "edit-d:d1").is_some(), "Edit is offered");
+    let refusal = said(&rt);
+    assert_eq!(
+        refusal,
+        "Another computer can\u{2019}t be reached right now. Your notes weren\u{2019}t sent."
+    );
+    assert!(top_of(&rt, &refusal).is_some(), "{refusal}");
+
+    rt.update(|s, _| s.data.review_found(REVIEW, None, None));
+    press(&mut rt);
+    assert_eq!(said(&rt), sending::NO_LINK, "this computer's own link");
+    assert!(!held(&rt).in_flight("d1"));
+
+    // A round whose answer was lost is kept whole for the next press.
+    rt.update(|s, tx| {
+        let (view, _) = shown(s, tx.window_key()).unwrap();
+        let key = view.key.clone();
+        let mut notes = s.drafts.notes(&key).cloned().unwrap();
+        notes.round_to_send(Some(REVIEW), "send_1").unwrap();
+        save(s, tx.window_key(), &key, notes);
+    });
+    press(&mut rt);
+    assert!(held(&rt).round.is_some() && held(&rt).in_flight("d1"));
+}
+
+/// The Fonso answers a note while the document stays open: its review is
+/// among those the poll reads again until the document closes.
+#[test]
+fn the_review_beside_an_open_document_is_read_again_while_it_shows() {
+    use crate::source::reader_reads;
+
+    let mut rt = reader(1280.);
+    let wanted = |rt: &Runtime<App>| crate::panes::reader::wanted(&rt.state);
+    let review = "review_path".to_owned();
+    assert!(!wanted(&rt).reviews.contains(&review), "none is found yet");
+    let key = shown(&rt.state, crate::state::FIRST).unwrap().0.key.clone();
+    let found = Ok(Some(review.clone()));
+    rt.update(move |s, _| s.documents.notes.activity.found(&key, &found));
+    let wants = wanted(&rt);
+    assert!(wants.reviews.contains(&review));
+    let due = reader_reads::due(&rt.state.data, &wants, None);
+    assert!(due.reviews.contains(&review));
+    escape(&mut rt);
+    assert!(!wanted(&rt).reviews.contains(&review), "it closed");
 }
 
 /// A sent note in the margin takes a reply and Done as drafts, which wait

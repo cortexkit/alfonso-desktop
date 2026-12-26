@@ -4,6 +4,7 @@ use tracing::{
     Event, Level, Metadata, Subscriber,
     field::Field,
     span::{Attributes, Id, Record},
+    subscriber::DefaultGuard,
 };
 
 use super::{
@@ -13,14 +14,7 @@ use super::{
 
 #[tokio::test]
 async fn refused_start_warns_with_stage_status_and_code() {
-    // `tracing` asks once whether anybody listens to a line of the log, when it
-    // is first reached. Another test can reach this one first, on a thread
-    // where nobody does, and then nobody hears it. With a listener for the whole
-    // process the answer is yes on every thread.
-    let _ = tracing::subscriber::set_global_default(Capture(Arc::default()));
-    let warnings = Arc::new(Mutex::new(Vec::new()));
-    // The enrollment task spawned by start runs on this test's current-thread runtime.
-    let _capture = tracing::subscriber::set_default(Capture(warnings.clone()));
+    let (warnings, _capture) = capture();
     let mut rdv = Rendezvous::new().await;
     let fixture = Fixture::new();
     let runtime = Arc::new(fixture.runtime(&rdv));
@@ -79,13 +73,29 @@ async fn an_account_without_room_for_another_device_says_so() {
     runtime.shutdown().await;
 }
 
+/// The warnings about joining on this thread, until the guard is dropped. The
+/// enrollment task runs there too, on the test's current-thread runtime.
+pub(super) fn capture() -> (Arc<Mutex<Vec<String>>>, DefaultGuard) {
+    // `tracing` asks once whether anybody listens to a line of the log, when it
+    // is first reached. Another test can reach this one first, on a thread
+    // where nobody does, and then nobody hears it. With a listener for the whole
+    // process the answer is yes on every thread.
+    let _ = tracing::subscriber::set_global_default(Capture(Arc::default()));
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let guard = tracing::subscriber::set_default(Capture(warnings.clone()));
+    (warnings, guard)
+}
+
 struct Capture(Arc<Mutex<Vec<String>>>);
 
 impl Subscriber for Capture {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         metadata.is_event()
             && *metadata.level() == Level::WARN
-            && metadata.target() == "alfonso_fed::runtime::dev::enrollment"
+            && matches!(
+                metadata.target(),
+                "alfonso_fed::runtime::dev::enrollment" | "alfonso_fed::signing_keys"
+            )
     }
 
     fn event(&self, event: &Event<'_>) {

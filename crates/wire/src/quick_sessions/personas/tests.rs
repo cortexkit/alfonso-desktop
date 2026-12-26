@@ -31,7 +31,7 @@ fn recording(archive: &str, name: &str) -> Value {
 }
 
 fn personas_recording(name: &str) -> Value {
-    recording("session-personas-v1", name)
+    recording("session-personas-v1.3", name)
 }
 
 /// The recorded success body of a persona read or save.

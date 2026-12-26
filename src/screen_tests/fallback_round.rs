@@ -8,11 +8,13 @@
 //! facts say the round ended. Each window keeps its own explanation, and
 //! one session's round never shows on another session's line.
 
-use alfonso_core::wire::transcript::{FallbackRound, Key as ChatKey, RoundEnd, Update};
+use alfonso_core::wire::transcript::Key as ChatKey;
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
+use serde_json::{Value, json};
 
 use super::{rect_of, settle, window_of};
 use crate::chat::scenes::{self, Round};
+use crate::chat::served::Served;
 use crate::state::App;
 
 const ANSWERING: &str = "Claude Opus 4.8";
@@ -28,17 +30,30 @@ fn session() -> ChatKey {
 }
 
 /// The recorded idle round, standing in for the scenes' plan.
-fn round() -> FallbackRound {
-    FallbackRound {
-        requested: "anthropic/claude-opus-5-5".into(),
-        answered: "anthropic/claude-opus-4-8".into(),
-        since_ms: 1_800_000_000_000,
-        end: RoundEnd::Idle {
-            until_ms: 1_800_000_300_000,
-        },
-        category: Some("cyber".into()),
-        remaining_replies: Some(9),
-    }
+fn round() -> Value {
+    json!({
+        "requested": "anthropic/claude-opus-5-5", "answered": "anthropic/claude-opus-4-8",
+        "sinceMs": 1_800_000_000_000_u64, "until": "idle",
+        "untilMs": 1_800_000_300_000_u64, "category": "cyber", "remainingReplies": 9,
+    })
+}
+
+/// [`round`] with `change` made to it.
+fn round_with(change: fn(&mut Value)) -> Value {
+    let mut round = round();
+    change(&mut round);
+    round
+}
+
+/// The chat of the scenes, for a test that has its watch tell something.
+fn served(rt: &mut Runtime<App>, chat: &ChatKey, round: Value) -> Served {
+    let (chat, mut told) = (chat.clone(), None);
+    rt.update(|s, _| {
+        let agent = shown(s);
+        let page = json!({"messages": [], "fallback": round});
+        told = Some(Served::new(s, &agent, &chat, &page));
+    });
+    told.unwrap()
 }
 
 /// The Alfonso the scenes show: the rail's first.
@@ -134,10 +149,9 @@ fn inside(outer: [f32; 4], inner: [f32; 4]) -> bool {
         && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
 }
 
-/// Sets the session's facts to `round`, as a watch notice carrying them
-/// would.
-fn facts_say(rt: &mut Runtime<App>, key: ChatKey, round: Option<FallbackRound>) {
-    rt.update(move |s, _| s.data.transcripts.apply_test(&key, Update::Fallback(round)));
+/// The chat says that `round` is in force now, or none.
+fn facts_say(rt: &mut Runtime<App>, chat: &mut Served, round: Value) {
+    rt.update(|s, _| chat.stands(s, json!({"fallback": round})));
 }
 
 /// The line names the model answering, then the badge, at both of the
@@ -203,6 +217,7 @@ fn the_line_names_the_model_answering_with_its_badge_and_none_of_the_plans_effor
 #[test]
 fn the_pointer_brings_up_the_explanation_and_escape_puts_it_away() {
     let mut rt = round_window((980., 640.), Round::Active, true);
+    let mut chat = served(&mut rt, &session(), round());
     let line = rect_of(&rt, "model").unwrap();
     hover(&mut rt, line);
     assert!(until(&mut rt, |rt| card(rt).is_some()), "hover explains");
@@ -239,27 +254,15 @@ fn the_pointer_brings_up_the_explanation_and_escape_puts_it_away() {
     assert!(until(&mut rt, |rt| card(rt).is_some()), "a fresh hover");
     // Facts that only count down the replies left are the same round, so
     // its explanation stays up.
-    facts_say(
-        &mut rt,
-        session(),
-        Some(FallbackRound {
-            remaining_replies: Some(8),
-            ..round()
-        }),
-    );
+    let fewer = round_with(|round| round["remainingReplies"] = json!(8));
+    facts_say(&mut rt, &mut chat, fewer);
     settle(&mut rt, 2);
     assert!(card(&rt).is_some(), "the same round keeps its explanation");
     hover_away(&mut rt);
     assert!(until(&mut rt, |rt| card(rt).is_none()), "leaving hides it");
 
-    facts_say(
-        &mut rt,
-        session(),
-        Some(FallbackRound {
-            category: None,
-            ..round()
-        }),
-    );
+    let unknown = round_with(|round| round["category"] = Value::Null);
+    facts_say(&mut rt, &mut chat, unknown);
     hover(&mut rt, line);
     assert!(until(&mut rt, |rt| shows(rt, UNKNOWN)));
     assert!(shows(&rt, HEADING) && !shows(&rt, REFUSED));
@@ -327,9 +330,10 @@ fn keyboard_focus_brings_up_the_explanation_and_escape_puts_it_away() {
 #[test]
 fn a_finished_round_cannot_take_escape_away_from_the_rest_of_the_window() {
     let mut rt = round_window((1280., 800.), Round::Active, false);
+    let mut chat = served(&mut rt, &session(), round());
     rt.update(|_, tx| tx.focus("model", true));
     assert!(until(&mut rt, |rt| card(rt).is_some()));
-    facts_say(&mut rt, session(), None);
+    facts_say(&mut rt, &mut chat, Value::Null);
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(PLAN)
         && card(rt).is_none()));
     settle(&mut rt, 3);
@@ -357,14 +361,15 @@ fn a_finished_round_cannot_take_escape_away_from_the_rest_of_the_window() {
 #[test]
 fn a_new_round_does_not_inherit_the_last_rounds_hover() {
     let mut rt = round_window((980., 640.), Round::Active, true);
+    let mut chat = served(&mut rt, &session(), round());
     let model = rect_of(&rt, "model").unwrap();
     hover(&mut rt, model);
     assert!(until(&mut rt, |rt| card(rt).is_some()));
-    facts_say(&mut rt, session(), None);
+    facts_say(&mut rt, &mut chat, Value::Null);
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(PLAN)
         && card(rt).is_none()));
     hover_away(&mut rt);
-    facts_say(&mut rt, session(), Some(round()));
+    facts_say(&mut rt, &mut chat, round());
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(ANSWERING)));
     settle(&mut rt, 2);
     assert!(
@@ -383,8 +388,9 @@ fn a_new_round_does_not_inherit_the_last_rounds_hover() {
 #[test]
 fn the_plans_line_comes_back_when_the_facts_end_the_round_or_the_plan_changes() {
     let mut rt = round_window((1280., 800.), Round::Explain, false);
+    let mut chat = served(&mut rt, &session(), round());
     assert!(card(&rt).is_some());
-    facts_say(&mut rt, session(), None);
+    facts_say(&mut rt, &mut chat, Value::Null);
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(PLAN)));
     assert!(element(&rt, "model-fallback").is_none(), "the badge goes");
     assert!(card(&rt).is_none(), "and its explanation");
@@ -394,7 +400,7 @@ fn the_plans_line_comes_back_when_the_facts_end_the_round_or_the_plan_changes() 
         Some(alfonso_core::panes::model_dialog::CHAT_LABEL)
     );
 
-    facts_say(&mut rt, session(), Some(round()));
+    facts_say(&mut rt, &mut chat, round());
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(ANSWERING)));
     rt.update(|s, _| {
         let agent = shown(s);
@@ -440,21 +446,11 @@ fn a_round_stays_with_its_session_and_each_window_explains_it_on_its_own() {
     // The chat moves to another session of the same plan: the old
     // session's round goes, and its explanation with it.
     let other: ChatKey = ("broca".into(), "alfonso:s2".into());
-    let moved = other.clone();
-    rt.update(move |s, _| {
-        let agent = shown(s);
-        let row = serde_json::from_value(serde_json::json!({
-            "agentId": agent, "activity": "idle",
-            "residence": {"harness": moved.0, "session": moved.1, "state": "active"},
-        }))
-        .unwrap();
-        s.data.residences.rows.insert(agent, row);
-        let _ = s.data.transcripts.acquire(&moved, true);
-    });
+    let mut chat = served(&mut rt, &other, Value::Null);
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(PLAN)));
     assert!(card(&rt).is_none());
     assert_eq!(b_draws(&mut rt).0.as_deref(), Some(PLAN));
-    facts_say(&mut rt, other, Some(round()));
+    facts_say(&mut rt, &mut chat, round());
     assert!(until(&mut rt, |rt| words(rt).as_deref() == Some(ANSWERING)));
     settle(&mut rt, 2);
     assert!(

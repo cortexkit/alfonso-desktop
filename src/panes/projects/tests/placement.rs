@@ -194,7 +194,7 @@ fn the_paired_form_pictures_say_where_the_change_goes() {
     for (name, said, add) in [
         (
             "placement-projects-adding-no-git",
-            "Confirm here to add the project on Workshop and request folder approval.",
+            "Verify it\u{2019}s you here to add the project on Workshop and request folder approval.",
             "Add project…",
         ),
         (
@@ -204,7 +204,7 @@ fn the_paired_form_pictures_say_where_the_change_goes() {
         ),
         (
             "placement-projects-adding-workspace",
-            "Add the project on Workshop, then create its workspace. Confirm each change on this computer.",
+            "Add the project on Workshop, then create its workspace. This computer asks you to verify it\u{2019}s you for each change.",
             "Add workspace…",
         ),
     ] {
@@ -316,5 +316,12 @@ fn add_in_a_second_window_leaves_the_one_form_of_the_first_as_it_was() {
         .with_window(&b, |window| rect_of(window, "projects-form"))
         .expect("the second window");
     assert!(second_form.is_none(), "the second window opened no form");
+    let says = |rt: &Runtime<App>| top_of(rt, entry::FORM_OPEN).is_some();
+    let second = rt.with_window(&b, |window| {
+        settle(window, 3);
+        says(window)
+    });
+    assert_eq!(second, Some(true), "the press did nothing and said nothing");
+    assert!(!says(&rt), "the first window was pressed on");
     assert!(rect_of(&rt, "projects-form").is_some());
 }

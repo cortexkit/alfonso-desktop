@@ -227,7 +227,7 @@ pub enum Ending {
 impl Ending {
     pub const fn words(self) -> &'static str {
         match self {
-            Self::Confirming => "Waiting for you to confirm",
+            Self::Confirming => "Waiting for you to verify it\u{2019}s you",
             Self::Running => "Running…",
             Self::Done => "Done",
             Self::Failed => "Failed",
@@ -237,7 +237,7 @@ impl Ending {
     const fn spoken(self) -> &'static str {
         match self {
             Self::Confirming => {
-                "Waiting for you to confirm. If you don't see the prompt, look for it behind this window."
+                "Waiting for you to verify it\u{2019}s you. If you don't see the prompt, look for it behind this window."
             }
             _ => self.words(),
         }

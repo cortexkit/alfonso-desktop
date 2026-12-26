@@ -160,8 +160,10 @@ fn tied_rows_name_the_owner_and_detail_uses_its_own_answer() {
     assert!(shows(&rt, "Includes This computer and Desktop."));
 }
 
+/// A list of computers that can't be read is not an empty report, and it
+/// doesn't cost the person the runs of the computer they sit at.
 #[test]
-fn roster_discovery_is_not_an_empty_report() {
+fn an_unread_list_of_computers_leaves_this_computers_runs_and_says_so() {
     let (rt, pane) = window(
         |s| {
             runs_scenes::runs_tab(s);
@@ -170,42 +172,44 @@ fn roster_discovery_is_not_an_empty_report() {
             analytics.set_computers(Computers::All);
             let clock = std::time::Instant::now();
             ShownBy::apply(&mut s.data.runs_tab, |held| {
-                held.live
-                    .sync_scoped(vec![(window, SIGHT)], Some(LINK), analytics);
-                let [(owner, ScopedRead::Page(ticket, _))]: [_; 1] =
-                    held.live.scoped_reads(clock).try_into().unwrap()
-                else {
-                    panic!("one read")
+                let refused = v2::Failure::Refused {
+                    code: v2::Refusal::Other("fleet_unavailable".into()),
+                    message: "ignored service detail".into(),
                 };
-                let receipt = live::Receipt {
-                    analytics,
-                    sight: SIGHT,
-                    link: Some(LINK),
-                    sent: LINK,
-                };
-                assert!(
-                    held.live.apply_scoped_page(
-                        &owner,
-                        &receipt,
-                        ticket,
-                        Err(v2::Failure::Refused {
-                            code: v2::Refusal::Other("fleet_unavailable".into()),
-                            message: "ignored service detail".into(),
-                        }
-                        .into()),
-                        clock,
-                    )
-                );
+                let sight = live::Sight::Shown(Ok(runs_scenes::RECORDED));
+                let replies: [Result<Vec<u8>, v2::ScopedFailure>; 2] = [
+                    Err(refused.into()),
+                    Ok(runs_scenes::recorded_list(&[runs_scenes::PAID_FIRST])),
+                ];
+                for reply in replies {
+                    held.live
+                        .sync_scoped(vec![(window, sight)], Some(LINK), analytics);
+                    let [(owner, ScopedRead::Page(ticket, request))]: [_; 1] =
+                        held.live.scoped_reads(clock).try_into().unwrap()
+                    else {
+                        panic!("one read")
+                    };
+                    let receipt = live::Receipt {
+                        analytics,
+                        sight,
+                        link: Some(LINK),
+                        sent: LINK,
+                    };
+                    let reply = reply.and_then(|body| v2::ScopedListPage::decode(&body, &request));
+                    held.live
+                        .apply_scoped_page(&owner, &receipt, ticket, reply, clock);
+                }
                 Change::Keys(vec![window])
             });
         },
         (980., 640.),
     );
-    let message = "Couldn’t read the list of computers.";
-    assert!(shows(&rt, message));
+    let message = "Only this computer: the list of your computers couldn’t be read.";
+    let note = top_of(&rt, message).expect("the line over the runs");
+    let table = rect_of(&rt, &super::super::table_key(pane)).expect("this computer's runs");
+    assert!(table[1] > note && table[3] > 0.);
+    assert!(!shows(&rt, "Couldn’t read the list of computers."));
     assert!(!shows(&rt, "ignored service detail"));
-    assert!(rect_of(&rt, &try_again_key(pane)).is_some());
-    assert!(rect_of(&rt, &super::super::table_key(pane)).is_none());
 }
 
 #[test]

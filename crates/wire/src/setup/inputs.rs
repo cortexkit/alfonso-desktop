@@ -11,8 +11,8 @@ pub use crate::doctor::inputs::{InputError, StdinLine};
 
 use super::Id;
 
-/// The ways the app starts setup: one for each of Settings' rows, and one
-/// only Alfonso Setup has.
+/// The ways the app starts setup: one for each of Settings' rows, one only
+/// Alfonso Setup has, and one for this computer's own check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entry {
     /// Asks setup's questions again: `ck setup --stream`.
@@ -24,6 +24,10 @@ pub enum Entry {
     /// replaces a damaged one. Alfonso Setup offers it on a computer that
     /// has CortexKit already.
     Alfonso,
+    /// Sets up only the part that lets this computer ask whether it's the
+    /// person: `ck setup operator-prompt --stream`. Always runs the
+    /// installed `ck`, never a packed one.
+    OperatorPrompt,
 }
 
 /// Which `ck` the app starts. One is never tried in place of the other.
@@ -37,13 +41,14 @@ pub enum Ck {
 
 /// The `ck` that carries out `entry` and its arguments. `setup_program` is
 /// whether this is Alfonso Setup, which installs CortexKit with its own
-/// `ck`; adding or repairing Alfonso is for the CortexKit already there.
+/// `ck`; adding or repairing Alfonso, and setting up this computer's check,
+/// are for the CortexKit already there.
 pub fn command(
     setup_program: bool,
     entry: Entry,
     parent_window: Option<usize>,
 ) -> (Ck, Vec<String>) {
-    if setup_program && entry != Entry::Alfonso {
+    if setup_program && !matches!(entry, Entry::Alfonso | Entry::OperatorPrompt) {
         (Ck::Packed, bootstrap_args(parent_window))
     } else {
         (Ck::Installed, args(entry, parent_window))
@@ -57,6 +62,7 @@ impl Entry {
             Self::RunAgain => "run_again",
             Self::Choose => "choose",
             Self::Alfonso => "alfonso",
+            Self::OperatorPrompt => "operator_prompt",
         }
     }
 }
@@ -66,8 +72,10 @@ impl Entry {
 /// raises itself; other systems pass none.
 pub fn args(entry: Entry, parent_window: Option<usize>) -> Vec<String> {
     let mut argv = vec!["setup".to_owned()];
-    if entry == Entry::Alfonso {
-        argv.push(super::open_app::APP.into());
+    match entry {
+        Entry::Alfonso => argv.push(super::open_app::APP.into()),
+        Entry::OperatorPrompt => argv.push("operator-prompt".into()),
+        Entry::RunAgain | Entry::Choose => {}
     }
     argv.push("--stream".into());
     if entry == Entry::Choose {

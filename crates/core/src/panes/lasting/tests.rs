@@ -25,6 +25,7 @@ fn gmail(who: &str) -> Said {
     Said {
         sentences: vec![sentence(format!("{who} may use Gmail"))],
         computers: computers(0),
+        ..Said::default()
     }
 }
 
@@ -91,6 +92,13 @@ fn an_answer_says_its_reason_in_place_of_its_sentence_and_shows_no_check_then() 
           everyday permissions."
         ]
     );
+    // An answer without a sentence of its own, whose card says under its lists
+    // what is given.
+    let ticks = Answer {
+        said: Said::default(),
+        ..answer.clone()
+    };
+    assert_eq!(ticks.under().lines, [PRESS_ENOUGH]);
     answer.blocked = Some(Blocked::NotSetUp {
         once_sets_up: false,
     });
@@ -113,7 +121,7 @@ fn the_ticks_keep_their_last_words_dimmed_until_those_for_the_new_ticks_are_ther
     let first = signs.choose("one", &picked(&["cedar"])).unwrap();
     assert_eq!(signs.block(), Some(Block::Preparing));
     assert!(signs.waits());
-    assert!(signs.answered(first, Some(gmail("Cedar"))));
+    assert!(signs.answered(first, Some(vec![gmail("Cedar")])));
     assert!(!signs.waits() && signs.signs());
     // The same ticks call for nothing new.
     assert_eq!(signs.choose("one", &picked(&["cedar"])), None);
@@ -125,9 +133,9 @@ fn the_ticks_keep_their_last_words_dimmed_until_those_for_the_new_ticks_are_ther
     assert!(dimmed && signs.waits());
     assert_eq!(lines, gmail("Cedar").lines());
     // The late answer for the earlier ticks can't stand for these.
-    assert!(!signs.answered(first, Some(gmail("Cedar"))));
+    assert!(!signs.answered(first, Some(vec![gmail("Cedar")])));
     assert!(signs.waits());
-    assert!(signs.answered(second, Some(gmail("Cedar and Marble"))));
+    assert!(signs.answered(second, Some(vec![gmail("Cedar and Marble")])));
     assert_eq!(
         signs.block(),
         Some(Block::Said {
@@ -151,8 +159,42 @@ fn a_failure_holds_the_button_until_it_is_tried_again_or_nothing_is_ticked() {
     assert_eq!(signs.block(), Some(Block::Preparing));
     assert_eq!(signs.choose("one", &picked(&[])), None);
     assert!(signs.block().is_none() && !signs.waits());
-    assert!(!signs.answered(again, Some(gmail("Cedar"))));
+    assert!(!signs.answered(again, Some(vec![gmail("Cedar")])));
     assert!(signs.block().is_none());
+}
+
+#[test]
+fn no_more_is_ticked_than_one_press_can_sign_and_the_block_says_so() {
+    let ids: Vec<String> = (0..=TICKED_AT_ONCE).map(|n| format!("fonso {n}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (most, over) = (picked(&ids[..TICKED_AT_ONCE]), picked(&ids));
+    let mut signs = Signs::new(["gmail".to_owned()]);
+    let note = Line::Note(full());
+    let says = |signs: &Signs| match signs.block() {
+        Some(Block::Said { lines, .. }) => lines.contains(&note),
+        _ => false,
+    };
+    // The list that signs nothing doesn't count.
+    assert_eq!(signs.count(&most), TICKED_AT_ONCE);
+    let asked = signs
+        .choose("one", &picked(&ids[1..TICKED_AT_ONCE]))
+        .unwrap();
+    signs.answered(asked, Some(vec![gmail("Cedar")]));
+    assert!(!says(&signs));
+    let asked = signs.choose("one", &most).unwrap();
+    signs.answered(asked, Some(vec![gmail("Cedar")]));
+    assert!(says(&signs) && !signs.waits());
+
+    assert!(signs.one_too_many(TICKED_AT_ONCE, &over));
+    assert!(!signs.one_too_many(TICKED_AT_ONCE - 1, &most));
+    // Taking one of too many away is always possible.
+    assert!(!signs.one_too_many(TICKED_AT_ONCE + 2, &over));
+
+    // Lists that start with more ask for nothing and hold the button.
+    assert_eq!(signs.choose("one", &over), None);
+    assert_eq!(signs.block(), Some(Block::Refused(TOO_MANY)));
+    assert!(signs.waits() && signs.again().is_none());
+    assert!(!signs.answered(asked + 1, Some(vec![gmail("Cedar")])));
 }
 
 #[test]

@@ -351,8 +351,9 @@ pub(super) fn form(s: &mut App, kind: FormKind, pane: u64, tx: &mut Tx) {
         let _ = tx.raise_and_focus(&key);
         return;
     }
-    // One form at a time: one open in another pane or window stays there.
-    if s.panes.projects.form.is_some() || s.panes.projects.sending.is_some() {
+    // One form at a time: one open in another pane or window stays there,
+    // and this window says so.
+    if super::entry::form_open(s, tx) || s.panes.projects.sending.is_some() {
         return;
     }
     let field = match kind {
@@ -468,9 +469,7 @@ fn choose(s: &mut App, workspace: bool, pane: u64, tx: &mut Tx) {
                         .file_name()
                         .and_then(|name| name.to_str())
                         .unwrap_or_default();
-                    if form.project_folder.is_none() || form.project_name.text.is_empty() {
-                        form.project_name = TextEdit::new(name);
-                    }
+                    form.name_after(name);
                     // Read once, for the folder picked, when it is picked.
                     form.git = Some(rules::holds_git(std::path::Path::new(&path)));
                     form.project_folder = Some(path);
@@ -498,6 +497,7 @@ pub(super) fn folder_picker_problem(s: &mut App, target: Target, words: &'static
         super::Feedback {
             words: words.into(),
             retry: None,
+            cannot_ask_first: None,
         },
     );
 }

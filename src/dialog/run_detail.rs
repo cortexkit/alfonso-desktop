@@ -380,7 +380,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                     .fill(tone(ink, p))
                     .a11y_hidden(),
             )
-            .child(words_in(status, META, tone(ink, p))),
+            .child(words_in(status, META, p.in_words(tone(ink, p)))),
     );
     let range = listing.scope().query.range;
     // Open transcript follows Close; when no run can be opened, why stands
@@ -405,7 +405,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     } else {
         listing.coverage()
     };
-    let owner = computers.and_then(|report| coverage::names(report).remove(&key.computer));
+    let owner = computers
+        .and_then(|report| coverage::names(report, &s.data.machines()).remove(&key.computer));
     let body = col()
         .w_full()
         .min_w(0.)
@@ -416,7 +417,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .children(
             computers
                 .filter(|c| c.partial())
-                .and_then(coverage::line)
+                .and_then(|report| coverage::line(report, &s.data.machines()))
                 .map(|note| words_in(note.words, META, p.page_warning).min_w(0.).wrap()),
         )
         .child(summary(s, execution, read, range))

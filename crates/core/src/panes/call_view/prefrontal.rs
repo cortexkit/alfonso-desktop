@@ -40,7 +40,7 @@ impl<'a> Held<'a> {
         }
         let input = serde_json::from_str(call.raw.input.value.as_deref()?).ok()?;
         let reply = call.raw.output.value.as_deref();
-        let status = outcome(call.part);
+        let status = outcome(call.part, call.runs);
         if reply.is_none()
             && status
                 .as_ref()

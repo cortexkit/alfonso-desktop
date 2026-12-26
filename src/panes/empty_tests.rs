@@ -108,7 +108,7 @@ fn no_lanes(s: &mut App) {
         .map(|agent| agent.id.clone())
         .collect();
     for agent in agents {
-        s.model.boards.insert(agent, Vec::new());
+        s.model.boards.insert(agent, Default::default());
     }
 }
 

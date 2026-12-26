@@ -175,6 +175,15 @@ impl SessionFactsReads {
         self.by_session.remove(key);
     }
 
+    /// The session has another link to the same computer: its facts are read
+    /// again over it, and those held stand until then.
+    pub fn read_over(&mut self, key: &Key) {
+        if let Some(held) = self.by_session.get_mut(key) {
+            held.reading = false;
+            held.asked = None;
+        }
+    }
+
     /// Whether facts, a failure or a read are held for the session.
     pub fn holds(&self, key: &Key) -> bool {
         self.by_session.contains_key(key)

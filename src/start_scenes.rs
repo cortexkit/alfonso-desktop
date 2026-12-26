@@ -23,6 +23,14 @@ pub(crate) fn pending() -> Value {
     json!({"state": "waiting", "text": "Waiting for its persona to be ready."})
 }
 
+/// Its persona needs a module, and the card that asks for it is open.
+pub(crate) fn needs_permission(card: &str) -> Value {
+    json!({
+        "state": "waiting", "code": "waiting_for_permission", "card_id": card,
+        "text": "This Fonso needs the module key-guard in its chat. Allow it on the card in Approvals."
+    })
+}
+
 pub(crate) fn prepare(s: &mut App, name: &str) -> Option<String> {
     let id = crate::chat::scenes::show(s)?;
     s.model.agents.iter_mut().find(|agent| agent.id == id)?.name = name.into();
@@ -58,6 +66,13 @@ pub(crate) fn retrying(s: &mut App) {
 
 pub(crate) fn waiting(s: &mut App) {
     show(s, "Cedar", Some(pending()));
+}
+
+pub(crate) fn permission(s: &mut App) {
+    let Some(card) = s.model.asks.first().map(|ask| ask.id.clone()) else {
+        return;
+    };
+    show(s, "Cedar", Some(needs_permission(&card)));
 }
 
 pub(crate) fn rail(s: &mut App) {

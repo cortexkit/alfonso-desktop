@@ -154,7 +154,8 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
     if width <= 0. {
         return;
     }
-    let Some((line, opened)) = step(s, key, id, false, |_| false) else {
+    let around = super::around_in(s, which, *pane, key);
+    let Some((line, opened)) = step(s, (key, &around), id, false, |_| false) else {
         return;
     };
     let p = &s.palette;

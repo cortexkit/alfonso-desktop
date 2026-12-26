@@ -3,52 +3,72 @@
 use std::path::{Path, PathBuf};
 
 use crate::attachments::{self, Bounds, Staged};
+use crate::computer_labels::Machines;
 use crate::gate::Operation;
-use crate::model::{Place, bytes};
+use crate::model::Place;
+use crate::sizes::size as bytes;
 use crate::wire::outbox::{SendState, Sent};
 use crate::wire::transcript::{Message, Part};
 
 pub use alfonso_chat::files::{is_picture, is_video};
+
+/// What the paperclip in a message box does.
+pub const ATTACH: &str = "Attach files";
+
+/// What Send is called while it does nothing because a file of the message is
+/// still being read or prepared.
+pub const WAITING_FOR_FILE: &str = "Waiting for a file";
+
+/// The paperclip's tooltip, with the keys that press it from the chat or its
+/// message box.
+pub fn attach_tip(mac: bool) -> String {
+    let keys = if mac {
+        "\u{2318}\u{21e7}A"
+    } else {
+        "Ctrl+Shift+A"
+    };
+    format!("{ATTACH} ({keys})")
+}
 
 /// The side of a picture above a sent chat message, in points. Both apps
 /// use the same square so the row looks the same in either app.
 pub const SENT_PICTURE_SIDE: f32 = 120.;
 
 /// The chat's ability to take a file or read it on this computer.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Target<'a> {
     /// Whether this box writes to an Alfonso's chat.
     pub writes_chat: bool,
     /// The file types its host takes, when the host has said.
     pub accepts: Option<&'a [String]>,
     /// The other computer that holds the Alfonso, or that it is moving to or from.
-    pub elsewhere: Option<&'a str>,
+    pub elsewhere: Option<String>,
 }
 
 /// Where the Alfonso runs when not here, or where it is moving to or from.
-pub fn elsewhere(place: Option<&Place>) -> Option<&str> {
-    let place = place?;
-    let unnamed = "another computer";
-    if let Some(moving) = &place.moving {
-        return Some(moving.peer_name.as_deref().unwrap_or(unnamed));
+pub fn elsewhere(place: Option<&Place>, computers: &Machines<'_>) -> Option<String> {
+    let place = place?.named(computers);
+    let unnamed = || "another computer".to_owned();
+    if let Some(moving) = place.moving {
+        return Some(moving.peer_name.unwrap_or_else(unnamed));
     }
-    (place.status == "held_elsewhere").then(|| place.holder_name.as_deref().unwrap_or(unnamed))
+    (place.status == "held_elsewhere").then(|| place.holder_name.unwrap_or_else(unnamed))
 }
 
 impl Target<'_> {
     /// Whether the message box offers to attach files.
-    pub fn takes_files(self) -> bool {
+    pub fn takes_files(&self) -> bool {
         self.writes_chat && self.accepts.is_none_or(|types| !types.is_empty())
     }
 
     /// Whether a file can go into the message as a path on this computer.
-    pub fn reads_local_paths(self) -> bool {
+    pub fn reads_local_paths(&self) -> bool {
         self.writes_chat && self.elsewhere.is_none()
     }
 
-    fn type_note(self, name: &str) -> String {
+    fn type_note(&self, name: &str) -> String {
         let kinds = attachments::kinds(self.accepts.unwrap_or_default());
-        match self.elsewhere {
+        match &self.elsewhere {
             Some(computer) => format!(
                 "This Fonso takes only {kinds} and runs on {computer}, so {name} was left out."
             ),
@@ -58,13 +78,13 @@ impl Target<'_> {
 
     /// Why the chat can't take `file`, which is ready to send; none when it
     /// can.
-    pub fn leaves_out(self, file: &Staged) -> Option<String> {
+    pub fn leaves_out(&self, file: &Staged) -> Option<String> {
         let types = self.accepts?;
         (!types.contains(&file.mime)).then(|| self.type_note(&file.name))
     }
 
     /// What the message box does with files from the computer, before reading them.
-    pub fn paths(self) -> Paste {
+    pub fn paths(&self) -> Paste {
         if self.takes_files() {
             Paste::Files
         } else if self.writes_chat {
@@ -118,11 +138,27 @@ pub fn pasted_name(extension: &str) -> String {
 /// A file's name, read bytes, and path, when it came from the computer.
 pub type Added = (String, Vec<u8>, Option<PathBuf>);
 
-/// The files set aside for one batch while the computer prepares them.
+/// The places of one batch of files while the computer prepares them, in the
+/// files' order.
 #[derive(Default)]
-pub struct Reserved {
-    count: usize,
-    images: usize,
+pub struct Reserved(Vec<u64>);
+
+/// A file that was added and isn't ready yet. It holds a place in the tray, so
+/// the person sees it, and Send waits for it.
+struct Waiting {
+    /// The number the place goes by. No other place of the box ever has it.
+    id: u64,
+    name: String,
+    stage: Stage,
+}
+
+enum Stage {
+    /// It is being read, or it was and others that were added with it still
+    /// are. They are decided on together: which are too many, and what the box
+    /// says of those it leaves out.
+    Reading { batch: u64, read: Option<ReadFile> },
+    /// It was read, and counts as one of the message's files.
+    Preparing { image: bool },
 }
 
 /// A file that is ready to join the tray or that was turned away in preparation,
@@ -136,15 +172,96 @@ pub struct ChatFiles {
     pub staged: Vec<Staged>,
     /// Why a file was left out, until the next file change or send.
     pub note: Option<String>,
-    preparing: usize,
-    preparing_images: usize,
+    /// The files that aren't ready, in the order they were added.
+    waiting: Vec<Waiting>,
+    /// The number of the last place that was given.
+    last_place: u64,
     pending_paths: Vec<String>,
 }
 
 impl ChatFiles {
     /// The number of placeholder tiles after the files already staged.
     pub fn preparing(&self) -> usize {
-        self.preparing
+        self.waiting.len()
+    }
+
+    /// The places of the files that aren't ready, and the files' names.
+    pub fn waiting(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.waiting.iter().map(|file| (file.id, &*file.name))
+    }
+
+    fn wait_for(&mut self, name: String, stage: Stage) -> u64 {
+        self.last_place += 1;
+        let id = self.last_place;
+        self.waiting.push(Waiting { id, name, stage });
+        id
+    }
+
+    /// Gives each of these files a place, for as long as they are read
+    /// ([`Self::file_read`]). They were added together. Returns the places in
+    /// the files' order.
+    pub fn begin_reading(&mut self, paths: &[PathBuf]) -> Vec<u64> {
+        let batch = self.last_place + 1;
+        let names = paths.iter().map(|path| file_name(path, "file"));
+        names
+            .map(|name| self.wait_for(name, Stage::Reading { batch, read: None }))
+            .collect()
+    }
+
+    /// The file with this place was read. None for a folder, whose place goes
+    /// without a word. If the person took the file out meanwhile, nothing comes
+    /// of it.
+    pub fn file_read(&mut self, place: u64, file: Option<ReadFile>) {
+        let Some(file) = file else {
+            self.leave(place);
+            return;
+        };
+        let held = self.waiting.iter_mut().find(|held| held.id == place);
+        if let Some(Stage::Reading { read, .. }) = held.map(|held| &mut held.stage) {
+            *read = Some(file);
+        }
+    }
+
+    /// Files that were added together, once all of them are read, in the order
+    /// they were added. Their places go: those that the message can carry get
+    /// new ones at once ([`Self::reserve`]).
+    pub fn take_read(&mut self) -> Option<Vec<ReadFile>> {
+        let reading = |held: &Waiting| match &held.stage {
+            Stage::Reading { batch, read } => Some((*batch, read.is_some())),
+            Stage::Preparing { .. } => None,
+        };
+        let batches = || self.waiting.iter().filter_map(reading);
+        let is_open = |batch: u64| batches().any(|(own, is_read)| own == batch && !is_read);
+        let (done, _) = batches().find(|(batch, _)| !is_open(*batch))?;
+        let is_done = |held: &mut Waiting| reading(held).is_some_and(|(batch, _)| batch == done);
+        let read = self.waiting.extract_if(.., is_done);
+        let read = read.filter_map(|held| match held.stage {
+            Stage::Reading { read, .. } => read,
+            Stage::Preparing { .. } => None,
+        });
+        Some(read.collect())
+    }
+
+    /// Takes out a file that isn't ready, by its place, and with it the reason
+    /// line. What still comes of the file is let go. Returns whether it was
+    /// there.
+    pub fn give_up(&mut self, place: u64) -> bool {
+        let was_there = self.leave(place);
+        if was_there {
+            self.note = None;
+        }
+        was_there
+    }
+
+    /// Lets go of every file that isn't ready: no message goes from here any
+    /// more.
+    pub fn give_up_all(&mut self) {
+        self.waiting.clear();
+    }
+
+    fn leave(&mut self, place: u64) -> bool {
+        let at = self.waiting.iter().position(|held| held.id == place);
+        at.map(|at| self.waiting.remove(at)).is_some()
     }
 
     /// Whether the box holds words or files for a message.
@@ -152,9 +269,10 @@ impl ChatFiles {
         has_words || !self.staged.is_empty()
     }
 
-    /// A message must wait for its files to finish preparing before it can go.
+    /// A message must wait for its files to be read and prepared before it can
+    /// go.
     pub fn can_send(&self, has_words: bool) -> bool {
-        self.preparing == 0 && self.has_message(has_words)
+        self.waiting.is_empty() && self.has_message(has_words)
     }
 
     /// Sets aside the files the chat can take by type. Pictures can change
@@ -172,14 +290,14 @@ impl ChatFiles {
                 if types.iter().any(|t| t == mime) || (mime.starts_with("image/") && takes_images) {
                     Some(file)
                 } else {
-                    self.leave_out(target, &file.0, file.2);
+                    self.leave_out(&target, &file.0, file.2);
                     None
                 }
             })
             .collect()
     }
 
-    fn leave_out(&mut self, target: Target<'_>, name: &str, path: Option<PathBuf>) {
+    fn leave_out(&mut self, target: &Target<'_>, name: &str, path: Option<PathBuf>) {
         if let Some(path) = path.filter(|_| target.reads_local_paths()) {
             self.pending_paths.push(path.display().to_string());
         } else {
@@ -190,16 +308,17 @@ impl ChatFiles {
     /// Keeps what fits in the image and other file counts, including files
     /// preparing in earlier batches. Each kept file holds a place in the tray.
     pub fn reserve(&mut self, files: Vec<Added>, bounds: Bounds) -> (Vec<Added>, Reserved) {
-        let mut images = self
-            .staged
-            .iter()
-            .filter(|file| file.mime.starts_with("image/"))
-            .count()
-            + self.preparing_images;
-        let mut others = self.staged.len() + self.preparing - images;
+        let staged = self.staged.iter();
+        let kinds = staged.map(|file| file.mime.starts_with("image/"));
+        let kinds = kinds.chain(self.waiting.iter().filter_map(|held| match held.stage {
+            Stage::Reading { .. } => None,
+            Stage::Preparing { image } => Some(image),
+        }));
+        let (images, others): (Vec<bool>, Vec<bool>) = kinds.partition(|image| *image);
+        let (mut images, mut others) = (images.len(), others.len());
         let mut left_out = [0usize; 2];
         let mut take = Vec::new();
-        let mut image_count = 0;
+        let mut places = Vec::new();
         for file in files {
             let image = attachments::mime_of(&file.0).starts_with("image/");
             let hit = if image && images >= bounds.images {
@@ -214,7 +333,7 @@ impl ChatFiles {
             } else {
                 images += usize::from(image);
                 others += usize::from(!image);
-                image_count += usize::from(image);
+                places.push(self.wait_for(file.0.clone(), Stage::Preparing { image }));
                 take.push(file);
             }
         }
@@ -237,20 +356,12 @@ impl ChatFiles {
         });
         let said: Vec<_> = self.note.take().into_iter().chain(notes).collect();
         self.note = (!said.is_empty()).then(|| said.join(" "));
-        let count = take.len();
-        self.preparing += count;
-        self.preparing_images += image_count;
-        (
-            take,
-            Reserved {
-                count,
-                images: image_count,
-            },
-        )
+        (take, Reserved(places))
     }
 
     /// Releases the places held by a batch and returns its staged files, still
-    /// in order. The caller puts them in the draft the person added them to.
+    /// in order, without those that the person took out meanwhile. The caller
+    /// puts them in the draft the person added them to.
     pub fn finish(
         &mut self,
         reserved: Reserved,
@@ -258,8 +369,10 @@ impl ChatFiles {
         target: Target<'_>,
         budget: Option<(u64, &str)>,
     ) -> Vec<Staged> {
-        self.preparing -= reserved.count;
-        self.preparing_images -= reserved.images;
+        let prepared = reserved.0.into_iter().zip(prepared);
+        let prepared: Vec<Prepared> = prepared
+            .filter_map(|(place, file)| self.leave(place).then_some(file))
+            .collect();
         // Occipital counts the prepared non-image parts, not photos or paths
         // named in the draft.
         let mut budget = budget.map(|(limit, model)| {
@@ -274,7 +387,7 @@ impl ChatFiles {
                         .accepts
                         .is_some_and(|types| !types.contains(&file.mime)) =>
                 {
-                    self.leave_out(target, &file.name, path);
+                    self.leave_out(&target, &file.name, path);
                     None
                 }
                 Ok(file) => {
@@ -315,7 +428,8 @@ impl ChatFiles {
     }
 }
 
-/// The result of checking and reading one file picked or dropped here.
+/// The result of checking and reading one file picked or dropped here: the file,
+/// or why it can't be taken.
 pub type ReadFile = Result<Added, (String, Option<PathBuf>)>;
 
 /// Reads a file from the computer, skipping folders and checking its size
@@ -427,9 +541,16 @@ impl ChatFiles {
         Some(text)
     }
 
-    /// Edit puts the words and files after what the box already holds.
+    /// Edit puts the words and files after what the box already holds. A
+    /// file whose bytes are gone can't come back, and the box says so.
     pub fn restore_editing(&mut self, current: &str, sent: &Sent) -> String {
-        self.staged.extend(sent.files.iter().cloned());
+        let files = sent.files.iter().enumerate();
+        let there = files.filter(|(at, _)| sent.missing(*at).is_none());
+        let before = self.staged.len();
+        self.staged.extend(there.map(|(_, file)| file.clone()));
+        if self.staged.len() - before < sent.files.len() {
+            self.note = Some(crate::wire::files::Failure::Missing.words());
+        }
         if current.is_empty() {
             sent.text.clone()
         } else {
@@ -569,6 +690,27 @@ pub fn send_operation(session: &str, text: &str, files: &[Staged]) -> Operation 
     }
 }
 
+/// One press on Delete or Edit under a message that was refused takes it back
+/// from its chat, for every device that shows it.
+pub fn take_back_operation(session: &str, message: &str) -> Operation {
+    Operation {
+        kind: "session.chat_take_back",
+        target: session.to_string(),
+        choice: message.to_string(),
+    }
+}
+
+/// Send again on a message that is over for good sends a new one and takes the
+/// refused one, `old`, back. The press names both.
+pub fn send_in_place_operation(send: Operation, old: &str) -> Operation {
+    debug_assert_eq!(send.kind, "session.enqueue_user_message");
+    Operation {
+        kind: "session.chat_take_back+session.enqueue_user_message",
+        target: send.target,
+        choice: serde_json::json!([old, send.choice]).to_string(),
+    }
+}
+
 /// A send that first clears the person's sleep claim names both changes.
 /// An authorization for only the message cannot clear the claim.
 pub fn send_with_wake(mut send: Operation, agent: &str) -> Operation {
@@ -578,6 +720,9 @@ pub fn send_with_wake(mut send: Operation, agent: &str) -> Operation {
         "session.stop+session.enqueue_user_message" => {
             "dnd.clear+session.stop+session.enqueue_user_message"
         }
+        "session.chat_take_back+session.enqueue_user_message" => {
+            "dnd.clear+session.chat_take_back+session.enqueue_user_message"
+        }
         _ => unreachable!("only message sends can wake a Fonso"),
     };
     send.choice = serde_json::json!([agent, send.choice]).to_string();
@@ -585,21 +730,6 @@ pub fn send_with_wake(mut send: Operation, agent: &str) -> Operation {
 }
 
 pub use super::room::quote_box::record_deletion;
-
-/// The last file a fresh Backspace in an empty chat box takes out. The
-/// shared quote-box rules also handle chats with more than one field.
-pub fn backspace(
-    field: &str,
-    held: bool,
-    deleting_words: &mut bool,
-    files: usize,
-) -> Option<usize> {
-    use super::room::quote_box::{Remove, backspace_removes};
-    match backspace_removes(field, held, deleting_words, 0, 1, files) {
-        Some(Remove::File(index)) => Some(index),
-        _ => None,
-    }
-}
 
 /// The original file a message's chip or picture can open. Without a host
 /// chat and a stored checksum, the message only has a description to show.

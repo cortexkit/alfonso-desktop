@@ -72,7 +72,7 @@ pub enum Unresolved {
 impl Unresolved {
     pub fn words(&self) -> String {
         match self {
-            Self::Malformed { why, .. } => not_amount(*why),
+            Self::Malformed { why, .. } => not_amount(why.clone()),
             Self::Unstaged(why) => why.clone(),
         }
     }

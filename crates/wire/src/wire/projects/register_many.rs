@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 use subc_protocol::ErrorBody;
 
-use super::{Failure, Op, Registered, Request, StepError as _, decode};
+use super::{CheckedCall, CheckedStop, Failure, Op, Registered, Request, StepError, decode};
 use crate::gate::Operation;
 
 /// The most projects, and the most new workspaces, one call takes.
@@ -86,6 +86,14 @@ impl Batch {
         &self.request
     }
 
+    /// Whether `other` asks for exactly the same entries, whatever its key.
+    pub fn same_entries(&self, other: &Self) -> bool {
+        let entries = |batch: &Self, name: &str| batch.request.params()[name].clone();
+        ["newWorkspaces", "projects"]
+            .into_iter()
+            .all(|name| entries(self, name) == entries(other, name))
+    }
+
     /// What the press that starts the batch allows: every entry of it.
     pub fn operation(&self) -> Operation {
         Operation {
@@ -98,6 +106,19 @@ impl Batch {
     /// Reads the answer. A reply that doesn't speak of exactly these entries
     /// may not be this batch's, so what was made isn't known then.
     pub fn accept(&self, result: Result<Vec<u8>, CallError>) -> Result<Made, Failure> {
+        self.take(result)
+    }
+
+    /// As [`Self::accept`], for a place that says what became of this
+    /// computer's check: a refusal keeps the reason the check gave.
+    pub fn accept_checked(
+        &self,
+        result: Result<Vec<u8>, CheckedCall>,
+    ) -> Result<Made, CheckedStop> {
+        self.take(result)
+    }
+
+    fn take<E: StepError>(&self, result: Result<Vec<u8>, E>) -> Result<Made, E::Stop> {
         let op = self.request.op();
         let bytes = result.map_err(|error| error.stop(op, None))?;
         let reply: Reply = decode(&bytes).map_err(|error| {
@@ -106,7 +127,7 @@ impl Batch {
         })?;
         if !self.speaks_of(&reply) {
             log_line!("projects: {} reply spoke of other entries", op.name());
-            return Err(Failure::Unanswered);
+            return Err(Failure::Unanswered.into());
         }
         let refused = |error: ErrorBody| CallError::Module(error).stop(op, None);
         let workspaces = reply.workspaces.into_iter().map(|entry| match entry {

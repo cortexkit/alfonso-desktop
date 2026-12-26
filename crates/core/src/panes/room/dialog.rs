@@ -71,17 +71,10 @@ pub fn detail(room: &Room) -> String {
 /// card's own text under this line. It is for a room the app can't read,
 /// not for a missing post or a read that has not answered yet.
 ///
-/// `capped` says the window already follows as many rooms as it keeps at
-/// once, so it reads nothing of this one. `listed` says the room list holds
-/// the room; a room that a finished list read doesn't hold can't be read
-/// either.
-pub fn unreadable<'a>(
-    rooms: &'a Rooms,
-    listed: bool,
-    feed: &'a RoomFeed,
-    capped: bool,
-) -> Option<&'a str> {
-    if capped || !listed && rooms.read {
+/// `listed` says the room list holds the room; a room that a finished list
+/// read doesn't hold can't be read either.
+pub fn unreadable<'a>(rooms: &'a Rooms, listed: bool, feed: &'a RoomFeed) -> Option<&'a str> {
+    if !listed && rooms.read {
         Some(super::UNREADABLE_ROOM)
     } else if !listed {
         rooms.failed.as_deref()

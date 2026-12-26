@@ -3,7 +3,7 @@ use std::time::Instant;
 use alfonso_core::model::Place;
 use alfonso_core::wire::Link;
 use alfonso_core::wire::context::SessionRef;
-use alfonso_core::wire::transcript::{self, Key};
+use alfonso_core::wire::transcript::Key;
 use serde_json::json;
 
 use super::fake::Recorder;
@@ -53,13 +53,11 @@ fn two() -> Data {
     let mut data = Data::new(Link::Connecting);
     for agent in ["planner", "scout"] {
         data.residences.rows.insert(agent.into(), row(agent));
-        data.boards.by_agent.insert(agent.into(), Vec::new());
+        data.boards
+            .by_agent
+            .insert(agent.into(), Default::default());
         data.apply_agent_details(agent.into(), Err(("refused".into(), false)));
         let key = key(agent);
-        data.transcripts.apply_test(
-            &key,
-            transcript::Update::Readable(transcript::Readable::Ready),
-        );
         data.runners
             .answered(key.clone(), Ok(None), None, Instant::now());
         let session = session(agent);
@@ -71,10 +69,7 @@ fn two() -> Data {
         data.summarizers.apply(&session, Err("summarizer".into()));
         data.stops.insert(key.clone(), Default::default());
         data.work_facts.begin(&key, 1, Instant::now());
-        data.facts_due.push(key.clone());
-        data.chat_file_sessions.insert(key);
         // A pane drew each of these, so each keyed cell holds a key.
-        let _ = data.transcript(&self::key(agent));
         let _ = data.breakdown(&session);
         let _ = data.meta(&session);
         let _ = data.summarizer(&session);
@@ -90,33 +85,27 @@ fn holds(data: &Data, agent: &str) -> Vec<&'static str> {
     [
         ("board", data.boards.by_agent.contains_key(agent)),
         ("details", data.details.failed.contains_key(agent)),
-        ("transcript", data.transcripts.of(&key).is_some()),
         ("runner", data.runners.holds(&key)),
         ("breakdown", data.breakdowns.has_session(&session)),
         ("meta", data.metas.has_session(&session)),
         ("summarizer", data.summarizers.has_session(&session)),
         ("stop", data.stops.contains_key(&key)),
         ("work facts", data.work_facts.holds(&key)),
-        ("facts due", data.facts_due.contains(&key)),
-        ("chat files", data.chat_file_sessions.contains(&key)),
     ]
     .into_iter()
     .filter_map(|(store, held)| held.then_some(store))
     .collect()
 }
 
-const EVERY_STORE: [&str; 11] = [
+const EVERY_STORE: [&str; 8] = [
     "board",
     "details",
-    "transcript",
     "runner",
     "breakdown",
     "meta",
     "summarizer",
     "stop",
     "work facts",
-    "facts due",
-    "chat files",
 ];
 
 fn keyed(data: &Data) -> Vec<&'static str> {
@@ -125,6 +114,8 @@ fn keyed(data: &Data) -> Vec<&'static str> {
     names
 }
 
+/// Its chat isn't among them: the rows stand until the other computer has answered
+/// with its own list.
 #[test]
 fn forgetting_an_alfonso_empties_every_store_of_it_and_leaves_the_other_alone() {
     let mut data = two();
@@ -139,7 +130,6 @@ fn forgetting_an_alfonso_empties_every_store_of_it_and_leaves_the_other_alone() 
     for cell in [
         "Data::boards",
         "Data::details",
-        "Data::transcripts",
         "Data::breakdowns",
         "Data::metas",
         "Data::summarizers",
@@ -165,7 +155,7 @@ fn an_alfonso_held_on_a_paired_computer_is_bound_to_its_link_and_a_waiting_one_t
         "planner".into(),
         elsewhere("planner", WORKSHOP_BOX, "Workshop"),
     );
-    assert_eq!(data.rebind(), ["planner"]);
+    assert_eq!(data.rebind(), [Rebound::Moved("planner".into())]);
     assert_eq!(data.away("planner"), Some(Away::Paired));
     assert!(data.elsewhere("planner"));
     assert_eq!(data.away("scout"), None);
@@ -174,8 +164,53 @@ fn an_alfonso_held_on_a_paired_computer_is_bound_to_its_link_and_a_waiting_one_t
 
     data.links
         .stand_in(&[(WORKSHOP, WORKSHOP_BOX)], [(WORKSHOP.into(), None)]);
-    assert_eq!(data.rebind(), ["planner"]);
+    assert_eq!(data.rebind(), [Rebound::Lost("planner".into())]);
     assert_eq!(data.away("planner"), Some(Away::Waiting));
+}
+
+/// What is held came from one computer. Only another computer's link, or
+/// this computer taking the Fonso back, makes it wrong.
+#[test]
+fn only_another_computer_makes_what_was_read_wrong() {
+    let mut data = two();
+    let links = |data: &mut Data, workshop: Option<&Arc<Recorder>>, shed: &Arc<Recorder>| {
+        data.links.stand_in(
+            &[(WORKSHOP, WORKSHOP_BOX), ("shed", "shed-box")],
+            [
+                (WORKSHOP.into(), workshop.map(Recorder::link)),
+                ("shed".into(), Some(shed.link())),
+            ],
+        );
+    };
+    let (first, second, shed) = (Recorder::new(), Recorder::new(), Recorder::new());
+    let planner = || "planner".to_owned();
+    let held_on = |data: &mut Data, computer: &str, name: &str| {
+        let place = elsewhere("planner", computer, name);
+        data.places.by_agent.insert(planner(), place);
+    };
+    links(&mut data, Some(&first), &shed);
+    data.rebind();
+    held_on(&mut data, WORKSHOP_BOX, "Workshop");
+    assert_eq!(data.rebind(), [Rebound::Moved(planner())]);
+
+    // The same computer over another link, straight away or after a while.
+    links(&mut data, Some(&second), &shed);
+    assert_eq!(data.rebind(), [Rebound::Relinked(planner())]);
+    links(&mut data, None, &shed);
+    assert_eq!(data.rebind(), [Rebound::Lost(planner())]);
+    assert!(data.rebind().is_empty());
+    links(&mut data, Some(&first), &shed);
+    assert_eq!(data.rebind(), [Rebound::Relinked(planner())]);
+
+    // Moved to another computer, and moved while its computer had no link.
+    held_on(&mut data, "shed-box", "Shed");
+    assert_eq!(data.rebind(), [Rebound::Moved(planner())]);
+    held_on(&mut data, WORKSHOP_BOX, "Workshop");
+    data.rebind();
+    links(&mut data, None, &shed);
+    assert_eq!(data.rebind(), [Rebound::Lost(planner())]);
+    held_on(&mut data, "shed-box", "Shed");
+    assert_eq!(data.rebind(), [Rebound::Moved(planner())]);
 }
 
 #[test]
@@ -217,6 +252,7 @@ fn an_answer_asked_on_a_replaced_binding_is_no_longer_current() {
     let asked = Reached {
         conn: workshop.conn(WORKSHOP),
         guard: Some(("planner".into(), binding.number)),
+        quick: None,
     };
     assert!(asked.current(&data));
     data.places.by_agent.insert(
@@ -228,6 +264,7 @@ fn an_answer_asked_on_a_replaced_binding_is_no_longer_current() {
     let unowned = Reached {
         conn: workshop.conn(WORKSHOP),
         guard: None,
+        quick: None,
     };
     assert!(unowned.current(&data));
 }
@@ -247,7 +284,10 @@ fn a_chats_lines_name_the_computer_that_serves_it() {
         data.scene_away("planner", "Laptop", read, &home);
         assert_eq!(data.serving_label("planner"), "Laptop", "linked: {read}");
         // A message that went to this computer before still names this one.
-        assert_eq!(data.serving_name("planner", None), Some("Studio"));
+        assert_eq!(
+            data.serving_name("planner", None).as_deref(),
+            Some("Studio")
+        );
         assert_eq!(data.serving_name("planner", Some("another")), None);
     }
     data.scene_away("planner", "scene-computer", true, &home);

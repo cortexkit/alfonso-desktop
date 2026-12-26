@@ -109,6 +109,14 @@ fn a_sign_in_is_for_this_computer_only_where_it_is_known_to_be_in_no_account() {
     use Standing::{AccountDeleted, In, NotIn};
     let choosing = Joining::Choosing;
     assert!(joins_too(&choosing, Some(&NotIn), None));
+    assert!(joins_too(
+        &Joining::HasAccount {
+            ways: vec![Way::GitHub],
+            tried: Way::Email,
+        },
+        Some(&NotIn),
+        None
+    ));
     for here in [None, Some(In(ACCOUNT.into())), Some(AccountDeleted)] {
         assert!(!joins_too(&choosing, here.as_ref(), None), "{here:?}");
     }
@@ -212,6 +220,7 @@ fn each_recorded_run_lets_the_app_join_at_its_first_line() {
                     signed_in_by: Some(way),
                     choosing: false,
                     folded: false,
+                    waiting: Default::default(),
                 });
                 card.map(|card| match card {
                     Shown::Card { title, .. } => title,

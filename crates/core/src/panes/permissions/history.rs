@@ -145,10 +145,42 @@ pub struct Opened {
     pub picked: Option<String>,
     pub when: String,
     pub verified: bool,
-    /// The Fonso whose permissions a lasting answer leads to, with the
-    /// button's words.
-    pub permissions: Option<(String, String)>,
+    /// The Fonso whose permissions a lasting answer leads to. None for an
+    /// answer given on another computer: the permission is there, and the
+    /// list of what is allowed is this computer's.
+    pub permissions: Option<Whose>,
     pub shortened: bool,
+}
+
+/// The Fonso whose permissions the list of what is allowed can show alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Whose {
+    pub id: String,
+    pub name: String,
+}
+
+impl Whose {
+    /// The words of the button that leads there.
+    pub fn button(&self) -> String {
+        format!("{}'s permissions", self.name)
+    }
+
+    /// What stands over the list while it shows this Fonso's alone.
+    pub fn only(&self) -> String {
+        format!(
+            "Only {}'s permissions",
+            self.name.replacen(A_FONSO, "a Fonso", 1)
+        )
+    }
+
+    /// What stands in the list's place while this Fonso has none. The page's
+    /// own words for an empty list would say it of every Fonso.
+    pub fn nothing(&self) -> String {
+        format!(
+            "{} has no standing permissions on this computer.",
+            self.name
+        )
+    }
 }
 
 /// The Fonsos a list can be narrowed to: every one whose name came with an
@@ -299,13 +331,18 @@ fn rows(list: &List, shown: &Shown) -> Vec<Row> {
                     None => date,
                 },
                 verified: entry.answered_by.verified,
-                permissions: whose(entry).filter(|_| entry.standing).map(|id| {
-                    let name = match entry.subject.fonso() {
-                        Some(_) => names.asker(entry),
-                        None => names.fonso(id),
-                    };
-                    (id.to_owned(), format!("{name}'s permissions"))
-                }),
+                permissions: whose(entry)
+                    .filter(|_| entry.standing && computer.is_none())
+                    .map(|id| {
+                        let name = match entry.subject.fonso() {
+                            Some(_) => names.asker(entry),
+                            None => names.fonso(id),
+                        };
+                        Whose {
+                            id: id.to_owned(),
+                            name,
+                        }
+                    }),
                 shortened: entry.shortened,
             }
         });
@@ -486,7 +523,7 @@ pub const DELETE_TITLE: &str = "Delete the history of answers?";
 pub const DELETE_CONFIRM: &str = "Delete history";
 pub const DELETING: &str = "Deleting…";
 /// While the computer waits for its own check of the person.
-pub const CHECKING: &str = "Confirm that it's you to delete the history.";
+pub const CHECKING: &str = "Verify it’s you to delete the history.";
 
 /// What deleting does, for the computer named `computer`.
 pub fn delete_words(computer: &str) -> String {
@@ -512,7 +549,7 @@ pub fn delete_failed(outcome: &Deletion) -> Option<String> {
     match outcome {
         Deletion::Deleted => None,
         Deletion::Declined => {
-            Some("Nothing was deleted, because it wasn't confirmed that it's you.".into())
+            Some("Verifying it’s you didn’t complete, so nothing was deleted.".into())
         }
         Deletion::Refused(reason) => Some(format!("Nothing was deleted. {reason}")),
         Deletion::Unknown => Some(

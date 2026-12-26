@@ -76,6 +76,24 @@ fn a_plugins_section_speaks_as_its_row() {
     assert_eq!(groups[0].label, "Enabled for");
 }
 
+/// A plugin that another computer enabled for a Fonso, and this one for
+/// nobody, says so: its row says "No Fonso enabled" at the same time.
+#[test]
+fn a_plugin_enabled_only_elsewhere_says_that_nobody_can_use_it_here() {
+    let fonso = [one(UserKind::Agent, "a1", "plexus")];
+    let project = [one(UserKind::Project, "p1", "plexus")];
+    assert_eq!(not_here(Kind::Plugin, &fonso, Some(0)), Some(NOT_HERE));
+    assert_eq!(not_here(Kind::Plugin, &fonso, Some(1)), None);
+    assert_eq!(
+        not_here(Kind::Plugin, &fonso, None),
+        None,
+        "a count that isn't given claims nothing"
+    );
+    assert_eq!(not_here(Kind::Plugin, &project, Some(0)), None);
+    assert_eq!(not_here(Kind::Plugin, &[], Some(0)), None);
+    assert_eq!(not_here(Kind::Flow, &fonso, Some(0)), None);
+}
+
 /// A failed read keeps what an earlier one said, and a visit reads every
 /// package again when it is next picked, keeping its answer drawn
 /// meanwhile.
@@ -122,16 +140,8 @@ fn a_change_during_the_first_read_needs_one_later_read() {
 }
 
 #[test]
-fn counts_and_names_read_as_words() {
+fn counts_read_as_words() {
     assert_eq!(all_of(2), "both");
     assert_eq!(all_of(3), "all three");
     assert_eq!(all_of(12), "all 12");
-    assert_eq!(sentence(&number(2)), "Two");
-    let names = |list: &[&str]| list.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
-    assert_eq!(joined(&names(&["Alma"])), "Alma");
-    assert_eq!(joined(&names(&["Alma", "Mae"])), "Alma and Mae");
-    assert_eq!(
-        joined(&names(&["Alma", "Mae", "Clio"])),
-        "Alma, Mae and Clio"
-    );
 }

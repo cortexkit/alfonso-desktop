@@ -12,7 +12,7 @@ use alfonso_core::panes::backup::{self as rules, Part, Tone};
 use alfonso_core::wire::backup::{ChildKind, Place};
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text};
 
-use super::{Rows, boxes, dialog, own, point_of, rows, setup};
+use super::{Rows, boxes, dialog, own, point_of, removal, rows, setup};
 use crate::icons;
 use crate::palette::Palette;
 use crate::shown::Shown;
@@ -132,7 +132,14 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .gap(S16)
         .child(head(s, pane));
     if let Some(card) = local.and_then(|_| setup::local_card(s, pane)) {
-        return page.child(
+        let gone = s
+            .data
+            .backup
+            .overview
+            .as_ref()
+            .is_some_and(rules::account_gone);
+        let why = gone.then(|| notice(s)).flatten();
+        return page.children(why).child(
             col()
                 .test_id("setup-scroll")
                 .grow(1.)
@@ -227,23 +234,24 @@ fn head(s: &InWindow, pane: u64) -> El {
             Tone::Quiet,
         ),
     };
-    // Until backup is on, the setup's own state says how it stands, and
-    // there is nothing to pause.
     let unfinished = held.setup.unfinished();
     let first_backup = held
         .overview
         .as_ref()
         .is_some_and(|overview| held.setup.first_backup(overview));
-    // A computer that was backed up before has a last backup to name, so its
-    // own line stays; the card under it says what happened.
-    let setup = unfinished
-        .filter(|setup| !setup.state.returns())
-        .map(|setup| setup.state)
-        .or(first_backup.then_some(setup::Status::On));
-    let (line, tone) = setup.map_or((line, tone), |state| {
-        let (line, tone) = alfonso_core::panes::backup::setup::status(state);
-        (line.into(), tone)
-    });
+    // Until backup is on, the setup's own state says how it stands, except
+    // a `copied` computer (or its question on itself), whose backups are
+    // still paused until the person answers. A computer that came back
+    // (`returns()`) has a last backup to name, so its own line stays.
+    let (line, tone) = if let Some(setup) = unfinished.filter(|setup| !setup.state.returns()) {
+        let (words, tone) = alfonso_core::panes::backup::setup::head_status(setup);
+        (words.into(), tone)
+    } else if first_backup {
+        let (words, tone) = alfonso_core::panes::backup::setup::status(setup::Status::On);
+        (words.into(), tone)
+    } else {
+        (line, tone)
+    };
     let show_toggle = unfinished.is_none() && held.overview.as_ref().is_none_or(rules::is_on);
     let toggle = &held.toggle;
     let sending = toggle.as_ref().is_some_and(|writing| writing.out);
@@ -370,11 +378,9 @@ fn job(s: &InWindow, pane: u64) -> Option<El> {
         .as_ref()
         .is_some_and(|writing| writing.out);
     let buttons = line.buttons.iter().map(|&button| {
-        let (weight, id) = match button {
-            JobButton::Cancel => (Weight::Plain, "button:cancel"),
-            JobButton::Show => (Weight::Plain, "button:show"),
-            JobButton::Done => (Weight::Primary, "button:dismiss"),
-            JobButton::Close => (Weight::Plain, "button:dismiss"),
+        let weight = match button {
+            JobButton::Cancel | JobButton::Show | JobButton::Close => Weight::Plain,
+            JobButton::Done => Weight::Primary,
         };
         let enabled = !(button == JobButton::Cancel && cancelling);
         command(
@@ -389,8 +395,8 @@ fn job(s: &InWindow, pane: u64) -> Option<El> {
                 JobButton::Done | JobButton::Close => crate::source::backup::dismiss(s),
             },
         )
-        .key(format!("backup-{pane}-job-{id}"))
-        .test_id(id)
+        .key(job_button_key(pane, button))
+        .test_id(job_button_id(button))
     });
     let progress = line.progress.map(|share| {
         row()
@@ -459,6 +465,35 @@ fn job(s: &InWindow, pane: u64) -> Option<El> {
         p,
     ))
 }
+
+/// The key of the job card's `button`.
+pub(super) fn job_button_key(pane: u64, button: JobButton) -> String {
+    format!("backup-{pane}-job-{}", job_button_id(button))
+}
+
+fn job_button_id(button: JobButton) -> &'static str {
+    match button {
+        JobButton::Cancel => "button:cancel",
+        JobButton::Show => "button:show",
+        JobButton::Done | JobButton::Close => "button:dismiss",
+    }
+}
+
+/// The key of Copy beside a restored folder that couldn't be opened.
+pub(super) const OPEN_FAILURE_COPY: &str = "backup-open-failure-copy";
+
+/// The keys of the list's rows that hold buttons: a computer's heading, the box
+/// that deletes its older restore points, and the line about those that
+/// couldn't be read.
+pub(super) fn group_row(name: &str) -> String {
+    format!("backup-group-{name}")
+}
+
+pub(super) fn older_row(computer: &str) -> String {
+    format!("backup-older-{computer}")
+}
+
+pub(super) const OLDER_UNREAD_ROW: &str = "backup-older-unread";
 
 /// The key of the control that shows what the check of each damaged file said.
 pub(super) fn details_key(pane: u64) -> String {
@@ -606,7 +641,7 @@ fn points(s: &InWindow, pane: u64, narrow: bool) -> El {
         Some([]) => Some(quiet("No restore points yet.".into(), p)),
         Some(points) => {
             let cursor = cursor(s, window);
-            let groups = rules::groups(points, held.computers.as_deref(), now, zone);
+            let groups = rules::groups(points, super::computers(s).as_deref(), now, zone);
             let mut lines = Vec::new();
             for group in &groups {
                 lines.push(Line::Group {
@@ -640,7 +675,7 @@ fn points(s: &InWindow, pane: u64, narrow: bool) -> El {
     let count = held
         .points
         .as_deref()
-        .map(|points| rules::kept_line(points, held.computers.as_deref()));
+        .map(|points| rules::kept_line(points, super::computers(s).as_deref()));
     on_sheet(
         list_card("points", narrow)
             .key(format!("backup-{pane}-points"))
@@ -677,28 +712,25 @@ fn quiet(said: String, p: &Palette) -> El {
         .wrap()
 }
 
+/// What the quiet line where a read failed says.
+fn unread_words(s: &App, said: &str) -> El {
+    text(said)
+        .font(TEXT)
+        .color(s.palette.ink_3)
+        .role("status")
+        .min_w(0.)
+        .shrink()
+}
+
 /// The quiet line where a read failed, with Try again on the same line.
-fn unread(
-    s: &App,
-    said: &str,
-    key: String,
-    press: impl Fn(&mut App, &mut rune::Tx) + 'static,
-) -> El {
+fn unread(s: &App, said: El, key: String, press: impl Fn(&mut App, &mut rune::Tx) + 'static) -> El {
     row()
         .w_full()
         .min_w(0.)
         .px(S12)
         .gap(S8)
         .center_y()
-        .child(
-            text(said)
-                .font(TEXT)
-                .color(s.palette.ink_3)
-                .role("status")
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+        .child(said)
         .child(
             command(
                 s,
@@ -740,14 +772,14 @@ fn point_list(s: &InWindow, pane: u64, lines: Vec<Line>, narrow: bool) -> El {
                 count,
                 POINT_ROW,
                 move |_: &App, at| match &keys[at] {
-                    Line::Group { name, .. } => format!("backup-group-{name}").into(),
-                    Line::Older { computer } => format!("backup-older-{computer}").into(),
+                    Line::Group { name, .. } => group_row(name).into(),
+                    Line::Older { computer } => older_row(computer).into(),
                     Line::Point {
                         computer,
                         generation,
                         ..
                     } => format!("backup-point-{computer}-{generation}").into(),
-                    Line::OlderUnread => "backup-older-unread".into(),
+                    Line::OlderUnread => OLDER_UNREAD_ROW.into(),
                 },
                 move |s: &App, at| point_line(s, window, pane, &rows[at]),
             )
@@ -804,7 +836,7 @@ fn point_line(s: &App, window: WindowId, pane: u64, line: &Line) -> El {
             .children(older.then(|| boxes::older_action(s, pane, computer))),
         Line::OlderUnread => unread(
             s,
-            rules::OLDER_UNREAD,
+            unread_words(s, rules::OLDER_UNREAD).truncate(),
             format!("backup-{pane}-older-again"),
             |s, _| source::older_points_again(s),
         )
@@ -914,12 +946,12 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
     let window = s.id();
     let (now, zone) = (s.fleet_model().now, s.zone());
     let held = &s.data.backup;
-    let point = point_of(s, place);
+    let point = point_of(s, window, place);
     let computer = point.map(|point| {
         rules::name_of(
             &point.computer,
             point.this_computer,
-            held.computers.as_deref(),
+            super::computers(s).as_deref(),
             now,
             zone,
         )
@@ -995,12 +1027,25 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
         _ => None,
     };
     let more = listing
-        .filter(|listing| listing.next.is_some())
+        .filter(|listing| listing.next.is_some() && listing.failure.is_none())
         .map(|_| rules::more_line(shown, total));
-    let note = match listing {
-        Some(listing) if listing.failure.is_some() => listing.failure.clone(),
-        Some(listing) if listing.read && shown == 0 => Some("Nothing here.".into()),
-        _ => None,
+    let failed = listing.and_then(|listing| Some((listing.failure.as_deref()?, listing.settled)));
+    let note = match failed {
+        Some((why, true)) => Some(quiet(why.to_owned(), p)),
+        Some((why, false)) => {
+            let place = place.clone();
+            let line = unread(
+                s,
+                unread_words(s, why).wrap(),
+                format!("backup-{pane}-listing-again"),
+                move |s, _| source::listing_again(s, &place),
+            );
+            Some(line.py(S4))
+        }
+        None if listing.is_some_and(|listing| listing.read) && shown == 0 => {
+            Some(quiet("Nothing here.".into(), p))
+        }
+        None => None,
     };
     let sub = match (point, &computer) {
         (Some(point), Some(computer)) => rules::opened_sub(point, computer, place.entry.is_none()),
@@ -1091,7 +1136,7 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
                 path
             }))
             .child(entry_list(s, pane, lines, narrow))
-            .children(note.map(|note| quiet(note, p)))
+            .children(note)
             .children(more.map(|more| words(more, 12., 16., REGULAR, p.ink_3).px(S12).pt(S4))),
         p,
     )
@@ -1290,10 +1335,16 @@ fn storage(s: &InWindow, pane: u64) -> El {
         .child(bar)
         .child(legend)
         .children(storage.forecast.map(|(said, warn)| {
-            words(said, 12., 16., REGULAR, if warn { p.warn } else { p.ink_3 })
-                .w_full()
-                .min_w(0.)
-                .wrap()
+            words(
+                said,
+                12.,
+                16.,
+                REGULAR,
+                if warn { p.page_warning } else { p.ink_3 },
+            )
+            .w_full()
+            .min_w(0.)
+            .wrap()
         }))
         .children(
             s.data
@@ -1315,6 +1366,9 @@ fn computers(s: &InWindow, pane: u64) -> El {
             let turn_on = other
                 .as_ref()
                 .and_then(|other| setup::other_button(s, pane, other));
+            let whole = crate::ui::computer_spoken(s, &computer.name);
+            let finish = removal::button(s, pane, &computer);
+            let note = removal::note(s, &computer);
             let drawn = row()
                 .w_full()
                 .min_w(0.)
@@ -1322,9 +1376,9 @@ fn computers(s: &InWindow, pane: u64) -> El {
                 .center_y()
                 .role("label")
                 .label(if computer.here {
-                    format!("{}, this computer. {}", computer.name, computer.line)
+                    format!("{whole}, this computer. {}", computer.line)
                 } else {
-                    format!("{}. {}", computer.name, computer.line)
+                    format!("{whole}. {}", computer.line)
                 })
                 .child(icon(&icons::MONITOR, 16., p.ink_3).a11y_hidden())
                 .child(
@@ -1338,12 +1392,9 @@ fn computers(s: &InWindow, pane: u64) -> El {
                                 .min_w(0.)
                                 .shrink()
                                 .gap(S4)
-                                .child(
-                                    words(computer.name, 13., 18., REGULAR, p.ink)
-                                        .min_w(0.)
-                                        .shrink()
-                                        .truncate(),
-                                )
+                                .child(crate::ui::computer_name(s, &computer.name, |part| {
+                                    words(part, 13., 18., REGULAR, p.ink)
+                                }))
                                 .children(computer.here.then(|| {
                                     words("\u{b7} This computer", 13., 18., REGULAR, p.ink_3)
                                         .nowrap()
@@ -1352,12 +1403,16 @@ fn computers(s: &InWindow, pane: u64) -> El {
                         .child(
                             words(computer.line, 12., 16., REGULAR, p.ink_3)
                                 .min_w(0.)
-                                .shrink()
-                                .truncate(),
+                                .wrap(),
                         ),
                 )
-                .children(turn_on);
-            setup::opening(drawn, pane, other.as_ref())
+                .children(turn_on)
+                .children(finish);
+            let drawn = setup::opening(drawn, pane, other.as_ref());
+            match note {
+                Some(note) => col().w_full().min_w(0.).gap(S4).child(drawn).child(note),
+                None => drawn,
+            }
         }))
 }
 

@@ -16,6 +16,7 @@ use std::time::Instant;
 use alfonso_core::gate::Operation;
 use alfonso_core::model::Agent;
 use alfonso_core::panes::approval_key;
+use alfonso_core::panes::computers;
 use alfonso_core::panes::details_dialog::Page;
 use alfonso_core::panes::details_dialog::computer::{
     self as rules, Action, At, Follow, Here, Link, NOT_STARTED, Origin, Picker, Shown, Tile,
@@ -25,6 +26,7 @@ use alfonso_core::panes::details_dialog::remote_actions::{
     Action as Paired, Done, Offer, Outcome, Reads, Review,
 };
 use alfonso_core::panes::details_dialog::shown_source::{ComputerLink, Holder, ShownSource};
+use alfonso_core::panes::details_dialog::window;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::agent_details::Request;
 use alfonso_core::wire::agent_move::{Failure, Started};
@@ -32,20 +34,22 @@ use alfonso_core::wire::archive::Targets;
 use alfonso_core::wire::outbox;
 use rune::{El, Key, KeyEvent, Tx, col, row};
 
-use super::draw::{base_row, button, caption, line, wrap};
+use super::draw::{button, line, wrap};
 use super::harness::{
-    choice_tile, control_row, done_banner, framed, heading, note_banner, step_line, stuck,
+    computer_tile, control_row, done_banner, framed, heading, note_banner, step_line, stuck,
 };
 use super::remote::{self, Subject};
+use super::window::cards::{fact_of, glyph, title as card_title, under};
 use super::{Opened, opened, opened_mut, send};
-use crate::dialog::Weight;
+use crate::dialog::{FootAction, Weight};
 use crate::icons;
 use crate::source::agent_dialogs::details::change::{
     Change, Changed, Destination, MoveAbort, MoveStart, Proof,
 };
 use crate::source::agent_dialogs::details::{Answer, Call};
 use crate::state::{App, InWindow, WindowId};
-use crate::ui::scale::{S6, S8, S10, S12, S16};
+use crate::ui::computer_name;
+use crate::ui::scale::{S6, S8, S10};
 
 pub(crate) const MOVE: &str = "details-computer-move";
 pub(crate) const START: &str = "details-computer-start";
@@ -55,14 +59,15 @@ pub(crate) const TRY_AGAIN: &str = "details-computer-try-again";
 pub(crate) const READ_AGAIN: &str = "details-computer-read-again";
 pub(super) const REFUSAL: &str = "details-computer-refusal";
 const ROW: &str = "details-computer-row";
-/// The computer's name in the row at rest and the line under it, the sizes
-/// the Harness row above names its harness and model in.
-const NAME_SIZE: f32 = 13.;
+/// The quiet lines under the computer's name.
 const UNDER_SIZE: f32 = 12.;
-/// How far the row stands in from the dialog's sides, as every row of the
-/// dialog does.
-const ROW_INSET: f32 = 20.;
 const TILES: &str = "details-computer-tiles";
+/// Holds the height of a line that says nothing now.
+const EMPTY_LINE: &str = "\u{a0}";
+/// What a move to a picked computer that isn't connected means.
+pub(super) const AWAY: &str = "details-computer-away";
+/// The line about services the picked computer doesn't run.
+const WAITS: &str = "details-computer-waits";
 
 pub(crate) fn tile_key(at: usize) -> String {
     format!("details-computer-tile-{at}")
@@ -137,32 +142,65 @@ pub(super) fn origin_link(s: &App, origin: &Origin) -> Link {
     }
 }
 
+/// What Computers says of the computer with the member id `member` while that
+/// isn't connected; none while it is, and while nobody here knows.
+fn not_connected(s: &App, member: &str) -> Option<(String, Option<String>)> {
+    let computer = s.data.machines().id_of(member)?;
+    let inventory = s.data.computers.inventory.as_ref();
+    computers::not_connected(
+        computers::details(inventory, computer),
+        s.fleet_model().now,
+        s.zone(),
+    )
+}
+
+/// Whether the dialog says of another computer whether it is connected: one an
+/// Alfonso may move to, or one it is moving to.
+pub(super) fn wants_connections(opened: &Opened) -> bool {
+    picking(opened) || opened.computer.shows_open()
+}
+
 /// The computers the Alfonso may move to, once its holder's list is read:
 /// every other one of this computer's for an Alfonso here, every other one
 /// of the paired holder's for one there, none while its holder can't be
-/// named.
+/// named. Each says when it isn't connected.
 pub(super) fn tiles(s: &App, opened: &Opened) -> Vec<Tile> {
-    match s.data.shown_source(opened.agent()) {
+    let mut tiles = match s.data.shown_source(opened.agent()) {
         ShownSource::Local => opened.computer.tiles(
             this_member(s),
             s.data.this_computer.as_deref(),
+            &s.data.machines(),
             &s.data.module_names,
         ),
-        ShownSource::Paired(holder) => opened
-            .computer
-            .holder_tiles(&holder.member, &s.data.module_names),
+        ShownSource::Paired(holder) => {
+            opened
+                .computer
+                .holder_tiles(&holder.member, &s.data.machines(), &s.data.module_names)
+        }
         ShownSource::Unavailable(_) => Vec::new(),
+    };
+    for tile in &mut tiles {
+        if let Some((words, heard)) = not_connected(s, &tile.member) {
+            tile.isnt_connected(words, heard);
+        }
     }
+    tiles
 }
 
 fn row_rules<'a>(s: &'a App, opened: &'a Opened, agent: &'a Agent) -> rules::Row<'a> {
     rules::Row {
         name: &agent.name,
         here: Here::this(),
-        this_name: s.data.this_computer.as_deref(),
+        this_name: s.data.this_label(),
+        computers: s.data.machines(),
         this_member: this_member(s),
         place: agent.place.as_ref(),
         follow: &opened.computer,
+        away: opened
+            .computer
+            .record()
+            .and_then(|record| record.peer.as_deref())
+            .is_some_and(|peer| not_connected(s, peer).is_some()),
         names: &s.data.module_names,
     }
 }
@@ -411,6 +449,15 @@ pub(super) fn observe(s: &mut App, tx: &mut Tx, now: Instant) -> bool {
         return false;
     };
     let agent = held.agent().to_owned();
+    if picking(held) {
+        let tiles = tiles(s, held);
+        if let Some(Page::Computer(picker)) =
+            super::opened_quiet(s, tx.window_key()).map(|held| &mut held.page)
+        {
+            picker.note_away(&tiles);
+        }
+    }
+    let held = opened(s, tx.window_key()).expect("the dialog observing its move");
     let place = s.agent(&agent).and_then(|agent| agent.place.clone());
     let notices = s.data.where_notices;
     let check = paired_holder(s, &agent)
@@ -420,7 +467,7 @@ pub(super) fn observe(s: &mut App, tx: &mut Tx, now: Instant) -> bool {
         .and_then(|holder| holder_origin(s, &holder));
     let resume = resume(s, &held.computer, &agent);
     let mut changed = !matches!(resume, Resume::Nothing);
-    let follow = &mut opened_mut(s, tx.window_key())
+    let follow = &mut super::opened_quiet(s, tx.window_key())
         .expect("the dialog observing its move")
         .computer;
     match resume {
@@ -470,7 +517,7 @@ pub(super) fn observe(s: &mut App, tx: &mut Tx, now: Instant) -> bool {
     let link = opened(s, tx.window_key())
         .and_then(|held| held.computer.origin())
         .map(|origin| origin_link(s, origin));
-    let follow = &mut opened_mut(s, tx.window_key())
+    let follow = &mut super::opened_quiet(s, tx.window_key())
         .expect("the dialog observing its move")
         .computer;
     follow.observe(place.as_ref(), notices, now);
@@ -482,6 +529,11 @@ pub(super) fn observe(s: &mut App, tx: &mut Tx, now: Instant) -> bool {
     }
     if let Some(wait) = follow.next_poll(now) {
         tx.wake_after(wait);
+    }
+    if changed {
+        // Marks the row to be drawn again; an unchanged look at the move
+        // leaves what is drawn, and a press on it, as they are.
+        opened_mut(s, tx.window_key());
     }
     changed
 }
@@ -628,7 +680,7 @@ pub(super) fn read(
                 settled = Settled::Start(key, cut);
                 if picking(opened) {
                     opened.change_page(Page::Rows);
-                    crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
+                    super::rest_focus(opened, tx);
                 }
             }
             true
@@ -1002,7 +1054,7 @@ pub(super) fn moved(
     };
     if opened.computer.started_with_prompt(picker, result, prompt) && picking(opened) {
         opened.change_page(Page::Rows);
-        crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
+        super::rest_focus(opened, tx);
     }
     true
 }
@@ -1056,7 +1108,7 @@ fn started_there(s: &mut App, which: WindowId, changed: Changed, tx: &mut Tx) ->
             });
             if opened.computer.started(picker, Ok(started)) && picking {
                 opened.change_page(Page::Rows);
-                crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
+                super::rest_focus(opened, tx);
             }
         }
         Outcome::Refused(refusal) => {
@@ -1123,7 +1175,7 @@ pub(super) fn listed(opened: &mut Opened, result: Result<Targets, Failure>, tx: 
     opened.computer.listed(result);
     if opened.computer.held_elsewhere() && picking(opened) {
         opened.change_page(Page::Rows);
-        crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
+        super::rest_focus(opened, tx);
     }
     true
 }
@@ -1137,8 +1189,10 @@ fn move_control(s: &App, opened: &Opened, movable: bool, tab: i32) -> Option<El>
     let sending = opened.computer.presses.sending;
     match open_control(s, opened) {
         None => movable.then(|| {
-            button(s, MOVE, rules::MOVE, Weight::Plain, !sending, open)
+            // Beside the computer's name the short words are enough.
+            button(s, MOVE, rules::MOVE_THERE, Weight::Plain, !sending, open)
                 .control
+                .label(rules::MOVE)
                 .tab_index(tab)
         }),
         Some(Control::Button { enabled }) => Some(
@@ -1161,9 +1215,6 @@ fn move_control(s: &App, opened: &Opened, movable: bool, tab: i32) -> Option<El>
 }
 
 pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) -> El {
-    if let Page::Computer(picker) = &opened.page {
-        return choosing(s, opened, picker, &agent.name);
-    }
     let p = &s.palette;
     let sending = opened.computer.presses.sending;
     // What a press on Stop or Try again of a paired computer's move is
@@ -1176,34 +1227,36 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
     match row_rules(s, opened, agent).shown_with_prompt(s.data.operator_prompt()) {
         Shown::Rest {
             title,
-            line: under,
+            line: _,
             movable,
-        } => base_row(
-            s,
-            ROW,
-            rules::COMPUTER,
-            col()
-                .min_w(0.)
-                .child(line(title, NAME_SIZE, p.ink))
-                .children(under.map(|under| line(under, UNDER_SIZE, p.ink_3))),
-            move_control(s, opened, movable, tab),
-        )
-        .min_h(58.),
+        } => {
+            let here = super::elsewhere::away(s, opened.agent()).is_none();
+            fact_of(
+                ROW,
+                glyph(
+                    s,
+                    if here {
+                        &icons::LAPTOP
+                    } else {
+                        &icons::MONITOR
+                    },
+                ),
+                computer_name(s, &title, |part| card_title(s, part)),
+                [under(s, window::computer_line(here))],
+                move_control(s, opened, movable, tab),
+            )
+        }
         Shown::Unsure {
             title,
             note,
             movable,
-        } => base_row(
-            s,
+        } => fact_of(
             ROW,
-            rules::COMPUTER,
-            col()
-                .min_w(0.)
-                .child(line(title, NAME_SIZE, p.ink))
-                .child(wrap(note, UNDER_SIZE, p.ink_3).key("details-computer-unsure")),
+            glyph(s, &icons::LAPTOP),
+            computer_name(s, &title, |part| card_title(s, part)),
+            [wrap(note, UNDER_SIZE, p.ink_3).key("details-computer-unsure")],
             move_control(s, opened, movable, tab).filter(|_| movable),
-        )
-        .min_h(58.),
+        ),
         Shown::Moving {
             title,
             alert,
@@ -1212,8 +1265,6 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
             note,
         } => {
             framed(
-                s,
-                rules::COMPUTER,
                 ROW,
                 col()
                     .w_full()
@@ -1241,8 +1292,6 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
             second,
             note,
         } => framed(
-            s,
-            rules::COMPUTER,
             ROW,
             col()
                 .w_full()
@@ -1282,8 +1331,6 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
             banner,
             notices,
         } => framed(
-            s,
-            rules::COMPUTER,
             ROW,
             col()
                 .w_full()
@@ -1306,8 +1353,6 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
             first,
             second,
         } => framed(
-            s,
-            rules::COMPUTER,
             ROW,
             col()
                 .w_full()
@@ -1393,7 +1438,14 @@ fn controls(
     }
 }
 
-fn choosing(s: &InWindow, opened: &Opened, picker: &Picker, name: &str) -> El {
+/// The computers the Alfonso may move to, with the buttons that go back or
+/// start the move.
+pub(super) fn choice(
+    s: &InWindow,
+    opened: &Opened,
+    picker: &Picker,
+    name: &str,
+) -> (El, Vec<FootAction>) {
     let p = &s.palette;
     let here = Here::this();
     let names = &s.data.module_names;
@@ -1415,6 +1467,9 @@ fn choosing(s: &InWindow, opened: &Opened, picker: &Picker, name: &str) -> El {
             picker.note(name, here, names),
         ),
     };
+    let away = picker.away_line(name, &tiles);
+    let waits = picker.waits_line(name, &tiles);
+    let has_heard_line = picker.has_heard_line(&tiles);
     let notice = rules::listing_notice(opened.computer.listing(), name);
     let read_again_offered = notice.as_ref().is_some_and(|(_, failed)| *failed);
     let list: El = match notice {
@@ -1431,13 +1486,18 @@ fn choosing(s: &InWindow, opened: &Opened, picker: &Picker, name: &str) -> El {
             .min_w(0.)
             .gap(S6)
             .children(tiles.iter().enumerate().map(|(at, tile)| {
-                let shown = choice_tile(
+                let shown = computer_tile(
                     s,
                     tile_key(at),
-                    (tile.name.clone(), Some(tile.line.clone())),
+                    (tile.name.clone(), tile.line.clone()),
                     picked.is_some_and(|(now, _)| now == at),
                     tile.enabled,
-                );
+                )
+                .label(tile.spoken(&crate::ui::computer_spoken(s, &tile.name)))
+                .children(has_heard_line.then(|| {
+                    let heard = tile.heard.as_deref().unwrap_or(EMPTY_LINE);
+                    line(heard.to_owned(), UNDER_SIZE, p.ink_3)
+                }));
                 if tile.enabled {
                     shown.on_press(move |s: &mut App, tx: &mut Tx| pick(s, at, tx))
                 } else {
@@ -1454,8 +1514,7 @@ fn choosing(s: &InWindow, opened: &Opened, picker: &Picker, name: &str) -> El {
         |s, tx| {
             super::back(s, tx);
         },
-    )
-    .control;
+    );
     // What a press on the start is checked against: the dialog as drawn now.
     let drawn = from.and_then(|_| remote::review(s, s.id()));
     let start_button = |s: &App| match from {
@@ -1476,19 +1535,15 @@ fn choosing(s: &InWindow, opened: &Opened, picker: &Picker, name: &str) -> El {
                     }
                 },
             )
-            .control
         }
-        None => {
-            button(
-                s,
-                START,
-                &picker.button(&tiles),
-                Weight::Primary,
-                picker.can_start(&tiles),
-                start,
-            )
-            .control
-        }
+        None => button(
+            s,
+            START,
+            &picker.button(&tiles),
+            Weight::Primary,
+            picker.can_start(&tiles),
+            start,
+        ),
     };
     let body = col()
         .w_full()
@@ -1498,42 +1553,52 @@ fn choosing(s: &InWindow, opened: &Opened, picker: &Picker, name: &str) -> El {
         .children(
             sentence.map(|sentence| wrap(sentence, 12.5, p.ink_2).key("details-computer-sentence")),
         )
+        .children(
+            [(waits, WAITS), (away, AWAY)]
+                .into_iter()
+                .filter_map(|(line, key)| {
+                    let (words, said) = line?;
+                    let line = wrap(words, 12.5, p.warn).key(key);
+                    Some(if said {
+                        line
+                    } else {
+                        line.opacity(0.).a11y_hidden()
+                    })
+                }),
+        )
         .children(note.map(|note| {
-            crate::ui::refusal_text(&note, !s.windows.get(s.id()).gate.looks_only(), |words| {
-                wrap(words, 12.5, p.danger)
-            })
-            .key("details-computer-start-notice")
-        }))
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S8)
-                .justify_end()
-                .child(cancel)
-                .children(read_again_offered.then(|| {
-                    button(
-                        s,
-                        READ_AGAIN,
-                        alfonso_core::panes::details_dialog::TRY_AGAIN,
-                        Weight::Primary,
-                        true,
-                        read_again,
-                    )
-                    .control
-                }))
-                .children((!tiles.is_empty()).then(|| start_button(s))),
-        );
-    // The caption stands level with the tiles' names, or with the one line
-    // in their place.
-    let caption_top = if tiles.is_empty() { 1. } else { S12 };
-    row()
-        .key(ROW)
-        .w_full()
-        .min_w(0.)
-        .px(ROW_INSET)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, rules::COMPUTER).pt(caption_top))
-        .child(body.grow(1.).min_w(0.).shrink())
+            let draw = |words: &str| {
+                crate::ui::refusal_text(words, !s.windows.get(s.id()).gate.looks_only(), |words| {
+                    wrap(words, 12.5, p.danger)
+                })
+                .key("details-computer-start-notice")
+            };
+            if from.is_none() && picker.cannot_ask() {
+                let first = picker
+                    .cannot_ask_first(name, here, names)
+                    .unwrap_or_default();
+                let line = crate::ui::setup_offer::cannot_ask(s, &first, &note);
+                crate::ui::setup_offer::element(
+                    s,
+                    "details-computer-move-setup-operator-prompt",
+                    &line,
+                    draw,
+                )
+            } else {
+                draw(&note)
+            }
+        }));
+    let mut actions = vec![cancel];
+    actions.extend(read_again_offered.then(|| {
+        button(
+            s,
+            READ_AGAIN,
+            alfonso_core::panes::details_dialog::TRY_AGAIN,
+            Weight::Primary,
+            true,
+            read_again,
+        )
+    }));
+    actions.extend((!tiles.is_empty()).then(|| start_button(s)));
+    (body, actions)
 }

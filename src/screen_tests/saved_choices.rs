@@ -104,6 +104,7 @@ fn the_asks_place_keeps_its_layout_and_order_across_launches() {
 #[test]
 fn analytics_keeps_every_choice_across_launches_not_only_its_span() {
     use alfonso_core::analytics::scores::Difficulty;
+    use alfonso_core::wire::analytics::computers::Computers;
 
     let config = Config::new();
     let mut first = config.launch();
@@ -111,7 +112,10 @@ fn analytics_keeps_every_choice_across_launches_not_only_its_span() {
     // The figure, the comparison and the split, none of which is the span.
     type_in_place(&mut first, "Analytics", Component::Analytics, "mcs");
     let difficulty = Difficulty::new(40, 80).unwrap();
-    first.update(|s, _| s.data.analytics.set_score_difficulty(difficulty));
+    first.update(|s, _| {
+        s.data.analytics.set_score_difficulty(difficulty);
+        s.data.analytics.set_computers(Computers::This);
+    });
     settle(&mut first, 2);
     let chosen = first.state.data.analytics.choices();
     assert_ne!(chosen.metric, default.metric);
@@ -119,6 +123,8 @@ fn analytics_keeps_every_choice_across_launches_not_only_its_span() {
     assert_ne!(chosen.split, default.split);
     assert_eq!(chosen.span, default.span);
     assert_eq!(chosen.score_difficulty, difficulty);
+    assert_eq!(default.computers, Computers::All);
+    assert_eq!(chosen.computers, Computers::This);
     drop(first);
 
     let second = config.launch();

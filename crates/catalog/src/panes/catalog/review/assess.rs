@@ -157,6 +157,9 @@ pub enum Blocker {
     /// short, or of a shape no recorded review shows.
     AccessUnchecked(String),
     ClearsValues(String),
+    /// A flow of this package gets more access, and the app can't say all of
+    /// it. What it can say is the person's to allow
+    /// ([`Assessment::new_access`]).
     WiderAccess(String),
     /// A pair of archives the update claims for this package that doesn't
     /// match the package's own row, names a package twice or for another
@@ -173,7 +176,9 @@ impl Blocker {
             Self::Choice(_) => NEEDS_CARD,
             Self::AccessUnchecked(_) => ACCESS_UNCHECKED,
             Self::ClearsValues(_) => "Update is unavailable because a flow would erase saved data.",
-            Self::WiderAccess(_) => "Update is unavailable because a flow needs more access.",
+            Self::WiderAccess(_) => {
+                "Update is unavailable because a flow needs access that Alfonso can\u{2019}t describe."
+            }
             Self::TooLarge(_) => TOO_LARGE,
             Self::Script { .. } | Self::Archives(_) => MISMATCH,
             _ => NOT_CHECKED,
@@ -260,7 +265,8 @@ pub struct Declared {
 /// What an update changes in what a flow can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Access {
-    Wider(String),
+    /// More access, a line for each thing.
+    Wider(Vec<AccessLine>),
     /// Permissions may narrow. Losing saved data is checked separately.
     NoChange,
     /// It couldn't be checked; never shown as no change.
@@ -330,6 +336,24 @@ pub struct Pair {
     pub to: Archive,
 }
 
+/// More access that a flow gets with its new version, which its module names
+/// completely and the app can say in full.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewAccess {
+    pub package: String,
+    pub title: String,
+    pub lines: Vec<AccessLine>,
+}
+
+/// One thing a flow may do that it couldn't before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessLine {
+    pub words: String,
+    /// The operation's exact name, where `words` are its service's own
+    /// description, which can say less than the operation does.
+    pub exact: Option<String>,
+}
+
 /// A review, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assessment {
@@ -348,6 +372,9 @@ pub struct Assessment {
     pub picks: Vec<Pick>,
     /// The sign-ins the packages need, in the review's order.
     pub connections: Vec<Need>,
+    /// What flows may do that their installed versions couldn't, each for the
+    /// person to allow by a tick of its own before approving.
+    pub new_access: Vec<NewAccess>,
     /// Why the review can't be approved; empty when it can.
     pub blockers: Vec<Blocker>,
 }
@@ -531,6 +558,23 @@ fn judge(
             version: package.version.clone(),
         })
         .collect();
+    let new_access = parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Flows { cards, .. } => Some(cards),
+            Part::Plugins { .. } | Part::Report { .. } => None,
+        })
+        .flatten()
+        .filter(|card| !blockers.contains(&Blocker::WiderAccess(card.package.clone())))
+        .filter_map(|card| match &card.access {
+            Some(Access::Wider(lines)) => Some(NewAccess {
+                package: card.package.clone(),
+                title: card.title.clone(),
+                lines: lines.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
     Assessment {
         packages,
         parts,
@@ -539,6 +583,7 @@ fn judge(
         comparable,
         picks,
         connections,
+        new_access,
         blockers,
     }
 }
@@ -967,15 +1012,9 @@ fn card(
                 complete = false;
             }
         }
-        match update.rows.as_slice() {
-            [] => (),
-            [row] if let Some(words) = script_change(&row.0) => {
-                details.push(super::present::Fact {
-                    label: "Script",
-                    words: words.into(),
-                })
-            }
-            _ => complete = false,
+        match changes(update.rows.iter().map(|row| &row.0)) {
+            Some(rows) => details.extend(rows),
+            None => complete = false,
         }
         // A data reset is independent of permission growth. Neither can
         // be approved on the strength of the script summary alone.
@@ -986,9 +1025,12 @@ fn card(
                 details.push(super::present::Fact {label:"Saved data", words:"This flow will erase its saved data the first time it runs after the update.".into()});
             }
             if proof.wider {
-                push(blockers, Blocker::WiderAccess(fact.package.clone()));
+                let (lines, all) = growth::describe(update);
+                if !all {
+                    push(blockers, Blocker::WiderAccess(fact.package.clone()));
+                }
                 if updated && complete {
-                    access = Some(Access::Wider(growth::describe(update)));
+                    access = Some(Access::Wider(lines));
                 }
             } else if updated && complete {
                 access = Some(Access::NoChange);
@@ -1034,18 +1076,69 @@ fn flow_detail(value: &serde_json::Value) -> Option<super::present::Fact> {
     })
 }
 
-/// The script is read separately from its verified source reference, so
-/// Automations sends no old script text in the comparison itself.
-fn script_change(value: &serde_json::Value) -> Option<&str> {
+/// What Automations says is different in the new version, in its order: the
+/// lines of a flow's own description that changed, and that its script did.
+/// None when a row isn't of the form it writes, so that no change goes unsaid.
+fn changes<'a>(
+    rows: impl Iterator<Item = &'a serde_json::Value>,
+) -> Option<Vec<super::present::Fact>> {
+    let mut lines = Vec::new();
+    let mut script = None;
+    for row in rows {
+        match change(row)? {
+            // The script is read separately from its verified source
+            // reference, so its row carries no old text.
+            ("Script", "changed", None, Some(after)) if script.is_none() => script = Some(after),
+            (label, "added", None, Some(after)) => {
+                lines.extend(after.lines().map(|item| format!("{label}, new: {item}")));
+            }
+            (label, "removed", Some(before), None) => lines.extend(
+                before
+                    .lines()
+                    .map(|item| format!("{label}, no longer: {item}")),
+            ),
+            (label, "changed", Some(before), Some(after)) => {
+                let one = |text: &str| text.lines().collect::<Vec<_>>().join("; ");
+                lines.push(format!("{label}: {}. Before: {}", one(after), one(before)));
+            }
+            _ => return None,
+        }
+    }
+    let lines = (!lines.is_empty()).then(|| super::present::Fact {
+        label: "What changes",
+        words: lines.join("\n"),
+    });
+    let script = script.map(|words| super::present::Fact {
+        label: "Script",
+        words: words.into(),
+    });
+    Some(lines.into_iter().chain(script).collect())
+}
+
+type Change<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>);
+
+/// One row as its label, its kind of change, and the text before and after.
+fn change(value: &serde_json::Value) -> Option<Change<'_>> {
     let row = value.as_object()?;
-    let after = row.get("after")?.as_str()?;
-    (row.len() == 4
-        && row.get("label")? == "Script"
-        && row.get("change")? == "changed"
-        && row.get("before")?.is_null()
-        && after.len() <= 1200
-        && visible(after))
-    .then_some(after)
+    if row.len() != 4 {
+        return None;
+    }
+    let shown = |text: &&str| {
+        visible(text)
+            && !text
+                .chars()
+                .any(|ch| ch != '\n' && crate::code_text::is_invisible(ch))
+    };
+    let side = |name: &str| match row.get(name)? {
+        serde_json::Value::Null => Some(None),
+        text => text.as_str().filter(shown).map(Some),
+    };
+    Some((
+        row.get("label")?.as_str().filter(shown)?,
+        row.get("change")?.as_str()?,
+        side("before")?,
+        side("after")?,
+    ))
 }
 
 /// Whether every package the change adds or updates is covered by some

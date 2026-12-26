@@ -4,8 +4,8 @@ use rune::text;
 use crate::ui::scale::{META, PLAIN_ACTION_LABEL};
 
 use super::{
-    App, CONTROL_REGULAR, Component, Controls, El, Flow, InWindow, Painted, RADIUS_CONTROL,
-    Reviewed, S4, S12, Tx, col, picked, row, rules,
+    App, CONTROL_REGULAR, Component, Controls, El, InWindow, Painted, RADIUS_CONTROL, Reviewed, S4,
+    S12, Tx, col, flows, row, rules, says_replaced, says_unreached,
 };
 
 #[derive(PartialEq)]
@@ -14,11 +14,17 @@ pub(super) struct ReviewedToggle {
     action: Toggle,
 }
 
+impl ReviewedToggle {
+    pub(super) fn reviewed(&self) -> &Reviewed {
+        &self.flow
+    }
+}
+
 pub(super) fn draw(
     s: &InWindow,
     pane: u64,
     controls: &mut Controls,
-    flow: &Flow,
+    flow: Reviewed,
     control: ToggleControl,
 ) -> El {
     let p = &s.palette;
@@ -26,12 +32,13 @@ pub(super) fn draw(
         &mut controls.toggle,
         &mut controls.revision,
         ReviewedToggle {
-            flow: Reviewed::of(&s.data.flows, &s.model, flow),
+            flow,
             action: control.action,
         },
         control.label,
     );
     let revision = reviewed.revision;
+    let ink = reviewed.action.flow.label_ink(control.enabled, p);
     let button = row()
         .key(format!("flow-{pane}-toggle"))
         .drawn_rect_into(&reviewed.rect)
@@ -46,10 +53,12 @@ pub(super) fn draw(
         .center_y()
         .border(1., p.ink.alpha(0.25))
         .border_layout()
-        .child(text(control.label).font(PLAIN_ACTION_LABEL).color(p.ink))
+        .child(text(control.label).font(PLAIN_ACTION_LABEL).color(ink))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if reviewed.painted() {
                 press(s, pane, &reviewed.action, tx);
+            } else {
+                says_replaced(s, pane, tx);
             }
         });
     col()
@@ -65,7 +74,6 @@ pub(super) fn draw(
 }
 
 fn press(s: &mut App, pane: u64, drawn: &ReviewedToggle, tx: &mut Tx) {
-    let held = &s.data.flows;
     if tx.key_repeat()
         || !s
             .shown_panes(tx.window_key())
@@ -73,19 +81,28 @@ fn press(s: &mut App, pane: u64, drawn: &ReviewedToggle, tx: &mut Tx) {
     {
         return;
     }
-    let Some(flow) = picked(s, tx.window_key()).filter(|flow| {
-        drawn.flow.is(held, &s.model, flow)
-            && rules::toggle_control(held, flow)
+    let shown = flows::picked(s, tx.window_key()).filter(|(source, flow)| {
+        drawn.flow.is(s, source, flow)
+            && rules::toggle_control(source.held, flow)
                 .is_some_and(|c| c.enabled && c.action == drawn.action)
-    }) else {
+    });
+    let Some((_, flow)) = shown else {
+        says_unreached(s, &drawn.flow, tx.window_key());
         return;
     };
-    let (id, scope) = (flow.id.clone(), held.scope.clone());
+    let (id, scope) = (flow.id.clone(), s.data.flows.scope.clone());
     let operation = rules::toggle_operation(&id, drawn.action);
+    let operation = drawn.flow.place.operation(None, operation);
     // Both actions share one button, so a double click cannot reverse a
     // change that the overview confirmed between its clicks.
-    if s.allows(&format!("flow-toggle-{id}"), &operation, tx) {
-        crate::source::place_writes::toggle(s, id, scope, drawn.action);
+    if !s.allows(&drawn.flow.control("flow-toggle"), &operation, tx) {
+        return;
+    }
+    match drawn.flow.pressed() {
+        None => crate::source::place_writes::toggle(s, id, scope, drawn.action),
+        Some(at) => {
+            crate::source::place_writes::toggle_there(s, &at, id, scope, drawn.action);
+        }
     }
 }
 
@@ -103,5 +120,5 @@ pub(super) fn key(s: &mut App, pane: u64, tx: &mut Tx) -> bool {
         press(s, pane, &shown.action, tx);
         return true;
     }
-    false
+    says_replaced(s, pane, tx)
 }

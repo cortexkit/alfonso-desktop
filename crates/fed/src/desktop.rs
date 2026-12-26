@@ -4,14 +4,18 @@ use std::sync::Arc;
 
 use crate::login::{LoginError, LoginStatus};
 use crate::{
-    EnrollmentEnd, FedRuntime, FedStore, JoinPlatform, PairingStatus, PublicKey, RuntimeError,
+    EnrollmentEnd, FedRuntime, FedStore, JoinPlatform, KeyListCall, PairingStatus, PublicKey,
+    RuntimeError,
 };
 
 /// Both desktop front ends enroll and pair against the same control service.
-pub fn runtime(store: FedStore) -> Arc<FedRuntime> {
+/// `key_list` asks the CortexKit service on this computer for the list that
+/// proves an account's signing key.
+pub fn runtime(store: FedStore, key_list: KeyListCall) -> Arc<FedRuntime> {
     Arc::new(FedRuntime::new(
         "https://rdv.cortexkit.io".into(),
         Arc::new(store),
+        key_list,
     ))
 }
 
@@ -74,7 +78,15 @@ pub fn login_words(error: &LoginError) -> String {
         LoginError::RateLimited { .. } => {
             "Too many sign-ins were started. Wait a while, then try again.".into()
         }
+        // An earlier mail to this address came back.
+        LoginError::Refused { code, .. } if code.as_deref() == Some("email_undeliverable") => {
+            "We can\u{2019}t send email to this address. Check the spelling, or sign in another way."
+                .into()
+        }
         LoginError::Refused { .. } => "The account service refused the sign-in.".into(),
+        LoginError::AddressHasAccount { .. } => {
+            "This address already has a CortexKit account.".into()
+        }
     }
 }
 
@@ -99,6 +111,7 @@ pub fn refusal_words(error: &RuntimeError) -> String {
              shows what the account says next."
                 .into()
         }
+        RuntimeError::AccountKeyUnproven => crate::runtime::ACCOUNT_KEY_UNPROVEN_WORDS.into(),
         RuntimeError::IncompleteLeave(_) => {
             "Leaving didn’t finish. Leave again to finish it.".into()
         }
@@ -111,6 +124,23 @@ pub fn refusal_words(error: &RuntimeError) -> String {
             "That computer has no way to be reached for pairing right now.".into()
         }
         other => other.to_string(),
+    }
+}
+
+/// Why the proxy set on this computer is keeping the app from the account.
+pub fn proxy_fault_words(fault: crate::AccountProxyFault) -> &'static str {
+    use crate::AccountProxyFault as F;
+    match fault {
+        F::Unreachable => "Alfonso can’t reach the proxy that’s set on this computer.",
+        F::Refused => {
+            "The proxy that’s set on this computer doesn’t let Alfonso reach your account."
+        }
+        F::WantsSignIn => {
+            "The proxy that’s set on this computer wants a sign-in that Alfonso doesn’t have."
+        }
+        F::Unusable => {
+            "The proxy that’s set on this computer can’t be used. Check it in this computer’s network settings."
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use alfonso_core::panes::import049::chats::{Group, GroupKey};
 use alfonso_core::panes::import049::gone as rules;
+use alfonso_core::panes::import049::places::Choice;
 use alfonso_core::panes::import049::setup::Project;
 use alfonso_core::panes::import049::{ChatRef, Stage};
 use alfonso_core::wire::import_run::NewAvatar;
@@ -50,11 +51,10 @@ fn refused(opened: &Opened, project: &Project) -> bool {
     let Some(launching) = &opened.launching else {
         return false;
     };
-    launching.failure.as_ref().is_some_and(|refusal| {
-        refusal.folder_gone
-            && refusal.project.is_some()
-            && refusal.project.as_deref() == launching.launch.id_of(&project.key)
-    })
+    launching
+        .failure
+        .as_ref()
+        .is_some_and(|refusal| refusal.folder_gone(launching.launch.id_of(&project.key)))
 }
 
 /// The first project of the review whose folder is known to be gone, which
@@ -151,25 +151,38 @@ pub(super) fn draw(s: &InWindow, group: &Group, project: &Project, at: usize) ->
         )
 }
 
-/// Choose another folder…: the system's folder picker, whose answer goes to
-/// the sheet that asked while it still has that project. A window a script
-/// drives opens no picker.
+/// Choose another folder…, whose answer goes to the sheet that asked while it
+/// still has that project.
 fn choose(s: &mut App, project: &GroupKey, tx: &mut Tx) {
+    let project = project.clone();
+    pick_folder(s, tx, rules::CHOOSE, move |s, which, folder, tx| {
+        chosen(s, which, &project, &folder, tx);
+    });
+}
+
+/// The system's folder picker, titled as the control `label` that opens it.
+/// `take` gets the window that asked and the folder. A window a script drives
+/// opens no picker.
+pub(super) fn pick_folder(
+    s: &mut App,
+    tx: &mut Tx,
+    label: &str,
+    take: impl FnOnce(&mut App, WindowId, String, &mut Tx) + 'static,
+) {
     let which = s.windows.id_of(tx.window_key());
     if tx.key_repeat() || s.windows.get(which).gate.looks_only() {
         return;
     }
-    let project = project.clone();
     tx.open_folder(
         FileDialogOptions {
-            title: rules::CHOOSE.trim_end_matches('…').into(),
+            title: label.trim_end_matches('…').into(),
             ..Default::default()
         },
         move |s: &mut App, result, tx| {
             if let Ok(Some(folder)) = crate::panes::projects::picked_path(result)
                 && s.windows.has(which)
             {
-                chosen(s, which, &project, &folder, tx);
+                take(s, which, folder, tx);
             }
         },
     );
@@ -197,15 +210,11 @@ pub(super) fn chosen(s: &mut App, which: WindowId, project: &GroupKey, folder: &
         return;
     };
     // Chats that already moved once keep pointing at where they came from.
-    let first = sheet
-        .moved
-        .iter()
-        .find(|(_, new)| *new == old)
-        .map(|(first, _)| first.clone());
-    sheet
-        .moved
-        .insert(first.unwrap_or_else(|| old.clone()), folder.to_owned());
-    changed(sheet);
+    let places = sheet.places.get_or_insert_default();
+    for from in places.send_on(old, folder) {
+        sheet.choices.insert(from, Choice::Into(folder.to_owned()));
+    }
+    changed(sheet, project);
     replace(s, which, project, &chat);
     show(s, which, Some(&chat), tx);
 }
@@ -252,10 +261,14 @@ fn replace(s: &mut App, which: WindowId, old: &GroupKey, chat: &ChatRef) {
     }
 }
 
-/// What an earlier press said no longer fits.
-fn changed(sheet: &mut Opened) {
+/// What an earlier press said of `project` no longer fits.
+fn changed(sheet: &mut Opened, project: &GroupKey) {
     if let Some(launching) = &mut sheet.launching {
-        launching.failure = None;
+        let id = launching.launch.id_of(project);
+        launching.failure = launching
+            .failure
+            .take()
+            .and_then(|refusal| refusal.without(id));
     }
 }
 
@@ -279,7 +292,7 @@ fn leave_out(s: &mut App, project: &GroupKey, tx: &mut Tx) {
     };
     sheet.picks.leave_out(&left);
     sheet.setup.without(project);
-    changed(sheet);
+    changed(sheet, project);
     show(s, which, None, tx);
 }
 

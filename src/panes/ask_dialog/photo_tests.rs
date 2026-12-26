@@ -226,6 +226,63 @@ fn a_dropped_photo_candidate_that_does_not_prepare_is_refused() {
     assert!(rt.state.panes.ask_dialog.written(&id, ANSWER).is_empty());
 }
 
+/// The reason a photo was refused stands in the question, whichever window
+/// shows it: the first window hears of prepared photos before the others.
+#[test]
+fn a_photo_refused_for_a_question_in_a_second_window_says_why_there() {
+    let (mut rt, second) = crate::screen_tests::window_draws::two_windows();
+    let id = open(&mut rt, AskScene::Plain, true);
+    let release = hold_photo(&mut rt, &id, ANSWER, "large.png");
+    let (ask, key) = (id.clone(), second.clone());
+    rt.update(move |s, _| {
+        *s.windows.first_mut().dialog = None;
+        let window = s.windows.id_of(Some(key.as_str()));
+        super::open(s, crate::dialog::one_holder::By::Itself(window), &ask);
+    });
+    settle(&mut rt, 3);
+    assert!(rt.state.windows.first().dialog.is_none());
+
+    // The photo can't be read any more, which refuses it.
+    drop(release);
+    take(&mut rt, &id);
+    let window = rt.state.windows.id_of(Some(second.as_str()));
+    let Some(Dialog::Ask(opened)) = &*rt.state.windows.get(window).dialog else {
+        panic!("the question is open in the second window")
+    };
+    let reason = opened.exchange.failure.clone().expect("why it was refused");
+    let drawn = rt
+        .with_window(&second, |window| {
+            settle(window, 3);
+            top_of(window, &reason).is_some()
+        })
+        .expect("the second window");
+    assert!(drawn, "{reason}");
+}
+
+/// The same while one of the question's photos, opened large, covers it.
+#[test]
+fn a_photo_refused_while_another_dialog_covers_the_question_says_why_under_it() {
+    let dir = Folder::new();
+    let (mut rt, id) = window(AskScene::Plain, true);
+    dropped(&mut rt, OWN_WORDS, vec![dir.photo("preview.png")]);
+    take(&mut rt, &id);
+    let release = hold_photo(&mut rt, &id, ANSWER, "large.png");
+    let tile = labelled(&rt, "Open preview.png").unwrap();
+    click(&mut rt, tile);
+    settle(&mut rt, 3);
+    assert!(matches!(
+        *rt.state.windows.first().dialog,
+        Some(Dialog::Document(_))
+    ));
+    drop(release);
+    take(&mut rt, &id);
+    let covered = &rt.state.windows.first().covered_dialogs;
+    let Some((Dialog::Ask(opened), _)) = covered.first() else {
+        panic!("the photo covers the question")
+    };
+    assert!(opened.exchange.failure.is_some(), "why it was refused");
+}
+
 fn wait_for(rt: &mut Runtime<App>, expected: impl Fn(&Runtime<App>) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(4);
     while !expected(rt) && Instant::now() < deadline {

@@ -1,32 +1,24 @@
-//! The Abilities section: its heading, naming the computer the abilities are on
-//! and how many are on, and its about line; then a card of the abilities
-//! installed on the Alfonso's computer, each with its check, its title, and its
-//! publisher, version and whether it can make changes. Under a row that is on,
-//! the line that says what it reads, which opens its lists; under a ticked row
-//! whose computer can keep it, the tick that lets the Alfonso make changes, with
-//! where and how it may under it; under a ticked row, or one opened, its lists, each with its label, how many may be picked, and a
-//! check (a radio for a list that takes exactly one) for each option, with the
-//! option's detail on a quiet line under its label when the source gives one. A
-//! list long enough to search shows how many are picked in place of how many
-//! may be, the options that must stand alone ("All chats"), a search field, and
-//! the rest in a box that scrolls and builds only the rows near sight. A
-//! section that is typed has a field instead ([`super::typed`]). Under the
-//! field, or under what an on row reads while the field is folded, a line in
-//! the warning colour says when nothing arrives now, as when Mail is closed on
-//! its computer. Under a row whose call or choices were refused, why; under a
-//! row that can't run on its computer, why, and on this computer what the
-//! person can do; under one that is off but not confirmed yet, a quiet line
-//! that says so, with Check again beside it. With none installed, the card says
-//! so; before the list is read, or for an Alfonso whose computer can't be read
-//! now, it says the list isn't read. A paired computer's rows are drawn under
-//! keys that name the binding, link and offers their list was read over, as the
-//! Plugins rows are. The hire form, before the Alfonso exists, has no section.
+//! What an ability's row holds once it is open, in the one list of the
+//! Abilities page (`super::one_list`): its publisher, version and whether it can
+//! make changes; the tick that lets the Alfonso make changes, with where and how
+//! it may under it; and its lists, each with its label, how many may be picked,
+//! and a check (a radio for a list that takes exactly one) for each option, with
+//! the option's detail on a quiet line under its label when the source gives
+//! one. A list long enough to search shows how many are picked in place of how
+//! many may be, the options that must stand alone ("All chats"), a search field,
+//! and the rest in a box that scrolls and builds only the rows near sight. A
+//! section that is typed has a field instead ([`super::typed`]). A line in the
+//! warning colour says when nothing arrives now, as when Mail is closed on its
+//! computer. Where the last call or the choices were refused, it says why; for
+//! one that can't run on its computer, why, and on this computer what the person
+//! can do; and for one that is off but not confirmed yet, a quiet line that says
+//! so, with Check again beside it.
 
 use std::rc::Rc;
 
 use alfonso_core::panes::persona_config::Check;
 use alfonso_core::panes::persona_config::abilities::{
-    self as rules, AbilityRow, Body, ChangesTick, Entry, PickList, PickOption, Unusable, search,
+    self as rules, AbilityRow, ChangesTick, Entry, PickList, PickOption, Unusable, search,
 };
 use rune::{
     Cursor, El, GrowthSpec, LiveRegion, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row,
@@ -34,32 +26,27 @@ use rune::{
 };
 use rune_kit::ScrollBar as _;
 
-use super::draw::{card, check_glyph, checkbox, heading, words};
+use super::draw::{check_glyph, words};
 use super::grant_batch::CHECK_AGAIN;
 use super::{
-    AccessAt, Opened, ability_key_at, ability_read, ability_search, ability_search_mut,
-    check_ability_again, clear_ability_search, open_ability, pick_ability, toggle_ability,
-    toggle_changes, typed,
+    AccessAt, Opened, ability_key_at, ability_search, ability_search_mut, check_ability_again,
+    clear_ability_search, pick_ability, toggle_changes, typed,
 };
 use crate::dialog::{BODY_TAB, frame_text};
 use crate::icons;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
-    CONTROL_REGULAR, PACKAGE_PICK_SEARCH, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S8,
-    S10, S12, S16, S24,
+    CONTROL_REGULAR, PACKAGE_PICK_SEARCH, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16,
+    S24,
 };
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
-/// A row's title and the lines under it, set as the Plugins rows above
-/// them set theirs, which the scale has no style for.
-const TITLE_SIZE: f32 = 13.;
-const TITLE_LINE: f32 = 18.;
+/// The lines under a row's name, which the scale has no style for.
 pub(super) const ROW_SIZE: f32 = 12.;
 pub(super) const ROW_LINE: f32 = 17.;
 /// A list's label, its options' labels and the line in place of the rows.
 const LIST_SIZE: f32 = 12.5;
-/// The room above and below the line in place of the rows, as the Plugins
-/// section leaves it.
+/// The room above and below the line in place of the rows.
 const QUIET_PAD: f32 = 14.;
 /// One option's row of a list.
 const OPTION_HEIGHT: f32 = 30.;
@@ -89,58 +76,6 @@ const LONG_LIST_ROOM: f32 = 5. * OPTION_DETAILED;
 /// past its top, so it always lands on the first row found.
 const TO_TOP: i32 = -1_000;
 
-pub(super) fn section(s: &InWindow, opened: &Opened) -> Option<El> {
-    opened.agent.as_deref()?;
-    let place = super::ability_place(s, opened);
-    let (read, read_at) = ability_read(s, opened, place.as_ref());
-    let draft = opened.abilities_over(place.as_ref().map(|place| &place.at));
-    let shown = rules::section(&read, draft);
-    let body = match (shown.body, read_at) {
-        (Body::Unread(line), _) => card(s, [quiet(s, "persona-config-abilities-unread", &line)]),
-        (Body::NoneInstalled, _) => card(
-            s,
-            [quiet(
-                s,
-                "persona-config-abilities-none",
-                rules::NONE_INSTALLED,
-            )],
-        ),
-        // No ability on the paired computer the Alfonso is on: the words
-        // alone, in the same place and type as on this computer.
-        (Body::NoneOn(line), _) => {
-            card(s, [quiet(s, "persona-config-abilities-none-there", &line)])
-        }
-        (Body::Rows(rows), Some(at)) => card(
-            s,
-            rows.into_iter()
-                .map(|shown| ability_row(s, opened, shown, at)),
-        ),
-        // Rows come only from a list, which says where it was read.
-        (Body::Rows(_), None) => card(
-            s,
-            [quiet(
-                s,
-                "persona-config-abilities-unread",
-                rules::NOT_READ_YET,
-            )],
-        ),
-    };
-    Some(
-        col()
-            .key("persona-config-abilities")
-            .w_full()
-            .min_w(0.)
-            .gap(S8)
-            .child(heading(
-                s,
-                &shown.heading,
-                shown.count.as_deref(),
-                Some(shown.about.as_str()),
-            ))
-            .child(body),
-    )
-}
-
 /// A line in place of the rows: not read yet, why the read failed, or none
 /// installed. The Flows and Skills tabs say they have none with it too.
 pub(super) fn quiet(s: &App, key: &str, line: &str) -> El {
@@ -153,124 +88,98 @@ pub(super) fn quiet(s: &App, key: &str, line: &str) -> El {
         .child(words(line, LIST_SIZE, ROW_LINE, REGULAR, s.palette.ink_3))
 }
 
-/// One ability: its check, title and line; under them why it can't run on
-/// this computer, what it reads, its lists, the line while its choices are
-/// read, or why it was refused. A refused ability stands on a faint
-/// danger-coloured fill, a changed one on the faint fill a picked row
-/// takes.
-fn ability_row(s: &InWindow, opened: &Opened, shown: AbilityRow, at: &AccessAt) -> El {
+/// How the lists of an ability stand under it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    Plain,
+    /// Faint and out of reach: the ability is switched off.
+    Quiet,
+}
+
+/// How strongly lists that are out of reach show.
+const QUIET: f32 = 0.5;
+
+/// Everything a row says and offers under its ability's title.
+pub(super) fn details(
+    s: &InWindow,
+    opened: &Opened,
+    shown: &AbilityRow,
+    at: &AccessAt,
+    look: Look,
+) -> Vec<El> {
     let p = &s.palette;
-    let key = |part: &str| ability_key_at(at, &shown.ability, part);
-    let (ability, drawn) = (shown.ability.clone(), at.clone());
-    let check = checkbox(
-        s,
-        key("check"),
-        shown.title.clone(),
-        shown.check,
-        shown.checkable,
-        move |s, tx| toggle_ability(s, &ability, &drawn, tx),
-    );
-    let field_refused =
-        shown.lists.iter().flatten().any(
-            |list| matches!(&list.entry, Some(Entry::Field(field)) if field.refused.is_some()),
-        );
-    let fill = if shown.refused.is_some() || field_refused {
-        p.danger.alpha(0.08)
-    } else if shown.changed {
-        p.picked_wash
-    } else {
-        p.sheet
+    let reach = |part: El| match look {
+        Look::Quiet => part.inert().opacity(QUIET),
+        Look::Plain => part,
     };
-    let refused = shown.refused.clone().map(|why| {
-        row()
-            .key(key("refused"))
-            .w_full()
-            .min_w(0.)
-            .gap(S4)
-            .pt(S2)
-            .items_start()
-            .child(
-                el().pt(S2)
-                    .child(icon(&icons::CIRCLE_ALERT, SIGN, p.danger).a11y_hidden()),
-            )
-            .child(
-                words(why, ROW_SIZE, ROW_LINE, REGULAR, p.danger)
-                    .wrap_anywhere()
-                    .grow(1.)
-                    .shrink(),
-            )
-    });
-    let text_side = col()
-        .grow(1.)
-        .min_w(200.)
-        .shrink()
-        .gap(S2)
-        .opacity(if shown.check == Check::Greyed {
-            0.6
-        } else {
-            1.
-        })
-        .child(
-            frame_text(shown.title.clone(), TITLE_SIZE, TITLE_LINE, MEDIUM, p.ink)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
-        // A publisher's or a list's one long word breaks anywhere rather
-        // than run past the card.
-        .child(words(shown.line.clone(), ROW_SIZE, ROW_LINE, REGULAR, p.ink_3).wrap_anywhere())
-        .children(
+    let key = |part: &str| ability_key_at(at, &shown.ability, part);
+    // A publisher's or a list's one long word breaks anywhere rather than run
+    // past the card.
+    [words(shown.line.clone(), ROW_SIZE, ROW_LINE, REGULAR, p.ink_3).wrap_anywhere()]
+        .into_iter()
+        .chain(
             shown
                 .unusable
                 .as_ref()
                 .map(|unusable| unusable_lines(s, &key("unavailable"), unusable)),
         )
-        .children(reads(s, &shown, at))
-        .children(
-            shown
-                .source
-                .clone()
-                .map(|line| words(line, ROW_SIZE, ROW_LINE, REGULAR, p.warn).wrap_anywhere()),
+        .chain(
+            shown.source.clone().map(|line| {
+                words(line, ROW_SIZE, ROW_LINE, REGULAR, p.page_warning).wrap_anywhere()
+            }),
         )
-        .children(
+        .chain(
             shown
                 .changes
                 .as_ref()
-                .map(|tick| changes_row(s, &shown.ability, tick, at)),
+                .map(|tick| reach(changes_row(s, &shown.ability, tick, at))),
         )
-        .children(
+        .chain(
             shown
                 .lists
-                .map(|lists| lists_block(s, opened, &shown.ability, lists, at)),
+                .clone()
+                .map(|lists| reach(lists_block(s, opened, &shown.ability, lists, at))),
         )
-        .children(
+        .chain(
             shown
                 .note
                 .clone()
                 .map(|note| words(note, ROW_SIZE, ROW_LINE, REGULAR, p.ink_2)),
         )
-        .children(
+        .chain(
             shown
                 .unconfirmed
                 .clone()
                 .map(|line| unconfirmed(s, &shown.ability, line, at)),
         )
-        .children(refused);
-    col()
-        .key(key("row"))
+        .chain(
+            shown
+                .refused
+                .as_deref()
+                .map(|why| refusal(s, key("refused"), why)),
+        )
+        .collect()
+}
+
+/// Why a row's last call was refused, in full, with the sign of an alert.
+pub(super) fn refusal(s: &App, key: String, why: &str) -> El {
+    let p = &s.palette;
+    row()
+        .key(key)
         .w_full()
         .min_w(0.)
-        .px(S16)
-        .py(S12)
-        .fill(fill)
+        .gap(S4)
+        .pt(S2)
+        .items_start()
         .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S12)
-                .items_start()
-                .child(el().pt(1.).child(check))
-                .child(text_side),
+            el().pt(S2)
+                .child(icon(&icons::CIRCLE_ALERT, SIGN, p.danger).a11y_hidden()),
+        )
+        .child(
+            words(why, ROW_SIZE, ROW_LINE, REGULAR, p.danger)
+                .wrap_anywhere()
+                .grow(1.)
+                .shrink(),
         )
 }
 
@@ -342,36 +251,6 @@ fn unconfirmed(s: &App, ability: &str, line: String, at: &AccessAt) -> El {
         .child(again)
 }
 
-/// "Reads: Work · 1" under an ability that is on. It opens the lists, by
-/// pointer or by key, and has no word of its own for it: its spoken label
-/// says what it does.
-fn reads(s: &App, shown: &AbilityRow, at: &AccessAt) -> Option<El> {
-    let p = &s.palette;
-    let line = shown.reads.clone()?;
-    let drawn = row()
-        .key(ability_key_at(at, &shown.ability, "reads"))
-        .min_w(0.)
-        .shrink()
-        .child(words(line, ROW_SIZE, ROW_LINE, REGULAR, p.ink_2).wrap_anywhere());
-    if !shown.opens {
-        return Some(drawn);
-    }
-    let (ability, at) = (shown.ability.clone(), at.clone());
-    Some(crate::ui::pressable(
-        drawn
-            .radius(RADIUS_CHIP)
-            .role("button")
-            .label(rules::change_label(&shown.title))
-            .focusable(true)
-            .tab_index(BODY_TAB)
-            .keyboard_focus_only()
-            .press_on_return()
-            .hover(p.sheet_3)
-            .cursor(Cursor::Pointer),
-        move |s, tx| open_ability(s, &ability, &at, tx),
-    ))
-}
-
 /// The tick that lets the Alfonso make changes, over the ability's lists: its
 /// words, and under them where it may and that it asks first. The whole row is
 /// pressed, as an option of a list is, but its check is drawn as the ability's
@@ -414,8 +293,7 @@ fn changes_row(s: &App, ability: &str, tick: &ChangesTick, at: &AccessAt) -> El 
     })
 }
 
-/// An ability's lists, in a card under its line, on a row of the list
-/// read at `at`.
+/// An ability's lists, on a row of the list read at `at`.
 fn lists_block(
     s: &InWindow,
     opened: &Opened,
@@ -425,41 +303,34 @@ fn lists_block(
 ) -> El {
     let p = &s.palette;
     let mut first_field = Some(typed::first_field_key(at, ability));
-    col()
+    let block = col()
         .key(ability_key_at(at, ability, "lists"))
         .w_full()
         .min_w(0.)
         .mt(S8)
-        .mb(S4)
-        .px(S12)
-        .py(S8)
-        .gap(S8)
-        .radius(RADIUS_CARD)
-        .fill(p.sheet)
-        .border(1., p.rule)
-        .border_layout()
-        .children(lists.into_iter().map(move |list| {
-            if let Some(entry) = &list.entry {
-                let section = typed::section(s, opened, ability, (&list, entry), at);
-                return match first_field.take_if(|_| matches!(entry, Entry::Field(_))) {
-                    Some(key) => section.key(key),
-                    None => section,
-                };
-            }
-            if list.search.is_some() {
-                return searched_list(s, opened, ability, list, at);
-            }
-            let hint = frame_text(list.hint.clone(), ROW_SIZE, ROW_LINE, REGULAR, p.ink_3);
-            col()
-                .w_full()
-                .min_w(0.)
-                .child(list_head(s, &list.label, Some(hint)))
-                .children(
-                    list.options
-                        .iter()
-                        .map(|option| pick(s, ability, &list, option, at)),
-                )
-        }))
+        .gap(S8);
+    block.children(lists.into_iter().map(move |list| {
+        if let Some(entry) = &list.entry {
+            let section = typed::section(s, opened, ability, (&list, entry), at);
+            return match first_field.take_if(|_| matches!(entry, Entry::Field(_))) {
+                Some(key) => section.key(key),
+                None => section,
+            };
+        }
+        if list.search.is_some() {
+            return searched_list(s, opened, ability, list, at);
+        }
+        let hint = frame_text(list.hint.clone(), ROW_SIZE, ROW_LINE, REGULAR, p.ink_3);
+        col()
+            .w_full()
+            .min_w(0.)
+            .child(list_head(s, &list.label, Some(hint)))
+            .children(
+                list.options
+                    .iter()
+                    .map(|option| pick(s, ability, &list, option, at)),
+            )
+    }))
 }
 
 /// A list's label, with `end` at the row's end: how many may be picked, or
@@ -544,9 +415,8 @@ fn searched_list(
         )
 }
 
-/// The search over the list `list` of `ability`, showing `edit`'s words,
-/// with a press that empties it while anything is typed. Typing scrolls
-/// the box `found` back to its first row.
+/// The search over the list `list` of `ability`, showing `edit`'s words.
+/// Typing scrolls the box `found` back to its first row.
 fn search_field(
     s: &InWindow,
     edit: Option<&TextEdit>,
@@ -554,13 +424,35 @@ fn search_field(
     at: &AccessAt,
     found: &str,
 ) -> El {
-    let p = &s.palette;
     let window = s.id();
     let spare = TextEdit::default();
-    let edit = edit.unwrap_or(&spare);
-    let typed = !edit.text.is_empty();
     let named = (ability.to_owned(), list.to_owned());
-    let (cleared, found) = (named.clone(), found.to_owned());
+    let cleared = named.clone();
+    let key = |part: &str| ability_key_at(at, ability, &format!("{part}-{list}"));
+    search_box(
+        s,
+        (edit.unwrap_or(&spare), search::SEARCH),
+        [key("search"), key("search-clear")],
+        found.to_owned(),
+        move |s| ability_search_mut(s, window, (&named.0, &named.1)),
+        move |s, tx| clear_ability_search(s, (&cleared.0, &cleared.1), tx),
+    )
+}
+
+/// A search field with what is typed in `edit`, or `words` before anything is,
+/// and a press that empties it: `keys` names both. Typing scrolls what `list` names back
+/// to its first row.
+pub(super) fn search_box(
+    s: &InWindow,
+    (edit, words): (&TextEdit, &'static str),
+    keys: [String; 2],
+    list: String,
+    editor: impl Fn(&mut App) -> Option<&mut TextEdit> + 'static,
+    clear: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> El {
+    let p = &s.palette;
+    let [key, clear_key] = keys;
+    let typed = !edit.text.is_empty();
     row()
         .w_full()
         .min_w(0.)
@@ -573,26 +465,24 @@ fn search_field(
         .child(icon(&icons::SEARCH, SEARCH_GLYPH, p.ink_3).a11y_hidden())
         .child(
             text_input(edit, TextStyle::new(LIST_SIZE, REGULAR).lh(ROW_LINE))
-                .key(ability_key_at(at, ability, &format!("search-{list}")))
-                .label(search::SEARCH)
+                .key(key)
+                .label(words)
                 .single_line()
-                .placeholder(search::SEARCH, p.ink_3)
+                .placeholder(words, p.ink_3)
                 .color(p.ink)
                 .caret(p.ink, p.text_selection)
                 .min_w(0.)
                 .grow(1.)
                 .tab_index(BODY_TAB)
                 .on_input_change(move |_: &mut App, tx: &mut Tx| {
-                    tx.scroll_page(found.clone(), TO_TOP);
+                    tx.scroll_page(list.clone(), TO_TOP);
                 })
-                .on_edit(move |s: &mut App| {
-                    s.editor_or_spare(|s| ability_search_mut(s, window, (&named.0, &named.1)))
-                }),
+                .on_edit(move |s: &mut App| s.editor_or_spare(&editor)),
         )
         .children(typed.then(|| {
             crate::ui::pressable(
                 row()
-                    .key(ability_key_at(at, ability, &format!("search-clear-{list}")))
+                    .key(clear_key)
                     .role("button")
                     .label(search::CLEAR)
                     .focusable(true)
@@ -601,7 +491,7 @@ fn search_field(
                     .size(S24, S24)
                     .center()
                     .child(icon(&icons::CIRCLE_X, SEARCH_GLYPH, p.ink_2).a11y_hidden()),
-                move |s, tx| clear_ability_search(s, (&cleared.0, &cleared.1), tx),
+                clear,
             )
         }))
 }

@@ -510,7 +510,7 @@ fn field(s: &App, form: &Form, owner: &Owner, which: Field) -> El {
         .key(key)
         .label(label)
         .single_line()
-        .placeholder(placeholder, p.ink_4)
+        .placeholder(placeholder, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)

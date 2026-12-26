@@ -194,11 +194,7 @@ pub(crate) fn preview(s: &mut App, which: Preview) {
             pane_state.preview_hold = Some((target.key(), 0.55));
         }
         Preview::Chooser | Preview::Long => {
-            pane_state.adding = Some((
-                window,
-                pane,
-                Adding::choose(&paired.fingerprint, &paired.name),
-            ));
+            pane_state.adding = Some((window, pane, Adding::choose(&paired.fingerprint)));
             s.data.remote_pairing.candidates = Some(vec![candidate, Candidate {
                 fingerprint: "abababababababababababababababab".into(),
                 short_fingerprint: "abababab".into(),
@@ -211,7 +207,7 @@ pub(crate) fn preview(s: &mut App, which: Preview) {
             }
         }
         Preview::Code | Preview::Refused => {
-            let mut adding = Adding::choose(&paired.fingerprint, &paired.name);
+            let mut adding = Adding::choose(&paired.fingerprint);
             adding.picked(&candidate);
             pane_state.adding = Some((window, pane, adding));
             let id: String = "acacacacacacacacacacacacacacacac".into();

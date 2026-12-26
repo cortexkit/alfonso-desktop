@@ -188,8 +188,9 @@ impl Reviews {
             .is_some_and(|slot| !matches!(slot, Slot::Short(_)))
     }
 
-    pub(super) fn expire(&mut self, now_ms: u64, now: Option<Instant>) {
-        self.slots.retain(|_, slots| {
+    pub(super) fn expire(&mut self, now_on: impl Fn(&str) -> u64, now: Option<Instant>) {
+        self.slots.retain(|computer, slots| {
+            let now_ms = now_on(computer);
             slots.retain(|_, slot| !slot.expired(&self.deadlines, now_ms, now));
             !slots.is_empty()
         });
@@ -310,8 +311,8 @@ impl Reviews {
 impl Rules {
     /// Drop expired review bodies while keeping their deadline floors, so a
     /// late replay cannot start the countdown again.
-    pub fn expire_reviews(&mut self, now_ms: u64, now: Instant) {
-        self.reviews.expire(now_ms, Some(now));
+    pub fn expire_reviews(&mut self, now_on: impl Fn(&str) -> u64, now: Instant) {
+        self.reviews.expire(now_on, Some(now));
     }
 
     pub fn review_rows<'a, 'r>(

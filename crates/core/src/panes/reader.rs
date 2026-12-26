@@ -20,15 +20,16 @@ use std::collections::HashMap;
 use crate::artifacts_list::textual;
 use crate::panes::document::{self, Shape};
 use crate::panes::review_send::{self, Bar};
+use crate::sizes::size;
 pub(crate) use crate::times::reply_time;
-use crate::wire::artifacts::{Content, Kind, Review, Row, kind_of_path, size};
+use crate::wire::artifacts::{Content, Kind, Review, Row, kind_of_path};
 use crate::wire::notes::{Item, Last, Notes};
 use crate::wire::reviews::{Anchor, ChangedFile, Detail, DiffFile, Document, Draft, Held, Note};
 use crate::wire::reviews::{Snapshot, Version};
 
 /// What the reader says while no row is picked, which happens only over an
 /// empty list.
-pub const NOTHING_PICKED: &str = "Pick an artifact to read it.";
+pub const NOTHING_PICKED: &str = "An artifact you pick opens here.";
 
 /// The words and screen-reader label of the control that opens a link in
 /// the person's browser.
@@ -306,7 +307,11 @@ pub fn stored(content: Option<&Content>) -> Result<(&str, &[u8]), String> {
 pub const OPEN_IMAGE: &str = "Open the image";
 /// How a person reaches the picture and opens it without a pointer: the
 /// control's spoken key hint.
-pub const OPEN_IMAGE_KEYS: &str = "Tab, then Enter: Open the image";
+pub const OPEN_IMAGE_KEYS: &str = if cfg!(target_os = "macos") {
+    "Tab, then Return: Open the image"
+} else {
+    "Tab, then Enter: Open the image"
+};
 
 /// What a picture that can't be shown says in a small frame: spoken, as its
 /// tooltip, and as a line under its icon where one fits.
@@ -1053,7 +1058,9 @@ pub fn no_copy(detail: &Detail) -> String {
 pub struct DiffView {
     /// "Changes from 1a2b3c4d to 5e6f7a8b": the commits, shortened.
     pub heading: String,
-    /// Said until the changes are read, or why their read failed.
+    /// The line under the heading: why the last read of the changes failed,
+    /// also while only those of an older round show, or that they are being
+    /// read. None once they are read.
     pub reading: Option<String>,
     /// Each file it touches, the least confident first so the files to read
     /// most closely lead. Until the changes are read, the files the review
@@ -1073,8 +1080,14 @@ pub struct MoreFiles {
 /// A code change: each file it touches, the least confident first, with the
 /// agent's confidence and reason, then its changes once Prefrontal's
 /// `review.diff` has them. `files`, `base` and `head` are the review's own,
-/// and `held` what is held of the review.
-pub fn diff_files(files: &[DiffFile], base: &str, head: &str, held: Option<&Held>) -> DiffView {
+/// `round` its newest round, and `held` what is held of the review.
+pub fn diff_files(
+    files: &[DiffFile],
+    base: &str,
+    head: &str,
+    round: Option<u64>,
+    held: Option<&Held>,
+) -> DiffView {
     let short = |commit: &str| commit.chars().take(8).collect::<String>();
     let rank = |confidence: &str| match confidence {
         "low" => 0,
@@ -1082,7 +1095,6 @@ pub fn diff_files(files: &[DiffFile], base: &str, head: &str, held: Option<&Held
         _ => 2,
     };
     let changes = held.and_then(|h| h.changes.as_ref());
-    let failed = held.and_then(|h| h.changes_failed.clone());
     // The changes as read, or until then the files the review names.
     let mut shown: Vec<ChangedFile> = match changes {
         Some(changes) => changes.files.clone(),
@@ -1104,11 +1116,12 @@ pub fn diff_files(files: &[DiffFile], base: &str, head: &str, held: Option<&Held
             .as_ref()
             .map(|_| c.total.saturating_sub(c.files.len()))
     });
-    let reading = match (changes, failed) {
-        (None, None) => Some("Reading the changes\u{2026}".to_string()),
-        (None, Some(reason)) => Some(reason),
-        _ => None,
-    };
+    let failed = held.and_then(|h| h.changes_missing(round));
+    let reading = failed.map(str::to_owned).or_else(|| {
+        changes
+            .is_none()
+            .then(|| "Reading the changes\u{2026}".to_string())
+    });
     DiffView {
         heading: format!("Changes from {} to {}", short(base), short(head)),
         reading,

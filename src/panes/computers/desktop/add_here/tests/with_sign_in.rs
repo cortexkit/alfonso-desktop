@@ -8,6 +8,7 @@ use alfonso_fed::login::{Completion, SignIn};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+use super::saved::{CANCELLED, SAVED};
 use super::*;
 
 const ADDING: &str = "Adding this computer\u{2026}";
@@ -85,6 +86,8 @@ fn exit(rt: &mut Runtime<App>, code: Option<i32>) {
 fn the_sentence_and_the_operation_name_this_computer_only_when_it_is_in_no_account() {
     for (status, too) in [
         (NOT_IN, true),
+        (CANCELLED, true),
+        (SAVED, false),
         (IN, false),
         ((Some(1), recorded!("status-unreachable.json")), false),
         ((Some(5), recorded!("status-account-deleted.json")), false),
@@ -123,7 +126,7 @@ fn one_sign_in_adds_this_computer_first_and_then_the_app() {
         app_joined(&mut rt, way);
         assert!(shows(&rt, desktop_rules::MEMBER) && !card(&rt));
         exit(&mut rt, Some(0));
-        assert!(!card(&rt) && !still_to_do(&rt.state));
+        assert!(!card(&rt) && !place(&rt.state).to_do());
         assert_eq!((joins(&rt), script(&rt).started.len()), (0, 1));
         assert_eq!(script(&rt).ended, 0);
         assert!(rt.take_url_requests().is_empty());
@@ -282,22 +285,24 @@ fn cancel_ends_the_program_and_the_sign_in() {
     }
 }
 
-/// The standing the sentence spoke of has changed by the end of the sign-in.
+/// A saved request or a finished one can appear while the person signs in.
 #[test]
-fn a_computer_that_got_into_an_account_meanwhile_is_left_alone() {
-    let mut rt = signed_out(NOT_IN);
-    letter(&mut rt, Way::GitHub.key());
-    rt.update(|s, _| {
-        let script = s.panes.computers.add_here.script.as_mut().unwrap();
-        script.statuses.push_back(IN);
-        *s.windows.first_mut().window_active = false;
-    });
-    settle(&mut rt, 2);
-    rt.update(|s, _| *s.windows.first_mut().window_active = true);
-    settle(&mut rt, 3);
-    finish(&mut rt);
-    assert!(script(&rt).started.is_empty());
-    assert_eq!(joins(&rt), 1);
+fn a_computer_that_started_joining_or_got_in_meanwhile_is_left_alone() {
+    for status in [IN, SAVED] {
+        let mut rt = signed_out(NOT_IN);
+        letter(&mut rt, Way::GitHub.key());
+        rt.update(|s, _| {
+            let script = s.panes.computers.add_here.script.as_mut().unwrap();
+            script.statuses.push_back(status);
+            *s.windows.first_mut().window_active = false;
+        });
+        settle(&mut rt, 2);
+        rt.update(|s, _| *s.windows.first_mut().window_active = true);
+        settle(&mut rt, 3);
+        finish(&mut rt);
+        assert!(script(&rt).started.is_empty());
+        assert_eq!(joins(&rt), 1);
+    }
 }
 
 /// This computer waits for its approval while the app's own request failed:

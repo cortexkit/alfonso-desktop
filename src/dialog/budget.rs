@@ -335,7 +335,7 @@ fn saving(s: &App, plan: &PlanId) -> (Saving, bool) {
         }
         let asks = review
             .open_plan(state, reads, key, plan.owner)
-            .is_none_or(|open| !open.tightening_only && !open.unstamped);
+            .is_none_or(|open| open.asks());
         return (Saving::Waiting { asks }, false);
     }
     if review.planning(key) && review.unsent() == Some(plan) {
@@ -623,7 +623,7 @@ fn rule_section(s: &App, ticket: Ticket, rule: &Rule, title: &str) -> El {
                 .min_w(0.)
                 .wrap(),
         )
-        .children(unknown.map(|_| words_in(words::UNRECOGNIZED, TEXT, p.warn)))
+        .children(unknown.map(|_| words_in(words::UNRECOGNIZED, TEXT, p.page_warning)))
         .children(choices)
 }
 

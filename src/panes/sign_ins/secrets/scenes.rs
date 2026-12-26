@@ -82,7 +82,7 @@ fn show(s: &mut App, preview: Preview) {
 }
 
 /// The vault's own replies about keys for a port or an IP address.
-const PORTS: &str = include_str!("../../../../fixtures/secret-rule-port-vault-v1-pretag/list.json");
+const PORTS: &str = include_str!("../../../../fixtures/secret-rule-port-vault-v1/list.json");
 
 /// Every form of such a key, one that a paired computer doesn't hold yet and
 /// one whose address isn't allowed any more: the rows of three of the vault's

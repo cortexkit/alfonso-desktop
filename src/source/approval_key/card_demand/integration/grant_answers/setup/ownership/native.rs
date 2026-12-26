@@ -21,8 +21,7 @@ const LATER_KEY: &str = "permission-later";
 const CHALLENGE_KEY: &str = "permission-challenge";
 const MARK: &str = "permission-check-mark";
 const LATER: &str = "A listed computer may apply this approval later without asking again.";
-const CANNOT_FIT: &str =
-    "This computer can\u{2019}t confirm the whole request. Use another device to approve it.";
+const CANNOT_FIT: &str = "This computer can\u{2019}t show the whole request when you verify it\u{2019}s you. Use another device to approve it.";
 
 /// Every element drawn inside the element keyed `key`, that one included.
 pub(super) fn inside(w: &Window, key: &str) -> Vec<ElementInfo> {

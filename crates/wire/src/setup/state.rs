@@ -36,6 +36,11 @@ pub struct Part {
     pub text: Option<String>,
     pub done_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
+    /// Why the last report ended `limited`, when `ck` gave a reason code.
+    pub reason: Option<String>,
+    /// The administrator's shell command from that report, if it gave one.
+    /// Shown and copied only; nothing in setup ever runs it.
+    pub command: Option<String>,
 }
 
 /// What setup waits on the person for. Only one is open at a time.
@@ -147,6 +152,8 @@ impl SetupState {
                         text: None,
                         done_bytes: None,
                         total_bytes: None,
+                        reason: None,
+                        command: None,
                     })
                     .collect();
                 self.plan = Some(plan);
@@ -172,20 +179,31 @@ impl SetupState {
                 let part = &mut self.parts[at];
                 let next = (
                     Some(update.state),
-                    Some(update.text),
+                    Some(update.text.clone()),
                     update.done_bytes,
                     update.total_bytes,
+                    update.reason.clone(),
+                    update.command.clone(),
                 );
                 let now = (
                     part.state.clone(),
                     part.text.clone(),
                     part.done_bytes,
                     part.total_bytes,
+                    part.reason.clone(),
+                    part.command.clone(),
                 );
                 if next == now {
                     return changed;
                 }
-                (part.state, part.text, part.done_bytes, part.total_bytes) = next;
+                (
+                    part.state,
+                    part.text,
+                    part.done_bytes,
+                    part.total_bytes,
+                    part.reason,
+                    part.command,
+                ) = next;
                 true
             }
             Event::Question(question) => {

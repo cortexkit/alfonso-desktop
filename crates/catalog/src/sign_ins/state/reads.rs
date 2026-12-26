@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::json;
 use subc_client_rs::CallError;
@@ -12,7 +13,7 @@ use crate::wire::connections::sign_in_scopes;
 use crate::wire::connectors::{self, Connector, RefusalCode, ReplyError};
 use crate::wire::login::{self, Provider};
 use crate::wire::plans::{self, PriceList};
-use crate::wire::{Op, Request, out_of_reach, request};
+use crate::wire::{Op, REOPEN_AFTER, RETRY_AFTER, Request, out_of_reach, request};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadKind {
@@ -58,11 +59,21 @@ impl Read {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InventoryWatch(pub(super) WriteId);
+pub struct InventoryWatch {
+    id: WriteId,
+    after: Duration,
+}
 
 impl InventoryWatch {
     pub fn generation(self) -> Generation {
-        self.0.generation
+        self.id.generation
+    }
+
+    /// How long to wait before opening it: nothing for the first one of a
+    /// visit. Once one that waited has opened, [`State::inventory_opened`]
+    /// is told, which reads what it may have missed.
+    pub fn after(self) -> Duration {
+        self.after
     }
 
     pub fn request(self) -> Request {
@@ -88,6 +99,11 @@ pub(super) struct Reads {
     trust_id: Option<String>,
     catalog_name_revision: u64,
     pub(super) watch: Option<InventoryWatch>,
+    /// The watch held took the place of one that ended, and hasn't opened yet.
+    reopening: bool,
+    /// How many watches in a row were opened again without one of them
+    /// reporting a change, which sets how long the next one waits.
+    watches_reopened: u32,
     /// How many changes the inventory watch has reported, so an install
     /// card asks the vault again what its needs' providers are once one does.
     notices: u64,
@@ -471,8 +487,13 @@ impl State {
                 entry.name.visit = self.reads.visit;
             }
         }
-        let watch = InventoryWatch(self.next_id());
+        let watch = InventoryWatch {
+            id: self.next_id(),
+            after: Duration::ZERO,
+        };
         self.reads.watch = Some(watch);
+        self.reads.reopening = false;
+        self.reads.watches_reopened = 0;
         vec![
             Effect::WatchInventory(watch),
             self.reread_list(),
@@ -488,8 +509,58 @@ impl State {
             && connectors::decode_change(body).is_ok();
         fresh.then(|| {
             self.reads.notices += 1;
+            self.reads.watches_reopened = 0;
             self.reread_list()
         })
+    }
+
+    /// The stream of `watch` ended, or could not be opened: the vault may be
+    /// starting again, and the connection to it stays the same then. The
+    /// watch is opened again, for as long as the page shows.
+    pub fn inventory_ended(&mut self, watch: InventoryWatch) -> Option<Effect> {
+        (self.reads.watch == Some(watch))
+            .then(|| self.rewatch())
+            .flatten()
+    }
+
+    /// Opens a new inventory watch in the place of the one held, after a
+    /// second at first and after longer each time, up to the wait of a read
+    /// that failed once.
+    fn rewatch(&mut self) -> Option<Effect> {
+        if !self.current(self.generation) {
+            return None;
+        }
+        let after = (REOPEN_AFTER * (1 << self.reads.watches_reopened.min(5))).min(RETRY_AFTER);
+        self.reads.watches_reopened += 1;
+        let watch = InventoryWatch {
+            id: self.next_id(),
+            after,
+        };
+        self.reads.watch = Some(watch);
+        self.reads.reopening = true;
+        Some(Effect::WatchInventory(watch))
+    }
+
+    /// The watch that took the place of one that ended is open. What changed
+    /// in between was reported to nobody, so the list is read again, and so
+    /// are the services to sign in to where their last read failed.
+    pub fn inventory_opened(&mut self, watch: InventoryWatch) -> Vec<Effect> {
+        if !self.current(watch.generation())
+            || self.reads.watch != Some(watch)
+            || !std::mem::take(&mut self.reads.reopening)
+        {
+            return Vec::new();
+        }
+        self.reads.notices += 1;
+        let mut effects = vec![self.reread_list()];
+        if self.reads.providers.outcome == Outcome::Failed && !self.reads.providers.under_way() {
+            effects.push(self.reads.providers.begin(
+                self.generation,
+                self.reads.visit,
+                ReadKind::Providers,
+            ));
+        }
+        effects
     }
 
     /// How many changes the inventory watch has reported since the app
@@ -547,7 +618,11 @@ impl State {
                         self.recheck_versions();
                         self.provider_reads()
                     }
-                    _ => Vec::new(),
+                    // The next watch to open reads the list again.
+                    Outcome::Failed if !self.reads.reopening => {
+                        self.rewatch().into_iter().collect()
+                    }
+                    Outcome::Failed | Outcome::Pending => Vec::new(),
                 };
                 return (effects, Some(read.sequence));
             }

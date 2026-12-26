@@ -1,52 +1,55 @@
 //! A paired computer's permissions, read and revoked only over that
-//! computer's own link, through the email permissions route its catalog
-//! offers ([`DetailsCatalog::paired_email`]).
+//! computer's own link, through the permissions route its catalog offers
+//! ([`DetailsCatalog::paired_permissions`]).
 //!
 //! Each paired computer has a schedule of its own, by machine id, beside
 //! this computer's: at most one read on its way, a read it owes after a
-//! revoke or a save, and the windows that want its list. It is read only
+//! revoke, and the windows that want its list. It is read only
 //! while it owes a read, a revoke of one of its rows is under way or waits
 //! to be applied, or a window declared it wants the list
 //! ([`Data::want_paired_permissions`]); never because this computer's own
-//! list was read, which says nothing of another computer.
+//! list was read, which says nothing of another computer. No computer waits
+//! for another's answer.
 //!
 //! A read belongs to the link it went out on: the pairing's fingerprint and
 //! the binding number the app gave that link. A reply that comes back after
 //! the pairing went or was replaced proves nothing, and counts as a failed
 //! read. Rows read over an earlier link, or kept after a failed read, can be
 //! looked at but not revoked, until a read over the computer's current link
-//! answers. A row's revoke goes once, through the window's input gate, over
-//! the offers the row was read with, and only while that row is the only
-//! one of its module and id in the computer's whole list.
+//! answers. A computer paired anew is another computer: nothing held of the
+//! earlier pairing stays, and no answer to it counts.
+//!
+//! A row's revoke goes once, after its press passed the window's input gate,
+//! over the offers the row was read with. Its end, or the loss of its answer,
+//! owes that computer one read of its whole list, which settles what became
+//! of the row. Nothing is ever sent a second time.
+//!
+//! [`elsewhere`](super::elsewhere) says what the Permissions page draws of
+//! these.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
 
 use alfonso_core::gate::Operation;
+use alfonso_core::panes::permissions::Removals;
 use alfonso_core::panes::projects::placement::{Candidate, Computers};
 use alfonso_core::wire::Op;
 use alfonso_core::wire::bindings::Binding;
-use alfonso_core::wire::conn::{CancelWrite, DetailsCatalog, PairedEmail};
+use alfonso_core::wire::conn::{CancelWrite, DetailsCatalog, PairedPermissions};
 use alfonso_core::wire::permissions::{
-    self, EmailAccount, EmailRecipients, Grant, ListReply, Permissions, Revoke, ScopeKind,
+    self, EmailAccount, EmailRecipients, Grant, Identity, InventoryRead, ListSource, Permissions,
+    REREAD_THERE, RemovalScope, Revoke, ScopeKind, Scoped,
 };
-use rune::Tx;
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
-use super::pairs::{self, Debt, PermissionsAt};
 use crate::shown::Shown;
 use crate::source::{Data, Live};
 use crate::state::{App, WindowId};
 
-/// The control a paired row's revoke is pressed on, as the input gate
-/// names it.
-const REVOKE_CONTROL: &str = "paired-permission-revoke";
-
 /// Who wants a paired computer's list read: one opening in one window, such
-/// as a dialog. Each withdraws only its own, so one window letting go
-/// leaves every other's standing.
+/// as a pane of the Permissions page, by its number. Each withdraws only its
+/// own, so one window letting go leaves every other's standing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Interest {
     pub(crate) window: WindowId,
@@ -56,29 +59,49 @@ pub(crate) struct Interest {
 /// A paired computer's list as the app holds it, and whether its rows may
 /// be revoked now: they were read over the computer's current link, and no
 /// read has failed since.
+#[cfg(test)]
 pub(crate) struct PairedRows<'a> {
     pub(crate) held: &'a Permissions,
     pub(crate) current: bool,
 }
 
-/// Which email operations a paired computer shares now, each checked on
-/// its own: saving a rule needs every one of save's, while reading and
-/// revoking existing rows need only theirs.
+/// What a paired computer shares now, each checked on its own.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct EmailOffers {
-    pub(crate) save: bool,
+pub(crate) struct Offers {
     pub(crate) list: bool,
     pub(crate) revoke: bool,
 }
 
 /// Every paired computer's schedule, by machine id.
 #[derive(Default)]
-pub(crate) struct Schedules(BTreeMap<String, Schedule>);
+pub(crate) struct Schedules {
+    pub(super) machines: BTreeMap<String, Schedule>,
+    /// The panes of the Permissions page that want every paired computer's
+    /// list.
+    pages: HashSet<Interest>,
+}
 
 /// One paired computer's list and the reads and revokes it is part of.
 #[derive(Default)]
-struct Schedule {
-    held: Permissions,
+pub(super) struct Schedule {
+    pub(super) held: Permissions,
+    /// The removals of its permissions that count on several computers.
+    pub(super) removals: Removals,
+    /// The pairing everything here was read over.
+    pairing: Option<String>,
+    /// The computer was unpaired since. Pairing it again starts it over.
+    unpaired: bool,
+    /// When its list last answered, by the app's clock; none before it did.
+    pub(super) read_at: Option<i64>,
+    /// It answered since the app last noted the time.
+    pub(super) answered: bool,
+    /// Something the page draws of it changed since the page's state was
+    /// last brought up to date.
+    pub(super) changed: bool,
+    /// The number of the last read begun when a revoke's answer was lost: the
+    /// first whole list read after it says whether the row was revoked.
+    lost: Option<u64>,
     /// The link and offers of the last read that answered with a list,
     /// which a revoke of its rows goes over.
     read_over: Option<Route>,
@@ -86,16 +109,25 @@ struct Schedule {
     /// once, but only the first.
     began_over: Option<(String, u64)>,
     /// The read on its way, and the link it went out on.
-    out: Option<(Ticket, Route)>,
-    /// A read is owed after a revoke's or a save's end.
+    pub(super) out: Option<(Ticket, Route)>,
+    /// A read is owed after a revoke's end.
     owed: bool,
     /// The next read goes as soon as one may, without waiting for the
     /// usual time: a reply came back after the pairing changed, or a window
     /// newly wants the list.
     soon: bool,
-    debt: Option<Debt>,
     interest: HashSet<Interest>,
     sending: Vec<Sending>,
+    /// The removals under way of permissions that count on several computers.
+    shared: Vec<SharedSending>,
+}
+
+/// One removal under way of a permission that counts on several computers, as
+/// [`Sending`].
+struct SharedSending {
+    identity: Identity,
+    link: (String, u64),
+    cancel: Arc<CancelWrite>,
 }
 
 /// One revoke under way, on the link of the rows it was pressed on. Until
@@ -108,7 +140,7 @@ struct Sending {
 
 /// Which read a reply answers, on which link.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Ticket {
+pub(super) struct Ticket {
     sequence: u64,
     link: (String, u64),
 }
@@ -127,14 +159,20 @@ impl Route {
         (self.fingerprint.clone(), self.binding.number)
     }
 
-    pub(crate) fn email<'a>(&'a self, machine: &'a str) -> Result<PairedEmail<'a>, CallError> {
-        self.catalog.paired_email(
+    fn permissions<'a>(&'a self, machine: &'a str) -> Result<PairedPermissions<'a>, CallError> {
+        self.catalog.paired_permissions(
             &self.binding,
             Candidate {
                 machine,
                 fingerprint: &self.fingerprint,
             },
         )
+    }
+
+    /// Whether `machine` shares its list and the revoke, as
+    /// [`PairedPermissions::shared`] says.
+    pub(super) fn shared(&self, machine: &str) -> Option<bool> {
+        self.permissions(machine).ok()?.shared()
     }
 }
 
@@ -155,7 +193,7 @@ pub(super) fn route_now(data: &Data, machine: &str) -> Option<Route> {
         binding,
         catalog,
     };
-    route.email(machine).ok()?;
+    route.permissions(machine).ok()?;
     Some(route)
 }
 
@@ -181,7 +219,7 @@ fn candidate(data: &Data, machine: &str) -> Option<String> {
 impl Schedule {
     /// Whether the rows came from a read over `route`'s link with no
     /// failed read since.
-    fn current_over(&self, route: &Route) -> bool {
+    pub(super) fn current_over(&self, route: &Route) -> bool {
         self.held.failed.is_none()
             && self.held.inventory.is_some()
             && self
@@ -193,27 +231,64 @@ impl Schedule {
     /// Whether the computer is read on the usual timer: a window wants its
     /// list, or one of its revokes is under way or waits to be applied.
     fn timed(&self) -> bool {
-        !self.interest.is_empty() || !self.sending.is_empty() || !self.held.saved.is_empty()
+        !self.interest.is_empty()
+            || !self.sending.is_empty()
+            || !self.shared.is_empty()
+            || self.held.saved.iter().any(|saved| !saved.over)
+    }
+
+    /// Whether the last read, begun over `route`'s link, failed.
+    pub(super) fn failed_over(&self, route: &Route) -> bool {
+        self.out.is_none()
+            && self.held.failed.is_some()
+            && self.began_over.as_ref() == Some(&route.link())
+    }
+
+    /// Forgets everything of an earlier pairing. A revoke not yet handed to
+    /// its link is stopped, and the answer to one that was counts for nothing.
+    fn start_over(&mut self) {
+        for cancel in self
+            .sending
+            .iter()
+            .map(|sending| &sending.cancel)
+            .chain(self.shared.iter().map(|sending| &sending.cancel))
+        {
+            cancel.cancel();
+        }
+        *self = Self {
+            interest: std::mem::take(&mut self.interest),
+            soon: true,
+            changed: true,
+            ..Self::default()
+        };
+    }
+
+    /// Owes a read of the whole list, for the end or the loss of a revoke.
+    fn owe(&mut self, lost: bool) {
+        if lost {
+            self.lost = Some(self.held.read_sequence());
+        }
+        self.held.read_whole_next();
+        self.owed = true;
     }
 
     /// Whether anything needs the computer's link and offers.
     fn wanted(&self) -> bool {
-        self.timed() || self.owed || self.debt.is_some() || self.out.is_some()
+        self.timed() || self.owed || self.out.is_some()
     }
 
     /// Starts the read due now over `route`, if any, and returns its
-    /// ticket and the version it sends. Like this computer's schedule, a
-    /// read owed after a save asks for the whole list and waits after one
-    /// that didn't pay. A read over a link the rows weren't read over asks
-    /// for the whole list too.
-    fn begin(&mut self, route: &Route, now: Instant) -> Option<(Ticket, Option<String>)> {
-        if self.out.is_some() || self.debt.is_some_and(|debt| debt.held_back(now)) {
+    /// ticket and the version it sends. A read over a link the rows weren't
+    /// read over asks for the whole list.
+    fn begin(&mut self, route: &Route) -> Option<(Ticket, Option<String>)> {
+        if self.out.is_some() {
             return None;
         }
         let link = route.link();
         let fresh = self.began_over.as_ref() != Some(&link);
-        let owed = self.owed || self.debt.is_some();
-        if !owed && !(self.timed() && (self.soon || fresh || self.held.due())) {
+        if !self.owed
+            && !(self.timed() && (self.soon || fresh || self.held.due_after(REREAD_THERE)))
+        {
             return None;
         }
         self.owed = false;
@@ -222,7 +297,7 @@ impl Schedule {
             .read_over
             .as_ref()
             .is_some_and(|over| over.link() == link);
-        if self.debt.is_some() || elsewhere {
+        if elsewhere {
             self.held.read_whole_next();
         }
         let since = self.held.begin_read();
@@ -239,29 +314,14 @@ impl Schedule {
 impl Schedules {
     /// Whether some window wants a paired computer's list.
     pub(super) fn interested(&self) -> bool {
-        self.0
+        self.machines
             .values()
             .any(|schedule| !schedule.interest.is_empty())
     }
 
     /// Whether any paired computer's list is wanted for any reason.
     pub(super) fn wanted(&self) -> bool {
-        self.0.values().any(Schedule::wanted)
-    }
-
-    pub(super) fn debts(&self) -> impl Iterator<Item = &Debt> {
-        self.0
-            .values()
-            .filter_map(|schedule| schedule.debt.as_ref())
-    }
-
-    /// `machine` owes a whole read after a save's end, over whatever link
-    /// reaches it next, with no window open or none wanting its list.
-    pub(super) fn owe(&mut self, machine: &str) {
-        let schedule = self.0.entry(machine.to_owned()).or_default();
-        schedule.held.read_whole_next();
-        schedule.owed = true;
-        schedule.debt = Some(Debt::from(schedule.held.read_sequence()));
+        self.machines.values().any(Schedule::wanted)
     }
 }
 
@@ -279,7 +339,7 @@ impl Data {
         let schedule = self
             .permission_reads
             .paired
-            .0
+            .machines
             .entry(machine.to_owned())
             .or_default();
         // A window that newly wants the list is shown what the computer
@@ -288,10 +348,42 @@ impl Data {
         true
     }
 
+    /// The panes of the Permissions page now in sight want every paired
+    /// computer's list, and no pane that left does.
+    pub(super) fn page_wants(&mut self, pages: HashSet<Interest>) {
+        let before = std::mem::replace(&mut self.permission_reads.paired.pages, pages.clone());
+        for gone in before.difference(&pages) {
+            for schedule in self.permission_reads.paired.machines.values_mut() {
+                schedule.interest.remove(gone);
+            }
+        }
+        if pages.is_empty() {
+            if !before.is_empty() {
+                for schedule in self.permission_reads.paired.machines.values_mut() {
+                    schedule.changed |= schedule.held.left();
+                }
+            }
+            return;
+        }
+        let machines: BTreeSet<String> = self
+            .links
+            .paired_entries()
+            .iter()
+            .filter_map(|entry| entry.box_id)
+            .map(str::to_owned)
+            .collect();
+        for machine in machines {
+            for page in &pages {
+                self.want_paired_permissions(&machine, *page);
+            }
+        }
+    }
+
     /// Withdraws `interest`'s want of `machine`'s list, leaving every other
     /// window's.
+    #[cfg(test)]
     pub(crate) fn withdraw_paired_permissions(&mut self, machine: &str, interest: Interest) {
-        if let Some(schedule) = self.permission_reads.paired.0.get_mut(machine) {
+        if let Some(schedule) = self.permission_reads.paired.machines.get_mut(machine) {
             schedule.interest.remove(&interest);
         }
     }
@@ -299,7 +391,7 @@ impl Data {
     /// The window `window` is closing: every want of a paired computer's
     /// list declared in it goes with it, and no other window's.
     pub(crate) fn withdraw_paired_permissions_in(&mut self, window: WindowId) {
-        for schedule in self.permission_reads.paired.0.values_mut() {
+        for schedule in self.permission_reads.paired.machines.values_mut() {
             schedule
                 .interest
                 .retain(|interest| interest.window != window);
@@ -307,8 +399,9 @@ impl Data {
     }
 
     /// The paired computer `machine`'s list as held, if it was ever read.
+    #[cfg(test)]
     pub(crate) fn paired_permissions(&self, machine: &str) -> Option<PairedRows<'_>> {
-        let schedule = self.permission_reads.paired.0.get(machine)?;
+        let schedule = self.permission_reads.paired.machines.get(machine)?;
         let current = route_now(self, machine).is_some_and(|route| schedule.current_over(&route));
         Some(PairedRows {
             held: &schedule.held,
@@ -316,31 +409,59 @@ impl Data {
         })
     }
 
-    /// Which email operations `machine` shares now, over its current link.
-    pub(crate) fn paired_email_offers(&self, machine: &str) -> Option<EmailOffers> {
+    /// Whether `machine` shares its list, and the revoke, over its current
+    /// link.
+    #[cfg(test)]
+    pub(crate) fn paired_permission_offers(&self, machine: &str) -> Option<Offers> {
         let route = route_now(self, machine)?;
-        let email = route.email(machine).ok()?;
-        Some(EmailOffers {
-            save: email.check_save().is_ok(),
-            list: email.check_list().is_ok(),
-            revoke: email.check_revoke().is_ok(),
+        let there = route.permissions(machine).ok()?;
+        Some(Offers {
+            list: there.check_list().is_ok(),
+            revoke: there.check_revoke().is_ok(),
         })
     }
 }
 
 /// The pairings whose offers the paired schedules need observed: those of
-/// every paired computer whose list is wanted, and, while an email rule
-/// form is open, every paired computer it could list, as its Computer menu
-/// can offer only one that shares what saving takes.
+/// every paired computer whose list is wanted.
 pub(crate) fn offers_needed(data: &Data) -> impl Iterator<Item = String> + '_ {
-    let wanted = data
-        .permission_reads
+    data.permission_reads
         .paired
-        .0
+        .machines
         .iter()
         .filter(|(_, schedule)| schedule.wanted())
-        .filter_map(|(machine, _)| candidate(data, machine));
-    wanted.chain(super::email_offer::offers_needed(data))
+        .filter_map(|(machine, _)| candidate(data, machine))
+}
+
+/// Starts over each computer that was paired anew: under another key, or
+/// again after it had been unpaired. While the account doesn't say which
+/// computers are paired, nothing is known to have changed.
+fn follow_pairings(data: &mut Data) {
+    if !data.links.pairings_known() {
+        return;
+    }
+    let entries = data.links.paired_entries();
+    for (machine, schedule) in &mut data.permission_reads.paired.machines {
+        let pairing = entries
+            .iter()
+            .find(|entry| entry.box_id == Some(machine))
+            .map(|entry| entry.fingerprint);
+        let Some(pairing) = pairing else {
+            schedule.unpaired |= schedule.pairing.is_some();
+            continue;
+        };
+        if schedule.unpaired
+            || schedule
+                .pairing
+                .as_deref()
+                .is_some_and(|held| held != pairing)
+        {
+            schedule.start_over();
+        }
+        if schedule.pairing.is_none() {
+            schedule.pairing = Some(pairing.to_owned());
+        }
+    }
 }
 
 /// Stops each revoke not yet handed to its link whose row no longer stands
@@ -350,22 +471,37 @@ fn sweep(data: &mut Data) {
     let machines: Vec<String> = data
         .permission_reads
         .paired
-        .0
+        .machines
         .iter()
-        .filter(|(_, schedule)| !schedule.sending.is_empty())
+        .filter(|(_, schedule)| !schedule.sending.is_empty() || !schedule.shared.is_empty())
         .map(|(machine, _)| machine.clone())
         .collect();
     for machine in machines {
         let link = route_now(data, &machine).map(|route| route.link());
-        let Some(schedule) = data.permission_reads.paired.0.get(&machine) else {
+        let Some(schedule) = data.permission_reads.paired.machines.get(&machine) else {
             continue;
         };
         for sending in &schedule.sending {
             let stands = link.as_ref() == Some(&sending.link)
                 && schedule.held.failed.is_none()
                 && schedule.held.inventory.as_ref().is_some_and(|inventory| {
-                    inventory.grants.contains(&sending.grant)
-                        && inventory.has_unique_grant_id(&sending.grant.module, &sending.grant.id)
+                    let grant = &sending.grant;
+                    let mut same = inventory
+                        .shown()
+                        .filter(|row| row.module == grant.module && row.id == grant.id);
+                    same.next() == Some(grant) && same.next().is_none()
+                });
+            if !stands {
+                sending.cancel.cancel();
+            }
+        }
+        for sending in &schedule.shared {
+            let stands = link.as_ref() == Some(&sending.link)
+                && schedule.held.failed.is_none()
+                && schedule.held.inventory.as_ref().is_some_and(|inventory| {
+                    inventory
+                        .shown()
+                        .any(|row| row.identity().as_ref() == Some(&sending.identity))
                 });
             if !stands {
                 sending.cancel.cancel();
@@ -377,45 +513,54 @@ fn sweep(data: &mut Data) {
 /// Starts each paired computer's read due now, after stopping the revokes
 /// whose rows no longer stand. Says whether a read started for a computer
 /// some window wants, which reads again after the usual time.
-pub(super) fn poll(live: &Live, data: &mut Data, now: Instant) -> bool {
+pub(super) fn poll(live: &Live, data: &mut Data) -> bool {
+    follow_pairings(data);
     sweep(data);
-    let machines: Vec<String> = data.permission_reads.paired.0.keys().cloned().collect();
+    let machines: Vec<String> = data
+        .permission_reads
+        .paired
+        .machines
+        .keys()
+        .cloned()
+        .collect();
     let mut timed = false;
     for machine in machines {
         let Some(route) = route_now(data, &machine) else {
             continue;
         };
+        if !super::elsewhere::connected(data, &route.fingerprint) {
+            continue;
+        }
         if route
-            .email(&machine)
-            .and_then(|email| email.check_list())
+            .permissions(&machine)
+            .and_then(|there| there.check_list())
             .is_err()
         {
             continue;
         }
-        let Some(schedule) = data.permission_reads.paired.0.get_mut(&machine) else {
+        let Some(schedule) = data.permission_reads.paired.machines.get_mut(&machine) else {
             continue;
         };
-        let Some((ticket, since)) = schedule.begin(&route, now) else {
+        let Some((ticket, since)) = schedule.begin(&route) else {
             continue;
         };
         timed |= schedule.timed();
         let out = live.out.clone();
         live.runtime.spawn(async move {
-            let reply = match route.email(&machine) {
-                Ok(email) => email.list(since).await,
+            let reply = match route.permissions(&machine) {
+                Ok(there) => there.list(since).await,
                 Err(error) => Err(error),
             };
-            let reply = permissions::list_outcome_with_coverage(reply);
+            let reply = permissions::list_outcome(reply);
             out.change(move |data| {
-                let now = data.permission_reads.now();
-                landed(data, &machine, &ticket, reply, now);
+                landed(data, &machine, &ticket, reply);
             });
         });
     }
     timed
 }
 
-/// Takes in the reply to `machine`'s read `ticket` at `now`. A reply to
+/// Takes in the reply to `machine`'s read `ticket`. A reply to
 /// any other read is dropped. One that came back after the computer's link
 /// changed counts as a failed read: only a fresh read over the link that
 /// reaches it now can show its rows again.
@@ -423,12 +568,11 @@ fn landed(
     data: &mut Data,
     machine: &str,
     ticket: &Ticket,
-    reply: Result<ListReply, String>,
-    now: Instant,
+    reply: Result<(InventoryRead, Vec<String>), String>,
 ) {
     let link = route_now(data, machine).map(|route| route.link());
     let reads = &mut data.permission_reads;
-    let Some(schedule) = reads.paired.0.get_mut(machine) else {
+    let Some(schedule) = reads.paired.machines.get_mut(machine) else {
         return;
     };
     let Some((_, over)) = schedule.out.take_if(|(out, _)| out == ticket) else {
@@ -445,20 +589,26 @@ fn landed(
         schedule.soon = true;
         Err("The other computer's link changed before its list answered.".into())
     };
-    let covered = pairs::covers(&reply);
-    schedule
-        .held
-        .apply_read(reply.map(|reply| (reply.read, reply.diagnostics)));
-    if same && schedule.held.failed.is_none() {
-        schedule.read_over = Some(over);
+    let sequence = ticket.sequence;
+    let whole = matches!(reply, Ok((InventoryRead::Full(_), _)));
+    let answered = reply.is_ok();
+    let mut changed = schedule.held.apply_read(reply);
+    if whole {
+        if let Some(inventory) = &schedule.held.inventory {
+            let (held, removals) = (&schedule.held, &mut schedule.removals);
+            let before = super::drawn(held, removals, true);
+            removals.read(inventory, sequence);
+            changed |= super::drawn(held, removals, true) != before;
+        }
+        if schedule.lost.is_some_and(|lost| sequence > lost) {
+            schedule.lost = None;
+            changed |= schedule.held.settle_lost();
+        }
     }
-    if let Some(debt) = &mut schedule.debt
-        && debt.landed(ticket.sequence, covered, now)
-    {
-        schedule.debt = None;
-        reads
-            .pairs
-            .discharge(&PermissionsAt::Paired(machine.to_owned()));
+    schedule.changed |= changed;
+    if answered && schedule.held.failed.is_none() {
+        schedule.answered = true;
+        schedule.read_over = Some(over);
     }
 }
 
@@ -507,64 +657,78 @@ fn row_digest(grant: &Grant) -> String {
     alfonso_core::wire::upload::sha256(row.as_bytes())
 }
 
-/// The way to revoke `grant` of `machine`'s list now, if the row may be
-/// revoked: the list was read over the computer's current link with no
-/// failed read since, the computer still shares the list and the revoke on
-/// the offers it was read with, and the row is a revocable ordinary Plexus
-/// email grant, the only row with its module and id in the whole list.
-fn revocable(data: &Data, machine: &str, grant: &Grant) -> Option<Route> {
+/// The way to revoke something of `machine`'s list now: the list was read
+/// over the computer's current link with no failed read since, and the
+/// computer still shares the list and the revoke on the offers it was read
+/// with.
+fn way_now(data: &Data, machine: &str) -> Option<Route> {
     let route = route_now(data, machine)?;
-    let schedule = data.permission_reads.paired.0.get(machine)?;
-    if !schedule.current_over(&route) {
+    let schedule = data.permission_reads.paired.machines.get(machine)?;
+    if schedule.unpaired
+        || schedule.pairing.as_ref() != Some(&route.fingerprint)
+        || !schedule.current_over(&route)
+    {
         return None;
     }
     let over = schedule.read_over.as_ref()?;
-    let email = over.email(machine).ok()?;
-    (email.check_revoke().is_ok() && email.can_revoke_row(&schedule.held, grant))
-        .then(|| over.clone())
+    over.permissions(machine).ok()?.check_revoke().ok()?;
+    Some(over.clone())
 }
 
-/// A review belongs to the link and the opening that supplied the row.
-pub(crate) fn revoke_review_link(
-    data: &Data,
-    machine: &str,
-    grant: &Grant,
-    interest: Interest,
-) -> Option<(String, u64)> {
-    let schedule = data.permission_reads.paired.0.get(machine)?;
-    schedule.interest.contains(&interest).then_some(())?;
+/// The way to revoke `grant` of `machine`'s list now, if the row may be
+/// revoked: [`way_now`], and the row is a revocable ordinary permission, the
+/// only one with its module and id in the whole list.
+fn revocable(data: &Data, machine: &str, grant: &Grant) -> Option<Route> {
+    let way = way_now(data, machine)?;
+    let held = &data.permission_reads.paired.machines.get(machine)?.held;
+    way.permissions(machine)
+        .ok()?
+        .can_revoke(held, grant)
+        .then_some(way)
+}
+
+/// The link the question about `grant` belongs to, while the row may be
+/// revoked over it. A question opened on another one is out of date.
+pub(crate) fn revoke_link(data: &Data, machine: &str, grant: &Grant) -> Option<(String, u64)> {
     Some(revocable(data, machine, grant)?.link())
 }
 
+/// The link the review of a permission of `machine` that counts on several
+/// computers belongs to, while a removal can go over it.
+pub(crate) fn removal_link(data: &Data, machine: &str) -> Option<(String, u64)> {
+    Some(way_now(data, machine)?.link())
+}
+
+/// Whether `machine`'s list still has the permission `identity`, which counts
+/// on several computers.
+pub(crate) fn still_listed(data: &Data, machine: &str, identity: &Identity) -> bool {
+    let schedule = data.permission_reads.paired.machines.get(machine);
+    schedule
+        .and_then(|schedule| schedule.held.inventory.as_ref())
+        .is_some_and(|inventory| {
+            inventory
+                .shown()
+                .any(|row| row.identity().as_ref() == Some(identity))
+        })
+}
+
 impl App {
-    /// Revokes `grant`, a row of the paired computer `machine`'s list, for
-    /// the press `tx` is handling, through the window's input gate: the
-    /// press must pass it for exactly this computer, module, id and row,
-    /// and is used up there. Nothing goes while the row can't be revoked
-    /// ([`revocable`]), and nothing goes anywhere but that computer, over
-    /// the link its rows were read over. Once sent, the row says so, and
-    /// one read of that computer is owed for the answer, or its loss. Says
-    /// whether it was sent.
-    pub(crate) fn revoke_paired_email(
-        &mut self,
-        machine: &str,
-        grant: &Grant,
-        tx: &mut Tx,
-    ) -> bool {
-        if tx.key_repeat() || self.live.is_none() {
-            return false;
-        }
+    /// Revokes `grant`, a row of the paired computer `machine`'s list, once
+    /// its press passed the window's input gate for exactly this computer,
+    /// module, id and row ([`revoke_operation`]). Nothing goes while the row
+    /// can't be revoked ([`revocable`]), and nothing goes anywhere but that
+    /// computer, over the link its rows were read over. Once sent, the row
+    /// says so, and one read of that computer is owed for the answer, or its
+    /// loss. Says whether it was sent.
+    pub(crate) fn revoke_paired_permission(&mut self, machine: &str, grant: &Grant) -> bool {
         let Some(route) = revocable(&self.data, machine, grant) else {
             alfonso_core::log_line!("permissions: a paired row's revoke can't go now");
             return false;
         };
-        if !self.allows(REVOKE_CONTROL, &revoke_operation(machine, grant), tx) {
-            return false;
-        }
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let Some(schedule) = self.data.permission_reads.paired.0.get_mut(machine) else {
+        let Some(schedule) = self.data.permission_reads.paired.machines.get_mut(machine) else {
             return false;
         };
         // The route checks the row again against the list as it stood at
@@ -572,46 +736,137 @@ impl App {
         let mut pressed = Permissions::default();
         pressed.inventory = schedule.held.inventory.clone();
         let cancel = Arc::new(CancelWrite::default());
+        let link = route.link();
         schedule.held.revoked(grant, Revoke::Sending, None);
+        schedule.changed = true;
         schedule.sending.push(Sending {
             grant: grant.clone(),
-            link: route.link(),
+            link: link.clone(),
             cancel: cancel.clone(),
         });
         let (out, machine, grant) = (live.out.clone(), machine.to_owned(), grant.clone());
         live.runtime.spawn(async move {
-            let reply = match route.email(&machine) {
-                Ok(email) => email.revoke(&pressed, &grant, &cancel).await,
+            let reply = match route.permissions(&machine) {
+                Ok(there) => there.revoke(&pressed, &grant, &cancel).await,
                 Err(error) => Err(error),
             };
             let outcome = permissions::revoke_outcome(reply);
-            out.change(move |data| revoked(data, &machine, &grant, outcome));
+            out.change(move |data| revoked(data, &machine, &link, &grant, outcome));
         });
         true
     }
+
+    /// Removes `grant`, a permission of `machine`'s list that counts on
+    /// several computers, for `scope` from the computers `frozen`, once the
+    /// review's press passed the window's input gate. Says whether it was
+    /// sent.
+    pub(crate) fn revoke_paired_shared(
+        &mut self,
+        machine: &str,
+        grant: &Grant,
+        scope: RemovalScope,
+        frozen: BTreeSet<String>,
+    ) -> bool {
+        let (Some(route), Some(identity)) = (way_now(&self.data, machine), grant.identity()) else {
+            return false;
+        };
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(schedule) = self.data.permission_reads.paired.machines.get_mut(machine) else {
+            return false;
+        };
+        if schedule.shared.iter().any(|sent| sent.identity == identity) {
+            return false;
+        }
+        let cancel = Arc::new(CancelWrite::default());
+        let link = route.link();
+        schedule.removals.press(grant, scope, frozen);
+        schedule.changed = true;
+        schedule.shared.push(SharedSending {
+            identity: identity.clone(),
+            link: link.clone(),
+            cancel: cancel.clone(),
+        });
+        let (out, machine) = (live.out.clone(), machine.to_owned());
+        live.runtime.spawn(async move {
+            let params = permissions::scoped_revoke_params(&identity, scope);
+            let reply = match route.permissions(&machine) {
+                Ok(there) => there.revoke_shared(&identity, scope, &cancel).await,
+                Err(error) => Err(error),
+            };
+            let outcome = permissions::scoped_revoke_outcome(reply, &params);
+            out.change(move |data| shared_revoked(data, &machine, &link, &identity, outcome));
+        });
+        true
+    }
+
+    /// The review of `identity` on `machine` opens: the sentence its row
+    /// shows about the last send ends.
+    pub(crate) fn reviewing_paired(&mut self, machine: &str, identity: &Identity) {
+        if let Some(schedule) = self.data.permission_reads.paired.machines.get_mut(machine) {
+            schedule.changed |= schedule.removals.message(identity).is_some();
+            schedule.removals.reviewing(identity);
+        }
+    }
 }
 
-/// Keeps what the revoke of `machine`'s row `grant` came to on the row
-/// until a read no longer lists it, and owes that computer a read: of the
-/// whole list for a revoke saved to apply later, as its final list can
-/// carry the version the press saw.
-fn revoked(data: &mut Data, machine: &str, grant: &Grant, outcome: Revoke) {
-    let Some(schedule) = data.permission_reads.paired.0.get_mut(machine) else {
+/// Keeps what the revoke of `machine`'s row `grant`, sent over `link`, came
+/// to on the row until a read no longer lists it, and owes that computer a
+/// read of its whole list. An answer over the link of an earlier pairing
+/// finds no such revoke.
+fn revoked(data: &mut Data, machine: &str, link: &(String, u64), grant: &Grant, outcome: Revoke) {
+    let Some(schedule) = data.permission_reads.paired.machines.get_mut(machine) else {
         return;
     };
     let Some(at) = schedule
         .sending
         .iter()
-        .position(|sending| sending.grant == *grant)
+        .position(|sending| sending.grant == *grant && sending.link == *link)
     else {
+        alfonso_core::log_line!("permissions: dropped a revoke's answer from an earlier pairing");
         return;
     };
     schedule.sending.remove(at);
-    if matches!(outcome, Revoke::Pending(_)) {
-        schedule.held.read_whole_next();
+    let name = match &schedule.held.source {
+        ListSource::Paired(name) => Some(name.clone()),
+        ListSource::ThisComputer => None,
+    };
+    schedule.owe(outcome == Revoke::Unknown);
+    schedule.held.revoked(grant, outcome, name);
+    schedule.changed = true;
+}
+
+/// Takes in what the removal of `identity`, sent to `machine` over `link`,
+/// came to, as [`revoked`] does.
+fn shared_revoked(
+    data: &mut Data,
+    machine: &str,
+    link: &(String, u64),
+    identity: &Identity,
+    outcome: Scoped,
+) {
+    let Some(schedule) = data.permission_reads.paired.machines.get_mut(machine) else {
+        return;
+    };
+    let Some(at) = schedule
+        .shared
+        .iter()
+        .position(|sending| sending.identity == *identity && sending.link == *link)
+    else {
+        alfonso_core::log_line!("permissions: dropped a removal's answer from an earlier pairing");
+        return;
+    };
+    schedule.shared.remove(at);
+    if let Scoped::Accepted(Some(message)) = &outcome
+        && let Some(row) = schedule.removals.sent(identity).cloned()
+    {
+        schedule.held.shared_removal_said(&row, message.clone());
     }
-    schedule.held.revoked(grant, outcome, None);
-    schedule.owed = true;
+    let sequence = schedule.held.read_sequence();
+    schedule.removals.answer(identity, outcome, sequence);
+    schedule.owe(false);
+    schedule.changed = true;
 }
 
 #[cfg(all(test, tests_in = "source"))]

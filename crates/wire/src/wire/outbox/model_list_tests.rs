@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::*;
-use crate::wire::transcript::page;
 use crate::wire::unsent::CLOSED_WHILE_SENDING;
 
 const WITHDRAWN: &str = "CortexKit no longer trusts its list of AI models.";
@@ -57,9 +56,9 @@ fn waiting(reply: &str) -> Outbox {
 
 /// How the first message stands at `wall` in a chat `serving` serves.
 fn shown(outbox: &Outbox, serving: Option<&str>, wall: i64) -> Standing {
-    standing_in_chat(
+    standing_behind(
         &outbox.sent[0],
-        None,
+        (None, None),
         "Abel",
         Computers {
             moved_to: || None,
@@ -188,11 +187,16 @@ fn a_message_given_back_says_what_was_wrong_with_the_model_list() {
         (GIVEN_BACK, Some("trust_record_unreadable"), unchecked),
         (
             GIVEN_BACK,
+            Some("model_list_replaced"),
+            "The list of AI models changed before this message was sent",
+        ),
+        (
+            GIVEN_BACK,
             Some("a_cause_of_next_year"),
             "it was never delivered",
         ),
     ] {
-        let mut entry = page(recorded).unwrap().queued.remove(0);
+        let mut entry = listed(recorded).remove(0);
         if cause.is_some() {
             entry.cause = cause.map(str::to_owned);
         }

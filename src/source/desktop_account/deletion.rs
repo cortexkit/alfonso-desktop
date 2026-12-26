@@ -17,6 +17,8 @@ use alfonso_fed::deletion::{
     DeletionState, DeletionView, DeviceCallError, TerminalReason,
 };
 use alfonso_fed::login::LoginClient;
+#[cfg(test)]
+use alfonso_fed::login::SecondAccount;
 use subc_client_rs::{AppConfirmAction, AppConfirmOutcome, CallError, CatalogList};
 use tokio::task::JoinHandle;
 
@@ -43,11 +45,12 @@ pub(crate) enum Call {
     /// Start the deletion sign-in (or the Apple one) the given way.
     #[cfg(test)]
     Start(Way, Option<String>),
-    /// Wait for the sign-in finished in the browser.
+    /// Wait for the sign-in finished in the browser, and with what second-account flag.
     #[cfg(test)]
-    Poll,
+    Poll(SecondAccount),
+    /// Verify the typed code, and with what second-account flag.
     #[cfg(test)]
-    Verify(String),
+    Verify(String, SecondAccount),
     ConfirmComputer,
     Request,
     AttachApple,
@@ -71,6 +74,8 @@ pub(crate) enum Reply {
 pub(crate) enum Answer {
     Started(Result<Started, String>),
     SignedIn(Result<DeletionSignIn, String>),
+    /// The finishing call refused because the address already has an account.
+    HasAccount(Vec<Way>),
     Confirmed(Result<AppConfirmOutcome, CallError>),
     Reply(Reply),
     /// The call is answered later, or not at all.
@@ -619,7 +624,7 @@ impl Driver {
             }
             Call::ConfirmComputer => unreachable!("handled before the account service calls"),
             #[cfg(test)]
-            Call::Start(..) | Call::Poll | Call::Verify(_) => {}
+            Call::Start(..) | Call::Poll(_) | Call::Verify(..) => {}
         }
     }
 
@@ -641,13 +646,16 @@ impl Driver {
 
     /// A test's answer to a sign-in call, in place of the login client.
     #[cfg(test)]
-    pub(super) fn sign_in_answer(&mut self, call: Call) -> Option<Event> {
+    pub(super) fn sign_in_answer(&mut self, call: Call, way: Way) -> Option<Event> {
         let calls = self.deletion.calls.as_mut()?;
         self.deletion.sent.push(call.clone());
         let attempt = self.attempt;
         Some(match (calls(&call), call) {
             (Answer::Started(result), Call::Start(way, _)) => Event::Started(attempt, way, result),
-            (Answer::SignedIn(result), _) => Event::DeletionSignedIn(attempt, result),
+            (Answer::HasAccount(methods), _) => Event::HasAccount(attempt, methods, way),
+            (Answer::SignedIn(result), _) if self.purpose != Purpose::Join => {
+                Event::DeletionSignedIn(attempt, result)
+            }
             _ => return None,
         })
     }
@@ -658,10 +666,11 @@ impl Driver {
         self.deletion.sign_in = Some(Arc::new(sign_in));
     }
 
-    /// Plays back deletion calls in place of the services.
+    /// Plays back deletion calls in place of the services, or sign-in calls in
+    /// a test that plays those back the same way.
     #[cfg(test)]
-    pub(crate) fn deletion_calls(&mut self, calls: Calls) {
-        self.deletion.calls = Some(calls);
+    pub(crate) fn deletion_calls(&mut self, calls: impl FnMut(&Call) -> Answer + 'static) {
+        self.deletion.calls = Some(Box::new(calls));
     }
 
     /// Delivers the answer to an outstanding simulated confirmation.

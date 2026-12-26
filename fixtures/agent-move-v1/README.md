@@ -1,4 +1,6 @@
-# Served agent move v1
+# Served Fonso move v1
+
+A Fonso is your long-lived AI partner.
 
 Each case names the answering computer (`A` or `B`) and bound principal.
 `request_bytes` is the UTF-8 request passed to Entorhinal. `reply_bytes` is
@@ -12,7 +14,7 @@ after the last checkpoint.
 The recorder runs the production handlers and move drivers against two SQLite
 stores and a live in-memory hub using signed records. The daemon, session door,
 and non-Entorhinal participants are stand-ins. Fixture clocks, member identities
-and agent data are fixed. Random cut IDs are replaced consistently within each
+and Fonso data are fixed. Random cut IDs are replaced consistently within each
 file. The watch's process-local incarnation and sequence numbers are replaced
 with a fixed incarnation and consecutive sequence numbers; the notices are not
 re-encoded. The recorder lets the watch finish debouncing at each checkpoint:
@@ -21,7 +23,7 @@ a real subscriber can see fewer notices when changes coalesce.
 In this run `agent.where_watch` sends nine `resync` notices: one on subscribe,
 then one each at `preparing`, `preparing-held`, `exported`, `sealed`,
 `published`, `handed`, `releasing`, and `released`. A notice has a cursor, not
-an agent row, a move step, or a hold message. Those fields come from the
+a Fonso row, a move step, or a hold message. Those fields come from the
 separate `agent.where` and `agent.move_status` replies.
 
 ## Cases
@@ -66,6 +68,31 @@ separate `agent.where` and `agent.move_status` replies.
   `lease_acquiring` rather than the original participant error. `operator-abort`,
   `status-operator-aborted`, and `moves-operator-aborted` record an operator
   abort before sealing, without a participant refusal.
+- `diverged-advanced-reason.json`: receiver and source status and list reads after an `advanced` divergence with a participant reason.
+- `diverged-advanced.json`: receiver and source status and list reads after an `advanced` divergence without a participant reason.
+- `diverged-unknown.json`: receiver and source status and list reads after an `unknown` divergence without a participant reason.
+- `moves-list.json`: a paired phone starts a move, replays the same request
+  without prompting again, and aborts before the boundary. The phone cannot
+  retry a stuck abort; a Direct retry finishes cleanup before the next move starts.
+  The phone reads the next move's checkpoint and the list containing both the
+  open and aborted source entries, each with its original `request_key`.
+  `phone-move-declined` shows a refusal when the operator declines the prompt.
+  The `phone-*` cases use a daemon-stamped federated `phone` scope on the
+  recorded `reserved:callosum` principal.
+- `targets.json`: paired-phone `agent.archive_targets` reads for a live Fonso.
+  The first reply shows a compatible member (`can_take: true`), an untested
+  format pair (`version_pair_untested`), and a member with no cached record
+  (`unknown`). When the last member publishes its record, its missing modules
+  report `waits_for_module` without clearing `can_take`, because the whole
+  fleet supports waiting data.
+- `folder-missing.json`: paired-phone moves refused before confirmation because
+  the target has no folder for the Fonso's project or workspace. The respective
+  `project_not_checked_out` and `workspace_not_checked_out` details carry the
+  project or workspace id and name, plus `peer` and `peer_name`.
+
+When present, `detail.reason` is participant-written plain text. The agent-data
+contract validates it to contain no control characters and stay within a length
+limit. Display it as text, never markup.
 
 `agent.move` never answers `operator_approval_stale`. If a post-confirmation
 check finds a change, it returns that check's refusal (for example `not_holder`,
@@ -77,7 +104,7 @@ becomes busy during the confirmation prompt, and the reply is `agent_busy`.
 From the repository root:
 
 ```sh
-ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- served_agent_move_v1_records_match_published_files
+UPDATE_VECTORS=1 cargo test --workspace --all-targets --locked -- served_agent_move_v1_records_match_published_files
 cargo test --workspace --all-targets --locked -- served_agent_move_v1_records_match_published_files
 ```
 

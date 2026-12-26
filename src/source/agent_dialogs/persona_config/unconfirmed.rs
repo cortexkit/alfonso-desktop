@@ -23,7 +23,7 @@ fn holder(agent: &str, at: &AccessAt) -> Holder {
 
 static NONE: Unconfirmed = Unconfirmed::new();
 
-/// When the last read of a list ended, on the window's clock. An answer
+/// When the last read of a list ended, on the clock all windows share. An answer
 /// lands without that clock, so the next poll, in the same frame, notes it.
 #[derive(Default)]
 pub(super) struct Ended {
@@ -112,7 +112,7 @@ pub(crate) fn check_again(data: &mut Data, agent: &str) {
     }
 }
 
-/// Notes at `now`, on the window's clock, each read of a list that ended
+/// Notes at `now`, on the clock all windows share, each read of a list that ended
 /// since the last poll. Every window's poll does, whatever it shows, so a
 /// page that comes back into sight knows how old its list is.
 pub(crate) fn note_ended(data: &mut Data, now: f64) {
@@ -124,7 +124,7 @@ pub(crate) fn note_ended(data: &mut Data, now: f64) {
     }
 }
 
-/// While a row of `agent`'s abilities, in sight at `now` on the window's
+/// While a row of `agent`'s abilities, in sight at `now` on that same
 /// clock, is off but not confirmed yet, makes a read of the list due once
 /// [`READ_AGAIN_AFTER`] has passed since the last one ended. Says when to
 /// poll next for it; nothing while no row waits, or while a read is due or

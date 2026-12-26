@@ -9,7 +9,7 @@
 //! showing the last one, but nothing is sent on it: core is told the list is
 //! still to come.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use alfonso_core::log_line;
 use alfonso_core::panes::details_dialog::harness::{self, Label, Offered, offered};
@@ -20,12 +20,13 @@ use alfonso_core::panes::quick_sessions::{
     FolderSnapshot, ModelRead, ModelSnapshot, OpenSnapshots, OwnerKey,
 };
 use alfonso_core::wire::conn::Conn;
-use alfonso_core::wire::harness_switch::{choices_params, choices_reply};
+use alfonso_core::wire::harness_switch::{choices_params_under, choices_reply};
 use alfonso_core::wire::head_model::{Choices, Selection};
 use alfonso_core::wire::model_names::Names;
 use alfonso_core::wire::projects::{self as wire, ApprovalState, Listing};
 use alfonso_core::wire::{Op, call_options, call_routing, full_read_options};
 
+use super::super::proof::runner_of;
 use super::super::readiness::exact_transport;
 use super::super::{Binding, Live};
 use super::Picks;
@@ -99,6 +100,18 @@ impl Models {
         self.offered.is_empty()
     }
 
+    pub(crate) fn no_empty_reason(&self) -> bool {
+        self.choices.empty_reason.is_none()
+    }
+
+    pub(crate) fn empty_notice(
+        &self,
+        harness: &str,
+        computer: Option<&str>,
+    ) -> Option<alfonso_core::panes::empty_models::Notice> {
+        alfonso_core::panes::empty_models::for_list(&self.choices, harness, computer)
+    }
+
     /// `model` as the Model field names it.
     pub(crate) fn label(&self, model: &Selection, names: &Names) -> Option<Label> {
         harness::label(&self.offered, self.at(model)?, names)
@@ -126,6 +139,7 @@ struct Read<T> {
     out: Option<u64>,
     /// Another read is due once none is on its way.
     due: bool,
+    pending_retry: Option<(std::time::Instant, bool)>,
 }
 
 impl<T> Default for Read<T> {
@@ -136,6 +150,7 @@ impl<T> Default for Read<T> {
             revision: 0,
             out: None,
             due: true,
+            pending_retry: None,
         }
     }
 }
@@ -169,6 +184,28 @@ struct Lists {
     models: BTreeMap<&'static str, Read<Models>>,
 }
 
+#[cfg(test)]
+#[test]
+fn empty_model_reasons_in_quick_session_lists_are_distinct() {
+    use alfonso_core::panes::empty_models::Open;
+    for (reason, open) in [
+        ("", Some(Open::SignIns)),
+        ("list_pending", None),
+        ("no_login_fits", Some(Open::SignIns)),
+        ("switched_off", Some(Open::Routing)),
+    ] {
+        let reply = serde_json::json!({"result": {
+            "catalog_version": "41", "runner_module": "broca", "models": [], "empty": {"reason": reason}
+        }});
+        let models = Models::new(choices_reply(Ok(reply.to_string().into_bytes())).unwrap());
+        assert_eq!(models.empty_notice("broca", None).unwrap().open, open);
+        assert_eq!(
+            models.empty_notice("broca", Some("Birch")).unwrap().open,
+            None
+        );
+    }
+}
+
 /// An answer on its way to the pass.
 struct Answer {
     owner: OwnerKey,
@@ -181,7 +218,8 @@ enum List {
     Models(&'static str, Result<Choices, String>),
 }
 
-/// The lists of every computer a form is on.
+/// The lists of every computer a form is on, and the models of those whose
+/// running session a model picker is open over.
 #[derive(Default)]
 pub(crate) struct Reads {
     owners: BTreeMap<OwnerKey, Lists>,
@@ -296,10 +334,56 @@ impl Reads {
         }
     }
 
+    /// Reads the models of `owner`'s runner for `harness` again, for a model
+    /// picker that opened over a running session. The last list stays until
+    /// the new one comes. A computer nothing was read of yet is read from as
+    /// soon as the picker wants its models ([`Self::want`]).
+    pub(super) fn reread_models(&mut self, owner: &OwnerKey, harness: &'static str) {
+        if let Some(lists) = self.owners.get_mut(owner) {
+            lists.models.entry(harness).or_default().due = true;
+        }
+    }
+
+    /// Whether nothing is held of any computer.
+    pub(super) fn is_empty(&self) -> bool {
+        self.owners.is_empty()
+    }
+
+    pub(super) fn retry_pending(
+        &mut self,
+        owner: &OwnerKey,
+        harness: Option<&str>,
+        now: std::time::Instant,
+        tx: &mut rune::Tx,
+    ) {
+        let Some(read) = self
+            .owners
+            .get_mut(owner)
+            .and_then(|lists| lists.models.get_mut(harness?))
+        else {
+            return;
+        };
+        let Some((at, armed)) = &mut read.pending_retry else {
+            return;
+        };
+        let wait = at.saturating_duration_since(now);
+        if wait.is_zero() {
+            read.due = true;
+            read.pending_retry = None;
+        } else if !*armed {
+            *armed = true;
+            tx.wake_after(wait);
+        }
+    }
+
     /// Takes the links as they stand now, dropping whatever was read over
     /// another, then the answers that came over them. Whether a list a form
     /// shows changed.
-    pub(super) fn take(&mut self, routes: &BTreeMap<OwnerKey, Binding>) -> bool {
+    pub(super) fn take(
+        &mut self,
+        routes: &BTreeMap<OwnerKey, Binding>,
+        now: std::time::Instant,
+    ) -> bool {
         let before = self.owners.len();
         self.owners.retain(|owner, lists| {
             routes
@@ -315,12 +399,12 @@ impl Reads {
             });
         }
         for answer in std::mem::take(&mut self.answers) {
-            changed |= self.answered(answer);
+            changed |= self.answered(answer, now);
         }
         changed
     }
 
-    fn answered(&mut self, answer: Answer) -> bool {
+    fn answered(&mut self, answer: Answer, now: std::time::Instant) -> bool {
         let Answer {
             owner,
             number,
@@ -358,6 +442,14 @@ impl Reads {
                 if !held.answers(number) {
                     return false;
                 }
+                held.pending_retry = read
+                    .as_ref()
+                    .ok()
+                    .filter(|choices| {
+                        choices.empty_reason
+                            == Some(alfonso_core::wire::head_model::EmptyReason::ListPending)
+                    })
+                    .map(|_| (now + alfonso_core::panes::empty_models::RETRY, false));
                 match read.map(Models::new) {
                     Ok(models) => {
                         // The same list again leaves a review of it standing.
@@ -400,14 +492,21 @@ impl Reads {
         self.owners.insert(route.owner.clone(), lists);
     }
 
-    /// Sends each read that is due, over the link its computer has now.
-    pub(super) fn start(&mut self, live: &Live, routes: &BTreeMap<OwnerKey, Binding>) {
+    /// Sends each read that is due, over the link its computer has now. The
+    /// projects are read only of the computers `forms` are on: a session that
+    /// runs chooses none.
+    pub(super) fn start(
+        &mut self,
+        live: &Live,
+        routes: &BTreeMap<OwnerKey, Binding>,
+        forms: &BTreeSet<OwnerKey>,
+    ) {
         let serial = &mut self.serial;
         for (owner, lists) in &mut self.owners {
             let Some(route) = routes.get(owner) else {
                 continue;
             };
-            if lists.projects.due && lists.projects.out.is_none() {
+            if forms.contains(owner) && lists.projects.due && lists.projects.out.is_none() {
                 *serial += 1;
                 lists.projects.due = false;
                 lists.projects.out = Some(*serial);
@@ -417,6 +516,7 @@ impl Reads {
                 if read.due && read.out.is_none() {
                     *serial += 1;
                     read.due = false;
+                    read.pending_retry = None;
                     read.out = Some(*serial);
                     send(live, route, *serial, Some(harness));
                 }
@@ -458,7 +558,8 @@ async fn read_projects(conn: &Conn) -> Result<Listing, String> {
 }
 
 async fn read_models(conn: &Conn, harness: &str) -> Result<Choices, String> {
-    let params = choices_params(harness).ok_or_else(|| format!("no runner runs {harness}"))?;
+    let runner = runner_of(harness).ok_or_else(|| format!("no runner runs {harness}"))?;
+    let params = choices_params_under(runner, harness);
     let reply = match conn {
         // This computer's daemon says which module does its routing.
         Conn::Here(consumer) => {

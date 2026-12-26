@@ -132,7 +132,7 @@ pub(super) fn column(s: &InWindow, pane: u64, listing: &Listing) -> El {
         // Moving the project's lead agent or renaming a computer changes
         // the card without changing the project's folders.
         Shown::version(&s.data.project_computers),
-        Shown::version(&s.data.computers),
+        s.data.computer_names_stamp(),
         crate::shown::ShownBy::version(&s.data.places),
     );
     let lines_el = if lines.is_empty() && searching && listing.projects.is_some() {
@@ -175,6 +175,9 @@ pub(super) fn column(s: &InWindow, pane: u64, listing: &Listing) -> El {
                                 ),
                                 Entry::Cards(cards) => el()
                                     .role("listitem")
+                                    // A line of the list holds the cards
+                                    // that stand side by side.
+                                    .label(names(cards))
                                     .w_full()
                                     .min_w(0.)
                                     .equal_columns(columns)
@@ -322,7 +325,7 @@ fn search(s: &InWindow, pane: u64, found: Option<usize>) -> El {
     .key(SEARCH)
     .label("Search projects")
     .single_line()
-    .placeholder("Search projects, folders, repositories and Fonsos", p.ink_4)
+    .placeholder("Search projects, folders, repositories and Fonsos", p.ink_3)
     .color(p.ink)
     .caret(p.ink, p.text_selection)
     .min_w(0.)
@@ -398,6 +401,12 @@ fn search(s: &InWindow, pane: u64, found: Option<usize>) -> El {
             Tone::Plain,
             s.panes.projects.sending.is_none(),
         ))
+}
+
+/// The names of the projects whose cards stand on one line.
+fn names(cards: &[Card]) -> String {
+    let names: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
+    names.join(", ")
 }
 
 /// A workspace's heading: its fold, its name, which picks it, how many
@@ -482,6 +491,7 @@ fn heading_row(s: &InWindow, pane: u64, heading: &Heading, picked: bool) -> El {
             s.panes.projects.sending.is_none(),
             key,
         )
+        .label(format!("Add a project to {workspace}"))
     });
     let bar = row()
         .key(format!("{key}-heading"))
@@ -496,7 +506,7 @@ fn heading_row(s: &InWindow, pane: u64, heading: &Heading, picked: bool) -> El {
         .radius(RADIUS_CARD)
         .child(chevron)
         .child(title)
-        .children(count.map(|count| line(count.to_string(), 12., REGULAR, p.ink_4)))
+        .children(count.map(|count| line(count.to_string(), 12., REGULAR, p.ink_3)))
         .children(folder.as_ref().map(|folder| {
             line(folder, 12., REGULAR, p.ink_3)
                 .min_w(0.)
@@ -566,7 +576,7 @@ fn card(s: &InWindow, pane: u64, card: &Card, picked: bool) -> El {
         .children(
             card.folders
                 .as_ref()
-                .map(|folders| line(folders, 10.5, REGULAR, p.ink_4)),
+                .map(|folders| line(folders, 10.5, REGULAR, p.ink_3)),
         );
     let place = card.place.as_ref().map(|place| {
         let (mark, words) = match place {
@@ -593,7 +603,7 @@ fn card(s: &InWindow, pane: u64, card: &Card, picked: bool) -> El {
             .gap(S6)
             .child(icon(&icons::CIRCLE_ALERT, 14., p.warn).a11y_hidden())
             .child(
-                line(words, 12., MEDIUM, p.warn)
+                line(words, 12., MEDIUM, p.page_warning)
                     .min_w(0.)
                     .shrink()
                     .truncate(),
@@ -633,13 +643,13 @@ fn card(s: &InWindow, pane: u64, card: &Card, picked: bool) -> El {
                     .truncate(),
             )
             .children(computer.as_ref().map(|computer| {
-                super::computers::words(format!("· {computer}"), TEXT, p.ink_3)
-                    .min_w(0.)
-                    // Give up the location first. Sharing the loss with the
-                    // name cuts even a two-letter name down to an initial.
-                    .shrink_by(10_000.)
-                    .truncate()
-                    .help(computer.clone())
+                crate::ui::computer_name(s, &format!("· {computer}"), |part| {
+                    super::computers::words(part, TEXT, p.ink_3)
+                })
+                // Give up the location first. Sharing the loss with the
+                // name cuts even a two-letter name down to an initial.
+                .shrink_by(10_000.)
+                .help(crate::ui::computer_spoken(s, computer))
             }))
             .children(more.as_ref().map(|more| {
                 let count = match (&card.lead, computer) {

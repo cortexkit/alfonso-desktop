@@ -191,6 +191,11 @@ fn a_store_of_its_own_never_leads_to_the_vault() {
     let mut w = start(System::Windows, memory, services);
     w.until(LocalState::KeyUnavailable);
     w.idle();
+    let rules = &w.rt.state.data.approval_keys.registration;
+    assert!(
+        rules.prepare_local_replace().is_none(),
+        "it may have the key"
+    );
     assert!(!w.services.asked_the_vault(), "{:?}", w.services.calls());
 }
 
@@ -213,6 +218,54 @@ fn a_store_that_came_later_leaves_the_vaults_key_in_use() {
     assert!(!w.services.calls().contains(&"fleet.desktop_key_register"));
 }
 
+/// Set up again on this computer's row, as its press starts it.
+fn set_up_again(s: &mut App) {
+    let which = s.windows.first_id();
+    let rules = &s.data.approval_keys.registration;
+    let prepared = rules.prepare_local_replace().expect("Set up again");
+    assert!(super::super::presence_ui::authorize(
+        s,
+        which,
+        "row",
+        &prepared.operation(),
+        Press::Direct
+    ));
+    let now = crate::gate::now(s);
+    let keys = &mut s.data.approval_keys;
+    let gate = &mut s.windows.get_mut(which).gate;
+    let action = keys.registration.start_local(prepared, gate, now).unwrap();
+    keys.plan_local(Some(action));
+}
+
+/// A computer with a store whose key is gone: Set up again makes one key and
+/// registers it over the old one in one call, with nothing removed, and the
+/// vault is told of it as after a first set-up.
+#[test]
+fn set_up_again_with_a_store_registers_the_new_key_over_the_old_one() {
+    let services = Services::default();
+    *services.registered.lock().unwrap() = Some("ab".repeat(32));
+    let mut w = start(System::Windows, MemoryStore::default(), services);
+    w.until(LocalState::KeyGone);
+    w.idle();
+    let from = w.services.calls().len();
+    let _ = crate::gate::take_authorized();
+    w.rt.update(|s, _| set_up_again(s));
+    w.until(LocalState::On);
+    w.idle();
+    assert_eq!(
+        w.services.since(from),
+        [
+            STATUS,
+            "callosum.local_approval_key_register",
+            STATUS,
+            "fleet.desktop_key_register",
+        ]
+    );
+    assert_eq!(crate::gate::take_authorized().len(), 1, "one press");
+    let made = w.rt.state.data.approval_keys.test_fingerprint();
+    assert_eq!(*w.services.registered.lock().unwrap(), Some(made));
+}
+
 /// A key from a keyring that is gone: Set up again removes exactly that one
 /// and has the vault make the new one.
 #[test]
@@ -223,23 +276,7 @@ fn set_up_again_replaces_a_key_nobody_here_has() {
     w.until(LocalState::DifferentKey);
     w.idle();
     let from = w.services.calls().len();
-    w.rt.update(|s, _| {
-        let which = s.windows.first_id();
-        let rules = &s.data.approval_keys.registration;
-        let prepared = rules.prepare_local_replace().expect("Set up again");
-        assert!(super::super::presence_ui::authorize(
-            s,
-            which,
-            "row",
-            &prepared.operation(),
-            Press::Direct
-        ));
-        let now = crate::gate::now(s);
-        let keys = &mut s.data.approval_keys;
-        let gate = &mut s.windows.get_mut(which).gate;
-        let action = keys.registration.start_local(prepared, gate, now).unwrap();
-        keys.plan_local(Some(action));
-    });
+    w.rt.update(|s, _| set_up_again(s));
     w.until(LocalState::On);
     w.idle();
     assert_eq!(

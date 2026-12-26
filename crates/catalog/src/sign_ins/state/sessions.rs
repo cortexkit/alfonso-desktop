@@ -180,6 +180,17 @@ impl Form {
         }
     }
 
+    /// Whether the form asks for a key rather than a sign-in, known before
+    /// the vault answers.
+    fn types_key(&self) -> bool {
+        match self {
+            Self::Row { action, .. } => *action == RowAction::ReplaceKey,
+            Self::Add { entry, .. } => entry.mode == ProviderMode::Key,
+            Self::Connect { how, .. } => matches!(how, Connecting::Key(_)),
+            Self::Rescope { .. } | Self::Personal { .. } => false,
+        }
+    }
+
     /// Whether the sign-in belongs to an install card, which shows its
     /// ending on its own row rather than in the Sign-ins & keys list.
     fn started_on_card(&self) -> bool {
@@ -386,6 +397,9 @@ pub struct Panel {
     /// The person allowed this very session to replace the saved account.
     replaces_account: bool,
     question: Option<words::AccountQuestion>,
+    /// The person opened the sign-in's page in the browser, or copied its
+    /// link for one.
+    page_opened: bool,
 }
 
 impl Panel {
@@ -403,6 +417,39 @@ impl Panel {
 
     pub fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
+    }
+
+    /// Whether the sign-in is over without having saved anything, and only its
+    /// words are left. It then holds up no other: the next one takes its
+    /// place.
+    pub fn ended(&self) -> bool {
+        matches!(
+            self.phase,
+            PanelPhase::Failed { .. } | PanelPhase::UnknownMode
+        )
+    }
+
+    /// Whether the person finishes the sign-in outside the app now: its page
+    /// was opened, or it shows a code to type on one.
+    pub fn in_browser(&self) -> bool {
+        match self.phase {
+            PanelPhase::Live(Mode::Device) => self.page_opened || self.device_code().is_some(),
+            PanelPhase::Live(Mode::Loopback | Mode::Paste) => self.page_opened,
+            _ => false,
+        }
+    }
+
+    /// Whether this is the step for a key typed here, rather than a sign-in
+    /// that goes on in the browser.
+    pub fn types_key(&self) -> bool {
+        matches!(
+            self.phase,
+            PanelPhase::Live(Mode::Key)
+                | PanelPhase::Failed {
+                    key_rejected: true,
+                    ..
+                }
+        ) || self.form.types_key()
     }
 
     /// The question whether the account the person just used may replace the
@@ -580,6 +627,10 @@ pub(super) struct Sessions {
     /// How the last sign-in an approval card's button started ended, with the
     /// card's id, until the window takes it.
     card_ended: Option<(String, Ending)>,
+    /// A sign-in of the list's own ended, and the list may not have been in
+    /// sight since: the row it opened, or the line that says why it ended,
+    /// waits for the person.
+    unseen: bool,
 }
 
 /// A sign-in that ended well, for the need it was started for.
@@ -771,7 +822,7 @@ pub enum ReviewRefusal {
     Request(PersonalRefusal),
     /// The press names no review, or not the one the state holds.
     NoReview,
-    /// A sign-in panel is open, or an automation's key is being added in
+    /// A sign-in is open, or an automation's key is being added in
     /// Flows.
     PanelOpen,
     /// An earlier personal sign-in left its panel before the vault answered
@@ -824,6 +875,59 @@ impl State {
 
     pub fn panel(&self) -> Option<&Panel> {
         self.sessions.panel.as_ref()
+    }
+
+    /// Whether a sign-in or a key's step is open. The vault takes one at a
+    /// time, so no other starts until it ends. One that failed is over.
+    pub fn sign_in_open(&self) -> bool {
+        self.panel().is_some_and(|panel| !panel.ended())
+    }
+
+    /// Whether another sign-in or key than the one for `need` is open here
+    /// or in Flows, so that one for `need` can't start.
+    pub fn another_open(&self, need: &Need) -> bool {
+        self.flow_key_busy()
+            || self
+                .panel()
+                .is_some_and(|panel| !panel.ended() && panel.connect() != Some(need))
+    }
+
+    /// Whether the list has something to show of a sign-in that ended while
+    /// it may have been out of sight.
+    pub fn unseen(&self) -> bool {
+        self.sessions.unseen
+    }
+
+    /// The list was in sight, so the person saw how the last sign-in ended.
+    pub fn seen(&mut self) {
+        self.sessions.unseen = false;
+    }
+
+    /// Lets go of a sign-in that failed, for the one the person starts now.
+    pub fn let_go_of_failure(&mut self) {
+        if let Some(panel) = self.sessions.panel.take_if(|panel| panel.ended()) {
+            // How an approval card's sign-in ended is for its card.
+            self.card_lost(&panel);
+        }
+    }
+
+    /// The person left the page and its sign-in goes on, or how it ended
+    /// waits for them. Everything else the page had open is let go of, a code
+    /// typed and not sent included.
+    pub fn step_away(&mut self) {
+        self.drop_confirmations();
+        if let Some(panel) = &mut self.sessions.panel {
+            panel.secret = None;
+        }
+        if self.sessions.unseen {
+            return;
+        }
+        if self.panel().and_then(Panel::row_id).is_none() {
+            self.opened_row = None;
+        }
+        self.done.clear();
+        self.row_notice.clear();
+        self.list_notice = None;
     }
 
     /// The vault's sentence a person reads before typing the key `panel`
@@ -897,7 +1001,7 @@ impl State {
         media: bool,
         input: Input<'_>,
     ) -> Option<Effect> {
-        if self.panel().is_some() {
+        if self.sign_in_open() {
             return None;
         }
         let entry = self
@@ -951,13 +1055,30 @@ impl State {
         action: RowAction,
         input: Input<'_>,
     ) -> Option<Effect> {
-        if self.panel().is_some()
-            || !matches!(action, RowAction::SignInAgain | RowAction::ReplaceKey)
+        let opened = self.opened_row() == Some(key.id());
+        self.start_row_as(key, action, opened, input)
+    }
+
+    /// Sign in again for the row `key` from another page, which offers it for
+    /// a working sign-in too, as the row does once it is open. The row opens
+    /// when the sign-in starts, and not before.
+    pub fn start_row_from_afar(&mut self, key: &RowKey, input: Input<'_>) -> Option<Effect> {
+        self.start_row_as(key, RowAction::SignInAgain, true, input)
+    }
+
+    fn start_row_as(
+        &mut self,
+        key: &RowKey,
+        action: RowAction,
+        opened: bool,
+        input: Input<'_>,
+    ) -> Option<Effect> {
+        if self.sign_in_open() || !matches!(action, RowAction::SignInAgain | RowAction::ReplaceKey)
         {
             return None;
         }
         let row = self.live_row(key)?;
-        if !has_row_action(row, self.opened_row() == Some(key.id()), action.clone()) {
+        if !has_row_action(row, opened, action.clone()) {
             return None;
         }
         let name = self.names.name(row).to_owned();
@@ -985,9 +1106,8 @@ impl State {
 
     /// A press on a card's Sign in… (or, for a provider whose single key is
     /// typed into the vault's own step, Add key…) for `need`. A sign-in that
-    /// failed or that this app can't finish, for the very same need, gives
-    /// way to the new one; any other open sign-in keeps its place and the
-    /// press starts nothing.
+    /// failed or that this app can't finish gives way to the new one; any
+    /// other open sign-in keeps its place and the press starts nothing.
     ///
     /// A single key must name its entry from the vault. Send the voice
     /// and media answer only when that entry asks for one.
@@ -1004,14 +1124,11 @@ impl State {
         input: Input<'_>,
     ) -> Option<Effect> {
         // A sign-in made with the person's own app never gives way to a
-        // plain one, which would not ask for the permissions reviewed.
+        // plain one for the same need, which would not ask for the
+        // permissions reviewed.
         if let Some(panel) = self.panel()
-            && !(panel.connect() == Some(need)
-                && !matches!(panel.form, Form::Personal { .. })
-                && matches!(
-                    panel.phase,
-                    PanelPhase::Failed { .. } | PanelPhase::UnknownMode
-                ))
+            && (!panel.ended()
+                || (panel.connect() == Some(need) && matches!(panel.form, Form::Personal { .. })))
         {
             return None;
         }
@@ -1090,8 +1207,8 @@ impl State {
     /// listed under `need`. `name` is the service's, as the row shows it.
     /// Only Google Workspace and Slack are signed in to again this way, and
     /// only an account the Sign-ins & keys list holds for that service. A
-    /// failed sign-in of the same row gives way to the new one; any other
-    /// open sign-in keeps its place and the press starts nothing.
+    /// failed sign-in gives way to the new one; any other open sign-in keeps
+    /// its place and the press starts nothing.
     pub fn start_rescope(
         &mut self,
         need: &Need,
@@ -1129,13 +1246,7 @@ impl State {
         pressed: Option<&str>,
         input: Input<'_>,
     ) -> Option<Effect> {
-        if let Some(panel) = self.panel()
-            && !(panel.connect() == Some(need)
-                && matches!(
-                    panel.phase,
-                    PanelPhase::Failed { .. } | PanelPhase::UnknownMode
-                ))
-        {
+        if self.sign_in_open() {
             return None;
         }
         if !rescope::PROVIDERS.contains(&need.provider.as_str())
@@ -1303,6 +1414,8 @@ impl State {
         // Another sign-in started, so a personal one reviewed before it is
         // no longer what the person is about to send.
         self.sessions.review = None;
+        self.sessions.unseen = false;
+        self.let_go_of_failure();
         self.drop_confirmations();
         self.sessions.name_refused = None;
         self.sessions.rescoped = None;
@@ -1336,6 +1449,7 @@ impl State {
             saved,
             replaces_account: replace_account,
             question: None,
+            page_opened: false,
         });
         Some(Effect::Write {
             id,
@@ -1449,8 +1563,7 @@ impl State {
     }
 
     /// Takes what the vault says of the sign-in `watch` follows. The read of
-    /// the vault's list it calls for, if any, is after a sign-in that asked
-    /// for more permissions ended well.
+    /// the vault's list it calls for, if any, is after one that ended well.
     pub fn session_reply(&mut self, watch: &SessionWatch, body: Reply<'_>) -> Option<Effect> {
         if self.flows.watches(watch) {
             self.flow_session_reply(body);
@@ -1543,12 +1656,9 @@ impl State {
                 if let Some(card) = card {
                     self.sessions.card_ended = Some((card, Ending::Saved));
                 }
-                // What the account has now is asked for, as nothing says that
-                // the vault's own notice of the change is still to come.
-                let effect = granted
-                    .as_ref()
-                    .filter(|granted| granted.again)
-                    .map(|_| self.reread_list());
+                // What the vault holds now is asked for, as nothing says that
+                // its own notice of the change is still to come.
+                let effect = self.reread_list();
                 if let Some(granted) = granted {
                     let held = &mut self.sessions.granted;
                     held.retain(|one| one.need != granted.need);
@@ -1560,9 +1670,10 @@ impl State {
                 if !from_card {
                     self.done.insert(id.clone(), notes);
                     self.opened_row = Some(id);
+                    self.sessions.unseen = true;
                     self.drop_confirmations();
                 }
-                return effect;
+                return Some(effect);
             }
             Ok(Ok(Event::Failed {
                 reason,
@@ -1737,29 +1848,28 @@ impl State {
         reread.then(|| self.reread_list())
     }
 
-    pub fn press_page(&self, id: WriteId, input: Input<'_>) -> Option<Effect> {
-        (self.current(id.generation) && !self.unrecognised()).then_some(())?;
-        input.gate.check_press(input.press, input.now).ok()?;
-        self.panel()
-            .filter(|panel| panel.id() == id)?
-            .page()
-            .map(Effect::OpenPage)
+    pub fn press_page(&mut self, id: WriteId, input: Input<'_>) -> Option<Effect> {
+        let page = self.pressed_panel(id, input)?.page()?;
+        self.sessions.panel.as_mut()?.page_opened = true;
+        Some(Effect::OpenPage(page))
     }
 
-    pub fn press_copy_link(&self, id: WriteId, input: Input<'_>) -> Option<Effect> {
+    pub fn press_copy_link(&mut self, id: WriteId, input: Input<'_>) -> Option<Effect> {
+        let link = self.pressed_panel(id, input)?.copy_link()?;
+        self.sessions.panel.as_mut()?.page_opened = true;
+        Some(Effect::CopyText(link.as_str().into()))
+    }
+
+    /// The panel `id`, for a press that helps with its sign-in and sends the
+    /// vault nothing.
+    fn pressed_panel(&self, id: WriteId, input: Input<'_>) -> Option<&Panel> {
         (self.current(id.generation) && !self.unrecognised()).then_some(())?;
         input.gate.check_press(input.press, input.now).ok()?;
-        self.panel()
-            .filter(|panel| panel.id() == id)?
-            .copy_link()
-            .map(|link| Effect::CopyText(link.as_str().into()))
+        self.panel().filter(|panel| panel.id() == id)
     }
 
     pub fn press_copy_code(&self, id: WriteId, input: Input<'_>) -> Option<Effect> {
-        (self.current(id.generation) && !self.unrecognised()).then_some(())?;
-        input.gate.check_press(input.press, input.now).ok()?;
-        self.panel()
-            .filter(|panel| panel.id() == id)?
+        self.pressed_panel(id, input)?
             .device_code()
             .map(|code| Effect::CopyText(code.into()))
     }
@@ -1809,6 +1919,7 @@ impl State {
             self.sessions.rescoped = None;
             self.sessions.granted.clear();
             self.sessions.review = None;
+            self.sessions.unseen = false;
             // A closed page takes no answers, so the unanswered start's
             // answer could never come to release it.
             self.sessions.detached = None;
@@ -1854,14 +1965,20 @@ impl State {
         if let Some(panel) = self.sessions.panel.take() {
             self.detach_start(&panel);
             self.card_lost(&panel);
-            if !matches!(
-                panel.phase,
-                PanelPhase::Failed { .. } | PanelPhase::AccountChanged
-            ) {
-                self.notice(
-                    &panel.form,
-                    words::refusal(RefusalCode::LoginSessionUnknown, "The vault", None),
-                );
+            let ending = match panel.phase {
+                // Its reason stays until the person has seen it, though its
+                // step can't be used again on another link.
+                PanelPhase::Failed { .. } => panel.problem.clone(),
+                PanelPhase::AccountChanged => None,
+                _ => Some(words::refusal(
+                    RefusalCode::LoginSessionUnknown,
+                    "The vault",
+                    None,
+                )),
+            };
+            if let Some(ending) = ending {
+                self.sessions.unseen |= !panel.form.started_on_card();
+                self.notice(&panel.form, ending);
             }
         }
     }
@@ -1975,7 +2092,7 @@ impl State {
     /// The checks a press on a reviewed personal sign-in makes before the
     /// input gate. The review is taken out of the state whatever the outcome,
     /// so it is used at most once. It passes only when `review` is the one
-    /// held, it was made on this link, no sign-in panel is open, no earlier
+    /// held, it was made on this link, no sign-in is open, no earlier
     /// personal start that left its panel is still unanswered, and the
     /// caller's fresh facts still review to exactly the same facts.
     fn check_personal_press(
@@ -1992,7 +2109,7 @@ impl State {
         if held.generation != self.generation {
             return Err(ReviewRefusal::NotCurrent);
         }
-        if self.panel().is_some() || self.flow_key_busy() {
+        if self.sign_in_open() || self.flow_key_busy() {
             return Err(ReviewRefusal::PanelOpen);
         }
         if self.personal_start_pending() {
@@ -2055,6 +2172,8 @@ impl State {
             ),
         };
         let id = self.next_id();
+        self.sessions.unseen = false;
+        self.let_go_of_failure();
         self.drop_confirmations();
         if need.is_none() {
             self.list_notice = None;
@@ -2080,6 +2199,7 @@ impl State {
             saved: None,
             replaces_account: false,
             question: None,
+            page_opened: false,
         });
         Ok(Effect::Write {
             id,

@@ -3,6 +3,7 @@
 use std::{borrow::Cow, rc::Rc};
 
 use alfonso_core::history::Document;
+use alfonso_core::panes::document::source_rows::{self, SourceRow};
 use alfonso_core::panes::document::{self as rules, FileCommand, ReaderBody, notes::sending};
 use alfonso_core::wire::artifacts::Kind;
 use alfonso_core::{links, menus};
@@ -12,8 +13,8 @@ use rune::{
 use rune_kit::markdown::Markdown;
 
 use super::{
-    Body, Opened, active_mut, changes_view, comparison, front_matter, notes, open, open_link,
-    outside, picture, retry, select,
+    Body, Opened, active_mut, changes_view, comparison, front_matter, notes, open_file, open_link,
+    outside, picture, retry, select, shown_origin,
 };
 use crate::panes::reader::{say, words};
 use crate::state::InWindow;
@@ -31,7 +32,11 @@ use crate::{
 // Line pitch of the source view.
 const SOURCE_HEIGHT: f32 = 20.;
 // The list mounts small blocks; each wrapped line in a block gets its own gutter cell.
-pub(super) const SOURCE_BLOCK: usize = 16;
+pub(super) const SOURCE_BLOCK: usize = source_rows::LINES;
+/// No wider than one character of the source's text.
+const SOURCE_CHARACTER: f32 = 7.;
+/// What the key of a line's text starts with, before the line's number.
+const SOURCE_CODE: &str = "source-code-";
 const PAD: f32 = 14.;
 // Keep the existing measure of a line when the reader loses its inner card.
 const TEXT_INSET: f32 = 18.;
@@ -56,7 +61,7 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
             Body::Picture { .. } | Body::Video(_) | Body::Pdf(_)
         );
     let notes = visible_notes(view, page);
-    let mut head = Head::new(s, &view.title)
+    let mut head = Head::new(s, as_it_is(&view.title))
         .key_title("document-name")
         .wrap_title();
     head.fill = Some(p.sheet);
@@ -65,7 +70,7 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
             .a11y_hidden(),
     );
     head.subtitle_content = (!view.detail.is_empty()).then(|| {
-        frame_text(&view.detail, 12., 16., REGULAR, p.ink_3)
+        frame_text(as_it_is(&view.detail), 12., 16., REGULAR, p.ink_3)
             .key("document-detail")
             .min_w(0.)
             .shrink()
@@ -108,6 +113,17 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
     let mut notes_footer = None;
     let body = content(s, view, width, height, page, Some(&mut notes_footer));
     let find_hints = view.find_hints(view.field_focused());
+    let file_actions = !s.windows.get(window).gate.looks_only() && view.file_job.is_none();
+    let hints = if view.is_elsewhere() {
+        rules::elsewhere_hints(file_actions)
+    } else {
+        rules::reader_hints_with_find(
+            key_body(view, notes, notes_footer.as_ref()),
+            view.attachment_history(&s.model.asks).is_some(),
+            file_actions,
+            find_hints,
+        )
+    };
     let mut foot = Foot::new(
         alfonso_core::history::HISTORY_HINT
             .0
@@ -118,12 +134,7 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
                 s.can_go(window, at == 1)
                     .then(|| (&chips[at..at + 1], if at == 0 { "Back" } else { "Forward" }))
             })
-            .chain(rules::reader_hints_with_find(
-                key_body(view, notes, notes_footer.as_ref()),
-                view.attachment_history(&s.model.asks).is_some(),
-                !s.windows.get(window).gate.looks_only() && view.file_job.is_none(),
-                find_hints,
-            ))
+            .chain(hints)
             // The find field's caret takes the arrows while it is open.
             .chain(
                 super::listed::hint(s, view).filter(|_| find_hints != rules::find::Hints::Field),
@@ -143,7 +154,7 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
     foot.fill = Some(p.sheet);
     Frame {
         width,
-        label: view.title.clone(),
+        label: as_it_is(&view.title),
         ground: Ground::Flat(if media { p.sheet_2 } else { p.sheet }),
         focus_surface: true,
         scroll: false,
@@ -380,15 +391,16 @@ pub(crate) fn copy_path_button(s: &App, key: &'static str, copied: bool, framed:
     }
 }
 
-fn file_commands(s: &InWindow, view: &Opened, framed: bool) -> [El; 2] {
-    [
+fn file_commands(s: &InWindow, view: &Opened, framed: bool) -> impl Iterator<Item = El> {
+    let open = (!view.is_elsewhere()).then(|| {
         open_in_button(s, file_menu_key(view), framed).on_press(move |s: &mut App, tx: &mut Tx| {
             outside::file(s, FileCommand::OpenIn, None, tx)
-        }),
-        copy_path_button(s, "reader-copy-path", view.copied, framed).on_press(
-            move |s: &mut App, tx: &mut Tx| outside::file(s, FileCommand::CopyPath, None, tx),
-        ),
-    ]
+        })
+    });
+    let copy = copy_path_button(s, "reader-copy-path", view.copied, framed).on_press(
+        move |s: &mut App, tx: &mut Tx| outside::file(s, FileCommand::CopyPath, None, tx),
+    );
+    open.into_iter().chain([copy])
 }
 
 pub(super) fn whole_comment(s: &App, framed: bool) -> El {
@@ -449,18 +461,25 @@ fn find_fixed_width(framed: bool, first_face: Option<&str>, whole: bool) -> f32 
     fixed + open + faces + comment + super::find::BUTTON_WIDTH
 }
 
+/// A file's name or path to show, with the characters in it that would hide
+/// or turn round what it says written out. Whatever opens or copies the file
+/// takes the original.
+pub(super) fn as_it_is(name: &str) -> String {
+    alfonso_core::visible_text::confirmation(name)
+}
+
 fn ask_header(s: &InWindow, view: &Opened, width: f32) -> El {
     let p = &s.palette;
     let page = view.page_source().is_some();
     let whole = visible_notes(view, page).is_some();
     let title = || {
-        words(&view.title, 13.5, SEMIBOLD, p.ink)
+        words(as_it_is(&view.title), 13.5, SEMIBOLD, p.ink)
             .key("document-name")
             .min_w(0.)
             .shrink()
     };
     let detail = || {
-        words(&view.detail, 11.5, REGULAR, p.ink_3)
+        words(as_it_is(&view.detail), 11.5, REGULAR, p.ink_3)
             .key("document-detail")
             .min_w(0.)
             .shrink()
@@ -650,11 +669,11 @@ pub(super) fn draw(
         .children(reads)
         .children((!framed).then(|| ask_header(s, view, width)))
         .children(revisions(s, view, framed))
-        .children(
-            view.action_error
-                .as_ref()
-                .map(|words| say(words, p).wrap_anywhere().padding(PAD)),
-        )
+        .children(view.action_error.as_ref().map(|words| {
+            // In line with what the body says in words.
+            let side = if framed { TEXT_INSET + PAD } else { PAD };
+            say(words, p).wrap_anywhere().px(side).py(PAD)
+        }))
         .child(
             col()
                 .grow(1.)
@@ -782,6 +801,12 @@ fn body(
                     )
                 }))
         }
+        Body::Elsewhere(on) => col()
+            .key("document-elsewhere")
+            .padding(PAD)
+            .gap(S6)
+            .child(say(on, p).wrap_anywhere())
+            .child(say(rules::ONLY_HERE, p).wrap_anywhere()),
         Body::Link(url) => {
             let href = url.clone();
             col()
@@ -809,6 +834,7 @@ fn body(
         Body::Markdown(content) => markdown_body(s, view, content, width, height, footer),
         Body::Source {
             lines,
+            rows,
             note,
             row: at,
             syntax,
@@ -824,10 +850,13 @@ fn body(
                 .clone();
             let key = super::find::source_scroll(view.serial);
             let mounted = key.clone();
-            let lines = lines.clone();
+            let (lines, rows) = (lines.clone(), rows.clone());
             let named = at.map(|row| row as usize);
             let initial = named.map(|i| i.min(lines.len().saturating_sub(1)));
-            let count = lines.len().div_ceil(SOURCE_BLOCK);
+            let heights = rows.heights(SOURCE_HEIGHT, (width / SOURCE_CHARACTER).max(1.));
+            let opens = initial.map(|line| rows.opens_at(line));
+            let (count, cut) = (rows.len(), rows.is_cut());
+            let copied = (lines.clone(), rows.clone());
             let marks = view
                 .find
                 .as_ref()
@@ -847,14 +876,32 @@ fn body(
                         let s = &InWindow::new(s, window);
                         #[cfg(test)]
                         crate::screen_tests::kept_rows::List::DocumentSource.built();
-                        source_block(s, i, &lines, named, &syntax, &marks)
+                        source_row(s, rows.get(i), &lines, named, &syntax, &marks)
                     },
                 )
                 .virtual_rows_version((
                     view.serial,
                     view.find.as_ref().map(|find| find.source_version()),
                 ));
-            let (folder, from) = rules::link_context(&view.document);
+            // Only a file with a line in pieces needs a guess for each row,
+            // and a copy that puts those pieces together again.
+            let list = if cut {
+                list.virtual_row_estimates(move |_: &App, i| heights[i])
+                    .virtual_row_estimates_version((view.serial, width.to_bits()))
+                    .virtual_document_copy(view.serial, move |range| {
+                        let [from, to] = [range.start(), range.end()].map(|end| {
+                            let mut keys = end.child_path().split('/');
+                            let number = keys.find_map(|key| key.strip_prefix(SOURCE_CODE));
+                            let line = number.and_then(|number| number.parse::<usize>().ok());
+                            (end.row_index(), line.map(|n| n - 1), end.byte_offset())
+                        });
+                        let (lines, rows) = &copied;
+                        rows.copied(lines, from, to)
+                    })
+            } else {
+                list
+            };
+            let folder = rules::link_folder(&view.document);
             let scoped = view.is_paired_persona();
             let scroll = col()
                 .key(key)
@@ -865,16 +912,21 @@ fn body(
                 .scroll(ScrollSpec::default())
                 .selection_group(true)
                 .on_secondary_press(move |s: &mut App, point, tx| {
-                    selection_menu(s, point, tx, folder.as_deref(), from.as_ref(), scoped);
+                    selection_menu(s, point, tx, folder.as_deref(), scoped);
                 })
                 .child(list);
-            let scroll = if let Some(initial) = initial {
+            let scroll = if let Some((row, within)) = opens {
                 scroll.on_mount(move |_: &mut App, tx| {
-                    tx.scroll_to_instant(
-                        mounted.clone(),
-                        0.,
-                        initial.saturating_sub(2) as f32 * SOURCE_HEIGHT,
-                    )
+                    let within = within as f32 * SOURCE_HEIGHT;
+                    if cut {
+                        // The heights of the pieces above are a guess until
+                        // they are laid out, so the row is asked for itself.
+                        let row = format!("{mounted}-lines/source-block-{row}");
+                        tx.scroll_key_to(row, -within);
+                    } else {
+                        let above = row as f32 * SOURCE_BLOCK as f32 * SOURCE_HEIGHT;
+                        tx.scroll_to_instant(mounted.clone(), 0., above + within);
+                    }
                 })
             } else {
                 scroll
@@ -911,53 +963,58 @@ fn body(
     body
 }
 
-fn source_block(
+fn source_row(
     s: &InWindow,
-    block: usize,
+    drawn: &SourceRow,
     lines: &[String],
     named: Option<usize>,
     syntax: &SourceSyntax,
     marks: &super::find::SourceMarks,
 ) -> El {
     let window = s.id();
-    let start = block * SOURCE_BLOCK;
-    let end = (start + SOURCE_BLOCK).min(lines.len());
     let p = &s.palette;
     let theme = crate::palette::syntax_theme(&s.kit);
     let mono = TextStyle::new(12., REGULAR).mono().lh(SOURCE_HEIGHT);
-    col().w_full().min_w(0.).children((start..end).map(|line| {
-        let code = &lines[line];
-        let number = line + 1;
-        let mut row = row()
-            .w_full()
-            .min_w(0.)
-            .min_h(SOURCE_HEIGHT)
-            .gap(S10)
-            .px(S8);
-        if named == Some(line) {
-            row = row.key(format!("source-line-{number}")).fill(p.sheet_3);
-        }
-        row.child(
-            text(number.to_string())
-                .font(mono)
-                .color(p.ink_3)
-                .w(48.)
-                .nowrap(),
-        )
-        .child(
-            text(code)
-                .key(format!("source-code-{number}"))
-                .font(mono)
-                .color(p.ink)
-                .grow(1.)
+    col()
+        .w_full()
+        .min_w(0.)
+        .children(drawn.parts(lines).map(|(line, bytes)| {
+            let code = &lines[line][bytes.clone()];
+            let number = line + 1;
+            // The later pieces of a long line go on under its one number.
+            let first = bytes.start == 0;
+            let mut row = row()
+                .w_full()
                 .min_w(0.)
-                .shrink()
-                .wrap_anywhere()
-                .spans(syntax.spans(&theme, line, code.len()))
-                .text_highlights(marks.line(s, line))
-                .selectable(!s.windows.get(window).gate.looks_only()),
-        )
-    }))
+                .min_h(SOURCE_HEIGHT)
+                .gap(S10)
+                .px(S8);
+            if named == Some(line) {
+                row = row.fill(p.sheet_3);
+                if first {
+                    row = row.key(format!("source-line-{number}"));
+                }
+            }
+            let label = if first {
+                number.to_string()
+            } else {
+                String::new()
+            };
+            row.child(text(label).font(mono).color(p.ink_3).w(48.).nowrap())
+                .child(
+                    text(code)
+                        .key(format!("{SOURCE_CODE}{number}"))
+                        .font(mono)
+                        .color(p.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink()
+                        .wrap_anywhere()
+                        .spans(syntax.spans_in(&theme, line, bytes.clone()))
+                        .text_highlights(marks.within(s, line, bytes))
+                        .selectable(!s.windows.get(window).gate.looks_only()),
+                )
+        }))
 }
 
 /// Also used by the call dialog so written Markdown looks like a read document.
@@ -966,7 +1023,10 @@ pub(crate) fn markdown(
     content: String,
     on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
-    markdown_with(s, Markdown::new(content), on_link)
+    // No dialog that shows a text this way has a menu of its own.
+    let markdown = look(s, Markdown::new(content.clone()), false, None);
+    let markdown = crate::ui::links::linked_alone(s, markdown, &content, None, on_link);
+    built(s, markdown)
 }
 
 pub(crate) fn file_markdown(
@@ -975,32 +1035,44 @@ pub(crate) fn file_markdown(
     on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
     let Some(matter) = rules::markdown_line::front_matter(content) else {
-        return markdown_with(s, Markdown::new(content), on_link);
+        return markdown_with(s, Markdown::new(content), (content, None), on_link);
     };
+    let body = matter.markdown();
+    let markdown = Markdown::new(body.clone());
     col()
         .w_full()
         .min_w(0.)
         .child(front_matter::draw(s, &matter))
-        .child(markdown_with(s, Markdown::new(matter.markdown()), on_link))
+        .child(markdown_with(s, markdown, (&body, None), on_link))
 }
 
+/// `content`, made from the text `source`, whose relative links start from
+/// `folder`.
 pub(super) fn markdown_with(
     s: &InWindow,
     content: Markdown,
+    (source, folder): (&str, Option<&str>),
     on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
-    markdown_with_find(s, content, false, None, on_link)
+    let content = look(s, content, false, None);
+    built(
+        s,
+        crate::ui::links::linked(s, content, source, folder, on_link),
+    )
+}
+
+fn built(s: &InWindow, content: Markdown) -> El {
+    content.build(&s.kit).w_full().min_w(0.)
 }
 
 /// `diagrams` is the width of the text and a key for this document, for a
 /// view that draws its Mermaid fences. Without it they stay code.
-fn markdown_with_find(
+fn look(
     s: &InWindow,
     content: Markdown,
     finding: bool,
     diagrams: Option<(f32, String)>,
-    on_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
-) -> El {
+) -> Markdown {
     let window = s.id();
     let mut style = crate::ui::markdown_fonts(
         crate::ui::markdown_style(s),
@@ -1020,17 +1092,12 @@ fn markdown_with_find(
     };
     content
         .html_as_text(true)
-        .link_menu(false)
         // A window that a script drives selects nothing: a selection is what
         // Copy takes, and a scripted run must put nothing of the person's
         // documents on their clipboard.
         .selectable(!s.windows.get(window).gate.looks_only())
         .tasks_read_only()
         .wrap_anywhere(true)
-        .on_link_tx(on_link)
-        .build(&s.kit)
-        .w_full()
-        .min_w(0.)
 }
 
 fn selection_menu(
@@ -1038,13 +1105,14 @@ fn selection_menu(
     point: PointerPress,
     tx: &mut Tx,
     folder: Option<&str>,
-    from: Option<&(String, String)>,
     scoped: bool,
 ) {
     use menus::Row;
 
+    const LABEL: &str = "Document commands";
     let Some(selected) = menu::selection(tx) else {
-        return;
+        // Only a link under the pointer has commands then.
+        return menu::Opened::show_at(s, tx, point, LABEL, None::<Row<Item>>, |item| item);
     };
     let scoped = scoped || super::active(s, tx.window_key()).is_some_and(Opened::is_paired_persona);
     let file = (!scoped)
@@ -1066,22 +1134,17 @@ fn selection_menu(
     rows.extend(quote.map(Row::Command));
     if let Some(file) = file {
         let label = file.label();
-        let document = Document::File {
-            path: file.path,
-            line: file.line,
-            last_line: file.last_line,
-            from: from.cloned(),
-        };
         rows.extend([
             Row::Separator,
             Row::Command(Item::action(label, move |s, tx| {
                 if !super::active(s, tx.window_key()).is_some_and(Opened::is_paired_persona) {
-                    open(s, document, Some(tx));
+                    let origin = shown_origin(s, tx);
+                    open_file(s, file.path, (file.line, file.last_line), origin, tx);
                 }
             })),
         ]);
     }
-    menu::Opened::show_at(s, tx, point, "Document commands", rows, |item| item);
+    menu::Opened::show_at(s, tx, point, LABEL, rows, |item| item);
     // The menu owns the passage now; leave no selection behind it.
     tx.clear_text_selection();
 }
@@ -1100,15 +1163,16 @@ fn markdown_body(
     height: f32,
     footer: Option<&mut Option<sending::Footer>>,
 ) -> El {
-    let (folder, from) = rules::link_context(&view.document);
+    let folder = rules::link_folder(&view.document);
     let scoped = view.is_paired_persona();
     let space = col().key("noted-document").min_w(0.);
-    let (link_folder, link_from) = (folder.clone(), from.clone());
+    let link_folder = folder.clone();
     let on_link = move |s: &mut App, href: &str, tx: &mut Tx| {
         let scoped =
             scoped || super::active(s, tx.window_key()).is_some_and(Opened::is_paired_persona);
         if !scoped {
-            open_link(s, href, link_from.clone(), link_folder.as_deref(), tx);
+            let origin = shown_origin(s, tx);
+            open_link(s, href, origin, link_folder.as_deref(), tx);
         } else if let links::Target::Web(url) = links::target(href) {
             // A path or artifact id in a paired file is not a local route.
             outside::web(s, url, tx);
@@ -1122,17 +1186,20 @@ fn markdown_body(
         .min_h(0.)
         .scroll(ScrollSpec::default());
     let menu = move |s: &mut App, point, tx: &mut Tx| {
-        selection_menu(s, point, tx, folder.as_deref(), from.as_ref(), scoped);
+        selection_menu(s, point, tx, folder.as_deref(), scoped);
     };
     let linked = view.markdown_link();
     let finding = view.find.is_some() || linked.is_some_and(|link| !link.marks.is_empty());
     let matter = rules::markdown_line::front_matter(content);
     let metadata = matter.as_ref().map(|matter| front_matter::draw(s, matter));
+    let text = matter.as_ref().map_or_else(
+        || content.to_owned(),
+        rules::markdown_line::FrontMatter::markdown,
+    );
+    let tips_folder = rules::link_folder(&view.document);
+    let source = text.clone();
     let markdown = || {
-        let markdown = Markdown::new(matter.as_ref().map_or_else(
-            || content.to_owned(),
-            rules::markdown_line::FrontMatter::markdown,
-        ));
+        let markdown = Markdown::new(source.clone());
         match linked {
             Some(link) => markdown.block_keys([(link.block_start, super::find::LINK_BLOCK)]),
             None => markdown,
@@ -1154,13 +1221,15 @@ fn markdown_body(
         if linked.is_some() {
             checkpoint(Stage::Building);
         }
-        let markdown = markdown_with_find(
+        let markdown = look(
             s,
             markdown().highlights(marks),
             finding,
             diagrams(2. * MARKDOWN_INSET),
-            on_link,
         );
+        let folder = tips_folder.as_deref();
+        let markdown = crate::ui::links::linked(s, markdown, &text, folder, on_link);
+        let markdown = built(s, markdown);
         #[cfg(all(test, tests_in = "document", not(debug_assertions)))]
         if linked.is_some() {
             checkpoint(Stage::Built);
@@ -1193,13 +1262,16 @@ fn markdown_body(
             let content = markdown().track_source(true).highlights(
                 marks.chain(notes.into_iter().map(|(range, mark)| (vec![range], mark))),
             );
+            let content = look(s, content, finding, diagrams);
+            let folder = tips_folder.as_deref();
+            let content = crate::ui::links::linked(s, content, &text, folder, on_link);
             space
                 .pl(NOTED_LEFT)
                 .pr(NOTED_RIGHT)
                 .pt(26.)
                 .pb(80.)
                 .children(metadata)
-                .child(markdown_with_find(s, content, finding, diagrams, on_link).key(key))
+                .child(built(s, content).key(key))
                 .children(tail())
                 .on_secondary_press(menu)
         },

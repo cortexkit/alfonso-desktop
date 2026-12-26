@@ -11,7 +11,7 @@ const STUDIO: &str = "53478650902321eca613e5b638a18b2e";
 
 fn cases() -> Vec<Value> {
     let suite: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/introduce-v1-pretag/operations.json"
+        "../../../../../../fixtures/introduce-v1/operations.json"
     ))
     .unwrap();
     suite["cases"].as_array().unwrap().clone()
@@ -121,7 +121,7 @@ fn recorded_missing_pairs_give_their_lines_and_controls() {
     assert_eq!(rows(&old, false), Rows::Listed(Vec::new()));
     old.introduction_epoch = None;
     assert_eq!(rows(&old, false), Rows::Listed(Vec::new()));
-    assert!(computer_switch(&old, SERVER, 0, false).is_none());
+    assert!(computer_switch(&old, SERVER, 0, false, "studio").is_none());
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn the_other_side_promises_nothing_without_a_read_and_tells_only_what_arrives() 
         },
     );
     assert!(after_pairing(&held, STUDIO).is_none());
-    held.inventory = read("introduced_by").inventory;
+    held.inventory = read("introduced_by").inventory.take();
     let laptop = &held.inventory.as_ref().unwrap().devices[1];
     assert_eq!(
         paired_through(&held, laptop).as_deref(),
@@ -369,9 +369,9 @@ fn the_strip_uses_a_fresh_complete_roster_and_only_calls_the_completed_pairs_pai
         after_pairing(&held, LAPTOP).unwrap().offline,
         ["laptop isn't connected. It follows when it's back, within 30 days."]
     );
-    held.inventory = read("missing_link_refused_declined").inventory;
+    held.inventory = read("missing_link_refused_declined").inventory.take();
     assert!(after_pairing(&held, LAPTOP).is_none());
-    held.inventory = read("no_missing_link").inventory;
+    held.inventory = read("no_missing_link").inventory.take();
     assert_eq!(
         after_pairing(&held, LAPTOP).unwrap().words,
         "laptop is paired with server, too."
@@ -402,10 +402,10 @@ async fn recorded_permissions_leave_computers_out_until_the_person_changes_that_
         .retain(|class| class != "phone");
     let old = super::super::actions::permission_change(&state, SERVER, Some(&device), Class::Phone)
         .unwrap();
-    let switch = computer_switch(&held, SERVER, 2, false).unwrap();
+    let switch = computer_switch(&held, SERVER, 2, false, "studio").unwrap();
     assert_eq!(
         (switch.label.as_str(), switch.status, switch.key.as_deref()),
-        ("Add computers", "On", Some("3"))
+        ("Add computers to studio", "On", Some("3"))
     );
     let no_change = case("permission_set_leaves_computers_unchanged");
     remote_pairing::send_using(&old.write, async |op, actual, _| {
@@ -430,7 +430,9 @@ async fn recorded_permissions_leave_computers_out_until_the_person_changes_that_
         .confirm_classes
         .retain(|class| class != "computer");
     assert_eq!(
-        computer_switch(&held, SERVER, 2, false).unwrap().status,
+        computer_switch(&held, SERVER, 2, false, "studio")
+            .unwrap()
+            .status,
         "Off"
     );
     let change = computer_permission_change(&held, &state, SERVER).unwrap();
@@ -488,7 +490,184 @@ fn unpair_lists_direct_introductions_between_the_phones_and_apps_with_no_ticks()
     assert!(question.ticked().is_empty());
     assert_eq!(question.rows[1].0.kind, "a computer");
     assert_eq!(
-        question.added_through().as_deref(),
-        Some("Added through studio")
+        question.words(),
+        "Added through studio. They stay paired unless you tick them."
     );
+}
+
+fn with_links(links: &[(&str, &str, LinkState)], names: &[(&str, Option<&str>)]) -> Computers {
+    let mut held = Computers::default();
+    held.introduction_epoch = Some(2);
+    held.inventory = Some(Inventory {
+        devices: names
+            .iter()
+            .map(|(id, name)| Device {
+                class: "computer".into(),
+                fingerprint: (*id).into(),
+                name: name.map(Into::into),
+                trust: Some("verified".into()),
+                ..Device::default()
+            })
+            .collect(),
+        missing_links: Some(
+            links
+                .iter()
+                .map(|(left, right, state)| MissingLink {
+                    left: (*left).into(),
+                    right: (*right).into(),
+                    state: state.clone(),
+                    waiting_for: None,
+                    on: None,
+                    reason: None,
+                })
+                .collect(),
+        ),
+        ..Inventory::default()
+    });
+    held
+}
+
+fn listed_rows(held: &Computers) -> Vec<Row> {
+    match rows(held, false) {
+        Rows::Listed(rows) => rows,
+        Rows::Folded(words) => panic!("folded: {words}"),
+    }
+}
+
+/// Equal names get the first group of the pairing id, a host name is as short
+/// as in the list, and a computer without a name begins its line with a
+/// capital letter.
+#[test]
+fn a_line_tells_computers_apart_as_the_list_names_them() {
+    let not_paired = LinkState::NotPaired;
+    let held = with_links(
+        &[
+            (LAPTOP, SERVER, not_paired.clone()),
+            (SERVER, STUDIO, not_paired.clone()),
+            ("aaaa0000", STUDIO, not_paired),
+        ],
+        &[
+            (LAPTOP, Some("laptop")),
+            (SERVER, Some("laptop")),
+            (STUDIO, Some("studio.zone-a.example.internal")),
+            ("aaaa0000", None),
+        ],
+    );
+    let rows = listed_rows(&held);
+    let words: Vec<_> = rows.iter().map(|row| row.words.as_str()).collect();
+    assert_eq!(
+        words,
+        [
+            "laptop \u{b7} 563178cd isn't paired with laptop \u{b7} 80b46baa.",
+            "studio isn't paired with laptop \u{b7} 80b46baa.",
+            "studio isn't paired with an unnamed computer.",
+        ]
+    );
+    let nameless = with_links(
+        &[("aaaa0000", "bbbb0000", LinkState::NotPaired)],
+        &[("aaaa0000", None), ("bbbb0000", None)],
+    );
+    assert_eq!(
+        only_row(&nameless).words,
+        "An unnamed computer \u{b7} aaaa0000 isn't paired with an unnamed computer \u{b7} bbbb0000."
+    );
+}
+
+/// While one pair is on its way its button says so, the other lines keep
+/// theirs, and none of them takes a press. A failure stands on its own line
+/// only, and no longer than that line offers the button.
+#[test]
+fn a_request_on_its_way_and_a_failure_stay_on_their_own_line() {
+    let mut held = with_links(
+        &[
+            (LAPTOP, SERVER, LinkState::NotPaired),
+            (STUDIO, SERVER, LinkState::NotPaired),
+        ],
+        &[
+            (LAPTOP, Some("laptop")),
+            (SERVER, Some("server")),
+            (STUDIO, Some("studio")),
+        ],
+    );
+    let pair = Pair::new(LAPTOP, SERVER);
+    held.introduction.sending = Some(pair.clone());
+    let rows = listed_rows(&held);
+    let labels: Vec<_> = rows
+        .iter()
+        .map(|row| row.button.as_ref().unwrap().label)
+        .collect();
+    assert_eq!(labels, [PAIRING, PAIR_THEM]);
+    assert!(rows.iter().all(|row| row.review.is_none()));
+    held.introduction.sending = None;
+    held.introduction.failed = Some((pair, ["laptop".into(), "server".into()], Failure::Refused));
+    let rows = listed_rows(&held);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.review.is_some(), row.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (true, Some("laptop and server couldn't be paired.")),
+            (true, None)
+        ]
+    );
+    let links = held.inventory.as_mut().unwrap().missing_links.as_mut();
+    links.unwrap()[0].state = LinkState::Waiting;
+    let rows = listed_rows(&held);
+    assert_eq!((&rows[0].button, &rows[0].failure), (&None, &None));
+}
+
+/// On a service that doesn't list the operation no connection is held for
+/// introductions, and then every rule stays silent.
+#[test]
+fn without_a_connection_for_them_nothing_is_said_of_introductions() {
+    let mut held = read("missing_link_not_paired");
+    held.inventory.as_mut().unwrap().devices[0].introduced_by = Some(IntroducedBy {
+        fingerprint: STUDIO.into(),
+        name: Some("studio".into()),
+    });
+    use super::super::actions::switch_pick;
+    let shows = |held: &Computers| {
+        let device = &held.inventory.as_ref().unwrap().devices[0];
+        [
+            rows(held, true) != Rows::Listed(Vec::new()),
+            paired_through(held, device).is_some(),
+            computer_switch(held, LAPTOP, 2, false, "studio").is_some(),
+            switch_pick(held, LAPTOP, 2).is_some(),
+        ]
+    };
+    assert_eq!(shows(&held), [true; 4]);
+    held.introduction_epoch = None;
+    assert_eq!(shows(&held), [false; 4]);
+}
+
+/// A computer that left the account is named with the ones it introduced here;
+/// its last removal page says the same, and nothing before it is removed.
+#[test]
+fn what_a_removed_computer_introduced_is_named_as_still_paired() {
+    use super::super::desktop::Way;
+    use super::super::removal::{self, Kind, Removal, State};
+    let mut held = read("introduced_by");
+    let line = "Paired here through studio, and still paired: laptop.";
+    assert_eq!(still_paired(&held, STUDIO, "studio").as_deref(), Some(line));
+    assert!(still_paired(&held, LAPTOP, "laptop").is_none());
+    let device = removal::Device {
+        fingerprint: STUDIO.into(),
+        name: "studio".into(),
+        kind: Kind::Computer,
+        fonsos: Vec::new(),
+    };
+    let mut removal = Removal::asked(device, Way::Email);
+    assert!(removal::still_paired(&held, &removal).is_none());
+    removal.state = State::Removed {
+        both_gone: true,
+        delivered: true,
+    };
+    // The removed computer's own row can be gone by then.
+    held.inventory.as_mut().unwrap().devices.remove(0);
+    assert_eq!(
+        removal::still_paired(&held, &removal).as_deref(),
+        Some(line)
+    );
+    held.introduction_epoch = None;
+    assert!(removal::still_paired(&held, &removal).is_none());
 }

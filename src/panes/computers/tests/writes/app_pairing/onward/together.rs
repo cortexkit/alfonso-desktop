@@ -297,7 +297,7 @@ fn together_a_no_asks_nothing_again() {
     assert_eq!(confirms(&seen).len(), 1);
     assert!(shows(
         &rt,
-        "The confirmation was refused, so nothing was paired."
+        "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was paired."
     ));
 }
 

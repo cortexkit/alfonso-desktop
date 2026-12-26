@@ -239,7 +239,7 @@ mod tests {
         let slow = file.clone();
         saves.queue(&file, move || {
             thread::sleep(Duration::from_millis(300));
-            std::fs::write(slow, "whole").map_err(|error| error.to_string())
+            std::fs::write(&slow, "whole").map_err(|error| error.to_string())
         });
         let none = || std::future::pending::<Result<SubcConsumer, ConsumerError>>();
         assert!(step.end(none, Limits::AFTER_THE_QUIT).is_none());

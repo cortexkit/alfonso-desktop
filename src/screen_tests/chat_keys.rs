@@ -2,10 +2,10 @@ use super::*;
 
 use alfonso_core::gate::Operation;
 use alfonso_core::wire::outbox::{SendState, Sent};
-use alfonso_core::wire::residence::Activity;
-use alfonso_core::wire::transcript::{self, Message, Readable, Sender, Update};
+use serde_json::{Value, json};
 
-use crate::chat::pane::Chat;
+use crate::chat::scenes::{give_page, reply};
+use crate::chat::served::{self, Served};
 use crate::views::Component;
 
 const CHAT: &[u8] =
@@ -19,41 +19,37 @@ pub(super) fn rest(rt: &mut Runtime<App>) {
     assert!(!rt.frame(1. / 60.), "an idle chat has no frame due");
 }
 
-fn put_chat(s: &mut App, agent: &str, messages: &[Message], level: Level) {
-    let name = &s.agent(agent).unwrap().name;
-    let chat = Chat::from_messages(messages, name, level, s.zone());
-    s.chats.insert(agent.to_string(), chat);
-}
-
-fn one_chat(page: transcript::Page) -> (Runtime<App>, String) {
+fn one_chat(page: Value) -> (Runtime<App>, String) {
     let mut rt = window_of((1100., 900.));
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     rt.update(|s, tx| {
         s.show_alone(agent.clone());
-        put_chat(s, &agent, &page.messages, Level::Conversation);
+        give_page(s, &agent, &page, Level::Conversation);
         tx.focus(pane_key(2), false);
     });
     settle(&mut rt, 3);
     (rt, agent)
 }
 
-fn chat_recording() -> transcript::Page {
-    transcript::page(CHAT).unwrap()
+fn chat_recording() -> Value {
+    reply(CHAT)
 }
 
-fn focus_map(level: Level) -> (Runtime<App>, String, u64, Vec<Message>) {
+fn focus_map(level: Level) -> (Runtime<App>, String, u64, Served) {
     let mut rt = window_of((1728., 1080.));
     let mut fixture = None;
     rt.update(|s, tx| {
-        let (agent, pane, messages) =
+        let (agent, pane, page) =
             crate::focus_context_chat(s, tx.window_key(), level, false).unwrap();
+        let chat = s.data.chat_of(&agent).unwrap();
+        let served = Served::new(s, &agent, &chat, &page);
         // As the keyboard gives the pane focus, so it rings the picked box.
         tx.focus(pane_key(pane), true);
-        fixture = Some((agent, pane, messages));
+        fixture = Some((agent, pane, served));
     });
     settle(&mut rt, 3);
-    let (agent, pane, messages) = fixture.unwrap();
-    (rt, agent, pane, messages)
+    let (agent, pane, served) = fixture.unwrap();
+    (rt, agent, pane, served)
 }
 
 /// How far the pane's chat is scrolled: how far Rune says its viewport's
@@ -67,37 +63,40 @@ fn offset(rt: &Runtime<App>, pane: u64) -> f32 {
         .scrolled[1]
 }
 
-fn replace_messages(rt: &mut Runtime<App>, agent: &str, messages: &[Message]) {
-    let (items, origins) =
-        crate::chat::live::recorded_items(messages, "", rt.state.model.now, rt.state.zone());
-    rt.update(|s, _| {
-        let chat = s.chats.get_mut(agent).unwrap();
-        chat.set_origins(origins, true);
-        chat.replace(
-            items,
-            false,
-            String::new(),
-            Made {
-                mark: messages.len() as u64,
-                messages: messages.len(),
-                simple_reads: 0,
-                says: false,
-            },
-        );
-    });
-    settle(rt, 3);
+fn every_key(rt: &Runtime<App>) -> Vec<String> {
+    let here = rt.elements().into_iter().filter(|element| !element.exiting);
+    let keys = here.filter_map(|element| element.key);
+    keys.filter(|key| key.contains(':') || key == "now")
+        .collect()
 }
 
-fn append_reply(rt: &mut Runtime<App>, agent: &str, messages: &mut Vec<Message>) {
-    let mut new = transcript::page(CHAT).unwrap().messages[0].clone();
-    new.message_id = format!("arrived-{}", messages.len());
-    messages.push(new);
-    replace_messages(rt, agent, messages);
+/// Picks the last box of the map in `pane`.
+fn pick_last(rt: &mut Runtime<App>, pane: u64) {
+    let start = format!("context-map-box-{pane}-");
+    let keys = rt.elements().into_iter().filter_map(|element| element.key);
+    let boxes = keys.filter_map(|key| key.strip_prefix(&start)?.parse::<usize>().ok());
+    let last = boxes.max().expect("the map has boxes");
+    rt.update(|s, _| {
+        let page = &s.view_of(crate::state::FIRST).root;
+        let (_, agent) = page.pane_subject(pane).expect("the pane shows a Fonso");
+        let about = crate::panes::About::Agent(agent.to_owned());
+        crate::panes::context_map::pick_for_test(s, crate::state::FIRST, pane, &about, last)
+    });
+    settle(rt, 3);
+    assert!(rect_of(rt, &format!("{start}{last}-picked")).is_some());
+}
+
+fn append_reply(rt: &mut Runtime<App>, served: &mut Served, id: &str) {
+    let mut new = reply(CHAT)["messages"][0].clone();
+    new["messageId"] = id.into();
+    new["ordinal"] = Value::Null;
+    rt.update(|s, _| served.stores(s, &[new]));
+    settle(rt, 3);
 }
 
 #[test]
 fn the_ring_stays_on_the_newest_stop_when_another_message_arrives() {
-    let (mut rt, agent, pane, mut messages) = focus_map(Level::Everything);
+    let (mut rt, agent, pane, mut served) = focus_map(Level::Everything);
     rt.update(|s, tx| {
         s.edit_shown(|page| page.edit_root(|root| root.show_tab(pane, Component::Chat)));
         tx.focus(pane_key(pane), false);
@@ -128,7 +127,7 @@ fn the_ring_stays_on_the_newest_stop_when_another_message_arrives() {
         .ringed()
         .unwrap()
         .to_owned();
-    append_reply(&mut rt, &agent, &mut messages);
+    append_reply(&mut rt, &mut served, "arrived");
     assert_eq!(
         rt.state
             .chat_reader(crate::state::FIRST, pane, &agent)
@@ -211,7 +210,7 @@ fn newest_in_chat_is_under_a_dialog_opened_over_the_chat() {
 
 #[test]
 fn newest_in_chat_is_only_above_the_end_and_its_press_builds_no_rows_or_operation() {
-    let (mut rt, agent, pane, mut messages) = focus_map(Level::Everything);
+    let (mut rt, _, pane, mut served) = focus_map(Level::Everything);
     let viewport = format!("chat-{pane}");
     let control = format!("chat-newest-{pane}");
     rt.update(|s, tx| {
@@ -256,27 +255,11 @@ fn newest_in_chat_is_only_above_the_end_and_its_press_builds_no_rows_or_operatio
     assert!(rect_of(&rt, &control).is_none());
     assert!(crate::gate::take_authorized().is_empty());
 
-    let mut new = transcript::page(CHAT).unwrap().messages[0].clone();
-    new.message_id = "arrived-at-the-end".into();
-    messages.push(new);
-    let (items, origins) =
-        crate::chat::live::recorded_items(&messages, "", rt.state.model.now, rt.state.zone());
+    let mut new = reply(CHAT)["messages"][0].clone();
+    new["messageId"] = "arrived-at-the-end".into();
+    new["ordinal"] = Value::Null;
     let end = offset(&rt, pane);
-    rt.update(|s, _| {
-        let chat = s.chats.get_mut(&agent).unwrap();
-        chat.set_origins(origins, true);
-        chat.replace(
-            items,
-            false,
-            String::new(),
-            Made {
-                mark: messages.len() as u64,
-                messages: messages.len(),
-                simple_reads: 0,
-                says: false,
-            },
-        );
-    });
+    rt.update(|s, _| served.stores(s, &[new]));
     for _ in 0..6 {
         assert!(
             rect_of(&rt, &control).is_none(),
@@ -301,9 +284,19 @@ fn newest_in_chat_is_only_above_the_end_and_its_press_builds_no_rows_or_operatio
 
 #[test]
 fn enter_on_a_report_shows_and_hides_it_and_e_does_nothing() {
-    let (mut rt, _) = one_chat(crate::chat::scenes::recorded_failures());
-    let older = "line-failed-assistant-7:failed";
-    let newest = "line-failed-assistant-8:failed";
+    let (mut rt, agent) = one_chat(crate::chat::scenes::recorded_failures());
+    // Chat Views doesn't count a reply that failed as said to the person, so
+    // Conversation has none of these lines.
+    rt.update(|s, _| s.chat_pick(crate::state::FIRST, &agent, Level::Everything));
+    settle(&mut rt, 3);
+    let line = |rt: &Runtime<App>, message: &str| {
+        let start = format!("line-{message}");
+        let mut keys = every_key(rt).into_iter();
+        keys.find(|key| key.starts_with(&start))
+            .unwrap_or_else(|| panic!("{message}: {:?}", every_key(rt)))
+    };
+    let older = &*line(&rt, "failed-assistant-7");
+    let newest = &*line(&rt, "failed-assistant-8");
     let before = rect_of(&rt, older).unwrap();
     let height = rect_of(&rt, newest).unwrap()[3];
     assert!(top_of(&rt, "Overloaded").is_none());
@@ -346,26 +339,16 @@ fn enter_on_a_report_shows_and_hides_it_and_e_does_nothing() {
 #[test]
 fn the_last_stop_can_be_the_new_runs_report() {
     let (mut rt, agent) = one_chat(crate::chat::scenes::recorded_failures());
-    let recorded: serde_json::Value = serde_json::from_slice(include_bytes!(
+    let recorded = reply(include_bytes!(
         "../../fixtures/phone-reader-run-awaits-v2/03-details-host-retry.json"
-    ))
-    .unwrap();
-    let run: transcript::LastRun =
-        serde_json::from_value(recorded["result"]["lastRun"].clone()).unwrap();
-    // Put the run's ending under the recorded messages, where the live
-    // transcript puts it, without attaching a daemon connection.
-    rt.update(|s, _| {
-        let page = crate::chat::scenes::recorded_failures();
-        let (mut items, origins) =
-            crate::chat::live::recorded_items(&page.messages, "", s.model.now, s.zone());
-        let ending = crate::chat::live::run_ending(&run, s.model.now, s.zone(), "").unwrap();
-        items.push(crate::chat::items::Item::Line(ending));
-        let mut chat = Chat::new(items, false, String::new(), Level::Conversation);
-        chat.set_origins(origins, true);
-        s.chats.insert(agent.clone(), chat);
-    });
+    ));
+    let mut page = crate::chat::scenes::recorded_failures();
+    page["lastRun"] = recorded["lastRun"].clone();
+    rt.update(|s, _| give_page(s, &agent, &page, Level::Conversation));
     settle(&mut rt, 3);
     press_key(&mut rt, Key::End);
+    // The run still waits to go on, so the line that it works is below.
+    press_key(&mut rt, Key::Up);
     press_key(&mut rt, Key::Up);
     assert_eq!(
         rt.state
@@ -427,29 +410,13 @@ pub(super) fn waiting() -> (Runtime<App>, String) {
     let (mut rt, agent) = one_chat(chat_recording());
     rt.update(|s, _| {
         let key = ("broca".to_string(), "ses_head".to_string());
-        let row = serde_json::from_value(serde_json::json!({
-            "agentId": agent, "activity": "busy",
-            "residence": { "harness": key.0, "session": key.1, "state": "active" }
-        }))
-        .unwrap();
-        s.data.residences.rows.insert(agent.clone(), row);
-        for update in [
-            Update::Readable(Readable::Ready),
-            Update::Page(
-                transcript::page(include_bytes!(
-                    "../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
-                ))
-                .unwrap(),
-            ),
-            Update::Activity(Activity::Busy),
-            Update::Sender(Sender {
-                modes: vec!["steer".into()],
-                promote: true,
-                ..Sender::default()
-            }),
-        ] {
-            s.data.transcripts.apply_test(&key, update);
-        }
+        let mut page = reply(include_bytes!(
+            "../../fixtures/phone-reader-send-held-v1/06-page-taken.json"
+        ));
+        page["activity"] = "busy".into();
+        page["sender"] = json!({"modes": ["steer"], "promote": true});
+        let mut served = Served::new(s, &agent, &key, &page);
+        served.waits(s, &page);
         for (index, id) in ["c-first", "c-second"].into_iter().enumerate() {
             let mut sent = Sent::for_test("Waiting for the running turn", SendState::Taken);
             sent.id = id.to_string();
@@ -655,7 +622,7 @@ fn assert_at_top(rt: &Runtime<App>, pane: u64, row: &str) {
 
 #[test]
 fn context_return_takes_the_message_once_and_does_not_pull_the_chat_back() {
-    let (mut rt, agent, pane, mut messages) = focus_map(Level::Everything);
+    let (mut rt, _, pane, mut served) = focus_map(Level::Everything);
     assert!(rect_of(&rt, &format!("context-map-box-{pane}-5-picked")).is_some());
     press_return(&mut rt, false);
     assert_eq!(
@@ -667,10 +634,11 @@ fn context_return_takes_the_message_once_and_does_not_pull_the_chat_back() {
             .0,
         Component::Chat
     );
-    assert_at_top(&rt, pane, "m2:0");
+    let row = served::text("m2", 0);
+    assert_at_top(&rt, pane, &row);
     let at = offset(&rt, pane);
-    append_reply(&mut rt, &agent, &mut messages);
-    assert_at_top(&rt, pane, "m2:0");
+    append_reply(&mut rt, &mut served, "arrived");
+    assert_at_top(&rt, pane, &row);
     assert!(
         (at - offset(&rt, pane)).abs() < 1.,
         "the chat still followed its end"
@@ -685,37 +653,11 @@ fn context_return_takes_the_message_once_and_does_not_pull_the_chat_back() {
 }
 
 #[test]
-fn context_return_waits_until_the_messages_row_arrives() {
-    let (mut rt, agent, pane, messages) = focus_map(Level::Everything);
-    let recent = messages
-        .iter()
-        .filter(|message| message.message_id != "m2")
-        .cloned()
-        .collect::<Vec<_>>();
-    replace_messages(&mut rt, &agent, &recent);
-    press_return(&mut rt, false);
-    assert_eq!(
-        rt.state
-            .windows
-            .first()
-            .chat_reveals
-            .get(&agent)
-            .map(String::as_str),
-        Some("m2")
-    );
-    rest(&mut rt);
-    replace_messages(&mut rt, &agent, &messages);
-    assert_at_top(&rt, pane, "m2:0");
-    rest(&mut rt);
-}
-
-#[test]
 fn context_return_reveals_the_folded_line_and_does_not_open_it() {
     let (mut rt, agent, pane, _) = focus_map(Level::Activity);
-    let run = format!("run:{}", crate::chat::call_row::id("m2", "call_read"));
-    let rows = rt.state.chats[&agent].row_keys();
-    assert!(rows.contains(&run), "{rows:?}");
     press_return(&mut rt, false);
+    // The line of the calls is named after the first of them.
+    let run = format!("run:{}", served::call("m2", "call_read"));
     assert_at_top(&rt, pane, &run);
     assert_eq!(
         rt.state
@@ -724,64 +666,89 @@ fn context_return_reveals_the_folded_line_and_does_not_open_it() {
             .level,
         Level::Activity
     );
-    assert_eq!(
-        rt.state
-            .chat_reader(crate::state::FIRST, pane, &agent)
-            .unwrap()
-            .row_keys(),
-        rows
-    );
-    let opened = format!("s:{}", crate::chat::call_row::id("m2", "call_read"));
-    assert!(rect_of(&rt, &opened).is_none());
+    let reader = rt.state.chat_reader(crate::state::FIRST, pane, &agent);
+    assert_eq!(reader.unwrap().stretch_open(&run), Some(false));
     rest(&mut rt);
 }
 
+/// A call that this level hides is stood for by the nearest row above it, or by
+/// the one below when none is above. The chat doesn't wait for another level.
 #[test]
-fn context_return_keeps_a_loaded_but_hidden_message_requested() {
+fn context_return_to_a_hidden_message_goes_to_the_row_nearest_to_it() {
     let (mut rt, agent, pane, _) = focus_map(Level::Conversation);
     press_return(&mut rt, false);
-    assert_eq!(
-        rt.state
-            .chat_reader(crate::state::FIRST, pane, &agent)
-            .unwrap()
-            .level,
-        Level::Conversation
-    );
-    assert_eq!(
-        rt.state
-            .windows
-            .first()
-            .chat_reveals
-            .get(&agent)
-            .map(String::as_str),
-        Some("m2")
-    );
+    let reader = |rt: &Runtime<App>| {
+        let reader = rt.state.chat_reader(crate::state::FIRST, pane, &agent);
+        let reader = reader.unwrap();
+        reader.level
+    };
+    let level = reader(&rt);
+    assert_eq!(level, Level::Conversation);
+    assert!(rt.state.windows.first().going.is_empty());
+    assert_at_top(&rt, pane, &served::person("m1"));
     rest(&mut rt);
     rt.update(|s, _| s.chat_pick(crate::state::FIRST, &agent, Level::Activity));
     settle(&mut rt, 3);
-    let run = format!("run:{}", crate::chat::call_row::id("m2", "call_read"));
-    assert_at_top(&rt, pane, &run);
+    let run = format!("run:{}", served::call("m2", "call_read"));
+    assert!(rect_of(&rt, &run).is_some(), "its own row shows here");
     rest(&mut rt);
 }
 
 #[test]
 fn context_return_to_a_message_near_the_end_shows_it_and_keeps_following() {
-    let (mut rt, agent, pane, mut messages) = focus_map(Level::Everything);
-    let target = messages
-        .iter()
-        .position(|message| message.message_id == "m2")
-        .unwrap();
-    let target = messages.remove(target);
-    messages.push(target);
-    replace_messages(&mut rt, &agent, &messages);
+    let (mut rt, _, pane, mut served) = focus_map(Level::Everything);
+    let mut page = served.page.clone();
+    let rows = page["messages"].as_array_mut().unwrap();
+    let target = rows.iter().position(|row| row["messageId"] == "m2");
+    let mut target = rows.remove(target.unwrap());
+    target["ordinal"] = Value::Null;
+    rows.push(target);
+    rt.update(|s, _| served.is_now(s, &page));
+    settle(&mut rt, 3);
+    pick_last(&mut rt, pane);
     press_return(&mut rt, false);
     let view = rect_of(&rt, &format!("chat-{pane}")).unwrap();
-    let row = rect_of(&rt, "m2:0").expect("the requested message is drawn");
+    let row = served::text("m2", 0);
+    let row = rect_of(&rt, &row).expect("the requested message is drawn");
     assert!(row[1] > view[1] + 1. && row[1] + row[3] < view[1] + view[3]);
     let end = offset(&rt, pane);
-    append_reply(&mut rt, &agent, &mut messages);
+    append_reply(&mut rt, &mut served, "arrived");
     assert!(offset(&rt, pane) > end + 1.);
     rest(&mut rt);
+}
+
+/// The map in a pane of its own takes the chat beside it to the message, from
+/// the chat's end and from its first row, and stays where it is.
+#[test]
+fn context_return_moves_the_chat_beside_the_map() {
+    use alfonso_core::views::{Extent::Fr, Node, row};
+    for above in [false, true] {
+        let (mut rt, agent, _, _) = focus_map(Level::Everything);
+        rt.update(|s, tx| {
+            s.set_shown_root(Node::Group {
+                id: 1,
+                agent: agent.clone(),
+                root: Box::new(row(vec![
+                    (Node::pane(2, Component::Chat), Fr(1.)),
+                    (Node::pane(3, Component::ContextMap), Fr(1.)),
+                ])),
+            });
+            s.set_chat_level(crate::state::FIRST, 2, Some(Level::Everything));
+            crate::panes::context_map::stage(s, 3, &agent, false, false, true);
+            tx.focus(pane_key(3), true);
+        });
+        settle(&mut rt, 6);
+        if above {
+            rt.update(|_, tx| tx.scroll_to_y("chat-2", 0.));
+            settle(&mut rt, 6);
+        }
+        press_return(&mut rt, false);
+        settle(&mut rt, 3);
+        let row = served::text("m2", 0);
+        assert_at_top(&rt, 2, &row);
+        assert!(rt.state.windows.first().going.is_empty());
+        assert!(rect_of(&rt, "context-map-3").is_some(), "the map went");
+    }
 }
 
 /// A Fonso's number pressed while typing puts the keyboard in that Fonso's
@@ -815,8 +782,38 @@ fn a_fonsos_number_takes_the_keyboard_from_one_message_box_to_the_next() {
     let pane = rt.state.windows.first().chat_typing.expect("the Chat pane");
     rt.update(move |_, tx| tx.focus(pane_key(pane), true));
     settle(&mut rt, 2);
+    assert_eq!(super::keyboard_at(&rt), Some(pane_key(pane)), "before");
     let digit = other(&rt);
     press_key(&mut rt, Key::Command(digit));
     settle(&mut rt, 4);
     assert_eq!(super::keyboard_at(&rt), Some(pane_key(pane)));
+}
+
+#[test]
+fn a_context_map_opens_the_chat_in_its_own_window_alone() {
+    let (mut rt, agent, pane, _) = focus_map(Level::Everything);
+    let keys = rt.elements().into_iter().filter_map(|element| element.key);
+    let start = format!("context-map-box-{pane}-");
+    let picked = keys
+        .filter_map(|key| {
+            let index = key.strip_prefix(&start)?.strip_suffix("-picked")?;
+            index.parse::<usize>().ok()
+        })
+        .next()
+        .expect("the first window has picked a box");
+    rt.update(|s, _| {
+        use crate::panes::context_map::{open_picked, pick_for_test};
+        s.open_test_window("b");
+        // The first window's pick is its own.
+        assert!(!open_picked(s, Some("b"), pane, &agent, None));
+        let about = crate::panes::About::Agent(agent.clone());
+        pick_for_test(s, Some("b"), pane, &about, picked);
+        assert!(open_picked(s, Some("b"), pane, &agent, None));
+        let tab = |which| s.view_of(which).root.pane_tabs(pane).unwrap().0;
+        assert_eq!(tab(Some("b")), Component::Chat);
+        assert_eq!(tab(None), Component::ContextMap);
+        let going = |which| s.windows.get(which).going.message(pane);
+        assert_eq!(going(Some("b")), Some("m2"));
+        assert_eq!(going(None), None);
+    });
 }

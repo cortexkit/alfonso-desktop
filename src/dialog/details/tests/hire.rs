@@ -76,7 +76,8 @@ fn a_hires_details_show_whom_it_reports_to_and_a_workspace_heads_none() {
         rect_of(&rt, PERSONA).is_some(),
         "its persona can be changed"
     );
-    assert!(text(&rt, "Built in"));
+    let source = rules::window::persona_line(Some("@cortexkit/persona-swe-head 42.0.0"));
+    assert!(text(&rt, &source), "{source}");
 }
 
 #[test]

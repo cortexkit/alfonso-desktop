@@ -51,10 +51,10 @@ fn with_stored_reply(chat: &ChatKey, stored: &Message, key: &str) -> String {
 
 #[test]
 fn every_recorded_call_reopens_by_its_own_message() {
-    let page = transcript::page(&mc_recording("01-page")).unwrap();
+    let page = transcript::page_messages(&mc_recording("01-page"));
     let chat = ("broca".into(), "alfonso:head".into());
     let mut seen = std::collections::BTreeSet::new();
-    for msg in &page.messages {
+    for msg in &page {
         for part in &msg.parts {
             let Part::Tool {
                 call_key: Some(key),
@@ -81,10 +81,9 @@ fn every_recorded_call_reopens_by_its_own_message() {
 /// Serve only the selected call, with the search call as its neighbour.
 /// A read for the wrong message must not be satisfied by these replies.
 fn recorded_page(call: &str) -> Runtime<App> {
-    let page = transcript::page(&mc_recording("01-page")).unwrap();
+    let page = transcript::page_messages(&mc_recording("01-page"));
     let pick = |name: &str| {
-        page.messages
-            .iter()
+        page.iter()
             .find(|msg| {
                 msg.parts
                     .iter()
@@ -107,15 +106,11 @@ fn recorded_page(call: &str) -> Runtime<App> {
     };
     let exact = mc_recording(&format!("07-call-{call}"));
     let mut views = json_of(&mc_recording("02-views"));
-    let mut records = json_of(&mc_recording("03-records"));
+    let recorded = json_of(&mc_recording("03-records"))["result"]["calls"][call].clone();
     views["result"]["views"]
         .as_object_mut()
         .unwrap()
         .retain(|p, _| *p == pin);
-    records["result"]["calls"]
-        .as_object_mut()
-        .unwrap()
-        .retain(|c, _| c == call);
     let digest = views["result"]["views"][&pin]["page"]
         .as_str()
         .unwrap()
@@ -125,7 +120,11 @@ fn recorded_page(call: &str) -> Runtime<App> {
     let detail = mc_recording(&format!("04-detail-{call}"));
     let mut rt = crate::screen_tests::window_of((1280., 800.));
     let mut chat = None;
-    rt.update(|s, _| chat = Some(hold_messages(s, [first, pick("ctx_search-0-green")])));
+    rt.update(|s, _| {
+        let held = hold_messages(s, [first, pick("ctx_search-0-green")]);
+        s.data.record_call(&held, call, recorded);
+        chat = Some(held);
+    });
     let chat = chat.unwrap();
     settle(&mut rt, 2);
     open(&mut rt, &chat, &id);
@@ -145,9 +144,6 @@ fn recorded_page(call: &str) -> Runtime<App> {
                                 serde_json::to_vec(&views).unwrap()
                             }
                             Read::Template(sha) if *sha == digest => template.clone(),
-                            Read::Records(key, names) if *key == chat && *names == [call] => {
-                                serde_json::to_vec(&records).unwrap()
-                            }
                             Read::Detail(key, name) if *key == chat && name == call => {
                                 detail.clone()
                             }

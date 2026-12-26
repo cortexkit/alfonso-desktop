@@ -78,6 +78,10 @@ const CLOSED: &str = "This proposal is closed.";
 const WAITING: &str = "Waiting for the answer…";
 const UNCONFIRMED: &str =
     "The hire hasn't been confirmed. Check the list of Fonsos before trying again.";
+/// Said instead of [`UNCONFIRMED`] after a decline, and after either answer to
+/// a proposed retirement: neither is a hire.
+const ANSWER_UNCONFIRMED: &str =
+    "Your answer hasn't been confirmed. Check the list of Fonsos before trying again.";
 const READING: &str = alfonso_core::panes::room::READING;
 /// What a paired proposal's card and its changed form call the computer that
 /// filed the proposal while the computer list gives no name for it.
@@ -148,6 +152,15 @@ impl Review {
         None
     }
 
+    /// Whether `other` reviewed the same proposal, unchanged, in whichever
+    /// opening and over whichever connection.
+    fn same_proposal(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.decision == other.decision
+            && self.asker == other.asker
+            && self.agent == other.agent
+    }
+
     fn draft_key(&self, row: &Pending) -> String {
         let mut parts = serde_json::json!([
             self.key.issuer,
@@ -189,9 +202,24 @@ impl Dispatched {
     fn words(&self) -> &'static str {
         match self.flight {
             Flight::Sending => WAITING,
-            Flight::Unconfirmed => UNCONFIRMED,
+            Flight::Unconfirmed if self.hires() => UNCONFIRMED,
+            Flight::Unconfirmed => ANSWER_UNCONFIRMED,
             Flight::Settled => CLOSED,
         }
+    }
+
+    fn hires(&self) -> bool {
+        let decision = alfonso_core::wire::hire::decision(self.review.decision.hire_decision());
+        !matches!(decision, Some(Decision::Retire { .. })) && self.answer() != Some(Answer::Decline)
+    }
+
+    /// The answer a card gave; none for a hire the person changed first,
+    /// which goes as a hire of its own.
+    fn answer(&self) -> Option<Answer> {
+        let given = self.request.params()["answer"].as_str()?;
+        [Answer::Approve, Answer::Decline]
+            .into_iter()
+            .find(|answer| answer.label() == given)
     }
 
     fn retries(&self, review: &Review, request: &Request) -> bool {
@@ -204,6 +232,29 @@ impl Operations {
         self.sent
             .get(&review.key)
             .is_none_or(|sent| sent.retries(review, request))
+    }
+
+    /// Hands the unconfirmed answer kept for the proposal of `review` on to
+    /// that review's opening, which alone may send it again from then on. None
+    /// while the answer is on its way or once it is settled, for a proposal
+    /// that changed since, and for a hire the person had changed: the card
+    /// doesn't show what such a hire asks for.
+    fn hand_on(&mut self, review: &Review) -> Option<(Answer, Request)> {
+        if !self.hands_on(review) {
+            return None;
+        }
+        let sent = self.sent.get_mut(&review.key)?;
+        let answer = sent.answer()?;
+        sent.review = review.clone();
+        Some((answer, sent.request.clone()))
+    }
+
+    fn hands_on(&self, review: &Review) -> bool {
+        self.sent.get(&review.key).is_some_and(|sent| {
+            sent.flight == Flight::Unconfirmed
+                && sent.review.same_proposal(review)
+                && sent.answer().is_some()
+        })
     }
 
     pub(crate) fn start(&mut self, review: Review, request: Request) {
@@ -232,11 +283,14 @@ impl Operations {
         let Some(id) = request.params()["proposal"].as_str() else {
             return false;
         };
+        // A hire that failed at a step can still start: Prefrontal carries it
+        // on by itself, with no second answer.
+        let started = matches!(result, Ok(alfonso_core::wire::hire::Hired::Started { .. }));
         let Some((key, sent)) = self.sent.iter_mut().find(|(key, sent)| {
             key.id == id
                 && sent.review.opening == opening
                 && sent.request == *request
-                && sent.flight == Flight::Sending
+                && (sent.flight == Flight::Sending || started && sent.flight == Flight::Unconfirmed)
         }) else {
             return false;
         };
@@ -280,7 +334,9 @@ impl Operations {
         true
     }
 
-    fn listed_on(&self, at: &WritePlace) -> bool {
+    /// Whether the full list of the computer at `at` was read over that very
+    /// connection.
+    pub(crate) fn listed_on(&self, at: &WritePlace) -> bool {
         match at {
             WritePlace::Here => true,
             WritePlace::Waiting(_) => false,
@@ -356,8 +412,16 @@ pub(crate) struct State {
     reply_key: Option<String>,
     /// A read-only second card cannot take over when the answering card closes.
     observer: bool,
+    /// The card opened while an answer from an earlier opening was kept. It
+    /// sends nothing until it takes that answer over ([`take_over`]).
+    waits: bool,
     /// An opening that went stale can't become writable again.
     stale: Option<&'static str>,
+    /// Why the old issuing computer can no longer take this decision.
+    moved: Option<String>,
+    /// The issuing computer didn't find the proposal. The agent that sent it
+    /// may now live on another computer.
+    looking_for_issuer: bool,
     /// The name the computer list last gave the paired computer that filed
     /// the proposal, so the card still names it once the list no longer does.
     computer: Option<String>,
@@ -491,12 +555,16 @@ impl State {
         if let Some(review) = &self.review
             && let Some(fingerprint) = &review.key.issuer
         {
-            self.computer = s.data.paired_computer_name(fingerprint).map(str::to_owned);
+            self.computer = s.data.computer_label(fingerprint).map(str::to_owned);
         }
     }
 
     pub(super) fn read_only(&mut self) {
         self.observer = true;
+    }
+
+    pub(super) fn wait_for_kept(&mut self) {
+        self.waits = true;
     }
 }
 
@@ -531,6 +599,36 @@ pub(super) fn guarded(s: &App, key: &AskKey) -> bool {
     Shown::peek(&s.data.proposal_operations)
         .sent
         .contains_key(key)
+}
+
+/// Has the card in the window `which`, opened while an answer from an earlier
+/// opening was kept, take that answer over: once nothing came back for it,
+/// and while the proposal's computer lists the proposal as the card shows it.
+/// The card then offers Try again, as the one that sent the answer did.
+fn take_over(s: &mut App, which: WindowId) -> bool {
+    let Some(review) = opened(s, which)
+        .map(|opened| &opened.proposal)
+        .filter(|state| state.waits && !state.observer)
+        .filter(|state| state.stale.is_none() && state.moved.is_none())
+        .and_then(|state| state.review.as_ref())
+        .filter(|review| review.stale(&s.data, &rules::Stage::Open).is_none())
+        .cloned()
+    else {
+        return false;
+    };
+    // Looked at first, since handing it on writes.
+    if !Shown::peek(&s.data.proposal_operations).hands_on(&review) {
+        return false;
+    }
+    let Some((answer, request)) = s.data.proposal_operations.hand_on(&review) else {
+        return false;
+    };
+    if let Some(opened) = opened_mut(s, which) {
+        opened.proposal.waits = false;
+        opened.proposal.card.resume(answer, request);
+        opened.proposal.control_revision += 1;
+    }
+    true
 }
 
 pub(crate) fn proposal_opening(opened: &Opened) -> Option<&str> {
@@ -576,6 +674,9 @@ fn current(s: &App, which: impl Which) -> Option<&Opened> {
 
 pub(super) fn blocked(s: &App, opened: &Opened) -> Option<&'static str> {
     let state = &opened.proposal;
+    if state.moved.is_some() {
+        return Some(rules::AFTER_MOVE);
+    }
     let sent = opened
         .issuer_key
         .as_ref()
@@ -613,7 +714,7 @@ pub(crate) fn paired_subtitle(computer: Option<&str>, rest: &str) -> String {
 /// computer list gives now, else the last one it gave while the card was open.
 fn card_computer<'a>(s: &'a App, opened: &'a Opened, fingerprint: &str) -> Option<&'a str> {
     s.data
-        .paired_computer_name(fingerprint)
+        .computer_label(fingerprint)
         .or(opened.proposal.computer.as_deref())
 }
 
@@ -626,7 +727,7 @@ fn remember_computers(s: &mut App, which: WindowId) -> bool {
             return None;
         };
         let fingerprint = opened.issuer_key.as_ref()?.issuer.as_deref()?;
-        let name = s.data.paired_computer_name(fingerprint)?;
+        let name = s.data.computer_label(fingerprint)?;
         (opened.is_proposal() && opened.proposal.computer.as_deref() != Some(name))
             .then(|| name.to_owned())
     };
@@ -1098,9 +1199,11 @@ pub(crate) fn proposal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn poll_paired(s: &mut App, which: WindowId) -> bool {
-    let Some(opened) = current(s, which)
-        .filter(|opened| opened.proposal.card.open() && opened.proposal.paired_reads.is_none())
-    else {
+    let Some(opened) = current(s, which).filter(|opened| {
+        // A card that took a kept answer over shows its proposal as well.
+        let card = &opened.proposal.card;
+        (card.open() || card.retry().is_some()) && opened.proposal.paired_reads.is_none()
+    }) else {
         return false;
     };
     let Decision::Hire(proposed) = decision(opened) else {
@@ -1137,6 +1240,7 @@ fn poll_paired(s: &mut App, which: WindowId) -> bool {
 /// Reads optional facts for a paired hire card once. Reads an approved
 /// proposal's outcome separately while Prefrontal is carrying it out.
 pub(crate) fn proposal_poll(s: &mut App, which: WindowId) -> bool {
+    let located = locate_issuer(s, which);
     let stale = |dialog: &Dialog| match dialog {
         Dialog::Ask(opened) if opened.proposal.stale.is_none() => {
             let state = &opened.proposal;
@@ -1155,8 +1259,8 @@ pub(crate) fn proposal_poll(s: &mut App, which: WindowId) -> bool {
         .enumerate()
         .filter_map(|(i, (dialog, _))| Some((i, stale(dialog)?)))
         .collect();
-    let changed = top.is_some() || !covered.is_empty();
-    if changed {
+    let stale_changed = top.is_some() || !covered.is_empty();
+    if stale_changed {
         let window = s.windows.get_mut(which);
         if let (Some(words), Some(Dialog::Ask(opened))) = (top, window.dialog.as_mut()) {
             opened.proposal.stale = Some(words);
@@ -1167,6 +1271,7 @@ pub(crate) fn proposal_poll(s: &mut App, which: WindowId) -> bool {
             }
         }
     }
+    let changed = take_over(s, which) || stale_changed || located;
     let changed = poll_paired(s, which) || changed;
     let changed = remember_computers(s, which) || changed;
     let fleet = crate::shown::Shown::version(&s.data.fleet);
@@ -1216,6 +1321,34 @@ pub(crate) fn proposal_poll(s: &mut App, which: WindowId) -> bool {
     true
 }
 
+/// A retired card still holds what it reviewed. Looking up its issuer
+/// explains where the proposal went, but cannot make the card writable.
+fn locate_issuer(s: &mut App, which: WindowId) -> bool {
+    use alfonso_core::wire::change_move::Refusal;
+    use alfonso_core::wire::review_moves::Home;
+
+    let Some(opened) = opened(s, which).filter(|opened| opened.proposal.looking_for_issuer) else {
+        return false;
+    };
+    let agent = &opened.taken.agent;
+    let from = opened
+        .proposal
+        .review
+        .as_ref()
+        .and_then(|review| review.at.place.computer());
+    let Some(Home::Computer(home)) = s.data.home_looked_up(agent) else {
+        return false;
+    };
+    let moved = (home.as_deref() != from).then(|| {
+        s.data
+            .change_move_words(agent, &Refusal::Moved { holder: None }, from)
+    });
+    let opened = opened_mut(s, which).expect("the proposal is still open");
+    opened.proposal.looking_for_issuer = false;
+    opened.proposal.moved = moved;
+    true
+}
+
 pub(crate) fn covered_sender(s: &App, opening: &str) -> Option<WindowId> {
     s.windows.ids().into_iter().find(|&which| {
         s.windows.get(which).covered_dialogs.iter().any(|(dialog, _)| {
@@ -1258,6 +1391,26 @@ pub(crate) fn proposal_answered(s: &mut App, which: WindowId, reply: Reply, tx: 
                     review.stale(&s.data, &opened.proposal.card.stage).is_none()
                 })
         });
+    let move_words = match (&reply.answer, card_opening) {
+        (Answered::Answered(_, Err(refused)), Some(opened)) => {
+            refused.move_refusal.as_deref().map(|refusal| {
+                let agent = &opened.taken.agent;
+                let from = opened
+                    .proposal
+                    .review
+                    .as_ref()
+                    .and_then(|review| review.at.place.computer());
+                (
+                    s.data.change_move_words(agent, refusal, from),
+                    matches!(
+                        refusal,
+                        alfonso_core::wire::change_move::Refusal::Moved { .. }
+                    ),
+                )
+            })
+        }
+        _ => None,
+    };
     let which_state = s.windows.get_mut(which);
     let dialog = match covered {
         Some(i) => &mut which_state.covered_dialogs[i].0,
@@ -1268,9 +1421,20 @@ pub(crate) fn proposal_answered(s: &mut App, which: WindowId, reply: Reply, tx: 
     };
     let card = &mut opened.proposal.card;
     match reply.answer {
-        Answered::Answered(request, result) => {
+        Answered::Answered(request, mut result) => {
+            let missing = result.as_ref().is_err_and(|refused| refused.missing);
+            if let (Some((words, _)), Err(refused)) = (&move_words, &mut result) {
+                refused.reason.clone_from(words);
+            }
             if !card.finish(&request, result) {
                 return false;
+            }
+            if let Some((words, true)) = move_words {
+                opened.proposal.moved = Some(words);
+                s.data.refresh_holder(&opened.taken.agent);
+            } else if missing && !opened.taken.agent.is_empty() {
+                opened.proposal.looking_for_issuer = true;
+                s.data.refresh_holder(&opened.taken.agent);
             }
             opened.proposal.control_revision += 1;
             let focus = if card.retry().is_some() {
@@ -1709,7 +1873,7 @@ fn picks_section(s: &App, opened: &Opened, sections: &[Section], active: bool) -
     let (note, ink) = if ready {
         (picks::READY, p.ink_3)
     } else {
-        (picks::WAITING, p.warn)
+        (picks::WAITING, p.page_warning)
     };
     drawn.push(
         words(note, 12., ink)
@@ -2100,9 +2264,24 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         ),
         Decision::Hire(_) => None,
     };
-    let line = status
-        .map(|words| (words.to_owned(), true))
-        .or_else(|| card.line(decision, &head))
+    let line = opened
+        .proposal
+        .moved
+        .as_ref()
+        .map(|words| (format!("{words} {}", rules::AFTER_MOVE), true))
+        .or_else(|| {
+            opened.proposal.looking_for_issuer.then(|| {
+                (
+                    alfonso_core::panes::change_move::cannot_read("question"),
+                    true,
+                )
+            })
+        })
+        .or_else(|| {
+            status
+                .map(|words| (words.to_owned(), true))
+                .or_else(|| card.line(decision, &head))
+        })
         .map(|(line, failed)| {
             words(line, 12., if failed { p.danger } else { p.ink_2 })
                 .key("proposal-line")
@@ -2112,8 +2291,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     // The field stays in sight, read only, while its decline is on its way
     // or waits for Try again, so the person sees the words that went.
     let reply = (opened.proposal.replying
-        && (card.open() || card.sending() || card.retry().is_some()))
-    .then(|| reply_field(s, opened, &head, active));
+        && (card.open()
+            || card.sending()
+            || card.retry().is_some()
+            || opened.proposal.moved.is_some()
+            || opened.proposal.looking_for_issuer))
+        .then(|| reply_field(s, opened, &head, active));
     let body = col()
         .w_full()
         .min_w(0.)
@@ -2423,16 +2606,18 @@ mod tests {
 
     #[test]
     fn paired_lines_name_the_filing_computer_and_never_its_fingerprint() {
-        use crate::source::reach::shown_computer_name;
-
         let rest = "Approval \u{b7} 2m ago";
+        let subtitle = |sent| {
+            let called = alfonso_core::computer_labels::Names::default().or_sent(SHED, sent);
+            paired_subtitle(called.as_ref().map(|called| called.label()), rest)
+        };
         assert_eq!(
-            paired_subtitle(shown_computer_name(Some("Workshop"), SHED), rest),
+            subtitle(Some("Workshop")),
             "Workshop \u{b7} Approval \u{b7} 2m ago"
         );
         for unnamed in [None, Some(""), Some("  "), Some(SHED), Some(" shed ")] {
             assert_eq!(
-                paired_subtitle(shown_computer_name(unnamed, SHED), rest),
+                subtitle(unnamed),
                 "Paired computer \u{b7} Approval \u{b7} 2m ago",
                 "{unnamed:?} is no name to show"
             );
@@ -3007,6 +3192,71 @@ mod tests {
         assert!(!data.proposal_operations.sent.contains_key(&review.key));
     }
 
+    /// The sentence about a lost answer speaks of a hire only where one was
+    /// asked for.
+    #[test]
+    fn an_unconfirmed_answer_is_called_a_hire_only_where_it_approved_one() {
+        let (mut data, at) = paired_data();
+        for (action, answer, words) in [
+            ("hire", Answer::Approve, UNCONFIRMED),
+            ("hire", Answer::Decline, ANSWER_UNCONFIRMED),
+            ("retire", Answer::Approve, ANSWER_UNCONFIRMED),
+            ("retire", Answer::Decline, ANSWER_UNCONFIRMED),
+        ] {
+            let mut row = pending(4);
+            if action == "hire" {
+                row.hire_decision = Some(std::sync::Arc::new(hire_decision()));
+            }
+            let state = freeze(&row, at.clone());
+            let (_, request) = state.card.request(&row.ask.id, answer, None, 20).unwrap();
+            let review = state.review.unwrap();
+            let operations = &mut *data.proposal_operations;
+            operations.start(review.clone(), request.clone());
+            let lost = Err(Refused {
+                maybe_sent: true,
+                ..Refused::new("The connection closed without an answer.")
+            });
+            assert!(operations.finish(&review.opening, &request, &lost));
+            let sent = &operations.sent[&review.key];
+            assert_eq!(sent.words(), words, "{answer:?} of a proposal to {action}");
+            operations.sent.clear();
+        }
+    }
+
+    /// The kept answer goes to a new opening of the same proposal alone, and
+    /// only once nothing can confirm the first sending any more.
+    #[test]
+    fn a_kept_answer_is_handed_on_only_unconfirmed_and_for_the_same_proposal() {
+        let (mut data, at) = paired_data();
+        let row = pending(4);
+        let first = freeze(&row, at.clone());
+        let again = freeze(&row, at.clone()).review.unwrap();
+        let changed = freeze(&pending(5), at).review.unwrap();
+        let (_, request) = first
+            .card
+            .request(&row.ask.id, Answer::Decline, None, 20)
+            .unwrap();
+        let first = first.review.unwrap();
+        let operations = &mut *data.proposal_operations;
+        operations.start(first.clone(), request.clone());
+        assert_eq!(operations.hand_on(&again), None, "still on its way");
+        let lost = Err(Refused {
+            maybe_sent: true,
+            ..Refused::new("The connection closed without an answer.")
+        });
+        assert!(operations.finish(&first.opening, &request, &lost));
+        assert_eq!(operations.hand_on(&changed), None, "another revision");
+        assert_eq!(
+            operations.hand_on(&again),
+            Some((Answer::Decline, request.clone()))
+        );
+        assert!(operations.may_send(&again, &request));
+        assert!(!operations.may_send(&first, &request));
+        operations.start(again.clone(), request.clone());
+        assert!(operations.finish(&again.opening, &request, &Ok(())));
+        assert_eq!(operations.hand_on(&first), None, "settled");
+    }
+
     #[test]
     fn busy_proposal_stays_with_its_window_but_another_issuer_can_open_the_same_id() {
         use crate::dialog::one_holder::{By, Held};
@@ -3068,7 +3318,11 @@ mod tests {
                     .card
                     .finish(&request, result)
             );
-            assert_eq!(blocked(s, opened(s, second).unwrap()), Some(UNCONFIRMED));
+            assert_eq!(
+                blocked(s, opened(s, second).unwrap()),
+                Some(ANSWER_UNCONFIRMED),
+                "a decline of a retirement speaks of no hire"
+            );
             s.close_dialog(second);
             assert!(super::super::open(s, By::Later(second), &id));
             assert!(

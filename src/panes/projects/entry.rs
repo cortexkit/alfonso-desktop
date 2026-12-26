@@ -14,9 +14,9 @@ use alfonso_core::wire::projects::Listing;
 
 use super::*;
 
-/// What the window says when the New menu can't open a form because one
-/// is open already, in this window or another. One form is open at a
-/// time, and opening another would throw away what was typed in it.
+/// What the window says when no form can open because one is open already,
+/// in this window or another. One form is open at a time, and opening another
+/// would throw away what was typed in it.
 pub(crate) const FORM_OPEN: &str = "Finish the open project or workspace form first.";
 
 /// The workspace page whose Add project button was pressed: the pane of
@@ -179,7 +179,7 @@ fn from_outside(s: &mut App, kind: FormKind, tx: &mut Tx) {
 
 /// Whether a form is open already, anywhere; the window `tx` runs in then
 /// says why no other opens, and the open one keeps what was typed in it.
-fn form_open(s: &mut App, tx: &mut Tx) -> bool {
+pub(super) fn form_open(s: &mut App, tx: &mut Tx) -> bool {
     if s.panes.projects.form.is_none() {
         return false;
     }

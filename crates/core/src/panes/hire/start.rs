@@ -505,6 +505,14 @@ impl Form {
         }
     }
 
+    /// The computer the form is on goes by `name` now. It is the same
+    /// computer, so what was read from it still holds.
+    pub fn rename_paired_computer(&mut self, name: &str) {
+        if let Some(paired) = &mut self.paired {
+            paired.computer = Some(name.to_owned());
+        }
+    }
+
     /// A disconnected or replaced binding cannot be restored for this form.
     pub fn lose_paired_binding(&mut self) -> bool {
         let Some(paired) = &mut self.paired else {
@@ -1767,7 +1775,7 @@ mod paired_tests {
     #[test]
     fn a_new_hire_there_is_the_recorded_one() {
         let samples: Value = serde_json::from_str(include_str!(
-            "../../../../../fixtures/hire-app-v1-1224-pretag/samples.json"
+            "../../../../../fixtures/hire-app-v1/samples.json"
         ))
         .unwrap();
         let recorded = &samples["hire-paired-desktop"];

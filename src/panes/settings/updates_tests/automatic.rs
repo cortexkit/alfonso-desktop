@@ -36,9 +36,14 @@ fn switch_in(name: &str) -> Option<Setting> {
     snapshot(name).automatic
 }
 
-/// The key of the switch drawn in `pane` for the token at `serial`.
+/// The key the switch in `pane` is drawn under for the token at `serial`.
 fn switch_key(pane: u64, serial: u64) -> String {
     format!("automatic-{pane}-{serial}")
+}
+
+/// The key of the switch itself in `pane`, whatever it is drawn for.
+fn own_key(pane: u64) -> String {
+    format!("automatic-{pane}")
 }
 
 fn facts(checked_at: Option<i64>) -> Updates {
@@ -55,10 +60,11 @@ fn facts(checked_at: Option<i64>) -> Updates {
 }
 
 /// The switch's place on the card, and that it follows the switch's own
-/// reads: offers going out of date take their reasons away but leave the
-/// switch, and only a read without a readable switch makes it unavailable.
+/// reads: offers that are read again leave the rows' reasons and the switch
+/// as they were, and only a read without a readable switch makes it
+/// unavailable.
 #[test]
-fn automatic_offer_and_switch_fit_together_and_a_stale_offer_loses_its_reason() {
+fn automatic_offer_and_switch_fit_together_and_an_offer_read_again_keeps_its_reason() {
     for (width, height) in SIZES {
         let (mut rt, _) = on_updates((width, height), facts);
         rt.update(|s, _| {
@@ -92,7 +98,7 @@ fn automatic_offer_and_switch_fit_together_and_a_stale_offer_loses_its_reason() 
         assert!(reason(&rt));
         rt.update(|s, _| stand_in_offers(s, |slot| slot.as_mut().unwrap().invalidate()));
         settle(&mut rt, 3);
-        assert!(!reason(&rt));
+        assert!(reason(&rt));
         assert!(rect_of(&rt, &switch_key(pane, 0)).is_some());
         rt.update(|s, _| stand_in_switch(s, None));
         settle(&mut rt, 3);
@@ -150,7 +156,7 @@ fn a_lost_answer_never_changes_the_setting_and_needs_a_fresh_read_and_press() {
         stand_in_switch(s, switch_in("terminal-automatic"));
     });
     let switch = switch_key(pane, 0);
-    enter(&mut rt, &switch);
+    enter(&mut rt, &own_key(pane));
     wait_for(&mut rt, |rt| {
         has(
             rt,
@@ -175,7 +181,7 @@ fn a_lost_answer_never_changes_the_setting_and_needs_a_fresh_read_and_press() {
         &rt,
         "Couldn’t tell if the change was saved. Refresh Updates to check."
     ));
-    enter(&mut rt, &switch);
+    enter(&mut rt, &own_key(pane));
     wait_for(&mut rt, |_| log.lock().unwrap().len() == 2);
     let writes = log.lock().unwrap();
     let key = |write: &Value| write["request_key"].as_str().unwrap().to_owned();
@@ -207,16 +213,16 @@ fn a_recorded_change_shows_saving_until_its_read_shows_the_new_value() {
         stand_in_offers(s, |slot| *slot = Some(reading("terminal-automatic", 1)));
         stand_in_switch(s, switch_in("terminal-automatic"));
     });
-    enter(&mut rt, &switch_key(pane, 0));
+    enter(&mut rt, &own_key(pane));
     wait_for(&mut rt, |rt| {
-        has(rt, "Saving…") && has(rt, "Waiting for confirmation.")
+        has(rt, "Saving…") && has(rt, "Waiting for you to verify it\u{2019}s you.")
     });
     // The answer has come back, yet the busy state stays until the read.
     settle(&mut rt, 3);
     assert!(!crate::source::catalog_reads::automatic::change_out(
         &rt.state
     ));
-    assert!(has(&rt, "Saving…") && has(&rt, "Waiting for confirmation."));
+    assert!(has(&rt, "Saving…") && has(&rt, "Waiting for you to verify it\u{2019}s you."));
     assert!(!has(&rt, "Unavailable"));
     assert!(rect_of(&rt, &switch_key(pane, 0)).is_none());
     assert!(rect_of(&rt, &switch_key(pane, 1)).is_none());
@@ -244,7 +250,7 @@ fn a_failed_read_after_an_unclear_answer_shows_the_setting_unavailable() {
         stand_in_offers(s, |slot| *slot = Some(reading("terminal-automatic", 1)));
         stand_in_switch(s, switch_in("terminal-automatic"));
     });
-    enter(&mut rt, &switch_key(pane, 0));
+    enter(&mut rt, &own_key(pane));
     let words = "This computer is still catching up. Refresh Updates to try again.";
     wait_for(&mut rt, |rt| has(rt, words));
     assert!(rect_of(&rt, &switch_key(pane, 0)).is_none());

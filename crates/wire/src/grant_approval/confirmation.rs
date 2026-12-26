@@ -13,15 +13,19 @@ pub struct ConfirmationFacts {
     automation: bool,
     row_count: usize,
     computers: Vec<String>,
+    /// The record names every computer of the person's, not `computers`.
+    every_computer: bool,
     signed_things: usize,
 }
 
-/// A fixed set of computers, either named in the confirmation or shown as
-/// a count with the full list still available in the review.
+/// The computers a confirmation names: a fixed set, either named in the
+/// confirmation or shown as a count with the full list still available in
+/// the review, or every one the person has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmationTargets<'a> {
     Names(&'a [String]),
     Count(usize),
+    Every,
 }
 
 impl ConfirmationFacts {
@@ -45,6 +49,7 @@ impl ConfirmationFacts {
             automation: false,
             row_count,
             computers,
+            every_computer: false,
             signed_things: permission.review().records().len(),
         };
         // The system limit applies to the whole summary, not just its title.
@@ -66,9 +71,43 @@ impl ConfirmationFacts {
             automation: true,
             row_count: keys + connections,
             computers: Vec::new(),
+            every_computer: false,
             signed_things: review.signed_things(),
         };
         fits(&facts.summary(), 200).then_some(facts)
+    }
+
+    /// The question the Permissions page's dialog asks as `title`, for
+    /// `computers`, or for every one the person has when none is given. The
+    /// title says all of it, so the summary counts nothing. A computer's name
+    /// too long for the question is cut: the dialog has it whole. None when
+    /// the question can't be put at all.
+    pub(crate) fn page(
+        title: &str,
+        row_count: usize,
+        computers: Option<Vec<String>>,
+        signed_things: usize,
+    ) -> Option<Self> {
+        let every_computer = computers.is_none();
+        let computers: Vec<String> = computers
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| match name.char_indices().nth(64) {
+                Some(_) => name.chars().take(63).chain(['\u{2026}']).collect(),
+                None => name,
+            })
+            .collect();
+        let named = every_computer
+            || (1..=64).contains(&computers.len()) && computers.iter().all(|name| fits(name, 64));
+        (named && fits(title, 200)).then(|| Self {
+            title: title.to_owned(),
+            covers: String::new(),
+            automation: false,
+            row_count,
+            computers,
+            every_computer,
+            signed_things,
+        })
     }
 
     /// Whether the question is an automation's. It then concerns the one
@@ -94,6 +133,9 @@ impl ConfirmationFacts {
     /// Use the same question and number of permissions as the review. The
     /// number of computers is separate and may be different.
     pub fn summary(&self) -> String {
+        if self.covers.is_empty() {
+            return self.title.clone();
+        }
         format!("{} ({})", self.title(), self.covers)
     }
 
@@ -104,6 +146,7 @@ impl ConfirmationFacts {
 
     pub fn targets(&self) -> ConfirmationTargets<'_> {
         match self.computers.len() {
+            _ if self.every_computer => ConfirmationTargets::Every,
             1..=6 => ConfirmationTargets::Names(&self.computers),
             count => ConfirmationTargets::Count(count),
         }

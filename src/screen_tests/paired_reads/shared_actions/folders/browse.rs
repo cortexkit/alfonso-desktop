@@ -149,7 +149,7 @@ fn picker_on_workshop_with(
     first: impl FnOnce(&Recorder),
     prepare: impl FnOnce(&Recorder),
 ) -> (Paired, Arc<Recorder>) {
-    let (w, workshop) = on_workshop_with(
+    let (mut w, workshop) = on_workshop_with(
         Some(offers),
         approval,
         |workshop| {
@@ -162,6 +162,7 @@ fn picker_on_workshop_with(
             w.rt.update(|s, _| s.data.agent_dialogs.held_details_replies = None);
         },
     );
+    turn_to(&mut w, None, Part::Folders);
     crate::gate::take_attempted();
     crate::gate::take_authorized();
     (w, workshop)
@@ -625,6 +626,7 @@ fn cover_with_reader(w: &mut Paired) {
             woke: None,
             reason: None,
             body: Body::Text(Words::whole("Reader in front")),
+            origin: Default::default(),
         };
         crate::dialog::words::open(s, page.into(), None, tx);
     });
@@ -944,6 +946,7 @@ fn a_second_window_polling_neither_reads_for_a_covered_picker_nor_strands_it() {
         *s.windows.get_mut(b).gate = Gate::settled(crate::gate::now(s));
     });
     open_in(&mut w, Some("b"));
+    turn_to(&mut w, Some("b"), Part::Folders);
     open_picker(&mut w);
     into_home(&mut w);
     third_asked_and_held(&mut w, &workshop);
@@ -1515,6 +1518,7 @@ fn two_windows_follow_their_own_pickers_and_one_add_holds_the_folder_for_both() 
         *s.windows.get_mut(b).gate = Gate::settled(crate::gate::now(s));
     });
     open_in(&mut w, Some("b"));
+    turn_to(&mut w, Some("b"), Part::Folders);
     let (a, b) = (window(&w, None), window(&w, Some("b")));
     open_picker(&mut w);
     until_both(&mut w, "b's Add folder… ready", |rt| {

@@ -325,11 +325,10 @@ fn a_turn_that_ends_reads_no_steps_again() {
         names
     };
     assert_eq!(names(&a), [BREAKDOWN, STEPS]);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/phone-reader-quick-session-v2/opencode2-03-watch-transcript-01.json");
-    let mut frame: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    frame["turnEnds"] = json!([frame["newTurns"][1]["messageId"]]);
-    a.frame("session.transcript_watch", &frame);
+    for state in ["busy", "idle"] {
+        a.tells(|list| list.stands(json!({"activity": {"state": state}})));
+        rig.frames(3);
+    }
     let mut after = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while after.is_empty() && std::time::Instant::now() < deadline {

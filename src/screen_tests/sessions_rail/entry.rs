@@ -450,14 +450,54 @@ fn back_by_escape_the_title_arrow_and_the_history_key_steps_out_to_the_same_page
     assert_eq!(form_of(&rig), second, "Escape");
     history_back(&mut rig.rt);
     assert_eq!(form_of(&rig), first, "the history key");
+    rig.rt.update(|s, _| {
+        use crate::source::quick_sessions::forms;
+        forms::words_mut(s, first).unwrap().insert("Hello");
+        forms::edited(s, first);
+    });
     click_key(&mut rig.rt, GO_BACK);
     assert_eq!(shown(&rig), None);
     assert!(has_panes(&rig), "the page again");
     assert!(tab_chosen(&rig.rt, &page));
     assert_eq!(page_and_history(&rig), before, "no step was taken");
     assert_eq!(arrow(&rig), arrow_before);
-    // Leaving the area keeps the forms the window opened.
+    // Leaving the area keeps the forms with words that the window opened.
     assert!(rig.host().engine().open_draft(first).is_some());
+    assert!(rig.host().engine().open_draft(second).is_none());
+}
+
+/// A quick session stands in front of the place the window showed: the rail
+/// marks none then, and the window goes by the session.
+#[test]
+fn a_quick_session_over_a_place_marks_no_place_and_names_the_window() {
+    let mut rig = ready((1280., 800.));
+    let marked = |rig: &Rig| {
+        let place = element(&rig.rt, "place-Rooms").expect("Rooms on the rail");
+        place.fill == rig.rt.state.palette.sheet
+    };
+    let title = |rig: &Rig| {
+        Shown::peek(&rig.rt.state.window_place)
+            .title(1)
+            .map(str::to_owned)
+    };
+    click_key(&mut rig.rt, "place-Rooms");
+    rig.until("Rooms marked", |rig| marked(rig));
+    assert_eq!(title(&rig).as_deref(), Some("Alfonso \u{2014} Rooms"));
+    click_key(&mut rig.rt, NEW_BUTTON);
+    click_key(&mut rig.rt, QUICK_LINE);
+    rig.settle();
+    form_of(&rig);
+    assert!(!marked(&rig));
+    assert_eq!(
+        title(&rig).as_deref(),
+        Some("Alfonso \u{2014} New quick session")
+    );
+    // A press on the place leaves the session for it.
+    click_key(&mut rig.rt, "place-Rooms");
+    rig.settle();
+    assert_eq!(shown(&rig), None);
+    rig.until("Rooms marked again", |rig| marked(rig));
+    assert_eq!(title(&rig).as_deref(), Some("Alfonso \u{2014} Rooms"));
 }
 
 #[test]
@@ -540,9 +580,13 @@ fn each_window_has_its_own_area_and_two_windows_share_one_watch_per_computer() {
     assert_eq!(rig.service().script.watches(), 1);
     assert_eq!(a.script.watches(), 1);
 
-    // The forms a window opened close with it, and only then.
-    rig.rt
-        .update(|s, _| crate::source::quick_sessions::area::leave(s, w2));
+    // A form with words that a window opened closes with it, and only then.
+    rig.rt.update(|s, _| {
+        use crate::source::quick_sessions::{area, forms};
+        forms::words_mut(s, opened).unwrap().insert("Hello");
+        forms::edited(s, opened);
+        area::leave(s, w2);
+    });
     assert!(rig.host().engine().open_draft(opened).is_some());
     rig.rt
         .update(|s, _| crate::placement::forget_window(s, Some("w2")));

@@ -404,6 +404,8 @@ pub fn added_row(id: &str, url: &str, state: Health) -> Connection {
         env_var: None,
         missing_scopes: Vec::new(),
         missing_access: Vec::new(),
+        ask_for_access: None,
+        needs_access: None,
         problem: None,
         state,
     }

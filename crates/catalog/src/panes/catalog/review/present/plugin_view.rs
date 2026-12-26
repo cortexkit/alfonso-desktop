@@ -387,7 +387,9 @@ fn side_lines(lines: &mut Vec<String>, prefix: &str, access: &ActionAccess, titl
     }
     lines.push(format!("{prefix}{}", words.join(" · ")));
     if access.email_send {
-        lines.push("Sends email. Requires Send once or a matching email rule.".into());
+        lines.push(
+            "Sends email. The Fonso asks on a card, unless you allowed the address before.".into(),
+        );
     }
     if access.unavailable {
         lines.push("Not available in this version.".into());

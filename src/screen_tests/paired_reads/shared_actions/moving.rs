@@ -213,7 +213,9 @@ fn start_to(w: &mut Paired, workshop: &Arc<Recorder>, tile: &str, hold: bool) {
     assert!(
         drawn(
             &w.rt,
-            &format!("Move {name} from Workshop to {tile}. Confirm on this computer.")
+            &format!(
+                "Move {name} from Workshop to {tile}. This computer asks you to verify it\u{2019}s you."
+            )
         ),
         "the confirmation names both computers"
     );
@@ -462,7 +464,7 @@ fn a_move_from_this_computer_stays_this_computers_after_the_handover() {
     settled(&mut w);
     open_in(&mut w, None);
     let here = Arc::clone(&w.here);
-    assert!(drawn(&w.rt, rules::MOVE));
+    assert!(shows(&w.rt, MOVE));
     crate::gate::take_authorized();
     press_on(&mut w, MOVE);
     w.until("this computer's list of computers", |rt| {
@@ -569,6 +571,7 @@ fn details_opened_after_a_move_from_here_handed_over_still_show_it() {
         // This computer's own place says the move leaves from here.
         s.data.places.by_agent.get_mut(agent).unwrap().moving = Some(alfonso_core::model::Moving {
             side: "source".into(),
+            peer: Some(WORKSHOP_BOX.into()),
             peer_name: Some("Workshop".into()),
         });
     });
@@ -820,7 +823,9 @@ fn another_computer_picked_while_a_start_waits_changes_nothing() {
     assert!(
         drawn(
             &w.rt,
-            &format!("Move {name} from Workshop to Desk. Confirm on this computer.")
+            &format!(
+                "Move {name} from Workshop to Desk. This computer asks you to verify it\u{2019}s you."
+            )
         ),
         "the pick stays on the computer confirmed"
     );

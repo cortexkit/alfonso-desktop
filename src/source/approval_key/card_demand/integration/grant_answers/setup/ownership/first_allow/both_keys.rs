@@ -66,6 +66,7 @@ impl Card {
         }
         let prompt = prompt(&mut w);
         let service = Service::install(&mut w, &runtime, vec![record.clone()]);
+        w.linked();
         let signer = match key {
             Key::System => fingerprint(&opener),
             _ => service.vault_keeps_key(key.vault()),
@@ -150,6 +151,7 @@ impl Card {
         if self.key.vault() {
             self.question = Some(self.service.holds(SIGN));
         }
+        crate::screen_tests::read_card(&mut self.w.rt);
         press(&mut self.w, ALLOW);
         let (prompt, service) = (&self.prompt, &self.service);
         self.w.until("the person asked", |_| {
@@ -359,6 +361,7 @@ fn connections_alone_are_allowed_whatever_key_there_is() {
     for key in [Key::System, Key::Vault, Key::Neither] {
         let mut c = Card::offered(key, &connection());
         c.w.rt.frame(1.);
+        crate::screen_tests::read_card(&mut c.w.rt);
         press(&mut c.w, ALLOW);
         closes(&mut c.w, "the accepted answer");
         assert_eq!(c.asked(), 0, "{key:?}: no signature");
@@ -381,7 +384,7 @@ fn a_computer_with_neither_key_says_so_and_offers_the_phone() {
         assert_eq!(
             note.as_deref(),
             Some(
-                "Warning: This computer can\u{2019}t confirm approvals here yet. Answer this on your phone."
+                "Warning: This computer can\u{2019}t ask you to verify it\u{2019}s you yet. Answer this on your phone."
             ),
             "{name}"
         );

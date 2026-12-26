@@ -36,7 +36,7 @@ use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
     BODY, BUDGETS_ACTION, BUDGETS_ACTION_COMPACT, BUDGETS_AMOUNT, BUDGETS_AMOUNT_COMPACT,
     BUDGETS_BODY, BUDGETS_COMPACT_MIN, BUDGETS_REGULAR_MIN, CONTROL_CHIP, HEADING, LABEL, META,
-    PAGE, RADIUS_CARD, RADIUS_PANEL, S2, S4, S6, S8, S10, S12, S16, S24, TEXT, TITLE, pill,
+    RADIUS_CARD, RADIUS_PANEL, S2, S4, S6, S8, S10, S12, S16, S24, TEXT, TITLE, pill,
 };
 use crate::ui::{avatar, icon};
 use crate::views::Component;
@@ -111,7 +111,7 @@ pub(super) fn heading_key(pane: u64, part: &str) -> String {
     format!("{}-head-{part}", list_key(pane))
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budgets_tests.rs"]
 mod tests;
 
@@ -161,9 +161,11 @@ pub(super) fn base(s: &App) -> Base<'_> {
 /// the accepted settings, at the model's clock.
 pub(crate) fn page(s: &App) -> Page {
     let viewer_zone = alfonso_core::analytics::spend::zone();
+    let called = s.data.machines();
     let budget = BudgetInputs {
         base: base(s),
         viewer_zone: &viewer_zone,
+        computers: &called,
     };
     crate::panes::settings::with_spending_inputs(s, |inputs| rules::budgets(inputs, &budget))
 }
@@ -394,10 +396,10 @@ fn header(reset: Option<String>, p: &Palette) -> El {
         .flex_wrap()
         .center_y()
         .gaps(S4, S12)
-        .pt(S12)
+        .pt(super::HEADER_TOP)
         .pb(S10)
         .child(
-            styled(alfonso_core::analytics::TITLE, PAGE, p.ink)
+            super::title(p)
                 .role("heading")
                 .min_w(0.)
                 .shrink()
@@ -1087,10 +1089,9 @@ fn cell(at: &Cell, label: &str, key: String, lay: Layout, p: &Palette) -> El {
     } else {
         match at.spent {
             Spent::Unavailable => styled("\u{2014}", BODY, p.page_note),
-            Spent::LimitOnly => match at.limit {
-                Some(limit) => styled(money::dollars(limit), TITLE, p.ink).nowrap(),
-                None => styled(rules::NO_LIMIT_FIELD, TEXT, p.ink_3).nowrap(),
-            },
+            // Quiet, as the limit beside an amount spent is: the strong
+            // figure in this column is always money spent.
+            Spent::LimitOnly => styled(at.words(), TEXT, p.ink_3).nowrap(),
             Spent::Cents(spent) => {
                 let of = match at.limit {
                     Some(limit) => format!("of {}", money::dollars(limit)),

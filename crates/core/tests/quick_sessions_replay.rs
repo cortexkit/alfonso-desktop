@@ -35,7 +35,7 @@ mod quick_sessions_replay {
     /// Row R: the session the recorded `session.open` of open-chat.json
     /// returned. It carries the attempt's owner, key and every compared field.
     fn row_r() -> Value {
-        recording("quick-sessions-v1.3", "open-chat.json")["reply"]["result"]["session"].clone()
+        recording("quick-sessions-v1.4", "open-chat.json")["reply"]["result"]["session"].clone()
     }
 
     fn text(value: &Value) -> &str {
@@ -71,6 +71,7 @@ mod quick_sessions_replay {
                 owner: key_of(row).owner,
                 models: Choices {
                     catalog_version: "example-catalog".into(),
+                    empty_reason: None,
                     runner_module: runner.clone(),
                     models: vec![Choice {
                         provider: model.provider.clone(),
@@ -215,7 +216,7 @@ mod quick_sessions_replay {
             sessions.connect(&input.owner, Generation::new(1));
             let (read, request) = sessions.request_personas(&input.owner).unwrap();
             assert_eq!(request.op(), Op::CoreSessionPersonas);
-            let choices = &recording("session-personas-v1", "read-default.json")["reply"];
+            let choices = &recording("session-personas-v1.3", "read-default.json")["reply"];
             assert_eq!(
                 sessions.personas_reply(&read, Ok(&body(choices))),
                 Some(ReadOutcome::Applied)

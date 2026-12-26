@@ -168,7 +168,7 @@ pub enum ViewChange {
     /// The person opened or shut the stretch whose line has this key.
     Opened { key: Arc<str>, open: bool },
     /// What the person did to the stretches with these keys no longer
-    /// counts: each stands again as the settings have it.
+    /// counts: the settings alone say whether each is open.
     Forgotten(Vec<Arc<str>>),
     /// Whether the Fonso works.
     Working(bool),
@@ -347,9 +347,9 @@ impl View {
         }
     }
 
-    /// Takes a change of the chat. `parts` is the chat after it, and always
-    /// the same one for a view. A view that missed a change makes all its
-    /// rows again.
+    /// Takes a change of the chat. `parts` is the chat after it. A view that
+    /// missed a change, or is given other parts than before, makes all its
+    /// rows again, and names those that differ.
     pub fn update(&mut self, parts: &Parts, touched: &Touched) -> ChangeSet {
         let mut pass = Pass::default();
         let next = self.seen == Some(touched.from) && touched.to == parts.revision();
@@ -423,6 +423,74 @@ impl View {
         }
         let row = stand.rows.binary_search_by_key(&at, |(at, _)| *at).ok()?;
         stand.rows.get(row).map(|(_, row)| row)
+    }
+
+    /// The names of the oldest and the newest entry ([`Part::entry`]) under
+    /// the row with this key. None for a row that belongs to no entry.
+    ///
+    /// Under the line of a shut fold are all that are folded there. What the
+    /// settings hide right above or below a row takes no room, so whoever sees
+    /// the row has come past it, and it counts as being under the row, too.
+    pub fn span<'a>(&self, parts: &'a Parts, key: &str) -> Option<(&'a str, &'a str)> {
+        // Its own first and last part, and the parts of the rows beside it.
+        let (first, last, above, below);
+        let line = self.stretch(parts, key);
+        if let Some((at, stand)) = line.filter(|(_, stand)| stand.line.is_some()) {
+            first = at;
+            above = self.end_before(at);
+            if stand.form == Form::UnderLine {
+                // Each thing under it has a row of its own.
+                last = at;
+                below = Bound::Included(at);
+            } else {
+                last = stand.members.last().map_or(at, |(at, _)| *at);
+                below = self.start_after(at);
+            }
+        } else {
+            let at = parts.get(key)?.at;
+            let (from, stand) = self.stands.range(..=at).next_back()?;
+            let row = stand.rows.binary_search_by_key(&at, |(at, _)| *at).ok()?;
+            (first, last) = (at, at);
+            above = match row.checked_sub(1).and_then(|row| stand.rows.get(row)) {
+                Some((above, _)) => Bound::Excluded(*above),
+                None if stand.line.is_some() => Bound::Included(at),
+                None => self.end_before(*from),
+            };
+            below = match stand.rows.get(row + 1) {
+                Some((below, _)) => Bound::Excluded(*below),
+                None => self.start_after(*from),
+            };
+        }
+        parts.at(first)?.entry.as_ref()?;
+        let named = |part: &'a Part| part.entry.as_deref();
+        let oldest = parts.within((above, Bound::Included(last)));
+        let newest = parts.within((Bound::Included(first), below)).rev();
+        Some((
+            oldest.filter_map(named).next()?,
+            newest.filter_map(named).next()?,
+        ))
+    }
+
+    /// Where the parts begin that come after the last row before the stand at
+    /// `at`.
+    fn end_before(&self, at: Order) -> Bound<Order> {
+        let before = self.row_before(at).and_then(|at| self.stands.get(&at));
+        let last = before.and_then(|stand| {
+            let row = stand.rows.last().map(|(at, _)| *at);
+            row.or_else(|| stand.members.last().map(|(at, _)| *at))
+        });
+        last.map_or(Bound::Unbounded, Bound::Excluded)
+    }
+
+    /// Where the parts end that come before the first row after the stand at
+    /// `at`.
+    fn start_after(&self, at: Order) -> Bound<Order> {
+        let mut after = self.stands.range((Bound::Excluded(at), Bound::Unbounded));
+        let first = after.find_map(|(at, stand)| match stand.line {
+            Some(_) => Some(*at),
+            None => stand.rows.first().map(|(at, _)| *at),
+        });
+        first.map_or(Bound::Unbounded, Bound::Excluded)
     }
 
     /// The calls that name a view in the stretch whose line has this key, so
@@ -836,6 +904,7 @@ impl View {
                 },
                 stretch: None,
                 show_standing: true,
+                stopped: false,
             });
         }
         let stretch = key.filter(|_| form == Form::UnderLine);
@@ -874,6 +943,7 @@ impl View {
                     what,
                     stretch: stretch.clone(),
                     show_standing: true,
+                    stopped: part.stopped,
                 },
             ));
         }
@@ -979,6 +1049,7 @@ impl View {
             what,
             stretch: None,
             show_standing: true,
+            stopped: false,
         };
         let now = self.working.then(|| {
             let room = beside_a_prompt(None, last.and_then(Row::item));

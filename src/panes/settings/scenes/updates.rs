@@ -34,6 +34,7 @@ pub(crate) const UPDATES_SCENES: &[crate::Scene] = &[
     }),
     ("settings-updates-current", |s| scene(s, current)),
     ("settings-updates-unavailable", |s| scene(s, unavailable)),
+    ("settings-updates-cut-off", |s| scene(s, cut_off)),
     ("settings-updates-long", |s| scene(s, long)),
     ("settings-updates-mixed", |s| scene(s, mixed)),
     ("settings-updates-partial", |s| scene(s, partial)),
@@ -249,6 +250,18 @@ pub(crate) fn unavailable(_: Option<i64>) -> Updates {
         checked_at: None,
         computer: Section::Unavailable,
         catalog: Section::Unavailable,
+    }
+}
+
+/// The computer lost its power in the middle of an update.
+pub(crate) fn cut_off(checked_at: Option<i64>) -> Updates {
+    Updates {
+        checked_at,
+        computer: Section::CutOff(
+            "The last update was cut off before it was finished. Start it again to finish it."
+                .into(),
+        ),
+        catalog: Section::Known(Vec::new()),
     }
 }
 

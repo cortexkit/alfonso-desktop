@@ -29,13 +29,12 @@ use std::time::Instant;
 
 use alfonso_core::panes::call_dialog::Tab;
 use alfonso_core::wire::call_options;
-use alfonso_core::wire::tool_display::LiveFrame;
 use alfonso_core::wire::tool_display::page_reads::{Identity, Opening, Request as Sent, Ticket};
 use subc_client_rs::CallError;
 
 use super::driver::Driver;
 use super::*;
-use crate::shown::{Shown, ShownBy};
+use crate::shown::Shown;
 
 /// The named reads of one visit of the page.
 pub(crate) struct NamedReads {
@@ -84,20 +83,21 @@ impl NamedReads {
         self.shown.replace(shown) != shown
     }
 
-    pub(super) fn observe(&mut self, chat: &Key, frame: &LiveFrame) {
-        self.opening.observe(chat, frame, now());
+    /// The call or what is recorded of it is different.
+    pub(super) fn call_changed(&mut self) {
+        self.opening.call_changed(now());
     }
 
-    /// A notice naming the call can still ask for one of the page's reads,
+    /// A change of the call can still ask for one of the page's reads,
     /// while the page is drawn.
-    fn listening(&self) -> bool {
-        self.shown.get() && self.opening.listening()
+    fn can_change(&self) -> bool {
+        self.shown.get() && self.opening.can_change()
     }
 }
 
 impl Reads {
-    pub(crate) fn named_reads_listening(&self) -> bool {
-        self.named.as_ref().is_some_and(NamedReads::listening)
+    pub(crate) fn named_reads_can_change(&self) -> bool {
+        self.named.as_ref().is_some_and(NamedReads::can_change)
     }
 }
 
@@ -149,13 +149,13 @@ fn target(s: &App, opened: &call::Opened, reached: Option<&Reached>) -> Option<I
         return None;
     }
     let chat = opened.chat.as_ref()?;
-    let transcripts = ShownBy::peek(&s.data.transcripts);
-    if transcripts.is_not_readable(chat) || s.data.chat_refused(chat) {
+    if s.data.chat_refused(chat) {
         return None;
     }
     // The stored message, never the one streaming in nor a whole read of
     // it: the ids the reads name are the ones the chat stores.
-    let (_, message, part) = opened.stored(transcripts.of(chat)?)?;
+    let call::Held { message, part, .. } = opened.held(opened.told(&s.data)?)?;
+    message.ordinal?;
     opened.reads.display.page_read_identity(chat, message, part)
 }
 

@@ -150,6 +150,7 @@ fn reviews_for_1_6_7_and_64_computers_show_every_long_name_beside_a_pinned_foote
             "{count} computers"
         );
         assert_every_computer_reached(&mut w, count);
+        crate::screen_tests::read_card(&mut w.rt);
         for (key, said) in [
             (
                 "permission-answer-1",

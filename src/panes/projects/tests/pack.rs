@@ -169,7 +169,7 @@ pub(super) fn open_atlas(rt: &mut Runtime<App>) {
     until(rt, |rt| rect_of(rt, PACK_BUTTON).is_some());
     assert!(top_of(rt, "@example/atlas-memory").is_some());
     assert!(top_of(rt, "Version 1.0.0").is_some());
-    assert!(labelled(rt, "Change…").is_some());
+    assert!(labelled(rt, "Change Memory pack").is_some());
 }
 
 /// The key of "Use ‹pack›…", whichever pack it is drawn for.
@@ -309,7 +309,7 @@ fn projects_pack_question_closes_on_escape_and_cancel_without_a_write() {
     until(&mut rt, |rt| top_of(rt, DEFAULT_QUESTION).is_some());
     press(&mut rt, &Action::PackCancel.id());
     until(&mut rt, |rt| top_of(rt, DEFAULT_QUESTION).is_none());
-    assert!(labelled(&rt, "Change…").is_some());
+    assert!(labelled(&rt, "Change Memory pack").is_some());
     // The picker itself closes without a write too.
     press(&mut rt, PACK_BUTTON);
     until(&mut rt, |rt| rect_of(rt, DEFAULT_CHOICE).is_some());
@@ -334,7 +334,10 @@ fn projects_pack_declined_prompt_says_so_under_the_row_and_offers_no_retry() {
     until(&mut rt, |rt| top_of(rt, words).is_some());
     assert!(top_of(&rt, DEFAULT_QUESTION).is_none());
     assert!(rect_of(&rt, &Action::Retry(Target::Pack("pj-atlas".into())).id()).is_none());
-    assert!(labelled(&rt, "Change…").is_some(), "nothing changed");
+    assert!(
+        labelled(&rt, "Change Memory pack").is_some(),
+        "nothing changed"
+    );
     assert!(top_of(&rt, ON_DEFAULT).is_none(), "nothing changed");
     assert_eq!(pack_writes(&calls).len(), 1);
 }

@@ -16,8 +16,6 @@ record an approval:
 | --- | --- | --- | --- |
 | `secret-use` | `secret_use` | `secret-use-approval` | `envelope_b64url` |
 | `vault-access` | `vault_access` | `vault-access-approval` | Choice only |
-| `manifest-binding` | `manifest_binding` (bot binding) | `manifest-binding-approval` | `envelope_b64url` |
-| `broker-action` | `broker_action` | `broker-action-approval` | `envelope_b64url` |
 | `config-plan` | `config_plan` (settings plan) | `config-plan` | `statement` and `signature_b64url` |
 | `flow-install-secrets` | `flow_install` with secrets | `secret-use-approval` | `envelope_b64url` |
 | `vault-recovery-passkey` | `vault_recovery_passkey` | `vault-recovery-passkey` | Choice only |
@@ -42,6 +40,13 @@ creation, or signature verification. Vault access and recovery passkey
 statements are served in the card, not sent back in the answer. The data
 is invented; the test uses fake daemon route and presence facts and a
 scratch store. See the [app contract](../../docs/contracts/consent-phone-v2.md).
+
+`config-plan-answer-sim-request.json`, `config-plan-answer-presence-declined-request.json`,
+`config-plan-answer-confirmed-request.json` and `config-plan-answer-confirmed-reply.json`
+contain an opaque statement from before `config-plan-local/v1` and are checked
+by checksum only. The presence test still exercises a paired v3 answer and
+compares the unaffected frames. See [config-plan-local-v1](../config-plan-local-v1/README.md)
+for current statement behavior.
 
 Check every byte (including `SHA256SUMS`, which covers every other file):
 

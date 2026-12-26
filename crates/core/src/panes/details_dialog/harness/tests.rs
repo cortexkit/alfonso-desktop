@@ -65,7 +65,11 @@ fn story(state: State, steps: &[(StepName, StepState)]) -> Switch {
     record
 }
 
-fn row<'a>(record: Option<&'a Switch>, presses: &'a Presses, names: &'a Names) -> Row<'a> {
+pub(super) fn row<'a>(
+    record: Option<&'a Switch>,
+    presses: &'a Presses,
+    names: &'a Names,
+) -> Row<'a> {
     Row {
         name: "Clio",
         harness: OPENCODE,
@@ -438,12 +442,29 @@ fn a_failed_list_shows_routings_reason_and_keeps_one_read_before() {
     );
     lists.finish_read(OPENCODE, Ok(choices(&[])));
     chooser.list_changed(OPENCODE, &lists);
-    assert_eq!(chooser.notice(), Some((NO_MODELS, false)));
+    assert_eq!(
+        chooser.empty_models(None).unwrap().open,
+        Some(crate::panes::empty_models::Open::SignIns)
+    );
     lists.finish_read(OPENCODE, Ok(choices(&[("openai", "gpt-6-2-sol")])));
     assert!(!lists.finish_read(OPENCODE, Err("later".into())));
     chooser.list_changed(OPENCODE, &lists);
     assert_eq!(chooser.notice(), None);
     assert!(chooser.model().is_some(), "with no model now, the first");
+}
+
+#[test]
+fn empty_model_reasons_in_the_harness_change_use_the_picked_program() {
+    for (choices, open) in crate::panes::empty_models::examples() {
+        let mut lists = lists_for(CLAUDE_CODE);
+        let mut chooser = chooser_on(CLAUDE_CODE, None, &mut lists);
+        lists.finish_read(OPENCODE, Ok(choices));
+        chooser.list_changed(OPENCODE, &lists);
+        let here = chooser.empty_models(None).unwrap();
+        assert!(here.words.contains("OpenCode 2"));
+        assert_eq!(here.open, open);
+        assert_eq!(chooser.empty_models(Some("Birch")).unwrap().open, None);
+    }
 }
 
 #[test]

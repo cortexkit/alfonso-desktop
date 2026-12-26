@@ -1,25 +1,25 @@
 use super::*;
-use crate::chat::call_row;
 use crate::chat::scenes::{hold_chat, marks_states};
+use crate::chat::served;
 use crate::source::connection::testing::LinkControl;
 use alfonso_core::chat_levels::Stretches;
 use alfonso_core::wire::context::{SessionRef, States};
-use alfonso_core::wire::map_states::ROUND_GAP;
+use alfonso_core::wire::map_states::{MapRequest, ROUND_GAP};
 use std::time::Instant;
 
 /// The row of the second call of the run, the stamped one.
 fn stamped() -> String {
-    format!("row-{}", call_row::id("m2", "read-1"))
+    format!("row-{}", served::call("m2", "read-1"))
 }
 
 /// The stripes of the call of the next message, the dropped one.
 fn stripes() -> String {
-    format!("stripes-{}", call_row::id("m3", "read-0"))
+    format!("stripes-{}", served::call("m3", "read-0"))
 }
 
 /// The folded line of the run, named by its first call.
 fn stretch() -> String {
-    format!("run:{}", call_row::id("m2", "read-0"))
+    format!("run:{}", served::call("m2", "read-0"))
 }
 const SEAL: &str = "Stamped: to be dropped";
 
@@ -72,7 +72,7 @@ impl ChatWindow {
             if again {
                 s.data.map_states.read_again(session);
             }
-            apply(&mut s.data, session, now, answer);
+            apply(s, session, now, answer);
         });
     }
 
@@ -97,17 +97,18 @@ impl ChatWindow {
     }
 }
 
-fn apply(
-    data: &mut crate::source::Data,
-    session: &SessionRef,
-    now: Instant,
-    answer: Result<States, String>,
-) {
-    let request = data
-        .map_request_at(session, now)
-        .expect("a shown chat must have a states request due");
-    crate::shown::ShownBy::quiet(&mut data.map_states).begin(&request, now);
-    data.apply_map_states(session, &request, answer);
+/// The read of the states that is due for the rows the chat shows.
+fn due(s: &mut App, session: &SessionRef, now: Instant) -> Option<MapRequest> {
+    let key = (session.harness.clone(), session.session.clone());
+    let mut shown = s.chats_beside.messages();
+    let (_, revision, names) = shown.find(|(chat, ..)| **chat == key)?;
+    s.data.mark_request_at(session, (revision, names), now)
+}
+
+fn apply(s: &mut App, session: &SessionRef, now: Instant, answer: Result<States, String>) {
+    let request = due(s, session, now).expect("a shown chat must have a states request due");
+    crate::shown::ShownBy::quiet(&mut s.data.map_states).begin(&request, now);
+    s.data.apply_map_states(session, &request, answer);
 }
 
 pub(super) fn frame_until(
@@ -123,7 +124,9 @@ pub(super) fn frame_until(
             return;
         }
     }
-    panic!("{message}");
+    // Words appear at a pace, which no test here is about.
+    all_words_out(rt);
+    assert!(ready(rt), "{message}");
 }
 
 fn has_seal(rt: &Runtime<App>) -> bool {
@@ -184,7 +187,7 @@ fn a_call_shows_its_tokens_at_everything_with_a_tilde_for_an_estimate() {
     );
     assert!(top_of(&w.rt, "700 tok").is_some());
     assert!(top_of(&w.rt, "dropped · 3 tok").is_some());
-    assert!(rect_of(&w.rt, &format!("row-{}", call_row::id("m2", "read-2"))).is_some());
+    assert!(rect_of(&w.rt, &format!("row-{}", served::call("m2", "read-2"))).is_some());
     assert!(
         top_of(&w.rt, "0 tok").is_none(),
         "an unnamed call has no count"
@@ -223,13 +226,13 @@ fn marks_arriving_after_the_first_draw_build_the_rows_without_input() {
 
 #[test]
 fn a_mark_rebuild_keeps_the_scroll_position_and_text_selection() {
-    use alfonso_core::wire::transcript::Update;
-
     let mut w = ChatWindow::new(Level::Everything);
     let key = w.rt.state.data.chat_of(&w.agent).unwrap();
     w.rt.update(|s, _| {
-        let first = s.data.transcripts.of(&key).unwrap().messages[0].clone();
-        let tail = (4..45)
+        let page = crate::chat::scenes::marks_messages();
+        s.data.hold_messages(&key, &page);
+        let first = page[0].clone();
+        let tail: Vec<_> = (4..45)
             .map(|n| {
                 let mut message = first.clone();
                 message.message_id = format!("tail-{n}");
@@ -237,13 +240,7 @@ fn a_mark_rebuild_keeps_the_scroll_position_and_text_selection() {
                 message
             })
             .collect();
-        s.data.transcripts.apply_test(&key, Update::Turns(tail));
-        let now = Instant::now();
-        while let Some(request) = s.data.transcripts.begin_wakes(&key, now) {
-            s.data
-                .transcripts
-                .apply_wakes(&key, &request, Ok(Default::default()), now);
-        }
+        s.data.chat_stores(&key, &tail);
     });
     frame_until(
         &mut w.rt,
@@ -253,11 +250,11 @@ fn a_mark_rebuild_keeps_the_scroll_position_and_text_selection() {
                 .unwrap()
                 .row_keys()
                 .iter()
-                .any(|key| key == "tail-44:0")
+                .any(|key| *key == served::person("tail-44"))
         },
         "the appended messages should be in the chat projection",
     );
-    w.rt.update(|_, tx| tx.scroll_key_to("rows-2/m1:0", 0.));
+    w.rt.update(|_, tx| tx.scroll_key_to(format!("rows-2/{}", served::person("m1")), 0.));
     frame_until(
         &mut w.rt,
         |rt| rect_of(rt, &stamped()).is_some(),
@@ -266,7 +263,9 @@ fn a_mark_rebuild_keeps_the_scroll_position_and_text_selection() {
     let text =
         w.rt.elements()
             .into_iter()
-            .find(|e| e.text.as_deref() == Some("Did the build pass?") && e.path.contains("/m1:0/"))
+            .find(|e| {
+                e.text.as_deref() == Some("Did the build pass?") && e.path.contains("/m1:person/")
+            })
             .unwrap();
     w.rt.update(|_, tx| tx.select_text(text.path, 8..13));
     frame_until(
@@ -320,7 +319,7 @@ fn eight_visible_chats_each_read_once_then_rest_and_are_released_off_screen() {
     let count = |s: &mut App| {
         sessions
             .iter()
-            .filter(|session| s.data.map_request_at(session, now).is_some())
+            .filter(|session| due(s, session, now).is_some())
             .count()
     };
     assert_eq!(
@@ -334,7 +333,7 @@ fn eight_visible_chats_each_read_once_then_rest_and_are_released_off_screen() {
                 !s.data.map_states.held(session),
                 "a chat must not request older history as a map"
             );
-            apply(&mut s.data, session, now, Ok(marks_states()));
+            apply(s, session, now, Ok(marks_states()));
         }
     });
     rt.frame(0.);
@@ -367,7 +366,7 @@ fn eight_visible_chats_each_read_once_then_rest_and_are_released_off_screen() {
         };
         messages[1].stamped_parts.clear();
         s.data.map_states.read_again(&sessions[0]);
-        apply(&mut s.data, &sessions[0], now + ROUND_GAP, Ok(answer));
+        apply(s, &sessions[0], now + ROUND_GAP, Ok(answer));
     });
     rt.frame(0.);
     let after = builds(&rt.state);
@@ -403,12 +402,8 @@ fn a_session_refused_by_magic_context_still_draws_the_unmarked_chat() {
     assert!(!has_seal(&w.rt));
     assert!(rect_of(&w.rt, &stripes()).is_none());
     assert!(top_of(&w.rt, "Magic Context refused the session").is_none());
-    assert!(
-        w.rt.state
-            .data
-            .map_request_at(&w.session, w.now + ROUND_GAP / 2)
-            .is_none()
-    );
+    let later = w.now + ROUND_GAP / 2;
+    assert!(due(&mut w.rt.state, &w.session, later).is_none());
     assert_eq!(w.builds(), before);
 }
 

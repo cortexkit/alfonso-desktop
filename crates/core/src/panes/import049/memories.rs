@@ -13,28 +13,17 @@
 use subc_client_rs::CatalogList;
 
 use crate::wire::import_run::KNOWLEDGE_ONLY;
-use crate::wire::is_prefrontal;
 use crate::wire::mc_import::projects::{Counts, Projects};
 use crate::wire::mc_import::{Chat, Scan, StoreState};
 
 use super::chats::{Group, GroupKey, Picks};
 use super::found::{Off, off};
-use super::{Known, count, counts, programs::program_of};
+use super::{Known, count, counts, declares, places, programs::program_of};
 
 /// Whether the sheet takes a project without a chat: only where the
 /// Prefrontal in `catalog` declares that it does.
 pub fn offered(catalog: &CatalogList) -> bool {
-    catalog
-        .modules
-        .iter()
-        .filter(|module| is_prefrontal(&module.module_id))
-        .filter_map(|module| module.capabilities.as_ref())
-        .any(|capabilities| {
-            capabilities
-                .provides
-                .iter()
-                .any(|one| one == KNOWLEDGE_ONLY)
-        })
+    declares(catalog, crate::wire::is_prefrontal, KNOWLEDGE_ONLY)
 }
 
 pub const TITLE: &str = "Its memories and notes";
@@ -42,6 +31,8 @@ pub const TITLE: &str = "Its memories and notes";
 pub const UNCOUNTED: &str = "What its agents remembered there, and its indexed commits.";
 /// Under the title while a chat of the project is picked.
 pub const WITH_CHATS: &str = "Come with its chats";
+/// The same where only another folder's memories go into the project.
+pub const WITH_OTHERS: &str = "Come along, too";
 /// On Review's card of such a project.
 pub const ONLY: &str = "Memories and notes only";
 
@@ -53,6 +44,8 @@ pub struct Memories {
     /// Whether the row is ticked until the person says otherwise: only where
     /// the project's chats can't come because their program is missing.
     pub first: bool,
+    /// Whether the person has to say first which project they go into.
+    pub waits: bool,
 }
 
 /// How a group's row stands.
@@ -63,6 +56,8 @@ pub enum Tick {
     WithChats,
     On,
     Off,
+    /// Nothing to tick before the person said where they go.
+    Waits,
 }
 
 /// Gives the groups their rows. `scan` is the one the groups were made from,
@@ -85,6 +80,7 @@ pub fn offer<'a>(
         group.memories = Some(Memories {
             counts: None,
             first: kept_out(&group.chats, out),
+            waits: false,
         });
     }
 }
@@ -110,7 +106,9 @@ impl Group<'_> {
     /// How its row stands, or none without one.
     pub fn tick(&self, picks: &Picks) -> Option<Tick> {
         let memories = self.memories?;
-        Some(if !self.picked(picks).is_empty() {
+        Some(if memories.waits {
+            Tick::Waits
+        } else if !self.picked(picks).is_empty() || !self.olds.is_empty() {
             Tick::WithChats
         } else if picks.said(&self.key).unwrap_or(memories.first) {
             Tick::On
@@ -119,9 +117,11 @@ impl Group<'_> {
         })
     }
 
-    /// Whether the project comes with its memories and notes alone.
+    /// Whether the project comes with its memories and notes alone, or with
+    /// those of old projects that go into it.
     pub fn alone(&self, picks: &Picks) -> bool {
-        self.tick(picks) == Some(Tick::On)
+        self.picked(picks).is_empty()
+            && (self.tick(picks) == Some(Tick::On) || !self.olds.is_empty())
     }
 }
 
@@ -139,14 +139,21 @@ pub struct Row {
 
 pub fn row(group: &Group, picks: &Picks) -> Option<Row> {
     let tick = group.tick(picks)?;
+    let into = group.going.as_ref().and_then(|going| going.into.as_ref());
+    let counts = group.memories?.counts;
+    let going = into.zip(counts).map(|((_, name), counts)| {
+        let many = counts::row_words(counts).replace(", ", " and ");
+        format!("Its {many} go into {name}, too.")
+    });
     let sub = match tick {
+        Tick::Waits if group.chats.is_empty() => places::MEMORIES_FIRST.into(),
+        Tick::Waits => places::FIRST.into(),
+        Tick::WithChats | Tick::On if going.is_some() => going.unwrap_or_default(),
+        Tick::WithChats if group.picked(picks).is_empty() => WITH_OTHERS.into(),
         Tick::WithChats => WITH_CHATS.into(),
-        Tick::On | Tick::Off => group
-            .memories?
-            .counts
-            .map_or_else(|| UNCOUNTED.into(), counts::row_words),
+        Tick::On | Tick::Off => counts.map_or_else(|| UNCOUNTED.into(), counts::row_words),
     };
-    let picked = if tick == Tick::Off {
+    let picked = if matches!(tick, Tick::Off | Tick::Waits) {
         "not picked"
     } else {
         "picked"

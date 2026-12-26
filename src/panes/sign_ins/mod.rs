@@ -9,6 +9,7 @@ mod actions;
 mod add;
 pub(crate) mod add_permission;
 mod after_save;
+mod away;
 mod card_setup;
 mod connect;
 mod cost;
@@ -195,6 +196,8 @@ pub(crate) struct State {
     /// What install cards' Connect rows keep: the vault's describe answer
     /// and the key forms open under rows.
     connect: connect::Cards,
+    /// What becomes of the open sign-in once its page or dialog is gone.
+    away: away::Away,
     /// How the sign-ins that approval cards' buttons started ended.
     more_access: more_access::Cards,
     /// Adding a key an automation waits for, from its details in Flows.
@@ -218,14 +221,15 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// Whether a form for a key or a sign-in is open, under a row or in place
-    /// of Add's list.
+    /// Whether a form for a key, a sign-in or a secret is open, under a row, in
+    /// place of Add's list or on the Secrets tab.
     pub(crate) fn fills_in(&self) -> bool {
         self.create.is_some()
             || self.setup.is_some()
             || self.card_setup.is_some()
             || self.connect.fills_in()
             || self.flow_keys.fills_in()
+            || self.secrets.fills_in()
     }
 }
 

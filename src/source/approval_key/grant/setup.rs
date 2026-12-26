@@ -52,6 +52,7 @@ impl Setup {
         let status = |note: &StatusNote| match *note {
             StatusNote::Local(state) => footer::Status::Here(state),
             StatusNote::Paired(permission) => footer::Status::Paired(permission),
+            StatusNote::PairedKey { gone } => footer::Status::PairedKey { gone },
         };
         match self {
             Self::CannotFit => footer::State::CannotFit,
@@ -91,6 +92,11 @@ impl std::fmt::Debug for Typed {
 pub(crate) enum StatusNote {
     Local(LocalState),
     Paired(Permission),
+    /// The paired computer that asks has another key registered than this
+    /// computer's, or, where `gone`, this computer has none.
+    PairedKey {
+        gone: bool,
+    },
 }
 
 /// Keep the grant rules' exact proof alongside the drawn action. A new
@@ -295,6 +301,11 @@ fn registration_status(
             LocalState::Off if proven => Some(Setup::KeyUnavailable),
             LocalState::Off | LocalState::On | LocalState::TurningOff => None,
             LocalState::KeyUnavailable => Some(Setup::KeyUnavailable),
+            // Reading again changes nothing here: the row in Computers sets
+            // a key up in place of the registered one.
+            state @ (LocalState::KeyGone | LocalState::DifferentKey) => {
+                Some(Setup::Status(StatusNote::Local(state)))
+            }
             state => Some(Setup::CheckAgain(StatusNote::Local(state))),
         },
         WritePlace::Paired { fingerprint, .. } => {
@@ -319,9 +330,9 @@ fn registration_status(
                 Permission::Off if proven => Some(Setup::KeyUnavailable),
                 Permission::Off | Permission::Eligible | Permission::Lost => None,
                 Permission::KeyUnavailable => Some(Setup::KeyUnavailable),
-                Permission::RegisteredElsewhere => Some(Setup::Status(StatusNote::Paired(
-                    Permission::RegisteredElsewhere,
-                ))),
+                Permission::RegisteredElsewhere => Some(Setup::Status(StatusNote::PairedKey {
+                    gone: registration.no_approval_key(),
+                })),
                 state => Some(Setup::CheckAgain(StatusNote::Paired(state))),
             }
         }

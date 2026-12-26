@@ -266,9 +266,10 @@ impl Live {
         let out = self.out.clone();
         self.runtime.spawn(async move {
             let sent = request.clone();
-            let sent = tokio::spawn(async move { send_once(&consumer, epoch, &sent).await })
-                .await
-                .unwrap_or_else(|error| Ok(Err(CallError::OutcomeUnknown(error.into()))));
+            let sent =
+                tokio::spawn(async move { send_once(&consumer, epoch, sent.route_parts()).await })
+                    .await
+                    .unwrap_or_else(|error| Ok(Err(CallError::OutcomeUnknown(error.into()))));
             out.change(move |data| match sent {
                 Err(error) => {
                     alfonso_core::log_line!("settings approval: it didn't leave: {error}");
@@ -288,20 +289,20 @@ impl Live {
     }
 }
 
-/// The reply to `request`, or why it never left. The client's managed call
+/// The reply to a request in its `parts`, or why it never left. The client's managed call
 /// can send a request again after a refused route or a reconnect; a request
 /// on a route opened for it alone leaves at most once, and only over the
 /// connection at `epoch`.
-async fn send_once(
+pub(super) async fn send_once(
     consumer: &SubcConsumer,
     epoch: u64,
-    request: &AnswerRequest,
+    parts: alfonso_core::wire::Request,
 ) -> Result<Result<Vec<u8>, CallError>, CallError> {
     let moved = || withheld("this computer's connection changed");
     if consumer.current_epoch() != epoch {
         return Err(moved());
     }
-    let (target, identity, body) = request.route_parts();
+    let (target, identity, body) = parts;
     let options = call_options();
     let route = consumer
         .open_route(target, identity, options.clone())

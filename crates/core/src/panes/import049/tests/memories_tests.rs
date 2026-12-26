@@ -152,6 +152,7 @@ fn a_row_shows_only_counts_that_are_known() {
         groups[0].memories = Some(Memories {
             counts,
             first: false,
+            waits: false,
         });
         memories::row(&groups[0], &Picks::default()).unwrap().sub
     };
@@ -356,6 +357,7 @@ fn every_mix_of_chats_and_memories_says_what_comes() {
             notes: 38,
         }),
         first: true,
+        waits: false,
     });
     let setup = filled(&groups, &Picks::default());
     let cards = review::cards(&setup, &groups, &known, &models(), &Default::default());
@@ -546,16 +548,23 @@ fn sends(
     for one in setup.projects.iter_mut().flat_map(|one| &mut one.alfonsos) {
         one.name = "Ada".into();
     }
-    let models = Models::from([(
-        "pi".to_owned(),
-        ModelList::Read(vec![Offered {
-            model: ModelRef {
-                provider: "anthropic".into(),
-                model: "claude".into(),
-            },
-            billing: Billing::Unknown,
-        }]),
-    )]);
+    let choices = crate::wire::head_model::choices(
+        &serde_json::to_vec(&json!({"result": {
+            "catalog_version": "2", "runner_module": "thalamus-harness", "models": [
+                {"provider": "anthropic", "model": "claude", "variants": ["fast"],
+                 "service_tiers": ["standard"]}
+            ],
+        }}))
+        .unwrap(),
+    );
+    let models = Models::from([("pi".to_owned(), ModelList::read(choices.unwrap(), false))]);
+    let effort = Selection {
+        variant: Some("fast".into()),
+        ..Selection::plain("anthropic", "claude")
+    };
+    for one in setup.projects.iter_mut().flat_map(|one| &mut one.alfonsos) {
+        assert!(setup::pick(&models, one, &effort));
+    }
     let mut wanted = recorded(sample)["request"].clone();
     let key = wanted["params"]["requestKey"].as_str().unwrap().to_owned();
     let sent = launch(&setup, &groups, &listing, &models, || key.clone(), "x").unwrap();
@@ -573,15 +582,13 @@ fn sends(
     );
 }
 
-/// The app names no variant, for its model lists have none, and sends an
-/// avatar of its own, which Prefrontal otherwise draws. It names the
+/// The app sends an avatar of its own, which Prefrontal otherwise draws. It names the
 /// project's folder, where the sample has the chat's own folder inside it.
 fn drawn_here(request: &mut Value) {
     let head = &mut request["params"]["projects"][0]["head"];
     assert_eq!(head["folder"], "/import-sample/nested");
     head["folder"] = json!("/import-sample");
     head["avatar"] = avatar().wire();
-    head["model"].as_object_mut().unwrap().remove("variant");
 }
 
 #[test]
@@ -759,7 +766,7 @@ fn the_run_page_reads_every_recorded_status() {
             "status-knowledge-only-done.json",
             "1 project is done",
             vec![line(
-                "maple-notes: Knowledge: 812 memories and 14 notes are here.",
+                "maple-notes: Knowledge: 812 memories and 14 notes are here now.",
                 Mark::Done,
                 maple(),
             )],
@@ -795,7 +802,7 @@ fn the_run_page_reads_every_recorded_status() {
             "1 Fonso is ready \u{b7} 1 more project is done",
             vec![
                 line(
-                    "ada: Knowledge: 812 memories and 14 notes are here.",
+                    "ada: Knowledge: 812 memories and 14 notes are here now.",
                     Mark::Done,
                     None,
                 ),
@@ -805,7 +812,7 @@ fn the_run_page_reads_every_recorded_status() {
                     ada(),
                 ),
                 line(
-                    "maple-notes: Knowledge: 812 memories and 14 notes are here.",
+                    "maple-notes: Knowledge: 812 memories and 14 notes are here now.",
                     Mark::Done,
                     maple(),
                 ),
@@ -816,7 +823,7 @@ fn the_run_page_reads_every_recorded_status() {
             "1 Fonso is ready",
             vec![
                 line(
-                    "maple-notes: Knowledge: 812 memories and 14 notes are here.",
+                    "maple-notes: Knowledge: 812 memories and 14 notes are here now.",
                     Mark::Done,
                     None,
                 ),
@@ -878,16 +885,24 @@ fn a_done_project_counts_what_is_there() {
     for (brought, words, opens) in [
         (
             json!({"memories": 812, "notes": 0}),
-            "812 memories are here.",
+            "812 memories are here now.",
             true,
         ),
         (
             json!({"memories": 1, "notes": 14}),
-            "1 memory and 14 notes are here.",
+            "1 memory and 14 notes are here now.",
             true,
         ),
-        (json!({"memories": 0, "notes": 1}), "1 note is here.", true),
-        (json!({"memories": 1204}), "1,204 memories are here.", true),
+        (
+            json!({"memories": 0, "notes": 1}),
+            "1 note is here now.",
+            true,
+        ),
+        (
+            json!({"memories": 1204}),
+            "1,204 memories are here now.",
+            true,
+        ),
         (json!({"notes": 0}), run::HERE, true),
         (json!({}), run::HERE, true),
         (Value::Null, run::HERE, true),

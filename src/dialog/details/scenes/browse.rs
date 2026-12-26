@@ -45,7 +45,7 @@ pub(super) fn start(s: &mut App) {
 }
 
 /// Studio's Work folder, open from the workspace row.
-pub(super) fn list(s: &mut App) {
+pub(in crate::dialog::details) fn list(s: &mut App) {
     start(s);
     in_work(s);
 }

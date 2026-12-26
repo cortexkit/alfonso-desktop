@@ -13,11 +13,12 @@
 //! dialog, so closing the review ends its reads; the removal itself goes
 //! out during the very press that let it through.
 
+use alfonso_core::computer_labels::Called;
 use std::{cell::RefCell, mem, rc::Rc, time::Duration};
 
 use alfonso_core::{
     panes::projects::{
-        placement::{Computers, directory_name},
+        placement::directory_name,
         removal::{
             self as rules,
             editor::{self, Member, Opening, Read, Shown as Drawn, Stop, Write},
@@ -159,15 +160,7 @@ pub(super) fn previewed(
         Ok(plan) => plan,
         Err(failure) => {
             let fonso = one_fonso(s, &failure);
-            let computer = s
-                .data
-                .computers
-                .inventory
-                .as_ref()
-                .and_then(|inventory| inventory.name.as_deref())
-                .map(|name| s.data.display_computer_name(name))
-                .map(str::trim)
-                .filter(|name| !name.is_empty());
+            let computer = s.data.computer_names().here().map(Called::label);
             let stop = Stop::unopened(failure, computer, fonso);
             return stopped(s, window, number, stop);
         }
@@ -335,7 +328,7 @@ fn members_of(
     named_before: &[Member],
 ) -> Result<editor::Roster, roster::Problem> {
     let listed = roster::roster(plan, &here.id, members)?;
-    let computers = Computers::new(Some(&here.id), s.data.links.paired_entries());
+    let called = s.data.machines_with(Some(&here.id));
     let directory = Shown::peek(&s.data.project_computers).directory();
     let named = |name: Option<&str>| {
         name.map(str::trim)
@@ -346,26 +339,15 @@ fn members_of(
         .computers()
         .iter()
         .map(|id| {
-            let own = if *id == here.id {
-                let inventory = s.data.computers.inventory.as_ref();
-                named(
-                    inventory
-                        .and_then(|inventory| inventory.name.as_deref())
-                        .map(|name| s.data.display_computer_name(name)),
-                )
-                .or_else(|| named(here.name.as_deref()))
-            } else {
-                computers
-                    .candidate(id)
-                    .and_then(|candidate| named(s.data.display_paired_name(candidate.fingerprint)))
-            };
-            let name = own
+            let own = (*id == here.id).then(|| here.name.clone()).flatten();
+            let sent = named(own.as_deref())
                 .or_else(|| directory.and_then(|list| named(directory_name(list, id))))
                 .or_else(|| {
                     let listed = plan.computers.iter().find(|pc| pc.machine_id == *id);
                     named(listed.and_then(|pc| pc.name.as_deref()))
                 })
                 .or_else(|| named_before.iter().find(|m| m.id == *id)?.name.clone());
+            let name = called.label(id, sent.as_deref());
             Member {
                 id: id.clone(),
                 name,

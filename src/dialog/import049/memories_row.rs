@@ -35,11 +35,16 @@ fn kept(s: &App) -> El {
 }
 
 /// The row of a project's memories and notes, over its chats. It has nothing
-/// for their three columns, so its words have the whole width.
-pub(super) fn draw(s: &App, one: &memories::Row, at: usize) -> El {
+/// for their three columns, so its words have the whole width. `at` is its
+/// place among the rows the arrows move through; one that waits for the
+/// person's choice has none.
+pub(super) fn draw(s: &App, one: &memories::Row, at: Option<usize>) -> El {
     let p = &s.palette;
+    let (ink, sub_ink) = match one.tick {
+        Tick::Waits => (p.faint_words(), p.ink_3),
+        _ => (p.ink, p.ink_3),
+    };
     let line = row()
-        .key(chat_key(at))
         .w_full()
         .min_w(0.)
         .h(LINE)
@@ -49,14 +54,12 @@ pub(super) fn draw(s: &App, one: &memories::Row, at: usize) -> El {
         .radius(RADIUS_CARD)
         .role("checkbox")
         .label(one.spoken.clone())
-        .focusable(true)
-        .keyboard_focus_only()
-        .tab_index(BODY_TAB)
         .child(
             match one.tick {
                 Tick::WithChats => kept(s),
                 Tick::On => check(s, true, true),
                 Tick::Off => check(s, false, true),
+                Tick::Waits => check(s, false, false),
             }
             .a11y_hidden(),
         )
@@ -67,15 +70,23 @@ pub(super) fn draw(s: &App, one: &memories::Row, at: usize) -> El {
                 .min_w(0.)
                 .shrink()
                 .a11y_hidden()
-                .child(words(memories::TITLE, NAME, REGULAR, p.ink).nowrap())
+                .child(words(memories::TITLE, NAME, REGULAR, ink).nowrap())
                 .child(
-                    words(one.sub.clone(), UNDER, REGULAR, p.ink_3)
+                    words(one.sub.clone(), UNDER, REGULAR, sub_ink)
                         .nowrap()
                         .min_w(0.)
                         .shrink()
                         .truncate(),
                 ),
         );
+    let Some(at) = at else {
+        return line.disabled(true);
+    };
+    let line = line
+        .key(chat_key(at))
+        .focusable(true)
+        .keyboard_focus_only()
+        .tab_index(BODY_TAB);
     if one.tick == Tick::WithChats {
         // It keeps its place for the keyboard, which may stand on it as a
         // chat of the project is picked.
@@ -111,7 +122,7 @@ pub(super) fn elsewhere(s: &App, says: &str) -> El {
 pub(super) fn notes(s: &App) -> Vec<El> {
     let held = &s.data.import049;
     let read = held.projects.as_ref().filter(|_| held.memories_alone);
-    read.map_or_else(Vec::new, counts::notes)
+    read.map_or_else(Vec::new, |read| counts::notes(read, held.old_projects))
         .into_iter()
         .enumerate()
         .map(|(at, note)| {

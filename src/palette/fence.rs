@@ -19,6 +19,26 @@ const PICTURE_DATA: &[&str] = &[
     "panes/ask_dialog/scenes.rs", // Inline SVGs stand in for asks' attached pictures.
 ];
 
+const FAINT_WORDS: &str = "writes words in ink_4, too faint to read: take ink_3, or faint_words()";
+
+/// The calls that draw words, from Rune and from the app's own helpers. A
+/// colour given to one of them is the colour of its words. `color` is Rune's
+/// for a text; an icon takes its colour with its picture.
+const WORD_CALLS: &[&str] = &[
+    "code",
+    "color",
+    "frame_text",
+    "label",
+    "line",
+    "styled",
+    "text",
+    "words",
+    "words_in",
+    "work_text",
+    "wrap",
+    "wrapped",
+];
+
 #[derive(Clone, Copy)]
 pub(crate) struct Token<'a> {
     pub(crate) at: usize,
@@ -212,6 +232,26 @@ fn before_path<'a>(tokens: &[Token<'a>], mut at: usize) -> &'a str {
     at.checked_sub(1).map_or("", |i| tokens[i].text)
 }
 
+/// The function whose arguments hold the token at `at`, looking through the
+/// `if`, `match` and tuple it may stand in. Empty where it stands in none.
+fn call_around<'a>(tokens: &[Token<'a>], at: usize) -> &'a str {
+    let mut closed = 0;
+    for i in (0..at).rev() {
+        match tokens[i].text {
+            ")" | "]" | "}" => closed += 1,
+            "(" | "[" | "{" if closed > 0 => closed -= 1,
+            "(" => {
+                let callee = i.checked_sub(1).map_or("", |i| tokens[i].text);
+                if callee.starts_with(word) {
+                    return callee;
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
 fn violation(tokens: &[Token<'_>], at: usize, picture_data: bool) -> Option<&'static str> {
     let Token {
         text: a, string, ..
@@ -224,6 +264,9 @@ fn violation(tokens: &[Token<'_>], at: usize, picture_data: bool) -> Option<&'st
     let before = before_path(tokens, at);
     if string {
         return (!picture_data && hex_string(a)).then_some("a hex colour string");
+    }
+    if a == "ink_4" && WORD_CALLS.contains(&call_around(tokens, at)) {
+        return Some(FAINT_WORDS);
     }
     match (a, b, c) {
         ("mix", "(", _) => Some("mixes a colour"),
@@ -364,4 +407,26 @@ fn second(p: &Palette) -> rune::Color {
     let mut lines = Vec::new();
     scan(text, false, |line, _| lines.push(line));
     assert_eq!(lines, [4, 15, 16, 17, 19, 20, 21]);
+}
+
+#[test]
+fn finds_words_too_faint_to_read_and_leaves_icons_and_frames() {
+    let text = r###"
+fn head(p: &Palette, open: bool) -> El {
+    row()
+        .border(1., p.ink_4)
+        .child(icon(&icons::CHECK, 12., if open { p.ink } else { p.ink_4 }))
+        .child(label("4", 10.5, SEMIBOLD, p.ink_4))
+        .child(text("22:13").font(META).color(if open {
+            p.ink_3
+        } else {
+            p.ink_4
+        }))
+        .child(line("12", 11., REGULAR, p.faint_words()))
+        .fill(p.ink_4)
+}
+"###;
+    let mut lines = Vec::new();
+    scan(text, false, |line, _| lines.push(line));
+    assert_eq!(lines, [6, 10]);
 }

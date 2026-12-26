@@ -238,7 +238,12 @@ fn check_again_by_return_reads_the_chat_and_a_second_return_sends_nothing() {
     settle_gate(&mut rig.rt);
     tap(&mut rig.rt, RETURN);
     rig.settle();
-    assert!(writes(&a).is_empty(), "the second Return sent the words");
+    let sent = writes(&a);
+    let at = super::super::hands::at(&rig.rt);
+    assert!(
+        sent.is_empty(),
+        "the second Return sent {sent:?}, with the keyboard at {at}"
+    );
     assert!(crate::gate::take_attempted().is_empty());
     assert_eq!(box_words(&rig, &chat).as_deref(), Some(WORDS));
     // From where it is, Tab leads back to the box.
@@ -251,7 +256,7 @@ fn check_again_by_return_reads_the_chat_and_a_second_return_sends_nothing() {
 #[test]
 fn stop_is_reached_and_held_by_keys() {
     let Chat { mut rig, a, chat } = opened(Runner::ModelRunner, Archive::ChatV1);
-    running(&mut rig, &chat, "run-quick");
+    running(&mut rig, &a, &chat, "run-quick");
     rig.until("Stop offered", |rig| element(&rig.rt, STOP).is_some());
     in_front(&mut rig.rt);
     let field = field(&rig.rt, &chat);

@@ -17,9 +17,11 @@
 //!   may decline.
 //! - `rules.add {connection_id, action, holder, target?, effect}`: a rule. An
 //!   allowing rule asks for the same check; one that only forbids doesn't.
-//! - `rules.add {effect, email, holder}`: a standing rule that lets one
-//!   Alfonso send email from Gmail accounts without asking, on the computer
-//!   the request goes to ([`email`]).
+//! - `rules.prepare`, with the parameters of an allowing `rules.add`: what the
+//!   person would sign so that the rule counts on all of their computers.
+//!   `rules.add` then takes the signed permission as `container_b64url` and
+//!   asks for no check. Pinned by `fixtures/rules-prepare-v1.1-pretag`; what is
+//!   signed is checked in [`crate::permission_sign::rules`].
 //! - `permissions.revoke {id}`: removes a rule. It only narrows, so it needs
 //!   no check.
 //!
@@ -44,8 +46,6 @@ use super::{
     Op, Request, log_write_refusal, log_write_refusal_parts, maybe_sent, out_of_reach,
     read_refusal, request, result_or_bare,
 };
-
-pub mod email;
 
 pub const MODULE_ID: &str = "plexus";
 
@@ -79,6 +79,22 @@ pub fn set_policy(connection: &str, action: &str, effect: Effect) -> Request {
 /// Adds the rule `rule` to `connection`.
 pub fn add_rule(connection: &str, rule: &NewRule) -> Request {
     request(Op::ConnectionRuleAdd, &rule.params(connection))
+}
+
+/// Asks what the person would sign so that the rule `rule` of `connection`
+/// counts on all of their computers. Service Connections keeps nothing of it.
+pub fn prepare_rule(connection: &str, rule: &NewRule) -> Request {
+    request(Op::ConnectionRulePrepare, &rule.params(connection))
+}
+
+/// Adds the rule `rule` to `connection` by the permission the person signed,
+/// `container` in base64url. Service Connections asks nothing more, and the
+/// same container answers like the first time however often it comes.
+pub fn add_signed_rule(connection: &str, rule: &NewRule, container: &str) -> Request {
+    request(
+        Op::ConnectionRuleAdd,
+        &rule.signed_params(connection, container),
+    )
 }
 
 /// Removes the rule `id`.
@@ -289,6 +305,11 @@ pub struct Rule {
     /// "Don't allow" itself, and from an earlier build.
     #[serde(default)]
     pub stopped_by: Option<String>,
+    /// A "Don't allow" that counts on several of the person's computers. Only
+    /// Approvals takes one back, so `permissions.revoke` refuses it. Absent on
+    /// every rule of this computer alone, and from an earlier build.
+    #[serde(default)]
+    pub shared: bool,
     /// Absent where the catalog reviewed no phrases for the action.
     #[serde(default)]
     pub words: Option<Words>,
@@ -305,7 +326,7 @@ pub struct Listed {
 
 /// The refusal in a reply's body, if it holds one: its code, message and
 /// detail.
-fn body_refusal(value: &Value) -> Option<(&str, &str, Option<&Value>)> {
+pub(crate) fn body_refusal(value: &Value) -> Option<(&str, &str, Option<&Value>)> {
     let error = value.get("error")?;
     let words = |key| error.get(key).and_then(Value::as_str).unwrap_or_default();
     Some((words("code"), words("message"), error.get("detail")))
@@ -500,7 +521,7 @@ pub enum Refusal {
 }
 
 /// The refusal Service Connections answers `code` with.
-fn refused_by(code: &str) -> Refusal {
+pub(crate) fn refused_by(code: &str) -> Refusal {
     match code {
         "email_rule_required" => Refusal::EmailRuleRequired,
         "action_unavailable" => Refusal::ActionUnavailable,
@@ -602,6 +623,55 @@ pub fn add_reply(reply: Result<Vec<u8>, CallError>) -> Result<Added, Refusal> {
     })
 }
 
+/// Why a rule with a signed permission wasn't added, or may not have been.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotTaken {
+    /// What the person signed doesn't count here any more: the service, or
+    /// what may be given, changed since it was prepared.
+    Changed,
+    /// Service Connections can't take it yet, for a reason that goes away by
+    /// itself. The same permission can go again.
+    NotYet,
+    /// No answer came, or one this app can't read, so the rule may be there.
+    /// The same permission can go again: it never counts twice.
+    Unanswered,
+    /// It was refused for good, as a rule without a signature is.
+    Refused(Refusal),
+}
+
+/// What `rules.add`'s call with a signed permission came to.
+pub fn signed_add_reply(reply: Result<Vec<u8>, CallError>) -> Result<Added, NotTaken> {
+    let by_code = |code: &str, later: bool| match code {
+        "grant_changed" => NotTaken::Changed,
+        _ if later => NotTaken::NotYet,
+        _ => NotTaken::Refused(refused_by(code)),
+    };
+    let later = |detail: Option<&Value>| detail.is_some_and(|it| it["retryable"] == true);
+    let not_taken = match &reply {
+        Ok(body) => match result_or_bare(body) {
+            Ok(value) => match body_refusal(&value) {
+                Some((code, _, detail)) => {
+                    // A refusal in the body can hold the mark beside its code.
+                    let later = later(detail) || value["error"]["retryable"] == true;
+                    Some(by_code(code, later))
+                }
+                None if matches!(value["outcome"].as_str(), Some("added" | "unchanged")) => None,
+                None => Some(NotTaken::Unanswered),
+            },
+            Err(_) => Some(NotTaken::Unanswered),
+        },
+        Err(CallError::Module(error)) => Some(by_code(&error.code, later(error.detail.as_ref()))),
+        Err(_) => Some(NotTaken::Unanswered),
+    };
+    // The log says what the answer was, as for a rule without a signature.
+    let added = add_reply(reply);
+    match (not_taken, added) {
+        (Some(why), _) => Err(why),
+        (None, Ok(added)) => Ok(added),
+        (None, Err(refusal)) => Err(NotTaken::Refused(refusal)),
+    }
+}
+
 /// What `permissions.revoke`'s call came to. Any answer that isn't a
 /// refusal counts as done: the settings are read again after it, and show
 /// whether the rule is still there.
@@ -655,6 +725,14 @@ impl NewRule {
         if let Some((kind, scope, value)) = &self.target {
             params["target"] = json!({ "kind": kind, "scope": scope.wire(), "value": value });
         }
+        params
+    }
+
+    /// The same with the permission the person signed for it, `container` in
+    /// base64url.
+    pub fn signed_params(&self, connection: &str, container: &str) -> Value {
+        let mut params = self.params(connection);
+        params["container_b64url"] = json!(container);
         params
     }
 }

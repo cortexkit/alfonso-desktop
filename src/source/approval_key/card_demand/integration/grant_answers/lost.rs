@@ -404,49 +404,67 @@ fn an_unconfirmed_answer_is_let_go_at_its_slot_deadline_by_the_timer_alone() {
     assert_eq!(answers(&a), vec![decline_params()]);
 }
 
+/// The connection an answer went over breaks, which is the usual way to lose
+/// one, and the filing computer comes back over another. Nothing is sent and no
+/// button offered while it is away; the one read by itself, and Check again
+/// after it, then go over the connection there is.
 #[test]
-fn with_the_route_gone_the_one_read_is_used_up_unsent_and_check_again_sends_nothing() {
-    let (mut w, a) = reviewing();
-    lose_answers(&a);
-    let release = a.pause_reply(ANSWER);
-    press(&mut w, "permission-answer-2");
-    w.until("the answer on its way", |s| {
-        drawn(s).is_some_and(|drawn| drawn.status == Some(Status::Sending))
-    });
-    // The paired computer comes back over a new link: the route the
-    // answer went on is gone.
-    let before = number(w.state(), A);
-    let b = paired(&w.approval);
-    w.rt.update(|s, _| links(s, &b, None));
-    w.until("the new link", |s| number(s, A) != before);
-    let _ = release.send(());
-    w.until("the answer unconfirmed", |s| {
-        phase(s) == Some(SlotPhase::Unconfirmed)
-    });
-    for _ in 0..10 {
-        w.rt.frame(0.);
-    }
-    assert!(gets(&a).is_empty() && gets(&b).is_empty(), "no read sent");
-    assert_eq!(answers(&a), vec![decline_params()]);
-    assert!(
-        answers(&b).is_empty(),
-        "nothing is sent again on the new link"
-    );
+fn a_lost_answer_is_read_over_the_connection_its_computer_came_back_on() {
+    for by_itself in [true, false] {
+        let (mut w, a) = reviewing();
+        lose_answers(&a);
+        let release = a.pause_reply(ANSWER);
+        press(&mut w, "permission-answer-2");
+        w.until("the answer on its way", |s| {
+            drawn(s).is_some_and(|drawn| drawn.status == Some(Status::Sending))
+        });
+        w.rt.update(|s, _| {
+            s.data
+                .links
+                .stand_in(&[(A, "box-a")], vec![(A.to_owned(), None)]);
+        });
+        let _ = release.send(());
+        w.until("the read is due", |s| phase(s) == Some(SlotPhase::Checking));
+        for _ in 0..10 {
+            w.rt.frame(0.);
+        }
+        assert!(gets(&a).is_empty(), "nothing to read over");
+        // Without a link the review holds nothing to answer.
+        assert_eq!(drawn(w.state()), None);
+        assert!(rect_of(&w.rt, CHECK_AGAIN).is_none(), "no dead button");
 
-    // The card listed again over the new link offers Check again, which
-    // has no route to read over either.
-    w.close();
-    w.list(Some(A), &[ID]);
-    w.open(ID);
-    let control = offered(&mut w);
-    check_again(&mut w, |s| s.windows.first_id(), Press::Direct, control);
-    for _ in 0..10 {
-        w.rt.frame(0.);
+        let b = paired(&w.approval);
+        if by_itself {
+            b.reply_when(GET, json!({}), still_pending());
+        }
+        w.rt.update(|s, _| links(s, &b, None));
+        w.until("the one read, over the new connection", |_| {
+            gets(&b).len() == 1
+        });
+        if !by_itself {
+            // Nothing answered it.
+            w.until("the answer unconfirmed", |s| {
+                phase(s) == Some(SlotPhase::Unconfirmed)
+            });
+            w.close();
+            w.list(Some(A), &[ID]);
+            w.open(ID);
+            let control = offered(&mut w);
+            b.reply_when(GET, json!({}), still_pending());
+            check_again(&mut w, |s| s.windows.first_id(), Press::Direct, control);
+        }
+        w.until("the card free again", |s| phase(s) == Some(SlotPhase::Free));
+        w.close();
+        w.list(Some(A), &[ID]);
+        w.open(ID);
+        w.until("a fresh Decline", |s| {
+            drawn(s).is_some_and(|drawn| drawn.decline.is_some())
+        });
+        assert_eq!(gets(&b), vec![get_params(); if by_itself { 1 } else { 2 }]);
+        assert!(gets(&a).is_empty());
+        assert_eq!(answers(&a), vec![decline_params()]);
+        assert!(answers(&b).is_empty(), "nothing is sent again");
     }
-    assert!(gets(&a).is_empty() && gets(&b).is_empty(), "no read sent");
-    assert_eq!(phase(w.state()), Some(SlotPhase::Unconfirmed));
-    assert_eq!(status(&w).as_deref(), Some(Status::Unconfirmed.words()));
-    assert!(answers(&b).is_empty());
 }
 
 /// The filing computer lists a new request under the same id while this

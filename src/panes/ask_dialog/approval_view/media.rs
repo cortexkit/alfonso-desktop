@@ -27,6 +27,7 @@ use super::{
     warning, words,
 };
 use crate::palette::Palette;
+use crate::panes::ask_dialog::sight;
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{ACTION_MAX_WIDTH, HEADING, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16};
@@ -237,7 +238,8 @@ pub(super) fn body(
             details.preview.is_some() || details.dry_run.is_some() || details.source.is_some()
         })
         .map(|details| sheet::Details {
-            facts: &[],
+            in_sight: Vec::new(),
+            facts: Vec::new(),
             target: None,
             module: None,
             ..details
@@ -458,7 +460,7 @@ fn button(s: &App, choice: &sheet::Choice<'_>, words: &str, weight: Weight) -> E
     }
     if sending {
         spoken = format!("{spoken}, {}", rules::SENDING_ANSWER);
-    } else if quiet {
+    } else if quiet && !choice.unread {
         spoken.push_str(", unavailable");
     } else if let Some(tag) = rules::option_tag(choice.option, readied) {
         spoken = format!("{spoken}, {tag}");
@@ -492,8 +494,12 @@ fn button(s: &App, choice: &sheet::Choice<'_>, words: &str, weight: Weight) -> E
             button.on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx))
         }
     };
+    let button = if choice.unread {
+        sight::quiet(button, &spoken)
+    } else {
+        button.label(spoken)
+    };
     button
         .key(send::option_key(index))
-        .label(spoken)
         .tab_index(100 + i32::try_from(index).unwrap_or(0))
 }

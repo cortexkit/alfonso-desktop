@@ -68,7 +68,7 @@ fn record(name: &str) -> Switch {
 #[test]
 fn every_pinned_sample_decodes() {
     let all = [samples(), samples_in(NEWER)];
-    assert_eq!(all.each_ref().map(Vec::len), [39, 36], "the pinned sets");
+    assert_eq!(all.each_ref().map(Vec::len), [39, 38], "the pinned sets");
     for (name, sample) in all.iter().flatten() {
         let method = sample["request"]["method"].as_str().unwrap();
         let replies = sample["replies"].as_array().unwrap();
@@ -78,6 +78,12 @@ fn every_pinned_sample_decodes() {
                 "agent.switch_harness" if is_refusal(reply) => {
                     let code = reply["code"].as_str().unwrap();
                     match start_reply(refusal(reply)).unwrap_err() {
+                        StartFailure::FonsoMoving => {
+                            assert!(
+                                matches!(code, "agent_moving" | "agent_move_frozen"),
+                                "{name}"
+                            );
+                        }
                         StartFailure::MoveUnavailable { .. } => {
                             assert_eq!(code, "move_unavailable", "{name}");
                         }

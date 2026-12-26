@@ -64,6 +64,8 @@ pub enum Code {
     OperatorTimedOut,
     /// The service did not accept the request's parameters.
     InvalidParams,
+    /// The review holds something this app didn't say it can show.
+    AppTooOld,
     /// The service on this computer doesn't offer the method: an Entorhinal
     /// from before reviews.
     UnknownMethod,
@@ -93,6 +95,7 @@ impl Code {
             "operator_declined" => Self::OperatorDeclined,
             "operator_presence_unavailable" => Self::OperatorPresenceUnavailable,
             "invalid_params" => Self::InvalidParams,
+            "review_requires_newer_app" => Self::AppTooOld,
             word if super::super::super::not_offered(word) => Self::UnknownMethod,
             word => Self::Unrecognized(word.to_owned()),
         }

@@ -12,12 +12,14 @@
 //! ([`programs`]). Where a Fonso has no model to start on, its project's page
 //! says why and helps ([`no_model`]). A project can also come with its memories and notes alone
 //! ([`memories`]), with their numbers where Magic Context gives them
-//! ([`counts`]).
+//! ([`counts`]). A folder that can't be a project as it stands goes into
+//! another one ([`places`]).
 //! The app draws the pages (`src/dialog/import049/`) and runs the calls.
 
 use std::collections::BTreeMap;
 
 use chrono::Datelike;
+use subc_client_rs::CatalogList;
 
 use crate::clock::Zone;
 use crate::wire::fleet::Fleet;
@@ -31,6 +33,7 @@ pub mod gone;
 pub mod launch;
 pub mod memories;
 pub mod no_model;
+pub mod places;
 pub mod programs;
 pub mod review;
 pub mod run;
@@ -54,6 +57,7 @@ pub const TRY_AGAIN: &str = "Try again";
 /// On a press that would send something while the app has no connection.
 pub const NOT_CONNECTED: &str = "Alfonso isn’t connected to CortexKit right now, so nothing was sent. Try again once it is back.";
 pub const OPEN_ALFONSO: &str = "Open";
+pub const OPEN_CATALOG: &str = "Open the Catalog";
 pub const ANOTHER_AVATAR: &str = "Another avatar";
 
 /// The five steps, as the sheet's head names them.
@@ -136,6 +140,17 @@ pub fn runner_of(harness: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Whether the module in `catalog` that `which` names by its id declares
+/// `capability`.
+fn declares(catalog: &CatalogList, which: impl Fn(&str) -> bool, capability: &str) -> bool {
+    catalog
+        .modules
+        .iter()
+        .filter(|module| which(&module.module_id))
+        .filter_map(|module| module.capabilities.as_ref())
+        .any(|held| held.provides.iter().any(|one| one == capability))
+}
+
 /// "1 chat", "14 chats": a count with its noun.
 pub fn count(n: usize, one: &str, many: &str) -> String {
     format!(
@@ -143,13 +158,6 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
         thousands(n as u64),
         if n == 1 { one } else { many }
     )
-}
-
-/// `words` with a capital at the start.
-fn sentence(words: &str) -> String {
-    let mut chars = words.chars();
-    let first = chars.next().map(|c| c.to_uppercase().to_string());
-    format!("{}{}", first.unwrap_or_default(), chars.as_str())
 }
 
 /// A number with a comma between each three digits: "4,380".

@@ -317,7 +317,7 @@ fn readers_of_a_fonso_on_a_paired_computer_ask_the_same_with_the_list_open() {
     let base = asked(&closed.workshop);
     assert!(
         base.iter()
-            .any(|line| line.starts_with("session.transcript")),
+            .any(|line| line.starts_with("session.chat_watch")),
         "the Fonso's chat is read on Workshop: {base:?}"
     );
     for (link, base, lines, expected) in [

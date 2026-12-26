@@ -21,18 +21,13 @@ fn open_chat(messages: impl FnOnce(&mut App) -> Vec<Message>) -> Runtime<App> {
     let mut rt = window_of((1180., 800.));
     rt.update(|s, _| {
         let agent = crate::rail::order(&s.model, None)[0];
-        let (id, name) = (agent.id.clone(), agent.name.clone());
+        let id = agent.id.clone();
         let messages = messages(s);
         s.show_alone(id.clone());
         let home: alfonso_core::wire::residence::Residence = serde_json::from_value(json!({"agentId":id,"activity":"idle","pendingAskCount":0,"residence":{"harness":"opencode2","session":"call-dialog-test","state":"active"}})).unwrap();
         s.data.residences.rows.insert(home.agent_id.clone(), home);
-        let chat = Chat::from_messages(&messages, &name, Level::Everything, s.zone());
-        s.chats.insert(id.clone(), chat);
-        let mut transcript = Transcript::default();
-        transcript.messages = messages;
-        transcript.readable = Readable::Ready;
         let key = s.data.chat_of(&id).unwrap();
-        s.data.transcripts.hold_for_test(key, transcript);
+        s.data.hold_messages(&key, &messages);
         s.data.call_dialog_calls = Some(Vec::new());
     });
     settle(&mut rt, 4);
@@ -186,7 +181,7 @@ fn drawn_once(reach: Reach, case: impl FnOnce(&mut App) -> Case) -> String {
         Reach::Row => SECOND,
         Reach::Step => FIRST,
     };
-    let row = format!("row-{row}:0");
+    let row = format!("row-{row}#k0:call");
     reached(&mut rt, |rt| rect_of(rt, &row).is_some());
     let rect = rect_of(&rt, &row).unwrap();
     click(&mut rt, rect);
@@ -249,7 +244,7 @@ fn drawn_once(reach: Reach, case: impl FnOnce(&mut App) -> Case) -> String {
             opened(rt)
                 .ahead
                 .iter()
-                .any(|(id, reads)| id.message == FIRST && reads.is_none())
+                .any(|(entry, reads)| entry.starts_with(FIRST) && reads.is_none())
         });
     }
     press(&mut rt, Key::Left);
@@ -363,7 +358,7 @@ fn stepping_to_a_prefetched_call_and_reopening_it_send_no_reads() {
     let mut shortened = other.clone();
     shortened.as_object_mut().unwrap().remove("content");
     let mut rt = open_chat(|_| vec![neighbour(), message(SECOND, 2, shortened)]);
-    hit(&mut rt, "row-first-call:0");
+    hit(&mut rt, "row-first-call#k0:call");
     answer_context(&rt);
     complete_read(&mut rt, FIRST, 1, neighbour_part());
     complete_read(&mut rt, SECOND, 2, other);
@@ -371,7 +366,7 @@ fn stepping_to_a_prefetched_call_and_reopening_it_send_no_reads() {
         opened(rt)
             .ahead
             .iter()
-            .any(|(id, reads)| id.message == SECOND && reads.is_none())
+            .any(|(entry, reads)| entry.starts_with(SECOND) && reads.is_none())
     });
     let before = reads(&rt).len();
     key_frame(&mut rt, Key::Right);
@@ -381,7 +376,7 @@ fn stepping_to_a_prefetched_call_and_reopening_it_send_no_reads() {
     );
     assert_eq!(reads(&rt).len(), before);
     press(&mut rt, Key::Escape);
-    let row = rect_of(&rt, "row-second-call:0").unwrap();
+    let row = rect_of(&rt, "row-second-call#k0:call").unwrap();
     click(&mut rt, row);
     assert!(
         body_has(&rt, "date -R"),
@@ -403,7 +398,7 @@ fn a_reopened_running_call_keeps_its_view_until_the_refresh_lands() {
     };
     let running = || part("running", "working snapshot");
     let mut rt = open_chat(|_| vec![message(FIRST, 1, running())]);
-    hit(&mut rt, "row-first-call:0");
+    hit(&mut rt, "row-first-call#k0:call");
     answer_context(&rt);
     complete_read(&mut rt, FIRST, 1, running());
     reached(&mut rt, |rt| {
@@ -411,7 +406,7 @@ fn a_reopened_running_call_keeps_its_view_until_the_refresh_lands() {
     });
     assert!(body_has(&rt, "working snapshot"));
     press(&mut rt, Key::Escape);
-    hit(&mut rt, "row-first-call:0");
+    hit(&mut rt, "row-first-call#k0:call");
     reached(&mut rt, |rt| whole_read_of(rt, FIRST) == 2);
     assert!(body_has(&rt, "working snapshot"));
     let reply = reads(&rt)
@@ -505,6 +500,7 @@ fn a_call_with_a_provider_page_draws_the_page_once() {
             );
         }
     };
+    super::record_edit(&mut rt);
     let row = rect_of(&rt, super::SECOND).unwrap();
     click(&mut rt, row);
     check(&rt);
@@ -531,11 +527,6 @@ fn a_call_with_a_provider_page_draws_the_page_once() {
         (
             page_read(&rt, |read| matches!(read, Read::Template(template) if template == &digest)),
             serde_json::to_vec(&json!({"result":{"template":document}})).unwrap(),
-        ),
-        (
-            page_read(&rt, |read| matches!(read, Read::Records(_, calls) if calls == &["ck_edit"])),
-            include_bytes!("../../../../fixtures/phone-reader-tool-display-v12/05-records.json")
-                .to_vec(),
         ),
         (
             page_read(&rt, |read| matches!(read, Read::Detail(_, id) if id == "ck_edit")),

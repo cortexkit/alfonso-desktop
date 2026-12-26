@@ -2,11 +2,20 @@
 
 `replies.json` is Backup and Restore's (engram's) recorded sample set for the
 operations the app's Backup & Restore place calls, copied byte for byte from
-the `engram-backup-app-v9` tag of `cortexkit/engram`, commit `c513863e`, file
+the `engram-backup-app-v10` tag of `cortexkit/engram`, commit `c6602bc7`, file
 `engram-module/contract-samples/engram-backup-app-v5/replies.json`. The tag
 changed, but the folder and `contract` still say v5. `SHA256SUMS` is the
 producer's own, from the same archive. Its SHA-256 is
-`4e23bac9e666a0f1af2bbc18b965af1ce2a150c0008d9f3ba7002d1e27822420`.
+`47fab6d64b64cd9c4a1f1ba4a0c40602c94d5db50a27833b9a8f170f23c5acc0`.
+
+v10 adds three samples and changes none. A computer was removed from the
+backup, but the backup keys haven't changed since. The overview says so with the
+code `key_change_owed`, once when that ends by itself (`overview-key-change-owed`)
+and once when a person has to remove the computer again
+(`overview-key-change-needs-person`). Only then `computers-key-change-needs-person`
+has a row for it, with `removed` and `keyChangeOwed`, and `engram.revoke` with its
+id finishes the removal. The set records no frame of that operation; engram's
+`SCHEMAS.stage2.md` at the same commit gives its refusals.
 
 v9 adds seven samples and changes none:
 

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::foot::{Saving, foot};
+use super::foot::Saving;
 use super::*;
 use crate::model::SpendLimit;
 use crate::wire::settings::{DraftKey, Level};
@@ -33,6 +33,7 @@ fn shown(read: &Result<wire::Read, Unread>, held: &[Edit], agents: &[Named]) -> 
             Err(_) => &[],
         },
         agents,
+        every_agent: agents,
         projects: &projects,
         sign_ins: &sign_ins,
         every_sign_in: &sign_ins,
@@ -101,13 +102,9 @@ fn a_typed_amount_is_refused_unless_it_is_plainly_dollars() {
         "$ ",
         ".",
         "$.",
-        "12,50",
-        "1,0000",
         "1,000,00",
         ",100",
-        "1000,000",
         "1,000 000",
-        "1 000,000",
         "12 50",
         "$ 12",
         "$$12",
@@ -120,6 +117,25 @@ fn a_typed_amount_is_refused_unless_it_is_plainly_dollars() {
             money::parse(typo),
             Err(money::NotAmount::Unreadable),
             "{typo:?}"
+        );
+    }
+    // A comma that can't group threes is refused as well. Where the amount
+    // reads with a point in its place, the refusal holds it written so.
+    for (typed, pointed) in [
+        ("12,50", "12.50"),
+        ("0,35", "0.35"),
+        ("0,350", "0.350"),
+        ("$1 000,50", "$1 000.50"),
+        ("1,0000", "1.0000"),
+        ("1000,000", "1000.000"),
+        ("1 000,000", "1 000.000"),
+    ] {
+        let why = money::parse(typed).unwrap_err();
+        assert_eq!(why, money::NotAmount::DecimalComma(pointed.into()));
+        assert_eq!(
+            not_amount(why),
+            format!("Write it with a point: {pointed}"),
+            "{typed:?}"
         );
     }
 }
@@ -273,7 +289,7 @@ fn rows_not_listed_show_at_nothing_spent_and_rows_not_named_still_show() {
     let every = &shown.alfonsos[0];
     assert_eq!(every.scope, Scope::EveryAlfonso);
     assert!(every.limits_only());
-    assert_eq!(every.day.words(), "$20.00");
+    assert_eq!(every.day.words(), "Limit $20.00");
     assert_eq!(every.month.words(), "No limit");
     let clio = &shown.alfonsos[1];
     // Its month is its own, its day the default's.
@@ -308,6 +324,7 @@ fn rows_not_listed_show_at_nothing_spent_and_rows_not_named_still_show() {
         read: Some(&read),
         events: &[],
         agents: &agents,
+        every_agent: &agents,
         projects: &projects,
         sign_ins: &projects,
         every_sign_in: &projects,
@@ -424,6 +441,53 @@ fn before_any_limit_every_cell_reads_no_limit() {
     assert!(shown.reached.is_empty());
 }
 
+/// The Spending Tracker lists every Fonso that spent this month, on any
+/// computer. One that can have no budget here (it is archived, or lives on
+/// another computer) keeps its name in the list and under Limits reached.
+#[test]
+fn a_fonso_that_can_have_no_budget_here_is_still_named() {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/budget-owner-v1.2");
+    let (mut events, _, _) =
+        wire::events_reply(&std::fs::read(dir.join("events.reply.json")).unwrap()).unwrap();
+    let mut own = events[0].clone();
+    own.limit.scope = "alfonso".into();
+    own.limit.id = Some("reached-it".into());
+    events.push(own);
+    let status = status("status-crossed.reply.json");
+    let mut ids: Vec<String> = status.alfonso.as_ref().unwrap().keys().cloned().collect();
+    assert!(!ids.is_empty(), "the sample lists a Fonso's spending");
+    ids.push("reached-it".into());
+    let every: Vec<Named> = ids.iter().map(|id| named(id, "Nova")).collect();
+    let read = read_of(status, events);
+    let open = |_: &str| false;
+    let page = page(&Inputs {
+        read: Some(&read),
+        events: &read.as_ref().unwrap().events,
+        agents: &[],
+        every_agent: &every,
+        projects: &[],
+        sign_ins: &[],
+        every_sign_in: &[],
+        held: &[],
+        open_cards: &open,
+        now: 1_767_268_900_000,
+        zone: Zone::Utc,
+    });
+    let Page::Shown(shown) = page else {
+        panic!("not shown")
+    };
+    // The first row is the limit for every Fonso.
+    assert!(shown.alfonsos.len() > 1);
+    assert!(shown.alfonsos[1..].iter().all(|row| row.name == "Nova"));
+    assert!(
+        shown
+            .reached
+            .iter()
+            .any(|crossing| crossing.what.starts_with("Nova reached its "))
+    );
+}
+
 #[test]
 fn nothing_shows_before_the_first_read_and_each_failure_has_its_words() {
     let open = |_: &str| false;
@@ -432,6 +496,7 @@ fn nothing_shows_before_the_first_read_and_each_failure_has_its_words() {
         read,
         events: &[],
         agents: &none,
+        every_agent: &none,
         projects: &none,
         sign_ins: &none,
         every_sign_in: &none,
@@ -595,80 +660,6 @@ fn crossings_say_who_reached_which_limit_newest_first() {
     assert!(shown.reached[2].when.starts_with("Today "));
 }
 
-fn plan_says(tightening_only: bool) -> Saving {
-    Saving::Ready {
-        tightening_only,
-        unstamped: false,
-    }
-}
-
-#[test]
-fn the_foot_says_what_changed_and_whether_saving_asks() {
-    let mut none = status("status-day-one.reply.json");
-    none.overall.day.as_mut().unwrap().limit_nanos = None;
-    none.overall.month.as_mut().unwrap().limit_nanos = None;
-    let read = read_of(none, Vec::new());
-    let key = settings::key();
-    let first = [key.edit(
-        "/spend_limits/overall".into(),
-        settings::action(Some(2500), None),
-    )];
-    let page = shown(&read, &first, &[]);
-    assert_eq!(
-        foot(&page, &first, plan_says(true)).unwrap().words,
-        "A daily limit for all paid usage. A new limit is saved without asking."
-    );
-    let lower = [key.edit(
-        "/spend_limits/alfonso_default".into(),
-        settings::action(Some(400), None),
-    )];
-    let page = shown(&read, &lower, &[]);
-    let bar = foot(&page, &lower, plan_says(true)).unwrap();
-    assert_eq!(
-        bar.words,
-        "The limit for every Fonso changed. It only gets lower, so it is saved without asking."
-    );
-    assert_eq!(bar.button, "Save");
-    let raise = [key.edit(
-        "/spend_limits/alfonso/example-alfonso".into(),
-        settings::action(Some(1000), Some(25_000)),
-    )];
-    let page = shown(&read, &raise, &[named("example-alfonso", "Mae")]);
-    let bar = foot(&page, &raise, plan_says(false)).unwrap();
-    assert_eq!(
-        bar.words,
-        "1 Fonso\u{2019}s limits changed. Raising a limit asks you to verify it\u{2019}s you."
-    );
-    assert!(bar.can_save);
-    assert_eq!(
-        foot(&page, &raise, Saving::Waiting { asks: true })
-            .unwrap()
-            .words,
-        crate::panes::computer_check::WAITING
-    );
-    assert!(
-        !foot(&page, &raise, Saving::Waiting { asks: true })
-            .unwrap()
-            .can_save
-    );
-    assert_eq!(
-        foot(&page, &raise, Saving::Declined).unwrap().words,
-        "Nothing changed. Verifying it\u{2019}s you didn\u{2019}t complete."
-    );
-    let checking = foot(&page, &raise, Saving::Checking).unwrap();
-    assert_eq!(checking.words, "Checking\u{2026}");
-    assert!(!checking.can_save);
-    let refused = foot(
-        &page,
-        &raise,
-        Saving::Refused("The module refused it.".into()),
-    )
-    .unwrap();
-    assert_eq!(refused.words, "The module refused it.");
-    assert!(!refused.can_save);
-    assert!(foot(&page, &[], plan_says(false)).is_none());
-}
-
 #[test]
 fn a_plan_that_only_tightens_says_so() {
     let dir =
@@ -681,6 +672,13 @@ fn a_plan_that_only_tightens_says_so() {
     };
     assert!(plan("plan-edit-tightening-only.json").tightening_only);
     assert!(!plan("plan-edit.json").tightening_only);
+}
+
+fn plan_says(tightening_only: bool) -> Saving {
+    Saving::Ready {
+        tightening_only,
+        unstamped: false,
+    }
 }
 
 fn limit(scope: &str, period: &str, limit: u64, spent: u64) -> SpendLimit {
@@ -908,6 +906,6 @@ fn a_review_with_media_rules_makes_no_claim_about_spending_limits() {
     );
     assert_eq!(
         note(&plan_says(false), &[raised], 0).as_deref(),
-        Some("Raising the limit requires confirmation on this computer.")
+        Some("Raising the limit asks you to verify it\u{2019}s you on this computer.")
     );
 }

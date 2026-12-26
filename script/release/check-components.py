@@ -47,20 +47,21 @@ FILES = {
     "./assets/readme/focus.png": NONE,
     "./assets/fonts/source_serif.ttf": "Source Serif 4",
     "./assets/lucide/icons.tsv": "Lucide icons",
-    "./assets/provider-logos/*.svg": "models.dev provider logos",
     "./assets/signin/apple.svg": "Simple Icons (GitHub and Apple marks)",
     "./assets/signin/github.svg": "Simple Icons (GitHub and Apple marks)",
     # Wikimedia Commons has it as public domain, so there is no license text.
     "./assets/signin/google.svg": NONE,
     "./crates/catalog/src/sign_ins/key_import/bip39-english.txt": "BIP-39 English word list",
+    # script/provider-marks.py writes the logos into this file as code.
+    "./src/provider_marks.rs": "models.dev provider logos",
     "accesskit 0.25.2/src/lib.rs": "Chromium code in AccessKit",
     "aft-secret-rules 0.74.1/src/scope/public_suffix_list.dat": "Public Suffix List",
     "brotli-decompressor */src/bin/*": NONE,
     # The shared action reads the Unicode notice from the crate's component list.
     "cortexkit-occipital-lang */unicode/README.md": NONE,
-    "cortexkit-occipital-lang 0.1.30/licenses/components.json": NONE,
+    "cortexkit-occipital-lang 0.1.31/licenses/components.json": NONE,
     # The shared action includes the Rust library's MIT license in the notices.
-    "cortexkit-tls 0.1.0/LICENSE": NONE,
+    "cortexkit-tls 0.1.2/LICENSE": NONE,
     "hayro-cmap 0.1.2/assets/cmaps.brotli": "Adobe CMap resources",
     "hayro-font 0.6.0/assets/*.pfb": "PDFium standard fonts (Foxit)",
     "hayro-interpret 0.10.0/assets/CGATS001Compat-v2-micro.icc": "Compact ICC Profiles",
@@ -142,7 +143,7 @@ def carried_files():
     files = ["./assets/" + path.split("/", 1)[1] for path in files_in(ROOT / "assets", "assets")
              if Path(path).name not in {"README.md", "LICENSE", "VERSION"}]
     watched = set(files)
-    files += [pattern for pattern in FILES if pattern.startswith("./crates/") and (ROOT / pattern).is_file()]
+    files += [pattern for pattern in FILES if pattern.startswith(("./crates/", "./src/")) and (ROOT / pattern).is_file()]
     for name, folder in shipped_crates().items():
         for path in files_in(folder, name):
             files.append(path)

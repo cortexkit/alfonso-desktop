@@ -1,19 +1,23 @@
-//! What the Flows place shows about automations installed on this computer.
-//! Both the list and the details use the same scope and pick in the flow store.
+//! What the Flows place shows about automations installed on this computer,
+//! and on the paired ones (`elsewhere`). Both the list and the details use the
+//! same scope and pick in this computer's flow store.
 
 use crate::clock::Zone;
+use crate::phrases::capitalized;
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use crate::gate::Operation;
 use crate::model::{Model, ago_phrase, clock, day};
 use crate::wire::flows::{
-    Audience, FirstAttempt, Flow, Flows, InstallHold, Keeper, KeyNeeded, Name, Overview, Run, Scope,
+    Audience, FirstAttempt, Flow, Flows, InstallHold, Keeper, KeyNeeded, Name, Overview, Run,
+    Scope, Standing,
 };
 use crate::wire::health::ModuleNames;
 
 mod actions;
 mod attempt;
+mod elsewhere;
 mod group;
 mod list;
 mod name;
@@ -22,6 +26,7 @@ mod templates;
 mod when;
 pub use actions::*;
 pub use attempt::*;
+pub use elsewhere::*;
 pub use group::*;
 pub use list::*;
 pub use name::*;
@@ -32,6 +37,8 @@ pub use when::*;
 mod attempt_tests;
 #[cfg(test)]
 mod details_tests;
+#[cfg(test)]
+mod elsewhere_tests;
 #[cfg(test)]
 mod group_tests;
 #[cfg(test)]
@@ -210,9 +217,17 @@ pub fn uninstall_key(key: &str) -> bool {
 /// Keeps one row's pick for both panes and cancels any pending uninstall
 /// confirmation. Modules opened under another flow's "It may call" close.
 pub fn pick(held: &mut Flows, id: String) {
-    held.opened_calls.retain(|(flow, _)| *flow == id);
-    held.picked = Some(id);
-    held.armed = None;
+    pick_on(held, None, id);
+}
+
+/// [`pick`] for the flow `id` of the paired computer `computer`, or of this
+/// one. `place` is this computer's store, which holds the pick.
+pub fn pick_on(place: &mut Flows, computer: Option<&str>, id: String) {
+    let here = computer.is_none();
+    place.opened_calls.retain(|(flow, _)| here && *flow == id);
+    place.picked = Some(id);
+    place.picked_on = computer.map(str::to_owned);
+    place.armed = None;
 }
 
 /// Opens or closes one module's operations under a flow's "It may call".
@@ -261,6 +276,23 @@ pub enum Tone {
     Warning,
 }
 
+/// Why a list of `sources` has no overview of `scope` to show yet: it is
+/// still being read, or this computer's couldn't be. Paired computers each
+/// have a line of their own that says why.
+fn first_notice<'a>(sources: &Sources<'a>, scope: &Scope) -> Result<(), Notice<'a>> {
+    if let Some(here) = sources.of(None).filter(|_| !sources.named) {
+        return overview(here.held, scope).map(|_| ());
+    }
+    let reading = |source: &Source<'_>| match source.computer {
+        None => !source.held.lists.contains_key(scope),
+        Some(_) => source.standing == Standing::Reading,
+    };
+    if sources.list.is_empty() || sources.list.iter().any(reading) {
+        return Err(Notice::Reading);
+    }
+    Ok(())
+}
+
 fn overview<'a>(held: &'a Flows, scope: &Scope) -> Result<&'a Overview, Notice<'a>> {
     match held.lists.get(scope) {
         Some(Ok(overview)) => Ok(overview),
@@ -273,13 +305,6 @@ pub(crate) fn agent_name(model: &Model, id: &str) -> String {
     model
         .agent(id)
         .map_or_else(|| id.to_string(), |a| a.name.clone())
-}
-
-pub(crate) fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 fn purpose(flow: &Flow) -> Option<&str> {
@@ -344,7 +369,10 @@ pub struct Uninstall {
     /// uninstalls.
     pub armed: bool,
     /// What uninstalling does to the flow and its history.
-    pub hint: &'static str,
+    pub hint: Cow<'static, str>,
+    /// Whether a press counts: not while the flow's computer doesn't say how
+    /// the flow stands now.
+    pub enabled: bool,
 }
 
 impl Uninstall {
@@ -410,6 +438,10 @@ pub enum Section<'a> {
     /// Why the flow can't be uninstalled here, where the Uninstall button
     /// would be: the module that keeps it in place would put it back.
     Kept(String),
+    /// Why the buttons are off: the flow's computer isn't answering.
+    Behind(String),
+    /// What the person has to do on the flow's own computer.
+    DoThere(String),
     ActionFailed(&'a str),
     PersonaSwitch(PersonaSwitch),
 }
@@ -420,6 +452,8 @@ pub struct DetailView<'a> {
     pub flow: &'a Flow,
     pub title: Cow<'a, str>,
     pub small_title: bool,
+    /// Which computer the flow runs on, "On Reef", once several are paired.
+    pub on: Option<String>,
     pub id: Option<&'a str>,
     pub purpose: Option<&'a str>,
     pub sections: Vec<Section<'a>>,
@@ -479,15 +513,54 @@ pub fn details_at<'a>(
     modules: &ModuleNames,
     clocks: Clocks,
 ) -> Result<DetailView<'a>, Notice<'a>> {
+    details_over(
+        held,
+        &Sources::here(held),
+        selection,
+        model,
+        modules,
+        clocks,
+    )
+}
+
+/// [`details_at`] for a pick among the flows of `sources`. `place` is this
+/// computer's store, which holds the scope and the pick.
+pub fn details_over<'a>(
+    place: &Flows,
+    sources: &Sources<'a>,
+    selection: Selection<'_>,
+    model: &Model,
+    modules: &ModuleNames,
+    clocks: Clocks,
+) -> Result<DetailView<'a>, Notice<'a>> {
     let Clocks {
         now, instant, zone, ..
     } = clocks;
-    overview(held, &held.scope)?;
-    let flow =
-        picked(held, model, selection).ok_or(Notice::Empty("Pick a flow to see it in full."))?;
-    let keys = held.keys_needed(&held.scope, &flow.id, clocks.app);
-    let key_deadline = keys.iter().map(|asked| asked.key.expires_at_ms).min();
-    let keys = keys.into_iter().map(|asked| key_fact(asked, None));
+    if sources.read(&place.scope).is_empty() {
+        first_notice(sources, &place.scope)?;
+    }
+    let (source, flow) = picked_over(place, sources, model, selection)
+        .ok_or(Notice::Empty("Pick a flow to see it in full."))?;
+    let held = source.held;
+    let there = source.computer.is_some();
+    let on = sources.named.then(|| capitalized(&source.on()));
+    let keys = held.keys_needed(&place.scope, &flow.id, clocks.app);
+    // A key can only be added on the computer the flow runs on, so nothing
+    // here ends with the time for it.
+    let key_deadline = keys
+        .iter()
+        .map(|asked| asked.key.expires_at_ms)
+        .min()
+        .filter(|_| !there);
+    let keys = keys.into_iter().map(|asked| {
+        let mut fact = key_fact(asked, None);
+        if there {
+            fact.key = None;
+        }
+        fact
+    });
+    let do_there =
+        (there && waits_for_the_person(flow)).then(|| Section::DoThere(do_it_there(source.name)));
     let (title, small_title) = flow_title(held, flow, selection.clock);
     let name = |id: &str| agent_name(model, id);
     let runs = when_words(flow, NameClock { now, zone }, &zone_name(zone), modules);
@@ -498,9 +571,12 @@ pub fn details_at<'a>(
             flow,
             title,
             small_title,
+            on,
             id: None,
             purpose: purpose_below(flow),
-            sections: vec![Section::Facts(facts)],
+            sections: std::iter::once(Section::Facts(facts))
+                .chain(do_there)
+                .collect(),
             key_deadline,
         });
     }
@@ -525,12 +601,12 @@ pub fn details_at<'a>(
         facts.push(Fact::new("Came from", chip.label));
     }
     if let Some(hold) = &flow.hold {
-        let words = held_words(hold);
+        let words = held_words(hold, source.place());
         facts.push(Fact::new(
             "On hold",
             match hold.since {
                 Some(since) => format!("{words} Since {}.", ago_phrase(now, since)),
-                None => words.into(),
+                None => words,
             },
         ));
     }
@@ -549,7 +625,7 @@ pub fn details_at<'a>(
         // The move is waiting for approval, not a pause requested by the owner.
         facts.push(Fact::new(
             "Why",
-            "Waits for your approval on this computer".into(),
+            format!("Waits for your approval on {}", source.place()),
         ));
     } else if let Some((by, reason)) = &flow.disabled {
         facts.push(Fact::new(
@@ -588,6 +664,7 @@ pub fn details_at<'a>(
         }
     }
     sections.push(Section::Facts(facts));
+    sections.extend(do_there);
     match full {
         None => sections.push(Section::Notice(Notice::Reading)),
         Some(Err(reason)) => sections.push(Section::Notice(Notice::Failed(reason))),
@@ -654,7 +731,12 @@ pub fn details_at<'a>(
             }
         }
     }
-    if let Some(control) = toggle_control(held, flow) {
+    let clock = NameClock { now, zone };
+    if let Some(line) = standing_line(source.name, source.standing, clock) {
+        sections.push(Section::Behind(line));
+    }
+    if let Some(mut control) = toggle_control(held, flow) {
+        control.enabled &= source.current();
         sections.push(Section::Toggle(control));
     }
     if uninstallable(flow) {
@@ -667,11 +749,19 @@ pub fn details_at<'a>(
             UNINSTALL
         };
         let hint = if flow.audience == Some(Audience::Everyone) {
-            "It stops for every Fonso on this computer. Its history stays."
+            format!(
+                "It stops for every Fonso on {}. Its history stays.",
+                source.place()
+            )
         } else {
-            "It stops running on this computer. Its history stays."
+            format!("It stops running on {}. Its history stays.", source.place())
         };
-        sections.push(Section::Uninstall(Uninstall { label, armed, hint }));
+        sections.push(Section::Uninstall(Uninstall {
+            label,
+            armed,
+            hint: hint.into(),
+            enabled: source.current(),
+        }));
     } else if let Some(Keeper::Module { module }) = flow.display.managed_by.as_ref()
         && flow.state != "removed"
     {
@@ -683,13 +773,15 @@ pub fn details_at<'a>(
     if let Some((_, reason)) = held.failed.as_ref().filter(|(id, _)| *id == flow.id) {
         sections.push(Section::ActionFailed(reason));
     }
-    if let Some(control) = persona_switch(held, flow, model) {
+    // Agent Coordination gives a persona's flows on this computer alone.
+    if let Some(control) = persona_switch(held, flow, model).filter(|_| !there) {
         sections.push(Section::PersonaSwitch(control));
     }
     Ok(DetailView {
         flow,
         title,
         small_title,
+        on,
         id: (!small_title && group_key(flow).is_some()).then_some(&flow.id),
         purpose: full
             .and_then(|read| read.as_ref().ok())
@@ -785,7 +877,7 @@ pub(crate) fn module_name(names: &ModuleNames, module: &str) -> String {
 fn sink_name(flow: &Flow, sink: &str, name: impl Fn(&str) -> String + Copy) -> String {
     match (sink, flow.owner.as_deref()) {
         (SELF, Some(owner)) => name(owner),
-        (SELF | AUDIENCE, _) => capitalised(&reached(flow, name).0),
+        (SELF | AUDIENCE, _) => capitalized(&reached(flow, name).0),
         (agent, _) => name(agent),
     }
 }
@@ -796,7 +888,7 @@ fn run_row(run: &Run, zone: Zone) -> RunRow<'_> {
         "failed" => Tone::Failed,
         _ => Tone::Muted,
     };
-    let mut words = vec![capitalised(&run.outcome.replace('_', " "))];
+    let mut words = vec![capitalized(&run.outcome.replace('_', " "))];
     if !run.trigger.is_empty() {
         words.push(run_trigger(&run.trigger));
     }
@@ -864,16 +956,15 @@ fn standing(flow: &Flow) -> String {
     }
 }
 
-/// Why Prefrontal holds a flow, in the words the phone uses too. The desktop
-/// runs on the computer that holds the flow, so it says "this computer" where
-/// the phone names it. A reason this app doesn't know says only that the flow
-/// isn't running.
-fn held_words(hold: &InstallHold) -> &'static str {
+/// Why Prefrontal holds a flow, in the words the phone uses too. `place` is
+/// the computer the flow runs on: "this computer", or a paired one's name. A
+/// reason this app doesn't know says only that the flow isn't running.
+fn held_words(hold: &InstallHold, place: &str) -> String {
     match hold.reason.as_str() {
         "catalog_status_stale" => {
-            "Waiting for this computer to confirm this version. Nothing runs until then."
+            format!("Waiting for {place} to confirm this version. Nothing runs until then.")
         }
-        _ => "Not running for now.",
+        _ => "Not running for now.".into(),
     }
 }
 
@@ -926,7 +1017,7 @@ fn reach_line(flow: &Flow, name: impl Fn(&str) -> String) -> String {
 /// reaches for want of an audience says so: "Abel, its owner".
 fn reach(flow: &Flow, name: impl Fn(&str) -> String) -> String {
     let (who, owner) = reached(flow, name);
-    let who = capitalised(&who);
+    let who = capitalized(&who);
     if owner {
         format!("{who}, its owner")
     } else {
@@ -948,7 +1039,7 @@ fn pauser(by: &str, owner: Option<String>) -> String {
         )
         .into(),
         "core" => crate::module_names::PREFRONTAL.into(),
-        other => capitalised(&other.replace('_', " ")),
+        other => capitalized(&other.replace('_', " ")),
     }
 }
 
@@ -1099,8 +1190,8 @@ mod tests {
             hold.reason = "a_reason_from_later".into();
         }
         assert_eq!(
-            other.hold.as_ref().map(held_words),
-            Some("Not running for now.")
+            other.hold.as_ref().map(|hold| held_words(hold, "Reef")),
+            Some("Not running for now.".into())
         );
         assert_eq!(standing(&other), "On hold");
         other.hold = None;

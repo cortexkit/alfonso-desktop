@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use alfonso_core::sign_ins::{
     secrets::{
         self as rules,
@@ -11,7 +13,7 @@ use alfonso_core::wire::{
     vault_cards::ApprovalRequest,
 };
 use rune::Tx;
-use subc_client_rs::CallError;
+use subc_client_rs::{CallError, CallOptions};
 use tokio::sync::mpsc;
 
 use super::{Question, fleet, form};
@@ -49,6 +51,45 @@ pub(super) enum Purpose {
     },
 }
 
+impl Purpose {
+    /// Whether the vault may ask the person at this computer before it
+    /// answers: to delete a secret, and to keep a synced one here alone or
+    /// let it sync again.
+    fn asks_person(&self) -> bool {
+        matches!(self, Self::Commit { .. } | Self::Mark { .. })
+    }
+
+    /// What the page says of a write that got no answer, so that nobody knows
+    /// whether it was done; none for a read.
+    fn doubt(&self) -> Option<Doubt> {
+        let unanswered = || rules::refusal(&Failure::Unanswered);
+        Some(match self {
+            Self::Store => Doubt::Page(rules::STORE_UNANSWERED.into()),
+            Self::Commit { entry, .. } => Doubt::Page(rules::delete_unanswered(&entry.name)),
+            Self::Mark { name } => Doubt::Row(name.clone(), unanswered()),
+            Self::Revoke(_) | Self::Preview { .. } | Self::Resolve => {
+                Doubt::Page(unanswered().into())
+            }
+            Self::Home | Self::List | Self::Flow(_) => return None,
+        })
+    }
+
+    pub(super) fn options(&self) -> CallOptions {
+        if self.asks_person() {
+            wire::confirmation_options()
+        } else {
+            wire::call_options()
+        }
+    }
+}
+
+/// The sentence about a write whose end nobody knows, and where it stands: on
+/// the page, or under the row of the secret with this name.
+enum Doubt {
+    Page(String),
+    Row(String, &'static str),
+}
+
 type Reply = Result<Vec<u8>, Failure>;
 type Inbox = (
     mpsc::UnboundedSender<(Purpose, Reply)>,
@@ -57,7 +98,8 @@ type Inbox = (
 
 #[derive(Default)]
 pub(super) struct Driver {
-    epoch: Option<u64>,
+    /// The connection the page was read over, by its number.
+    pub(super) epoch: Option<u64>,
     inbox: Option<Inbox>,
     was_active: bool,
     pub(super) reading: bool,
@@ -66,6 +108,14 @@ pub(super) struct Driver {
     /// in. The chooser of its values opens there once the list read after
     /// the refusal shows them.
     choose: Option<(String, WindowId)>,
+    /// What to say of the newest write if its connection goes: from its press
+    /// until its end is known.
+    doubt: Option<Doubt>,
+    /// When the list is read again because its last answer said that this
+    /// computer is still catching up with the others, and how many answers
+    /// in a row said so.
+    look_at: Option<Instant>,
+    looks: u32,
     #[cfg(test)]
     pub(super) run: Option<fn(&mut App, Call, Purpose, &mut Tx)>,
     #[cfg(test)]
@@ -76,11 +126,39 @@ impl Driver {
     pub(super) fn is_open(&self) -> bool {
         self.epoch.is_some()
     }
+
+    /// The person closed the form whose save may or may not have gone
+    /// through, which it said itself.
+    pub(super) fn forget_doubt(&mut self) {
+        self.doubt = None;
+    }
+}
+
+impl super::Page {
+    /// The connection this page was read over is gone, and with it whatever
+    /// answer was still to come. A write that never got one is named in place
+    /// of the line that stood here, which spoke of something earlier.
+    fn connection_lost(&mut self) {
+        self.notice = None;
+        match self.driver.doubt.take() {
+            Some(Doubt::Page(words)) => self.notice = Some(words),
+            Some(Doubt::Row(name, words)) => self.mark_refused = Some((name, words.into())),
+            None => {}
+        }
+    }
+
+    /// The write for `purpose` goes out: the line about an earlier one goes.
+    fn write_begins(&mut self, purpose: &Purpose) {
+        self.busy = true;
+        self.asks_person = purpose.asks_person();
+        self.notice = None;
+        self.driver.doubt = purpose.doubt();
+    }
 }
 
 pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     let page = &Shown::peek(&s.panes.sign_ins).secrets;
-    if !showing && page.driver.is_open() {
+    if !showing && (page.driver.is_open() || page.notice.is_some()) {
         super::leave(s);
         return true;
     }
@@ -93,6 +171,7 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     let active = super::super::windows_showing(s)
         .into_iter()
         .any(|window| *s.windows.get(window).window_active);
+    let came_forward = active && !page.driver.was_active;
     if active != page.driver.was_active {
         let held = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
         held.driver.was_active = active;
@@ -108,6 +187,11 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     let epoch = super::super::route::consumer(s).map(|(_, epoch)| epoch);
     if Shown::peek(&s.panes.sign_ins).secrets.driver.epoch != epoch {
         let page = &mut s.panes.sign_ins.secrets;
+        // Not when a connection comes after a while with none: what was lost
+        // with the last one still stands to be read.
+        if page.driver.is_open() {
+            page.connection_lost();
+        }
         page.driver.inbox = None;
         page.driver.epoch = epoch;
         page.driver.reading = false;
@@ -131,7 +215,46 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
         receive(s, purpose, reply, tx);
         changed = true;
     }
-    changed
+    changed | look_again(s, came_forward, tx)
+}
+
+/// Reads the list again where nothing else would: once this computer may have
+/// caught up with the others, and when a window that shows the page comes
+/// forward, since the vault reports no change of its secrets to an open page.
+fn look_again(s: &mut App, came_forward: bool, tx: &mut Tx) -> bool {
+    let now = crate::gate::now(s);
+    let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
+    let due = page.driver.look_at.is_some_and(|at| at <= now);
+    if !(due || came_forward) || page.driver.reading || page.busy {
+        return false;
+    }
+    match page.book.home {
+        rules::HomeState::Local(_) => {
+            page.driver.look_at = None;
+            read_list(s, tx);
+        }
+        rules::HomeState::Failed(_) => refresh(s, tx),
+        _ => return false,
+    }
+    true
+}
+
+/// Plans the next read of a list that says this computer is still catching
+/// up with the person's other computers, further away each time it says so.
+fn plan_look(s: &mut App) {
+    let now = crate::gate::now(s);
+    let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
+    page.driver.look_at = None;
+    if !page.book.catching_up() {
+        page.driver.looks = 0;
+        return;
+    }
+    page.driver.looks += 1;
+    let wait = wire::retry_wait(page.driver.looks);
+    page.driver.look_at = Some(now + wait);
+    if let Some(live) = s.live.as_ref() {
+        live.wake_in(wait);
+    }
 }
 
 pub(super) fn refresh(s: &mut App, tx: &mut Tx) {
@@ -142,6 +265,11 @@ pub(super) fn refresh(s: &mut App, tx: &mut Tx) {
 
 pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) {
     let page = &mut s.panes.sign_ins.secrets;
+    // An answer ends the doubt. A call that lost its connection can say so
+    // just before the page sees the connection go.
+    if purpose.doubt().is_some() && !matches!(reply, Err(Failure::Unanswered)) {
+        page.driver.doubt = None;
+    }
     match purpose {
         Purpose::Home => {
             page.driver.reading = false;
@@ -155,7 +283,9 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
             page.driver.reading = false;
             page.book
                 .set_list(reply.and_then(|body| secrets::decode_list(&body)));
-            if let Some((name, window)) = page.driver.choose.take() {
+            let choose = page.driver.choose.take();
+            plan_look(s);
+            if let Some((name, window)) = choose {
                 choose_version(s, &name, window);
             }
         }
@@ -192,6 +322,14 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                 Ok(()) => {
                     page.add = None;
                     crate::ui::focus(tx, super::draw::ADD_KEY);
+                    read_list(s, tx);
+                }
+                // The vault may have kept it all the same: the list, read
+                // again, is what says so.
+                Err(Failure::Unanswered | Failure::Unreadable) => {
+                    if let Some(add) = &mut page.add {
+                        add.refused(rules::STORE_UNANSWERED.into());
+                    }
                     read_list(s, tx);
                 }
                 Err(error) => {
@@ -291,10 +429,9 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                     }
                     words
                 }
-                (Err(Failure::Unreadable | Failure::Unanswered), None) => format!(
-                    "Couldn’t tell whether {} was deleted. Pull down to check.",
-                    entry.name
-                ),
+                (Err(Failure::Unreadable | Failure::Unanswered), None) => {
+                    rules::delete_unanswered(&entry.name)
+                }
                 (Err(error), None) => rules::refusal(error).into(),
             });
             // Whatever the answer, the list is read once again; a refused
@@ -408,7 +545,7 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
     #[cfg(test)]
     if let Some(run) = Shown::peek(&s.panes.sign_ins).secrets.driver.run {
         if write {
-            s.panes.sign_ins.secrets.busy = true;
+            s.panes.sign_ins.secrets.write_begins(&purpose);
         } else {
             s.panes.sign_ins.secrets.driver.reading = true;
         }
@@ -427,10 +564,11 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
         return;
     }
     if write {
-        page.busy = true;
+        page.write_begins(&purpose);
     } else {
         page.driver.reading = true;
     }
+    let options = purpose.options();
     let send = page
         .driver
         .inbox
@@ -440,7 +578,13 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
     live.launch(async move {
         let reply = match request {
             Call::Plain(request) => {
-                super::super::route::request(&consumer, epoch, WriteBody::Plain(request)).await
+                super::super::route::request_with_reply_options(
+                    &consumer,
+                    epoch,
+                    WriteBody::Plain(request),
+                    options,
+                )
+                .await
             }
             Call::Put(put) => put_once(&consumer, epoch, put).await,
         }

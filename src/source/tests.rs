@@ -53,12 +53,7 @@ fn take_reports_writes_not_arrivals() {
         "the fleet has genomes to read"
     );
 
-    data.facts_due.push(("broca".into(), "not-readable".into()));
     assert!(!live.take(&mut data, &mut files), "no arrival");
-    assert!(!data.facts_due.is_empty());
-    live.queue_for_test(|_| {});
-    assert!(live.take(&mut data, &mut files), "a follow-up wrote a cell");
-    assert!(data.facts_due.is_empty(), "the due facts were processed");
 }
 
 #[test]

@@ -223,12 +223,12 @@ fn on_workshop(offered: &[Op], server: Server) -> Paired {
 fn a_paired_holder_takes_the_change_through_its_offers_and_nothing_goes_here() {
     let mut w = on_workshop(DETAILS_OFFERS, Server::holding(3, None));
     let agent = w.agent.clone();
-    w.until("Change\u{2026} on the row", |rt| {
-        writable(&rt.state, &agent).is_some() && rect_of(rt, CHANGE).is_some()
+    w.until("the box takes typing", |rt| {
+        writable(&rt.state, &agent).is_some() && rect_of(rt, FIELD).is_some()
     });
     assert!(matches!(w.place(), Some(Place::Paired(_))));
-    press(&mut w.rt, CHANGE);
-    w.until("the editor", |rt| questions(rt).editing());
+    focus(&mut w.rt, FIELD);
+    w.until("the editor", |rt| questions(rt).editor.is_some());
     pick(&mut w.rt, 1);
     crate::gate::take_authorized();
     press(&mut w.rt, SAVE);
@@ -265,7 +265,7 @@ fn a_paired_holder_takes_the_change_through_its_offers_and_nothing_goes_here() {
 fn without_each_configuration_offer_no_change_is_offered_there_or_here() {
     let mut w = on_workshop(DETAILS_OFFERS, Server::holding(3, Some(json!(0.5))));
     let agent = w.agent.clone();
-    w.until("Change\u{2026} on the row", |rt| {
+    w.until("the box takes typing", |rt| {
         writable(&rt.state, &agent).is_some()
     });
     for missing in CONFIGURATION {
@@ -275,9 +275,9 @@ fn without_each_configuration_offer_no_change_is_offered_there_or_here() {
         });
         w.idle();
         w.until("the row still showing what was read", |rt| {
-            text(rt, "If you don\u{2019}t answer: 0.5")
+            says(rt, Some("0.5"))
         });
-        assert!(rect_of(&w.rt, CHANGE).is_none(), "{missing:?}");
+        assert!(rect_of(&w.rt, FIELD).is_none(), "{missing:?}");
         // The rest of the details keep their controls.
         assert!(rect_of(&w.rt, crate::dialog::details::RENAME).is_some());
         w.workshop.offer(DETAILS_OFFERS);
@@ -293,11 +293,9 @@ fn without_each_configuration_offer_no_change_is_offered_there_or_here() {
 fn a_press_drawn_before_a_withdrawal_sends_nothing_once_the_offer_is_back() {
     let mut w = on_workshop(DETAILS_OFFERS, Server::holding(3, None));
     let agent = w.agent.clone();
-    w.until("Change\u{2026} on the row", |rt| {
-        rect_of(rt, CHANGE).is_some()
-    });
-    press(&mut w.rt, CHANGE);
-    w.until("the editor", |rt| questions(rt).editing());
+    w.until("the box takes typing", |rt| rect_of(rt, FIELD).is_some());
+    focus(&mut w.rt, FIELD);
+    w.until("the editor", |rt| questions(rt).editor.is_some());
     pick(&mut w.rt, 2);
     let Some(Place::Paired(before)) = w.place() else {
         panic!("a paired place")
@@ -335,7 +333,7 @@ fn a_press_drawn_before_a_withdrawal_sends_nothing_once_the_offer_is_back() {
 #[test]
 fn a_draft_never_follows_its_fonso_to_another_computer() {
     let (mut rt, agent, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
-    press(&mut rt, CHANGE);
+    focus(&mut rt, FIELD);
     pick(&mut rt, 2);
     let held = held_save(&rt);
     let workshop = Recorder::new();
@@ -362,11 +360,9 @@ fn a_draft_never_follows_its_fonso_to_another_computer() {
 #[test]
 fn a_save_the_app_could_not_send_says_that_nothing_was_saved() {
     let mut w = on_workshop(DETAILS_OFFERS, Server::holding(3, None));
-    w.until("Change\u{2026} on the row", |rt| {
-        rect_of(rt, CHANGE).is_some()
-    });
-    press(&mut w.rt, CHANGE);
-    w.until("the editor", |rt| questions(rt).editing());
+    w.until("the box takes typing", |rt| rect_of(rt, FIELD).is_some());
+    focus(&mut w.rt, FIELD);
+    w.until("the editor", |rt| questions(rt).editor.is_some());
     pick(&mut w.rt, 1);
     let save = held_save(&w.rt);
     w.rt.update(|s, tx| {

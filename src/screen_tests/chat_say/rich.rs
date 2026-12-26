@@ -23,11 +23,7 @@ fn store(w: &mut SayWindow, source: &str, rich: Option<transcript::RichUi>) {
         "parts":[{"type":"message","callId":"report","partKey":"0","order":0,"text":source}],"richUi":rich}),
     )
     .unwrap();
-    w.rt.update(|s, _| {
-        s.data
-            .transcripts
-            .apply_test(&w.key, Update::Turns(vec![msg]))
-    });
+    w.rt.update(|s, _| s.data.chat_stores(&w.key, &[msg]));
 }
 
 fn verify_body(w: &mut SayWindow) {
@@ -54,7 +50,7 @@ fn verify_warning(w: &mut SayWindow) {
         "missing warning heading",
     );
     verify_body(w);
-    let warning = &w.rt.state.palette.warn;
+    let warning = &w.rt.state.palette.page_warning;
     assert!(w.rt.elements().iter().any(|e| !e.exiting
         && e.text.as_deref() == Some("One blocker")
         && e.text_color == Some(*warning)));
@@ -63,7 +59,7 @@ fn verify_warning(w: &mut SayWindow) {
 #[test]
 fn mermaid_in_a_message_draws_with_or_without_the_display_stamp() {
     for rich in [Some(stamp()), None] {
-        let mut w = SayWindow::new(true);
+        let mut w = SayWindow::new();
         store(&mut w, CHART, rich);
         check_chart(&mut w.rt);
     }
@@ -75,7 +71,7 @@ const CHART: &str = "```mermaid\ngraph LR\nAlpha --> Omega\n```\n\nAfter the dia
 fn mermaid_fits_the_current_chat_column_after_each_resize() {
     let flow = "flowchart LR\n A[Write] --> B{Review}\n B -->|Yes| C[Publish]\n B -->|No| A";
     for callout in [false, true] {
-        let mut w = SayWindow::new(true);
+        let mut w = SayWindow::new();
         let chart = format!("```mermaid\n{flow}\n```");
         let body = if callout {
             format!("<Callout>\n{chart}\n</Callout>")
@@ -187,7 +183,7 @@ fn check_chart(rt: &mut Runtime<App>) {
 fn mermaid_right_click_copies_only_the_chosen_diagram() {
     use crate::panes::document::outside;
     use crate::screen_tests::menus;
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     let second = "sequenceDiagram\n  Alice->>Bob: Hello";
     store(
         &mut w,
@@ -229,25 +225,15 @@ fn mermaid_right_click_copies_only_the_chosen_diagram() {
 
 #[test]
 fn mermaid_in_a_plain_response_draws_and_preserves_its_source() {
-    let mut w = SayWindow::new(false);
-    let msg = serde_json::from_value(json!({"messageId":"graph","ordinal":5,"role":"assistant","completedAtMs":5000,"parts":[{"type":"text","text":CHART}]})).unwrap();
-    w.rt.update(|s, _| {
-        let chats = &mut s.data.transcripts;
-        chats.apply_test(&w.key, Update::Turns(vec![msg]));
-        // A completed step alone could be commentary. The speech report
-        // confirms that this turn ended without a separate `say` message.
-        let report = chats
-            .of(&w.key)
-            .unwrap()
-            .speech_report_for_test("graph", false);
-        chats.apply_test(&w.key, report);
-    });
+    let mut w = SayWindow::new();
+    let msg = serde_json::from_value(json!({"messageId":"graph","ordinal":5,"role":"assistant","replyMethod":"text","completedAtMs":5000,"parts":[{"type":"text","text":CHART}]})).unwrap();
+    w.rt.update(|s, _| s.data.chat_stores(&w.key, &[msg]));
     check_chart(&mut w.rt);
 }
 
 #[test]
 fn mermaid_unsupported_diagrams_and_literal_examples_keep_the_source() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     let body = "```mermaid\nunknownKind\nKeep this source\n```\n\n````text\n```mermaid\ngraph LR\nAlpha --> Omega\n```\n````\n\nAfter the example.";
     store(&mut w, body, Some(stamp()));
     frame_until(
@@ -270,43 +256,24 @@ fn mermaid_unsupported_diagrams_and_literal_examples_keep_the_source() {
 
 #[test]
 fn a_stored_warning_after_a_list_has_its_own_heading() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     store(&mut w, BOARD, Some(stamp()));
     verify_warning(&mut w);
 }
 
+/// The reply as far as it is written.
 fn stream(w: &mut SayWindow, source: &str) {
-    stream_at(w, source, 1);
-}
-
-/// The live reply as the display stream holds it after frame `seq`.
-fn stream_at(w: &mut SayWindow, source: &str, seq: u64) {
+    let row = json!({"messageId": "board", "role": "assistant", "richUi": stamp(), "parts": [
+        {"type": "message", "callId": "report", "order": 0, "text": source}]});
     w.rt.update(|s, _| {
-        s.data
-            .transcripts
-            .apply_test(&w.key, Update::Activity(Activity::Busy));
-        s.data.transcripts.apply_test(
-            &w.key,
-            Update::Display(
-                transcript::display(
-                    json!({
-                        "seq":seq,"frame":{"kind":"display_gap"},"blocks":[{
-                            "messageID":"board", "callId":"report", "order":0,
-                            "blockKind":"message", "richUi":stamp(), "text":source
-                        }]
-                    })
-                    .to_string()
-                    .as_bytes(),
-                )
-                .unwrap(),
-            ),
-        );
+        s.data.chat_works(&w.key, true);
+        s.data.chat_writes(&w.key, &row);
     });
 }
 
 #[test]
 fn a_streamed_warning_survives_the_saved_reply() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     stream(&mut w, BOARD);
     verify_warning(&mut w);
     assert!(w.rt.elements().iter().any(|e| {
@@ -328,7 +295,7 @@ const OPENING: &str = "Status:\n\n<Callout tone=\"warning\" title=\"Before you m
 
 #[test]
 fn an_open_callout_keeps_one_card_while_it_streams_closes_and_is_saved() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     let mut cards = std::collections::BTreeSet::new();
     let mut check = |w: &mut SayWindow, words: &str| {
         frame_until(
@@ -363,9 +330,9 @@ fn an_open_callout_keeps_one_card_while_it_streams_closes_and_is_saved() {
         ("</Callout>\n", "Then tag it."),
         ("Done.", "Done."),
     ];
-    for (seq, (upto, words)) in steps.into_iter().enumerate() {
+    for (upto, words) in steps {
         let end = OPENING.find(upto).unwrap() + upto.len();
-        stream_at(&mut w, &OPENING[..end], seq as u64 + 1);
+        stream(&mut w, &OPENING[..end]);
         check(&mut w, words);
     }
     store(&mut w, OPENING, Some(stamp()));
@@ -381,7 +348,7 @@ fn media_waits_for_the_finished_reply_but_never_for_an_absent_fetch() {
         "<Map places={Parse($$tc(14), \"json\")} aspect=\"16:9\" />\n\n",
         "<LinkCard href=\"https://example.com/menu\" title=\"Café menu\" />",
     );
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     stream(&mut w, reply);
     let waiting = |rt: &Runtime<App>, label: &str| {
         rt.elements()
@@ -443,12 +410,12 @@ fn media_waits_for_the_finished_reply_but_never_for_an_absent_fetch() {
         assert!(waiting(&w.rt, "Waiting for image details").is_none());
     };
     check(&mut w);
-    check(&mut SayWindow::new(true));
+    check(&mut SayWindow::new());
 }
 
 #[test]
 fn a_streaming_link_is_never_an_action_until_saved() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     let source =
         "<LinkCard href=\"https://example.com/report\" title=\"Report\" />\n\nLast paragraph.";
     stream(&mut w, source);
@@ -473,7 +440,7 @@ fn a_streaming_link_is_never_an_action_until_saved() {
 
 #[test]
 fn the_same_words_without_a_stamp_stay_literal() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     store(&mut w, BOARD, None);
     frame_until(
         &mut w.rt,
@@ -485,20 +452,16 @@ fn the_same_words_without_a_stamp_stay_literal() {
 }
 
 fn sample(bytes: &[u8]) -> Runtime<App> {
-    let page = transcript::page(bytes).unwrap();
+    let mut page = crate::chat::scenes::reply(bytes);
+    // The recording is of a chat at rest, whose last reply is its answer.
+    page["turnEnds"] = json!(["m2"]);
+    page["turnSaid"] = json!({"m2": false});
     let mut rt = window_of((1280., 800.));
     rt.update(|s, _| {
         let agent = s.model.agents[0].id.clone();
         s.show_alone(agent.clone());
         s.documents.outside = Some(vec![]);
-        let name = &s.agent(&agent).unwrap().name;
-        let chat = crate::chat::pane::Chat::from_messages(
-            &page.messages,
-            name,
-            Level::Conversation,
-            s.zone(),
-        );
-        s.put_chat(&agent, chat);
+        crate::chat::scenes::give_page(s, &agent, &page, Level::Conversation);
     });
     frame_until(
         &mut rt,
@@ -568,7 +531,7 @@ fn an_older_catalog_keeps_markdown_and_uses_the_badge_label() {
 
 #[test]
 fn examples_and_invalid_tags_stay_literal_beside_a_valid_badge() {
-    let mut w = SayWindow::new(true);
+    let mut w = SayWindow::new();
     store(
         &mut w,
         "`<Badge>code</Badge>` and <Badge tone=\"invalid\">literal</Badge>. <Badge text=\"Ready\" />\n\n```\n<Callout>example</Callout>\n```",
@@ -588,41 +551,4 @@ fn examples_and_invalid_tags_stay_literal_beside_a_valid_badge() {
         assert!(display.contains(literal), "{literal}: {display}");
     }
     assert!(!display.contains("text=\"Ready\""), "{display}");
-}
-
-#[test]
-#[ignore = "captures the reply surfaces with the shared off-screen GPU"]
-fn capture_four_formats() {
-    use rune::render::write_png;
-    let path = std::path::PathBuf::from(std::env::var_os("REPLY_CAPTURE").unwrap());
-    for (width, height) in [(980, 640), (1280, 800), (1728, 1080)] {
-        let mut rt = window_of((width as f32, height as f32));
-        let words = "## Board update\n\n- New calls keep their titles.\n- Earlier messages stay in order.\n\n<Callout tone=\"warning\" title=\"One blocker\">\nThe evening print run stopped: 10 order slips came out without a price. Stella is looking into it, and I'm printing the missing slips one at a time. The new page goes to the shop tablet once the prints are right.\n</Callout>\n\n**Being baked by others:**\n\n- Search <Badge tone=\"success\">Passed</Badge>\n- Uploads <Badge tone=\"warning\">Waiting</Badge>\n\n<Styled>Last checked two minutes ago.</Styled>\n\n<LinkCard href=\"https://example.com/report\" title=\"Test report\" description=\"Results for all three systems.\" />";
-        let msg=serde_json::from_value(json!({"messageId":"board", "ordinal":5, "role":"assistant", "completedAtMs":5000,
-        "parts":[{"type":"message","callId":"report","partKey":"0","text":words}],"richUi":stamp()})).unwrap();
-        rt.update(|s, _| {
-            let agent = s.model.agents[0].id.clone();
-            s.show_alone(agent.clone());
-            let chat = crate::chat::pane::Chat::from_messages(
-                &[msg],
-                "North",
-                Level::Conversation,
-                s.zone(),
-            );
-            s.put_chat(&agent, chat);
-        });
-        frame_until(
-            &mut rt,
-            |rt| top_of(rt, "One blocker").is_some(),
-            "the alert",
-        );
-        let mut pictures = crate::screen_tests::gpu::Pictures::sized(width, height);
-        write_png(
-            &path.join(format!("warning-{width}.png")),
-            width,
-            height,
-            &pictures.capture(&mut rt),
-        )
-        .unwrap();
-    }
 }

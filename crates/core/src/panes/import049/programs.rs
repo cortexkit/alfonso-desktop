@@ -533,6 +533,7 @@ fn step(program: &str, mark: Mark, says: String, button: Option<Button>) -> Line
         why: None,
         dots: None,
         button,
+        catalog_package: None,
         retry_edits: RetryEdits::default(),
     }
 }

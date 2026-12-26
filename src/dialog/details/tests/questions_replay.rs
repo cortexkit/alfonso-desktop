@@ -370,9 +370,9 @@ fn make<R: Route>(
     wait(route, &format!("the row over {over}"), |route| {
         text(route.view(), &words)
             && writable(&route.view().state, &agent).is_some()
-            && rect_of(route.view(), CHANGE).is_some()
+            && rect_of(route.view(), FIELD).is_some()
     });
-    press(route.rt(), CHANGE);
+    focus(route.rt(), FIELD);
     choose(route.rt(), how);
     assert_eq!(
         staged(route.view()),

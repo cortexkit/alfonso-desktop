@@ -141,6 +141,48 @@ fn scrolling_all_reads_one_page_until_the_new_end_is_near() {
     assert_eq!(calls(&rt)[1].1["workCursor"], "second");
 }
 
+/// The pages a person scrolled in stay while anything draws from the list and
+/// for a minute after, so a look at another pane loses nothing. Then only the
+/// first page is left, and scrolling down reads the next one again.
+#[test]
+fn older_work_goes_a_minute_after_its_list_left_sight() {
+    let (mut rt, agent, _) = list(Component::Work, work_page("Newest", 40, Some("first")));
+    record(&mut rt);
+    bottom(&mut rt, "work-list-2");
+    let page = Page::Work(agent.clone(), None);
+    answer(&mut rt, &page, Ok(work_page("Earlier", 40, Some("second"))));
+    let held = |rt: &Runtime<App>| rt.state.data.details.listed(&agent).len();
+    let now = Instant::now();
+    let at = |rt: &mut Runtime<App>, seconds: u64| {
+        let at = now + Duration::from_secs(seconds);
+        rt.update(|s, _| s.data.detail_pages.at = Some(at));
+        settle(rt, 2);
+    };
+    let show = |rt: &mut Runtime<App>, component: Component| {
+        let agent = agent.clone();
+        rt.update(|s, _| s.show_pane_alone(agent, component));
+        settle(rt, 3);
+    };
+    at(&mut rt, 600);
+    assert_eq!(held(&rt), 80, "the list is in sight");
+    show(&mut rt, Component::Timeline);
+    at(&mut rt, 659);
+    assert_eq!(held(&rt), 80, "a look at another pane");
+    show(&mut rt, Component::Shells);
+    at(&mut rt, 1_200);
+    assert_eq!(held(&rt), 80, "the Shells pane names its rows by this work");
+    show(&mut rt, Component::Timeline);
+    at(&mut rt, 1_261);
+    assert_eq!(held(&rt), 40, "a minute out of sight");
+
+    let asked = calls(&rt).len();
+    rt.update(|s, _| project(s, &agent));
+    show(&mut rt, Component::Work);
+    bottom(&mut rt, "work-list-2");
+    assert_eq!(calls(&rt).len(), asked + 1);
+    assert_eq!(calls(&rt)[asked].1["workCursor"], "first");
+}
+
 #[test]
 fn failed_work_page_leaves_rows_and_waits_before_retrying() {
     let (mut rt, agent, _) = list(Component::Work, work_page("Newest", 1, Some("first")));

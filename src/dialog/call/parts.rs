@@ -390,9 +390,11 @@ impl Painter<'_> {
                 }
                 match waiting {
                     Some(SlotState::Loading) => {
-                        slot.child(words("Loading…", 12., 16., REGULAR, p.ink_4))
+                        slot.child(words("Loading…", 12., 16., REGULAR, p.ink_3))
                     }
-                    Some(SlotState::NotKept) => slot.child(words("—", 12., 16., REGULAR, p.ink_4)),
+                    Some(SlotState::NotKept) => {
+                        slot.child(words("—", 12., 16., REGULAR, p.faint_words()))
+                    }
                     None => slot.children(kids(children)),
                 }
             }
@@ -594,7 +596,6 @@ impl Painter<'_> {
                 if matches!(links::target(&id), links::Target::Other) {
                     return words(label, 13., 18., REGULAR, p.ink);
                 }
-                let from = self.opened.chat.clone();
                 pressable(
                     words(label.clone(), 13., 18., REGULAR, p.link_ink)
                         .role("link")
@@ -602,7 +603,7 @@ impl Painter<'_> {
                         .focusable(true)
                         .keyboard_focus_only()
                         .cursor(Cursor::Pointer),
-                    move |s, tx| crate::panes::document::open_link(s, &id, from.clone(), None, tx),
+                    move |s, tx| super::open_link(s, &id, tx),
                 )
             }
             "Card" if get("direction") == "row" => {
@@ -684,7 +685,7 @@ fn words_in(nodes: &[TreeNode]) -> String {
 fn tone(name: &str, p: &Palette) -> Color {
     match name {
         "danger" | "error" => p.danger,
-        "warn" | "warning" => p.warn,
+        "warn" | "warning" => p.page_warning,
         "ok" | "success" => p.ok,
         "info" | "accent" => p.ink,
         "neutral" => p.ink_2,

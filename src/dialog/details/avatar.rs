@@ -13,7 +13,7 @@ use crate::{
 };
 
 mod draw;
-pub(super) use draw::{editor, portrait};
+pub(super) use draw::{editor, kind, large, small};
 
 pub(super) const CHANGE: &str = "details-change-avatar";
 const RANDOMIZE: &str = "details-avatar-randomize";
@@ -42,6 +42,11 @@ const ACTIONS: Actions = Actions {
 pub(super) struct State {
     picker: Option<PickerArt>,
     saved: Option<Saved>,
+    /// The large picture in the column of the window with pages, at both its
+    /// sizes. No other pane shows an Alfonso as large, so it isn't among the
+    /// pictures the app draws of each.
+    large: Artwork,
+    large_of: Option<Avatar>,
 }
 
 struct PickerArt {
@@ -243,7 +248,47 @@ pub(super) fn applied(s: &mut App, avatar: Avatar, tx: &mut Tx) {
     crate::ui::focus_when_shown(tx, CHANGE);
 }
 
+/// The avatar the large picture is drawn from. The sample's creatures are
+/// finished drawings that no stored avatar gives, except one just picked.
+fn drawn_anew(s: &App, opened: &Opened, agent: &Agent) -> Option<Avatar> {
+    let sample = s.fleet_model().source == alfonso_core::model::Source::Sample;
+    (!sample || opened.avatar.saved.is_some())
+        .then(|| current(s, opened, agent))
+        .flatten()
+}
+
+/// Has the large picture follow the Alfonso's avatar and the screen's scale.
+fn poll_large(s: &mut App, which: impl Which) -> bool {
+    let Some(held) = opened(s, which) else {
+        return false;
+    };
+    let agent = s.agent(held.agent()).unwrap_or(&held.original);
+    let now = drawn_anew(s, held, agent);
+    let scale = s.creatures.drawn_scale();
+    let state = &held.avatar;
+    let arrivals = state.large.arrivals();
+    let due = now.is_some() && (now != state.large_of || state.large.scale() != scale);
+    if !due && arrivals.is_empty() {
+        return false;
+    }
+    let wake = s.poll_waker();
+    let state = &mut opened_mut(s, which).expect("the details are open").avatar;
+    state.large.take(arrivals);
+    if let Some(avatar) = now.filter(|_| due) {
+        let sizes = [PickerSize::Portrait, PickerSize::LowPortrait];
+        let wanted = sizes.map(|size| shared::Picture(avatar.clone(), size));
+        state.large.start(wanted.into(), scale, wake);
+        state.large_of = Some(avatar);
+    }
+    true
+}
+
 pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
+    let large = poll_large(s, which);
+    poll_small(s, which) || large
+}
+
+fn poll_small(s: &mut App, which: impl Which) -> bool {
     let Some(held) = opened(s, which) else {
         return false;
     };
@@ -312,5 +357,5 @@ pub(super) fn scene(s: &mut App, picker: rules::AvatarPicker, ready: bool) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "details"))]
 mod tests;

@@ -5,11 +5,13 @@ use subc_client_rs::CallError;
 
 use super::{Move, abort_reply, moves_reply, status_reply};
 
-pub const SETS: [&str; 4] = [
+pub const SETS: [&str; 6] = [
     fixture!("agent-move-v1/admission.json"),
     fixture!("agent-move-v1/progress.json"),
     fixture!("agent-move-v1/outcomes.json"),
     fixture!("agent-move-v1/participant-refused.json"),
+    fixture!("agent-move-v1/moves-list.json"),
+    fixture!("agent-move-v1/folder-missing.json"),
 ];
 
 /// Every recorded case, in the files' order.
@@ -23,6 +25,15 @@ pub fn cases() -> Vec<Value> {
 pub fn case(name: &str) -> Value {
     cases()
         .into_iter()
+        .find(|case| case["case"] == name)
+        .unwrap_or_else(|| panic!("no case {name}"))
+}
+
+/// The recorded answer called `name` of which computers can take a Fonso.
+pub fn recorded_targets(name: &str) -> Value {
+    let set: Vec<Value> =
+        serde_json::from_str(fixture!("agent-move-v1/targets.json")).expect("a sample set");
+    set.into_iter()
         .find(|case| case["case"] == name)
         .unwrap_or_else(|| panic!("no case {name}"))
 }

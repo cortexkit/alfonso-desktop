@@ -4,61 +4,15 @@ use alfonso_core::wire::archive::Status;
 use rune::{El, TextStyle, Tx, col, row, text_input};
 
 use super::*;
-use crate::dialog::{BODY_TAB, Foot, Frame, Ground, Head, Weight};
+use crate::dialog::{BODY_TAB, Foot, Weight};
 use crate::panes::LINE_HEIGHT;
-use crate::ui::{MEDIUM, REGULAR, avatar, icon};
+use crate::ui::{MEDIUM, REGULAR, icon};
 use crate::{dialog::words, icons};
 
-use super::super::draw::{button, caption, line, subtitle, wrap};
+use super::super::draw::{button, caption, wrap};
+use super::super::window::Content;
 use crate::state::InWindow;
 use crate::ui::scale::{CONTROL_LARGE, RADIUS_CONTROL, S4, S6, S8, S10, S12, S16};
-
-/// The Archive row; `offer` says what archiving does, and `control` says
-/// whether it has its button, or the words that stand in its place for an
-/// Alfonso only another computer archives.
-pub(in crate::dialog::details) fn archive_row(
-    s: &App,
-    name: &str,
-    offer: &str,
-    control: alfonso_core::panes::details_dialog::elsewhere::Control,
-    tab: i32,
-) -> El {
-    use alfonso_core::panes::details_dialog::elsewhere::Control;
-    let p = &s.palette;
-    let action = match control {
-        Control::Button { enabled } => Some(
-            button(s, ROW, rules::ARCHIVE_MORE, Weight::Plain, enabled, enter)
-                .control
-                .tab_index(tab),
-        ),
-        Control::There(words) => Some(super::super::elsewhere::there(
-            s,
-            "details-archive-there",
-            words,
-        )),
-        Control::Nothing => None,
-    };
-    row()
-        .key("details-archive-row")
-        .w_full()
-        .min_w(0.)
-        .px(20.)
-        .py(S12)
-        .gap(S16)
-        .center_y()
-        .fill(p.sheet_2)
-        .border_sides([1., 0., 0., 0.], p.rule)
-        .border_layout()
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .child(line(rules::archive_button(name), 13., p.ink))
-                .child(wrap(offer, 12., p.ink_3)),
-        )
-        .children(action)
-}
 
 /// Archive instead on the Retire page, whose press is `press`: the page
 /// decides what it must still find before the archive form opens.
@@ -91,18 +45,18 @@ pub(in crate::dialog::details) fn instead(s: &App, name: &str, press: fn(&mut Ap
         )
 }
 
-pub(in crate::dialog::details) fn frame(
+pub(in crate::dialog::details) fn content(
     s: &InWindow,
     opened: &Opened,
     form: &Form,
     agent: &Agent,
-) -> Frame {
+) -> Content {
     let entry = s.data.archives.get(opened.agent());
     let origin = entry.and_then(|entry| entry.origin.as_ref());
     let computer = entry
         .map(|entry| entry.computer.as_str())
-        .or(s.data.this_computer.as_deref())
-        .unwrap_or_default();
+        .or(s.data.this_label())
+        .unwrap_or("this computer");
     let facts = Facts {
         name: &agent.name,
         computer,
@@ -166,23 +120,14 @@ pub(in crate::dialog::details) fn frame(
             (rules::archive_title(&agent.name), body, foot, false)
         }
     };
-    let mut head = Head::new(s, title.clone()).wrap_title();
-    head.close_last = true;
-    head.close_on_return = true;
-    head.subtitle = Some(match (done, origin) {
+    let subtitle = done.then(|| match origin {
         // The file stays on the paired computer that made it.
-        (true, Some(origin)) => rules::saved_on(origin.computer()),
-        (true, None) => rules::file_location(computer),
-        (false, _) => subtitle(s, agent),
+        Some(origin) => rules::saved_on(origin.computer()),
+        None => rules::file_location(computer),
     });
-    head.tile = Some(avatar(s, agent, 32.).a11y_hidden());
-    Frame {
-        width: super::super::rules::WIDTH,
-        label: title,
-        ground: Ground::Flat(s.palette.sheet),
-        focus_surface: true,
-        scroll: true,
-        head,
+    Content {
+        title,
+        subtitle,
         body,
         foot,
     }

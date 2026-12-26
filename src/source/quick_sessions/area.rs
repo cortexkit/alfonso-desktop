@@ -13,13 +13,14 @@
 //! ([`visit`]). A step keeps the visit itself, so Back finds the session's
 //! panes as they were left. It never copies a draft, a chat's messages or
 //! anything pressed for: those stay with the session ([`super::chats`]).
-//! Every form a window opened stays open for that window until the window
-//! closes, whatever the area shows meanwhile, so an attempt waiting for its
-//! answer keeps its identity ([`super::window_closed`]); only one whose
-//! message made its session is done sooner ([`forget_form`]). Back out of the
-//! area leaves a form with nothing that shows it. One whose Send was pressed
-//! is on the next new form's Back steps ([`open_new`]), where the person
-//! finds its words again and what became of them.
+//! Every form with words that a window opened stays open for that window
+//! until the window closes, whatever the area shows meanwhile, so an attempt
+//! waiting for its answer keeps its identity ([`super::window_closed`]); only
+//! one whose message made its session is done sooner ([`forget_form`]). Back
+//! out of the area leaves a form with nothing that shows it. New opens the
+//! last one that was never sent, and one whose Send was pressed is on that
+//! form's Back steps ([`open_new`]), where the person finds its words again
+//! and what became of them.
 //!
 //! A session's panes are taken from the page under it ([`select`]). When
 //! that page changes, from this window or another, the panes follow it
@@ -200,21 +201,30 @@ fn default_owner(s: &App) -> Option<OwnerKey> {
     ready_for(s, &here).is_some().then_some(here)
 }
 
-/// Opens a new first message's form in window `which`'s area, with a
-/// draft id no form had before, opening the area over the page the window
-/// shows if it isn't standing. What the area showed goes on its Back
-/// steps, and under those each form of the window whose Send was pressed and
-/// led to no chat ([`super::forms::unsettled`]) and that no step returns to
-/// yet: Back reaches the one opened last first. Nothing happens unless the
-/// window's New entry is ready. Returns the new draft's id.
+/// Opens a form for a first message in window `which`'s area, opening the
+/// area over the page the window shows if it isn't standing: the message
+/// written last there and never sent ([`super::forms::unsent`]), as it was
+/// left, or else a blank form with a draft id none had before. What the area
+/// showed goes on its Back steps, and under those each form of the window
+/// whose Send was pressed and led to no chat ([`super::forms::unsettled`]) and
+/// that no step returns to yet: Back reaches the one opened last first.
+/// Nothing happens unless the window's New entry is ready. Returns the form's
+/// id.
 pub(crate) fn open_new(s: &mut App, which: impl Which) -> Option<OpenDraftId> {
     if !entry_ready(s, which) {
         return None;
     }
-    let owner = default_owner(s);
-    let id = super::forms::create(s, which, owner);
+    let shown = match showing(s, which) {
+        Some(Showing::Form(id)) => Some(id),
+        _ => None,
+    };
+    let id = super::forms::unsent(s, which, shown).unwrap_or_else(|| {
+        let owner = default_owner(s);
+        super::forms::create(s, which, owner)
+    });
 
     let mut area = step_aside(s, which);
+    area.back.retain(|step| !is_form(step, id));
     let mut unreached = super::forms::unsettled(s, which);
     unreached.retain(|form| !area.back.iter().any(|step| is_form(step, *form)));
     area.back
@@ -349,7 +359,6 @@ fn step_aside(s: &mut App, which: impl Which) -> Area {
 /// doesn't go, whether or not the window comes back to the session.
 fn depart(s: &mut App, which: impl Which) -> Option<Visit> {
     let mut left = Shown::peek(&s.windows.get(which).quick_visit).clone()?;
-    s.keep_quick_folds(which, &mut left);
     let pane = left.chat_pane();
     let in_box = *Shown::peek(&s.windows.get(which).chat_typing) == Some(pane);
     left.keep(pane, |kept| kept.in_box = in_box);
@@ -397,7 +406,6 @@ fn close_left(s: &mut App, which: impl Which) {
 /// or goes back to: their cursors, picks and where they were drawn. No pane
 /// is drawn under those numbers again.
 fn forget_panes(s: &mut App) {
-    let mut kept = std::collections::HashSet::new();
     for window in s.windows.ids() {
         let mut here = std::collections::HashSet::new();
         for visit in visits(s, window) {
@@ -413,10 +421,8 @@ fn forget_panes(s: &mut App) {
         Shown::quiet(&mut own.panes.breakdown).forget(left);
         Shown::quiet(&mut own.panes.step_log).forget(left);
         Shown::quiet(&mut own.panes.cache).forget(left);
-        kept.extend(here);
+        Shown::quiet(&mut own.panes.context_map).forget(left);
     }
-    Shown::quiet(&mut s.panes.context_map)
-        .forget(|pane| visit::is_numbered(pane) && !kept.contains(&pane));
 }
 
 /// Closes what window `which` has open over its visit's chat, the session's
@@ -488,7 +494,6 @@ fn shows_now(s: &mut App, which: impl Which) {
     super::proof::learn(s, which);
     // The rows it still holds are there from the first frame, so Back can
     // scroll to the one it left.
-    super::chats::fill::fill(s);
     s.sync_chat_panes(which);
     super::look::refresh_window(s, which);
     s.wake_for_poll();
@@ -523,7 +528,7 @@ pub(crate) fn back(s: &mut App, which: impl Which) {
             follow_page(s, which);
             shows_now(s, which);
         }
-        None => s.windows.get_mut(which).quick_sessions.area = None,
+        None => close(s, which),
     }
     // The visit it left is on no step now.
     forget_panes(s);
@@ -548,9 +553,16 @@ pub(super) fn forget(s: &mut App, row: &RowKey) {
     }
 }
 
+/// Closes window `which`'s area, and lets go of the window's forms that say
+/// nothing: no Back step returns to one, and New opens only one with words.
+fn close(s: &mut App, which: impl Which) {
+    s.windows.get_mut(which).quick_sessions.area = None;
+    super::forms::drop_blank(s, which);
+}
+
 /// Window `which` shows a page or place a press chose: its area closes,
 /// taking the visit it shows and its Back steps with it. The forms it
-/// opened stay the window's.
+/// opened that hold words stay the window's.
 pub(crate) fn leave(s: &mut App, which: impl Which) {
     if Shown::peek(&s.windows.get(which).quick_sessions)
         .area
@@ -559,7 +571,7 @@ pub(crate) fn leave(s: &mut App, which: impl Which) {
         return;
     }
     depart(s, which);
-    s.windows.get_mut(which).quick_sessions.area = None;
+    close(s, which);
     forget_panes(s);
 }
 

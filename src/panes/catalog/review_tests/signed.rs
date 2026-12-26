@@ -1,0 +1,343 @@
+//! Installing Linear with Fonsos ticked, from the tick to the approval that
+//! goes out with their signed permissions. The review is the recorded one of
+//! that plugin, with what Service Connections would offer to sign added to its
+//! list; the service is what each test answers, and the key store is one in
+//! memory.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use alfonso_approval_key::CheckOutcome;
+use alfonso_core::model::Source;
+use alfonso_core::panes::approval_key::DECLINED_APPROVAL;
+use alfonso_core::panes::computer_check;
+use alfonso_core::panes::lasting::{ASKS_TWICE, full};
+use alfonso_core::permission_sign::samples::reviews;
+use alfonso_core::permission_sign::{Offered, TICKED_AT_ONCE, offer_for_tests};
+use alfonso_core::wire::computers::{Device, Inventory as Paired};
+use rune::ElementInfo;
+
+use super::*;
+use crate::panes::ask_dialog::approval_view::signs;
+use crate::panes::catalog::review::INSTALL;
+use crate::screen_tests::click;
+
+const EPOCH: u64 = 7;
+const ADA: &str = "agent_0000000000000001";
+const GRACE: &str = "agent_0000000000000002";
+
+type Sent = Arc<Mutex<Vec<(Op, Value)>>>;
+/// The service's answers that are still to come.
+type Answers = Arc<Mutex<Vec<Result<Vec<u8>, CallError>>>>;
+
+struct Page {
+    rt: Runtime<App>,
+    checks: Arc<AtomicUsize>,
+    sent: Sent,
+    /// What the service answers to each question about ticks, in turn.
+    answers: Answers,
+    review: Value,
+    _offered: Offered,
+}
+
+/// The review with nothing ticked, of a package that is `certified` as
+/// CortexKit's own or of another publisher's.
+fn page(outcome: CheckOutcome, registered: bool, certified: bool) -> Page {
+    page_with(outcome, registered, certified, 0, 2)
+}
+
+/// The options of the review's list with `more` beside the two Fonsos.
+fn options(more: usize) -> Vec<String> {
+    let more = (0..more).map(|n| format!("more-{n}"));
+    [ADA.to_owned(), GRACE.to_owned()]
+        .into_iter()
+        .chain(more)
+        .collect()
+}
+
+/// The same with `more` options in its list, whose first `signed` ones give a
+/// permission each.
+fn page_with(
+    outcome: CheckOutcome,
+    registered: bool,
+    certified: bool,
+    more: usize,
+    signed: usize,
+) -> Page {
+    let offered = offer_for_tests(true);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let sent: Sent = Arc::default();
+    let answers: Answers = Arc::default();
+    let mut rt = window_of((1280., 1000.));
+    let (count, calls, replies) = (checks.clone(), sent.clone(), answers.clone());
+    let review = Arc::new(Mutex::new(Value::Null));
+    let shown = review.clone();
+    rt.update(move |s, _| {
+        for (agent, (id, name)) in s
+            .model
+            .agents
+            .iter_mut()
+            .zip([(ADA, "Ada"), (GRACE, "Grace")])
+        {
+            agent.id = id.into();
+            agent.name = name.into();
+        }
+        let now = s.model.now;
+        *shown.lock().unwrap() = scenes::linear_signed(s, certified, more, |package| {
+            let all = options(more);
+            let signed: Vec<&str> = all[..signed].iter().map(String::as_str).collect();
+            reviews::offer(&signed, package, now)
+        });
+        s.model.source = Source::Live;
+        s.data.computers.inventory = Some(Paired {
+            fingerprint: Some(reviews::COMPUTERS[0].into()),
+            name: Some("Studio".into()),
+            devices: vec![Device {
+                fingerprint: reviews::COMPUTERS[1].into(),
+                name: Some("Laptop".into()),
+                ..Device::default()
+            }],
+            ..Paired::default()
+        });
+        s.data.sign_ins_transport_epoch = Some(EPOCH);
+        s.test_page_key(EPOCH, outcome, registered, count);
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        Shown::quiet(&mut s.data.cloud_catalog).calls = Some(Arc::new(move |request| {
+            let body: Value = serde_json::from_slice(&request.body()).unwrap();
+            calls
+                .lock()
+                .unwrap()
+                .push((request.op(), body["params"].clone()));
+            match request.op() {
+                Op::CatalogReviewPickedGrants if !replies.lock().unwrap().is_empty() => {
+                    replies.lock().unwrap().remove(0)
+                }
+                _ => Err(CallError::OutcomeUnknown("no answer".into())),
+            }
+        }));
+    });
+    settle(&mut rt, 3);
+    let _ = crate::gate::take_attempted();
+    let _ = crate::gate::take_authorized();
+    let review = review.lock().unwrap().clone();
+    Page {
+        rt,
+        checks,
+        sent,
+        answers,
+        review,
+        _offered: offered,
+    }
+}
+
+impl Page {
+    fn control(&self, key: &str) -> Option<ElementInfo> {
+        let mut drawn = self.rt.elements().into_iter();
+        drawn.find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn click(&mut self, key: &str) {
+        self.rt.frame(1.);
+        let rect = self.control(key).unwrap_or_else(|| panic!("{key}")).rect;
+        click(&mut self.rt, rect);
+        settle(&mut self.rt, 4);
+    }
+
+    /// Ticks the Fonso `id`, whose question gets the answer for `ticked`.
+    fn tick(&mut self, id: &str, ticked: &[&str]) {
+        let reply = reviews::picked(&self.review, &json!({"alfonsos": ticked}), &|id| {
+            if id == ADA { "Ada" } else { "Grace" }.into()
+        });
+        let reply = Ok(serde_json::to_vec(&reply).unwrap());
+        self.answers.lock().unwrap().push(reply);
+        self.click(&format!("approval-pick-alfonsos-{id}"));
+    }
+
+    /// Has the next question about ticks answered for `ticked`.
+    fn answers_for(&self, ticked: &[String]) {
+        let ticks = json!({"alfonsos": ticked});
+        let reply = reviews::picked(&self.review, &ticks, &|id| id.to_owned());
+        let reply = Ok(serde_json::to_vec(&reply).unwrap());
+        self.answers.lock().unwrap().push(reply);
+    }
+
+    /// Ticks or unticks `options` one after the other, before the next frame.
+    fn pick(&mut self, options: &[String]) {
+        let (id, _) = drawn(&self.rt);
+        let options = options.to_vec();
+        self.rt.update(move |s, tx| {
+            for option in &options {
+                crate::panes::catalog::review::pick(s, id, "alfonsos", option, tx);
+            }
+        });
+        settle(&mut self.rt, 4);
+    }
+
+    fn says(&self, words: &str) -> bool {
+        let drawn = self.rt.elements();
+        drawn
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+    }
+
+    fn check(&mut self) -> usize {
+        let mut signed = 0;
+        self.rt.update(|s, _| signed = s.test_lasting_signs());
+        settle(&mut self.rt, 4);
+        signed
+    }
+
+    fn sent(&self, op: Op) -> Vec<Value> {
+        let sent = self.sent.lock().unwrap();
+        let ours = sent.iter().filter(|(one, _)| *one == op);
+        ours.map(|(_, params)| params.clone()).collect()
+    }
+
+    fn ready(&self) -> bool {
+        self.control(INSTALL)
+            .is_some_and(|install| install.focusable)
+    }
+}
+
+const BOTH: &str = "Ada and Grace may use this service with Linear \u{b7} on Studio and Laptop \
+                    \u{b7} Until you revoke it";
+
+#[test]
+fn install_signs_what_the_ticks_give_once_and_sends_it_with_the_approval() {
+    let mut page = page(CheckOutcome::Approved, true, true);
+    page.tick(ADA, &[ADA]);
+    page.tick(GRACE, &[ADA, GRACE]);
+    assert!(page.says(BOTH), "{:?}", page.control(signs::SIGNS));
+    assert_eq!(page.sent(Op::CatalogReviewPickedGrants).len(), 2);
+    assert!(page.ready() && page.says(computer_check::badge()));
+    assert!(!page.says(ASKS_TWICE));
+
+    page.click(INSTALL);
+    let passed = crate::gate::take_authorized();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(passed[0].kind, "lasting_review.apply");
+    assert!(page.sent(Op::CatalogReviewApply).is_empty());
+    assert!(!page.ready() && page.says(computer_check::WAITING));
+    page.click(INSTALL);
+
+    assert_eq!(page.check(), 1);
+    assert_eq!(page.checks.load(Ordering::Relaxed), 1);
+    let sent = page.sent(Op::CatalogReviewApply);
+    assert_eq!(sent.len(), 1);
+    let ids: Vec<&Value> = sent[0]["grant_containers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| &one["grant_id"])
+        .collect();
+    assert_eq!(
+        ids,
+        [&json!(format!("{:032x}", 1)), &json!(format!("{:032x}", 2))]
+    );
+    assert_eq!(sent[0]["selections"], json!({"alfonsos": [ADA, GRACE]}));
+    // The answer was lost. Nothing is signed or sent again by itself.
+    settle(&mut page.rt, 10);
+    assert_eq!(
+        (page.check(), page.sent(Op::CatalogReviewApply).len()),
+        (0, 1)
+    );
+}
+
+#[test]
+fn a_check_that_isnt_answered_or_a_changed_tick_sends_nothing() {
+    let mut cancelled = page(CheckOutcome::CancelledOrDeclined, true, true);
+    cancelled.tick(ADA, &[ADA]);
+    cancelled.click(INSTALL);
+    assert_eq!(cancelled.check(), 1);
+    assert!(cancelled.says(DECLINED_APPROVAL));
+    assert!(cancelled.sent(Op::CatalogReviewApply).is_empty());
+    assert!(cancelled.ready(), "another press asks again");
+    drop(cancelled);
+
+    let mut changed = page(CheckOutcome::Approved, true, true);
+    changed.tick(ADA, &[ADA]);
+    changed.click(INSTALL);
+    changed.tick(GRACE, &[ADA, GRACE]);
+    changed.check();
+    assert_eq!(changed.checks.load(Ordering::Relaxed), 0);
+    assert!(changed.sent(Op::CatalogReviewApply).is_empty());
+    drop(changed);
+
+    let mut closed = page(CheckOutcome::Approved, true, true);
+    closed.tick(ADA, &[ADA]);
+    closed.click(INSTALL);
+    closed.rt.update(crate::dialog::close);
+    settle(&mut closed.rt, 3);
+    closed.check();
+    assert_eq!(closed.checks.load(Ordering::Relaxed), 0);
+    assert!(closed.sent(Op::CatalogReviewApply).is_empty());
+}
+
+#[test]
+fn what_cant_be_signed_says_why_and_installs_without_the_ticks() {
+    let mut page = page(CheckOutcome::Approved, false, true);
+    page.tick(ADA, &[ADA]);
+    assert!(!page.ready());
+    assert!(page.says("Approvals aren\u{2019}t set up on this computer yet."));
+    page.click(&format!("approval-pick-alfonsos-{ADA}"));
+    assert!(page.ready() && !page.says(computer_check::badge()));
+    page.click(INSTALL);
+    let sent = page.sent(Op::CatalogReviewApply);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].get("grant_containers").is_none());
+    assert_eq!(page.checks.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_package_of_another_publisher_says_that_two_checks_come() {
+    let mut page = page(CheckOutcome::Approved, true, false);
+    assert!(!page.says(ASKS_TWICE), "nothing ticked signs nothing");
+    page.tick(ADA, &[ADA]);
+    assert!(page.says(ASKS_TWICE));
+    page.answers
+        .lock()
+        .unwrap()
+        .push(Err(CallError::NotSent("no link".into())));
+    page.click(&format!("approval-pick-alfonsos-{GRACE}"));
+    assert!(page.says("Couldn\u{2019}t prepare the permissions."));
+    assert!(!page.ready());
+}
+
+#[test]
+fn once_as_much_is_ticked_as_one_press_signs_no_more_can_be() {
+    let mut page = page_with(CheckOutcome::Approved, true, true, TICKED_AT_ONCE, 2);
+    let ticked = options(TICKED_AT_ONCE - 2);
+    page.answers_for(&ticked);
+    let picked = |page: &Page| match &*page.rt.state.windows.first().dialog {
+        Some(Dialog::CatalogReview(opened)) => {
+            opened.dialog.reviewed().unwrap().picked()["alfonsos"].clone()
+        }
+        _ => panic!("no review is open"),
+    };
+    page.pick(&ticked);
+    assert_eq!(picked(&page), ticked);
+    assert!(page.says(&full()) && page.ready());
+    let asked = page.sent(Op::CatalogReviewPickedGrants).len();
+    let over = format!("more-{}", TICKED_AT_ONCE - 1);
+    page.pick(std::slice::from_ref(&over));
+    assert_eq!(picked(&page), ticked, "one more isn't ticked");
+    assert_eq!(page.sent(Op::CatalogReviewPickedGrants).len(), asked);
+    // Another one can take the place of one that is taken away.
+    page.pick(&["more-0".into(), over]);
+    assert_eq!(picked(&page).len(), TICKED_AT_ONCE);
+}
+
+/// One list with a permission for each of 45 Fonsos, all ticked.
+#[test]
+fn one_press_signs_for_all_45_fonsos_of_one_list() {
+    let mut page = page_with(CheckOutcome::Approved, true, true, 43, 45);
+    let ticked = options(43);
+    page.answers_for(&ticked);
+    page.pick(&ticked);
+    assert!(page.ready() && !page.says(&full()));
+    page.click(INSTALL);
+    assert_eq!(page.check(), 1);
+    assert_eq!(page.checks.load(Ordering::Relaxed), 1);
+    let sent = page.sent(Op::CatalogReviewApply);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["grant_containers"].as_array().unwrap().len(), 45);
+}

@@ -25,13 +25,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use alfonso_chat::list::shared::View;
 use alfonso_core::approval_registration::LiveRoute;
 use alfonso_core::artifacts_list::is_place;
+use alfonso_core::computer_labels::Called;
 use alfonso_core::history::Document;
 use alfonso_core::wire::artifacts::{self, Address, Artifacts, Fetch, REREAD, Scope, Start};
 use alfonso_core::wire::bindings::{Binding, Computer, ComputerBindings, LinkAnswer};
 use alfonso_core::wire::conn::{CancelWrite, Conn, PairedLink, Write};
 use alfonso_core::wire::{Op, asks, consent, snapshot};
+use serde_json::Value;
 use subc_client_rs::SubscribeOptions;
 use tokio::task::AbortHandle;
 
@@ -82,7 +85,7 @@ impl Data {
 
     /// Keep an action on a listed question, approval or review on the link
     /// that supplied it, even when the same computer connects again.
-    pub(super) fn listing_place(&self, computer: Option<&str>) -> WritePlace {
+    pub(crate) fn listing_place(&self, computer: Option<&str>) -> WritePlace {
         match computer {
             None => WritePlace::Here,
             Some(computer) => match self.computer_bindings.get(computer) {
@@ -106,7 +109,10 @@ impl Data {
     /// Whether a control drawn for ask `id` at `shown` may still act: the
     /// ask is where it was, and that computer can be reached.
     pub(crate) fn ask_ready(&self, id: &str, shown: &ChatAt) -> bool {
-        !matches!(shown.place, WritePlace::Waiting(_)) && self.ask_at(id) == *shown
+        !self.question_move_pending(id)
+            && !self.moved_question_gone(id)
+            && !matches!(shown.place, WritePlace::Waiting(_))
+            && self.ask_at(id) == *shown
     }
 
     /// Takes what the asks watch of paired computer `computer`, opened under
@@ -223,48 +229,28 @@ impl Data {
             .unwrap_or_else(|| alfonso_core::panes::ask_dialog::approval::ANOTHER_COMPUTER.into())
     }
 
-    /// The name a paired computer's approval cards are shown with: the
-    /// name the Computers list shows for it, or else the name this
-    /// computer's places give it as the holder of an Alfonso. Words that say
-    /// it is another computer until either has been read.
+    /// What the computer with this fingerprint is called, or by the name this
+    /// computer's places give it as the holder of an Alfonso. Words that say it
+    /// is another computer until either has been read.
     pub(crate) fn approval_computer_name(&self, fingerprint: &str) -> String {
         self.known_computer_name(fingerprint)
             .unwrap_or_else(|| alfonso_core::panes::ask_dialog::approval::ANOTHER_COMPUTER.into())
     }
 
     /// That name, if either has been read.
-    pub(super) fn known_computer_name(&self, fingerprint: &str) -> Option<String> {
-        let listed = self
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| {
-                inventory
-                    .devices
-                    .iter()
-                    .find(|device| device.fingerprint == fingerprint)?
-                    .name
-                    .clone()
-            })
-            .or_else(|| {
-                self.computers
-                    .read
-                    .as_ref()?
-                    .as_ref()
-                    .ok()?
-                    .devices
-                    .iter()
-                    .find(|device| device.fingerprint == fingerprint)
-                    .map(|device| device.name.clone())
-            })
-            .filter(|name| !name.trim().is_empty());
-        listed.or_else(|| {
-            self.places.by_agent.iter().find_map(|(agent, place)| {
-                (self.links.holder(Some(place)).as_deref() == Some(fingerprint))
-                    .then(|| self.holder_name(agent).map(str::to_owned))
-                    .flatten()
-            })
-        })
+    pub(crate) fn known_computer_name(&self, fingerprint: &str) -> Option<String> {
+        if let Some(label) = self.computer_label(fingerprint) {
+            return Some(label.to_owned());
+        }
+        let held = self.places.by_agent.values().find_map(|place| {
+            place
+                .holder_name
+                .as_deref()
+                .filter(|_| self.links.holder(Some(place)).as_deref() == Some(fingerprint))
+        });
+        self.computer_names()
+            .or_sent(fingerprint, held)
+            .map(Called::into_label)
     }
 }
 
@@ -274,7 +260,7 @@ pub(super) fn paired_conn(data: &Data, binding: &Binding) -> Option<Conn> {
         Computer::Paired { fingerprint, link } => Some(Conn::Paired {
             fingerprint: fingerprint.clone(),
             link: link.clone(),
-            name: data.paired_computer_name(fingerprint).map(str::to_owned),
+            name: data.computer_label(fingerprint).map(str::to_owned),
         }),
         Computer::Here => None,
     }
@@ -322,6 +308,9 @@ impl Live {
     /// computer whose list holds it. None while that computer's link is not
     /// ready, or there is no connection.
     pub(crate) fn write_for_ask(&self, data: &mut Data, id: &str) -> Option<Write> {
+        if data.question_move_pending(id) || data.moved_question_gone(id) {
+            return None;
+        }
         self.write_at(data, &data.ask_place(id))
     }
 
@@ -428,13 +417,13 @@ impl Live {
             let Some(number) = change.new else {
                 continue;
             };
-            // A new link to a computer reads its artifacts afresh; one that
-            // went keeps them until it comes back or the computer is
+            // A new link to a computer reads its artifacts again. What was
+            // read stays in sight until that answers or the computer is
             // unpaired.
-            if Shown::peek(&data.remote_artifacts).contains_key(&change.fingerprint) {
-                Shown::apply(&mut data.remote_artifacts, |held| {
-                    held.remove(&change.fingerprint).is_some()
-                });
+            if let Some(held) =
+                Shown::quiet(&mut data.remote_artifacts).get_mut(&change.fingerprint)
+            {
+                held.relink();
             }
             let Some(conn) = data
                 .computer_bindings
@@ -516,11 +505,22 @@ impl Live {
     }
 }
 
+/// Whether something of a chat's entry sends artifact `id` or links to it.
+fn names(value: &Value, id: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(id),
+        Value::Array(values) => values.iter().any(|value| names(value, id)),
+        Value::Object(members) => members.values().any(|value| names(value, id)),
+        _ => false,
+    }
+}
+
 impl Data {
     /// The paired computer that listed artifact or review `id`, when no list
     /// of this computer's holds it: what reads it goes there. An id two
     /// computers list is this computer's, or else the first computer's by
-    /// fingerprint, as the lists show it once.
+    /// fingerprint, as the lists show it once. An id that no list holds, but a
+    /// shown quick session names, is read from that session's computer.
     pub(crate) fn artifact_computer(&self, id: &str) -> Option<&str> {
         let holds = |held: &Artifacts| {
             held.by_agent
@@ -534,6 +534,24 @@ impl Data {
             .iter()
             .find(|(_, held)| holds(held))
             .map(|(computer, _)| computer.as_str())
+            .or_else(|| self.quick_artifact_computer(id))
+    }
+
+    /// The paired computer whose quick session, shown in some window, names
+    /// artifact `id`. No list says where a quick session's artifacts are: its
+    /// own chat alone does.
+    fn quick_artifact_computer(&self, id: &str) -> Option<&str> {
+        let mut shown = self.quick_sessions.chats.shown();
+        let chat = shown.find(|chat| {
+            let held = self.held_chat_list(&chat.listed());
+            let runs = held.map(|follow| follow.held().runs(View::Full));
+            let mut entries = runs.iter().flatten().flat_map(|run| &run.entries);
+            entries.any(|entry| entry.content.values().any(|value| names(value, id)))
+        })?;
+        let mut paired = self.links.paired_entries().into_iter();
+        paired
+            .find(|paired| paired.box_id == Some(chat.computer()))
+            .map(|paired| paired.fingerprint)
     }
 
     /// The paired computer a stored file at `address` is read from: an
@@ -556,7 +574,10 @@ impl Data {
             Document::Artifact { id } => self.artifact_computer(id),
             Document::Changes { media } => self.artifact_computer(media.artifact.as_deref()?),
             Document::Attachment { ask, .. } => self.asks.computer_of(ask).flatten(),
-            Document::File { .. } | Document::ChatFile { .. } | Document::Held { .. } => None,
+            Document::File { .. }
+            | Document::Elsewhere { .. }
+            | Document::ChatFile { .. }
+            | Document::Held { .. } => None,
         }
     }
 
@@ -588,9 +609,8 @@ impl Data {
 
     /// Takes what read `ticket` of the Artifacts place's list `key` answered
     /// on paired computer `computer` under binding `number`, `fresh` when it
-    /// read from the first page. Dropped when the binding was replaced: the
-    /// new link's store numbers its reads afresh, so an old link's number
-    /// may be a read of the new one's and must not end that read's turn.
+    /// read from the first page. Dropped when the binding was replaced: what
+    /// an old link answered must not end the turn of the new one's read.
     /// Dropped too when the list left sight after the read began, even if it
     /// has come back and been asked again since. Says whether it was taken.
     pub(crate) fn take_place_read_there(

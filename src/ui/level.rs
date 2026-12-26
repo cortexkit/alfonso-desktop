@@ -2,11 +2,10 @@
 //! Details and Settings both show for what a Fonso does when a question
 //! goes unanswered. The number itself is
 //! [`alfonso_core::panes::autonomy_level::Level`]: exact, typed or read,
-//! never the slider's lower-precision position. A pointer or an arrow key
-//! moves the slider only to one of the [`STOPS`]; a typed number between
-//! them keeps the knob between their names until the slider is moved. This
-//! module only draws and reports what the person did; the editor around it
-//! owns the number, the box it is typed in, and what a change means.
+//! never the slider's lower-precision position. The knob moves freely and lands
+//! on one of the [`STOPS`] when it is let go or held near one. This module only
+//! draws and reports what the person did; the editor around it owns the number,
+//! the box it is typed in, and what a change means.
 
 use alfonso_core::panes::autonomy_level::{Level, STOPS};
 use rune::{El, TextStyle, Tx, col, el, row, text};
@@ -27,22 +26,21 @@ pub(crate) const STOP_WORDS: [&str; STOPS.len()] = [
 /// What the person did on the slider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
-    /// A pointer holds the knob at the stop nearest it. Nothing is settled
-    /// until it is released.
+    /// A pointer holds the knob here. Nothing is settled until it is
+    /// released.
     Preview(Level),
-    /// The pointer was released at this stop. Only a release that follows
+    /// The pointer was released here. Only a release that follows
     /// a preview moved anything: a click on the knob that never moved it
     /// leaves the exact number alone.
     Release(Level),
     /// The drag ended without settling: Escape, or the pointer was lost.
     Cancel,
-    /// A key or a screen reader's increment or decrement: to the next stop
-    /// above the exact number, or below it when `up` is false. A page key
-    /// moves one stop too.
-    Step { up: bool },
+    /// An arrow key or a screen reader's increment or decrement, one step up
+    /// or down from the exact number. A page key goes `far`: to the next stop.
+    Step { up: bool, far: bool },
     /// Home or End: exactly 0 or exactly 1.
     Limit(Level),
-    /// A screen reader set the slider to a value: the stop nearest it.
+    /// A screen reader set the slider to a value.
     Set(Level),
 }
 
@@ -74,15 +72,16 @@ const PICKED: TextStyle = TextStyle {
 
 /// The slider, its stops' ticks and their words under it, for the owner to
 /// place. `key` names it, and every part of it. `at` is the exact number
-/// the slider shows, or `None` when it rests at its lower end only for
-/// drawing, spoken as `unset_words`. `enabled` false draws it and takes no
-/// input.
+/// the slider shows, or `None` when none is chosen: then the knob stands at
+/// `rests`, the number that holds instead, or at its lower end, and is spoken
+/// as `unset_words`. `enabled` false draws it and takes no input.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn control(
     s: &App,
     key: &str,
     label: &str,
     at: Option<Level>,
+    rests: Option<Level>,
     unset_words: &str,
     enabled: bool,
     tab: i32,
@@ -90,7 +89,8 @@ pub(crate) fn control(
 ) -> El {
     let p = &s.palette;
     // Only drawing uses the lower-precision position.
-    let position = at.map_or(0., |level| level.get() as f32);
+    let stands = at.or(rests);
+    let position = stands.map_or(0., |level| level.get() as f32);
     let spoken = at.map_or_else(|| unset_words.to_owned(), |level| level.to_string());
     let mut slider = rune_kit::Slider::new(slider_key(key), position)
         .range(0.0..=1.0)
@@ -103,7 +103,7 @@ pub(crate) fn control(
         let (moved, cancelled) = (on.clone(), on.clone());
         slider = slider
             .on_change_tx(move |s: &mut App, value, done, tx| {
-                if let Some(level) = Level::nearest_stop(value) {
+                if let Some(level) = Level::at_pointer(value) {
                     let edit = if done {
                         Edit::Release(level)
                     } else {
@@ -116,13 +116,14 @@ pub(crate) fn control(
     }
     let mut slider = slider.build(&s.kit).tab_index(tab);
     if enabled {
-        // A key's step goes from the exact number to the next stop; the
-        // slider's own position never says where it goes.
+        // A key's step goes from the exact number; the slider's own position
+        // never says where it goes.
         let (step, limit, set) = (on.clone(), on.clone(), on);
         slider = slider
             .on_step(move |s: &mut App, delta, tx| {
                 if delta != 0 {
-                    step(s, Edit::Step { up: delta > 0 }, tx);
+                    let (up, far) = (delta > 0, delta.abs() > 1);
+                    step(s, Edit::Step { up, far }, tx);
                 }
             })
             .on_step_limit(move |s: &mut App, to_max, tx| {
@@ -130,7 +131,7 @@ pub(crate) fn control(
                 limit(s, Edit::Limit(end), tx);
             })
             .on_set_value(move |s: &mut App, target, tx| {
-                if let Some(level) = Level::nearest_stop(target as f32) {
+                if let Some(level) = Level::hundredth(target) {
                     set(s, Edit::Set(level), tx);
                 }
             });
@@ -140,8 +141,9 @@ pub(crate) fn control(
         .zip(STOP_WORDS)
         .enumerate()
         .map(|(index, (&stop, words))| {
-            let picked = at == Some(stop);
-            let ink = if picked { p.ink } else { p.ink_2 };
+            let picked = stands == Some(stop);
+            // A number that isn't chosen here is named more quietly.
+            let ink = if at == Some(stop) { p.ink } else { p.ink_2 };
             // The first stop's words start at the slider's start and the last
             // ones end at its end; between, the first of them centre under
             // their tick and the second end just past it.

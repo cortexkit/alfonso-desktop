@@ -10,7 +10,7 @@ source=${1:?usage: $0 <binary-dir>}
 # Red Hat 9's glibc. Ubuntu 22.04 has 2.35, Debian 12 has 2.36.
 newest=2.34
 requirements=()
-for binary in alfonso-desktop alfonso-desktop-bus alfonso-desktop-page-view alfonso-desktop-pdf; do
+for binary in alfonso-desktop alfonso-launcher alfonso-desktop-bus alfonso-desktop-page-view alfonso-desktop-pdf; do
     path="$source/$binary"
     if ! versions=$(readelf --version-info --wide "$path"); then
         echo "$binary: cannot read ELF version requirements: $path" >&2

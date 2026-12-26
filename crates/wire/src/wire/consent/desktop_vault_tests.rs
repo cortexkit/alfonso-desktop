@@ -1,8 +1,8 @@
-//! Cingulate 0.32's vault cards for the desktop, read from its pinned samples
-//! (`fixtures/desktop-vault-cards-v1`). The daemon-trusted desktop lists
-//! secret-use and bot-binding cards when it declares their features, and
-//! answers them with the choice alone: Allow after the vault's grant,
-//! Decline with no vault call.
+//! Cingulate's secret-use cards for the desktop, read from its pinned samples
+//! (`fixtures/desktop-vault-cards-v1`, tag `desktop-vault-cards-v1.2`). The
+//! daemon-trusted desktop lists them when it declares the secret-use feature,
+//! and answers with the choice alone: Allow after the vault's grant, Decline
+//! with no vault call.
 
 use serde_json::Value;
 use subc_client_rs::CallError;
@@ -51,27 +51,28 @@ fn confirmed(card: &Card, included: &[String], duration: Option<Duration>) -> Va
 }
 
 #[test]
-fn desktop_vault_cards_list_declares_the_samples_features_and_decodes_both_cards() {
+fn desktop_vault_cards_list_declares_the_samples_features_and_decodes_the_card() {
     let request: Value = serde_json::from_slice(fixture_bytes!(
         "desktop-vault-cards-v1/desktop-list-pending-request.json"
     ))
     .unwrap();
     assert_eq!(request["method"], Op::ConsentList.name());
-    // The list also declares the features of cards this sample doesn't
-    // cover (danger options, commands, added access), so its bytes are a
-    // superset of the sample's.
+    // The list also declares features of cards this sample doesn't cover, so
+    // its bytes are a superset of the sample's.
     for feature in request["params"]["clientFeatures"].as_array().unwrap() {
+        // Approvals ignores this retired feature from an older recording; we no longer declare it.
+        if feature == "manifest-binding-approval" {
+            continue;
+        }
         assert!(
             LIST_FEATURES.contains(&feature.as_str().unwrap()),
             "the list must declare {feature}"
         );
     }
-    // Broker actions stay on the phone: this app never asks for them.
-    assert!(!LIST_FEATURES.contains(&"broker-action-approval"));
 
     let cards = listed();
-    assert_eq!(cards.len(), 2);
-    let (secret, binding) = (&cards[0], &cards[1]);
+    assert_eq!(cards.len(), 1);
+    let secret = &cards[0];
     assert_eq!(
         (secret.id.as_str(), secret.kind.as_str()),
         ("el_1", "secret_use")
@@ -86,20 +87,7 @@ fn desktop_vault_cards_list_declares_the_samples_features_and_decodes_both_cards
         }
         other => panic!("not a secret-use card: {other:?}"),
     }
-    assert_eq!(
-        (binding.id.as_str(), binding.kind.as_str()),
-        ("el_2", "manifest_binding")
-    );
-    assert_eq!(binding.requester, "Service Connections");
-    assert_eq!(binding.subject.as_deref(), Some("Service Connections"));
-    match binding.vault.as_ref().unwrap().as_ref().unwrap() {
-        VaultCard::ManifestBinding { statement, .. } => {
-            assert_eq!(statement.repo, "Octo-Owner/New-Repo");
-            assert_eq!(statement.app_slug, "plex-alfonso");
-        }
-        other => panic!("not a binding card: {other:?}"),
-    }
-    assert!(secret.can_grant() && binding.can_grant());
+    assert!(secret.can_grant());
 }
 
 #[test]
@@ -122,14 +110,6 @@ fn desktop_vault_cards_allow_answers_with_the_choice_alone_byte_for_byte() {
     assert_eq!(vault.params["card_ref"], "el_1");
     assert_eq!(vault.params.as_object().unwrap().len(), 2);
 
-    let binding = confirmed(&cards[1], &[], None);
-    assert_eq!(
-        text(binding.answer_body()),
-        text(fixture_bytes!(
-            "desktop-vault-cards-v1/manifest-binding-allow-request.json"
-        ))
-    );
-
     // The envelope never goes to Cingulate: it refuses an answer carrying
     // one. The refused sample is this answer with the envelope added.
     let mut extra: Value = serde_json::from_slice(fixture_bytes!(
@@ -144,24 +124,12 @@ fn desktop_vault_cards_allow_answers_with_the_choice_alone_byte_for_byte() {
     assert_eq!(sent, extra);
 }
 
-/// The vault's parser takes a card reference on `secret.approve` alone; a
-/// binding's envelope names the proposal itself.
-#[test]
-fn desktop_vault_cards_manifest_approve_carries_no_card_ref() {
-    let binding = confirmed(&listed()[1], &[], None);
-    let vault = binding.vault_request();
-    assert_eq!(vault.op, Op::VaultManifestApprove);
-    assert!(vault.params.get("card_ref").is_none());
-    let keys: Vec<_> = vault.params.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["envelope_b64url"]);
-}
-
 #[test]
 fn desktop_vault_cards_decline_answers_with_the_choice_alone_byte_for_byte() {
     let card = answered_card(fixture_bytes!(
         "desktop-vault-cards-v1/secret-use-decline-reply.json"
     ));
-    assert_eq!(card.id, "el_3");
+    assert_eq!(card.id, "el_2");
     let decline = AnswerRequest::new(&card, "decline", Vec::new()).unwrap();
     assert_eq!(
         text(decline.body()),
@@ -190,13 +158,8 @@ fn desktop_vault_cards_replies_read_as_taken() {
             "allow",
         ),
         (
-            &fixture_bytes!("desktop-vault-cards-v1/manifest-binding-allow-reply.json")[..],
-            "el_2",
-            "allow",
-        ),
-        (
             &fixture_bytes!("desktop-vault-cards-v1/secret-use-decline-reply.json")[..],
-            "el_3",
+            "el_2",
             "decline",
         ),
     ] {
@@ -247,13 +210,21 @@ fn desktop_vault_cards_allow_finishes_on_the_recorded_replies() {
 #[test]
 fn desktop_vault_cards_refusals_read_as_words() {
     // An answer carrying anything but the choice.
-    let mut answer = confirmed(&listed()[1], &[], None);
+    let mut answer = confirmed(
+        &listed()[0],
+        &["01HF7YAT000000000000000001".into()],
+        Some(Duration::Once),
+    );
+    let granted: Value =
+        serde_json::from_slice(fixture_bytes!("desktop-confirm-v1/allow.confirmed.json")).unwrap();
+    let granted = serde_json::to_vec(&granted["reply"]).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let outcome = runtime.block_on(answer.send(
-        |_, _| async {
-            Ok(br#"{"result":{"proposal_id":"01HF7YAT000000000000000001","manifest_sha256":"94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3","version":29,"status":"approved"}}"#.to_vec())
+        |op, _| {
+            assert_eq!(op, Op::VaultSecretApprove);
+            async move { Ok(granted) }
         },
         |_| async {
             Err(refusal(fixture_bytes!(
@@ -275,11 +246,11 @@ fn desktop_vault_cards_refusals_read_as_words() {
         "only the answer is left to send"
     );
 
-    // A broker action can't be answered here; the phone answers it.
+    // A refusal this app has no words of its own for.
     assert_eq!(
-        describe_answer(&refusal(fixture_bytes!(
-            "desktop-vault-cards-v1/broker-action-answer-refusal.json"
-        ))),
+        describe_answer(&refusal(
+            br#"{"code":"elicitation_new_rule","message":"a rule this app doesn't know"}"#
+        )),
         "This computer refused the answer."
     );
     // A caller the daemon doesn't trust as the desktop sees no cards.

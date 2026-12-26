@@ -118,6 +118,13 @@ pub fn written_at(ms: i64, now: i64, zone: Zone) -> String {
     dated(ms, now, zone, "%H:%M")
 }
 
+/// From when something can be done, in the form of [`written_at`]: the moment
+/// `ms`, rounded up to a whole minute, because in the minute it falls in it can
+/// still be too early.
+pub fn from_minute(ms: i64, now: i64, zone: Zone) -> String {
+    written_at(ms.saturating_add(59_999), now, zone)
+}
+
 /// [`written_at`] with the seconds, for a message-by-message log:
 /// "17:26:05" today, "12 Nov 17:26:05" on another day.
 pub fn written_at_seconds(ms: i64, now: i64, zone: Zone) -> String {
@@ -191,6 +198,18 @@ mod written_at_tests {
             .unwrap()
             .and_utc()
             .timestamp_millis()
+    }
+
+    #[test]
+    fn a_moment_from_which_something_holds_is_never_said_too_early() {
+        use super::from_minute;
+        let zone = super::Zone::Utc;
+        let now = utc(2026, 12, 4, 18, 0, 0);
+        let at = |hour, minute, second| utc(2026, 12, 4, hour, minute, second);
+        assert_eq!(from_minute(at(19, 26, 0), now, zone), "19:26");
+        assert_eq!(from_minute(at(19, 26, 0) + 1, now, zone), "19:27");
+        assert_eq!(from_minute(at(19, 26, 59), now, zone), "19:27");
+        assert_eq!(from_minute(at(23, 59, 1), now, zone), "5 Dec 00:00");
     }
 
     #[test]

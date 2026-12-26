@@ -1,7 +1,7 @@
 //! A session's context pane: how full its context is, and what fills it.
 
 use alfonso_core::model::Agent;
-use alfonso_core::panes::context::summarizer::Tone as Phase;
+use alfonso_core::panes::context::summarizer::{MODEL_ROUTING, NoModel, Tone as Phase};
 use alfonso_core::panes::context::{self as rules, Body, Figure, FigureStyle, Meter, Tone, Usage};
 use rune::{Color, El, Icon, KeyEvent, ScrollFade, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
@@ -11,7 +11,7 @@ use super::{About, Drawn, room};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{LINE_HEIGHT, S12, S16};
+use crate::ui::scale::{LINE_HEIGHT, S6, S12, S16, STEP_TIME};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, accent};
 
 const GUTTER: f32 = 14.;
@@ -30,7 +30,7 @@ fn tone_color(tone: Tone, p: &Palette) -> Color {
         Tone::Ink => p.ink,
         Tone::Quiet => p.ink_2,
         Tone::Muted => p.ink_3,
-        Tone::Warn => p.warn,
+        Tone::Warn => p.page_warning,
     }
 }
 
@@ -60,6 +60,40 @@ pub(crate) fn summarizer_bar(share: f32, tone: Phase, height: f32, p: &Palette) 
         .fill(p.sheet_3)
         .a11y_hidden()
         .child(el().w_frac(share).h_full().radius(height / 2.).fill(fill))
+}
+
+/// The service's explanation, retry time and a link that only opens Settings.
+pub(crate) fn no_summary_model(p: &Palette, cause: NoModel, from_sheet: bool) -> El {
+    use crate::ui::action::{Size, Weight, button};
+    let control = button(p, MODEL_ROUTING, Weight::Plain, Size::Compact, true)
+        .key("summarizer-model-routing")
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            use alfonso_core::panes::settings::{Page, models::ROUTING_MODULE};
+            if from_sheet {
+                s.close_dialog(tx.window_key());
+            }
+            super::settings::open(s, Page::Module(ROUTING_MODULE.into()), tx);
+        });
+    let control = if from_sheet {
+        control.tab_index(crate::dialog::BODY_TAB)
+    } else {
+        control
+    };
+    col()
+        .w_full()
+        .min_w(0.)
+        .items_start()
+        .gap(S6)
+        .children(
+            std::iter::once(cause.message)
+                .chain(cause.retry)
+                .map(|line| {
+                    words(line, STEP_TIME.size, REGULAR, p.ink_2)
+                        .min_w(0.)
+                        .wrap_anywhere()
+                }),
+        )
+        .child(control)
 }
 
 /// The pane's content for `agent`, in pane `pane`.

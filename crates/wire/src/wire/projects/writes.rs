@@ -379,6 +379,21 @@ impl Pending {
         Self::new(steps)
     }
 
+    /// A new project that a batch registered (see [`super::register_many`]), as
+    /// if its own registration had gone through: nothing is left to send, and
+    /// [`Self::resume_import`] can build on it.
+    pub fn registered_in_batch(
+        project: NewProject<'_>,
+        workspace: &str,
+        reply: Registered,
+    ) -> Self {
+        Self {
+            next: 1,
+            registered: Some(reply),
+            ..Self::add_project(project, workspace, None)
+        }
+    }
+
     fn new(steps: Vec<Write>) -> Self {
         Self {
             steps,
@@ -467,15 +482,6 @@ impl Pending {
     pub async fn send(&mut self, consumer: &SubcConsumer) -> Result<(), Failure> {
         self.send_with(|request| async move { request.call_write(consumer).await })
             .await
-    }
-
-    /// As [`Self::send`], for a place that says what became of this
-    /// computer's check: a refusal keeps the reason the check gave.
-    pub async fn send_checked(&mut self, consumer: &SubcConsumer) -> Result<(), CheckedStop> {
-        self.send_with(
-            |request| async move { request.call_write(consumer).await.map_err(CheckedCall) },
-        )
-        .await
     }
 
     pub async fn send_with<F, Fut, E>(&mut self, call: F) -> Result<(), E::Stop>
@@ -826,7 +832,9 @@ impl Failure {
             return words;
         }
         match code.as_str() {
-            "operator_approval_stale" => "What you confirmed has changed. Check it and try again.",
+            "operator_approval_stale" => {
+                "Something changed in the meantime. Check it and try again."
+            }
             "root_conflict" => "This folder already belongs to another project.",
             "workspace_conflict" => "This project already belongs to another workspace.",
             "repository_owned" => "Another project already uses this repository.",
@@ -920,12 +928,14 @@ pub fn cannot_ask_words<'a>(first: &'a str, prompt: Option<&OperatorPrompt>) -> 
 
 pub fn presence_words(code: &str) -> Option<&'static str> {
     Some(match code {
-        "operator_declined" => "Not confirmed, so nothing was changed.",
+        "operator_declined" => {
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed."
+        }
         PRESENCE_UNAVAILABLE => {
-            "This computer can't confirm that it is you, so nothing was changed."
+            "This computer can’t ask you to verify it’s you, so nothing was changed."
         }
         "operator_confirmation_busy" => {
-            "Another confirmation is still open. Answer it, then try again."
+            "Verify it\u{2019}s you is already open for something else. Answer it, then try again."
         }
         _ => return None,
     })

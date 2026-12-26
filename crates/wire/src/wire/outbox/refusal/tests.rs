@@ -1,7 +1,6 @@
 use super::super::{Outbox, SendState, Sent, delivered};
 use super::*;
 use crate::doctor::from_file;
-use crate::wire::transcript;
 use subc_client_rs::CallError;
 
 const RECEIVED: i64 = 1_794_850_060_000;
@@ -52,11 +51,10 @@ fn outbox_refusal_uses_the_recorded_runner_and_the_receipt_facts() {
 
 #[test]
 fn outbox_refusal_of_a_queued_send_keeps_its_own_time_and_reason() {
-    let page = transcript::page(fixture_bytes!(
+    let queued = super::super::listed(fixture_bytes!(
         "phone-reader-send-host-refused-v1/02-newest-page.json"
-    ))
-    .unwrap();
-    let entry = &page.queued[0];
+    ));
+    let entry = &queued[0];
     let mut sent = Sent::for_test("hello", SendState::Taken).with_runner(Some("thalamus-pi"));
     sent.id = entry.client_message_id.clone();
     let mut outbox = Outbox {

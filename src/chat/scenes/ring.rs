@@ -61,6 +61,7 @@ pub(crate) fn ring(s: &mut App, scene: Ring) {
                     id: "file-message".into(),
                     text: "I attached the observations.".into(),
                     quote: None,
+                    changed_by: Vec::new(),
                     about: None,
                     photos: 0,
                     files: vec![MessageFile {

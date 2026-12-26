@@ -305,7 +305,7 @@ fn the_computers(count: usize) -> String {
 fn again_words(here: &str, who: Who<'_>, again: &Again) -> String {
     match again {
         Again::NotConfirmed => {
-            format!("You didn’t confirm on {here}, so nothing went to your computers.")
+            "Verifying it’s you didn’t complete, so nothing went to your computers.".into()
         }
         Again::NotAccepted => format!(
             "{} didn’t accept the list, so nothing went to your computers.",
@@ -520,7 +520,7 @@ fn gives(who: Who<'_>) -> String {
             class: Class::Phone,
         } => format!(
             "Each computer gives {name} its standard phone access. Using the vault there \
-             still waits for a confirmation on that computer."
+             still waits until you verify it\u{2019}s you on that computer."
         ),
         Who::Device {
             name,
@@ -617,20 +617,20 @@ pub fn card(
             card.buttons = vec![pair()];
         }
         Step::Confirming => {
-            card.title = format!("Confirm on {here}");
+            card.title = format!("Verify it\u{2019}s you on {here}");
             card.words = Some(match count {
                 0 => format!(
                     "{here} asks you to {VERIFY_MID} once. Nothing is sent to your \
-                     computers before you confirm."
+                     computers before that."
                 ),
                 1 => format!(
                     "{here} asks you to {VERIFY_MID} once, {}. Nothing is sent to \
-                     it before you confirm.",
+                     it before that.",
                     for_all(count)
                 ),
                 _ => format!(
                     "{here} asks you to {VERIFY_MID} once, {}. Nothing is sent to \
-                     them before you confirm.",
+                     them before that.",
                     for_all(count)
                 ),
             });

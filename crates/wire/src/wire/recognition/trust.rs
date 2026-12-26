@@ -241,7 +241,7 @@ impl Stage {
             }
             Self::TookTooLong => "The approval took too long. Try again.",
             Self::CannotConfirm => {
-                "This computer can’t confirm it’s you right now. Try again, or run the command below."
+                "This computer can’t verify it’s you right now. Try again, or run the command below."
             }
             Self::Busy => "Another approval is open on this computer. Finish it, then try again.",
             Self::CannotApprove => "This build can’t be approved from here.",

@@ -29,7 +29,7 @@ fn open(rt: &mut Runtime<App>, location: &str) {
 }
 
 fn open_href(rt: &mut Runtime<App>, href: String) {
-    rt.update(move |s, tx| open_link(s, &href, None, None, tx));
+    rt.update(move |s, tx| open_link(s, &href, Default::default(), None, tx));
     let until = Instant::now() + Duration::from_secs(5);
     while active(&rt.state, crate::state::FIRST)
         .is_some_and(|view| matches!(view.body, Body::Reading))

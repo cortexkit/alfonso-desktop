@@ -12,7 +12,7 @@ fn a_blank_title_or_a_send_already_on_its_way_cannot_create_a_room() {
     ));
     draft.sent();
     assert_eq!(draft.button(false), "Creating…");
-    assert_eq!(draft.button(true), "Waiting for the hub");
+    assert_eq!(draft.button(true), "Waiting for your main computer");
     assert_eq!(draft.note(), None);
     assert!(matches!(
         draft.prepare("Title", Press::Direct),
@@ -201,7 +201,7 @@ fn an_invited_alfonso_gone_from_the_fleet_makes_create_offer_nothing_and_keeps_t
     );
     assert_eq!(draft.note(), None, "a stale pick has no reason");
     assert_eq!(draft.params("Plans")["sendId"], "first");
-    assert_eq!(draft.invited_count(), "1 agent");
+    assert_eq!(draft.invited_count(), "1 Fonso");
     assert!(draft.review("Plans", &model, &unread).is_some());
     fleet.replace(vec![listed("agent-ada", "Ada"), listed("agent-lin", "Lin")]);
     assert!(draft.review("Plans", &model, &fleet).is_some());

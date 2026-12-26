@@ -21,12 +21,6 @@ use crate::ui::level::{self, Edit, STOP_WORDS};
 const OTHER: &str = "/other";
 const TITLE: &str = "If you don\u{2019}t answer";
 
-/// The row's states drawn for comparison with reference pictures, which
-/// aren't in the repository. Its file sits with the Settings pane's other
-/// tests.
-#[path = "tests/autonomy_pictures.rs"]
-mod pictures;
-
 /// The two settings as a service serves them: written here, not copied
 /// from any recording. `level` is the number's own schema.
 fn schema(level: Value) -> Value {
@@ -250,16 +244,20 @@ fn the_box_and_the_slider_stage_the_exact_number_at_every_scope() {
             action_at(&bench.rt, PATH),
             Some(EditAction::Set(json!(0.9)))
         );
-        // Keys go from the exact number typed to the next stop that way.
+        // Arrow keys go from the exact number typed a twentieth that way, and
+        // a page key to the next stop.
         type_over(&mut bench.rt, &field, "0.372");
         let key = slider(&bench.rt);
         focus(&mut bench.rt, &key);
         push(&mut bench.rt, Key::Right);
         assert_eq!(box_text(&bench.rt).as_deref(), Some("0.4"));
         push(&mut bench.rt, Key::Left);
+        assert_eq!(box_text(&bench.rt).as_deref(), Some("0.35"));
         push(&mut bench.rt, Key::End);
         assert_eq!(box_text(&bench.rt).as_deref(), Some("1"));
         push(&mut bench.rt, Key::Left);
+        assert_eq!(spoken(&bench.rt).as_deref(), Some("0.95"));
+        push(&mut bench.rt, Key::PageDown);
         assert_eq!(spoken(&bench.rt).as_deref(), Some("0.9"));
         type_over(&mut bench.rt, &field, "0.372");
         let planned = bench.review();
@@ -347,7 +345,8 @@ fn a_saved_number_is_taken_out_and_a_followed_one_has_no_arrow() {
 }
 
 /// The keyboard alone reaches the box and then the slider, and a screen
-/// reader's increment, decrement and set value each go to a stop.
+/// reader's increment and decrement move it as an arrow key does, and its set
+/// value to that very number.
 #[test]
 fn the_keyboard_and_a_screen_reader_reach_and_move_the_slider() {
     let mut bench = open_at(Level::User, settings(json!(0.372), Some("user")));
@@ -360,7 +359,7 @@ fn the_keyboard_and_a_screen_reader_reach_and_move_the_slider() {
     assert_eq!(box_text(&bench.rt).as_deref(), Some("0.4"));
     assert!(bench.rt.accessibility_action(&key, Action::Increment, None));
     settle(&mut bench.rt, 3);
-    assert_eq!(box_text(&bench.rt).as_deref(), Some("0.9"));
+    assert_eq!(box_text(&bench.rt).as_deref(), Some("0.45"));
     assert!(bench.rt.accessibility_action(&key, Action::Decrement, None));
     settle(&mut bench.rt, 3);
     assert_eq!(box_text(&bench.rt).as_deref(), Some("0.4"));
@@ -370,16 +369,20 @@ fn the_keyboard_and_a_screen_reader_reach_and_move_the_slider() {
         Some(ActionData::NumericValue(0.97))
     ));
     settle(&mut bench.rt, 3);
-    assert_eq!(spoken(&bench.rt).as_deref(), Some("1"));
-    assert_eq!(action_at(&bench.rt, PATH), Some(EditAction::Set(json!(1))));
+    assert_eq!(spoken(&bench.rt).as_deref(), Some("0.97"));
+    assert_eq!(
+        action_at(&bench.rt, PATH),
+        Some(EditAction::Set(json!(0.97)))
+    );
     assert_eq!(sent_plans(&bench), 0);
 }
 
-/// A pointer shows the stop it holds the knob at, in the box too, and
-/// stages it only when it lets go; Escape goes back to exactly what the
-/// box held, typing on its way to a number included.
+/// A pointer moves the knob freely and lands on a stop it is near. The box
+/// shows where it holds the knob, and nothing is staged before it lets go;
+/// Escape goes back to exactly what the box held, typing on its way to a number
+/// included.
 #[test]
-fn a_pointer_stages_its_stop_only_when_it_lets_go() {
+fn a_pointer_moves_freely_and_stages_only_when_it_lets_go() {
     let mut bench = open_at(Level::User, settings(json!(0.372), Some("user")));
     let field = value(&bench.rt, PATH);
     type_over(&mut bench.rt, &field, "0.");
@@ -387,8 +390,23 @@ fn a_pointer_stages_its_stop_only_when_it_lets_go() {
     bench.rt.pointer_move(x, y);
     bench.rt.pointer_down(x, y);
     settle(&mut bench.rt, 2);
-    assert_eq!(box_text(&bench.rt).as_deref(), Some("0.9"));
-    assert_eq!(spoken(&bench.rt).as_deref(), Some("0.9"));
+    assert_eq!(box_text(&bench.rt).as_deref(), Some("0.8"));
+    assert_eq!(spoken(&bench.rt).as_deref(), Some("0.8"));
+    for (held, shown) in [
+        (0.55, "0.55"),
+        (0.415, "0.4"),
+        (0.385, "0.4"),
+        (0.36, "0.36"),
+    ] {
+        let (x, y) = on_slider(&bench.rt, held);
+        bench.rt.pointer_move(x, y);
+        settle(&mut bench.rt, 2);
+        assert_eq!(
+            box_text(&bench.rt).as_deref(),
+            Some(shown),
+            "held at {held}"
+        );
+    }
     assert_eq!(action_at(&bench.rt, PATH), Some(EditAction::Set(json!(0))));
     bench.rt.key(KeyEvent::from(Key::Escape));
     settle(&mut bench.rt, 2);
@@ -401,6 +419,16 @@ fn a_pointer_stages_its_stop_only_when_it_lets_go() {
     assert_eq!(
         action_at(&bench.rt, PATH),
         Some(EditAction::Set(json!(0.9)))
+    );
+    let (x, y) = on_slider(&bench.rt, 0.55);
+    bench.rt.pointer_move(x, y);
+    bench.rt.pointer_down(x, y);
+    bench.rt.pointer_up(x, y);
+    settle(&mut bench.rt, 3);
+    assert_eq!(
+        action_at(&bench.rt, PATH),
+        Some(EditAction::Set(json!(0.55))),
+        "between two stops"
     );
 }
 
@@ -440,9 +468,17 @@ fn a_press_from_a_row_no_longer_shown_or_another_scope_does_nothing() {
         .update(|s, _| s.windows.first_mut().panes.settings.page = Page::Appearance);
     settle(&mut bench.rt, 3);
     let press = held.clone();
-    bench
-        .rt
-        .update(move |s, _| changed(s, window, &press, Edit::Step { up: true }));
+    bench.rt.update(move |s, _| {
+        changed(
+            s,
+            window,
+            &press,
+            Edit::Step {
+                up: true,
+                far: false,
+            },
+        )
+    });
     assert!(untouched(&bench), "a hidden row takes no step");
 
     bench.rt.update(|s, _| {

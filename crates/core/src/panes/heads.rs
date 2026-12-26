@@ -354,6 +354,7 @@ pub struct SupervisorChange {
     sending: Option<Request>,
     unanswered: Option<Request>,
     refused: Option<std::borrow::Cow<'static, str>>,
+    refused_cannot_ask: bool,
 }
 
 impl SupervisorChange {
@@ -383,6 +384,7 @@ impl SupervisorChange {
     pub fn start(&mut self, request: Request) {
         self.sending = Some(request);
         self.refused = None;
+        self.refused_cannot_ask = false;
     }
 
     /// Takes Prefrontal's answer to `request`. False for an answer to any
@@ -402,17 +404,23 @@ impl SupervisorChange {
         }
         self.sending = None;
         let uncertain = self.unanswered.take().as_ref() == Some(request);
+        self.refused_cannot_ask = false;
         self.refused = match result.map_err(|failure| failure.after(uncertain)) {
             Ok(_) => None,
             Err(Failure::Unanswered) => {
                 self.unanswered = Some(request.clone());
                 Some(UNANSWERED.into())
             }
-            Err(failure) => Some(match &failure {
-                Failure::Refused(code) => crate::wire::projects::presence_refusal(code, prompt)
-                    .unwrap_or_else(|| change_refusal(&failure).into()),
-                _ => change_refusal(&failure).into(),
-            }),
+            Err(failure) => {
+                if failure.presence_code() == Some(crate::wire::projects::PRESENCE_UNAVAILABLE) {
+                    self.refused_cannot_ask = true;
+                }
+                Some(match failure.presence_code() {
+                    Some(code) => crate::wire::projects::presence_refusal(code, prompt)
+                        .unwrap_or_else(|| change_refusal(&failure).into()),
+                    None => change_refusal(&failure).into(),
+                })
+            }
         };
         true
     }
@@ -430,19 +438,35 @@ impl SupervisorChange {
         }
         self.refused.as_deref().map(|words| (words, true))
     }
+
+    /// Whether that refusal said this computer couldn't check the person.
+    pub fn cannot_ask(&self) -> bool {
+        self.refused_cannot_ask
+    }
+
+    /// Drops that cannot-ask refusal once the service can ask again.
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.refused_cannot_ask {
+            return false;
+        }
+        self.refused = None;
+        self.refused_cannot_ask = false;
+        true
+    }
 }
 
 /// Why Prefrontal didn't change whom a head reports to, in words.
 pub fn change_refusal(failure: &Failure) -> &'static str {
-    let code = match failure {
-        Failure::Refused(code) => code,
+    let code: &str = match failure {
+        Failure::CannotAsk => crate::wire::projects::PRESENCE_UNAVAILABLE,
+        Failure::Refused(code) => code.as_str(),
         Failure::Unanswered => return UNANSWERED,
         Failure::Unsent => return NOT_SENT,
     };
     if let Some(words) = crate::wire::projects::presence_words(code) {
         return words;
     }
-    match code.as_str() {
+    match code {
         "invalid_supervisor" => {
             "It can't report to that Fonso: it reports only to a workspace head in its own \
              workspace."

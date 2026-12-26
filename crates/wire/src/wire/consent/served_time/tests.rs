@@ -196,8 +196,8 @@ fn the_two_directions_undo_each_other() {
     let clock = approvals.clock_on(Some(WORKSHOP));
     assert_eq!(clock.their_time(NOW), NOW - 10 * MINUTE);
     assert_eq!(clock.our_time(clock.their_time(NOW)), NOW);
-    // What is signed for that computer keeps this computer's time.
-    assert_eq!(clock.issued_at(NOW), NOW);
+    assert_eq!(clock.vault_issued_at(NOW), NOW - 10 * MINUTE);
+    assert_eq!(Clock::default().vault_issued_at(NOW), NOW);
     assert_eq!(Clock::default().their_time(NOW), NOW);
 }
 
@@ -402,4 +402,34 @@ fn a_command_is_offered_by_the_clock_of_its_own_computer() {
         assert!(offers(ours + MINUTE - 1));
         assert!(!offers(ours + MINUTE));
     }
+}
+
+/// A page that still shows the last minute must know that a card is newer
+/// than the time it shows, by the clock of the computer that filed it.
+#[test]
+fn a_card_filed_since_the_time_shown_is_told_by_its_own_computers_clock() {
+    let filed = |at: i64| {
+        let mut card = command(None);
+        card.created_at = at;
+        card
+    };
+    let since = |approvals: &Approvals| approvals.filed_between(NOW, NOW + MINUTE);
+    let mut here = Approvals::default();
+    for (at, newer) in [
+        (NOW - 1, false),
+        (NOW, false),
+        (NOW + 1, true),
+        (NOW + MINUTE, true),
+        (NOW + MINUTE + 1, false),
+    ] {
+        here.apply(Update::All(vec![filed(at)]));
+        assert_eq!(since(&here), newer, "{at}");
+    }
+    // Ten minutes behind, that computer files a card half a minute from now.
+    let mut there = Approvals::default();
+    let theirs = NOW - 10 * MINUTE;
+    there.apply_there(WORKSHOP, Update::All(vec![filed(theirs + MINUTE / 2)]));
+    assert!(!since(&there), "its clock isn't known yet");
+    learn(&mut there, theirs);
+    assert!(since(&there));
 }

@@ -57,7 +57,7 @@ fn open(rt: &mut Runtime<App>) {
     // A call whose result the chat doesn't hold waits for the whole message,
     // which the dialog reads when it opens. Here the host returns the chat's
     // own copy, so the file's buttons stand beside the call's own view.
-    let message = opened(rt).transcript(&rt.state).unwrap().messages[0].clone();
+    let message = opened(rt).messages(&rt.state).unwrap().all()[0].clone();
     land_whole(
         rt,
         Ok(ExactMessage {
@@ -184,6 +184,18 @@ fn file_head_of_a_paired_chat_can_copy_but_cannot_open_here() {
     assert!(rect_of(&rt, OPEN).is_none());
     hit(&mut rt, COPY);
     assert_eq!(clipboard.content().unwrap().text(), path);
+    // A link in the page's words names a file there, too.
+    rt.update(|s, tx| super::super::open_link(s, "/work/station.md", tx));
+    settle(&mut rt, 3);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::Document(view)) if matches!(
+            &view.original,
+            alfonso_core::history::Document::Elsewhere { computer: Some(name), .. }
+                if name == "Other computer"
+        )
+    ));
+    assert!(rt.state.documents.reads.is_empty());
 }
 
 /// Windows signs in at the server that such a path names as soon as a program

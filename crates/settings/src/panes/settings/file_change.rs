@@ -29,7 +29,7 @@ use crate::wire::settings::file_change::{
 };
 use crate::wire::settings::safety::Direction;
 use crate::wire::settings::{
-    ChangedField, Field, Level, ModuleRow, PlanView, refusal_sentence, said,
+    ChangedField, Field, Level, ModuleRow, PlanView, Status, refusal_sentence, said,
 };
 
 use super::review::{UNTOLD, change_label};
@@ -83,6 +83,53 @@ pub fn banner_body(module: &str) -> String {
         "Its settings file was edited outside this app. {module} keeps the settings shown here \
          until the change is approved, here or on your phone."
     )
+}
+
+/// The note on a project's page of a module while its settings file holds a
+/// change nobody approved. Subconscious files no card for such a file and
+/// lists no plan for it, so there is nothing to review here.
+pub const PROJECT_TITLE: &str =
+    "A change in this project\u{2019}s settings file waits for approval";
+/// The words under that title.
+pub const PROJECT_BODY: &str = "The file was edited outside this app, and the change doesn\u{2019}t \
+    count yet: this page shows what counts. To read and approve it, run \u{201C}ck config \
+    plan\u{201D} in a terminal, then \u{201C}ck config apply\u{201D} with the code it gives. Or \
+    set the value here.";
+
+/// The words under the title on the page that counts everywhere.
+pub const OF_PROJECTS_BODY: &str = "It doesn\u{2019}t count until then. Pick the project at the top \
+    of this page to see how to approve it.";
+
+/// The note over module `module`'s page at `level` for the projects whose
+/// settings files hold a change nobody approved: its title and its body. The
+/// page that counts everywhere names those projects by `name_of`.
+pub fn project_note(
+    state: &SettingsState,
+    module: &str,
+    level: &Level,
+    name_of: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, &'static str)> {
+    let rows = &state.modules.as_ref()?.as_ref().ok()?.projects;
+    let waiting: Vec<String> = rows
+        .iter()
+        .filter(|row| row.module_id == module && row.status == Status::PendingProposal)
+        .filter_map(|row| row.project_id.clone())
+        .collect();
+    match level {
+        Level::Project(project) if waiting.contains(project) => {
+            Some((PROJECT_TITLE.to_owned(), PROJECT_BODY))
+        }
+        Level::User if !waiting.is_empty() => {
+            let names = super::project_names(&waiting, name_of);
+            let title = if waiting.len() == 1 {
+                format!("The settings file for {names} has a change that waits for approval")
+            } else {
+                format!("The settings files for {names} have changes that wait for approval")
+            };
+            Some((title, OF_PROJECTS_BODY))
+        }
+        _ => None,
+    }
 }
 
 /// The line under a setting the waiting change touches, saying the value
@@ -505,6 +552,13 @@ impl Waiting {
             Read::Nothing => Ok(Found::Nothing),
             Read::Plan(plan) => match changed_files(&plan) {
                 Ok(Some(files)) => Ok(Found::Change(Box::new(Change::new(*plan, files, origin)))),
+                // A plan whose only changes sit in parts that don't run has
+                // no file grouping to approve; its waiting parts still show.
+                Ok(None) if plan.nothing_to_approve => Ok(Found::Change(Box::new(Change::new(
+                    *plan,
+                    Vec::new(),
+                    origin,
+                )))),
                 // Only a capture of edits made in the files belongs in this
                 // review.
                 Ok(None) => Ok(Found::Nothing),
@@ -672,7 +726,10 @@ impl Waiting {
         if review.awaiting
             || self.sent.is_some()
             || matches!(&review.outcome, Some(outcome) if !matches!(outcome, Outcome::Said(_)))
-            || (act == Act::Approve && !(change.plan.can_apply() && change.told()))
+            || match act {
+                Act::Approve => !can_approve(change),
+                Act::Undo => !has_changes(&change.plan),
+            }
         {
             return None;
         }
@@ -796,6 +853,26 @@ impl Waiting {
     }
 }
 
+/// Whether `plan` has settings this review could approve or undo. False
+/// when it says `nothing_to_approve` or names no changed field — which a
+/// live reply also reads as before `subc-control` carries that member.
+fn has_changes(plan: &PlanView) -> bool {
+    !plan.nothing_to_approve && !plan.fields.is_empty()
+}
+
+/// Whether Approve may be offered for `change`: no refusal, something to
+/// approve ([`has_changes`]), and words for when each change takes effect.
+fn can_approve(change: &Change) -> bool {
+    change.plan.can_apply() && has_changes(&change.plan) && change.told()
+}
+
+fn waiting_part_lines(plan: &PlanView) -> Vec<String> {
+    plan.waiting_modules
+        .iter()
+        .map(|part| part.message.clone())
+        .collect()
+}
+
 /// What a press of `act` authorizes: exactly the plan of `change`.
 fn operation(act: Act, change: &Change) -> Operation {
     let (kind, choice) = match act {
@@ -901,6 +978,11 @@ pub struct ReviewView {
     pub came_in: Option<String>,
     pub reasons: Vec<Reason>,
     pub groups: Vec<Group>,
+    /// The service's sentences for parts that don't run whose changed
+    /// settings this plan leaves out. Drawn quietly under `groups`, and
+    /// alone (with no buttons, change cards or other lines) when nothing is
+    /// left to approve: never approved by this review's Approve.
+    pub waiting_parts: Vec<String>,
     /// The number of the list these buttons are for.
     pub list: u64,
     /// Who hears of the answer.
@@ -1302,6 +1384,7 @@ impl Waiting {
             groups: change.map_or_else(Vec::new, |change| {
                 groups(change, state, names, project_name)
             }),
+            waiting_parts: Vec::new(),
             list: review.list,
             told: None,
             notice: None,
@@ -1333,6 +1416,25 @@ impl Waiting {
             );
             return Some(view);
         };
+        if !has_changes(&change.plan) {
+            // The service keeps no plan here to approve or undo. Only its
+            // sentences for what still waits in parts that don't run show.
+            view.about = None;
+            view.came_in = None;
+            view.reasons = Vec::new();
+            view.groups = Vec::new();
+            view.told = None;
+            view.notice = None;
+            view.failures = Vec::new();
+            view.untold = None;
+            view.waiting = None;
+            view.undo = None;
+            view.approve = None;
+            view.review_again = false;
+            view.waiting_parts = waiting_part_lines(&change.plan);
+            return Some(view);
+        }
+        view.waiting_parts = waiting_part_lines(&change.plan);
         view.failures = match &review.outcome {
             None => Vec::new(),
             Some(Outcome::Changed) => vec![CHANGED_AGAIN.into()],
@@ -1369,16 +1471,18 @@ impl Waiting {
             },
             operation: self.operation(Act::Undo),
         });
-        view.approve = (change.plan.can_apply() && change.told()).then(|| Button {
+        view.approve = can_approve(change).then(|| Button {
             label: APPROVE,
             operation: self.operation(Act::Approve),
         });
         Some(view)
     }
 
-    /// The Approvals list's row, while a change waits.
+    /// The Approvals list's row, while a change waits that can be approved.
     pub fn approval(&self) -> Option<&ApprovalRow> {
-        self.change().map(|change| &change.row)
+        self.change()
+            .filter(|change| has_changes(&change.plan))
+            .map(|change| &change.row)
     }
 
     /// The modules a waiting change touches, which the list down the left
@@ -1387,9 +1491,10 @@ impl Waiting {
         self.modules_in_order().into_iter().collect()
     }
 
-    /// Whether a waiting change touches `module`.
+    /// Whether a waiting change with settings to approve touches `module`.
     pub fn touches(&self, module: &str) -> bool {
-        self.change().is_some_and(|change| change.touches(module))
+        self.change()
+            .is_some_and(|change| has_changes(&change.plan) && change.touches(module))
     }
 
     /// The modules a waiting change touches, in the order its review lists
@@ -1400,10 +1505,11 @@ impl Waiting {
         })
     }
 
-    /// The note on `module`'s page, while a waiting change touches it.
+    /// The note on `module`'s page, while a waiting change that can be
+    /// approved touches it.
     pub fn banner(&self, module: &str, name: &str) -> Option<Banner> {
         self.change()
-            .filter(|change| change.touches(module))
+            .filter(|change| has_changes(&change.plan) && change.touches(module))
             .map(|_| Banner {
                 title: BANNER_TITLE,
                 body: banner_body(name),

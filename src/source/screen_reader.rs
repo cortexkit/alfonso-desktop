@@ -53,6 +53,7 @@ use crate::{
     state::{App, Which, WindowId},
 };
 
+use crate::panes::ask_dialog::sight;
 use crate::source::approval_key::owner::GrantControl;
 
 #[cfg(test)]
@@ -112,7 +113,9 @@ const CONTROLS: &[&str] = &[
     "stop-keeping",
     "chat-send",
     "chat-retry",
+    "chat-words-again",
     "chat-promote",
+    "chat-take-back",
     "ask-answer",
     "ask-clarify",
     "ask-dismiss",
@@ -883,6 +886,11 @@ pub(crate) const GRANT_ANSWER: &str = "grant-answer";
 /// once the check is confirmed, if the row and what it was for still hold.
 pub(crate) fn perform_grant(s: &mut App, tx: &mut Tx, press: Press, grant: GrantPress) {
     let window = s.windows.id_of(tx.window_key());
+    // Nobody is asked to confirm an Allow whose review they haven't seen to
+    // its end; a Decline never waits.
+    if grant::allows(s, window, &grant) && sight::unread(s, window) {
+        return;
+    }
     let Some((summary, target)) = grant::checked(s, window, &grant) else {
         return;
     };
@@ -931,12 +939,11 @@ fn admit_grant(
     }
     crate::source::settings_reads::shared::window_unsettled(s, window);
     let now = gate::now(s);
-    if let Err(refusal) = s
-        .windows
-        .get_mut(window)
-        .gate
-        .authorize(operation.clone(), press, now)
-    {
+    // The operation itself doesn't say which answer it is.
+    let unread = grant::allows(s, window, &grant) && sight::unread(s, window);
+    let gate = &mut s.windows.get_mut(window).gate;
+    gate.set_unread(unread);
+    if let Err(refusal) = gate.authorize(operation.clone(), press, now) {
         alfonso_core::log_line!("gate: the press on {GRANT_ANSWER} did nothing: {refusal:?}");
         return;
     }

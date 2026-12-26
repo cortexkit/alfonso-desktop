@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/chat-list-stopped-call-v2/model-runner.json",
+    "category": "execution-id",
+    "sha256": "1a3d6b7281d7c7e6e80649daa54fc3f9f2f1bffd860a483a826e2ef13c7358d4",
+    "reason": "Ids of the chat and its turns that Chat Views' sample records, with invented words. They open nothing outside the computer they were recorded on."
+  }
+]

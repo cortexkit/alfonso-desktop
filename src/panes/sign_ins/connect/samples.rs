@@ -430,9 +430,7 @@ pub(crate) enum Installed {
 
 /// The saved Google Workspace accounts of `look` for the installation the
 /// scene's dialog shows saved, and its sign-in as far as `look` says.
-/// Nothing is sent. An app that doesn't offer to add permissions yet
-/// (`alfonso_core::sign_ins::add_permission::offered`) shows the saved
-/// installation as it is.
+/// Nothing is sent.
 pub(crate) fn workspace_after_install(s: &mut App, look: Installed) {
     if super::open_needs(s).is_empty() {
         return;

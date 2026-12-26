@@ -13,6 +13,7 @@ mod played {
     use std::sync::OnceLock;
 
     use alfonso_core::wire::Link;
+    use alfonso_core::wire::reconnect::outage::Stage;
     use serde_json::{Value, json};
     use subc_client_rs::ConnectionState;
 
@@ -288,6 +289,7 @@ mod played {
     }
 
     fn link(s: &mut App) {
+        s.model.source = alfonso_core::model::Source::Live;
         *s.connection_scene = true;
         *s.data.link = Link::Connected {
             modules: 27,
@@ -299,6 +301,7 @@ mod played {
     fn drop_link(s: &mut App) {
         link(s);
         s.data.health.connection_changed(ConnectionState::Dropped);
+        *s.outage = crate::module_health::no_link::Absence::fixed(Stage::Said);
     }
 
     fn unseen(s: &mut App) {
@@ -370,6 +373,15 @@ mod played {
         ("update-show-details-failed", show_details_failed),
         ("update-unseen", unseen),
         ("settings-updates-running", |s| run(s, RUN, 20, None, &[])),
+        ("settings-updates-failed", |s| {
+            run(s, failed(), usize::MAX, Some(1), &[])
+        }),
+        ("settings-updates-partly", |s| {
+            run(s, partly(), usize::MAX, Some(1), &[])
+        }),
+        ("settings-updates-unseen", |s| {
+            run(s, RUN, RESTARTING, Some(0), &["{}".into()])
+        }),
         ("update-outside-restarting", |s| {
             run(s, RUN, RESTARTING, None, &[]);
             s.show_view_keyed("Fleet");

@@ -25,16 +25,11 @@ hpke = { version = "0.11", default-features = false, features = ["alloc", "x2551
 zeroize = "1"
 # Images attached to a message are scaled and encoded before they are sent.
 image.workspace = true
-pulldown-cmark = { version = "=0.13.5", default-features = false }
 # A page's web view asks for its files by percent-encoded paths. Already in
 # the build.
 percent-encoding = "2"
-# The computer's time zone by its IANA name, which Astrocyte's spend report
-# buckets days in. Already in the build, under chrono's clock.
-iana-time-zone = "0.1"
 icu_properties.workspace = true
 serde.workspace = true
-regex.workspace = true
 url.workspace = true
 # preserve_order: a tool's parameters show in the order its schema lists
 # them, as the model reads them. Naming it here keeps that order when this
@@ -78,6 +73,13 @@ windows = { version = "0.61", features = ["Win32_Graphics_Imaging", "Win32_Syste
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
+# Asks the system's login service whether the screen is locked and how long
+# nobody has used the computer. The app's build has it already.
+zbus = "5"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The other end of a connection, for a test that answers as the system does.
+zbus = { version = "5", features = ["p2p"] }
 
 [features]
 # Sample data built from the test vectors, for the app's own tests.
@@ -85,10 +87,11 @@ test-support = ["alfonso-chat/test-support"]
 # A page made of files at hand (`Bundle::from_files`), for the page view's
 # measurement program. Shipped builds have it, so nothing else may hang on it.
 page-samples = []
+# The app's feature of the same name.
+permissions-preview = []
 
 [dev-dependencies]
 alfonso-chat = { path = "../chat", features = ["test-support"] }
-previous-grant = { package = "cingulate-grant", version = "=0.2.0" }
 p256 = { workspace = true, features = ["ecdsa"] }
 rand_chacha = "0.3"
 tokio = { workspace = true, features = ["test-util"] }

@@ -33,7 +33,7 @@ use std::rc::Rc;
 
 use alfonso_core::panes::details_dialog::elsewhere::{self, Away};
 use alfonso_core::panes::details_dialog::flows::{NONE, READING, SWITCH_REFUSED, persona_failure};
-use alfonso_core::panes::flows::NameClock;
+use alfonso_core::panes::flows::{NameClock, standing_line};
 use alfonso_core::panes::persona_config::copies::words::{self as copy_words, CopyWords};
 use alfonso_core::panes::persona_config::copies::{
     self, APPROVAL, ATTENTION, CopyRow, Declared, Home, Host, Kept, OFF, ON_HOLD, PAUSED, Read,
@@ -46,10 +46,12 @@ use alfonso_core::panes::persona_config::{
     self as rules, AUTOMATIC, Context, Mode, Row, SAVING, Tab, Tag,
 };
 use alfonso_core::wire::agent_configuration::{Configuration, Persona};
+use alfonso_core::wire::flows::Flows;
 use alfonso_core::wire::persona_flows::{Kind as DeclarationKind, List, Persona as ListPersona};
 use rune::{Key, KeyEvent, Mods, Tx};
 
 use super::{Opened, opened, opened_mut, showing};
+use crate::source::flow_reads::Homes;
 use crate::state::{App, WindowId};
 
 mod draw;
@@ -737,36 +739,75 @@ impl Stamps<'_> {
     }
 }
 
-/// The tab's list for the page `opened`, which holds a read.
-pub(crate) fn entries(s: &App, opened: &Opened) -> Vec<Entry> {
-    let Some(draft) = opened.draft.as_ref() else {
-        return Vec::new();
+/// The flows of an Alfonso as its own computer gives them.
+struct OwnFlows<'a> {
+    held: &'a Flows,
+    /// The paired computer it lives on; none for this one.
+    computer: Option<&'a str>,
+    /// Why they aren't what that computer would say now.
+    behind: Option<String>,
+}
+
+/// Where `agent`'s flows are read from: `Err` for an Alfonso of a paired
+/// computer whose flows the app doesn't show, and an `Ok` with nothing while
+/// that computer's are only about to be read.
+fn own_flows<'a>(s: &'a App, agent: &str) -> Result<Option<OwnFlows<'a>>, ()> {
+    if !s.data.elsewhere(agent) {
+        return Ok(Some(OwnFlows {
+            held: &s.data.flows,
+            computer: None,
+            behind: None,
+        }));
+    }
+    let scope = Some(agent.to_owned());
+    if !matches!(s.data.flow_homes(s.sample(), &scope), Homes::There(_)) {
+        return Err(());
+    }
+    let clock = NameClock {
+        now: s.fleet_model().now,
+        zone: s.zone(),
     };
-    let name = name(s, opened);
-    let runs = |module: &str| s.data.health.runs(module);
-    let templates = match &s.data.flows.templates {
+    let sources = s.data.flow_sources(s.sample(), &scope, None).list;
+    Ok(sources.into_iter().next().map(|source| OwnFlows {
+        held: source.held,
+        computer: source.computer,
+        behind: standing_line(source.name, source.standing, clock),
+    }))
+}
+
+/// The templates that name `agent`'s flows, of the computer it lives on.
+fn templates<'a>(s: &'a App, agent: Option<&str>) -> &'a [alfonso_core::wire::flows::Template] {
+    let own = agent.and_then(|agent| own_flows(s, agent).ok().flatten());
+    match &own.map_or(&*s.data.flows, |own| own.held).templates {
         Some(Ok(templates)) => templates.as_slice(),
         _ => &[],
-    };
+    }
+}
+
+/// The page's Alfonso, whose copies can run. They are an existing Alfonso's
+/// alone: the hire form and its preview show what it would be made of, and
+/// nothing runs for it yet.
+fn running(opened: &Opened) -> Option<&str> {
+    opened
+        .agent
+        .as_deref()
+        .filter(|_| opened.mode == Mode::Alfonso)
+}
+
+/// The kinds of flows of what the page holds, by where each stands.
+fn grouped(s: &App, opened: &Opened, draft: &rules::Draft) -> FlowGroups {
+    let runs = |module: &str| s.data.health.runs(module);
     let context = Context {
-        name,
+        name: name(s, opened),
         names: &s.data.module_names,
         runs: &runs,
-        templates,
+        templates: templates(s, running(opened)),
         opened: &opened.opened,
         save: &opened.save,
     };
-    // Copies are an existing Alfonso's alone: the hire form and its preview
-    // show what it would be made of, and nothing runs for it yet.
-    let agent = opened
-        .agent
-        .as_deref()
-        .filter(|_| opened.mode == Mode::Alfonso);
-    let configuration = draft.read();
-    let held = &s.data.flows;
-    let off = agent
-        .filter(|agent| !s.data.elsewhere(agent))
-        .map(|agent| copies::persona_off(agent, configuration, held))
+    let off = running(opened)
+        .and_then(|agent| Some((agent, own_flows(s, agent).ok()??)))
+        .map(|(agent, own)| copies::persona_off(agent, draft.read(), own.held))
         .unwrap_or_default();
     let mut groups = flow_groups::flow_groups(opened.mode, draft, &context, &off);
     if let Some((_, abilities)) = super::ability_list(s, opened) {
@@ -777,6 +818,37 @@ pub(crate) fn entries(s: &App, opened: &Opened) -> Vec<Entry> {
                 .map(|ability| ability.title.clone())
         });
     }
+    groups
+}
+
+/// How many flows run for the page's Alfonso now, as the heading over them
+/// counts them; none where that isn't known.
+pub(super) fn active(s: &App, opened: &Opened) -> Option<usize> {
+    let draft = opened.draft.as_ref()?;
+    let agent = running(opened)?;
+    let own = own_flows(s, agent).ok()??;
+    let groups = grouped(s, opened, draft);
+    copies::copies(&Sources {
+        agent,
+        configuration: draft.read(),
+        groups: &groups,
+        held: own.held,
+        kept: &opened.flows.kept,
+        now: s.fleet_model().now,
+    })
+    .count
+}
+
+/// The tab's list for the page `opened`, which holds a read.
+pub(crate) fn entries(s: &App, opened: &Opened) -> Vec<Entry> {
+    let Some(draft) = opened.draft.as_ref() else {
+        return Vec::new();
+    };
+    let name = name(s, opened);
+    let agent = running(opened);
+    let templates = templates(s, agent);
+    let configuration = draft.read();
+    let mut groups = grouped(s, opened, draft);
     let agent_name = |id: &str| s.agent(id).map(|agent| agent.name.clone());
     let zone_name = alfonso_core::panes::flows::zone_name(s.zone());
     let clock = NameClock {
@@ -789,22 +861,28 @@ pub(crate) fn entries(s: &App, opened: &Opened) -> Vec<Entry> {
         repeats: 0,
     };
     let mut reads = None;
+    let mut behind = None;
     if let Some(agent) = agent {
-        if s.data.elsewhere(agent) {
-            // Another computer holds the Alfonso, and the pairing doesn't
-            // share its list of flows: the words the details used say so.
-            let away = Away::new(s.data.holder_name(agent), s.data.waiting_to_write(agent));
+        let own = own_flows(s, agent);
+        if !matches!(own, Ok(Some(_))) {
+            // Another computer holds the Alfonso. Either the app doesn't
+            // show that computer's flows, and the words the details used
+            // say so, or they are about to be read.
+            let words = if own.is_err() {
+                let holder = s.data.holder_name(agent);
+                elsewhere::flows(&Away::named(holder, s.data.waiting_to_write(agent)))
+            } else {
+                READING.to_owned()
+            };
             let heading = builder.heading(
                 Section::Active,
                 copies::active_title(name),
                 Some(count_or_dash(None)),
             );
-            builder.section(
-                heading,
-                Vec::new(),
-                Some(Notice::quiet(elsewhere::flows(&away))),
-            );
-        } else {
+            builder.section(heading, Vec::new(), Some(Notice::quiet(words)));
+        } else if let Ok(Some(own)) = own {
+            let held = own.held;
+            behind = own.behind;
             let copies = copies::copies(&Sources {
                 agent,
                 configuration,
@@ -842,7 +920,7 @@ pub(crate) fn entries(s: &App, opened: &Opened) -> Vec<Entry> {
         }
     }
     if let Some(reads) = &reads {
-        copy_sections(&mut builder, reads, &groups, name, templates);
+        copy_sections(&mut builder, reads, &groups, name, templates, behind);
     }
     if !groups.ready.is_empty() {
         let heading = builder.heading(
@@ -896,6 +974,7 @@ fn copy_sections(
     groups: &FlowGroups,
     name: &str,
     templates: &[alfonso_core::wire::flows::Template],
+    behind: Option<String>,
 ) {
     let copies = &reads.copies;
     let view = builder.view;
@@ -919,7 +998,20 @@ fn copy_sections(
         },
         Read::Read { .. } => Notice::quiet(NONE),
     };
-    builder.section(active, rows_of(Home::Active), Some(notice));
+    // Of an Alfonso on a paired computer that isn't answering, the rows read
+    // last stay, with a line under them that says how old they are.
+    let mut rows = rows_of(Home::Active);
+    if let Some(words) = behind {
+        rows.push((
+            "persona-config-flows-behind".into(),
+            Part::Notice {
+                section: Section::Active,
+                words,
+                danger: false,
+            },
+        ));
+    }
+    builder.section(active, rows, Some(notice));
     for (section, title, home) in [
         (Section::Paused, PAUSED, Home::Paused),
         (Section::Approval, APPROVAL, Home::Approval),
@@ -1246,15 +1338,18 @@ fn local(s: &App, agent: &str) -> bool {
 }
 
 /// The page on top in the window `tx` is for, when it is still the opening
-/// `opening`, of an existing Alfonso read through this computer, showing
-/// this tab. A press drawn by a page that is now covered, closed or showing
-/// another tab finds none.
+/// `opening`, of an existing Alfonso whose flows it lists, showing this tab.
+/// A press drawn by a page that is now covered, closed or showing another tab
+/// finds none.
 fn page_for<'a>(s: &'a App, opening: &str, tx: &Tx) -> Option<&'a Opened> {
     opened(s, tx.window_key()).filter(|page| {
         page.opening == opening
             && page.mode == Mode::Alfonso
-            && page.tab == Tab::Flows
-            && page.agent.as_deref().is_some_and(|agent| local(s, agent))
+            && page.shows(Tab::Flows)
+            && page.agent.as_deref().is_some_and(|agent| {
+                local(s, agent)
+                    || s.data.elsewhere(agent) && matches!(own_flows(s, agent), Ok(Some(_)))
+            })
     })
 }
 
@@ -1275,6 +1370,7 @@ pub(crate) fn press_switch(s: &mut App, drawn: &Toggle, tx: &mut Tx) {
         return;
     };
     if page.agent.as_deref() != Some(request.agent.as_str())
+        || !local(s, &request.agent)
         || !entries(s, page)
             .iter()
             .filter_map(Entry::toggle)
@@ -1314,22 +1410,20 @@ pub(crate) fn open_in_flows(s: &mut App, opening: &str, id: &str, tx: &mut Tx) {
     let shown = entries(s, page)
         .iter()
         .any(|entry| matches!(&entry.part, Part::Facts(copy) if copy.id == id && !copy.unsaved));
-    let flow = page
-        .agent
-        .clone()
-        .and_then(|agent| match s.data.flows.lists.get(&Some(agent)) {
-            Some(Ok(overview)) => overview
-                .flows
-                .iter()
-                .find(|flow| flow.id == id && flow.state != "removed")
-                .cloned(),
-            _ => None,
-        });
-    let (true, Some(flow)) = (shown, flow) else {
+    let flow = page.agent.clone().and_then(|agent| {
+        let own = own_flows(s, &agent).ok()??;
+        let Some(Ok(overview)) = own.held.lists.get(&Some(agent)) else {
+            return None;
+        };
+        let mut flows = overview.flows.iter();
+        let flow = flows.find(|flow| flow.id == id && flow.state != "removed")?;
+        Some((own.computer.map(str::to_owned), flow.clone()))
+    });
+    let (true, Some((computer, flow))) = (shown, flow) else {
         return;
     };
     super::close_all(s, tx);
-    crate::panes::flows::show(s, &flow, tx);
+    crate::panes::flows::show(s, computer.as_deref(), &flow, tx);
 }
 
 /// Drops the marks the page on top in the window `here` keeps that the
@@ -1401,7 +1495,7 @@ pub(crate) fn enter(s: &App, tx: &mut Tx) -> bool {
     let Some(opened) = opened(s, tx.window_key()) else {
         return false;
     };
-    if opened.tab != Tab::Flows {
+    if !opened.shows(Tab::Flows) {
         return false;
     }
     let Some(last) = opened.flows.focus.borrow().clone() else {

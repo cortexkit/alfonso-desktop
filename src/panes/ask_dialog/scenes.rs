@@ -65,8 +65,8 @@ fn ask_serif_languages(s: &mut App) {
 
 pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
     ("approval-flow-explanation-cut", cut_flow_explanation),
-    ("approval-preview-closed", email_preview_closed),
-    ("approval-preview-open", email_preview_open),
+    ("approval-preview", email_preview),
+    ("approval-typed-sudo", typed_sudo),
     ("approval-consent-dry-run", |s| consent_dry_run(s, false)),
     ("approval-consent-dry-run-details", |s| {
         consent_dry_run(s, true)
@@ -222,6 +222,16 @@ pub(crate) fn widen_for_reading(s: &mut App) {
 #[cfg(test)]
 pub(crate) fn lay_out(s: &mut App, layout: AskLayout) {
     s.panes.ask_dialog.layout = layout;
+}
+
+/// The sample question opened again after its answer was refused while it
+/// was closed.
+pub(crate) fn refused_while_closed(s: &mut App) {
+    refused_answer(s);
+    if let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog {
+        let failure = &mut opened.exchange.failure;
+        *failure = failure.as_deref().map(rules::answer::not_sent);
+    }
 }
 
 pub(crate) fn refused_answer(s: &mut App) {
@@ -563,7 +573,7 @@ pub(super) fn clarification(now: i64) -> Vec<ThreadEntry> {
 }
 
 /// One conversation at several widths, with the same words and files.
-pub(super) fn long_ask(s: &mut App, files: usize) -> Ask {
+pub(crate) fn long_ask(s: &mut App, files: usize) -> Ask {
     ask_scene(s, AskScene::Plain);
     s.close_dialog(s.windows.first_id());
     let mut ask = s.model.asks.pop().expect("the sample ask");
@@ -770,16 +780,11 @@ pub(super) fn closed_record(s: &mut App, ask: Ask, at: Option<usize>, land: bool
         );
     }
     if land {
-        *s.data.closed_ask = Some((
-            row.id,
-            Ok(Some((
-                ask,
-                Closing::Dismissed {
-                    at: row.closed_at,
-                    note: None,
-                },
-            ))),
-        ));
+        let closing = Closing::Dismissed {
+            at: row.closed_at,
+            note: None,
+        };
+        super::land_closed(s, &row.id, Ok(Some((ask, closing))));
     }
 }
 
@@ -843,8 +848,7 @@ fn cut_flow_explanation(s: &mut App) {
 /// preview: each of the write's arguments by name, one after another.
 pub(crate) const LONG_EMAIL: &str = "body: Hi Dana,\n\nThanks for walking the new trail map with us on Saturday. The guides marked three turns that could still be clearer, and the volunteers would like one more week to check the narrow path near the lake before the open day.\n\nWe can send the map as it is, with a note on the lakeside path, or print it without that stretch and add it back once it is checked. Either way the guides would have the final copy by Thursday, so they can plan their walks.\n\nThe visitor counts and the sign review are in the packet. Let me know which you prefer and I will send it to the printer the same afternoon.\n\nThanks,\nSam\nsubject: Trail map for the open day\nto: dana@example.org";
 
-/// The pinned card with a preview, made to send a long email, so its
-/// preview is long enough to fold.
+/// The pinned card with a preview, made to send a long email.
 pub(super) fn with_email_preview(s: &mut App) -> String {
     let id = crate::approval_sample(s, ApprovalScene::Consent);
     let card = s
@@ -866,25 +870,27 @@ pub(super) fn with_email_preview(s: &mut App) -> String {
     id
 }
 
-fn email_preview(s: &mut App, open: bool) {
+fn email_preview(s: &mut App) {
     let id = with_email_preview(s);
     super::open(
         s,
         crate::dialog::one_holder::By::Itself(s.windows.first_id()),
         &id,
     );
-    let first = s.windows.first_id();
-    if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(first).dialog {
-        opened.approval_folds.preview = open;
+}
+
+/// The recorded card that asks for the password a command needs.
+fn typed_sudo(s: &mut App) {
+    let reply = include_bytes!(
+        "../../../fixtures/local-secret-cards-served-v1.3/sudo-typed-desktop-get-pending.json"
+    );
+    let mut record: serde_json::Value = serde_json::from_slice(reply).expect("a recorded reply");
+    if let Some(result) = record.get_mut("result") {
+        record = result.take();
     }
-}
-
-fn email_preview_closed(s: &mut App) {
-    email_preview(s, false);
-}
-
-fn email_preview_open(s: &mut App) {
-    email_preview(s, true);
+    record["createdAtMs"] = s.model.now.into();
+    record["expiresAtMs"] = (s.model.now + 600_000).into();
+    super::sandbox_scenes::install(s, &record);
 }
 
 /// Cingulate's browser consent card with a dry run and the code it would run.
@@ -1036,16 +1042,11 @@ pub(crate) fn thread_photos(s: &mut App, scene: ThreadPhotos) {
     }
     if matches!(scene, ThreadPhotos::Closed) {
         closed_record(s, ask.clone(), None, false);
-        *s.data.closed_ask = Some((
-            id,
-            Ok(Some((
-                ask,
-                Closing::Answered {
-                    at: s.model.now,
-                    delivered: true,
-                },
-            ))),
-        ));
+        let closing = Closing::Answered {
+            at: s.model.now,
+            delivered: true,
+        };
+        super::land_closed(s, &id, Ok(Some((ask, closing))));
     } else {
         s.model.asks.push(ask);
         super::open(

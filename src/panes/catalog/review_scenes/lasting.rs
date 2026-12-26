@@ -41,7 +41,7 @@ pub(crate) fn show(s: &mut App) {
                 signs.choose(&shown.review().review_id.to_string(), shown.picked())
             });
             if let Some(asked) = asked {
-                signs.answered(asked, Some(said(&names, ids)));
+                signs.answered(asked, Some(vec![said(&names, ids)]));
             }
             opened.signs = Switched::sample(signs);
         }
@@ -61,5 +61,7 @@ fn said(names: &[&str], ids: Vec<String>) -> Said {
             unknown: 0,
             asked: "studio".into(),
         },
+        lasts: alfonso_core::permission_words::UNTIL_REVOKED.into(),
+        ..Said::default()
     }
 }

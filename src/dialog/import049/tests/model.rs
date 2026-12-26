@@ -2,12 +2,10 @@
 //! taken from and closed by keys, with the keyboard back on the card's field
 //! and the names typed before still there.
 
-use alfonso_core::panes::details_dialog::harness::{Listing, offered};
-
 use super::*;
 use crate::dialog::agent_scenes::billed_choices;
 use crate::dialog::choose_model;
-use crate::dialog::model::{CANCEL, OPTIONS, SEARCH};
+use crate::dialog::model::{CANCEL, SEARCH};
 
 fn dialog_open(rt: &Runtime<App>) -> bool {
     matches!(
@@ -58,7 +56,7 @@ fn a_cards_model_is_chosen_by_keys_over_the_sheet() {
         s.data
             .import049
             .models
-            .insert("opencode2".into(), Listing::Read(offered(list)));
+            .insert("opencode2".into(), Listing::read(list, false));
     });
     settle(&mut rt, 2);
     rt.update(|_, tx| tx.focus(name_key(0), true));
@@ -70,10 +68,6 @@ fn a_cards_model_is_chosen_by_keys_over_the_sheet() {
     assert_eq!(model, "claude-opus-4-7");
 
     open_by_key(&mut rt);
-    assert!(
-        rect_of(&rt, OPTIONS).is_none(),
-        "an import names no effort, so none is offered"
-    );
     tap(&mut rt, Key::Text("luna".into()));
     tap(&mut rt, Key::Enter);
     assert!(!dialog_open(&rt));
@@ -121,4 +115,60 @@ fn a_dialog_in_place_of_the_models_keeps_what_the_sheet_held() {
     });
     settle(&mut rt, 2);
     assert_eq!(first_card(&rt).0, name);
+}
+
+/// What a screen reader hears after the first card's model: a page with
+/// several cards has a field for each, and only this tells them apart.
+const CONTINUES: &str = "Continues Billing API: invoices and retries";
+
+/// The effort and the speed are picked beside the model, and the field names
+/// all three. The speed is there only for a Prefrontal that takes one.
+#[test]
+fn an_effort_and_a_speed_are_picked_with_the_model() {
+    for speeds in [true, false] {
+        let (mut rt, sent) = window(Stage::Project(0), None, Watch::Run(name_conflict_run()));
+        rt.update(move |s, _| {
+            let mut list = billed_choices(&[("anthropic", "claude-opus-5-5", "subscription")]);
+            list.models[0].variants = vec!["low".into(), "high".into()];
+            list.models[0].service_tiers = vec!["standard".into(), "fast".into()];
+            let models = &mut s.data.import049.models;
+            models.insert("opencode2".into(), Listing::read(list, speeds));
+        });
+        settle(&mut rt, 2);
+        open_by_key(&mut rt);
+        assert_eq!(rect_of(&rt, "model-speed").is_some(), speeds);
+        for (row, there) in [("model-effort", true), ("model-speed", speeds)] {
+            if there {
+                rt.update(move |_, tx| tx.focus(row, true));
+                settle(&mut rt, 2);
+                tap(&mut rt, Key::Right);
+                tap(&mut rt, Key::Right);
+            }
+        }
+        rt.update(|_, tx| tx.focus(SEARCH, true));
+        settle(&mut rt, 2);
+        tap(&mut rt, Key::Enter);
+        assert!(!dialog_open(&rt));
+        let picked = if speeds { "High \u{b7} Fast" } else { "High" };
+        let label = label_of(&rt, &model_key(0)).expect("the field");
+        assert_eq!(
+            label,
+            format!("Model, Claude Opus 5.5 \u{b7} {picked}, {CONTINUES}")
+        );
+
+        // The effort is gone from a newer list: the field asks for another.
+        rt.update(move |s, _| {
+            let mut list = billed_choices(&[("anthropic", "claude-opus-5-5", "subscription")]);
+            list.models[0].variants = vec!["low".into()];
+            let models = &mut s.data.import049.models;
+            models.insert("opencode2".into(), Listing::read(list, speeds));
+        });
+        settle(&mut rt, 2);
+        let label = label_of(&rt, &model_key(0)).expect("the field stays");
+        assert_eq!(
+            label,
+            format!("Model, {}, {CONTINUES}", setup::CHOOSE_MODEL)
+        );
+        assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+    }
 }

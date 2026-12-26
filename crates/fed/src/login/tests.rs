@@ -167,7 +167,7 @@ async fn replays_all_tagged_account_login_vectors() {
                 assert_rate_limit(client.start_device(DeviceProvider::GitHub).await, 900);
             }
             "poll-slow-down" | "poll-provider-slow-down" | "poll-pending" => {
-                let outcome = client.poll(HANDLE).await.unwrap();
+                let outcome = client.poll(HANDLE, SecondAccount::No).await.unwrap();
                 if name == "poll-pending" {
                     assert!(matches!(outcome.status, LoginStatus::Pending));
                 } else {
@@ -182,9 +182,9 @@ async fn replays_all_tagged_account_login_vectors() {
             }
             "poll-complete" | "verify-complete" => {
                 let outcome = if name == "poll-complete" {
-                    client.poll(HANDLE).await
+                    client.poll(HANDLE, SecondAccount::No).await
                 } else {
-                    client.verify(HANDLE, CODE).await
+                    client.verify(HANDLE, CODE, SecondAccount::No).await
                 }
                 .unwrap();
                 let LoginStatus::Complete(signin) = outcome.status else {
@@ -199,7 +199,7 @@ async fn replays_all_tagged_account_login_vectors() {
                 } else {
                     HANDLE
                 };
-                let outcome = client.poll(handle).await.unwrap();
+                let outcome = client.poll(handle, SecondAccount::No).await.unwrap();
                 assert!(matches!(
                     (name.as_str(), outcome.status),
                     ("poll-unknown-handle", LoginStatus::Expired)
@@ -208,7 +208,9 @@ async fn replays_all_tagged_account_login_vectors() {
                 ));
                 assert_eq!(outcome.retry_after, None);
             }
-            "poll-ip-rate-limited" => assert_rate_limit(client.poll(UNKNOWN_HANDLE).await, 900),
+            "poll-ip-rate-limited" => {
+                assert_rate_limit(client.poll(UNKNOWN_HANDLE, SecondAccount::No).await, 900)
+            }
             "email-start" | "email-address-rate-limited" => {
                 let expected = if name == "email-start" {
                     EmailStatus::Sent
@@ -245,7 +247,10 @@ async fn replays_all_tagged_account_login_vectors() {
                 } else {
                     WRONG_CODE
                 };
-                let outcome = client.verify(HANDLE, code).await.unwrap();
+                let outcome = client
+                    .verify(HANDLE, code, SecondAccount::No)
+                    .await
+                    .unwrap();
                 assert!(matches!(
                     (name.as_str(), outcome.status),
                     ("verify-wrong-code", LoginStatus::Invalid)
@@ -254,9 +259,12 @@ async fn replays_all_tagged_account_login_vectors() {
                 ));
                 assert_eq!(outcome.retry_after, None);
             }
-            "verify-ip-rate-limited" => {
-                assert_rate_limit(client.verify(UNKNOWN_HANDLE, WRONG_CODE).await, 900)
-            }
+            "verify-ip-rate-limited" => assert_rate_limit(
+                client
+                    .verify(UNKNOWN_HANDLE, WRONG_CODE, SecondAccount::No)
+                    .await,
+                900,
+            ),
             // These requests cannot be made by the ordinary sign-in API. Build them at
             // its private request boundary to exercise the same HTTP and refusal decoder.
             "start-wrong-http-method"
@@ -317,7 +325,7 @@ async fn unknown_poll_status_preserves_the_status_and_wait() {
         r#"{"status":"awaiting_provider","retry_after":17,"account_jwt":{"next":"provider"}}"#,
     ))
     .await;
-    let outcome = client.poll(HANDLE).await.unwrap();
+    let outcome = client.poll(HANDLE, SecondAccount::No).await.unwrap();
     server.await.unwrap();
     assert!(
         matches!(outcome.status, LoginStatus::Unknown(ref status) if status == "awaiting_provider")
@@ -335,8 +343,26 @@ async fn retry_after_header_is_the_429_wait() {
     );
     vector.headers.insert("retry-after".into(), "123".into());
     let (client, server) = replay(vector).await;
-    assert_rate_limit(client.poll(HANDLE).await, 123);
+    assert_rate_limit(client.poll(HANDLE, SecondAccount::No).await, 123);
     server.await.unwrap();
+}
+
+/// An earlier mail to the address came back, so no code can be sent there.
+#[tokio::test]
+async fn an_address_that_mail_cant_reach_is_named_as_the_reason() {
+    let (client, server) = replay(post_reply(
+        "/v1/login/email/start",
+        &format!(r#"{{"email":"{EMAIL}"}}"#),
+        422,
+        r#"{"error":"email_undeliverable"}"#,
+    ))
+    .await;
+    let refused = client.start_email(EMAIL).await.unwrap_err();
+    server.await.unwrap();
+    assert_eq!(
+        crate::desktop::login_words(&refused),
+        "We can\u{2019}t send email to this address. Check the spelling, or sign in another way."
+    );
 }
 
 #[tokio::test]
@@ -365,7 +391,7 @@ async fn passkey_prepares_authentication_and_redeems_with_the_same_handle() {
     ))
     .await;
     let reply = client
-        .verify(&started.login_handle, "01234567")
+        .verify(&started.login_handle, "01234567", SecondAccount::No)
         .await
         .unwrap();
     server.await.unwrap();
@@ -387,7 +413,11 @@ async fn does_not_follow_a_redirect_that_would_resend_the_code() {
         .headers
         .insert("location".into(), "/v1/login/verify".into());
     let (client, server) = replay(vector).await;
-    assert_refusal(client.verify(HANDLE, CODE).await, 307, "redirect");
+    assert_refusal(
+        client.verify(HANDLE, CODE, SecondAccount::No).await,
+        307,
+        "redirect",
+    );
     server.await.unwrap();
 }
 
@@ -403,4 +433,327 @@ fn signin_debug_omits_both_credentials() {
     let debug = format!("{signin:?}");
     assert!(!debug.contains(JWT));
     assert!(!debug.contains(CONTEXT));
+}
+
+async fn replay_deletion(vector: Vector) -> (LoginClient, JoinHandle<()>) {
+    let (client, server) = replay(vector).await;
+    let client = LoginClient {
+        intent: Some(crate::deletion::ACCOUNT_DELETE_INTENT),
+        ..client
+    };
+    (client, server)
+}
+
+#[tokio::test]
+async fn address_has_account_is_only_409_with_that_code_and_reads_methods_tolerantly() {
+    use LoginMethod::{Apple, GitHub, Passkey};
+    let cases: Vec<(u16, &str, Option<Vec<LoginMethod>>)> = vec![
+        (
+            409,
+            r#"{"error":"address_has_account","methods":["github"]}"#,
+            Some(vec![GitHub]),
+        ),
+        (
+            409,
+            r#"{"error":"address_has_account","methods":["github","passkey"]}"#,
+            Some(vec![GitHub, Passkey]),
+        ),
+        (
+            409,
+            r#"{"error":"address_has_account","methods":["passkey","future-way","github","github",7,null,"apple"]}"#,
+            Some(vec![Passkey, GitHub, Apple]),
+        ),
+        (409, r#"{"error":"address_has_account"}"#, Some(Vec::new())),
+        (
+            409,
+            r#"{"error":"address_has_account","methods":"github"}"#,
+            Some(Vec::new()),
+        ),
+        (
+            409,
+            r#"{"error":"address_has_account","methods":null}"#,
+            Some(Vec::new()),
+        ),
+        (
+            409,
+            r#"{"error":"address_has_account","methods":{"github":true}}"#,
+            Some(Vec::new()),
+        ),
+        (
+            409,
+            r#"{"error":"other_conflict","methods":["github"]}"#,
+            None,
+        ),
+        (
+            409,
+            r#"{"error":"address_has_account_extra","methods":["github"]}"#,
+            None,
+        ),
+        (409, "not json", None),
+        (
+            400,
+            r#"{"error":"address_has_account","methods":["github"]}"#,
+            None,
+        ),
+    ];
+    for (status, body, expected) in &cases {
+        for via_verify in [false, true] {
+            let reply = post_reply(
+                if via_verify {
+                    "/v1/login/verify"
+                } else {
+                    "/v1/login/poll"
+                },
+                if via_verify {
+                    r#"{"login_handle":"<login_handle>","code":"<email_code>"}"#
+                } else {
+                    r#"{"login_handle":"<login_handle>"}"#
+                },
+                *status,
+                body,
+            );
+            let (client, server) = replay(reply).await;
+            let result = if via_verify {
+                client.verify(HANDLE, CODE, SecondAccount::No).await
+            } else {
+                client.poll(HANDLE, SecondAccount::No).await
+            };
+            server.await.unwrap();
+            let error = result.unwrap_err();
+            match expected {
+                Some(methods) => match &error {
+                    LoginError::AddressHasAccount { methods: actual } => {
+                        assert_eq!(actual, methods, "status {status}, body {body}")
+                    }
+                    other => {
+                        panic!("expected address_has_account for {status} {body}, got {other:?}")
+                    }
+                },
+                None => match &error {
+                    LoginError::Refused { status: s, .. } => {
+                        assert_eq!(*s, *status, "{body}")
+                    }
+                    other => panic!("expected refusal for {status} {body}, got {other:?}"),
+                },
+            }
+        }
+    }
+
+    // A deletion's sign-in gets the same answer and decodes it the same way.
+    for via_verify in [false, true] {
+        let body = if via_verify {
+            r#"{"error":"address_has_account","methods":["passkey"]}"#
+        } else {
+            r#"{"error":"address_has_account"}"#
+        };
+        let (client, server) = replay_deletion(post_reply(
+            if via_verify {
+                "/v1/login/verify"
+            } else {
+                "/v1/login/poll"
+            },
+            if via_verify {
+                r#"{"login_handle":"<login_handle>","code":"<email_code>"}"#
+            } else {
+                r#"{"login_handle":"<login_handle>"}"#
+            },
+            409,
+            body,
+        ))
+        .await;
+        let error = if via_verify {
+            client.verify_deletion(HANDLE, CODE).await.unwrap_err()
+        } else {
+            client.poll_deletion(HANDLE).await.unwrap_err()
+        };
+        server.await.unwrap();
+        let expected = if via_verify {
+            vec![Passkey]
+        } else {
+            Vec::new()
+        };
+        assert!(
+            matches!(&error, LoginError::AddressHasAccount { methods: actual } if *actual == expected),
+            "expected AddressHasAccount {expected:?}, got {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn second_account_is_in_finishing_bodies_only_when_asked_and_never_for_a_deletion() {
+    let pending = r#"{"status":"pending"}"#;
+    for (second, expected_body) in [
+        (SecondAccount::No, r#"{"login_handle":"<login_handle>"}"#),
+        (
+            SecondAccount::Yes,
+            r#"{"login_handle":"<login_handle>","second_account":true}"#,
+        ),
+    ] {
+        let (client, server) =
+            replay(post_reply("/v1/login/poll", expected_body, 200, pending)).await;
+        assert!(matches!(
+            client.poll(HANDLE, second).await.unwrap().status,
+            LoginStatus::Pending
+        ));
+        server.await.unwrap();
+
+        let verify_body = if second == SecondAccount::Yes {
+            r#"{"login_handle":"<login_handle>","code":"<email_code>","second_account":true}"#
+        } else {
+            r#"{"login_handle":"<login_handle>","code":"<email_code>"}"#
+        };
+        let (client, server) =
+            replay(post_reply("/v1/login/verify", verify_body, 200, pending)).await;
+        assert!(matches!(
+            client.verify(HANDLE, CODE, second).await.unwrap().status,
+            LoginStatus::Pending
+        ));
+        server.await.unwrap();
+    }
+
+    // Deletion calls never send it, even on a client asked for it directly.
+    let poll_body = r#"{"login_handle":"<login_handle>"}"#;
+    let verify_body = r#"{"login_handle":"<login_handle>","code":"<email_code>"}"#;
+    let (client, server) =
+        replay_deletion(post_reply("/v1/login/poll", poll_body, 200, pending)).await;
+    assert!(matches!(
+        client.poll_deletion(HANDLE).await.unwrap().status,
+        LoginStatus::Pending
+    ));
+    server.await.unwrap();
+
+    let (client, server) =
+        replay_deletion(post_reply("/v1/login/verify", verify_body, 200, pending)).await;
+    assert!(matches!(
+        client.verify_deletion(HANDLE, CODE).await.unwrap().status,
+        LoginStatus::Pending
+    ));
+    server.await.unwrap();
+
+    let (client, server) =
+        replay_deletion(post_reply("/v1/login/poll", poll_body, 200, pending)).await;
+    assert!(matches!(
+        client
+            .poll(HANDLE, SecondAccount::Yes)
+            .await
+            .unwrap()
+            .status,
+        LoginStatus::Pending
+    ));
+    server.await.unwrap();
+
+    let (client, server) =
+        replay_deletion(post_reply("/v1/login/verify", verify_body, 200, pending)).await;
+    assert!(matches!(
+        client
+            .verify(HANDLE, CODE, SecondAccount::Yes)
+            .await
+            .unwrap()
+            .status,
+        LoginStatus::Pending
+    ));
+    server.await.unwrap();
+}
+
+const ADDRESS_REPLIES: &str =
+    include_str!("../../../../fixtures/account-login-vectors-v3/replies.json");
+
+#[tokio::test]
+async fn replays_recorded_address_has_account_replies() {
+    use LoginMethod::{Email, GitHub};
+
+    let vectors: Vec<Vector> = serde_json::from_str(ADDRESS_REPLIES).unwrap();
+    assert_eq!(vectors.len(), 9);
+    for vector in vectors {
+        assert_eq!(
+            vector.headers.get("cache-control").map(String::as_str),
+            Some("no-store")
+        );
+        let name = vector.name.clone();
+        let path = vector.request.path.clone();
+        let body = vector.request.body.clone();
+        match name.as_str() {
+            "verify-address-has-account" => {
+                let (client, server) = replay(vector).await;
+                let error = client
+                    .verify(HANDLE, CODE, SecondAccount::No)
+                    .await
+                    .unwrap_err();
+                server.await.unwrap();
+                assert!(
+                    matches!(error, LoginError::AddressHasAccount { methods } if methods == [GitHub])
+                );
+            }
+            "email-start-account-delete" => {
+                let (client, server) = replay_deletion(vector).await;
+                let start = client
+                    .start_email("known-address@example.com")
+                    .await
+                    .unwrap();
+                server.await.unwrap();
+                assert_eq!(start.status, EmailStatus::Sent);
+                assert_eq!(start.login_handle, HANDLE);
+            }
+            "verify-account-delete-address-has-account" => {
+                let (client, server) = replay_deletion(vector).await;
+                let error = client.verify_deletion(HANDLE, CODE).await.unwrap_err();
+                server.await.unwrap();
+                assert!(
+                    matches!(error, LoginError::AddressHasAccount { methods } if methods == [GitHub])
+                );
+            }
+            "poll-address-has-account" | "poll-address-has-account-again" => {
+                let (client, server) = replay(vector).await;
+                let error = client.poll(HANDLE, SecondAccount::No).await.unwrap_err();
+                server.await.unwrap();
+                assert!(
+                    matches!(error, LoginError::AddressHasAccount { methods } if methods == [GitHub])
+                );
+            }
+            "apple-native-address-has-account" | "google-native-address-has-account" => {
+                // Native complete routes belong to phone clients; build the
+                // request at the boundary to exercise the shared decoder.
+                let (client, server) = replay(vector).await;
+                let request = client
+                    .post(&path)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body.unwrap());
+                let error = client.send(request).await.unwrap_err();
+                server.await.unwrap();
+                if name == "google-native-address-has-account" {
+                    assert!(
+                        matches!(error, LoginError::AddressHasAccount { methods } if methods == [GitHub, Email])
+                    );
+                } else {
+                    assert!(
+                        matches!(error, LoginError::AddressHasAccount { methods } if methods == [GitHub])
+                    );
+                }
+            }
+            "verify-second-account-not-a-boolean" => {
+                // Never built by the client; replay the recorded 400 answer.
+                let (client, server) = replay(vector).await;
+                let request = client
+                    .post(&path)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body.unwrap());
+                let result = client.send(request).await;
+                server.await.unwrap();
+                assert_refusal(result, 400, "bad_request");
+            }
+            "verify-second-account" => {
+                let (client, server) = replay(vector).await;
+                let outcome = client
+                    .verify(HANDLE, CODE, SecondAccount::Yes)
+                    .await
+                    .unwrap();
+                server.await.unwrap();
+                let LoginStatus::Complete(signin) = outcome.status else {
+                    panic!("expected completed sign-in with second_account");
+                };
+                assert_credentials(&signin);
+            }
+            other => panic!("no assertions written for {other}"),
+        }
+    }
 }

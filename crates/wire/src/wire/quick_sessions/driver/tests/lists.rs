@@ -67,7 +67,7 @@ async fn a_row_deleted_while_paging_is_retired_and_the_paging_completes() {
             cause: RetirementCause::WatchDeletion,
         }]
     );
-    let final_reply = &recording("quick-sessions-v1.3", "list-final-page.json")["reply"];
+    let final_reply = &recording("quick-sessions-v1.4", "list-final-page.json")["reply"];
     release
         .send(Ok(serde_json::to_vec(final_reply).unwrap()))
         .unwrap();
@@ -90,7 +90,7 @@ async fn skipped_versions_while_paging_mark_it_incomplete_and_list_again() {
     assert!(rig.deliver().await);
     settle().await;
     assert_eq!(link.sent(), vec![WATCH.into(), first_page(), final_page()]);
-    let final_reply = &recording("quick-sessions-v1.3", "list-final-page.json")["reply"];
+    let final_reply = &recording("quick-sessions-v1.4", "list-final-page.json")["reply"];
     release
         .send(Ok(serde_json::to_vec(final_reply).unwrap()))
         .unwrap();

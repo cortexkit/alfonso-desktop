@@ -10,7 +10,6 @@ fn fleet_readers(page: &str) -> &'static [&'static str] {
         "Rooms" => &["Members #3"],
         "Flows" => &["Flows #1", "Flow #2"],
         "Computers" => &["Device approvals #2", "Permissions #3"],
-        "Artifacts" => &["Artifacts #1", "Reader #2"],
         "Settings" => &["Settings #1"],
         "Asks" => &["Asks #1"],
         _ => &[],
@@ -159,14 +158,19 @@ pub(super) fn may_build<'a>(
         "flows overview read" => &["Flows #1", "Flow #2"],
         // The keys the status bar names on that page follow what the account
         // says of this computer.
-        "account computers read" | "computer inventory read" if page == "Computers" => {
-            &["Computers #1", "status"]
+        // That page's list held computers, and this read of it has none, so
+        // their names go for Permissions, too.
+        "account computers read" if page == "Computers" => {
+            &["Computers #1", "Permissions #3", "status"]
         }
+        "inventory read keeping names" if page == "Computers" => &["Computers #1", "status"],
         // Settings names the account's computers.
-        "account computers read" | "computer inventory read" if page == "Settings" => {
+        "account computers read" | "inventory read keeping names" if page == "Settings" => {
             &["Settings #1"]
         }
-        "account computers read" | "computer inventory read" => &["Computers #1"],
+        "account computers read" | "inventory read keeping names" => &["Computers #1"],
+        // It gives this computer its name, which any pane may show.
+        "computer inventory read" => return mounted.collect(),
         "computer inventory watch ended" => &[],
         "permission inventory read" => &["Permissions #3"],
         "place artifact list read" => &["Artifacts #1", "Reader #2"],

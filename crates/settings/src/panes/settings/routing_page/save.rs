@@ -163,7 +163,7 @@ impl Planned {
         };
         Self {
             digest: plan.digest.clone(),
-            asks: !plan.unstamped && !plan.tightening_only,
+            asks: plan.asks(),
             takes_effect,
         }
     }

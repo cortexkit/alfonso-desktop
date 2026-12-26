@@ -98,6 +98,35 @@ fn a_short_duration_goes_to_the_vault_once_and_unsigned() {
     }
 }
 
+/// Approvals tells its list's watch of the answer before it replies. The card
+/// gone from the list is then this window's own answer: nothing is said of
+/// it, and the reply closes the window.
+#[test]
+fn the_card_gone_before_the_reply_is_the_persons_own_answer() {
+    let _on = fleet_secret_card::allow_for_tests();
+    let mut w = opened(&offering());
+    w.press("1");
+    let request = {
+        let called = w.called.borrow();
+        let envelope = called[0].body["params"]["envelope_b64url"]
+            .as_str()
+            .unwrap();
+        let envelope = alfonso_core::wire::vault_approval::test_envelope(envelope);
+        envelope["items"][0]["request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    w.answer(Ok(commit_tests::granted(&request)));
+    assert_eq!(w.choices().len(), 1, "the one choice");
+    w.leaves_its_list();
+    assert_eq!((w.says(), w.over()), (None, None));
+    w.answer(Ok(
+        json!({"result": {"ok": true, "alreadyAnswered": false}}),
+    ));
+    assert!(w.rt.state.windows.first().dialog.is_none());
+}
+
 /// A card that changed after it was drawn takes nothing of the press on what
 /// was drawn before.
 #[test]

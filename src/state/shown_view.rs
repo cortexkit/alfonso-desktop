@@ -346,7 +346,7 @@ impl App {
     pub fn show_alfonso(&mut self, agent: &str, tx: &mut Tx) {
         let window = self.windows.id_of(tx.window_key());
         crate::source::quick_sessions::area::leave(self, window);
-        crate::notices_panel::chat::cancel_for_pick(self, window, agent);
+        crate::chat::going::picked(self, window, agent);
         self.windows.get_mut(window).work_search.leave();
         if let Some((page, line)) = self.pick_page(window, agent) {
             self.open_view(&page, tx);
@@ -370,7 +370,8 @@ impl App {
             if let Some(own) = self.chat_box_mut(window, &before) {
                 own.editor.draft.let_go_of_keyboard();
             }
-            crate::ui::focus_when_shown(tx, crate::chat::composer::words_key(pane, agent));
+            let key = crate::chat::moved_away::keyboard_key(self, pane, agent);
+            crate::ui::focus_when_shown(tx, key);
         }
         *self.windows.get_mut(window).focus = agent.to_string();
         self.uncover(false, tx);
@@ -674,18 +675,11 @@ impl App {
         if self.fleet_seen != listed {
             self.fleet_seen = listed;
             let fleet = Shown::peek(&self.data.fleet);
-            if fleet.read {
-                let holds = |agent: &str| fleet.agents.contains_key(agent);
-                // Closed pages are drawn nowhere, so their picks change quietly;
-                // a window's pages are written only when a pick it held went.
-                Shown::quiet(&mut self.pages).retain_closed_picks(holds);
-                for window in self.windows.iter_mut() {
-                    Shown::apply(&mut window.pages, |pages| {
-                        let before = pages.choices.clone();
-                        pages.retain_picks(holds);
-                        pages.choices != before
-                    });
-                }
+            // Closed pages are drawn nowhere, so their picks change quietly;
+            // a window's pages are written only when a pick it held went.
+            Shown::quiet(&mut self.pages).drop_unlisted_picks(fleet);
+            for window in self.windows.iter_mut() {
+                Shown::apply(&mut window.pages, |pages| pages.drop_unlisted_picks(fleet));
             }
         }
         self.refresh_views();

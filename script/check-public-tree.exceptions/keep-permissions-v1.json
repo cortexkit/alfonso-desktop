@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/keep-permissions-v1/list-before.json",
+    "category": "account-id",
+    "sha256": "aafda3d5dd33ff36d7d45e437bfb77fdc1d234b97dfd7ceca0589c9c57f04992",
+    "reason": "Accounts that the test program made up"
+  },
+  {
+    "path": "fixtures/keep-permissions-v1/move-list-after.json",
+    "category": "account-id",
+    "sha256": "53cb545fdd9c2b37bec88ccd016b676ce87ded2750efd94ad3cc6ba30b0a375c",
+    "reason": "Accounts that the test program made up"
+  }
+]

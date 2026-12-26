@@ -68,7 +68,10 @@ fn source(place: Option<&Place>, holder: Option<&str>, binding: &BindingState) -
         holder,
         binding,
         pairing_id: &|fingerprint| (fingerprint == "studio").then(|| "pairing-1".into()),
-        computer_name: &|_| Some("Listed name".into()),
+        computer_name: &|id, sent| {
+            let sent = crate::computer_labels::usable(sent, id);
+            Some(sent.unwrap_or("Listed name").into())
+        },
     })
 }
 
@@ -206,7 +209,7 @@ fn a_new_agent_binding_or_a_repaired_computer_is_a_different_holder() {
         holder: Some("studio"),
         binding: &paired("studio", 7),
         pairing_id: &|_| Some("pairing-2".into()),
-        computer_name: &|_| None,
+        computer_name: &|_, sent| sent.map(str::to_owned),
     });
     let (ShownSource::Paired(first), ShownSource::Paired(repaired)) = (first, repaired) else {
         panic!("both are paired holders");

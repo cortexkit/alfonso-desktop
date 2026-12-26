@@ -7,7 +7,7 @@ use alfonso_core::panes::persona_config::abilities::{Entry, Field};
 use rune::{ClipboardContent, Mods};
 
 use super::batch::{save_by_keys, window_with_choices};
-use super::unavailable::{refresh, row};
+use super::unavailable::{refresh, row, shows};
 use super::*;
 use crate::dialog::details::tests::press;
 use crate::dialog::persona_config::address_scenes::{ADDRESS, BILLING, MAIL_ADDRESS, reply};
@@ -50,7 +50,8 @@ fn drawn(rt: &Runtime<App>) -> Option<String> {
     element(rt, |e| e.key.as_deref() == Some(address().as_str())).and_then(|e| e.text)
 }
 
-/// Ticks the ability by its check and waits for the keyboard in its field.
+/// Switches the ability on and goes on by the line that asks for the address,
+/// which leads into the field; one whose row is still open has it there.
 fn turn_on(rt: &mut Runtime<App>, keys: bool) {
     let check = ability_key(MAIL_ADDRESS, "check");
     if keys {
@@ -58,6 +59,13 @@ fn turn_on(rt: &mut Runtime<App>, keys: bool) {
     } else {
         press(rt, &check);
     }
+    let page = opened(&rt.state, crate::state::FIRST).expect("the page is open");
+    if one_list::is_open(page, MAIL_ADDRESS) {
+        wait_for(rt, "the field", |rt| shows(rt, &address()));
+        rt.update(|_, tx| crate::ui::focus(tx, address()));
+        settle(rt, 3);
+    }
+    open_row(rt, MAIL_ADDRESS);
     wait_for(rt, "the keyboard in the field", |rt| {
         focused(rt, &address())
     });
@@ -94,7 +102,9 @@ fn a_ticked_abilitys_field_takes_the_keyboard_and_its_text_is_sent_once() {
         } else {
             press(&mut rt, SAVE);
         }
-        wait_for(&mut rt, "the details again", |rt| !page_open(rt));
+        wait_for(&mut rt, "the details again", |rt| {
+            super::super::page_done(rt)
+        });
         settle(&mut rt, 20);
         let digest: Value = serde_json::from_str(reply("choices.ungranted")).unwrap();
         assert_eq!(
@@ -132,6 +142,7 @@ fn a_taken_address_keeps_the_text_and_its_words_go_when_typing() {
     answers.borrow_mut().grant = reply("items.address_taken").replace("lin-agent", &lin.0);
     open_address_page(&mut rt);
     space(&mut rt, ability_key(CALENDAR, "check"));
+    open_row(&mut rt, CALENDAR);
     wait_for(&mut rt, "Calendar's list", |rt| {
         text(rt, "Calendars it may read")
     });

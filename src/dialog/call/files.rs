@@ -102,11 +102,12 @@ fn target(s: &App, opened: &Opened, drawn: Option<&Body>) -> Option<Target> {
         }
     }
     let agent = opened.agent.as_deref().or(opened.worker_agent());
-    let elsewhere = opened
-        .chat
-        .as_ref()
-        .is_some_and(|chat| s.data.chat_elsewhere(chat))
-        || agent.is_some_and(|agent| s.data.elsewhere(agent));
+    let elsewhere = match opened.quick() {
+        // Until this computer's own id is known, a quick session's files count
+        // as another's: their paths can be copied, but not opened here.
+        Some(quick) => s.data.project_computers.this_computer() != Some(quick.computer()),
+        None => s.data.words_elsewhere(&opened.origin()).is_some(),
+    };
     let path = Path::new(raw.as_ref());
     // Windows signs in as this person at the server that such a path names,
     // when a program only looks whether the file is there. The page looks by
@@ -143,7 +144,12 @@ fn target(s: &App, opened: &Opened, drawn: Option<&Body>) -> Option<Target> {
     Some(Target { path, elsewhere })
 }
 
-fn project_folder<'a>(s: &'a App, opened: &Opened, agent: Option<&str>) -> Option<&'a Path> {
+fn project_folder<'a>(s: &'a App, opened: &'a Opened, agent: Option<&str>) -> Option<&'a Path> {
+    // A quick session runs in the one folder it was opened in.
+    if opened.quick().is_some() {
+        let folder = opened.folder.as_deref().map(Path::new);
+        return folder.filter(|folder| folder.is_absolute());
+    }
     let chat = opened.chat.as_ref()?;
     let agent = agent.or_else(|| s.data.chat_agent(chat))?;
     let residence = s.data.residences.rows.get(agent)?;

@@ -346,6 +346,12 @@ async fn serve(
                     }});
                     answer(&mut writer, &frame, FrameType::Response, reply).await;
                 }
+                // No computer is paired. Refused, it would be asked for again
+                // after a pause, and no window here would come to rest.
+                "callosum.computers_read" => {
+                    let reply = json!({"result": {"computers": []}});
+                    answer(&mut writer, &frame, FrameType::Response, reply).await;
+                }
                 _ if frame.header.flags.is_subscription() => {
                     // A watch without a script is held open and silent.
                     if let Some(notices) = script.watched(&op, &body["params"]) {

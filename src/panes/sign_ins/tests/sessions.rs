@@ -21,6 +21,7 @@ use crate::panes::sign_ins::{
     scenes, session,
 };
 
+mod goes_on;
 mod other_account;
 mod status_card;
 
@@ -161,6 +162,11 @@ fn refresh(rt: &mut Runtime<App>, reply: Value) {
             .cloned()
             .expect("the notice read the list")
     });
+    answer_list(rt, read, reply);
+}
+
+/// Answers `read`, a read of the vault's list, with `reply`.
+fn answer_list(rt: &mut Runtime<App>, read: Read, reply: Value) {
     rt.update(move |s, tx| {
         route::apply(
             s,
@@ -215,7 +221,7 @@ fn sign_in_window_removal_keeps_the_row_after_decline_or_no_answer() {
         });
         assert!(drawn(
             &rt,
-            "After the hold, confirm on this computer to continue."
+            "After the hold, this computer asks you to verify it\u{2019}s you."
         ));
         key(&mut rt, Key::Enter);
         assert!(rt.state.panes.sign_ins.vault.hold_timer().is_some());
@@ -248,9 +254,17 @@ fn sign_in_window_removal_keeps_the_row_after_decline_or_no_answer() {
         } else {
             Ok(serde_json::to_vec(&removal[outcome]["body"]).unwrap())
         };
+        let reads = ROUTE.with_borrow(|route| route.reads.len());
         rt.update(move |s, tx| {
             route::apply(s, Arrival::Write(id, WriteKind::Remove, body), tx);
         });
+        // Without an answer the list says whether the row is gone, and the
+        // row takes the next press once it has been read.
+        let reads = ROUTE.with_borrow(|route| route.reads[reads..].to_vec());
+        assert_eq!(reads.len(), usize::from(outcome != "declined"), "{outcome}");
+        if outcome == "timeout" {
+            answer_list(&mut rt, reads[0].clone(), json!({"rows": place_rows()}));
+        }
         if let Some(notice) = notice {
             wait(&mut rt, notice, |rt| drawn(rt, notice));
             assert!(rect_of(&rt, &name).is_some());

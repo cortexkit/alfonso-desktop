@@ -97,12 +97,8 @@ impl ModelHelp {
 fn current(s: &App, agent: &str) -> Option<About> {
     let row = s.agent(agent)?;
     let (hosted, reader) = s.data.chat_model_inputs(agent);
-    let round = rules::shown_round(
-        hosted,
-        reader,
-        &row.model,
-        s.data.chat_fallback_round(agent),
-    )?;
+    let rounds = s.data.chat_fallback_round(agent);
+    let round = rules::shown_round(hosted, reader.as_ref(), &row.model, rounds.as_ref())?;
     Some(About {
         session: s.data.chat_of(agent)?,
         requested: round.requested.clone(),
@@ -117,9 +113,9 @@ pub(super) fn shown(s: &App, agent: &Agent) -> Option<Shown> {
     let (hosted, reader) = s.data.chat_model_inputs(&agent.id);
     let fallback = rules::chat_fallback(
         hosted,
-        reader,
+        reader.as_ref(),
         &agent.model,
-        s.data.chat_fallback_round(&agent.id),
+        s.data.chat_fallback_round(&agent.id).as_ref(),
         &s.data.model_names,
     )?;
     Some(Shown { fallback, about })

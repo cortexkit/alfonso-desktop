@@ -387,6 +387,8 @@ fn changes(assessment: &Assessment, line: &Line, own: bool) -> Verdict {
             .and_then(|card| card.access.as_ref())
         {
             Some(Access::NoChange) => Verdict::Unchanged,
+            // The tick that allows it stands in the flow's own review.
+            Some(Access::Wider(_)) => Verdict::Out(super::super::MORE_ACCESS.into()),
             _ => unchecked(),
         },
         PLUGIN => {

@@ -647,11 +647,13 @@ fn project_folders_github_reads_the_same_local_vault_whatever_the_destination() 
     );
 }
 #[test]
-fn connect_github_switch_off_keeps_the_empty_vault_notice_and_retry() {
-    let connection = crate::sign_ins::connect_github::State::NotConnected;
+fn an_unknown_github_connection_keeps_the_empty_vault_notice_and_retry() {
+    use crate::sign_ins::connect_github::State as Connection;
+
+    let connection = Connection::NotConnected;
     assert!(
         State::NoAccounts
-            .connection_offer(&connection, false)
+            .connection_offer(&Connection::Unknown)
             .is_none()
     );
     assert_eq!(
@@ -659,19 +661,11 @@ fn connect_github_switch_off_keeps_the_empty_vault_notice_and_retry() {
         "No GitHub accounts connected"
     );
     assert_eq!(State::NoAccounts.check_again(), Some(true));
-    assert!(
-        State::NoAccounts
-            .connection_offer(&connection, true)
-            .is_some()
-    );
+    assert!(State::NoAccounts.connection_offer(&connection).is_some());
     assert!(
         State::ReadingAccounts
-            .connection_offer(&connection, true)
+            .connection_offer(&connection)
             .is_none()
     );
-    assert!(
-        State::ChooseAccount
-            .connection_offer(&connection, true)
-            .is_none()
-    );
+    assert!(State::ChooseAccount.connection_offer(&connection).is_none());
 }

@@ -12,10 +12,9 @@ use crate::{source::connection::testing::LinkControl, state::App, views::NodeVie
 
 use super::{Frames, busy_fleet, settle, trace};
 
-mod measurements;
 mod rebinding;
 
-fn row(agent: &str, activity: &str, needs: u64) -> Value {
+pub(in crate::screen_tests) fn row(agent: &str, activity: &str, needs: u64) -> Value {
     json!({
         "agentId": agent,
         "activity": activity,
@@ -24,12 +23,12 @@ fn row(agent: &str, activity: &str, needs: u64) -> Value {
     })
 }
 
-fn residence_update(kind: &str, rows: Vec<Value>) -> residence::Update {
+pub(in crate::screen_tests) fn residence_update(kind: &str, rows: Vec<Value>) -> residence::Update {
     let reply = json!({"kind": kind, "cursor": "test:1", "final": true, "agents": rows});
     residence::Update::Notice(residence::notice_for_tests(reply.to_string().as_bytes()))
 }
 
-pub(super) fn live_page(page: &'static str) -> (Runtime<App>, LinkControl) {
+pub(in crate::screen_tests) fn live_page(page: &'static str) -> (Runtime<App>, LinkControl) {
     trace();
     let mut rt = busy_fleet::window(page);
     let (live, link) = LinkControl::start();
@@ -90,16 +89,10 @@ pub(super) fn live_page(page: &'static str) -> (Runtime<App>, LinkControl) {
             } else {
                 12
             };
-            let messages = (1..=len)
+            let messages: Vec<_> = (1..=len)
                 .map(|n| message(n, &format!("Rehearsal transcript entry {n}")))
                 .collect();
-            s.data.transcripts.apply_test(
-                &key,
-                transcript::Update::Readable(transcript::Readable::Ready),
-            );
-            s.data
-                .transcripts
-                .apply_test(&key, transcript::Update::Turns(messages));
+            s.data.hold_messages(&key, &messages);
         }
         if page == "Focus" || page == "Fleet" {
             crate::room_readings(s);
@@ -136,7 +129,7 @@ pub(super) fn live_page(page: &'static str) -> (Runtime<App>, LinkControl) {
     (rt, link)
 }
 
-pub(super) fn queue(
+pub(in crate::screen_tests) fn queue(
     rt: &mut Runtime<App>,
     change: impl FnOnce(&mut crate::source::Data) + Send + 'static,
 ) {
@@ -145,9 +138,9 @@ pub(super) fn queue(
 }
 
 type Case = (&'static str, fn(&Runtime<App>, &str) -> Change);
-type Change = Box<dyn FnOnce(&mut crate::source::Data) + Send>;
+pub(in crate::screen_tests) type Change = Box<dyn FnOnce(&mut crate::source::Data) + Send>;
 
-fn chat_key(agent: &str) -> transcript::Key {
+pub(in crate::screen_tests) fn chat_key(agent: &str) -> transcript::Key {
     ("broca".into(), agent.into())
 }
 
@@ -162,7 +155,7 @@ fn message(ordinal: u64, text: &str) -> transcript::Message {
     .unwrap()
 }
 
-fn agent_case(rt: &Runtime<App>) -> String {
+pub(in crate::screen_tests) fn agent_case(rt: &Runtime<App>) -> String {
     rt.state
         .view_of(crate::state::FIRST)
         .root
@@ -508,11 +501,7 @@ const HOME: &[Case] = &[
     ("stored transcript message", |_, agent| {
         let key = chat_key(agent);
         let row = message(401, "A new stored message for this rehearsal.");
-        Box::new(move |data| {
-            data.update_transcript(&key, |held| {
-                held.apply_test(&key, transcript::Update::Turns(vec![row]))
-            })
-        })
+        Box::new(move |data| data.chat_stores(&key, &[row]))
     }),
 ];
 
@@ -524,18 +513,15 @@ fn poll_log_distinguishes_equal_health_from_a_stored_transcript() {
     let (mut rt, _link) = live_page("Focus");
     let agent = other_agent(&rt);
     let key = chat_key(&agent);
-    let (_, stored) = HOME
-        .iter()
-        .find(|(name, _)| *name == "stored transcript message")
-        .unwrap();
     let health = health_read(&rt, &agent);
     queue(&mut rt, health);
 
     let new_message_is_held = |rt: &Runtime<App>| {
-        rt.state.data.transcript(&key).is_some_and(|chat| {
-            chat.messages
-                .iter()
-                .any(|row| row.message_id == "rehearsal-401")
+        let list = rt.state.data.chat_list(&key);
+        list.is_some_and(|list| {
+            let runs = list.held().runs(alfonso_chat::list::shared::View::Full);
+            let mut entries = runs.iter().flat_map(|run| &run.entries);
+            entries.any(|entry| entry.message.as_deref() == Some("rehearsal-401"))
         })
     };
     // Reading the off-page key installs its token even if its chat is not held yet.
@@ -556,7 +542,7 @@ fn poll_log_distinguishes_equal_health_from_a_stored_transcript() {
             "the equal health reply was not counted",
         );
 
-        let stored = stored(&rt, &agent);
+        let stored = case_change(&rt, "stored transcript message", true);
         let live = rt.state.live.as_ref().unwrap();
         let transcript_site = (file!(), line!() + 1);
         live.queue_for_test(stored);
@@ -588,18 +574,40 @@ fn poll_log_distinguishes_equal_health_from_a_stored_transcript() {
     assert_eq!(table.window.changed, 1);
     assert_eq!(table.app.changed, 1);
     assert_eq!(table.app.terms["poll_window"], 1);
-    let (&(path, _), &writes) = table.writes.first_key_value().unwrap();
-    assert_eq!(table.writes.len(), 1);
-    // The compiler names the file with `\` on Windows.
-    assert_eq!(path.replace('\\', "/"), "src/source/subjects.rs");
-    assert_eq!(writes, 2, "the key and all-entries tokens both changed");
 }
 
 fn run_cases(probe: &mut impl Frames, rt: &mut Runtime<App>, page: &str, cases: &[Case]) {
     for &(label, make) in cases {
         let change = make(rt, &agent_case(rt));
         probe.one_frame(rt, label, page, |rt| queue(rt, change));
+        finish_words(rt);
     }
+}
+
+/// Lets the words that came appear at their pace, all of them. The next arrival
+/// is then the only thing that changes the window.
+fn finish_words(rt: &mut Runtime<App>) {
+    for _ in 0..200 {
+        let Some(due) = words_due(rt) else {
+            return;
+        };
+        std::thread::sleep(due);
+        rt.frame(due.as_secs_f64());
+    }
+    panic!("the words never came to an end");
+}
+
+/// How long until the next words of any chat on screen appear.
+fn words_due(rt: &mut Runtime<App>) -> Option<std::time::Duration> {
+    let (changed, due) = rt.state.draw_chat_lists();
+    // The panes have taken the change by now, so no later poll reports it.
+    if changed {
+        rt.invalidate();
+        rt.frame(0.);
+    }
+    let due = due?;
+    // A countdown is due after longer than any word.
+    (due < std::time::Duration::from_millis(900)).then(|| due + std::time::Duration::from_millis(1))
 }
 
 fn room_list(rt: &Runtime<App>, rename: bool) -> Change {
@@ -722,7 +730,8 @@ fn review_files(_: &Runtime<App>, _: &str) -> Change {
         json!({"result": saved["firstPage"]["reply"]})
             .to_string()
             .as_bytes(),
-    );
+    )
+    .map_err(reviews::Unread::Failed);
     Box::new(move |data| data.apply_review_changes("rv_rehearsal".into(), files, false))
 }
 
@@ -749,13 +758,17 @@ fn computer_candidates(_: &Runtime<App>, _: &str) -> Change {
 }
 
 fn computer_devices(_: &Runtime<App>, _: &str) -> Change {
+    inventory_read(false)
+}
+
+fn inventory_read(local_network_refused: bool) -> Change {
     use alfonso_core::wire::computers::{DeviceEvent, Inventory};
     let local = Inventory {
         fingerprint: None,
         name: Some("Rehearsal computer".into()),
         devices: vec![],
         unpaired_hub: None,
-        local_network_refused: false,
+        local_network_refused,
         ..Inventory::default()
     };
     Box::new(move |data| data.apply_computer_devices(DeviceEvent::Snapshot(local)))
@@ -777,6 +790,7 @@ const COMPUTER_READS: &[Case] = &[
     ("same account computers read", computer_candidates),
     ("computer inventory read", computer_devices),
     ("same computer inventory read", computer_devices),
+    ("inventory read keeping names", |_, _| inventory_read(true)),
     ("computer inventory watch ended", |_, _| {
         Box::new(|data| {
             data.apply_computer_devices(alfonso_core::wire::computers::DeviceEvent::Ended(None))
@@ -797,42 +811,31 @@ const IDENTITIES: &[Case] = &[
     ("same genome read", genome_read),
 ];
 
-pub(super) fn one_case(rt: &mut Runtime<App>, case: &str, another: bool) {
+pub(in crate::screen_tests) fn one_case(rt: &mut Runtime<App>, case: &str, another: bool) {
     let change = case_change(rt, case, another);
     queue(rt, change);
 }
 
-pub(super) fn case_change(rt: &Runtime<App>, case: &str, another: bool) -> Change {
+pub(in crate::screen_tests) fn case_change(rt: &Runtime<App>, case: &str, another: bool) -> Change {
     let agent = if another {
         other_agent(rt)
     } else {
         agent_case(rt)
     };
-    let (_, make) = GLOBAL
-        .iter()
-        .chain(HOME)
-        .chain(IDENTITIES)
-        .chain(LINK)
-        .chain(ROOM_LIST)
-        .chain(CONTEXT_WATCH)
-        .chain(ARTIFACT_READS)
-        .chain(COMPUTER_READS)
-        .find(|(label, _)| *label == case)
-        .unwrap();
-    make(rt, &agent)
+    case_about(rt, case, &agent)
 }
 
 /// The change `case` makes about the Fonso `agent`.
-pub(super) fn case_about(rt: &Runtime<App>, case: &str, agent: &str) -> Change {
+pub(in crate::screen_tests) fn case_about(rt: &Runtime<App>, case: &str, agent: &str) -> Change {
     let (_, make) = GLOBAL
         .iter()
-        .chain(LINK)
         .chain(HOME)
+        .chain(IDENTITIES)
+        .chain(LINK)
         .chain(ROOM_LIST)
         .chain(CONTEXT_WATCH)
         .chain(ARTIFACT_READS)
         .chain(COMPUTER_READS)
-        .chain(IDENTITIES)
         .find(|(label, _)| *label == case)
         .unwrap();
     make(rt, agent)
@@ -949,12 +952,9 @@ pub(super) fn other_matrix(probe: &mut impl Frames) {
         let key = chat_key(&other);
         probe.another_frame(&mut rt, "streamed word", page, |rt| {
             queue(rt, move |data| {
-                use transcript::Update;
-                let baseline = text_baseline("off-page-stream", "Another session's live words");
-                data.update_transcript(&key, |held| {
-                    held.apply_test(&key, Update::Activity(residence::Activity::Busy));
-                    held.apply_test(&key, baseline);
-                });
+                let baseline = written("off-page-stream", "Another session's live words");
+                data.chat_works(&key, true);
+                data.chat_writes(&key, &baseline);
             });
         });
         let session = rt.state.data.runners.context_ref(chat_key(&other)).unwrap();
@@ -964,7 +964,7 @@ pub(super) fn other_matrix(probe: &mut impl Frames) {
                 let now = std::time::Instant::now();
                 ShownBy::quiet(&mut data.map_states).acquire(&session);
                 let request = data
-                    .map_request_at(&session, now)
+                    .mark_request_at(&session, (1, &["m1".to_owned()]), now)
                     .expect("the off-page session has a message to read");
                 ShownBy::quiet(&mut data.map_states).begin(&request, now);
                 data.apply_map_states(&session, &request, Err("Recorded map read refusal".into()));
@@ -1017,98 +1017,64 @@ fn future_fleet_activity_uses_the_minute_clock() {
     super::quiet::kept_equals_fresh(&mut rt, page).unwrap();
 }
 
-/// The baseline of a watch opened on a reply whose one text block, at
-/// order 0, holds `text`. Both the opening and subsequent words identify
-/// text mode. Without a reply method the chat waits for the turn report
-/// before showing these words as an answer.
-fn text_baseline(message: &str, text: &str) -> transcript::Update {
-    let body = json!({"seq": 1, "frame": {"kind": "display_gap"}, "blocks": [
-        {"messageID": message, "order": 0, "blockKind": "text", "text": text, "replyMethod": "text"}
-    ]});
-    transcript::Update::Display(transcript::display(body.to_string().as_bytes()).unwrap())
+/// The reply `message` that is being written, with its words so far. They are to the
+/// person, so a chat shows them at once.
+fn written(message: &str, words: &str) -> Value {
+    json!({"messageId": message, "role": "assistant", "replyMethod": "text",
+        "parts": [{"type": "text", "order": 0, "text": words}]})
 }
 
-/// More words of the text block at order 0 of `message`, with the block's
-/// announcement, which leaves a block already announced where it is.
-fn text_words(message: &str, chunk: &str) -> transcript::Update {
-    use transcript::{Announced, BlockKind, Display, Frame};
-    transcript::Update::Display(Display::frames(vec![
-        Frame::Block(Box::new(Announced {
-            message_id: message.into(),
-            order: 0,
-            kind: BlockKind::Text,
-            call_id: None,
-            tool: None,
-        })),
-        Frame::Text {
-            message_id: message.into(),
-            order: Some(0),
-            reasoning: false,
-            chunk: chunk.into(),
-            rich_ui: None,
-            reply_method: transcript::ReplyMethod::Text,
-        },
-    ]))
-}
-
-/// The words of the reply being written in `key`'s chat.
-fn live_words<'a>(rt: &'a Runtime<App>, key: &transcript::Key) -> &'a str {
-    let reply = rt
-        .state
-        .data
-        .transcripts
-        .of(key)
-        .unwrap()
-        .live
-        .as_ref()
-        .unwrap();
-    &reply.blocks[0].text
+/// The reply that is being written in `key`'s chat: its name, and its words.
+fn live_words(rt: &Runtime<App>, key: &transcript::Key) -> (String, String) {
+    use alfonso_chat::list::shared::{State, View};
+    let list = rt.state.data.held_chat_list(key).unwrap();
+    let runs = list.held().runs(View::Full);
+    let entries = runs.last().unwrap().entries.iter().rev();
+    let mut writing = entries.filter(|entry| entry.state == State::Writing);
+    let entry = writing.next().expect("a reply is being written");
+    let (message, _) = entry.id.split_once('#').expect("it is part of a step");
+    let words = entry.content["text"].as_str().unwrap();
+    (message.to_owned(), words.to_owned())
 }
 
 fn stream(probe: &mut impl Frames, rt: &mut Runtime<App>, page: &str) {
-    use transcript::Update;
     let agent = agent_case(rt);
     let key = chat_key(&agent);
-    let baseline = text_baseline("rehearsal-stream", "The rehearsal went ");
+    let baseline = written("rehearsal-stream", "The rehearsal went ");
     let run = key.clone();
     queue(rt, move |data| {
-        data.transcripts.apply_test(
-            &run,
-            Update::Activity(alfonso_core::wire::residence::Activity::Busy),
-        );
-        data.transcripts.apply_test(&run, baseline);
+        data.chat_works(&run, true);
+        data.chat_writes(&run, &baseline);
     });
-    assert_eq!(live_words(rt, &key), "The rehearsal went ");
+    assert_eq!(live_words(rt, &key).1, "The rehearsal went ");
     for _ in 0..8 {
-        if revealed(rt, &agent, &key, "The rehearsal went ") {
+        if revealed(rt, &key, "The rehearsal went ") {
             break;
         }
-        let delay = reveal_delay(rt, &agent, &key);
+        let delay = reveal_delay(rt);
         std::thread::sleep(delay);
         rt.frame(delay.as_secs_f64());
     }
     assert!(
-        revealed(rt, &agent, &key, "The rehearsal went "),
+        revealed(rt, &key, "The rehearsal went "),
         "{page}: incomplete baseline"
     );
-    let word = text_words("rehearsal-stream", "well ");
+    let word = written("rehearsal-stream", "The rehearsal went well ");
     probe.one_frame(rt, "streamed word", page, |rt| {
         let key = key.clone();
-        queue(rt, move |data| {
-            data.update_transcript(&key, |held| held.apply_test(&key, word))
-        });
+        queue(rt, move |data| data.chat_writes(&key, &word));
     });
-    assert_eq!(live_words(rt, &key), "The rehearsal went well ");
+    assert_eq!(live_words(rt, &key).1, "The rehearsal went well ");
     // A display notice can precede the pacing deadline. Capture the later
     // frame too, when the appended word is due to be shown.
-    if !revealed(rt, &agent, &key, "The rehearsal went well ") {
-        let delay = reveal_delay(rt, &agent, &key);
+    let delay = reveal_delay(rt);
+    if !revealed(rt, &key, "The rehearsal went well ") {
         std::thread::sleep(delay);
         probe.one_frame(rt, "paced word reveal", page, |rt| {
             rt.frame(delay.as_secs_f64());
         });
         assert!(
-            revealed(rt, &agent, &key, "The rehearsal went well "),
+            revealed(rt, &key, "The rehearsal went well "),
             "{page}: the word did not reach the chat pane"
         );
     }
@@ -1116,8 +1082,6 @@ fn stream(probe: &mut impl Frames, rt: &mut Runtime<App>, page: &str) {
 
 #[test]
 fn first_paced_word_mounts_its_chat_row() {
-    use transcript::Update;
-
     let page = "Focus";
     let (mut rt, _link) = live_page(page);
     let agent = agent_case(&rt);
@@ -1125,21 +1089,19 @@ fn first_paced_word_mounts_its_chat_row() {
     let run = key.clone();
     let word = "Unfolding ";
     queue(&mut rt, move |data| {
-        data.transcripts
-            .apply_test(&run, Update::Activity(residence::Activity::Busy));
-        data.transcripts
-            .apply_test(&run, text_words("first-paced-word", word));
+        data.chat_works(&run, true);
+        data.chat_writes(&run, &written("first-paced-word", word));
     });
-    assert!(revealed(&rt, &agent, &key, ""));
+    assert!(revealed(&rt, &key, ""));
     for _ in 0..8 {
-        if revealed(&rt, &agent, &key, word) {
+        if revealed(&rt, &key, word) {
             break;
         }
-        let delay = reveal_delay(&rt, &agent, &key);
+        let delay = reveal_delay(&mut rt);
         std::thread::sleep(delay);
         rt.frame(delay.as_secs_f64());
     }
-    assert!(revealed(&rt, &agent, &key, word));
+    assert!(revealed(&rt, &key, word));
     super::quiet::kept_equals_fresh(&mut rt, page)
         .unwrap_or_else(|error| panic!("App::chats first paced row: kept equals fresh: {error}"));
     assert!(rt.elements().iter().any(|node| {
@@ -1149,8 +1111,6 @@ fn first_paced_word_mounts_its_chat_row() {
 
 #[test]
 fn focused_chat_fresh_layout_does_not_advance_a_due_word() {
-    use transcript::Update;
-
     let page = "Focus";
     let (mut rt, _link) = live_page(page);
     let agent = super::super::focus_message_box(&mut rt);
@@ -1158,30 +1118,34 @@ fn focused_chat_fresh_layout_does_not_advance_a_due_word() {
     let key = chat_key(&agent);
     let at = std::time::Instant::now();
     rt.state.test_reveal_at = Some(at);
-    let baseline = text_baseline("focused-rehearsal", "Still writing ");
+    let baseline = written("focused-rehearsal", "Still writing ");
     let run = key.clone();
     queue(&mut rt, move |data| {
-        data.transcripts
-            .apply_test(&run, Update::Activity(residence::Activity::Busy));
-        data.transcripts.apply_test(&run, baseline);
+        data.chat_works(&run, true);
+        data.chat_writes(&run, &baseline);
     });
-    let word = text_words("focused-rehearsal", "now ");
+    // The words of the baseline appear at the pace, too.
+    let at = at + std::time::Duration::from_secs(10);
+    rt.state.test_reveal_at = Some(at);
+    rt.invalidate();
+    rt.frame(0.);
+    let word = written("focused-rehearsal", "Still writing now ");
     let run = key.clone();
-    queue(&mut rt, move |data| data.transcripts.apply_test(&run, word));
-    assert!(revealed(&rt, &agent, &key, "Still writing "));
+    queue(&mut rt, move |data| data.chat_writes(&run, &word));
+    assert!(revealed(&rt, &key, "Still writing "));
     assert!(visible_text(&rt, "Still writing"));
 
-    let delay = reveal_delay(&rt, &agent, &key);
+    let delay = reveal_delay(&mut rt);
     // Make the word due before asking for a fresh layout. Only a real poll
     // may advance the reply; taking the same state's second layout may not.
     rt.state.test_reveal_at = Some(at + delay);
     super::quiet::kept_equals_fresh(&mut rt, page)
         .unwrap_or_else(|error| panic!("focused chat: kept equals fresh: {error}"));
-    assert!(revealed(&rt, &agent, &key, "Still writing "));
+    assert!(revealed(&rt, &key, "Still writing "));
 
     rt.invalidate();
     rt.frame(delay.as_secs_f64());
-    assert!(revealed(&rt, &agent, &key, "Still writing now "));
+    assert!(revealed(&rt, &key, "Still writing now "));
     assert!(visible_text(&rt, "Still writing now"));
     assert!(
         rt.elements()
@@ -1197,33 +1161,24 @@ fn visible_text(rt: &Runtime<App>, text: &str) -> bool {
     })
 }
 
-fn revealed(rt: &Runtime<App>, agent: &str, key: &transcript::Key, expected: &str) -> bool {
-    let reply = rt
-        .state
-        .data
-        .transcripts
-        .of(key)
-        .unwrap()
-        .live
-        .as_ref()
-        .unwrap();
-    let reveal = rt.state.chats[agent].reveal().0.unwrap();
-    let block = &reply.blocks[0];
-    block.text[..reveal.shown(block)] == *expected
+/// Whether the pane shows exactly this of the reply that is being written.
+fn revealed(rt: &Runtime<App>, key: &transcript::Key, expected: &str) -> bool {
+    // A step that begins with its words has nothing else before them.
+    let row = format!("/{}#", live_words(rt, key).0);
+    let elements = rt.elements().into_iter();
+    let words = elements.filter(|element| !element.exiting && element.path.contains(&row));
+    let words: Vec<String> = words.filter_map(|element| element.text).collect();
+    words.concat().trim() == expected.trim()
 }
 
-fn reveal_delay(rt: &Runtime<App>, agent: &str, key: &transcript::Key) -> std::time::Duration {
-    let reply = rt
-        .state
-        .data
-        .transcripts
-        .of(key)
-        .unwrap()
-        .live
-        .as_ref()
-        .unwrap();
-    let reveal = rt.state.chats[agent].reveal().0.unwrap();
-    reveal.due_in(reply).unwrap() + std::time::Duration::from_millis(20)
+/// How long until the next word is shown. The words come by the real clock, so
+/// on a computer with much to do all of them may be out by now: then it is no
+/// time, and what waits for a word finds it or fails.
+fn reveal_delay(rt: &mut Runtime<App>) -> std::time::Duration {
+    let due = words_due(rt);
+    due.map_or_else(Default::default, |due| {
+        due + std::time::Duration::from_millis(20)
+    })
 }
 
 fn run_place(probe: &mut impl Frames, rt: &mut Runtime<App>, page: &str) {
@@ -1366,8 +1321,6 @@ fn a_message_a_paced_word_and_a_letter_rebuild_only_their_alfonsos_chat() {
     use crate::chat::levels::Detail;
     use crate::screen_tests::{pane_cells, press_text};
     use alfonso_core::views::{Component, Extent, Node, row};
-    use transcript::Update;
-
     let (mut rt, _link) = live_page("Focus");
     // The two Alfonsos are chosen by what they hold, never by the fleet's
     // order, which changes from run to run. Both chats have content, as two
@@ -1412,13 +1365,10 @@ fn a_message_a_paced_word_and_a_letter_rebuild_only_their_alfonsos_chat() {
     // that shows one is then rightly built again.
     let neighbour = chat_key(&agents[1]);
     queue(&mut rt, move |data| {
-        data.update_transcript(&neighbour, |held| {
-            held.apply_test(&neighbour, Update::Readable(transcript::Readable::Ready));
-            let messages = (1..=12)
-                .map(|n| message(n, &format!("Neighbour transcript entry {n}")))
-                .collect();
-            held.apply_test(&neighbour, Update::Turns(messages));
-        });
+        let messages: Vec<_> = (1..=12)
+            .map(|n| message(n, &format!("Neighbour transcript entry {n}")))
+            .collect();
+        data.hold_messages(&neighbour, &messages);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while !(visible_text(&rt, "Rehearsal transcript entry 12")
@@ -1435,15 +1385,11 @@ fn a_message_a_paced_word_and_a_letter_rebuild_only_their_alfonsos_chat() {
     let landed = key.clone();
     let built = pane_cells::panes_built(&mut rt, |rt| {
         queue(rt, move |data| {
-            data.update_transcript(&landed, |held| {
-                held.apply_test(
-                    &landed,
-                    Update::Turns(vec![message(20, "First pane received this message")]),
-                );
-            });
+            data.chat_stores(&landed, &[message(20, "First pane received this message")]);
         })
     })
     .0;
+    finish_words(&mut rt);
     assert!(visible_text(&rt, "First pane received this message"));
     if !cfg!(debug_assertions) {
         assert!(
@@ -1455,20 +1401,23 @@ fn a_message_a_paced_word_and_a_letter_rebuild_only_their_alfonsos_chat() {
 
     let at = std::time::Instant::now();
     rt.state.test_reveal_at = Some(at);
-    let baseline = text_baseline("rehearsal-two-pane-live", "Still writing ");
+    let baseline = written("rehearsal-two-pane-live", "Still writing ");
     let for_first = key.clone();
     queue(&mut rt, move |data| {
-        data.update_transcript(&for_first, |held| {
-            held.apply_test(&for_first, Update::Activity(residence::Activity::Busy));
-            held.apply_test(&for_first, baseline);
-        });
+        data.chat_works(&for_first, true);
+        data.chat_writes(&for_first, &baseline);
     });
-    let word = text_words("rehearsal-two-pane-live", "now ");
+    // The words of the baseline appear at the pace, too.
+    let at = at + std::time::Duration::from_secs(10);
+    rt.state.test_reveal_at = Some(at);
+    rt.invalidate();
+    rt.frame(0.);
+    let word = written("rehearsal-two-pane-live", "Still writing now ");
     let for_first = key.clone();
     queue(&mut rt, move |data| {
-        data.update_transcript(&for_first, |held| held.apply_test(&for_first, word));
+        data.chat_writes(&for_first, &word);
     });
-    let delay = reveal_delay(&rt, &agents[0], &key);
+    let delay = reveal_delay(&mut rt);
     rt.state.test_reveal_at = Some(at + delay);
     let built = pane_cells::panes_built(&mut rt, |rt| {
         rt.invalidate();

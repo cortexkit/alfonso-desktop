@@ -174,6 +174,7 @@ fn answers<'a>(q: &'a Ask, foot: &mut sheet::Foot<'a>) {
                 label: Cow::Borrowed(option.label.as_str()),
                 check: None,
                 wait: None,
+                unread: false,
                 lasting: None,
             });
         }

@@ -13,10 +13,10 @@
 //! model answers. And the session's Stop is a stop of the keyboard, where a
 //! Fonso's turn is stopped by keyboard from its Working line.
 
+use alfonso_chat::list::sample::Sample;
 use alfonso_core::chat_levels::{Detail, Level, Width};
 use alfonso_core::menus::PaneAction;
 use alfonso_core::views::{Component, Extent, Node, column, row};
-use alfonso_core::wire::transcript::{Update, page};
 use rune::{Color, ResolvedTextStyle};
 
 use super::quick_chat::{Album, chat_page, dictation, sample_page};
@@ -31,13 +31,13 @@ use crate::screen_tests::sessions_rail::chat::readers::{arrange, tabbed};
 use crate::screen_tests::sessions_rail::chat::{back, pane, visit};
 use crate::screen_tests::window_of;
 use crate::source::quick_sessions::area;
-use crate::source::quick_sessions::chats::{details, fill, set_level};
+use crate::source::quick_sessions::chats::{details, set_level};
 use crate::state::FIRST;
 use crate::ui::accent;
 use crate::views::NodeView as _;
 
 /// The pane the page has its Chat in.
-const CHAT: u64 = 40;
+pub(super) const CHAT: u64 = 40;
 
 /// The page both are drawn from: the Chat with the context map behind its
 /// tab, and two more panes a session can have.
@@ -202,7 +202,9 @@ fn without_the_fonso(rt: &Runtime<App>, agent: &str, fonso: Vec<Drawn>) -> Vec<D
     };
     fonso
         .into_iter()
-        .filter(|part| !on_it(part))
+        // Its box is measured, for the notice that takes its place when the
+        // Fonso moves out of reach. A session never moves.
+        .filter(|part| !on_it(part) && part.key != crate::chat::pane::MEASURED_BOX)
         .map(|mut part| {
             if Some(&part.path) == picture.as_ref() {
                 part.fill = Some(crate::chat::draw::Tones::of(p).hover);
@@ -243,14 +245,11 @@ fn stops(drawn: &[Drawn]) -> Vec<(&'static str, &str)> {
 /// Puts the clock the chat's last line counts by at `at`, for `agent`'s
 /// chat, or the session's.
 fn arrived(rig: &mut Rig, at: i64, agent: Option<&str>) {
-    let agent = agent.map(str::to_owned);
+    let of_a_fonso = agent.is_some();
     rig.rt.update(move |s, _| {
         *s.arrival_clock = at;
-        match &agent {
-            Some(agent) => s.sync_home_chat_for_test(agent),
-            None => {
-                fill::fill(s);
-            }
+        if of_a_fonso {
+            s.draw_chat_lists();
         }
     });
     rig.frames(3);
@@ -279,14 +278,9 @@ fn a_fonsos(rig: &mut Rig, mut sample: Value) -> String {
     let (_, agent) = s.view_of(FIRST).root.pane_subject(CHAT).unwrap();
     let agent = agent.to_owned();
     let key = s.data.chat_of(&agent).expect("its chat");
-    rig.until("the chat followed", |rig| {
-        rig.rt.state.data.transcripts.followed(&key)
-    });
-    let bytes = serde_json::to_vec(&sample).unwrap();
+    let list = Sample::of_page(&sample);
     rig.rt.update(move |s, tx| {
-        s.data
-            .transcripts
-            .apply_test(&key, Update::Page(page(&bytes).unwrap()));
+        s.data.hold_chat_list(&key, &list);
         crate::layout_mode::pane_action(s, CHAT, PaneAction::Zoom, tx);
     });
     rig.settle();
@@ -310,7 +304,7 @@ struct Seen {
 }
 
 /// Puts the chat a test looks at at a level and a width.
-type Show<'a> = &'a mut dyn FnMut(&mut Rig, Level, Width);
+pub(super) type Show<'a> = &'a mut dyn FnMut(&mut Rig, Level, Width);
 
 /// Everything [`Seen`] of the Chat in pane `pane`, whose message box's words
 /// are keyed `field`.
@@ -335,7 +329,7 @@ fn look(rig: &mut Rig, pane: u64, field: String, show: Show) -> Seen {
 /// with a reply running when `busy`. The Fonso's runner takes messages the
 /// ways `modes` say. Both offer files and the microphone. `then` is given
 /// both, with the Fonso's id.
-fn both<T>(
+pub(super) fn both<T>(
     size: (u32, u32),
     busy: bool,
     modes: &[&str],
@@ -344,7 +338,7 @@ fn both<T>(
 ) {
     chat_page(size, false, busy, |rig, chat, _| {
         let made_at = *rig.rt.state.arrival_clock;
-        let (mut sample, _) = sample_page(rig.rt.state.model.now, busy);
+        let mut sample = sample_page(rig.rt.state.model.now, busy);
         sample["result"]["sender"]["modes"] = json!(modes);
         let recorded = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("fixtures/phone-reader-quick-session-v2/model-runner-02-details.json");

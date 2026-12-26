@@ -120,6 +120,12 @@ impl HereLink for FakeHere {
             let answer = answer.unwrap_or_else(|| json!({"result": {"state": "registered"}}));
             return Box::pin(async move { Ok(serde_json::to_vec(&answer).unwrap()) });
         }
+        // The vault says that it keeps no key itself. It is asked about a
+        // registered key that the store doesn't hold.
+        if step == Step::VaultStatus {
+            let none = json!({"result": {"state": "none"}});
+            return Box::pin(async move { Ok(serde_json::to_vec(&none).unwrap()) });
+        }
         self.asked.lock().unwrap().push((step, epoch));
         let wait = self.holding.load(Ordering::SeqCst).then(|| {
             let (send, wait) = oneshot::channel();
@@ -191,6 +197,7 @@ fn store(slot: Kept) -> (MemoryStore, Option<String>) {
     (memory, Some(hex::encode(key.fingerprint())))
 }
 
+mod second_key;
 mod vault_kept;
 
 struct Window {
@@ -502,7 +509,7 @@ fn one_disconnect_retires_both_the_queued_setup_and_the_outstanding_removal() {
     let mut w = window(System::Mac, memory, &here);
     w.until("local status", |w| w.state() == Some(LocalState::Off));
     let recording: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap();
     w.rt.frame(1.);

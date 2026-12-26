@@ -10,6 +10,7 @@
 //! ([`crate::wire::notes`]).
 
 use crate::clock::Zone;
+use crate::phrases::and_list;
 use crate::wire::notes::{Item, Last, Notes, Waiting};
 use crate::wire::reviews::MarkState;
 
@@ -66,7 +67,7 @@ pub fn waiting(waiting: Waiting) -> String {
 
 /// The counts of [`waiting`] alone: "1 note, 1 reply and 1 mark".
 pub fn counts(waiting: Waiting) -> String {
-    let mut counts: Vec<String> = [
+    let counts: Vec<String> = [
         (waiting.notes, "note", "notes"),
         (waiting.replies, "reply", "replies"),
         (waiting.marks, "mark", "marks"),
@@ -75,14 +76,7 @@ pub fn counts(waiting: Waiting) -> String {
     .filter(|(count, ..)| *count > 0)
     .map(|(count, one, many)| format!("{count} {}", if count == 1 { one } else { many }))
     .collect();
-    let Some(last) = counts.pop() else {
-        return String::new();
-    };
-    if counts.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", counts.join(", "))
-    }
+    and_list(&counts)
 }
 
 /// The line after a round went: "Sent to Alma at 01:42.", at the time

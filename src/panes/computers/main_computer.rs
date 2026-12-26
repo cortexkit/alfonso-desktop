@@ -477,7 +477,9 @@ fn step_list(steps: &[String], prompt: Option<&str>, p: &Palette) -> El {
                         .grow(1.)
                         .gap(S6)
                         .child(words(step.clone(), TEXT, words_ink))
-                        .children(prompt.map(|prompt| words(prompt, FOLDER_COMPUTER, p.warn))),
+                        .children(
+                            prompt.map(|prompt| words(prompt, FOLDER_COMPUTER, p.page_warning)),
+                        ),
                 )
         }))
 }

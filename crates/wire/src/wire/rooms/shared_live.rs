@@ -620,6 +620,12 @@ impl RoomFeed {
         }
     }
 
+    /// Notes which writes the events of an earlier page are.
+    pub(super) fn add_event_ids(&mut self, ids: BTreeMap<u64, String>) {
+        self.shared.event_ids.extend(ids);
+        self.drop_echoed_pending();
+    }
+
     fn drop_echoed_pending(&mut self) {
         self.shared.pending.retain(|entry| {
             !self

@@ -13,7 +13,7 @@ use crate::wire::context::{Breakdown, SessionRead, SessionRef};
 use crate::wire::graph::Node;
 use crate::wire::runs::v2::{Execution, ExecutionId, Status};
 use crate::wire::session_facts::{SessionFacts, SessionFactsReads};
-use crate::wire::transcript::{Key, Message, Transcript, Transcripts};
+use crate::wire::transcript::{Key, Message};
 
 /// The file in Alfonso's configuration folder that remembers the dialog width and open side.
 pub const LAYOUT_FILE: &str = "work-dialog.json";
@@ -379,14 +379,16 @@ impl Worker {
     pub fn breakdown_session(&self) -> Option<SessionRef> {
         self.breakdown.then(|| self.context_session())
     }
+}
 
-    /// The facts reader follows the chat's revision and also refreshes during a live turn.
-    fn read_position(&self, chat: Option<&Transcript>) -> (u64, bool) {
-        (
-            chat.map_or(0, Transcript::revision),
-            self.running || chat.is_some_and(Transcript::in_turn),
-        )
-    }
+/// How the worker's chat stands, for the reads beside it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChatStands {
+    /// Another one whenever something in the chat changed.
+    pub revision: u64,
+    pub in_turn: bool,
+    /// No app may read the chat.
+    pub refused: bool,
 }
 
 /// Session facts and context breakdown reads due while the side is open.
@@ -413,13 +415,13 @@ impl ReadPlan {
 /// Follows the session's facts and, for a mason, refreshes its breakdown alongside them.
 pub fn read_plan(
     worker: &Worker,
-    chats: &Transcripts,
+    chat: ChatStands,
     facts: &SessionFactsReads,
     breakdowns: &SessionRead<Breakdown>,
     now: Instant,
 ) -> ReadPlan {
-    let (revision, running) = worker.read_position(chats.of(&worker.key));
-    let facts_in = if chats.is_not_readable(&worker.key) {
+    let (revision, running) = (chat.revision, worker.running || chat.in_turn);
+    let facts_in = if chat.refused {
         None
     } else {
         facts.due_in(&worker.key, revision, running, now)

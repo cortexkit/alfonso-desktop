@@ -270,11 +270,13 @@ pub enum Hired {
     /// Every step is done and its chat has started.
     Started { agent: String },
     /// `step` failed with `code`; the steps before it stay done. `agent` is
-    /// set once its identity exists.
+    /// set once its identity exists. `detail` is Prefrontal's own sentence
+    /// for what went wrong, where it gives one.
     Failed {
         step: Step,
         code: String,
         agent: Option<String>,
+        detail: Option<String>,
     },
     /// Nothing was made. `detail` can distinguish causes of one refusal,
     /// such as a taken name. It can also contain free text, so only the
@@ -300,6 +302,7 @@ pub fn hire_reply(result: Result<Vec<u8>, CallError>) -> Result<Hired, Failure> 
             step: Step::read(text("step").as_deref().unwrap_or("")),
             code,
             agent: text("agent_id"),
+            detail: text("detail"),
         }),
         (Some("refused"), Some(code)) => {
             // A refusal inside a successful reply never reaches the module
@@ -588,22 +591,6 @@ pub struct Outcome {
     pub resolution: Option<String>,
     /// The Alfonso a hire made, once known.
     pub made: Option<String>,
-}
-
-/// A proposal's ask as `ask.get` reads it. None when Prefrontal no longer
-/// keeps it.
-pub fn outcome_reply(result: Result<Vec<u8>, CallError>) -> Result<Option<Outcome>, Failure> {
-    let reply: Value = super::agent_details::reply(Op::CoreAskGet, result)?;
-    if reply.is_null() {
-        return Ok(None);
-    }
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    Ok(Some(Outcome {
-        resolution: text(&reply, "resolution"),
-        made: reply
-            .get("hireDecision")
-            .and_then(|decision| text(decision, "resultAgentId")),
-    }))
 }
 
 /// Reads the outcome of an approval only if it answers the reviewed proposal.

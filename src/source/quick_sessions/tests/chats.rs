@@ -1,41 +1,42 @@
 //! Quick sessions' chats in the real app: two paired computers each hold a
 //! session with the same harness and session id, and an ordinary chat is
 //! read by that same pair. Each is read over its own computer's recording
-//! stand-in, into its own store, and saved and read back apart, and the
-//! ordinary chat keeps its own store and its route.
+//! stand-in and held under a name of its own, and the ordinary chat keeps its own
+//! and its route.
 
+use alfonso_chat::list::sample::Sample;
+use alfonso_chat::list::shared::{Kind as Is, View};
 use alfonso_core::wire::quick_chat::QuickChatKey;
-use alfonso_core::wire::transcript::{Key, Part, Role, Transcript, Update, page};
+use alfonso_core::wire::transcript::Key;
 
 use super::super::chats::{self, Chats, Settled, Step};
-use super::super::recorders::{Archive, Kind, StandIn};
+use super::super::recorders::{Kind, StandIn};
 use super::*;
 use crate::source::reach::reach_quick_chat;
 use crate::state::FIRST;
 
 /// The recorded newest page of a quick session, its reply saying `words`.
-fn page_saying(words: &str) -> alfonso_core::wire::transcript::Page {
+fn page_saying(words: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
-    let mut frame: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let reply = &mut frame["result"]["messages"][1];
+    let mut page: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let reply = &mut page["result"]["messages"][1];
     assert_eq!(reply["role"], "assistant");
     reply["text"] = json!(words);
     reply["parts"][0]["text"] = json!(words);
-    page(&serde_json::to_vec(&frame).unwrap()).unwrap()
+    page
 }
 
-/// What a chat's replies say.
-fn said(transcript: Option<&Transcript>) -> Vec<String> {
-    transcript
-        .into_iter()
-        .flat_map(|held| &held.messages)
-        .filter(|message| message.role == Role::Assistant)
-        .flat_map(|message| &message.parts)
-        .filter_map(|part| match part {
-            Part::Text(words) => Some(words.clone()),
-            _ => None,
-        })
+/// What a chat's replies say, by the name its list is held under.
+fn said(rig: &Rig, chat: &Key) -> Vec<String> {
+    let Some(follow) = rig.rt.state.data.held_chat_list(chat) else {
+        return Vec::new();
+    };
+    let runs = follow.held().runs(View::Full);
+    let entries = runs.iter().flat_map(|run| &run.entries);
+    let replies = entries.filter(|entry| entry.kind == Is::Passage);
+    replies
+        .filter_map(|entry| entry.text().map(str::to_owned))
         .collect()
 }
 
@@ -72,14 +73,14 @@ fn chat_of(rig: &Rig, owner: &str, id: &str) -> QuickChatKey {
     QuickChatKey::of_row(rig.host().engine().row(&row_key(owner, id)).unwrap())
 }
 
-/// The page reads `recorder` carried, as their parameters.
-fn page_reads(recorder: &Recorder) -> Vec<Value> {
+/// The watches of a chat's list that `recorder` carried, as their parameters.
+fn lists_opened(recorder: &Recorder) -> Vec<Value> {
     recorder
         .take_captured()
         .into_iter()
-        .filter(|got| got.kind == Kind::Call)
+        .filter(|got| got.kind == Kind::Watch)
         .map(|got| serde_json::from_slice::<Value>(&got.body).unwrap())
-        .filter(|body| body["method"] == "session.transcript_page")
+        .filter(|body| body["method"] == "session.chat_watch")
         .map(|body| body["params"].clone())
         .collect()
 }
@@ -89,13 +90,11 @@ fn quick_chats_of_two_computers_with_one_pair_stay_apart() {
     let (mut rig, a, b) = two_owners();
     // An ordinary chat read by the same pair.
     rig.rt.update(|s, _| {
-        ShownBy::quiet(&mut s.data.transcripts)
-            .apply_test(&pair(), Update::Page(page_saying("ordinary chat")));
+        let list = Sample::of_page(&page_saying("ordinary chat"));
+        s.data.hold_chat_list(&pair(), &list);
     });
-    a.script
-        .queue_reply(Archive::ChatV1, "model-runner-01-page");
-    b.script
-        .queue_reply(Archive::ChatV1, "model-runner-01-page");
+    a.script.queue_list(&page_saying("from Studio"));
+    b.script.queue_list(&page_saying("from Desk"));
     let (mut one, mut two) = (None, None);
     rig.rt.update(|s, _| {
         one = chats::show(s, FIRST, &row_key(A, "qs_a"));
@@ -108,14 +107,11 @@ fn quick_chats_of_two_computers_with_one_pair_stay_apart() {
     assert_eq!(one, chat_of(&rig, A, "qs_a"));
 
     rig.until("both chats read over their own links", |rig| {
-        let chats = &rig.host().chats.transcripts;
-        [&one, &two]
-            .iter()
-            .all(|chat| !said(chats.of(chat)).is_empty())
+        said(rig, &one.listed()) == ["from Studio"] && said(rig, &two.listed()) == ["from Desk"]
     });
     // Each was read over its own computer's link, by its harness and session.
     for recorder in [&a, &b] {
-        let reads = page_reads(recorder);
+        let reads = lists_opened(recorder);
         assert!(!reads.is_empty(), "a chat was not read over its own link");
         for params in reads {
             assert_eq!(
@@ -124,16 +120,12 @@ fn quick_chats_of_two_computers_with_one_pair_stay_apart() {
             );
         }
     }
-    let state = &rig.rt.state;
     assert_eq!(
-        state.data.quick_sessions.chats.transcripts.keys().count(),
-        2
-    );
-    assert_eq!(
-        said(ShownBy::peek(&state.data.transcripts).of(&pair())),
+        said(&rig, &pair()),
         ["ordinary chat"],
-        "a quick chat's page landed in the ordinary store"
+        "a quick chat's list took the ordinary one's place"
     );
+    let state = &rig.rt.state;
     // Readers that know a chat by its pair alone never see a quick chat.
     assert!(
         state
@@ -209,107 +201,6 @@ fn quick_chats_of_two_computers_with_one_pair_stay_apart() {
     });
 }
 
-/// The chats are saved and the app starts again: each comes back apart,
-/// with no words or pressed message, and is read again only over its
-/// owner's link as it stands now. Deleting one session deletes only its
-/// chat's saved copy.
-#[test]
-fn quick_chats_of_two_computers_stay_apart_after_a_restart() {
-    let (mut rig, a, _b) = two_owners();
-    let one = chat_of(&rig, A, "qs_a");
-    let two = chat_of(&rig, B, "qs_b");
-    rig.rt.update(|s, _| {
-        let quick = &mut s.data.quick_sessions.chats.transcripts;
-        // Each chat is held, as a window's follow would hold it.
-        assert_eq!(quick.acquire(&one, false), None);
-        assert_eq!(quick.acquire(&two, false), None);
-        quick.update(&one, |store, pair| {
-            store.apply_test(pair, Update::Page(page_saying("from Studio")))
-        });
-        quick.update(&two, |store, pair| {
-            store.apply_test(pair, Update::Page(page_saying("from Desk")))
-        });
-        ShownBy::quiet(&mut s.data.transcripts)
-            .apply_test(&pair(), Update::Page(page_saying("ordinary chat")));
-        chats::field(s, FIRST, &one, None).insert("unsent");
-        chats::keep(s, FIRST, &one);
-        chats::save(s);
-    });
-
-    // The app starts again.
-    rig.rt.update(|s, _| {
-        s.data.quick_sessions.chats = Chats::default();
-        chats::restore(s);
-    });
-    let state = &rig.rt.state;
-    let quick = &state.data.quick_sessions.chats;
-    assert_eq!(said(quick.transcripts.of(&one)), ["from Studio"]);
-    assert_eq!(said(quick.transcripts.of(&two)), ["from Desk"]);
-    assert_eq!(
-        said(ShownBy::peek(&state.data.transcripts).of(&pair())),
-        ["ordinary chat"]
-    );
-    assert!(
-        quick.draft(1, &one).is_none(),
-        "words came back after a restart"
-    );
-    assert_eq!(quick.pending(&one).count(), 0);
-    assert!(
-        quick.transcripts.held().is_empty(),
-        "a restored chat is read"
-    );
-
-    // Desk's computer is paired again over a new link: its chat is reached
-    // over that link only.
-    let replaced = Recorder::new();
-    replaced.script.set_rows(vec![row(B, "Desk", "qs_b")]);
-    rig.link("fb", Some(&replaced));
-    let mut registered = false;
-    for _ in 0..200 {
-        rig.frames(1);
-        rig.rt.update(|s, _| {
-            registered = s
-                .data
-                .quick_sessions
-                .register_recording(&key(B), StandIn::Paired(&replaced));
-        });
-        if registered {
-            break;
-        }
-    }
-    assert!(registered, "Desk's new link was never bound");
-    let route = reach_quick_chat(&rig.rt.state, &two).expect("Desk's chat is reachable");
-    assert!(matches!(&route.conn, Conn::Paired { link, .. }
-        if Arc::ptr_eq(link, &replaced.link())));
-
-    // Studio's session is deleted: only its chat's saved copy goes. The
-    // Sessions list is shown again first, as after a real start, so it
-    // lists Studio's row again.
-    rig.show_sessions(1, false);
-    rig.settle();
-    rig.show_sessions(1, true);
-    rig.until("Studio's row listed again", |rig| {
-        rig.rows(1, A) == ["qs_a"]
-    });
-    a.notice(&json!({ "version": 1, "deleted": ["qs_a"] }));
-    rig.until("Studio's row retired", |rig| rig.rows(1, A).is_empty());
-    rig.settle();
-    rig.rt.update(|s, _| {
-        s.data.quick_sessions.chats = Chats::default();
-        chats::restore(s);
-    });
-    let quick = &rig.rt.state.data.quick_sessions.chats;
-    assert!(
-        quick.transcripts.of(&one).is_none(),
-        "a deleted chat came back"
-    );
-    assert_eq!(said(quick.transcripts.of(&two)), ["from Desk"]);
-    assert_eq!(
-        said(ShownBy::peek(&rig.rt.state.data.transcripts).of(&pair())),
-        ["ordinary chat"]
-    );
-}
-
 /// A quick chat is read only over its owner's link while that owner is
 /// ready for quick-session interactions. Without that it is away: nothing
 /// is read anywhere, this computer's own connection included, and the
@@ -331,14 +222,14 @@ fn a_quick_chat_without_its_owners_link_is_away() {
     // Not registered with a recording stand-in, so not ready: away.
     assert!(reach_quick_chat(&rig.rt.state, &one).is_none());
     assert!(
-        page_reads(&a).is_empty(),
+        lists_opened(&a).is_empty(),
         "an unready owner's chat was read"
     );
     assert!(
         !rig.service()
             .received()
             .iter()
-            .any(|got| got.op == "session.transcript_page"),
+            .any(|got| got.op == "session.chat_watch"),
         "a quick chat was read over this computer's own connection"
     );
     assert!(
@@ -406,7 +297,7 @@ fn a_quick_chat_without_its_owners_link_is_away() {
         [Settled::NotSent(first), Settled::PossiblyReceived(second)]
     );
     assert!(
-        page_reads(&replaced).is_empty(),
+        lists_opened(&replaced).is_empty(),
         "read over an unregistered link"
     );
 }
@@ -422,8 +313,7 @@ fn an_ordinary_chats_route_is_unchanged_by_a_quick_chat_with_its_pair() {
         s.live.as_ref().unwrap().stand_in_here(here.conn("here"));
         chats::show(s, FIRST, &row_key(A, "qs_a")).unwrap();
     });
-    a.script
-        .queue_reply(Archive::ChatV1, "model-runner-01-page");
+    a.script.queue_list(&page_saying("from Studio"));
     let one = chat_of(&rig, A, "qs_a");
     rig.until("Studio's chat read", |rig| {
         rig.host().chats.held_route(&one).is_some()
@@ -530,7 +420,7 @@ fn a_quick_message_goes_only_over_its_own_owners_current_link() {
         ]
     );
     assert!(
-        page_reads(&paired_again).is_empty(),
+        lists_opened(&paired_again).is_empty(),
         "a hidden chat was read"
     );
 

@@ -19,6 +19,10 @@ fn shown() -> (Rig, Arc<Recorder>, QuickChatKey) {
     rig.ready_paired(A, &a);
     a.script
         .queue_reply(Archive::ChatV1, "model-runner-02-details");
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
+    let page = serde_json::from_slice(&std::fs::read(page).unwrap()).unwrap();
+    a.script.queue_list(&page);
     a.take_captured();
     let mut chat = None;
     rig.rt
@@ -155,7 +159,7 @@ fn two_windows_on_one_session_read_it_once() {
         .filter(|body| body["params"]["session"] == chat.session())
         .map(|body| body["method"].as_str().unwrap().to_owned())
         .collect();
-    for method in ["session.details", "session.transcript_page"] {
+    for method in ["session.details", "session.chat_watch"] {
         let count = asked.iter().filter(|sent| *sent == method).count();
         assert_eq!(count, 1, "{method} in {asked:?}");
     }

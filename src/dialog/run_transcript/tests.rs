@@ -3,20 +3,19 @@
 //! as a window shows it over Spending Tracker's recorded worker, whose two
 //! runs share one Model Runner session.
 
+use alfonso_chat::list::sample::Sample;
 use alfonso_core::analytics::runs::live;
 use alfonso_core::history::RunIdentity;
 use alfonso_core::wire::decode;
 use alfonso_core::wire::runs::v2::{Detail, Execution, RunnerKind};
 use alfonso_core::wire::steps::{Event, Steps};
-use alfonso_core::wire::transcript::{
-    self, Before, Key, Message, Page, Part, Readable, Transcripts, Update,
-};
+use alfonso_core::wire::transcript::Key;
 use rune::runtime::ElementInfo;
 use rune::{Key as Pressed, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
 use super::OPEN_KEY;
-use super::offer::{self, Entry, Finding, Offer, Target, Unavailable};
+use super::offer::{self, Entry, Offer, Target, Unavailable};
 use crate::dialog::Dialog;
 use crate::dialog::run_detail::TRANSCRIPT_NOTE_KEY;
 use crate::panes::analytics::runs_scenes::{self, MASON_RANGE, PAID_FIRST, detail_key};
@@ -345,28 +344,13 @@ fn a_chat_this_app_reads_from_another_computer_is_never_this_computers() {
     );
 }
 
-/// The release page's said message, as message `m{id}` saying
+/// What the model said to the person, as message `m{id}` saying
 /// "Release update {id}".
-fn message(id: u64) -> Message {
-    let page = transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader-simple-v5/01-newest-page.json"
-    ))
-    .unwrap();
-    let mut row = page
-        .messages
-        .into_iter()
-        .find(|row| row.message_id == "m1707")
-        .unwrap();
-    row.parts.retain(|part| matches!(part, Part::Message(_)));
-    row.message_id = format!("m{id}");
-    row.ordinal = Some(id);
-    row.created_at_ms = Some((id * 1000).try_into().unwrap());
-    let Part::Message(say) = &mut row.parts[0] else {
-        unreachable!()
-    };
-    say.call_key = Some(format!("ck_update_{id}"));
-    say.text = words(id);
-    row
+fn message(id: u64) -> Value {
+    json!({"messageId": format!("m{id}"), "ordinal": id, "role": "assistant",
+        "createdAtMs": id * 1000, "parts": [{"type": "message", "text": words(id),
+            "level": "chat", "callId": format!("say_{id}"),
+            "callKey": format!("ck_update_{id}")}]})
 }
 
 fn words(id: u64) -> String {
@@ -375,46 +359,14 @@ fn words(id: u64) -> String {
 
 /// A page of messages `m{from}` to `m{to}`; with `earlier`, more of the
 /// chat comes before them.
-fn page(from: u64, to: u64, earlier: bool) -> Page {
-    let mut page = transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader/02-page-older.reply.json"
-    ))
-    .unwrap();
-    page.messages = (from..=to).map(message).collect();
-    page.before = earlier.then_some(Before::Ordinal(from));
-    page
+fn page(from: u64, to: u64, earlier: bool) -> Value {
+    let messages: Vec<Value> = (from..=to).map(message).collect();
+    json!({"messages": messages, "nextBeforeOrdinal": earlier.then_some(from)})
 }
 
-fn held(page: Page) -> Transcripts {
-    let mut held = Transcripts::default();
-    let key = shared_chat();
-    held.apply_test(&key, Update::Readable(Readable::Ready));
-    held.apply_test(&key, Update::Page(page));
-    held
-}
-
-#[test]
-fn the_search_for_a_message_reads_back_until_the_chats_start() {
-    let key = shared_chat();
-    assert_eq!(
-        offer::finding(&Transcripts::default(), &key, "m20"),
-        Finding::Wait,
-        "nothing is held yet"
-    );
-    assert_eq!(
-        offer::finding(&held(page(10, 60, true)), &key, "m20"),
-        Finding::Held
-    );
-    assert_eq!(
-        offer::finding(&held(page(30, 60, true)), &key, "m20"),
-        Finding::ReadOlder,
-        "the message may be earlier in the chat"
-    );
-    assert_eq!(
-        offer::finding(&held(page(30, 60, false)), &key, "m20"),
-        Finding::Missing,
-        "the chat is held back to its start"
-    );
+/// The window holds `page` of `chat`.
+fn hold(rt: &mut Runtime<App>, chat: &Key, page: &Value) {
+    rt.update(|s, _| s.data.hold_chat_list(chat, &Sample::of_page(page)));
 }
 
 // The reader as a window shows it.
@@ -537,16 +489,50 @@ fn pick(rt: &mut Runtime<App>, label: &str) {
 /// The worker's session as its reader holds it: `m1` to `m60`, from the
 /// chat's start.
 fn hold_session(rt: &mut Runtime<App>) {
-    rt.update(|s, _| {
-        let key = shared_chat();
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(page(1, 60, false)));
-        });
-    });
+    hold(rt, &shared_chat(), &page(1, 60, false));
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
+}
+
+/// The run's message stands far above what the window holds of its chat, which goes
+/// on for thousands of messages. The reader has a part around it read, and draws no
+/// more than what is near sight.
+#[test]
+fn a_run_far_up_in_a_long_chat_opens_without_reading_the_chat_whole() {
+    let (mut rt, _) = worker_detail(shared_session());
+    let whole = Sample::of_page(&page(1, 4000, false)).opening();
+    let chat = shared_chat();
+    rt.update(|s, _| s.data.hold_chat_end(&chat, &whole, 60));
+    pick(&mut rt, "Run 2 \u{b7} Model Runner");
+    let mut reads = 0;
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+        assert!(!in_sight(&rt, &words(4000)), "the chat's end was drawn");
+        rt.update(|s, _| reads += usize::from(s.data.serve_chat_list(&chat, &whole)));
+        if in_sight(&rt, &words(20)) {
+            break;
+        }
+    }
+    settle(&mut rt, 6);
+    assert!(in_sight(&rt, &words(20)), "the run's own first message");
+    assert!(reads <= 3, "{reads} reads to find one message");
+    let held = |rt: &Runtime<App>| {
+        let follow = rt.state.data.held_chat_list(&chat).unwrap();
+        let runs = follow.held().runs(alfonso_chat::list::shared::View::Full);
+        runs.iter().map(|run| run.entries.len()).sum::<usize>()
+    };
+    assert!(held(&rt) < 400, "{} of 4000 are held", held(&rt));
+
+    // Further down, the next part is read where the person comes near it.
+    let before = held(&rt);
+    for _ in 0..30 {
+        press(&mut rt, Pressed::PageDown);
+        rt.update(|s, _| _ = s.data.serve_chat_list(&chat, &whole));
+    }
+    settle(&mut rt, 6);
+    assert!(held(&rt) > before, "nothing below was read");
+    assert!(held(&rt) < 1000, "{} of 4000 are held", held(&rt));
 }
 
 #[test]
@@ -576,22 +562,7 @@ fn a_two_turn_module_chat_keeps_each_input_and_each_answer_in_the_run_reader() {
         {"messageId":"prompt2", "ordinal":4, "role":"user", "sentBy":{"module":"magic-context"}, "parts":[{"type":"text","text":"Which facts are new?"}]},
         {"messageId":"answer2", "ordinal":5, "role":"assistant", "parts":[{"type":"text","text":"No new facts."}]}
     ]}});
-    let replies = transcript::page(incoming.to_string().as_bytes()).unwrap();
-    assert_eq!(replies.messages.len(), 5);
-    rt.update(move |s, _| {
-        let key = shared_chat();
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(replies));
-            // A module prompt is a user row. The follow waits for the lookup
-            // that says whether it also has a wake record before publishing it.
-            let now = std::time::Instant::now();
-            let asked = held.begin_wakes(&key, now).unwrap();
-            assert_eq!(asked.message_ids, ["prompt1", "prompt2"]);
-            held.apply_wakes(&key, &asked, Ok(Default::default()), now);
-            assert_eq!(held.of(&key).unwrap().messages.len(), 5);
-        });
-    });
+    hold(&mut rt, &shared_chat(), &incoming);
     for _ in 0..30 {
         rt.frame(1. / 60.);
         if in_sight(&rt, "No new facts.") {
@@ -600,15 +571,12 @@ fn a_two_turn_module_chat_keeps_each_input_and_each_answer_in_the_run_reader() {
     }
     assert!(in_sight(&rt, "No new facts."));
     let opened = reader(&rt).unwrap();
-    let chat = rt
-        .state
-        .chat_of(FIRST, super::PANE, &opened.subject)
-        .unwrap();
     assert_eq!(opened.target.message, "answer2");
-    assert_eq!(chat.messages_made_from(), 5);
     assert_eq!(
-        ["instructions", "prompt1", "answer1", "prompt2", "answer2"]
-            .map(|id| chat.row_for(id).is_some()),
+        ["instructions", "prompt1", "answer1", "prompt2", "answer2"].map(|id| {
+            let row = rt.state.row_for(FIRST, super::PANE, &opened.subject, id);
+            row.is_some()
+        }),
         [true; 5]
     );
     // Both runs belong to one job. Its start time isn't the second run's
@@ -692,41 +660,28 @@ fn check_two_turns(module: bool) {
     ];
     let (mut rt, _) = worker_detail(rows);
     pick(&mut rt, "Run 2 · Model Runner");
-    let incoming = json!({"result":{"messages":[
+    let mut incoming = json!({"result":{"messages":[
         {"messageId":"instructions", "ordinal":1, "role":"system", "parts":[{"type":"text","text":"Keep only confirmed facts."}]},
         {"messageId":"prompt1", "ordinal":2, "role":"user", "sentBy":{"module":"magic-context"}, "parts":[{"type":"text","text":"List the confirmed facts."}]},
         {"messageId":"answer1", "ordinal":3, "role":"assistant", "parts":[{"type":"text","text":"The project is called Oak."}]},
         {"messageId":"prompt2", "ordinal":4, "role":"user", "sentBy":{"module":"magic-context"}, "parts":[{"type":"text","text":"Which facts are new?"}]},
         {"messageId":"answer2", "ordinal":5, "role":"assistant", "parts":[{"type":"text","text":"No new facts."}]}
     ]}});
-    let mut replies = transcript::page(incoming.to_string().as_bytes()).unwrap();
     if !module {
-        for row in &mut replies.messages {
-            row.marks.sent_by = None;
+        let messages = incoming["result"]["messages"].as_array_mut().unwrap();
+        for message in messages {
+            message.as_object_mut().unwrap().remove("sentBy");
         }
     }
-    assert_eq!(replies.messages.len(), 5);
-    rt.update(move |s, _| {
-        let key = shared_chat();
-        // The held messages already identify their senders. Unlike a page
-        // arriving over the wire, they need no check for inbox records.
-        let mut chat = transcript::Transcript::default();
-        chat.state = transcript::State::Live;
-        chat.readable = Readable::Ready;
-        chat.messages = replies.messages;
-        s.data.transcripts.hold_for_test(key, chat);
-    });
+    hold(&mut rt, &shared_chat(), &incoming);
     settle(&mut rt, 10);
     let opened = reader(&rt).unwrap();
-    let chat = rt
-        .state
-        .chat_of(FIRST, super::PANE, &opened.subject)
-        .unwrap();
     assert_eq!(opened.target.message, "answer2");
-    assert_eq!(chat.messages_made_from(), 5);
     assert_eq!(
-        ["instructions", "prompt1", "answer1", "prompt2", "answer2"]
-            .map(|id| chat.row_for(id).is_some()),
+        ["instructions", "prompt1", "answer1", "prompt2", "answer2"].map(|id| {
+            let row = rt.state.row_for(FIRST, super::PANE, &opened.subject, id);
+            row.is_some()
+        }),
         [true; 5]
     );
     assert_eq!(opened.paired.as_deref(), Some("prompt2"));
@@ -737,14 +692,8 @@ fn a_different_message_with_the_same_id_prefix_cannot_take_the_run_jump() {
     let (mut rt, _) = worker_detail(shared_session());
     pick(&mut rt, "Run 2 · Model Runner");
     let mut replies = page(1, 60, false);
-    replies.messages[0].message_id = "m20:earlier".into();
-    rt.update(move |s, _| {
-        let key = shared_chat();
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(replies));
-        });
-    });
+    replies["messages"][0]["messageId"] = json!("m20:earlier");
+    hold(&mut rt, &shared_chat(), &replies);
     settle(&mut rt, 10);
     assert_eq!(reader(&rt).unwrap().target.message, "m20");
     assert!(!in_sight(&rt, &words(1)), "the prefix match took the jump");
@@ -759,14 +708,8 @@ fn an_absent_message_is_not_substituted_by_a_longer_id() {
     let (mut rt, _) = worker_detail(shared_session());
     pick(&mut rt, "Run 2 · Model Runner");
     let mut replies = page(1, 60, false);
-    replies.messages[19].message_id = "m20:another".into();
-    rt.update(move |s, _| {
-        let key = shared_chat();
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(replies));
-        });
-    });
+    replies["messages"][19]["messageId"] = json!("m20:another");
+    hold(&mut rt, &shared_chat(), &replies);
     settle(&mut rt, 10);
     assert!(shows(&rt, offer::NO_MESSAGE), "an unrelated reply stood in");
     assert!(!in_sight(&rt, &words(20)));
@@ -778,13 +721,7 @@ fn locating_a_run_never_paints_the_end_of_the_chat_first() {
     let (mut rt, _) = worker_detail(shared_session());
     pick(&mut rt, "Run 2 · Model Runner");
     assert!(shows(&rt, offer::FINDING));
-    rt.update(|s, _| {
-        let key = shared_chat();
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(page(1, 60, false)));
-        });
-    });
+    hold(&mut rt, &shared_chat(), &page(1, 60, false));
     for frame in 0..30 {
         rt.frame(1. / 60.);
         assert!(
@@ -1065,13 +1002,7 @@ fn a_chat_without_the_runs_message_says_so_with_close() {
     let (mut rt, _) = worker_detail(shared_session());
     pick(&mut rt, "Run 2 \u{b7} Model Runner");
     // The chat as held from its start, without the run's message.
-    rt.update(|s, _| {
-        let key = shared_chat();
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(page(30, 60, false)));
-        });
-    });
+    hold(&mut rt, &shared_chat(), &page(30, 60, false));
     settle(&mut rt, 4);
     assert!(shows(&rt, offer::NO_MESSAGE));
     assert!(!in_sight(&rt, &words(60)), "no other message stands in");

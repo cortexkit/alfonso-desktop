@@ -17,7 +17,9 @@ use crate::wire::archive::Targets;
 /// What the confirmation says under its first paragraph when a paired
 /// computer holds the Alfonso.
 pub fn confirm_here(name: &str, holder: &str) -> String {
-    format!("Confirm on this computer. {name}’s chat and work will stop on {holder}.")
+    format!(
+        "This computer asks you to verify it\u{2019}s you. {name}’s chat and work will stop on {holder}."
+    )
 }
 
 /// What stays after retiring an Alfonso a paired computer holds, in place

@@ -268,7 +268,8 @@ fn approve_here_refusals_and_status_keep_the_exact_codes() {
         ("unknown_operation", Code::UnknownMethod),
         ("unknown_op", Code::UnknownMethod),
         ("method_not_found", Code::UnknownMethod),
-        ("not_implemented", Code::UnknownMethod),
+        ("unsupported_operation", Code::UnknownMethod),
+        ("unsupported_request", Code::UnknownMethod),
     ] {
         assert_eq!(crate::wire::not_offered(word), code == Code::UnknownMethod);
         let reply = apply_reply(module_error(word, None));

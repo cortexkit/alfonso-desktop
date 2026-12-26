@@ -1,7 +1,6 @@
-//! The notice in place of the panes while the CortexKit service refuses this
-//! copy of Alfonso on every route. When it does, and what the notice says, are
-//! core's rules ([`alfonso_core::wire::copy_refused`]). The panes behind it
-//! stay as they are and come back once a route opens.
+//! The page for a copy of Alfonso that the CortexKit service refuses on every
+//! route. When it does, and what the page says, are core's rules
+//! ([`alfonso_core::wire::copy_refused`]). The page goes once a route opens.
 
 use alfonso_core::panes::doctor::CalledFrom;
 use alfonso_core::panes::settings::updates;
@@ -10,21 +9,23 @@ use alfonso_core::wire::copy_refused::{self as rules, Button, Refusal};
 use alfonso_core::wire::recognition::{self, CHECK_COMPUTER};
 use rune::{El, Tx};
 
-use super::{DOCTOR_BUTTON, ServiceButton, notice_box, recovery};
+use super::welcome::tile;
+use super::whole::{self, Sheet};
+use super::{DOCTOR_BUTTON, recovery};
 use crate::dialog::doctor::ReturnTo;
 use crate::icons;
 use crate::shown::Shown;
-use crate::state::{App, InWindow, Which};
+use crate::state::{App, InWindow};
 
 #[cfg(test)]
 mod tests;
 
 /// Check again, or Restart Alfonso… while a newer version waits.
 pub(crate) const PRIMARY: &str = "copy-refused-primary";
-/// Wide enough for the title to stand on one line.
-const WIDTH: f32 = 480.;
+/// The page.
+pub(crate) const REFUSED: &str = "copy-refused";
 
-/// The refusal the notice stands for. A copy that Subconscious doesn't
+/// The refusal the page stands for. A copy that Subconscious doesn't
 /// recognise as it connects has the page of [`recovery`] instead.
 pub(crate) fn stands(s: &App) -> Option<&Refusal> {
     match &*s.data.link {
@@ -33,45 +34,31 @@ pub(crate) fn stands(s: &App) -> Option<&Refusal> {
     }
 }
 
-/// Whether the notice stands where window `which` would show its panes. A page
-/// that works without the modules stays.
-pub(crate) fn replaces_view(s: &App, which: impl Which) -> bool {
-    stands(s).is_some() && !s.view_of(which).works_alone()
-}
-
-/// What the status bar says in place of the link, also beside a page that
-/// stays.
-pub(crate) fn status(s: &App) -> Option<String> {
-    stands(s).map(|_| rules::TITLE.into())
-}
-
 /// Whether a newer version of Alfonso waits that a restart puts in place.
 fn newer_waits(s: &App) -> bool {
     (s.data.updates.as_ref()).is_some_and(|source| source.facts.restarts_into().is_some())
 }
 
-pub(super) fn notice(s: &InWindow) -> Option<El> {
-    let refusal = stands(s).filter(|_| replaces_view(s, s.id()))?;
+pub(super) fn draw(s: &InWindow, refusal: &Refusal) -> El {
     let notice = refusal.notice(newer_waits(s));
     let p = &s.palette;
     let check = recognition::Button::CheckAgain.label();
     let first = match notice.button {
-        Button::CheckAgain if *s.data.trying_link => ServiceButton::busy(check, PRIMARY),
-        Button::CheckAgain => ServiceButton::main(check, PRIMARY, check_again),
-        Button::Restart => ServiceButton::main(updates::RESTART, PRIMARY, restart),
+        Button::CheckAgain if *s.data.trying_link => whole::busy(p, check, PRIMARY),
+        Button::CheckAgain => whole::main(p, check, PRIMARY, check_again),
+        Button::Restart => whole::main(p, updates::RESTART, PRIMARY, restart),
     };
-    Some(notice_box(
-        p,
-        WIDTH,
-        (&icons::CIRCLE_ALERT, p.danger),
-        rules::TITLE,
-        notice.line,
-        (notice.command).map(|words| (words, recovery::command(s, words, copy))),
-        vec![
+    let sheet = Sheet {
+        command: (notice.command)
+            .map(|words| (words.to_owned(), recovery::command(s, words, copy))),
+        buttons: vec![
             first,
-            ServiceButton::plain((CHECK_COMPUTER, DOCTOR_BUTTON, check_computer)),
+            whole::plain(p, CHECK_COMPUTER, DOCTOR_BUTTON, check_computer),
         ],
-    ))
+        first: Some(PRIMARY),
+        ..Sheet::new(tile(p, &icons::CIRCLE_ALERT), rules::TITLE, notice.line)
+    };
+    whole::draw(s, REFUSED, Some(sheet), Vec::new(), true)
 }
 
 fn check_again(s: &mut App, tx: &mut Tx) {
@@ -103,15 +90,10 @@ fn copy(s: &mut App, tx: &mut Tx) {
 }
 
 /// Opens the doctor as the command list does: its line about where it was
-/// called from has no words for this notice.
+/// called from has no words for this page.
 fn check_computer(s: &mut App, tx: &mut Tx) {
     if stands(s).is_some() {
-        s.open_doctor(
-            tx.window_key(),
-            CalledFrom::CommandList,
-            None,
-            Some(ReturnTo::Notice),
-        );
+        s.press_doctor(CalledFrom::CommandList, None, Some(ReturnTo::Notice), tx);
     }
 }
 
@@ -121,8 +103,8 @@ pub(crate) const RELEASED: &str = "CortexKit doesn't accept this copy of Alfonso
     than version 0.2.0, or it was changed after it was signed. Install Alfonso again with `ck \
     setup alfonso-desktop`.";
 
-/// The notice for a refusal with a command, for one without a message, and
-/// while a newer version waits; and Settings, which stays, beside it.
+/// The page for a refusal with a command, for one without a message, and while
+/// a newer version waits; and in place of Settings.
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("copy-refused", |s| refused(s, RELEASED)),

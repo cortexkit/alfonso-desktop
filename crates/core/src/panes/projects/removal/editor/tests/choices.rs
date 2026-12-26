@@ -473,8 +473,8 @@ fn computers_with_the_same_name_keep_apart() {
     assert_eq!(
         headings,
         [
-            "Shared records · Studio · This computer, Studio · bbbbbbbb",
-            "Studio · This computer",
+            "Shared records · Studio · aaaaaaaa · This computer, Studio · bbbbbbbb",
+            "Studio · aaaaaaaa · This computer",
             "Studio · bbbbbbbb",
             "Studio · cccccccc",
         ]

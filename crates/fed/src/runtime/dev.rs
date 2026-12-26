@@ -17,12 +17,14 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{
     FedStore, Secrets, device_key,
     key_store::{KeyItem, aside},
+    signing_keys::SigningKeys,
     store::RecoveryItem,
 };
 
 use super::{
-    CancelEnrollment, EnrollmentEnd, JoinInput, JoinPlatform, LeaveEnd, Link, ListedComputer,
-    PairedComputer, PairingTarget, PendingApproval, RuntimeError, RuntimeState, StoppedJoin,
+    AccountProxyFault, CancelEnrollment, EnrollmentEnd, JoinInput, JoinPlatform, LeaveEnd, Link,
+    ListedComputer, PairedComputer, PairingTarget, PendingApproval, RuntimeError, RuntimeState,
+    StoppedJoin,
 };
 
 mod activation;
@@ -41,6 +43,9 @@ pub(super) struct Runtime {
     store: Arc<FedStore>,
     custody: OnceLock<Custody>,
     marker: leave::Marker,
+    /// What a join checks the account's signing key with; none where it
+    /// doesn't check it.
+    keys: Option<Arc<SigningKeys>>,
     shared: Arc<Shared>,
     /// Held while a stopped join comes to its end. A new join waits for it,
     /// so that the two never have a request with the service at once.
@@ -66,8 +71,15 @@ struct Shared {
     deletion_notices: watch::Sender<u64>,
     /// Set while the service and this app share no version of their protocol.
     too_old: watch::Sender<Option<OlderSide>>,
+    /// Set while the proxy set on this computer keeps the account connection down.
+    proxy_fault: watch::Sender<Option<AccountProxyFault>>,
+    /// Set while an approved request waits because the account's signing key
+    /// wasn't proven.
+    key_unproven: watch::Sender<bool>,
     admission: Mutex<Admission>,
     cancel_ready: Notify,
+    /// Ends the pause before the next try at such a request.
+    collect_now: Notify,
 }
 
 #[derive(Default)]
@@ -114,6 +126,19 @@ impl Shared {
         set_too_old(&self.too_old, older);
     }
 
+    fn set_proxy_fault(&self, fault: Option<AccountProxyFault>) {
+        self.proxy_fault.send_if_modified(|held| {
+            let changed = *held != fault;
+            *held = fault;
+            changed
+        });
+    }
+
+    fn set_key_unproven(&self, unproven: bool) {
+        self.key_unproven
+            .send_if_modified(|held| std::mem::replace(held, unproven) != unproven);
+    }
+
     fn activate(
         &self,
         admission: &mut Admission,
@@ -127,6 +152,7 @@ impl Shared {
             // account's deletion says nothing about it.
             self.deleted.send_replace(false);
             self.set_too_old(None);
+            self.set_proxy_fault(None);
             Arc::new(activation::Activation::spawn(
                 control_url,
                 store,
@@ -137,6 +163,7 @@ impl Shared {
                     deleted: self.deleted.clone(),
                     notices: self.deletion_notices.clone(),
                     too_old: self.too_old.clone(),
+                    proxy_fault: self.proxy_fault.clone(),
                 },
             ))
         });
@@ -174,14 +201,19 @@ impl Shared {
 }
 
 impl Runtime {
-    pub(super) fn new(control_url: String, store: Arc<FedStore>) -> Self {
-        Self::open(control_url, store, leave::Marker::System, None)
+    pub(super) fn new(
+        control_url: String,
+        store: Arc<FedStore>,
+        keys: Option<Arc<SigningKeys>>,
+    ) -> Self {
+        Self::open(control_url, store, leave::Marker::System, None, keys)
     }
 
     #[cfg(test)]
     pub(super) fn with_custody(
         control_url: String,
         store: Arc<FedStore>,
+        keys: Option<Arc<SigningKeys>>,
         factory: impl FnOnce() -> crate::store::Result<crate::secrets::CustodyItems>,
     ) -> Self {
         let (marker, custody) = match Secrets::with_custody(store.clone(), factory) {
@@ -194,7 +226,7 @@ impl Runtime {
             ),
             Err(_) => (leave::Marker::Mock(None), None),
         };
-        Self::open(control_url, store, marker, custody)
+        Self::open(control_url, store, marker, custody, keys)
     }
 
     fn open(
@@ -202,10 +234,10 @@ impl Runtime {
         store: Arc<FedStore>,
         marker: leave::Marker,
         mut custody: Option<Custody>,
+        keys: Option<Arc<SigningKeys>>,
     ) -> Self {
-        crate::tls::install_provider();
         let boot = Saved::read(&store, &marker, &mut custody).settle(&store);
-        Self::boot(control_url, store, marker, custody, boot)
+        Self::boot(control_url, store, marker, custody, keys, boot)
     }
 
     fn boot(
@@ -213,6 +245,7 @@ impl Runtime {
         store: Arc<FedStore>,
         marker: leave::Marker,
         custody: Option<Custody>,
+        keys: Option<Arc<SigningKeys>>,
         boot: Boot,
     ) -> Self {
         let runtime = Self {
@@ -220,13 +253,17 @@ impl Runtime {
             store,
             custody: custody.map_or_else(OnceLock::new, OnceLock::from),
             marker,
+            keys,
             shared: Arc::new(Shared {
                 state: watch::Sender::new(boot.state()),
                 deleted: watch::Sender::new(false),
                 deletion_notices: watch::Sender::new(0),
                 too_old: watch::Sender::new(None),
+                proxy_fault: watch::Sender::new(None),
+                key_unproven: watch::Sender::new(false),
                 admission: Mutex::default(),
                 cancel_ready: Notify::new(),
+                collect_now: Notify::new(),
             }),
             stopping_join: tokio::sync::Mutex::default(),
             reopening: tokio::sync::Mutex::default(),
@@ -319,6 +356,20 @@ impl Runtime {
         self.shared.too_old.subscribe()
     }
 
+    pub(super) fn proxy_fault(&self) -> watch::Receiver<Option<AccountProxyFault>> {
+        self.shared.proxy_fault.subscribe()
+    }
+
+    pub(super) fn key_unproven(&self) -> watch::Receiver<bool> {
+        self.shared.key_unproven.subscribe()
+    }
+
+    pub(super) fn collect(&self) {
+        if *self.shared.key_unproven.borrow() {
+            self.shared.collect_now.notify_one();
+        }
+    }
+
     /// Read, or with `cancel` cancel, the account's waiting deletion with
     /// this desktop's device credential.
     pub(super) async fn device_deletion(
@@ -355,6 +406,7 @@ impl Runtime {
             }
             let (reply, result) = oneshot::channel();
             self.shared.publish(RuntimeState::Starting);
+            self.shared.set_key_unproven(false);
             admission.withdraw_uncertain = false;
             admission.stopped_start = false;
             admission.enrollment = Some(self.spawn(enrollment::Job::Start {
@@ -430,6 +482,7 @@ impl Runtime {
             self.store.clone(),
             custody.secrets.clone(),
             custody.device_key.clone(),
+            self.keys.clone(),
             self.shared.clone(),
             job,
         ))

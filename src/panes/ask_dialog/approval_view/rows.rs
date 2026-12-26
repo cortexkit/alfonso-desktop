@@ -5,6 +5,7 @@
 //! never answers, whether by pointer, key or a screen reader.
 
 use alfonso_core::fleet_secret_card::Action;
+use alfonso_core::fleet_secret_card::{Refusal, paired::ready::State};
 use alfonso_core::model::Ask;
 use alfonso_core::panes::approval_key::{CardFace, CardStage};
 use alfonso_core::panes::ask_dialog::answer::Armed;
@@ -12,7 +13,9 @@ use alfonso_core::panes::ask_dialog::approval::{self, sheet};
 use alfonso_core::wire::consent::Card;
 
 use super::{Opened, allow_withheld, allows_vault, must_retry};
-use crate::panes::ask_dialog::{Dialog, preview, send, settings_card, shown, vault_home};
+use crate::panes::ask_dialog::{
+    Dialog, lasting, preview, send, settings_card, shown, sight, vault_home,
+};
 use crate::state::{App, WindowId};
 
 /// The card's sheet for window `which`, before its rows are settled.
@@ -81,7 +84,17 @@ pub(super) fn settle(
 ) {
     let target = opened.paired_target.borrow();
     if target.is_none() && allow_withheld(s, &opened.id) {
-        drop_grants(foot);
+        if s.data
+            .approvals
+            .computer_of(&opened.id)
+            .is_some_and(|computer| {
+                s.data.approval_keys.routed(computer) && !s.data.approval_keys.known(computer)
+            })
+        {
+            quiet_grants(foot);
+        } else {
+            drop_grants(foot);
+        }
     }
     // Allow of a card with a temporary preview waits until its text is
     // shown whole in this window; Decline never waits for it.
@@ -150,6 +163,30 @@ pub(super) fn settle(
         Err(_) => true,
         Ok(_) => !paired_fleet && (!allows_vault(s, opened) || must_retry(s, opened)),
     };
+    let home_pending = opened.vault_home.settled().is_none();
+    let pending = match held {
+        Err(refusal @ (Refusal::Home | Refusal::Machine)) if fleet && !paired_fleet => {
+            // A Decline is held for the filing even before its machine is
+            // known. A late read cannot offer Allow in its place.
+            let held = s.data.approvals.cards.get(&opened.id).is_some_and(|card| {
+                alfonso_core::fleet_secret_card::local::AttemptKey::decline(
+                    card,
+                    vault_home::trusted_machine(s),
+                )
+                .is_some_and(|key| !attempts.shows_allow(&key))
+            });
+            !held && vault_home::fleet_read_pending(s, which, opened, refusal)
+        }
+        Err(Refusal::Machine) => vault_home::holder(s, &opened.id).is_none(),
+        Err(Refusal::Readiness) if paired_fleet => {
+            matches!(
+                send::paired_fleet_readiness(s, which, opened, s.model.now),
+                Ok(State::Unread)
+            ) || s.data.approval_keys.key_lookup_pending()
+        }
+        Ok(false) if !fleet => home_pending && !allows_vault(s, opened),
+        _ => false,
+    };
     // A paired fleet card's setup step stands in Allow's place, and only
     // where this window can act: it answers nothing, and a surface that
     // can't act shows no control it couldn't take.
@@ -161,7 +198,9 @@ pub(super) fn settle(
                 CardStage::NotSetUp | CardStage::SettingUp | CardStage::Typed
             )
         });
-    if drops {
+    if drops && pending && !fleet_setup && !must_retry(s, opened) {
+        quiet_grants(foot);
+    } else if drops {
         if !fleet_setup {
             drop_grants(foot);
         }
@@ -208,33 +247,32 @@ pub(super) fn settle(
     if let Some(there) = &*target {
         paired(opened, q, can_act, there.stage, &there.face, foot);
     }
-    lasting(opened, foot);
-}
-
-/// Puts what gets signed under each answer that gives a lasting permission,
-/// or why it can't be signed now, which keeps that answer off and leaves
-/// the others. While what the card's ticks sign is still being prepared, no
-/// answer that would sign it can be pressed.
-fn lasting(opened: &Opened, foot: &mut sheet::Foot<'_>) {
-    let Some(held) = opened.lasting.get() else {
-        return;
-    };
-    for row in rows_mut(foot).filter(|row| row.option.grant) {
-        let sending = matches!(row.state, sheet::ChoiceState::Sending);
-        if held.signs.waits() && !sending {
-            row.state = sheet::ChoiceState::Quiet;
-        }
-        let Some(answer) = row.option.id.as_deref().and_then(|id| held.answers.get(id)) else {
-            continue;
-        };
-        row.check = answer
-            .shows_check()
-            .then(alfonso_core::panes::computer_check::badge);
-        row.lasting = Some(answer.under());
-        if answer.blocked.is_some() && !sending {
-            row.state = sheet::ChoiceState::Quiet;
+    lasting::settle(s, opened, foot);
+    // An answer that allows something waits until the end of the card was in
+    // sight in this window, after every other reason it may wait for.
+    if opened.sight.waits() && !sets_up(opened) {
+        for row in rows_mut(foot).filter(|row| row.option.grant) {
+            if matches!(
+                row.state,
+                sheet::ChoiceState::Ready | sheet::ChoiceState::Readied
+            ) {
+                row.state = sheet::ChoiceState::Quiet;
+                row.unread = true;
+                opened.sight.waits_at(row.index);
+            }
         }
     }
+}
+
+/// Whether the card shows a step that sets this computer up in place of its
+/// grants. That step allows nothing, so it waits for no reading.
+fn sets_up(opened: &Opened) -> bool {
+    opened.paired_target.borrow().as_ref().is_some_and(|there| {
+        matches!(
+            there.stage,
+            CardStage::NotSetUp | CardStage::Typed | CardStage::SettingUp
+        )
+    })
 }
 
 /// The option that offers set-up while this computer isn't set up for the
@@ -328,7 +366,8 @@ fn paired(
                 };
             }
         }
-        CardStage::Checking | CardStage::Observer(_) | CardStage::Phone => drop_grants(foot),
+        CardStage::Checking => quiet_grants(foot),
+        CardStage::Observer(_) | CardStage::Phone => drop_grants(foot),
         CardStage::Waiting => {
             // The row pressed reads "Waiting for ‹check›…"; with one grant,
             // that grant's.
@@ -352,6 +391,14 @@ fn drop_grants(foot: &mut sheet::Foot<'_>) {
     foot.ordinary.retain(|row| !row.option.grant);
     if let Some(danger) = &mut foot.danger {
         danger.choices.retain(|row| !row.option.grant);
+    }
+}
+
+fn quiet_grants(foot: &mut sheet::Foot<'_>) {
+    for row in rows_mut(foot).filter(|row| row.option.grant) {
+        if !matches!(row.state, sheet::ChoiceState::Sending) {
+            row.state = sheet::ChoiceState::Quiet;
+        }
     }
 }
 
@@ -408,7 +455,7 @@ pub(super) fn keep_fleet_drawn(
     }
 }
 
-fn rows_mut<'f, 'a>(
+pub(in crate::panes::ask_dialog) fn rows_mut<'f, 'a>(
     foot: &'f mut sheet::Foot<'a>,
 ) -> impl Iterator<Item = &'f mut sheet::Choice<'a>> {
     foot.ordinary.iter_mut().chain(
@@ -432,6 +479,8 @@ pub(in crate::panes::ask_dialog) fn answerable(s: &App, which: WindowId, index: 
     let can_act = !gone && send::can_act(s, which);
     let mut sheet = sheet_for(s, which, opened, &q, card, gone, None, computer.as_deref());
     settle(s, which, opened, &q, can_act, &mut sheet.foot);
+    // Also before a frame laid the card out, which draws it as one that fits.
+    let unread = !sets_up(opened) && !sight::whole(s, which, opened);
     let foot = &sheet.foot;
     foot.ordinary
         .iter()
@@ -443,6 +492,7 @@ pub(in crate::panes::ask_dialog) fn answerable(s: &App, which: WindowId, index: 
         )
         .any(|row| {
             row.index == index
+                && !(unread && row.option.grant)
                 && matches!(
                     row.state,
                     sheet::ChoiceState::Ready | sheet::ChoiceState::Readied

@@ -1,7 +1,6 @@
 use super::{Operation, Reading, Request, refusal, shown_source::ShownSource, wire};
 use wire::{Apply, Failure, Persona, PersonaChoice, PersonaChoices, PersonaSource};
 
-pub const BROWSER_WIDTH: f32 = 740.;
 pub const SEARCH: &str = "Search personas";
 pub const FROM_CATALOG: &str = "From the catalog";
 pub const NO_CATALOG: &str = "The catalog has no personas yet.";

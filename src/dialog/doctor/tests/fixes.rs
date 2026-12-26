@@ -37,7 +37,7 @@ fn doctor_fix_scene_words_follow_the_stream() {
                 "Reset the fixture state.",
                 "Apply the fix",
                 "Cancel",
-                "This computer asks you to confirm.",
+                "This computer asks you to verify it\u{2019}s you.",
             ],
         ),
         (
@@ -51,7 +51,7 @@ fn doctor_fix_scene_words_follow_the_stream() {
         (
             "waiting",
             &[
-                "Waiting for you to confirm on this computer.",
+                "Waiting for you to verify it\u{2019}s you.",
                 "If you don't see the prompt, look for it behind this window.",
                 "Cancel",
             ],
@@ -138,7 +138,7 @@ fn doctor_fix_scene_words_follow_the_stream() {
             assert!(
                 rt.elements().iter().any(|el| {
                     el.key.as_deref() == Some(key.as_str())
-                        && el.label.as_deref() == Some("Fix it")
+                        && crate::screen_tests::offers(el, "Fix it")
                         && el.focusable
                         && !el.exiting
                 }),
@@ -171,7 +171,10 @@ fn doctor_fix_still_there_shows_the_newest_finding_and_retry_without_green() {
         let key = fix::offer_key(scenes::SAFE);
         assert!(rt.elements().iter().any(|el| {
             el.key.as_deref() == Some(key.as_str())
-                && el.label.as_deref() == Some("Fix it again")
+                && el
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Fix it again: vault: "))
                 && el.focusable
                 && !el.exiting
         }));
@@ -307,7 +310,7 @@ fn doctor_fix_safe_press_starts_once_and_a_second_press_does_nothing() {
     assert!(
         labels
             .iter()
-            .any(|label| label == "Fix it, disabled while a fix is running")
+            .any(|label| label.starts_with("Fix it, disabled while a fix is running: "))
     );
 }
 
@@ -428,7 +431,7 @@ fn a_doctor_fix_result_updates_only_the_dialog_and_returns_focus_to_the_card() {
         rt.update(|s, _| s.doctor_check.fix.advance(3, false));
         settle(rt, 2);
     });
-    assert!(words(&rt, "Waiting for you to confirm on this computer."));
+    assert!(words(&rt, "Waiting for you to verify it\u{2019}s you."));
     assert!(
         built.is_empty(),
         "a fix line rebuilt panes behind the doctor: {built:?}"

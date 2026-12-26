@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::notices::view_writer;
 
@@ -217,4 +217,31 @@ pub fn records(bytes: &[u8]) -> Result<Records, Failure> {
         loading_window_ms,
         starts,
     })
+}
+
+/// What the entry of a call holds of its records: the record, and the start
+/// record until there is one.
+pub type EntryRecords = (Record, Option<Value>);
+
+/// Reads the members that [`records`] reads of a call from the `content` of the
+/// call's entry in the chat's list. None when it has none of them.
+pub fn entry_records(content: &Map<String, Value>) -> Option<EntryRecords> {
+    let object = |member: &str| {
+        content
+            .get(member)
+            .filter(|value| value.is_object())
+            .cloned()
+    };
+    let detail = content.get("detail").and_then(Value::as_bool);
+    let record = Record {
+        record: object("record"),
+        completion: object("completion"),
+        detail: detail.unwrap_or(false),
+    };
+    let start = object("start").filter(|_| record.record.is_none());
+    let has_any = detail.is_some()
+        || start.is_some()
+        || record.record.is_some()
+        || record.completion.is_some();
+    has_any.then_some((record, start))
 }

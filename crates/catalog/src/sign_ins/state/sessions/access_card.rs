@@ -50,7 +50,8 @@ impl State {
     /// A press on the button of approval card `card`: signs in again to the
     /// saved sign-in the card names, for exactly the permissions it lists,
     /// with its address where it gives one. `name` is the service's. Any open
-    /// sign-in keeps its place and the press starts nothing.
+    /// sign-in keeps its place and the press starts nothing; one that failed
+    /// gives way.
     pub fn start_for_card(
         &mut self,
         card: &str,
@@ -58,7 +59,7 @@ impl State {
         sign_in: &SignIn,
         input: Input<'_>,
     ) -> Option<Effect> {
-        if self.panel().is_some() {
+        if self.sign_in_open() {
             return None;
         }
         self.start(
@@ -93,7 +94,7 @@ impl State {
         self.current(self.generation)
             && !self.unrecognised()
             && !self.flow_key_busy()
-            && self.panel().is_none()
+            && !self.sign_in_open()
     }
 
     /// How a card's sign-in ended since the last call, with the card's id.

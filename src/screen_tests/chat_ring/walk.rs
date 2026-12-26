@@ -79,6 +79,7 @@ fn all_kinds() -> Vec<Item> {
             id: "ring-files".into(),
             text: "The notes and their picture".into(),
             quote: None,
+            changed_by: Vec::new(),
             about: Some(items::About {
                 label: "About the notes".into(),
                 asked: true,
@@ -236,10 +237,8 @@ fn fixture(level: Level) -> (Runtime<App>, String) {
     rt.update(|s, _| {
         s.show_alone(agent.clone());
         let session = crate::chat::scenes::running_turn(s, &agent);
-        s.data.transcripts.apply_test(
-            &session,
-            transcript::Update::Page(recorded_page("active", "busy")),
-        );
+        s.data
+            .hold_chat_page(&session, &recorded_page("active", "busy"));
         let now = crate::gate::now(s);
         *s.windows.first_mut().gate = Gate::settled(now);
         s.documents.outside = Some(Vec::new());
@@ -248,8 +247,26 @@ fn fixture(level: Level) -> (Runtime<App>, String) {
         sent.id = PENDING.into();
         sent.agent = agent.clone();
         (sent.harness, sent.session) = session;
+        let nowhere = alfonso_core::wire::outbox::Computers {
+            moved_to: None,
+            serving: None,
+        };
+        let unconfirmed = crate::chat::live::outgoing(
+            &sent,
+            (None, None),
+            "Cedar",
+            nowhere,
+            false,
+            s.clock.now(),
+            &s.clock,
+        );
         s.data.outbox.sent.push(sent);
-        s.put_chat(&agent, Chat::new(all_kinds(), true, "1 m".into(), level));
+        // One item of every kind there is, which no chat of a Fonso has together.
+        // They are drawn and walked by the same code as a list's rows.
+        s.draws_samples = true;
+        let mut items = all_kinds();
+        items.push(unconfirmed);
+        s.put_chat(&agent, Chat::new(items, true, "1 m".into(), level));
         s.chat_pick(crate::state::FIRST, &agent, level);
         if level == Level::Activity {
             s.chat_toggle_stretch(crate::state::FIRST, PANE, &agent, "run:c1");

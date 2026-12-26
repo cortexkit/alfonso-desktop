@@ -7,17 +7,14 @@
 use std::time::Instant;
 
 use alfonso_core::wire::model_names::{KEEP_FOR, ModelName, Names};
-use alfonso_core::wire::transcript::{Readable, Update, page};
 use rune::Runtime;
 
 use super::pane_cells::{after_change, assert_kept};
 use super::{rect_of, settle, window_of};
 use crate::chat::levels::Level;
 use crate::chat::scenes::{self, Fallback};
+use crate::chat::served::{self, Served};
 use crate::state::App;
-
-const PAGE: &[u8] =
-    include_bytes!("../../fixtures/phone-reader-fallback-reason-v2/01-newest-page.json");
 
 /// The recorded replies' notes, with each model by its stored id.
 const BY_ID: [&str; 4] = [
@@ -61,35 +58,19 @@ fn chat_window(size: (f32, f32)) -> (Runtime<App>, String) {
     let shown = agent.clone();
     rt.update(move |s, _| {
         let key = ("broca".to_string(), "ses_fallback".to_string());
-        let row = serde_json::from_value(serde_json::json!({
-            "agentId": shown, "activity": "idle",
-            "residence": {"harness": key.0, "session": key.1, "state": "active"}
-        }))
-        .unwrap();
-        s.data.residences.rows.insert(shown.clone(), row);
         s.show_alone(shown.clone());
         s.chats.remove(&shown);
         // A test clock has the window's poll make the chats in sight from
         // what the data layer holds, as a connected window's poll does.
         s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(s.model.now)));
-        let chats = &mut s.data.transcripts;
-        chats.apply_test(&key, Update::Readable(Readable::Ready));
-        chats.apply_test(&key, Update::Page(page(PAGE).unwrap()));
-        // The model recording predates turnSaid. The reader can report
-        // which turns ended in plain answers without repeating the rows.
-        for n in 1..=4 {
-            let report = chats
-                .of(&key)
-                .unwrap()
-                .speech_report_for_test(&format!("m-reply-{n}"), false);
-            chats.apply_test(&key, report);
-        }
-        let now = Instant::now();
-        while let Some(asked) = chats.begin_wakes(&key, now) {
-            chats.apply_wakes(&key, &asked, Ok(Default::default()), now);
-        }
+        Served::new(s, &shown, &key, &scenes::fallback_page());
     });
     (rt, agent)
+}
+
+/// The key of the note under the `n`th reply.
+fn note_of(n: usize) -> String {
+    format!("line-{}:fallback", served::text(&format!("m-reply-{n}"), 0))
 }
 
 /// Whether some element `rt` draws has exactly the words `words`.
@@ -149,7 +130,7 @@ fn each_reply_another_model_wrote_has_its_note_at_every_level() {
         );
         for n in 1..=4 {
             assert!(
-                rect_of(&rt, &format!("line-m-reply-{n}:fallback")).is_some(),
+                rect_of(&rt, &note_of(n)).is_some(),
                 "{level:?}: the note of reply {n}"
             );
         }
@@ -174,7 +155,7 @@ fn visible_notes_request_both_recorded_models_once_without_guessing_a_provider()
         );
     }
     // The pane can still own the transcript after its notes scroll away.
-    rt.state.edit_chat_reader(FIRST, 2, &agent, |reader| {
+    rt.state.edit_chat_reader(FIRST, 2, &agent, |reader, _| {
         assert!(reader.saw(0..0));
     });
     let hidden = wanted(&rt.state, FIRST);
@@ -252,8 +233,8 @@ fn a_note_stands_whole_under_its_reply_at_980_and_1280() {
             let mut rt = window_of(size);
             rt.update(move |s, _| scenes::model_fallback(s, scene));
             settle(&mut rt, 6);
-            let (line, words) = note(&rt, "line-m-reply-4:fallback");
-            let (above, _) = note(&rt, "line-m-reply-3:fallback");
+            let (line, words) = note(&rt, &note_of(4));
+            let (above, _) = note(&rt, &note_of(3));
             let reply = words_at(&rt, "Reply 4.");
             let at = format!("{size:?}, {}", words.text.as_deref().unwrap_or(""));
             assert!(

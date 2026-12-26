@@ -249,12 +249,27 @@ impl AvatarPicker {
         &self,
         prompt: Option<&crate::wire::settings::lifecycle::OperatorPrompt>,
     ) -> Option<std::borrow::Cow<'static, str>> {
-        if let Some(Failure::Refused(code)) = &self.failure
+        if let Some(code) = self.failure.as_ref().and_then(Failure::presence_code)
             && let Some(words) = crate::wire::projects::presence_refusal(code, prompt)
         {
             return Some(words);
         }
         self.note().map(Into::into)
+    }
+
+    /// Whether the last avatar change was refused because this computer
+    /// couldn't ask the person (`CannotAsk` from `operator_presence_unavailable`).
+    pub fn cannot_ask(&self) -> bool {
+        self.failure.as_ref().is_some_and(Failure::cannot_ask)
+    }
+
+    /// Drops that cannot-ask refusal once the service can ask again.
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.cannot_ask() {
+            return false;
+        }
+        self.failure = None;
+        true
     }
 }
 

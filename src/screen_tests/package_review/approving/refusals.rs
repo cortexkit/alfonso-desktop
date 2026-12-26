@@ -45,12 +45,12 @@ fn each_refused_approval_shows_its_own_words_and_sends_nothing_again() {
         (
             "declined",
             || refused("operator_declined", json!({})),
-            "Approval wasn\u{2019}t confirmed on Studio.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete on Studio.",
         ),
         (
             "no one to confirm",
             || refused("operator_presence_unavailable", json!({})),
-            "Studio couldn\u{2019}t show the confirmation.",
+            "Studio couldn\u{2019}t ask you to verify it\u{2019}s you.",
         ),
         (
             "invalid",

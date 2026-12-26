@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use alfonso_chat::list::sample::Sample;
+use alfonso_chat::list::shared::{Answer, View};
 use alfonso_core::wire::conn::{
     CancelWrite, Conn, PairedError, PairedFailure, PairedFuture, PairedLink, PairedStream,
 };
@@ -60,7 +62,7 @@ pub(crate) fn row(owner: &str, name: &str, id: &str) -> Value {
 /// (named `name`) as row `id`.
 pub(crate) fn row_of(sample: &str, owner: &str, name: &str, id: &str) -> Value {
     let mut row =
-        recording("quick-sessions-v1.3", &format!("{sample}.json"))["reply"]["result"]["session"]
+        recording("quick-sessions-v1.4", &format!("{sample}.json"))["reply"]["result"]["session"]
             .clone();
     rehome_row(&mut row, owner, name, id);
     row
@@ -71,6 +73,22 @@ fn rehome_row(row: &mut Value, owner: &str, name: &str, id: &str) {
     row["computer"]["id"] = json!(owner);
     row["computer"]["name"] = json!(name);
     row["id"] = json!(id);
+    // The tests give each session the title and the run they are about. Until
+    // they do it has neither, like one whose computer hasn't said yet.
+    let row = row.as_object_mut().expect("a recorded session row");
+    for member in ["title", "activity", "last_activity_at_ms"] {
+        row.remove(member);
+    }
+}
+
+/// The answer `reply` about personas as a computer gives it that neither opens
+/// a session without a project nor changes the model of one. A test about
+/// either has the computer say so (`described`).
+fn of_an_older_computer(mut reply: Value) -> Value {
+    let result = reply["result"].as_object_mut().expect("a persona read");
+    result.remove("without_project");
+    result.remove("set_model");
+    reply
 }
 
 /// A list page holding `rows`, continued at `cursor` if there is one.
@@ -82,9 +100,10 @@ pub(crate) fn page(rows: &[Value], cursor: Option<&str>) -> Value {
     json!({ "result": result })
 }
 
-/// The recorded persona read: the starter choices.
+/// The recorded persona read: the starter choices, without what the computer
+/// says of its sessions ([`of_an_older_computer`]).
 pub(crate) fn personas_reply() -> Value {
-    recording("session-personas-v1", "read-default.json")["reply"].clone()
+    personas_of("read-default")
 }
 
 /// What a link was asked and how it answers, shared by both stand-ins.
@@ -107,6 +126,8 @@ pub(crate) struct Script {
     /// harness after the method.
     standing: Mutex<BTreeMap<String, Value>>,
     replay: Mutex<Replay>,
+    /// The chat whose list was queued last, for what its watch says next.
+    list: Mutex<Option<Sample>>,
 }
 
 /// What a form reads of a computer beside its personas.
@@ -169,9 +190,10 @@ pub(crate) fn routing_catalog() -> Value {
     }]})
 }
 
-/// The recorded persona read `sample`.
+/// The recorded persona read `sample`, as [`personas_reply`] gives it.
 pub(crate) fn personas_of(sample: &str) -> Value {
-    recording("session-personas-v1", &format!("{sample}.json"))["reply"].clone()
+    let read = recording("session-personas-v1.3", &format!("{sample}.json"));
+    of_an_older_computer(read["reply"].clone())
 }
 
 impl Script {
@@ -338,6 +360,30 @@ impl Script {
         self.replay.lock().unwrap().queue_made_watch(watch, frames);
     }
 
+    /// The next watch of a chat's list opens with all of the chat that `page` has,
+    /// and tells later what [`Recorder::tells`] says.
+    pub(crate) fn queue_list(&self, page: &Value) {
+        let list = Sample::of_page(page);
+        self.queue_made_watch("session.chat_watch", vec![json!(list.opening())]);
+        *self.list.lock().unwrap() = Some(list);
+    }
+
+    /// The next read of that list brings what `page` has, which stands above all
+    /// that it told.
+    pub(crate) fn queue_above(&self, page: &Value) {
+        let mut list = self.list.lock().unwrap();
+        let answer = list.as_mut().expect("a list was queued").reads_above(page);
+        self.queue_made("session.chat_read", json!({"result": answer}));
+    }
+
+    /// The next watch of that list goes on from what it told so far.
+    pub(crate) fn queue_list_again(&self) {
+        let list = self.list.lock().unwrap();
+        let stands = list.as_ref().expect("a list was queued").opening();
+        let nothing_new = Answer::told(&stands.log, View::Full, stands.as_of, stands.as_of);
+        self.queue_made_watch("session.chat_watch", vec![json!(nothing_new)]);
+    }
+
     /// Queue the refusal `body` (its `code`, `message` and `detail`) of the
     /// next request `name` ([`asked`]).
     pub(crate) fn queue_refused(&self, name: &str, body: Value) {
@@ -348,11 +394,6 @@ impl Script {
     /// what `answer` makes of its params.
     pub(crate) fn serve(&self, name: &str, answer: impl Fn(&Value) -> Value + Send + 'static) {
         self.replay.lock().unwrap().serve(name, Box::new(answer));
-    }
-
-    /// Queue one subscription's frames, leaving the stream open after them.
-    pub(crate) fn queue_watch(&self, archive: Archive, samples: &[&str]) -> Value {
-        self.replay.lock().unwrap().queue_watch(archive, samples)
     }
 
     fn response(&self, method: &str, params: &Value) -> Option<Reply> {
@@ -522,6 +563,14 @@ impl Recorder {
     /// Send `notice` on the newest session watch.
     pub(crate) fn notice(&self, notice: &Value) {
         self.frame("session.watch", notice);
+    }
+
+    /// The watch of the chat queued last ([`Script::queue_list`]) tells what `say`
+    /// does to it.
+    #[track_caller]
+    pub(crate) fn tells(&self, say: impl FnOnce(&mut Sample) -> Answer) {
+        let answer = say(self.script.list.lock().unwrap().as_mut().expect("a list"));
+        self.frame("session.chat_watch", &json!(answer));
     }
 
     /// Send `frame` on the newest watch opened with `watch`.

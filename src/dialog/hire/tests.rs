@@ -45,8 +45,19 @@ pub(super) fn shown_avatar(s: &App) -> NewAvatar {
 /// the form shows, which the form draws for every hire, and which the
 /// samples recorded before avatars don't name.
 pub(super) fn sent_with_shown_avatar(rt: &Runtime<App>, name: &str) -> Value {
-    let mut params = sample(name)["request"]["params"].clone();
+    let mut params = sent_for(&sample(name));
     params["avatar"] = shown_avatar(&rt.state).wire();
+    params
+}
+
+/// What the form sends for the hire of `case`. A sample gives a persona from
+/// the Catalog by its id, and the form names its package, as the sample
+/// `hire-paired-desktop` does.
+pub(super) fn sent_for(case: &Value) -> Value {
+    let mut params = case["request"]["params"].clone();
+    if let Some(package) = params["persona"].as_str().filter(|id| id.starts_with('@')) {
+        params["persona"] = json!({ "package": package });
+    }
     params
 }
 
@@ -82,7 +93,11 @@ fn replies(
         }}),
         Op::CoreAgentHire => sample(hires[count.min(hires.len() - 1)])["reply"].clone(),
         // The Made of row's read of the persona picked.
-        Op::CoreAgentConfiguration => configuration_sample("persona_defaults")["reply"].clone(),
+        Op::CoreAgentConfiguration => {
+            let mut reply = configuration_sample("persona_defaults")["reply"].clone();
+            reply["result"]["persona"]["id"] = params["personaId"].clone();
+            reply
+        }
         Op::CoreAskAnswer => match answers[count.min(answers.len() - 1)] {
             "refused" => {
                 let refusal = sample("ask-approve-with-reply-refused")["reply"].clone();
@@ -185,7 +200,7 @@ pub(super) fn form_ready(s: &App) -> bool {
 }
 
 /// The supervised hire the samples make: into project-reef, under its head.
-fn reef() -> Place {
+pub(super) fn reef() -> Place {
     Place::project(
         "project-reef",
         "reef",
@@ -352,10 +367,7 @@ fn a_classic_avatar_is_sent_as_the_sample_has_it() {
     let case = sample("hire-avatar-classic");
     fill_avatar_sample(&mut rt, &case, || "avatar-classic".into());
     press(&mut rt, HIRE);
-    assert_eq!(
-        sent(&calls, Op::CoreAgentHire),
-        [case["request"]["params"].clone()]
-    );
+    assert_eq!(sent(&calls, Op::CoreAgentHire), [sent_for(&case)]);
     until(&mut rt, "the hire started", |s| {
         matches!(
             opened(s, crate::state::FIRST).map(|opened| &opened.page),
@@ -381,10 +393,7 @@ fn a_refused_avatar_brings_the_form_back_with_its_refusal_line() {
     case["request"]["params"]["avatar"]["genome"] = json!("00");
     fill_avatar_sample(&mut rt, &case, || "hire-avatar-wrong-length".into());
     press(&mut rt, HIRE);
-    assert_eq!(
-        sent(&calls, Op::CoreAgentHire),
-        [case["request"]["params"].clone()]
-    );
+    assert_eq!(sent(&calls, Op::CoreAgentHire), [sent_for(&case)]);
     until(&mut rt, "the form is back with the refusal", |s| {
         opened(s, crate::state::FIRST).is_some_and(|opened| {
             matches!(opened.page, Page::Form) && opened.form.refused().is_some()
@@ -887,7 +896,7 @@ fn hire_enabled(rt: &Runtime<App>) -> bool {
         .is_some_and(|e| e.focusable)
 }
 
-fn shown_text(rt: &Runtime<App>, words: &str) -> bool {
+pub(super) fn shown_text(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements()
         .into_iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some(words))
@@ -904,11 +913,16 @@ fn a_workspace_heads_form_starts_unnamed_and_its_persona_can_change() {
         s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
             if op == Op::CoreAgentPersonaChoices {
                 captured.borrow_mut().push((op, params));
-                let record: Value = serde_json::from_str(include_str!(
-                    "../../../fixtures/agent-persona-v1/choices-without-agent.json"
-                ))
-                .unwrap();
-                return Ok(record["reply"].to_string().into_bytes());
+                // The recorded list has one persona, and the test needs two.
+                let mut reply = sample("persona-choices-before-hire")["reply"].clone();
+                let choices = reply["result"]["choices"].as_array_mut().unwrap();
+                let mut other = choices[0].clone();
+                other["id"] = json!("@example/persona");
+                other["source"]["package"] = json!("@example/persona");
+                other["title"] = json!("Example");
+                other["default"] = json!(false);
+                choices.push(other);
+                return Ok(reply.to_string().into_bytes());
             }
             replies(&captured, &["hire-workspace-head"], &["ok"], op, params)
         }));
@@ -936,7 +950,10 @@ fn a_workspace_heads_form_starts_unnamed_and_its_persona_can_change() {
     key(&mut rt, rune::Key::Up);
     key(&mut rt, rune::Key::Escape);
     let form = &opened(&rt.state, crate::state::FIRST).unwrap().form;
-    assert_eq!(form.persona().unwrap().persona.id, "swe-head");
+    assert_eq!(
+        form.persona().unwrap().persona.id,
+        "@cortexkit/persona-swe-head"
+    );
 
     rt.update(|_, tx| tx.focus(NAME, true));
     settle(&mut rt, 2);
@@ -1065,7 +1082,7 @@ fn choosing_model(rt: &Runtime<App>) -> bool {
 }
 
 /// The key of the element that holds the keyboard.
-fn focused(rt: &Runtime<App>) -> Option<String> {
+pub(super) fn focused(rt: &Runtime<App>) -> Option<String> {
     rt.elements()
         .into_iter()
         .find(|e| e.focused && !e.exiting)?

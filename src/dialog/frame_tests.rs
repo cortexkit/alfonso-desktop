@@ -222,6 +222,7 @@ fn every_framed_dialog_has_one_close_in_its_head_and_escape_last_in_its_foot() {
         "call-aft-long",
         "room-dialog-long",
         "conversation-long",
+        "call-card-page-long",
         "wdlg-long",
         "run-chart-long",
         "words-long",
@@ -469,6 +470,7 @@ fn a_press_on_the_bare_head_or_foot_of_a_reading_leaves_it_open() {
         "document-find-ask",
         "room-dialog-long",
         "conversation-long",
+        "call-card-page-long",
         "words-long",
         "wdlg-long",
         "run-chart-long",
@@ -533,6 +535,7 @@ fn open_scene(name: &str, size: (f32, f32)) -> Runtime<App> {
                     | ("call-aft-long", Some(Dialog::Call(_)))
                     | ("room-dialog-long", Some(Dialog::Room(_)))
                     | ("conversation-long", Some(Dialog::Conversation(_)))
+                    | ("call-card-page-long", Some(Dialog::CallWords(_)))
                     | ("wdlg-long", Some(Dialog::Work(_)))
                     | ("run-chart-long", Some(Dialog::RunChart(_)))
                     | ("words-long", Some(Dialog::Words(_)))

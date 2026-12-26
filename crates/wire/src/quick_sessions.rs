@@ -15,12 +15,14 @@ mod personas;
 
 pub use first_message::{
     CheckBlock, DeleteBlock, DeleteOutcome, DeletePress, DeleteState, DeleteTicket, FolderSnapshot,
-    ModelRead, ModelSnapshot, OpenBlock, OpenDraft, OpenDraftId, OpenPicks, OpenPlace, OpenPress,
-    OpenSnapshots, OpenState, OpenTicket, VersionNotice,
+    ModelBlock, ModelRead, ModelSnapshot, ModelState, ModelTicket, OpenBlock, OpenDraft,
+    OpenDraftId, OpenPicks, OpenPlace, OpenPress, OpenSnapshots, OpenState, OpenTicket,
+    VersionNotice,
 };
 pub use list::{
     ConsumerId, ListDemand, ListFault, ListPurpose, PageReport, PageTicket, RailLabel, RailRow,
-    RejectedRow, RowRejection, ScopeStatus, Sessions, SubscribeDemand, WatchId,
+    RejectedRow, RowRejection, ScopeStatus, Sessions, SubscribeDemand, WatchId, activity_order_key,
+    held_order,
 };
 pub use personas::{
     AppliedChoices, ChangeToken, ChoiceCandidate, ChoiceSlot, DraftChoice, DraftId, ItemProblem,

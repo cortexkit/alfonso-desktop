@@ -32,8 +32,6 @@ const PENDING: &str = "Reading the output.";
 const FAILED: &str = "The output can't be read now.";
 /// A line of what the read answered.
 const OUTPUT: &str = "test a ... ok";
-/// A notice naming the call.
-const NAMED: &[u8] = br#"{"callKeys":["ck_tests"]}"#;
 
 fn set(name: &str) -> Vec<u8> {
     fixture("phone-reader-view-read-v2", name)
@@ -50,9 +48,7 @@ fn ready() -> Result<Vec<u8>, CallError> {
 /// The chat's two calls, `m2` and `m4`, under a tool with no view of the
 /// app's own.
 fn view_read_messages() -> [Message; 2] {
-    let page = transcript::page(&set("01-page")).unwrap();
-    let mut calls = page
-        .messages
+    let mut calls = transcript::page_messages(&set("01-page"))
         .into_iter()
         .filter(|message| ["m2", "m4"].contains(&message.message_id.as_str()))
         .map(|mut message| {
@@ -110,14 +106,18 @@ fn read_page() -> (Read, Vec<u8>, Vec<u8>) {
     )
 }
 
-/// A settled record of `call`, naming its task.
-fn records_of(call: &str) -> Vec<u8> {
-    serde_json::to_vec(
-        &json!({"result": {"calls": {call: {"detail": false, "record": {
+/// A settled record of a call, naming its task, and that there is a detail.
+fn settled() -> Value {
+    json!({"detail": true, "record": {
         "durationMs": 1000, "exitCode": 0, "outcome": "success", "taskId": "bg_7f3a",
-    }}}, "loadingWindowMs": 5000}}),
-    )
-    .unwrap()
+    }})
+}
+
+/// Something new is recorded of `call`. No two of these are the same.
+fn changes(rt: &mut Runtime<App>, key: &ChatKey, call: &str) {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    change(rt, key, call, json!({"completion": {"number": number}}));
 }
 
 /// A final detail.
@@ -139,9 +139,6 @@ fn serve_call(rt: &Runtime<App>, key: &ChatKey, message: &Message, call: &str) {
                 let reply = match read {
                     Read::Views(..) => views.clone(),
                     Read::Template(_) if *read == template => page.clone(),
-                    Read::Records(chat, calls) if chat == key && *calls == [call] => {
-                        records_of(call)
-                    }
                     Read::Detail(chat, asked) if chat == key && asked == call => DETAIL.to_vec(),
                     _ => continue,
                 };
@@ -214,27 +211,31 @@ fn asked_until(rt: &mut Runtime<App>, key: &ChatKey, count: usize) {
 
 fn open(rt: &mut Runtime<App>, key: &ChatKey, message: &str) {
     let (chat, id) = (key.clone(), call_id(message));
-    rt.update(move |s, tx| assert!(crate::dialog::call::reopen(s, &chat, &id, tx)));
+    rt.update(move |s, tx| assert!(crate::dialog::call::reopen_stored(s, &chat, &id, tx)));
 }
 
 fn held(rt: &mut Runtime<App>) -> ChatKey {
     let mut key = None;
-    rt.update(|s, _| key = Some(hold_messages(s, view_read_messages())));
+    rt.update(|s, _| {
+        let held = hold_messages(s, view_read_messages());
+        for call in [TESTS, BUILD] {
+            s.data.record_call(&held, call, settled());
+        }
+        key = Some(held);
+    });
     let key = key.unwrap();
     settle(rt, 2);
     key
 }
 
 /// One window with `m2`'s call open on its View: its page drawn, waiting
-/// on its named read, which is asked and not answered, and the chat's
-/// watch open for it.
+/// on its named read, which is asked and not answered.
 fn opened_page() -> (Runtime<App>, ChatKey) {
     let mut rt = crate::screen_tests::window_of((1180., 800.));
     let key = held(&mut rt);
     open(&mut rt, &key, "m2");
     asked_until(&mut rt, &key, 1);
     assert!(shows(&rt, PENDING));
-    reached(&mut rt, "the chat's watch", |rt| watching(rt, &key));
     (rt, key)
 }
 
@@ -253,25 +254,16 @@ fn a_page_asks_its_named_read_once_and_draws_each_answer_in_place() {
     });
     quiet(&mut rt, &key, 6);
     assert_eq!(named_count(&rt), 1);
-    // The record and the final detail are held: the read alone keeps the
-    // watch, and only a notice naming the call asks it again. A catch-up,
-    // another call's notice and live output ask nothing.
-    assert!(watching(&rt, &key));
-    for frame in [
-        &br#"{"callKeys":[]}"#[..],
-        br#"{"callKeys":["ck_build"]}"#,
-        br#"{"callKey":"ck_tests","liveSeq":3}"#,
-    ] {
-        hear(&mut rt, &key, None, frame);
-    }
+    // Only a change of the call itself asks it again, not one of another call.
+    changes(&mut rt, &key, BUILD);
     quiet(&mut rt, &key, 6);
     assert_eq!(named_count(&rt), 1);
-    hear(&mut rt, &key, None, NAMED);
+    changes(&mut rt, &key, TESTS);
     asked_until(&mut rt, &key, 2);
     assert!(shows(&rt, OUTPUT), "the page keeps its answer meanwhile");
     // Two more while it is on its way ask for one read after it.
-    hear(&mut rt, &key, None, NAMED);
-    hear(&mut rt, &key, None, NAMED);
+    changes(&mut rt, &key, TESTS);
+    changes(&mut rt, &key, TESTS);
     quiet(&mut rt, &key, 6);
     assert_eq!(named_count(&rt), 2);
     // A provider that answered null is ready with nothing, not waiting.
@@ -294,15 +286,14 @@ fn a_page_asks_its_named_read_once_and_draws_each_answer_in_place() {
 }
 
 #[test]
-fn missing_ids_wait_for_a_notice_and_a_read_not_ready_is_asked_again_when_due() {
+fn missing_ids_wait_for_a_change_and_a_read_not_ready_is_asked_again_when_due() {
     let (mut rt, key) = opened_page();
     assert!(reply(&rt, Err(refusal("05-ids-absent"))));
     reached(&mut rt, "the read failed", |rt| shows(rt, FAILED));
     named_reads::pass(Duration::from_secs(60));
     quiet(&mut rt, &key, 6);
-    assert_eq!(named_count(&rt), 1, "with no ids only a notice asks again");
-    assert!(watching(&rt, &key));
-    hear(&mut rt, &key, None, NAMED);
+    assert_eq!(named_count(&rt), 1, "with no ids only a change asks again");
+    changes(&mut rt, &key, TESTS);
     asked_until(&mut rt, &key, 2);
     assert!(reply(&rt, Err(refusal("07-provider-unavailable"))));
     reached(&mut rt, "the read waiting again", |rt| {
@@ -314,26 +305,26 @@ fn missing_ids_wait_for_a_notice_and_a_read_not_ready_is_asked_again_when_due() 
     asked_until(&mut rt, &key, 3);
     assert!(reply(&rt, ready()));
     reached(&mut rt, "the output", |rt| shows(rt, OUTPUT));
-    // A refusal after an answer is final: the page says so, nothing asks
-    // again, and the watch goes.
-    hear(&mut rt, &key, None, NAMED);
+    // A refusal after an answer is final: the page says so, and nothing asks
+    // again.
+    changes(&mut rt, &key, TESTS);
     asked_until(&mut rt, &key, 4);
     assert!(reply(&rt, Err(refusal("08-provider-refused"))));
     reached(&mut rt, "the refusal", |rt| {
-        shows(rt, FAILED) && !shows(rt, OUTPUT) && !watching(rt, &key)
+        shows(rt, FAILED) && !shows(rt, OUTPUT)
     });
+    changes(&mut rt, &key, TESTS);
     named_reads::pass(Duration::from_secs(60));
     quiet(&mut rt, &key, 6);
     assert_eq!(named_count(&rt), 4);
 }
 
 #[test]
-fn a_refusal_of_the_first_read_is_final_and_lets_the_watch_go() {
+fn a_refusal_of_the_first_read_is_final() {
     let (mut rt, key) = opened_page();
     assert!(reply(&rt, Err(refusal("08-provider-refused"))));
-    reached(&mut rt, "the refusal", |rt| {
-        shows(rt, FAILED) && !watching(rt, &key)
-    });
+    reached(&mut rt, "the refusal", |rt| shows(rt, FAILED));
+    changes(&mut rt, &key, TESTS);
     named_reads::pass(Duration::from_secs(60));
     quiet(&mut rt, &key, 6);
     assert_eq!(named_count(&rt), 1);
@@ -355,8 +346,7 @@ fn leaving_the_view_ends_its_visit_and_a_reply_sent_for_it_lands_nowhere() {
     reached(&mut rt, "the output", |rt| shows(rt, OUTPUT));
 
     // A dialog over the call ends the visit, with the read on its way.
-    reached(&mut rt, "the chat's watch", |rt| watching(rt, &key));
-    hear(&mut rt, &key, None, NAMED);
+    changes(&mut rt, &key, TESTS);
     asked_until(&mut rt, &key, 3);
     rt.update(|s, tx| {
         let question = crate::dialog::Confirmation {
@@ -385,8 +375,7 @@ fn leaving_the_view_ends_its_visit_and_a_reply_sent_for_it_lands_nowhere() {
     reached(&mut rt, "the output", |rt| shows(rt, OUTPUT));
 
     // Closed with a read on its way, and opened again.
-    reached(&mut rt, "the chat's watch", |rt| watching(rt, &key));
-    hear(&mut rt, &key, None, NAMED);
+    changes(&mut rt, &key, TESTS);
     asked_until(&mut rt, &key, 5);
     close(&mut rt);
     assert!(!reply(&rt, ready()), "a read landed after the call closed");
@@ -468,7 +457,7 @@ fn two_windows_read_for_their_own_page_and_a_hidden_one_reads_nothing() {
     // The second window opens the call first, so its read is asked first.
     let (chat, id) = (key.clone(), call_id("m2"));
     in_window(&mut rt, &b, move |s, tx| {
-        assert!(crate::dialog::call::reopen(s, &chat, &id, tx));
+        assert!(crate::dialog::call::reopen_stored(s, &chat, &id, tx));
     });
     until(&mut rt, "the second window's read", &|rt| {
         named_count(rt) == 1
@@ -497,10 +486,9 @@ fn two_windows_read_for_their_own_page_and_a_hidden_one_reads_nothing() {
     }
     assert!(in_b(&mut rt, FAILED) && shows(&rt, OUTPUT) && !shows(&rt, FAILED));
 
-    // One notice: the first window reads again, and the second, whose
+    // One change: the first window reads again, and the second, whose
     // read was refused, does not.
-    until(&mut rt, "the chat's watch", &|rt| watching(rt, &key));
-    hear(&mut rt, &key, None, NAMED);
+    changes(&mut rt, &key, TESTS);
     until(&mut rt, "the first window's read again", &|rt| {
         named_count(rt) == 3
     });
@@ -515,7 +503,7 @@ fn two_windows_read_for_their_own_page_and_a_hidden_one_reads_nothing() {
     let (chat, id) = (key.clone(), call_id("m2"));
     in_window(&mut rt, &b, move |s, tx| {
         s.close_dialog(tx.window_key());
-        assert!(crate::dialog::call::reopen(s, &chat, &id, tx));
+        assert!(crate::dialog::call::reopen_stored(s, &chat, &id, tx));
     });
     until(&mut rt, "the second window's new read", &|rt| {
         named_count(rt) == 4
@@ -540,7 +528,7 @@ fn two_windows_read_for_their_own_page_and_a_hidden_one_reads_nothing() {
 #[test]
 fn a_page_whose_view_names_no_read_asks_none() {
     let (mut rt, key) = super::opened();
-    hear(&mut rt, &key, None, &v1("04-watch-start"));
+    change(&mut rt, &key, CALL, ended());
     settle(&mut rt, 6);
     assert_eq!(named_count(&rt), 0);
 }

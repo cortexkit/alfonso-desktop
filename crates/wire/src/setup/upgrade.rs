@@ -26,7 +26,7 @@ pub const PLAN_STALE: &str = "plan_stale";
 pub const BACKUP_NOT_POSSIBLE: &str = "backup_not_possible";
 /// An update or a setup was cut off, and nothing can be planned until that is
 /// finished or undone.
-const RECOVERY_NEEDED: &str = "recovery_needed";
+pub(crate) const RECOVERY_NEEDED: &str = "recovery_needed";
 
 // What finishing a part's update takes.
 words!(Finish {

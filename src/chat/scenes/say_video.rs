@@ -26,8 +26,8 @@ pub(crate) fn key() -> transcript::Key {
 /// The recorded chat's newest page: two `say` messages, the first sending
 /// the two MP4 clips with their facts and the second the WebM clip and the
 /// PDF without.
-pub(crate) fn page() -> transcript::Page {
-    transcript::page(recording!("01-newest-page.json")).unwrap()
+pub(crate) fn page() -> serde_json::Value {
+    super::reply(recording!("01-newest-page.json"))
 }
 
 /// One recorded read of a still: the request and Occipital's reply. The
@@ -75,7 +75,7 @@ impl Still {
 
 /// Shows `page` as the chat of the Alfonso first in the sample's rail, read
 /// from the recorded chat, and returns that Alfonso's id.
-pub(crate) fn show(s: &mut App, page: transcript::Page) -> Option<String> {
+pub(crate) fn show(s: &mut App, page: &serde_json::Value) -> Option<String> {
     let agent = super::show(s)?;
     let key = key();
     s.data.residences.rows.insert(
@@ -89,15 +89,7 @@ pub(crate) fn show(s: &mut App, page: transcript::Page) -> Option<String> {
     s.data
         .runners
         .answered(key.clone(), Ok(Some("broca".into())), None, Instant::now());
-    s.data.transcripts.acquire(&key, false);
-    s.data
-        .transcripts
-        .apply_update(&key, 0, transcript::Update::Page(page));
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Readable(transcript::Readable::Ready),
-    );
+    super::hold_page(s, &key, page);
     s.chat_pick(crate::state::SCENE, &agent, Level::Conversation);
     s.project_recorded_chat();
     Some(agent)
@@ -113,34 +105,32 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 /// Both stills read: the H.264 clip's fills its tile, and the AV1 clip's
 /// tile has none.
 pub(crate) fn landed(s: &mut App) {
-    if show(s, page()).is_some() {
+    if show(s, &page()).is_some() {
         stills(s);
     }
 }
 
 /// Before the stills are read: each clip's tile at its final size, empty.
 pub(crate) fn waiting(s: &mut App) {
-    show(s, page());
+    show(s, &page());
 }
 
 /// Every file named with long words, so a name that gives way is seen to.
 pub(crate) fn long_names(s: &mut App) {
     let long = "ObservatoryCalibrationAndMeasurementReferencesForTheFarNorthernRidge";
     let mut page = page();
-    for said in page
-        .messages
-        .iter_mut()
-        .flat_map(|message| &mut message.parts)
-        .filter_map(|part| match part {
-            transcript::Part::Message(said) => Some(said),
-            _ => None,
-        })
+    let messages = page["messages"].as_array_mut().into_iter().flatten();
+    let parts = messages.filter_map(|message| message["parts"].as_array_mut());
+    let said = parts.flatten().filter(|part| part["type"] == "message");
+    for item in said
+        .filter_map(|said| said["media"].as_array_mut())
+        .flatten()
     {
-        for item in &mut said.media {
-            item.name = item.name.as_ref().map(|name| format!("{long}{name}"));
+        if let Some(name) = item["name"].as_str() {
+            item["name"] = format!("{long}{name}").into();
         }
     }
-    if show(s, page).is_some() {
+    if show(s, &page).is_some() {
         stills(s);
     }
 }

@@ -24,6 +24,7 @@ use crate::dialog::{
 };
 use crate::holder::pane_key;
 use crate::palette::Palette;
+use crate::source::run_chart_reads::Opening;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::scale::{S4, S6, S8, S10, S12, S16};
 use crate::ui::{REGULAR, SEMIBOLD};
@@ -36,6 +37,8 @@ const DIVIDER: f32 = 1.;
 /// The view of the run in this dialog, kept when an updated chart arrives.
 pub struct Opened {
     pub(crate) run: String,
+    /// Names this dialog's own read among those of every window.
+    chart: Opening,
     agent: String,
     title: String,
     view: Cell<Option<View>>,
@@ -58,11 +61,16 @@ impl Opened {
     }
 
     pub(crate) fn session(&self, s: &App) -> Option<(Subject, SessionKey)> {
-        Subject::step(&self.run, &self.agent, runs(s)?.picked_step()?)
+        Subject::step(&self.run, &self.agent, runs(s, self)?.picked_step()?)
     }
 
     fn worker(&self, s: &App) -> Option<Worker> {
-        Worker::from_step(runs(s)?.picked_step()?)
+        Worker::from_step(runs(s, self)?.picked_step()?)
+    }
+
+    /// Whether the chart's first read failed; none before it answered.
+    pub(crate) fn read_failed(&self, s: &App) -> Option<bool> {
+        Some(runs(s, self)?.read.as_ref()?.is_err())
     }
 
     fn tree(&self, graph: &Graph) -> Rc<Tree> {
@@ -79,8 +87,36 @@ impl Opened {
     }
 }
 
-fn runs(s: &App) -> Option<&Runs> {
-    s.data.run_chart.as_ref().map(|read| &read.runs)
+/// What was read for the chart `opened`.
+fn runs<'a>(s: &'a App, opened: &Opened) -> Option<&'a Runs> {
+    s.data.run_charts.get(&opened.chart).map(|read| &read.runs)
+}
+
+impl App {
+    /// Ends the read of each chart whose dialog no window holds any more,
+    /// open or under another dialog. Everything that closes, replaces or
+    /// moves a dialog asks this, and so does a window that closes: what one
+    /// window does with its dialogs leaves the charts of the others alone.
+    pub(crate) fn settle_run_charts(&mut self) {
+        let open: Vec<Opening> = self
+            .windows
+            .iter()
+            .flat_map(|window| {
+                window
+                    .dialog
+                    .iter()
+                    .chain(window.covered_dialogs.iter().map(|(under, _)| under))
+            })
+            .filter_map(|dialog| match dialog {
+                Dialog::RunChart(opened) => Some(opened.chart.clone()),
+                _ => None,
+            })
+            .collect();
+        let held = crate::shown::Shown::peek(&self.data.run_charts);
+        if held.openings().any(|opening| !open.contains(opening)) {
+            self.data.run_charts.keep(&open);
+        }
+    }
 }
 
 fn opened(s: &mut App, which: impl Which) -> Option<&mut Opened> {
@@ -106,10 +142,12 @@ pub(crate) fn open(s: &mut App, run: &str, agent: &str, title: &str, tx: &mut Tx
 }
 
 fn install(s: &mut App, which: impl Which, run: &str, agent: &str, title: &str) {
+    let chart = s.data.run_charts.begin(run);
     s.open_dialog(
         which,
         Dialog::RunChart(Box::new(Opened {
             run: run.into(),
+            chart,
             agent: agent.into(),
             title: title.into(),
             view: Cell::new(None),
@@ -228,7 +266,16 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
     let p = &s.palette;
     let width = s.work_side.layout.run_in(window[0]);
     let columns = width - DIVIDER;
-    let runs = runs(s).expect("the dialog has a chart read");
+    // Its read began before the dialog opened. Without one the chart says
+    // that it is being read.
+    let unread;
+    let runs = match runs(s, opened) {
+        Some(runs) => runs,
+        None => {
+            unread = Runs::showing(&opened.run);
+            &unread
+        }
+    };
     let graph = runs.read.as_ref().and_then(|read| read.as_ref().ok());
     let worker = opened.worker(s);
     let (transcript_width, side_room) = s.work_side.layout.run_columns(columns, worker.is_some());
@@ -346,7 +393,10 @@ fn transcript(s: &InWindow, opened: &Opened, runs: &Runs, details_fit: bool) -> 
         .body
     } else {
         chat::reader(s, READER_PANE, subject.clone()).unwrap_or_else(|| {
-            let notice = rules::step_notice(step, s.data.transcript(&session)).unwrap_or_default();
+            let notice = rules::step_notice(step).map_or_else(
+                || s.data.transcript_notice(Some(&session), rules::READING),
+                str::to_owned,
+            );
             words(notice, 12.5, REGULAR, p.ink_3).wrap().px(S16).py(S10)
         })
     };

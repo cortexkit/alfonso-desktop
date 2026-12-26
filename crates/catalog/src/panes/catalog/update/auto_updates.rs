@@ -105,6 +105,10 @@ pub struct AutoUpdates {
     /// belongs to no fleet).
     marks: BTreeMap<Option<String>, Mark>,
     published: Option<Published>,
+    /// The setting to go on drawing while no value is published, because the
+    /// link is new or a read failed: nothing has said yet that it changed.
+    /// It is only for the eye. No token and no change is ever based on it.
+    drawn: Option<Setting>,
     /// Moves on with every withdrawal.
     serial: u64,
     issued: u64,
@@ -192,6 +196,19 @@ impl AutoUpdates {
         )
     }
 
+    /// The value to draw whether or not it can be changed now: the one
+    /// [`Self::token`] stands for, or the last one while it is being read
+    /// again. None once a read, a change's answer or the service left it
+    /// unknown.
+    pub fn drawn(&self) -> Option<&Setting> {
+        self.drawn.as_ref()
+    }
+
+    /// The availability serial as it stands ([`Token::serial`]).
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
     /// Whether `token` is still the one `token(route)` gives.
     pub fn is_current(&self, token: &Token, route: &RouteFacts) -> bool {
         self.token(route).as_ref() == Some(token)
@@ -271,11 +288,17 @@ impl AutoUpdates {
     }
 
     /// The inventory read numbered `issue` failed, or came back with no live
-    /// link to tie its value to. The value shown so far may be out of date.
+    /// link to tie its value to. The value shown so far may be out of date,
+    /// so nothing may be based on it, but it stays drawn: the failure doesn't
+    /// say that it changed. After a change whose answer left it unknown, it
+    /// doesn't stay.
     /// It ends the wait for a read after a change's answer, if it was sent
     /// after that answer, but never permits the next change.
     pub fn read_failed(&mut self, issue: Issue) {
+        let settled = self.sent.is_none() && self.awaiting_after.is_none();
+        let drawn = self.drawn.take().filter(|_| settled);
         self.withdraw();
+        self.drawn = drawn;
         self.came_back(issue);
     }
 
@@ -336,6 +359,7 @@ impl AutoUpdates {
             connection: route.connection,
             epoch: route.epoch,
         });
+        self.drawn = Some(setting.clone());
     }
 
     /// Withdraws what is shown only when it is a value of `fleet`.
@@ -350,6 +374,7 @@ impl AutoUpdates {
     }
 
     fn withdraw(&mut self) {
+        self.drawn = None;
         if self.published.take().is_some() {
             self.serial += 1;
         }

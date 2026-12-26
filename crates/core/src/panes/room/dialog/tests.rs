@@ -64,21 +64,18 @@ fn room_dialog_handoff_preserves_the_requested_post_and_requires_a_listed_room()
 fn room_dialog_fallback_is_for_failed_room_reads_not_a_read_still_out() {
     let mut rooms = Rooms::default();
     let mut feed = RoomFeed::default();
-    assert_eq!(unreadable(&rooms, false, &feed, false), None);
+    assert_eq!(unreadable(&rooms, false, &feed), None);
     rooms.failed = Some("No connection".into());
-    assert_eq!(
-        unreadable(&rooms, false, &feed, false),
-        Some("No connection")
-    );
+    assert_eq!(unreadable(&rooms, false, &feed), Some("No connection"));
     rooms.read = true;
     assert_eq!(
-        unreadable(&rooms, false, &feed, false),
+        unreadable(&rooms, false, &feed),
         Some(super::super::UNREADABLE_ROOM)
     );
-    assert_eq!(unreadable(&rooms, true, &feed, false), None);
+    assert_eq!(unreadable(&rooms, true, &feed), None);
     feed.read = Some(Err("The read was refused".into()));
     assert_eq!(
-        unreadable(&rooms, true, &feed, false),
+        unreadable(&rooms, true, &feed),
         Some("The read was refused")
     );
 }

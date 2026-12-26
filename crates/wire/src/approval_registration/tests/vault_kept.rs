@@ -6,8 +6,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::json;
 
 use super::local::{
-    absent, answer, here, local_read, local_rules, ours, recorded_reply, refusal,
-    registered_status, removed, status, theirs,
+    absent, answer, here, local_key, local_read, local_register, local_rules, ours, recorded_reply,
+    refusal, registered_status, removed, status, theirs,
 };
 use super::*;
 use crate::approval_registration::first_allow::{
@@ -250,8 +250,9 @@ fn a_store_that_comes_later_leaves_the_vaults_key_in_use() {
     }
 }
 
-/// With a store, each registration it doesn't know is asked about once. The
-/// row stays as it was unless the vault says that it holds that key.
+/// With a store, each registration it doesn't know is asked about once.
+/// Until the vault has said whether it holds that key, nothing says whose it
+/// is, and nothing is offered.
 #[test]
 fn an_unknown_registration_is_asked_about_once() {
     for reply in [
@@ -260,17 +261,14 @@ fn an_unknown_registration_is_asked_about_once() {
     ] {
         let mut rules = looked(Slot::Found(ours()));
         answer(&mut rules, &registered_status(&"ab".repeat(32)));
-        assert_eq!(rules.local_state(), Some(LocalState::DifferentKey));
+        assert_eq!(rules.local_state(), Some(LocalState::Reading));
+        assert!(rules.prepare_local_replace().is_none());
         vault_answers(&mut rules, reply);
         assert_eq!(rules.local_state(), Some(LocalState::DifferentKey));
         assert!(!rules.vault_keeps_key());
         answer(&mut rules, &registered_status(&"ab".repeat(32)));
         look(&mut rules, Slot::Found(ours()));
         assert!(rules.read_vault_key().is_none(), "the same registration");
-        assert!(
-            rules.prepare_local_replace().is_none(),
-            "a computer with a store keeps its row"
-        );
         answer(&mut rules, &registered_status(&"cd".repeat(32)));
         assert!(rules.read_vault_key().is_some(), "another registration");
     }
@@ -627,4 +625,173 @@ fn a_first_allow_whose_set_up_fails_carries_nothing_on() {
         SetupProgress::Ended
     );
     assert_eq!(carried.redeem(&rules, &Request, now), None);
+}
+
+/// Rules with a store that holds `slot`, over a registered key that neither
+/// it nor the vault has.
+fn stranger(slot: Slot<ApprovalKey>) -> Rules {
+    let gone = slot == Slot::Missing;
+    let mut rules = looked(slot);
+    answer(&mut rules, &registered_status(&"ab".repeat(32)));
+    vault_answers(&mut rules, "status-without-a-key");
+    let state = if gone {
+        LocalState::KeyGone
+    } else {
+        LocalState::DifferentKey
+    };
+    assert_eq!(rules.local_state(), Some(state));
+    assert!(rules.prepare_local_setup().is_none());
+    assert!(rules.prepare_local_turn_off().is_none());
+    rules
+}
+
+/// Presses Set up again and has the first read answer that the key the press
+/// named is still registered: the work on the store that follows.
+fn replacing(rules: &mut Rules) -> Ticket {
+    let prepared = rules.prepare_local_replace().unwrap();
+    let (looks, op) = sent(press(rules, prepared));
+    assert_eq!(op, "callosum.local_approval_key_status");
+    assert_eq!(rules.local_state(), Some(LocalState::SettingUp));
+    let still = status(&registered_status(&"ab".repeat(32)));
+    let ticket = local_key(
+        rules.local_look_finished(&looks, still),
+        KeyAction::MakeIfAbsent,
+    );
+    assert!(rules.begin_local_key(&ticket, []));
+    ticket
+}
+
+/// The same up to the one registration, of the key the store holds then.
+fn registering(rules: &mut Rules) -> Ticket {
+    let ticket = replacing(rules);
+    look(rules, Slot::Found(ours()));
+    let (ticket, params) =
+        local_register(rules.local_key_finished(&ticket, Ok(MadeKey::Approval(ours()))));
+    let sent = params["public_key_b64url"].as_str().unwrap();
+    let point = URL_SAFE_NO_PAD.decode(sent).unwrap();
+    assert_eq!(
+        crate::approval_registration::fingerprint(&point),
+        ours().fingerprint()
+    );
+    ticket
+}
+
+/// The registered key is replaced in one step: the key found in the store, or
+/// one made there first, is registered once, and nothing is removed.
+#[test]
+fn a_key_of_the_store_takes_the_place_of_one_that_is_gone() {
+    for slot in [Slot::Missing, Slot::Found(ours())] {
+        let mut rules = stranger(slot);
+        let operation = rules.prepare_local_replace().unwrap().operation();
+        assert_eq!(operation.kind, "approval_key.local_replace");
+        assert!(operation.choice.contains(&"ab".repeat(32)));
+        let ticket = registering(&mut rules);
+        let ours_here = registered_status(&hex::encode(ours().fingerprint()));
+        let done = super::local::registered(&ours_here);
+        let read = local_read(rules.local_register_finished(&ticket, done, Instant::now()));
+        rules.local_status_finished(&read, status(&ours_here));
+        assert_eq!(rules.local_state(), Some(LocalState::On));
+        assert!(rules.local_on_since_change());
+        assert_eq!(rules.vault_key(), Some(&ours()), "what the vault is told");
+        assert!(rules.read_vault_key().is_none());
+    }
+}
+
+/// The person doesn't confirm: the earlier registration stands, and the same
+/// is offered again.
+#[test]
+fn a_replacement_that_is_not_confirmed_leaves_the_registration() {
+    let mut rules = stranger(Slot::Missing);
+    let ticket = registering(&mut rules);
+    let declined = Err(Failure::Refused(ConfirmRefusal::Unconfirmed {
+        code: "operator_confirmation_declined".into(),
+        sentence: "Not confirmed.".into(),
+        declined: true,
+    }));
+    assert!(
+        rules
+            .local_register_finished(&ticket, declined, Instant::now())
+            .is_none()
+    );
+    // The key made for it stays in the store, for the next press.
+    assert_eq!(rules.local_state(), Some(LocalState::DifferentKey));
+    assert_eq!(
+        rules.local_note(),
+        Some(LocalNote::Unconfirmed("Not confirmed.".into()))
+    );
+    let again = rules.prepare_local_replace().unwrap().operation();
+    assert!(again.choice.contains(&"ab".repeat(32)));
+}
+
+/// An answer that was lost: nothing is offered or sent before a read has said
+/// what is registered.
+#[test]
+fn a_lost_replacement_is_settled_by_reading() {
+    let lost = || Err(Failure::Refused(ConfirmRefusal::OutcomeUnknown));
+    let mut rules = stranger(Slot::Missing);
+    let ticket = registering(&mut rules);
+    let read = local_read(rules.local_register_finished(&ticket, lost(), Instant::now()));
+    assert_eq!(rules.local_state(), Some(LocalState::Reading));
+    assert!(rules.prepare_local_replace().is_none());
+    assert!(rules.prepare_local_setup().is_none());
+    rules.local_status_finished(&read, Err(Failure::Unreachable));
+    assert_eq!(rules.local_state(), Some(LocalState::Unconfirmed));
+    assert!(rules.prepare_local_replace().is_none());
+    // It didn't arrive after all.
+    answer(&mut rules, &registered_status(&"ab".repeat(32)));
+    assert_eq!(rules.local_state(), Some(LocalState::Reading));
+    vault_answers(&mut rules, "status-without-a-key");
+    assert_eq!(rules.local_state(), Some(LocalState::DifferentKey));
+    assert!(rules.prepare_local_replace().is_some());
+}
+
+/// A store that is locked or can't be read may still hold the registered
+/// key: nothing is offered, and a press that finds it so sends nothing.
+#[test]
+fn a_store_that_cannot_be_read_replaces_nothing() {
+    for failure in [KeyFailure::LockedOrUnavailable, KeyFailure::Backend] {
+        let mut rules = looked(Slot::Blocked(failure));
+        answer(&mut rules, &registered_status(&"ab".repeat(32)));
+        assert_eq!(rules.local_state(), Some(LocalState::KeyUnavailable));
+        assert!(rules.prepare_local_replace().is_none());
+
+        let mut rules = stranger(Slot::Missing);
+        let ticket = replacing(&mut rules);
+        look(&mut rules, Slot::Blocked(failure));
+        assert!(rules.local_key_finished(&ticket, Err(failure)).is_none());
+        assert_eq!(rules.local_state(), Some(LocalState::KeyUnavailable));
+        assert!(rules.prepare_local_replace().is_none());
+    }
+    // Nor does a computer that can't check the person now.
+    let mut rules = stranger(Slot::Missing);
+    rules.observe_local_check(false);
+    assert_eq!(rules.local_state(), Some(LocalState::CheckUnavailable));
+    assert!(rules.prepare_local_replace().is_none());
+}
+
+/// What the press named has changed when its work comes to it.
+#[test]
+fn a_replacement_ends_where_another_key_is_registered_or_the_old_one_is_back() {
+    let mut rules = stranger(Slot::Missing);
+    let prepared = rules.prepare_local_replace().unwrap();
+    let (looks, _) = sent(press(&mut rules, prepared));
+    let other = status(&registered_status(&"cd".repeat(32)));
+    assert!(rules.local_look_finished(&looks, other).is_none());
+    assert_eq!(rules.local_note(), Some(LocalNote::AnotherSince));
+
+    // The store has the registered key after all.
+    let ours_here = registered_status(&hex::encode(ours().fingerprint()));
+    let mut rules = looked(Slot::Missing);
+    answer(&mut rules, &ours_here);
+    vault_answers(&mut rules, "status-without-a-key");
+    let prepared = rules.prepare_local_replace().unwrap();
+    let (looks, _) = sent(press(&mut rules, prepared));
+    let ticket = local_key(
+        rules.local_look_finished(&looks, status(&ours_here)),
+        KeyAction::MakeIfAbsent,
+    );
+    look(&mut rules, Slot::Found(ours()));
+    let found = Ok(MadeKey::Approval(ours()));
+    assert!(rules.local_key_finished(&ticket, found).is_none());
+    assert_eq!(rules.local_state(), Some(LocalState::On));
 }

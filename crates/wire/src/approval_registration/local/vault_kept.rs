@@ -6,7 +6,8 @@
 //! with one exception: when Connected Devices names a key here that the store
 //! doesn't hold, the vault is asked once whether that key is its own. A
 //! person who set up Windows Hello after the vault made a key goes on using
-//! that key until they turn approvals off.
+//! that key until they turn approvals off. A named key that neither of them
+//! has is gone, and Set up again puts a new one in its place.
 //!
 //! A key counts as this computer's only while two answers agree: the last
 //! status read here names it, and the vault says that it holds the same one.
@@ -75,8 +76,10 @@ enum Held {
     Failed,
 }
 
-/// How far a Set up again has come. It removes a registration of another key
-/// before the vault makes a new one.
+/// How far a Set up again has come. Where the vault makes the new key, it
+/// removes the registration of the other one first, as the vault's own
+/// registration never replaces one. A key of the store replaces it in one
+/// step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplaceStep {
     /// Reading whether the key to remove is still the registered one.
@@ -84,6 +87,9 @@ pub(super) enum ReplaceStep {
     Removing,
     /// Reading whether it is gone.
     Checking,
+    /// Reading whether the key that one of the store is to replace is still
+    /// the registered one.
+    Before,
 }
 
 impl Kept {
@@ -101,6 +107,7 @@ impl Kept {
         if !same {
             self.held = Held::Unread;
             self.read = None;
+            self.asked = None;
         }
         self.unavailable = false;
     }
@@ -205,6 +212,35 @@ impl Rules {
         (self.keys_seen && !known).then_some(registration)
     }
 
+    /// What a registered key that the store was looked at and doesn't hold
+    /// means: nothing yet, until the vault has said whether the key is its
+    /// own. None for any other registration, and beside a half-made key.
+    pub(super) fn unknown_state(&self) -> Option<LocalState> {
+        self.unknown_registration()?;
+        let state = match &self.keys.approval {
+            Slot::Missing => LocalState::KeyGone,
+            Slot::Found(_) => LocalState::DifferentKey,
+            Slot::HalfMade(_) | Slot::Blocked(_) => return None,
+        };
+        Some(match self.local.kept.held {
+            Held::Unread => LocalState::Reading,
+            Held::Failed => LocalState::CheckFailed,
+            // A vault that keeps no key for this app keeps not this one either.
+            Held::Nothing | Held::Key(_) | Held::NotServed => state,
+        })
+    }
+
+    /// Whether the last read says that the key `over`, or else none, is
+    /// registered here.
+    pub(super) fn registered_as(&self, over: Option<&str>) -> bool {
+        match (&self.local.seen, over) {
+            (Seen::Status(LocalStatus::Registered(registration)), Some(over)) => {
+                registration.fingerprint == over
+            }
+            (seen, _) => seen.absent(),
+        }
+    }
+
     /// Whether the vault has to be asked now which key it holds.
     pub fn vault_question_due(&self) -> bool {
         let local = &self.local;
@@ -307,22 +343,32 @@ impl Rules {
         self.prepared_local(LocalPress::KeptTurnOff(registration.fingerprint))
     }
 
-    /// Set up again, only on a computer without a store where a fresh read
-    /// names a key that isn't the vault's, such as one from a keyring that is
-    /// gone. The press names the key it removes. Pure: it sends and reserves
-    /// nothing.
+    /// Set up again, where a fresh read names a key that neither this
+    /// computer's store nor its vault has, such as one from a keyring that is
+    /// gone. A store that is locked or can't be read may still have it, so
+    /// nothing is offered there. The press names the key it replaces. Pure:
+    /// it sends and reserves nothing.
     pub fn prepare_local_replace(&self) -> Option<PreparedLocal> {
-        if !self.no_key_store()
-            || !self.local_idle()
+        let kept = self.no_key_store();
+        if !self.local_idle()
             || self.deleting()
-            || self.local_state() != Some(LocalState::DifferentKey)
+            || !(kept || self.local.check_available)
+            || !matches!(
+                self.local_state(),
+                Some(LocalState::DifferentKey | LocalState::KeyGone)
+            )
         {
             return None;
         }
         let Seen::Status(LocalStatus::Registered(registration)) = &self.local.seen else {
             return None;
         };
-        self.prepared_local(LocalPress::Replace(registration.fingerprint.clone()))
+        let fingerprint = registration.fingerprint.clone();
+        self.prepared_local(if kept {
+            LocalPress::KeptReplace(fingerprint)
+        } else {
+            LocalPress::Replace(fingerprint)
+        })
     }
 
     pub(super) fn make_kept(&mut self, target: &LocalTarget) -> LocalAction {
@@ -360,7 +406,7 @@ impl Rules {
             ReplaceStep::Removing => {
                 LocalAction::Remove(ticket, local_wire::local_approval_key_remove())
             }
-            ReplaceStep::Looking | ReplaceStep::Checking => {
+            ReplaceStep::Looking | ReplaceStep::Checking | ReplaceStep::Before => {
                 LocalAction::Look(ticket, local_wire::local_approval_key_status())
             }
         }
@@ -436,9 +482,12 @@ impl Rules {
         }
     }
 
-    /// A status read inside Set up again answered. The removal goes out only
-    /// for the very key the press named, and the new key is made only once a
-    /// read says that none is registered.
+    /// A status read inside Set up again answered. For the vault's key, the
+    /// removal goes out only for the very key the press named, and the new
+    /// key is made only once a read says that none is registered. A key of
+    /// the store goes in the place of the very key the press named: the work
+    /// on the store that follows takes the key found there now, makes one
+    /// where there is none, and ends with nothing sent if it can't be read.
     pub fn local_look_finished(
         &mut self,
         ticket: &Ticket,
@@ -473,6 +522,12 @@ impl Rules {
         };
         self.local_observe(Seen::Status(status));
         match named {
+            None if step == ReplaceStep::Before => {
+                Some(self.local_key(&target, KeyAction::MakeIfAbsent, None))
+            }
+            Some(named) if named == fingerprint && step == ReplaceStep::Before => {
+                Some(self.local_key(&target, KeyAction::MakeIfAbsent, Some(fingerprint)))
+            }
             None => Some(self.make_kept(&target)),
             Some(named) if named == fingerprint && step == ReplaceStep::Looking => {
                 Some(self.replace(&target, fingerprint, ReplaceStep::Removing))

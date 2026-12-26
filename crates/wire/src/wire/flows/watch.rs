@@ -171,6 +171,31 @@ pub async fn watch_list(
     tx: UnboundedSender<SnapshotEvent<Overview>>,
 ) {
     let conn = Conn::Here(consumer.clone());
+    let link = move || consumer.current_epoch();
+    watch_over(conn, link, &refused, &scope, &wanted, &tx).await;
+}
+
+/// [`watch_list`] over `conn`, the link to a paired computer that the app
+/// numbers `link`. Another link to that computer gets a watch of its own.
+pub async fn watch_list_there(
+    conn: Conn,
+    link: u64,
+    refused: Arc<Refused>,
+    scope: Scope,
+    wanted: Arc<AtomicI64>,
+    tx: UnboundedSender<SnapshotEvent<Overview>>,
+) {
+    watch_over(conn, move || link, &refused, &scope, &wanted, &tx).await;
+}
+
+async fn watch_over(
+    conn: Conn,
+    link: impl Fn() -> u64,
+    refused: &Refused,
+    scope: &Scope,
+    wanted: &AtomicI64,
+    tx: &UnboundedSender<SnapshotEvent<Overview>>,
+) {
     let open = move |params: Value| {
         let conn = conn.clone();
         async move {
@@ -181,8 +206,7 @@ pub async fn watch_list(
             conn.watch(OP, &params, options).await
         }
     };
-    let link = move || consumer.current_epoch();
-    follow(open, link, &refused, &scope, &wanted, &tx).await;
+    follow(open, link, refused, scope, wanted, tx).await;
 }
 
 /// Why a watch ended.

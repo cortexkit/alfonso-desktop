@@ -247,7 +247,9 @@ fn each_save_outcome_has_its_words_and_only_a_refused_check_stays_open() {
         ),
         (
             Refused(Refusal::ApprovalUnavailable),
-            open("This computer couldn\u{2019}t confirm the change. Nothing changed."),
+            open(
+                "This computer couldn\u{2019}t ask you to verify it\u{2019}s you. Nothing changed.",
+            ),
         ),
     ] {
         assert_eq!(dispatch_notice(outcome), notice, "{outcome:?}");

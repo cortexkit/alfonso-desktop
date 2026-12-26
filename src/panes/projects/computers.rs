@@ -8,6 +8,7 @@
 //! id. Nothing here starts a read from a draw; the poll works out what the
 //! pages in sight need and leaves the reads to the source.
 
+use alfonso_core::computer_labels::Called;
 use std::collections::{BTreeMap, BTreeSet};
 
 use alfonso_core::panes::details_dialog::remote_actions::Offer;
@@ -268,7 +269,8 @@ pub(super) struct Peer<'a> {
     pub(super) row: Row<'a>,
 }
 
-/// Use the same names in a mail permission as in the project's computer list.
+/// The page's labels, for a mail permission that names a computer by the
+/// same machine id.
 pub(crate) fn computer_labels(s: &App) -> Labels {
     Known::new(s).labels
 }
@@ -277,20 +279,9 @@ impl<'a> Known<'a> {
     pub(super) fn new(s: &'a App) -> Self {
         let held: &'a Held = &s.data.project_computers;
         let computers = Computers::new(held.this_computer(), s.data.links.paired_entries());
-        let name = s
-            .data
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| inventory.name.as_deref())
-            .map(|name| s.data.display_computer_name(name));
-        let labels = Labels::new(
-            &computers,
-            name,
-            |fingerprint| s.data.display_paired_name(fingerprint),
-            held.directory(),
-        );
-        let here_short = match name.map(str::trim).filter(|name| !name.is_empty()) {
+        let name = s.data.computer_names().here().map(Called::label);
+        let labels = Labels::new(&computers, s.data.computer_names(), held.directory());
+        let here_short = match name {
             Some(name) => format!("{name} · Here"),
             None => "Here".into(),
         };
@@ -524,10 +515,9 @@ pub(super) fn words(said: impl Into<String>, style: rune::TextStyle, ink: rune::
 
 /// The line naming the computer a folder is on, above its path.
 pub(super) fn computer_line(s: &App, label: &str) -> El {
-    words(label, FOLDER_COMPUTER, s.palette.ink_2)
-        .min_w(0.)
-        .shrink()
-        .truncate()
+    crate::ui::computer_name(s, label, |part| {
+        words(part, FOLDER_COMPUTER, s.palette.ink_2)
+    })
 }
 
 /// The computer an Alfonso's row names at its end: it gives way before the
@@ -540,7 +530,9 @@ pub(super) fn badge(s: &App, label: &str) -> El {
         .gap(S4)
         .center_y()
         .child(icon(&icons::MONITOR, TICK, p.ink_3).a11y_hidden())
-        .child(words(label, META, p.ink_3).min_w(0.).shrink().truncate())
+        .child(crate::ui::computer_name(s, label, |part| {
+            words(part, META, p.ink_3)
+        }))
 }
 
 /// A paired computer's rows on a project's page: its name, then each of
@@ -662,19 +654,18 @@ pub(super) fn workspace_peer(s: &InWindow, peer: &Peer<'_>, action: Option<El>) 
             .gap(S12)
             .py(S6)
             .child(
-                words(said.clone(), ROW_WORDS, p.ink_3)
+                row()
                     .w(LABEL_COLUMN)
                     .min_w(LABEL_COLUMN)
-                    .truncate()
-                    .help(said),
+                    .child(crate::ui::computer_name(s, &said, |part| {
+                        words(part, ROW_WORDS, p.ink_3)
+                    }))
+                    .help(crate::ui::computer_spoken(s, &said)),
             )
             .child(col().grow(1.).min_w(0.).shrink().child(value))
             .children(action),
         value => {
-            let name = words(said, ROW_WORDS, p.ink_3)
-                .min_w(0.)
-                .shrink()
-                .truncate();
+            let name = crate::ui::computer_name(s, &said, |part| words(part, ROW_WORDS, p.ink_3));
             let head = match action {
                 Some(action) => row()
                     .w_full()

@@ -214,7 +214,8 @@ impl Inbox {
     /// shown, the task has several reviewers, or it is gone.
     pub(crate) fn tried(&self, window: WindowId) -> Option<Tried<'_>> {
         let window = self.windows.iter().find(|each| each.id == window)?;
-        window.trial.tried(!self.asks_about_jobs())
+        let off = self.draft.drawn_off().is_some() || self.behind.waits || self.unresolved;
+        window.trial.tried(off)
     }
 
     /// The models the order of `task` can hold, while a window shows it.
@@ -351,10 +352,11 @@ impl Inbox {
         eligible: Option<bool>,
     ) -> (Vec<Request>, bool) {
         let mut changed = self.leave(|window| !open.contains(&window));
-        let Some(eligible) = (if here { eligible } else { Some(false) }) else {
-            return (Vec::new(), changed);
+        changed |= match (here, eligible) {
+            (false, _) => self.draft.out_of_reach(),
+            (true, Some(eligible)) => self.draft.set_eligible(eligible),
+            (true, None) => return (Vec::new(), changed),
         };
-        changed |= self.draft.set_eligible(eligible);
         self.draft.shown_in(self.windows.len());
         // The save first: it has to notice the connection and routing as
         // they are now before it gives out its next call.
@@ -370,7 +372,7 @@ impl Inbox {
             }
             requests.push(Request::Page(request));
         }
-        changed |= self.ask_about_jobs(&mut requests);
+        changed |= self.ask_about_jobs(now, &mut requests);
         changed |= self.ask_for_choices(&mut requests);
         if !self.draft.stands() {
             self.colours = Colours::default();
@@ -378,14 +380,14 @@ impl Inbox {
         (requests, changed)
     }
 
-    fn ask_about_jobs(&mut self, requests: &mut Vec<Request>) -> bool {
+    fn ask_about_jobs(&mut self, now: Instant, requests: &mut Vec<Request>) -> bool {
         let asks = self.asks_about_jobs();
         let (page, link) = (self.draft.page(), self.draft.link());
         let mut changed = false;
         for window in &mut self.windows {
             let job = window.sight.job.as_ref();
             changed |= window.trial.settle(job, page, link);
-            if asks && let Some((number, query)) = window.trial.next(&mut self.serial) {
+            if asks && let Some((number, query)) = window.trial.next(now, &mut self.serial) {
                 requests.push(Request::Simulation {
                     window: window.id,
                     number,
@@ -543,6 +545,16 @@ impl Inbox {
         true
     }
 
+    /// How long until values the person was changing may be asked about.
+    fn jobs_in(&self, now: Instant) -> Option<Duration> {
+        let asks = self.asks_about_jobs();
+        let windows = self.windows.iter().filter(|_| asks);
+        windows
+            .filter_map(|window| window.trial.rests_in(now))
+            .filter(|left| !left.is_zero())
+            .min()
+    }
+
     /// How long until the page is due to be read again, while a window
     /// shows it and something may be asked for.
     fn refresh_in(&self, now: Instant) -> Option<Duration> {
@@ -639,10 +651,14 @@ fn now(_s: &App) -> Instant {
 /// is next due to be read. Returns whether anything shown may have changed.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let changed = travel(s) | paid::poll(s, tx);
-    if sends(s)
-        && let Some(wait) = Shown::peek(&s.data.routing_page).refresh_in(now(s))
-    {
-        tx.wake_after(wait);
+    if sends(s) {
+        let (page, now) = (Shown::peek(&s.data.routing_page), now(s));
+        for wait in [page.refresh_in(now), page.jobs_in(now)]
+            .into_iter()
+            .flatten()
+        {
+            tx.wake_after(wait);
+        }
     }
     changed
 }
@@ -691,11 +707,12 @@ pub(crate) fn look(s: &mut App, window: WindowId, sight: Option<Sight>) {
 
 /// The connection Settings reads over dropped or came back, also when the
 /// client object is the same one. Whether routing serves the page on the
-/// new one is known only once its modules are listed again.
+/// new one is known only once its modules are listed again, and what was read
+/// stands until then.
 pub(super) fn connection_changed(data: &mut Data) {
     Shown::apply(&mut data.routing_page, |inbox| {
         let stood = inbox.draft.stands();
-        inbox.draft.link_changed(false);
+        inbox.draft.link_unsettled();
         inbox.unresolved = false;
         stood
     });

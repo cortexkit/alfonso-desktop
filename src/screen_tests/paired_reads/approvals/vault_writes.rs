@@ -299,3 +299,217 @@ fn a_paired_vault_grant_is_not_sent_once_the_pressed_link_is_lost() {
 fn a_paired_vault_cards_choice_is_not_sent_over_a_link_that_replaced_the_pressed_one() {
     allow_on_test_vm(Case::ReplacedBetweenSteps);
 }
+
+fn case_error(ops_file: &str, id: &str) -> Vec<u8> {
+    let text = match ops_file {
+        "v2" => include_str!("../../../../fixtures/remote-pairing-ops-v2/ops.json"),
+        _ => include_str!("../../../../fixtures/remote-pairing-ops-v1/ops.json"),
+    };
+    let vectors: serde_json::Value = serde_json::from_str(text).unwrap();
+    bytes(
+        &vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == id)
+            .unwrap()["outcome"]["error"],
+    )
+}
+
+fn approver_held_reply(tag: &str) -> Vec<u8> {
+    let text = match tag {
+        "v2.6" => include_str!("../../../../fixtures/callosum-desktop-approver-v2.6/cases.json"),
+        _ => include_str!("../../../../fixtures/callosum-desktop-approver-v2.1/cases.json"),
+    };
+    let cases: serde_json::Value = serde_json::from_str(text).unwrap();
+    cases["vault_hold"]["held"]["reply"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec()
+}
+
+fn open_card_dialog(w: &mut Paired, id: &str) {
+    w.rt.update(|s, _| {
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+        assert!(crate::panes::ask_dialog::open(
+            s,
+            crate::dialog::one_holder::By::Itself(s.windows.first_id()),
+            id
+        ));
+    });
+}
+
+enum GrantSource {
+    Frame(Vec<u8>),
+    Fed(LinkError),
+}
+
+/// Allow on Test VM's vault access card meets Test VM holding its vault back:
+/// both recorded refusals with `detail.reason` `"vault_hold"` (through the
+/// recorder's refusal and through `LinkError::Refused`) make the card say the
+/// hold and its clear command, selectable and without backticks on screen,
+/// instead of "didn't accept" or "couldn't send". Nothing goes to Cingulate
+/// and the grant is not asked again by itself.
+#[test]
+fn a_paired_vault_grant_held_back_says_how_to_allow_it_and_is_asked_once() {
+    use alfonso_core::panes::approval_key as words;
+
+    let v26 = approver_held_reply("v2.6");
+    let ops_v2 = case_error("v2", "vault-hold-dispatch-refused");
+    let v26_json: serde_json::Value = serde_json::from_slice(&v26).unwrap();
+    let detail = serde_json::to_vec(&v26_json["detail"]).unwrap();
+
+    enum Source {
+        Frame(Vec<u8>),
+        Fed(LinkError),
+    }
+    let sources = [
+        Source::Frame(v26),
+        Source::Frame(ops_v2),
+        Source::Fed(LinkError::Refused {
+            code: "fed_not_exposed".into(),
+            message: v26_json["message"].as_str().unwrap().into(),
+            detail: Some(detail),
+        }),
+    ];
+    for source in sources {
+        let vm = Recorder::new();
+        vm.events("callosum.presence_watch", Vec::new());
+        match source {
+            Source::Frame(frame) => {
+                vm.refuse_when(APPROVE, json!({}), &frame);
+            }
+            Source::Fed(error) => {
+                vm.fed_error(APPROVE, error);
+            }
+        }
+        let card = card();
+        let id = card.id.clone();
+        let mut w = window_with_card(&vm, &card);
+        w.rt.update(|s, _| {
+            let which = s.windows.first_id();
+            vault::allow(s, which, &id, WORKSHOP, "option-1", Press::Direct);
+        });
+        open_card_dialog(&mut w, &id);
+        w.until("the held vault note on the card", |rt| {
+            rt.state.data.approval_keys.vault_notes.contains_key(&id)
+        });
+        // Long enough for anything sent again, or on to Cingulate, to have gone.
+        w.idle();
+
+        let other = w.rt.state.data.approval_computer_name(WORKSHOP);
+        let fp = pairing().device_fingerprint.clone();
+        assert_eq!(
+            w.rt.state.data.approval_keys.view(WORKSHOP).app.as_deref(),
+            Some(fp.as_str())
+        );
+        let expected_note = format!(
+            "Alfonso on this computer may not use {other}\u{2019}s sign-ins and keys yet. On {other}, run `ck callosum vault-hold clear {fp}`, then try again here."
+        );
+        let expected_drawn = expected_note.replace('`', "");
+        assert_eq!(
+            w.rt.state
+                .data
+                .approval_keys
+                .vault_notes
+                .get(&id)
+                .map(String::as_str),
+            Some(expected_note.as_str())
+        );
+        assert!(
+            drawn(&w.rt, &expected_drawn),
+            "the card draws the held line with its command: {:?}",
+            w.rt.elements()
+                .iter()
+                .filter_map(|e| e.text.as_deref())
+                .filter(|t| t.contains("sign-ins"))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !drawn(&w.rt, words::VAULT_REFUSED) && !drawn(&w.rt, words::UNSENT),
+            "neither the generic refusal nor unsent words stand beside it"
+        );
+        assert_eq!(sent(&vm, APPROVE), (1, 0), "the grant is asked once");
+        assert_eq!(sent(&vm, CHOICE), (0, 0), "nothing goes to Cingulate");
+        assert_eq!(
+            sent(&w.here, APPROVE),
+            (0, 0),
+            "never this computer's vault"
+        );
+        assert_eq!(
+            round(&w.rt, &card),
+            Some(RoundState::Issued(Some(VaultOutcome::Refused)))
+        );
+    }
+}
+
+/// Without `detail.reason` `"vault_hold"` the card says what it said before:
+/// a refusal that arrived as `Refused` still reads "didn't accept your answer",
+/// and one the link reported as unsent (as `fed_not_exposed` with `DidNotRun`
+/// does) still reads "Couldn't send your answer." Neither is the hold's line.
+#[test]
+fn a_paired_vault_refusal_without_the_hold_reason_keeps_its_earlier_words() {
+    use alfonso_core::panes::approval_key as words;
+
+    let older_v21 = approver_held_reply("v2.1");
+    let older_json: serde_json::Value = serde_json::from_slice(&older_v21).unwrap();
+    let sources = [
+        // A recorded older refusal without `detail`, on the module-refusal path.
+        GrantSource::Fed(LinkError::Refused {
+            code: "fed_not_exposed".into(),
+            message: older_json["message"].as_str().unwrap().into(),
+            detail: None,
+        }),
+        GrantSource::Frame(case_error("v1", "vault-hold-dispatch-refused")),
+        // What the link itself returns for plain `fed_not_exposed` `DidNotRun`.
+        GrantSource::Fed(LinkError::NotSent { timed_out: false }),
+    ];
+    for source in sources {
+        let vm = Recorder::new();
+        vm.events("callosum.presence_watch", Vec::new());
+        let expect_unsent = matches!(&source, GrantSource::Fed(LinkError::NotSent { .. }));
+        match source {
+            GrantSource::Frame(frame) => {
+                // `access.approve` frames without the reason arrive as module refusals.
+                vm.refuse_when(APPROVE, json!({}), &frame);
+            }
+            GrantSource::Fed(error) => {
+                vm.fed_error(APPROVE, error);
+            }
+        }
+        let card = card();
+        let id = card.id.clone();
+        let mut w = window_with_card(&vm, &card);
+        w.rt.update(|s, _| {
+            let which = s.windows.first_id();
+            vault::allow(s, which, &id, WORKSHOP, "option-1", Press::Direct);
+        });
+        open_card_dialog(&mut w, &id);
+        w.until("the attempt settled", |rt| {
+            round(rt, &card) == Some(RoundState::Issued(Some(VaultOutcome::Refused)))
+        });
+        w.idle();
+
+        if expect_unsent {
+            assert_eq!(
+                w.rt.state
+                    .data
+                    .approval_keys
+                    .vault_notes
+                    .get(&id)
+                    .map(String::as_str),
+                Some(words::UNSENT)
+            );
+            assert!(drawn(&w.rt, words::UNSENT));
+        } else {
+            assert!(
+                !w.rt.state.data.approval_keys.vault_notes.contains_key(&id),
+                "no held or unsent note for a plain module refusal"
+            );
+            assert!(drawn(&w.rt, words::VAULT_REFUSED));
+        }
+        assert_eq!(sent(&vm, APPROVE), (1, 0), "not asked again by itself");
+        assert_eq!(sent(&vm, CHOICE), (0, 0));
+    }
+}

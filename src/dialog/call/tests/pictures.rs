@@ -90,8 +90,21 @@ fn open(rt: &mut Runtime<App>) {
     assert_eq!(selected(rt), Tab::View);
 }
 
+/// A chat's list never has the files of a call. They come with the read of the
+/// whole message, which the open page asks for.
+fn land_picture(rt: &mut Runtime<App>) {
+    let chat = opened(rt).chat.clone().unwrap();
+    let message = rt.state.data.told_messages(&chat)[0].clone();
+    let whole = ExactMessage {
+        message,
+        unavailable: None,
+    };
+    land_whole(rt, Ok(whole));
+}
+
 fn open_and_read(rt: &mut Runtime<App>) {
     open(rt);
+    land_picture(rt);
     reached(rt, |rt| media_reads(rt).len() == 1);
     let reads = media_reads(rt);
     assert_eq!(reads[0]["method"], "session.media");
@@ -333,7 +346,7 @@ fn pressing_or_returning_a_picture_opens_the_reader_and_restores_the_call() {
     press_return(&mut rt, false);
     assert!(opened(&rt).expanded.contains(&2));
 
-    let scroller = format!("call-scroll-{:?}-View", opened(&rt).id);
+    let scroller = format!("call-scroll-{:?}-View", opened(&rt).call);
     rt.update(|_, tx| tx.scroll_to_instant(scroller, 0., 12.));
     reached(&mut rt, |rt| opened(rt).view_scroll.get() >= 11.);
     let top = opened(&rt).view_scroll.get();

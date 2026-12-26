@@ -82,7 +82,7 @@ impl Figure {
             return false;
         }
         let names = spend::Names::of(&s.data.fleet);
-        spend::explore(held, &names, s.sample())
+        spend::explore(held, &names, &s.data.machines(), s.sample())
             .table
             .is_ok_and(|table| table.path.steps == self.steps)
     }
@@ -159,6 +159,6 @@ pub(crate) fn arrive(s: &mut App, to: Option<&AnalyticsPlace>, tx: &mut Tx) {
     runs_tab::edit(s, window, |runs| runs.restore(kept));
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "runs_entry_tests.rs"]
 mod tests;

@@ -272,6 +272,32 @@ fn an_unlocked_store_brings_the_joined_account_back_without_a_new_sign_in() {
     assert!(crate::gate::take_authorized().is_empty());
 }
 
+/// The file of the saved account can't be opened, as on a full disk. The card
+/// says so, Try again presses the next try on, and the account is there as soon
+/// as one opens it.
+#[test]
+fn an_account_file_that_cant_be_opened_says_so_until_it_can() {
+    use rules::desktop::NotOpened;
+    let mut rt = window(not_joined(), JoinPlatform::Linux);
+    rt.update(|s, _| {
+        s.panes.computers.account = Default::default();
+        let account = &mut s.panes.computers.account;
+        account.record_not_opened(NotOpened::Unusable);
+    });
+    settle(&mut rt, 3);
+    assert!(
+        shows(&rt, UNREADABLE),
+        "nothing says why the account is gone"
+    );
+    assert_eq!(card_buttons(&rt), [AGAIN]);
+    press(&mut rt, Key::Enter);
+    assert_eq!(sent(&rt), [Action::Reopen]);
+    let again = labelled(&rt, AGAIN).expect("Try again");
+    click(&mut rt, again);
+    assert_eq!(sent(&rt).len(), 2);
+    assert!(crate::gate::take_authorized().is_empty(), "it only reads");
+}
+
 #[test]
 fn coming_back_to_the_window_reads_the_account_once_in_ten_seconds() {
     let mut rt = window(RuntimeState::Unavailable, JoinPlatform::Linux);

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::retry_wait;
 
-/// A clock that only moves forward, read by the caller, so that a window can
-/// use its own and a test needs no waiting.
+/// A clock that only moves forward, read by the caller: the same one at every
+/// call, so not a window's own where several windows ask.
 pub trait Moment: Copy + PartialOrd {
     fn after(self, wait: Duration) -> Self;
 }
@@ -26,7 +26,7 @@ impl Moment for Instant {
     }
 }
 
-/// Seconds, as a window's clock counts them.
+/// Seconds, as a clock of the app's own counts them.
 impl Moment for f64 {
     fn after(self, wait: Duration) -> Self {
         self + wait.as_secs_f64()

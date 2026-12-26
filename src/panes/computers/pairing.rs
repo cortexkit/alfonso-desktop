@@ -4,6 +4,7 @@
 
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::desktop::Joining;
+use alfonso_core::panes::computers::introductions::Confirmation;
 use alfonso_core::panes::computers::together::{Along, Facts};
 use alfonso_core::panes::computers::{self as cards, Control, Disclosure, pairing as rules};
 use alfonso_core::wire::computers::Candidate;
@@ -13,11 +14,11 @@ use rune::{El, TextStyle, Tx, col, row, text};
 
 use super::sight::{self, Drawn};
 use super::{
-    actions, control_if, control_with_glyph, desktop, disclose, line, list, local_name, onward,
-    press_if, visible_open,
+    actions, control_if, control_with_glyph, desktop, disclose, introductions, line, list,
+    local_name, onward, press_if, visible_open,
 };
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{ACTION_MAX_WIDTH, S4, S6, S8, S10, S12};
+use crate::ui::scale::{ACTION_MAX_WIDTH, S2, S4, S6, S8, S10, S12, S16};
 use crate::{
     holder::pane_key,
     palette::Palette,
@@ -31,15 +32,27 @@ pub(super) mod scenes;
 /// What a Copy reads once its words are on the clipboard.
 pub(super) const COPIED: &str = "Copied";
 
-/// What the pairing strip in the open row of `computer` shows.
-fn parts(s: &App, computer: &Candidate) -> Vec<Part> {
+/// What stands under the code about other computers that the pairing with
+/// `computer` reaches, too.
+fn also(s: &App, computer: &Candidate) -> Option<Confirmation> {
+    let session = rules::session(&s.data.computer_pairing, &computer.fingerprint)?;
+    cards::introductions::confirmation(&s.data.computers, session)
+}
+
+/// What the pairing strip in the open row of `computer` shows, with `also`
+/// under the code.
+fn parts(s: &App, computer: &Candidate, also: Option<&Confirmation>) -> Vec<Part> {
     let held = &s.data.computers;
     let inventory = held.inventory.as_ref();
     let names = Names {
-        name: super::display_name(s, &computer.name),
+        name: super::called(s, &computer.fingerprint),
         here: local_name(s),
         here_id: inventory.and_then(|inventory| inventory.fingerprint.as_deref()),
         listed: listed(s),
+        again: cards::needs_pairing_again(
+            computer,
+            cards::details(inventory, &computer.fingerprint),
+        ),
     };
     let automatic = held
         .read
@@ -52,6 +65,7 @@ fn parts(s: &App, computer: &Candidate) -> Vec<Part> {
         &s.data.computer_pairing,
         automatic,
         along(s, computer).as_ref(),
+        also,
         s.model.now,
     )
 }
@@ -112,6 +126,34 @@ pub(super) fn strip_words(words: String, ink: rune::Color) -> El {
     line(words, 12., REGULAR, ink).min_w(0.).wrap_anywhere()
 }
 
+/// A list in a strip: each thing on a line of its own, with what more there is
+/// to say of it below.
+fn strip_list(listed: Vec<rules::Listed>, p: &Palette) -> El {
+    let dot = || {
+        let dot = row().size(S4, S4).radius(S2).fill(p.ink_3);
+        row().h(S16).center_y().child(dot).a11y_hidden()
+    };
+    col()
+        .role("list")
+        .min_w(0.)
+        .gap(S4)
+        .children(listed.into_iter().map(|one| {
+            row()
+                .role("listitem")
+                .min_w(0.)
+                .items_start()
+                .gap(S8)
+                .child(dot())
+                .child(
+                    col()
+                        .min_w(0.)
+                        .shrink()
+                        .child(strip_words(one.words, p.ink))
+                        .children(one.more.map(|more| strip_words(more, p.ink_3))),
+                )
+        }))
+}
+
 /// The pairing strip in the open row of `computer`, under its pairing id.
 /// `narrow` stacks the buttons, which take no press unless `enabled`.
 pub(super) fn strip(
@@ -122,7 +164,9 @@ pub(super) fn strip(
     enabled: bool,
 ) -> El {
     let p = &s.palette;
-    let parts = parts(s, computer);
+    let id = computer.fingerprint.as_str();
+    let also = also(s, computer);
+    let parts = parts(s, computer, also.as_ref());
     let place = rules::copy_place(&s.data.computer_pairing, &parts).unwrap_or_default();
     let buttons = || {
         parts.iter().flat_map(|part| match part {
@@ -131,15 +175,24 @@ pub(super) fn strip(
         })
     };
     let actions: Vec<_> = buttons().map(|button| button.action).collect();
+    // The line about other computers is part of what "They match" allows. A
+    // click that began under one such line must not end under another, so the
+    // strip's key changes with it: Rune gives the release only to a control
+    // at the path where the click went down.
+    let showing = introductions::drew_code(s, pane, id, also.as_ref());
+    let key = match showing.revision {
+        0 => format!("computers-{pane}-pairing-{id}"),
+        revision => format!("computers-{pane}-pairing-{id}-{revision}"),
+    };
     let drawn = Drawn {
         place: sight::ROW,
         step: format!("pairing/{actions:?}"),
-        key: format!("computers-{pane}-pairing-{}", computer.fingerprint),
+        key,
         main: buttons()
             .find(|button| button.strong)
             .map(|button| format!("computers-{pane}-pairing-{}", control_name(button.action))),
     };
-    let el = strip_sheet(p).children(parts.into_iter().map(|part| match part {
+    let strip = strip_sheet(p).children(parts.into_iter().map(|part| match part {
         Part::Title(words) => strip_title(words, p),
         Part::Code(code) => {
             let label = cards::desktop::code_label(&code);
@@ -151,6 +204,7 @@ pub(super) fn strip(
                 .nowrap()
         }
         Part::Line(words) => strip_words(words, p.ink_2),
+        Part::List(listed) => strip_list(listed, p),
         Part::Refusal(words) => {
             let ink = p.write_failure(&words);
             line(words, 12., REGULAR, ink).min_w(0.).wrap_anywhere()
@@ -162,10 +216,10 @@ pub(super) fn strip(
             place.clone(),
             Some(rules::COPY_COMMAND_KEY),
         ),
-        Part::Buttons(buttons) => {
-            buttons_row(pane, &computer.fingerprint, buttons, narrow, enabled, p)
-        }
+        Part::Buttons(buttons) => buttons_row(pane, id, &also, buttons, narrow, enabled, p),
     }));
+    // Both measure what they hold, and an element can be measured for one.
+    let el = col().min_w(0.).shrink().child(showing.on(strip));
     sight::step(s, s.id(), pane, drawn, el)
 }
 
@@ -209,7 +263,7 @@ pub(super) fn open_command(s: &App, which: WindowId, pane: u64) -> Option<(Strin
     if !rules::shows(computer, &s.data.computer_pairing) {
         return None;
     }
-    let parts = parts(s, computer);
+    let parts = parts(s, computer, None);
     let place = rules::copy_place(&s.data.computer_pairing, &parts)?;
     parts.into_iter().find_map(|part| match part {
         Part::Command(command) => Some((place.clone(), command)),
@@ -347,6 +401,7 @@ pub(super) fn button_group(
 fn buttons_row(
     pane: u64,
     fingerprint: &str,
+    also: &Option<Confirmation>,
     buttons: Vec<Button>,
     narrow: bool,
     enabled: bool,
@@ -359,7 +414,7 @@ fn buttons_row(
         } else {
             Control::Plain
         };
-        let fingerprint = fingerprint.to_owned();
+        let (fingerprint, also) = (fingerprint.to_owned(), also.clone());
         let el = press_if(
             enabled,
             control_if(button.label, &look, Size::Form, enabled, p)
@@ -368,7 +423,7 @@ fn buttons_row(
                 if action == Action::ShowOld {
                     show_old(s, pane, &fingerprint, tx);
                 } else {
-                    press(s, &fingerprint, action, tx);
+                    press(s, &fingerprint, action, also.as_ref(), tx);
                 }
                 crate::ui::focus(tx, pane_key(pane));
             },
@@ -422,8 +477,10 @@ pub(super) fn computer<'a>(s: &'a App, fingerprint: &str) -> Option<&'a Candidat
 
 /// A press of `action` in the row of the computer `fingerprint`, by pointer
 /// or key. A write goes out only when the strip offers it now and the
-/// input gate allows exactly that write for this press.
-fn press(s: &mut App, fingerprint: &str, action: Action, tx: &Tx) {
+/// input gate allows exactly that write for this press. `also` is what stood
+/// under the code: once that has changed, "They match" does nothing, and the
+/// person looks again.
+fn press(s: &mut App, fingerprint: &str, action: Action, also: Option<&Confirmation>, tx: &Tx) {
     let Some(computer) = computer(s, fingerprint).cloned() else {
         return;
     };
@@ -433,7 +490,9 @@ fn press(s: &mut App, fingerprint: &str, action: Action, tx: &Tx) {
         return;
     }
     let along = along(s, &computer);
-    match rules::press(action, &computer, &s.data.computer_pairing, along) {
+    let pairing = &s.data.computer_pairing;
+    let held = &s.data.computers;
+    match rules::press_reviewed(action, &computer, pairing, along, held, also) {
         rules::Press::Ignore => {}
         rules::Press::PutAway => s.data.computer_pairing.put_away(),
         rules::Press::Send(write) => {
@@ -494,6 +553,8 @@ pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &Tx) -> bool {
     if !rules::shows(&computer, pairing) || !rules::offers(&computer, pairing).contains(&action) {
         return false;
     }
-    press(s, &computer.fingerprint, action, tx);
+    let window = s.windows.id_of(tx.window_key());
+    let also = introductions::drawn_code(s, window, pane, &computer.fingerprint);
+    press(s, &computer.fingerprint, action, also.as_ref(), tx);
     true
 }

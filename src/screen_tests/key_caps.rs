@@ -5,6 +5,7 @@
 //! Each place checked here drew a box of its own before, with its own
 //! height, padding and, in a dialog's foot, a width guessed before layout.
 
+use alfonso_core::input::RETURN;
 use rune::{ElementInfo, Runtime};
 
 use super::{settle, window_of};
@@ -80,7 +81,7 @@ fn longer_shortcuts_fit_the_narrow_command_list() {
     let mut rt = window_of((980., 640.));
     rt.update(|s, _| crate::panes::commands::open(s, FIRST));
     settle(&mut rt, 4);
-    let foot = ["Return", "↑", "↓"];
+    let foot = [RETURN, "↑", "↓"];
     let boxes = assert_hugging(&rt, SURFACE, &foot);
     for key in foot {
         assert!(
@@ -153,11 +154,11 @@ fn every_key_box_is_18_points_high_and_hugs_its_name() {
 
     // A dialog's foot, as most dialogs draw it.
     let rt = window_with(|s| crate::dialog::rename_page::open(s, FIRST));
-    assert_hugging(&rt, SURFACE, &["Return"]);
+    assert_hugging(&rt, SURFACE, &[RETURN]);
 
     // The command list names its rows' own keys beside its foot's.
     let rt = window_with(|s| crate::panes::commands::open(s, FIRST));
-    let foot = ["↑", "↓", "Return"];
+    let foot = ["↑", "↓", RETURN];
     let boxes = assert_hugging(&rt, SURFACE, &foot);
     assert!(
         boxes

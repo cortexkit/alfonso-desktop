@@ -200,8 +200,8 @@ fn an_older_prefrontal_is_told_apart_from_a_failed_read() {
         "unknown_method",
         "unknown_operation",
         "method_not_found",
-        "not_implemented",
         "unsupported_operation",
+        "unsupported_op",
     ] {
         assert_eq!(
             targets_reply(refused(code)),

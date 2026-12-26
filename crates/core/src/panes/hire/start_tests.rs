@@ -19,6 +19,17 @@ fn case(name: &str) -> Value {
     samples[name].clone()
 }
 
+/// What the form sends for a sampled hire. A sample gives a persona from the
+/// Catalog by its id, and the form names its package, as the sample
+/// `hire-paired-desktop` does.
+pub(super) fn sent_for(name: &str) -> Value {
+    let mut params = case(name)["request"]["params"].clone();
+    if let Some(package) = params["persona"].as_str().filter(|id| id.starts_with('@')) {
+        params["persona"] = json!({ "package": package });
+    }
+    params
+}
+
 fn listed(paths: &[&str]) -> Folders {
     Folders::Listed(paths.iter().map(|path| (*path).to_owned()).collect())
 }
@@ -69,10 +80,7 @@ fn sends(form: &Form) -> Result<Option<String>, &'static str> {
 fn an_ordinary_hire_starts_in_the_first_folder_and_names_it() {
     let form = hire_into(listed(&["/work/hire-app/project"]));
     let (_, request, _) = form.request(PURPOSE, "hiree", || "hiree".into()).unwrap();
-    assert_eq!(
-        request.params(),
-        &case("hire-supervised-resumed")["request"]["params"]
-    );
+    assert_eq!(request.params(), &sent_for("hire-supervised-resumed"));
 
     let form = hire_into(listed(&["/work/phrasebook", "/work/website", "/work/docs"]));
     let shown = form.starts_in().unwrap();
@@ -249,8 +257,7 @@ fn a_project_with_one_folder_offers_no_list() {
 /// makes, and its hire names none, byte for byte the sampled hire.
 #[test]
 fn a_project_with_no_folder_starts_in_a_private_folder_and_names_none() {
-    let sample = case("hire-rootless-project-head");
-    let params = &sample["request"]["params"];
+    let params = &sent_for("hire-rootless-project-head");
     let form = ready(Form::new(
         Place::project("project-cove", "cove", None, Folders::Private),
         0,

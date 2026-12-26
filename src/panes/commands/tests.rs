@@ -326,41 +326,83 @@ fn escape_clears_the_query_before_closing_and_restores_the_message_box() {
     assert!(prompt_input(&rt).focused);
 }
 
-/// The list starts no scan of the old store, so it leads to the import until
-/// a scan has found nothing left to bring.
+/// A new room can be made from the command list once the rooms were read, as
+/// the Rooms list shows its button only then.
 #[test]
-fn the_import_is_found_until_a_scan_finds_nothing_left() {
-    use alfonso_core::wire::mc_import;
-    let search = |rt: &mut Runtime<App>| {
+fn a_new_room_is_found_once_the_rooms_were_read() {
+    let found = |rt: &mut Runtime<App>, typed: &str| {
         press(rt, Key::Command('k'));
-        type_text(rt, "import from magic");
+        type_text(rt, typed);
+        let row = |row: &ElementInfo| row.label.as_deref() == Some("New room\u{2026}");
+        rows(rt).iter().any(row)
+    };
+    let close = |rt: &mut Runtime<App>| {
+        press(rt, Key::Escape);
+        press(rt, Key::Escape);
     };
     let mut rt = window();
-    search(&mut rt);
+    rt.update(|s, _| s.data.rooms.read = false);
+    assert!(!found(&mut rt, "new room"));
+    close(&mut rt);
+    rt.update(|s, _| s.data.rooms.read = true);
+    assert!(found(&mut rt, "room"));
+    close(&mut rt);
+    assert!(found(&mut rt, "new room"));
     assert_eq!(
-        words(&rows(&rt)),
-        ["Import from Magic Context 0.49\u{2026}"]
+        highlighted(&rt).and_then(|row| row.label).as_deref(),
+        Some("New room\u{2026}")
     );
+    press(&mut rt, Key::Enter);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::NewRoom(_))
+    ));
+}
+
+/// The command list has the import before any scan of the old store and after a
+/// scan that found nothing, and no longer once every chat found was imported.
+#[test]
+fn the_import_is_found_until_every_chat_has_come_over() {
+    use alfonso_core::wire::mc_import;
+    let row = "Import from Magic Context 0.49\u{2026}";
+    let found = |rt: &mut Runtime<App>, query: &str| {
+        press(rt, Key::Command('k'));
+        type_text(rt, query);
+        let found = words(&rows(rt)).contains(&row);
+        // One Escape empties the field and the next closes the list.
+        press(rt, Key::Escape);
+        press(rt, Key::Escape);
+        found
+    };
+    let mut rt = window();
+    for query in ["import", "Magic Context", "0.49"] {
+        assert!(found(&mut rt, query), "{query}");
+    }
+    press(&mut rt, Key::Command('k'));
+    type_text(&mut rt, "import from magic");
     press(&mut rt, Key::Enter);
     assert!(matches!(
         &*rt.state.windows.first().dialog,
         Some(Dialog::Import049(_))
     ));
     press(&mut rt, Key::Escape);
-    rt.update(|s, _| {
-        let mut scan = mc_import::page(include_bytes!(
-            "../../../fixtures/mc-import-v1/scan.reply.json"
-        ))
-        .unwrap()
-        .scan;
-        scan.store.state = mc_import::StoreState::None;
-        scan.listings.model_runner = mc_import::Listing::Ok;
-        scan.opencode1_chats = Some(0);
-        scan.chats.clear();
-        s.data.import049.scan = Some(Ok(scan));
-    });
-    search(&mut rt);
-    assert!(words(&rows(&rt)).is_empty());
+    let mut scan = mc_import::page(include_bytes!(
+        "../../../fixtures/mc-import-v1/scan.reply.json"
+    ))
+    .unwrap()
+    .scan;
+    scan.listings.model_runner = mc_import::Listing::Ok;
+    scan.opencode1_chats = Some(0);
+    for chat in &mut scan.chats {
+        chat.reason = Some(mc_import::Reason::Imported);
+    }
+    let mut none = scan.clone();
+    none.store.state = mc_import::StoreState::None;
+    none.chats.clear();
+    for (scan, there) in [(none, true), (scan, false)] {
+        rt.update(move |s, _| s.data.import049.scan = Some(Ok(scan)));
+        assert_eq!(found(&mut rt, "import from magic"), there);
+    }
 }
 
 #[test]
@@ -1221,8 +1263,9 @@ fn updates_is_listed_while_settings_has_the_page() {
     });
 }
 
-/// Every page that Settings lists has a row, and the Safety level page is
-/// also found by the name of a level, which is what a person may remember.
+/// Every page that Settings lists has a row under its own name. The first one is
+/// also found by what stands on it, and the Safety level page by the name of a
+/// level, which is what a person may remember.
 #[test]
 fn settings_own_pages_are_found_by_their_names_and_the_safety_level_by_its_levels() {
     let rt = window();
@@ -1231,12 +1274,18 @@ fn settings_own_pages_are_found_by_their_names_and_the_safety_level_by_its_level
         .filter(|row| !matches!(row.action, Pending::Settings(Page::Module(_), _)))
         .map(|row| row.label.as_str())
         .collect();
-    assert_eq!(own, ["Open settings", "Safety level", "Setup", "Licenses"]);
+    let first = "Appearance & input";
+    assert_eq!(own, [first, "Safety level", "Setup", "Licenses"]);
     for (typed, found) in [
         ("safety", "Safety level"),
         ("careful", "Safety level"),
         ("locked", "Safety level"),
         ("licenses", "Licenses"),
+        ("open source", "Licenses"),
+        ("repair", "Setup"),
+        ("appearance", first),
+        ("theme", first),
+        ("app icon", first),
     ] {
         let sections = vec![Section::new("App", settings_choices(&rt.state))];
         let mut list = Opened::with_choices(COMMANDS, "", sections, Vec::new());

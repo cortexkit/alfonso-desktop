@@ -991,6 +991,9 @@ fn a_missing_notice_is_read_and_shown_before_the_next_press() {
     let starts = sent(&calls, Op::CoreAgentSwitchHarness);
     assert_eq!(starts.len(), 1, "nothing is sent again on its own");
     assert_eq!(starts[0].get("noticeShown"), None);
+    // Start stays where it was: long enough that the next press on it is no
+    // double press.
+    super::seconds(&mut rt, 1.);
     press(&mut rt, row::START);
     let starts = sent(&calls, Op::CoreAgentSwitchHarness);
     assert_eq!(starts.len(), 2);

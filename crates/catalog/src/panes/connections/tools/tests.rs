@@ -456,11 +456,11 @@ fn every_status_label_source_and_tag_has_its_words() {
     );
     assert_eq!(
         CONFIRM_SENTENCE,
-        "This computer will ask you to confirm. Using the tool may still need separate approval."
+        "This computer asks you to verify it\u{2019}s you. Using the tool may still need separate approval."
     );
     assert_eq!(
         DELETION_SENTENCE,
-        "This computer will ask you to confirm. Each deletion still needs separate approval."
+        "This computer asks you to verify it\u{2019}s you. Each deletion still needs separate approval."
     );
     assert_eq!(
         [REVIEW, APPROVE, TURN_OFF, TURN_ON, CHANGE_LABEL],

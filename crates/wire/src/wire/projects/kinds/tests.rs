@@ -5,10 +5,8 @@ use super::*;
 
 const BOTH: &str = include_str!("../../../../../../fixtures/project-kinds-v1/both.json");
 const EMPTY: &str = include_str!("../../../../../../fixtures/project-kinds-v1/empty.json");
-const SET: &str = include_str!("../../../../../../fixtures/project-kinds-v1/show-set.json");
 const TITLED: &str =
     include_str!("../../../../../../fixtures/project-kinds-v1/with-display-text.json");
-const UNSET: &str = include_str!("../../../../../../fixtures/project-kinds-v1/show-unset.json");
 const MIXED: &str = include_str!("../../../../../../fixtures/catalog-installed-v1/mixed.json");
 const NONE: &str = include_str!("../../../../../../fixtures/catalog-installed-v1/empty.json");
 const CERTIFIED: &str = include_str!("../../../../../../fixtures/catalog-installed-v1/r4.json");
@@ -81,20 +79,6 @@ fn a_kind_reads_its_title_and_summary_when_the_defaults_list_gives_them() {
     .unwrap();
     assert_eq!(long.title(), None);
     assert_eq!(long.summary(), None);
-}
-
-#[test]
-fn a_projects_kind_reads_set_and_unset() {
-    let set = record(SET);
-    asks_as_recorded(&get_domain("served-project"), &set);
-    let domain = domain_reply(&reply(&set)).unwrap();
-    assert_eq!(domain.project_id, "served-project");
-    assert_eq!(
-        domain.domain,
-        Some(Some("@cortexkit/domain-software".into()))
-    );
-    let unset = domain_reply(&reply(&record(UNSET))).unwrap();
-    assert_eq!(unset.domain, Some(None));
 }
 
 /// The fleet's one install, with what uses each package: Alfonsos,

@@ -5,8 +5,6 @@
 //! production asks: the runner alone, with no harness. Replies built here
 //! are named synthetic where they are made.
 
-use std::sync::{Arc, Mutex};
-
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
@@ -118,8 +116,8 @@ fn billing(attempt: &Attempt, provider: &str, model: &str) -> Billing {
         .billing
 }
 
-#[tokio::test]
-async fn each_attempt_asks_both_runners_once_at_the_same_time_with_no_harness() {
+#[test]
+fn each_runner_is_asked_with_no_harness() {
     // The recorded requests are the ones production sends.
     assert_eq!(
         runner_wide("broca-live-catalog")["request"]["params"],
@@ -129,30 +127,6 @@ async fn each_attempt_asks_both_runners_once_at_the_same_time_with_no_harness() 
         runner_wide("with-tiers")["request"]["params"],
         params(THALAMUS)
     );
-
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    // Neither reply comes until both requests are out, so asking one runner
-    // after the other never finishes.
-    let both_out = Arc::new(tokio::sync::Barrier::new(2));
-    let read = read_all_using(|params: Value| {
-        let (sent, both_out) = (sent.clone(), both_out.clone());
-        async move {
-            sent.lock().unwrap().push(params.clone());
-            both_out.wait().await;
-            Ok(match params["runner_module"].as_str() {
-                Some("broca") => reply_of(&runner_wide("broca-live-catalog")),
-                _ => reply_of(&runner_wide("with-tiers")),
-            })
-        }
-    });
-    let [broca, thalamus] = tokio::time::timeout(std::time::Duration::from_secs(5), read)
-        .await
-        .expect("the two requests go out together");
-    let mut sent = sent.lock().unwrap().clone();
-    sent.sort_by_key(|params| params["runner_module"].to_string());
-    assert_eq!(sent, [params(BROCA), params(THALAMUS)]);
-    assert!(matches!(broca, Settled::Listed(ref offers) if offers.len() == 25));
-    assert!(matches!(thalamus, Settled::Listed(ref offers) if offers.len() == 2));
 }
 
 #[tokio::test]

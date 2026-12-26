@@ -1,30 +1,26 @@
-//! A command's page, opened from its chat, as Chat Views recorded it while
-//! the command ran (`fixtures/phone-reader-tool-live-v1`, with its
-//! published page in `phone-reader-tool-live-v2`): which windows ask for
-//! the chat's live watch, and how many reads each of its frames costs.
+//! A command's page, opened from its chat, with the records and the detail that
+//! Chat Views recorded while the command ran and once it had ended
+//! (`fixtures/phone-reader-tool-live-v1`, with its
+//! published page in `phone-reader-tool-live-v2`): how many reads the page costs as
+//! the command's entry in the chat's list changes.
 //!
 //! Every read the dialog sends is recorded and answered by the test from
-//! the recorded replies, and every live watch opened or closed is recorded,
-//! with the frames played into it by its number: nothing is sent.
+//! the recorded replies: nothing is sent.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use alfonso_core::panes::call_dialog::CallId;
 use alfonso_core::wire::tool_display::Read;
-use alfonso_core::wire::transcript::{
-    self, ExactMessage, Key as ChatKey, Message, Part, Readable, Transcript,
-};
+use alfonso_core::wire::transcript::{self, ExactMessage, Key as ChatKey, Message, Part};
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use subc_client_rs::ConnectionState;
 
-use crate::chat::{levels::Level, pane::Chat};
 use crate::dialog::Dialog;
 use crate::screen_tests::settle;
 use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::shown::Shown;
-use crate::source::call_dialog::live::Recorded as Watch;
 use crate::source::call_dialog::{Recorded, Request};
 use crate::state::App;
 
@@ -50,16 +46,15 @@ fn v2(name: &str) -> Vec<u8> {
 /// The recorded command's message, and the same command again as the
 /// chat's next message, called `NEXT`.
 fn messages() -> [Message; 2] {
-    let page = transcript::page(&v1("01-page")).unwrap();
-    let first =
-        page.messages
-            .into_iter()
-            .find(|message| {
-                message.parts.iter().any(
-                    |part| matches!(part, Part::Tool { call_key: Some(key), .. } if key == CALL),
-                )
-            })
-            .expect("the recorded command");
+    let first = transcript::page_messages(&v1("01-page"))
+        .into_iter()
+        .find(|message| {
+            message
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Tool { call_key: Some(key), .. } if key == CALL))
+        })
+        .expect("the recorded command");
     let mut next = first.clone();
     next.message_id = "m-next".into();
     next.ordinal = first.ordinal.map(|ordinal| ordinal + 1);
@@ -89,10 +84,14 @@ fn json_of(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap()
 }
 
-/// Gives the sample's first Alfonso the recorded chat, recording every
-/// read and live watch the windows ask for. Returns the chat's key.
+/// Gives the sample's first Alfonso the recorded chat with the command running,
+/// recording every read the windows ask for. Returns the chat's key.
 fn hold_chat(s: &mut App) -> ChatKey {
-    hold_messages(s, messages())
+    let key = hold_messages(s, messages());
+    for call in [CALL, NEXT] {
+        s.data.record_call(&key, call, running());
+    }
+    key
 }
 
 /// The recorded command's message, and `NEXT`'s, as the runner stores them
@@ -116,7 +115,7 @@ fn ended_messages() -> [Message; 2] {
 
 fn hold_messages(s: &mut App, messages: [Message; 2]) -> ChatKey {
     let agent = crate::rail::order(&s.model, None)[0];
-    let (id, name) = (agent.id.clone(), agent.name.clone());
+    let id = agent.id.clone();
     s.show_alone(id.clone());
     let home: alfonso_core::wire::residence::Residence = serde_json::from_value(json!({
         "agentId": id, "activity": "idle", "pendingAskCount": 0,
@@ -124,17 +123,39 @@ fn hold_messages(s: &mut App, messages: [Message; 2]) -> ChatKey {
     }))
     .unwrap();
     s.data.residences.rows.insert(home.agent_id.clone(), home);
-    let chat = Chat::from_messages(&messages, &name, Level::Everything, s.zone());
-    s.chats.insert(id.clone(), chat);
-    let mut transcript = Transcript::default();
-    transcript.messages.extend(messages);
-    transcript.readable = Readable::Ready;
     let key = s.data.chat_of(&id).unwrap();
-    s.data.transcripts.hold_for_test(key.clone(), transcript);
+    s.data.hold_messages(&key, &messages);
     s.data.call_dialog_calls = Some(Vec::new());
     Shown::quiet(&mut s.data.shells).recorded = Some(Vec::new());
-    s.data.call_live.recorded = Some(Vec::new());
     key
+}
+
+/// What Chat Views says of the command in the reply `name`.
+fn recorded(name: &str) -> Value {
+    json_of(&v1(name))["result"]["calls"][CALL].clone()
+}
+
+/// While the command runs: its start record, and no detail.
+fn running() -> Value {
+    recorded("05-records-running")
+}
+
+/// The command ended: its record, and that its detail can be read.
+fn ended() -> Value {
+    let mut ended = recorded("09-records-ended");
+    ended["detail"] = true.into();
+    ended["start"] = Value::Null;
+    ended
+}
+
+/// Puts these members on the entry of `call`.
+#[track_caller]
+fn change(rt: &mut Runtime<App>, key: &ChatKey, call: &str, members: Value) {
+    let (key, call) = (key.clone(), call.to_owned());
+    rt.update(move |s, _| {
+        s.data.record_call(&key, &call, members);
+        s.wake_for_poll();
+    });
 }
 
 fn the_call() -> CallId {
@@ -160,10 +181,6 @@ fn page() -> Read {
         .unwrap()
         .to_owned();
     Read::Template(digest)
-}
-
-fn records(key: &ChatKey, call: &str) -> Read {
-    Read::Records(key.clone(), vec![call.into()])
 }
 
 fn detail(key: &ChatKey, call: &str) -> Read {
@@ -281,32 +298,6 @@ fn reached(rt: &mut Runtime<App>, what: &str, expected: impl Fn(&Runtime<App>) -
     }
 }
 
-fn watching(rt: &Runtime<App>, key: &ChatKey) -> bool {
-    rt.state.data.call_live.watching(key)
-}
-
-/// The live watches opened and closed since the last look.
-fn watch_changes(rt: &mut Runtime<App>) -> Vec<&'static str> {
-    let recorded = rt.state.data.call_live.recorded.as_mut().unwrap();
-    std::mem::take(recorded)
-        .into_iter()
-        .map(|change| match change {
-            Watch::Opened(..) => "open",
-            Watch::Closed(..) => "close",
-        })
-        .collect()
-}
-
-/// Plays `frame` into the chat's open live watch, or into the watch
-/// numbered `number` when given.
-fn hear(rt: &mut Runtime<App>, key: &ChatKey, number: Option<u64>, frame: &[u8]) {
-    let (key, frame) = (key.clone(), frame.to_vec());
-    rt.update(move |s, _| {
-        let number = number.unwrap_or_else(|| s.data.call_live.number(&key).unwrap());
-        s.data.call_live.heard(&key, number, &frame);
-    });
-}
-
 fn press(rt: &mut Runtime<App>, key: Key) {
     rt.key(KeyEvent {
         key,
@@ -316,8 +307,8 @@ fn press(rt: &mut Runtime<App>, key: Key) {
 }
 
 /// One window with the recorded command's page open and its first reads
-/// answered, as the command runs: the start record, and live output at
-/// seq 2. Its View watches the chat.
+/// answered, as the command runs: its start record is on its entry, and there is no
+/// detail to read.
 fn opened() -> (Runtime<App>, ChatKey) {
     let mut rt = crate::screen_tests::window_of((1180., 800.));
     let mut key = None;
@@ -325,168 +316,137 @@ fn opened() -> (Runtime<App>, ChatKey) {
     let key = key.unwrap();
     assert_eq!(key, ("broca".to_owned(), "alfonso:head".to_owned()));
     settle(&mut rt, 2);
-    let (chat, id) = (key.clone(), the_call());
-    rt.update(move |s, tx| assert!(crate::dialog::call::reopen(s, &chat, &id, tx)));
+    open_again(&mut rt, &key);
     reached(&mut rt, "the view asked for", |rt| asked_views(rt) == 1);
     answer_whole(&rt);
     answer(&rt, &views(), &v1("02-views"));
-    reached(&mut rt, "the page's first reads asked for", |rt| {
-        asked_of(rt, &detail(&key, CALL)) == 1
+    reached(&mut rt, "the page's template asked for", |rt| {
+        asked_of(rt, &page()) == 1
     });
-    assert!(!watching(&rt, &key), "no template is held yet");
     answer(&rt, &page(), &v2("13-template-page"));
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    reached(&mut rt, "the chat's live watch", |rt| watching(rt, &key));
-    assert_eq!(watch_changes(&mut rt), ["open"]);
+    reached(&mut rt, "the page read", |rt| {
+        !opened_reads(rt).reading_page()
+    });
+    settle(&mut rt, 4);
+    assert_eq!(details(&rt, &key), 0, "a running command has no detail");
     (rt, key)
 }
 
-/// How many records and detail reads of the recorded command were asked.
-fn counts(rt: &Runtime<App>, key: &ChatKey) -> (usize, usize) {
-    (
-        asked_of(rt, &records(key, CALL)),
-        asked_of(rt, &detail(key, CALL)),
-    )
+/// How many reads of the recorded command's detail were asked.
+fn details(rt: &Runtime<App>, key: &ChatKey) -> usize {
+    asked_of(rt, &detail(key, CALL))
+}
+
+/// Everything of the page the windows asked for, but for the view and the template.
+fn asked_beside(rt: &Runtime<App>) -> usize {
+    asked(rt, |read| {
+        !matches!(read, Read::Views(..) | Read::Template(_))
+    })
 }
 
 #[test]
-fn a_view_reads_once_for_each_notice_until_its_page_is_final_then_lets_the_watch_go() {
+fn a_call_that_ends_has_its_detail_read_once_and_nothing_else() {
     let (mut rt, key) = opened();
-    assert_eq!(counts(&rt, &key), (1, 1));
-    assert_eq!((asked_views(&rt), asked_of(&rt, &page())), (1, 1));
-
-    // The watch's opening frame is its catch-up.
-    hear(&mut rt, &key, None, &v1("03-watch-open"));
-    reached(&mut rt, "the catch-up's reads", |rt| {
-        counts(rt, &key) == (2, 2)
-    });
-    // The same notice again, while those reads are on their way, asks for
-    // exactly one more of each once they land: the bytes of 04, 08 and 10
-    // are the same.
-    for frame in ["04-watch-start", "08-watch-record", "10-watch-detail"] {
-        hear(&mut rt, &key, None, &v1(frame));
-    }
-    settle(&mut rt, 4);
-    assert_eq!(counts(&rt, &key), (2, 2), "one read of each kind at a time");
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    reached(&mut rt, "one more of each", |rt| counts(rt, &key) == (3, 3));
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
+    // A change while it runs brings what it brings by itself.
+    let started = json!({"description": "Run the module tests again"});
+    change(&mut rt, &key, CALL, json!({"start": started}));
     settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), (3, 3), "and no more");
+    assert_eq!(asked_beside(&rt), 0);
 
-    // Live output the page already holds asks for nothing; newer output
-    // asks for the detail alone.
-    hear(&mut rt, &key, None, &v1("06-watch-live"));
-    settle(&mut rt, 4);
-    assert_eq!(counts(&rt, &key), (3, 3));
-    hear(&mut rt, &key, None, br#"{"callKey":"ck_test","liveSeq":3}"#);
-    reached(&mut rt, "the newer output read", |rt| {
-        counts(rt, &key) == (3, 4)
-    });
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-
-    // The command ends: its record and final detail end the listening, and
-    // the watch closes.
-    hear(&mut rt, &key, None, &v1("10-watch-detail"));
-    reached(&mut rt, "the final reads", |rt| counts(rt, &key) == (4, 5));
-    let number = rt.state.data.call_live.number(&key);
-    answer(&rt, &records(&key, CALL), &v1("09-records-ended"));
+    // The record comes before the detail is stored.
+    let mut record = ended();
+    record["detail"] = false.into();
+    change(&mut rt, &key, CALL, record);
+    settle(&mut rt, 6);
+    assert_eq!(asked_beside(&rt), 0);
+    change(&mut rt, &key, CALL, ended());
+    reached(&mut rt, "the detail asked for", |rt| details(rt, &key) == 1);
+    // Whatever else changes while it is on its way is answered by it.
+    change(&mut rt, &key, CALL, json!({"completion": {"exitCode": 0}}));
+    settle(&mut rt, 6);
     answer(&rt, &detail(&key, CALL), &v1("11-detail"));
-    reached(&mut rt, "the watch let go", |rt| !watching(rt, &key));
-    assert_eq!(watch_changes(&mut rt), ["close"]);
-    // What the closed watch still says reaches nothing, and a quiet window
-    // asks for nothing more.
-    hear(&mut rt, &key, number, &v1("03-watch-open"));
-    settle(&mut rt, 10);
-    assert_eq!(counts(&rt, &key), (4, 5));
+    settle(&mut rt, 6);
+    change(&mut rt, &key, CALL, json!({"completion": {"exitCode": 1}}));
+    settle(&mut rt, 6);
+    assert_eq!((asked_beside(&rt), details(&rt, &key)), (1, 1));
     assert_eq!((asked_views(&rt), asked_of(&rt, &page())), (1, 1));
-    assert_eq!(watch_changes(&mut rt), Vec::<&str>::new());
 }
 
 #[test]
-fn a_refresh_that_keeps_failing_reads_once_for_each_notice_and_shows_no_error() {
+fn a_detail_read_that_fails_is_made_again_with_the_next_change_and_shows_no_error() {
     let (mut rt, key) = opened();
+    change(&mut rt, &key, CALL, ended());
     for round in 1..=3 {
-        hear(&mut rt, &key, None, &v1("04-watch-start"));
-        reached(&mut rt, "the notice's reads", |rt| {
-            counts(rt, &key) == (1 + round, 1 + round)
+        reached(&mut rt, "the detail asked for", |rt| {
+            details(rt, &key) == round
         });
-        fail(&rt, &records(&key, CALL));
         fail(&rt, &detail(&key, CALL));
         settle(&mut rt, 8);
-        assert_eq!(
-            counts(&rt, &key),
-            (1 + round, 1 + round),
-            "a failed refresh asked again by itself"
+        assert_eq!(details(&rt, &key), round, "asked again by itself");
+        assert!(
+            opened_reads(&rt).errors.is_empty(),
+            "a later read's failure stood over the page"
         );
+        change(&mut rt, &key, CALL, json!({"completion": {"round": round}}));
     }
-    let Some(Dialog::Call(opened)) = &*rt.state.windows.first().dialog else {
-        panic!("the call is open");
-    };
-    assert!(
-        opened.reads.errors.is_empty(),
-        "a refresh's failure stood over the page"
-    );
-    assert!(watching(&rt, &key), "the page still listens");
 }
 
 #[test]
-fn raw_and_tool_never_watch_and_a_return_to_view_checks_the_page_again() {
-    let (mut rt, key) = opened();
-    let number = rt.state.data.call_live.number(&key);
-    press(&mut rt, Key::Text("2".into()));
-    reached(&mut rt, "Raw letting the watch go", |rt| {
-        !watching(rt, &key)
-    });
-    assert_eq!(watch_changes(&mut rt), ["close"]);
-    hear(&mut rt, &key, number, &v1("04-watch-start"));
-    press(&mut rt, Key::Text("3".into()));
-    settle(&mut rt, 6);
-    assert!(!watching(&rt, &key), "Tool watches nothing");
-    assert_eq!(counts(&rt, &key), (1, 1), "nothing heard while away");
-    assert_eq!(watch_changes(&mut rt), Vec::<&str>::new());
-
-    // Back on View the watch opens again, and the page checks what it
-    // holds once more: the view past the cache, the records and the
-    // detail. The template it holds is not read again.
-    press(&mut rt, Key::Text("1".into()));
-    reached(&mut rt, "the watch again", |rt| watching(rt, &key));
-    assert_eq!(watch_changes(&mut rt), ["open"]);
-    reached(&mut rt, "the return's reads", |rt| {
-        counts(rt, &key) == (2, 2) && asked_views(rt) == 2
-    });
-    assert_eq!(asked_of(&rt, &page()), 1);
-    assert_eq!(
-        asked_of(&rt, &views()),
-        1,
-        "the second views read names the revision held, past the cache"
-    );
-    // The new watch's catch-up, while those reads are on their way, asks
-    // for one more of each after they land.
-    hear(&mut rt, &key, None, &v1("03-watch-open"));
-    settle(&mut rt, 3);
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    reached(&mut rt, "one catch-up of each", |rt| {
-        counts(rt, &key) == (3, 3)
-    });
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), (3, 3));
-}
-
-#[test]
-fn a_page_with_no_template_of_its_own_never_watches() {
+fn a_page_without_a_view_asks_for_it_again_when_its_call_changes() {
     let mut rt = crate::screen_tests::window_of((1180., 800.));
     let mut key = None;
     rt.update(|s, _| key = Some(hold_chat(s)));
     let key = key.unwrap();
-    let (chat, id) = (key.clone(), the_call());
-    rt.update(move |s, tx| assert!(crate::dialog::call::reopen(s, &chat, &id, tx)));
+    settle(&mut rt, 2);
+    open_again(&mut rt, &key);
+    reached(&mut rt, "the view asked for", |rt| asked_views(rt) == 1);
+    answer_whole(&rt);
+    // The tool publishes its view only after its first call began.
+    let none = json!({"result": {"views": {pin(): "unavailable"}}});
+    answer(&rt, &views(), &serde_json::to_vec(&none).unwrap());
+    settle(&mut rt, 8);
+    // The call after it is read ahead, and its view is the same.
+    assert_eq!(asked_views(&rt), 2);
+    settle(&mut rt, 8);
+    assert_eq!(asked_views(&rt), 2, "asked again by itself");
+    change(&mut rt, &key, CALL, ended());
+    reached(&mut rt, "the view asked for again", |rt| {
+        asked_views(rt) == 3
+    });
+    answer(&rt, &views(), &v1("02-views"));
+    reached(&mut rt, "the page's reads", |rt| {
+        asked_of(rt, &page()) == 1 && details(rt, &key) == 1
+    });
+    change(&mut rt, &key, CALL, json!({"completion": {"exitCode": 0}}));
+    settle(&mut rt, 6);
+    assert_eq!(asked_views(&rt), 3, "a view that is held is not read again");
+}
+
+#[test]
+fn a_return_to_view_checks_the_view_again() {
+    let (mut rt, key) = opened();
+    for tab in ["2", "3"] {
+        press(&mut rt, Key::Text(tab.into()));
+        settle(&mut rt, 6);
+    }
+    assert_eq!((asked_views(&rt), asked_beside(&rt)), (1, 0));
+    press(&mut rt, Key::Text("1".into()));
+    reached(&mut rt, "the view's check past the cache", |rt| {
+        asked_of(rt, &checked_views(1)) == 1
+    });
+    settle(&mut rt, 6);
+    // The template it holds is not read again, and there is no detail to read.
+    assert_eq!((asked_views(&rt), asked_of(&rt, &page())), (2, 1));
+    assert_eq!(details(&rt, &key), 0);
+}
+
+#[test]
+fn a_call_whose_view_has_no_page_reads_no_detail() {
+    let mut rt = crate::screen_tests::window_of((1180., 800.));
+    let mut key = None;
+    rt.update(|s, _| key = Some(hold_chat(s)));
+    let key = key.unwrap();
+    open_again(&mut rt, &key);
     reached(&mut rt, "the view asked for", |rt| asked_views(rt) == 1);
     answer_whole(&rt);
     let mut reply = json_of(&v1("02-views"));
@@ -496,28 +456,40 @@ fn a_page_with_no_template_of_its_own_never_watches() {
         .remove("page");
     answer(&rt, &views(), &serde_json::to_vec(&reply).unwrap());
     reached(&mut rt, "the view held", |rt| {
-        let Some(Dialog::Call(opened)) = &*rt.state.windows.first().dialog else {
-            return false;
-        };
-        opened.reads.display.pin(&pin()).is_some()
+        opened_reads(rt).display.pin(&pin()).is_some()
     });
     for tab in ["1", "2", "1"] {
         press(&mut rt, Key::Text(tab.into()));
     }
+    change(&mut rt, &key, CALL, ended());
     settle(&mut rt, 6);
-    assert!(!watching(&rt, &key));
-    assert_eq!(watch_changes(&mut rt), Vec::<&str>::new());
-    assert_eq!(counts(&rt, &key), (0, 0));
+    assert_eq!(asked_beside(&rt), 0);
 }
 
 #[test]
-fn a_dropped_link_hands_each_read_on_its_way_to_the_next_and_the_old_reply_lands_nowhere() {
+fn a_dropped_link_hands_a_read_on_its_way_to_the_next_and_the_old_reply_lands_nowhere() {
     let (mut rt, key) = opened();
-    hear(&mut rt, &key, None, &v1("03-watch-open"));
-    reached(&mut rt, "the catch-up's reads", |rt| {
-        counts(rt, &key) == (2, 2)
+    change(&mut rt, &key, CALL, ended());
+    reached(&mut rt, "the detail asked for", |rt| details(rt, &key) == 1);
+    relink(&mut rt);
+    reached(&mut rt, "the detail asked for on the new link", |rt| {
+        details(rt, &key) == 2
     });
-    let old = rt.state.data.call_live.number(&key);
+    let first = answer_nth(&rt, &detail(&key, CALL), Some(0), &v1("11-detail"));
+    assert!(!first, "someone waits for the old link's reply");
+    settle(&mut rt, 4);
+    answer(&rt, &detail(&key, CALL), &v1("11-detail"));
+    reached(&mut rt, "the final detail", |rt| {
+        opened_reads(rt).display.kept_detail(&key, CALL).is_some()
+    });
+    relink(&mut rt);
+    settle(&mut rt, 6);
+    assert_eq!(details(&rt, &key), 2, "nothing was on its way to ask again");
+    assert_eq!(asked_views(&rt), 1);
+}
+
+/// This computer's connection drops and comes back.
+fn relink(rt: &mut Runtime<App>) {
     rt.update(|s, _| {
         crate::source::connection::connection_changed(&mut s.data, ConnectionState::Dropped);
         crate::source::connection::connection_changed(
@@ -525,123 +497,46 @@ fn a_dropped_link_hands_each_read_on_its_way_to_the_next_and_the_old_reply_lands
             ConnectionState::Restored { epoch: 2 },
         );
     });
-    // Each read on its way is asked for once more on the new link, and
-    // the watch opens again there.
-    reached(&mut rt, "the reads asked again", |rt| {
-        counts(rt, &key) == (3, 3)
-    });
-    reached(&mut rt, "the watch again", |rt| {
-        rt.state.data.call_live.number(&key) != old && watching(rt, &key)
-    });
-    assert_eq!(watch_changes(&mut rt), ["close", "open"]);
-    // The old link's replies land nowhere: no one waits for them.
-    assert!(!answer_nth(
-        &rt,
-        &records(&key, CALL),
-        Some(1),
-        &v1("09-records-ended")
-    ));
-    assert!(!answer_nth(
-        &rt,
-        &detail(&key, CALL),
-        Some(1),
-        &v1("11-detail")
-    ));
-    hear(&mut rt, &key, old, &v1("04-watch-start"));
-    // Nor did they finish the new reads: a notice now waits for those,
-    // and asks for exactly one more of each once they land.
-    hear(&mut rt, &key, None, &v1("04-watch-start"));
-    settle(&mut rt, 4);
-    assert_eq!(counts(&rt, &key), (3, 3));
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    reached(&mut rt, "one more of each", |rt| counts(rt, &key) == (4, 4));
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), (4, 4));
 }
 
 #[test]
 fn a_read_on_its_way_for_a_call_stepped_away_from_lands_nowhere() {
     let (mut rt, key) = opened();
-    hear(&mut rt, &key, None, &v1("03-watch-open"));
-    reached(&mut rt, "the catch-up's reads", |rt| {
-        counts(rt, &key) == (2, 2)
-    });
+    change(&mut rt, &key, CALL, ended());
+    reached(&mut rt, "the detail asked for", |rt| details(rt, &key) == 1);
     press(&mut rt, Key::Right);
-    // The next call shows once its whole message and its page's first
-    // reads are answered, whether read ahead or after the step.
+    // The next call shows once its whole message is answered.
     let [_, next] = messages();
     reached(&mut rt, "the next call shown", |rt| {
-        for one in rt.state.data.call_dialog_calls.as_deref().unwrap() {
-            match one {
-                Recorded::Exact(Request::Exact(_, _, id), sender) if *id == next.message_id => {
-                    let _ = sender.send(Ok(ExactMessage {
-                        message: next.clone(),
-                        unavailable: None,
-                    }));
-                }
-                Recorded::Page(Request::Page(read), sender) if *read == records(&key, NEXT) => {
-                    let _ = sender.send(Ok(v1("05-records-running")));
-                }
-                Recorded::Page(Request::Page(read), sender) if *read == detail(&key, NEXT) => {
-                    let _ = sender.send(Ok(v1("07-detail-live")));
-                }
-                _ => {}
-            }
-        }
+        answer_whole_with(rt, next.clone());
         matches!(&*rt.state.windows.first().dialog, Some(Dialog::Call(opened))
             if opened.pending_step.is_none() && opened.id.message == next.message_id)
     });
-    assert!(!answer_nth(
-        &rt,
-        &records(&key, CALL),
-        Some(1),
-        &v1("09-records-ended")
-    ));
-    assert!(!answer_nth(
-        &rt,
-        &detail(&key, CALL),
-        Some(1),
-        &v1("11-detail")
-    ));
-    // The call stepped from is now read ahead as a neighbour, with reads
-    // of its own. What the watch says now is heard only for the call
-    // shown: none of it reads the one stepped from.
+    let late = answer_nth(&rt, &detail(&key, CALL), Some(0), &v1("11-detail"));
+    assert!(!late, "someone waits for the reply to the other call");
     settle(&mut rt, 6);
-    let before = counts(&rt, &key);
-    reached(&mut rt, "the chat's watch, for the call shown", |rt| {
-        watching(rt, &key)
-    });
-    let next_before = asked_of(&rt, &records(&key, NEXT));
-    hear(&mut rt, &key, None, &v1("03-watch-open"));
-    reached(&mut rt, "the shown call's catch-up", |rt| {
-        answer_all(rt, &records(&key, NEXT), &v1("05-records-running"));
-        answer_all(rt, &detail(&key, NEXT), &v1("07-detail-live"));
-        asked_of(rt, &records(&key, NEXT)) > next_before
+    // What ends now is read only for itself.
+    let before = details(&rt, &key);
+    change(&mut rt, &key, NEXT, ended());
+    reached(&mut rt, "the shown call's detail", |rt| {
+        asked_of(rt, &detail(&key, NEXT)) == 1
     });
     settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), before);
+    assert_eq!(details(&rt, &key), before);
 }
 
 #[test]
-fn two_windows_on_one_chat_share_its_watch_until_the_last_one_closes() {
+fn a_call_that_ends_in_two_windows_has_its_detail_read_once_for_each() {
     let (mut rt, b) = two_windows();
     let mut key = None;
     rt.update(|s, _| key = Some(hold_chat(s)));
     let key = key.unwrap();
     settle(&mut rt, 2);
-    for window in [None, Some(b.clone())] {
-        let (chat, id) = (key.clone(), the_call());
-        let open = move |s: &mut App, tx: &mut rune::Tx| {
-            assert!(crate::dialog::call::reopen(s, &chat, &id, tx));
-        };
-        match window {
-            None => rt.update(open),
-            Some(b) => in_window(&mut rt, &b, open),
-        }
-    }
+    open_again(&mut rt, &key);
+    let (chat, id) = (key.clone(), the_call());
+    in_window(&mut rt, &b, move |s, tx| {
+        assert!(crate::dialog::call::reopen_stored(s, &chat, &id, tx));
+    });
     let both = |rt: &mut Runtime<App>, b: &str| {
         settle(rt, 1);
         rt.with_window(b, |window| settle(window, 1));
@@ -657,40 +552,40 @@ fn two_windows_on_one_chat_share_its_watch_until_the_last_one_closes() {
     until(&mut rt, "both views asked for", &|rt| asked_views(rt) == 2);
     answer_whole(&rt);
     answer_all(&rt, &views(), &v1("02-views"));
-    until(&mut rt, "both pages' first reads", &|rt| {
-        asked_of(rt, &detail(&key, CALL)) == 2
+    until(&mut rt, "both pages' templates", &|rt| {
+        asked_of(rt, &page()) == 2
     });
     answer_all(&rt, &page(), &v2("13-template-page"));
-    answer_all(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer_all(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    until(&mut rt, "one watch for both", &|rt| watching(rt, &key));
     for _ in 0..4 {
         both(&mut rt, &b);
     }
-    assert_eq!(watch_changes(&mut rt), ["open"]);
+    assert_eq!(asked_beside(&rt), 0);
 
-    // One frame: each window's page reads once.
-    hear(&mut rt, &key, None, &v1("04-watch-start"));
-    until(&mut rt, "each window's reads", &|rt| {
-        counts(rt, &key) == (4, 4)
+    change(&mut rt, &key, CALL, ended());
+    until(&mut rt, "each window's detail", &|rt| {
+        details(rt, &key) == 2
     });
-
-    // One window leaves its View: the other keeps the watch.
-    in_window(&mut rt, &b, |s, tx| s.close_dialog(tx.window_key()));
-    for _ in 0..4 {
+    answer_all(&rt, &detail(&key, CALL), &v1("11-detail"));
+    for _ in 0..6 {
         both(&mut rt, &b);
     }
-    assert!(watching(&rt, &key));
-    assert_eq!(watch_changes(&mut rt), Vec::<&str>::new());
-    // The last one closes, and so does the watch.
-    rt.update(|s, tx| s.close_dialog(tx.window_key()));
-    until(&mut rt, "the watch let go", &|rt| !watching(rt, &key));
-    assert_eq!(watch_changes(&mut rt), ["close"]);
+    change(&mut rt, &key, CALL, json!({"completion": {"exitCode": 0}}));
+    for _ in 0..6 {
+        both(&mut rt, &b);
+    }
+    assert_eq!((details(&rt, &key), asked_beside(&rt)), (2, 2));
+    for window in [None, Some(&*b)] {
+        let Some(Dialog::Call(opened)) = &*rt.state.windows.get(window).dialog else {
+            panic!("the call is open in both windows");
+        };
+        let held = opened.reads.display.kept_detail(&key, CALL).unwrap();
+        assert_eq!(*held, json_of(&v1("11-detail"))["result"]["detail"]);
+    }
 }
 
-/// A page of the recorded command's view that draws what each of its reads
-/// brings: the start record and then the record, the live output and then
-/// the final detail. The published page draws only the output, as plain
+/// A page of the recorded command's view that draws what comes for it: the start
+/// record and then the record, and the final detail. Until that is there it asks for
+/// `view.live`, as published pages do. Nothing is ever there. The published page draws only the output, as plain
 /// text, which the command's built-in view stands in front of; this page is
 /// written in this build's catalog and served by its digest as the
 /// published one is.
@@ -778,7 +673,7 @@ fn close(rt: &mut Runtime<App>) {
 
 fn open_again(rt: &mut Runtime<App>, key: &ChatKey) {
     let (chat, id) = (key.clone(), the_call());
-    rt.update(move |s, tx| assert!(crate::dialog::call::reopen(s, &chat, &id, tx)));
+    rt.update(move |s, tx| assert!(crate::dialog::call::reopen_stored(s, &chat, &id, tx)));
 }
 
 fn opened_reads(rt: &Runtime<App>) -> &crate::source::call_dialog::Reads {
@@ -789,7 +684,7 @@ fn opened_reads(rt: &Runtime<App>) -> &crate::source::call_dialog::Reads {
 }
 
 #[test]
-fn the_view_takes_the_start_the_live_output_the_record_and_the_detail_in_place() {
+fn a_page_that_names_live_draws_without_it_and_takes_the_record_and_the_detail_in_place() {
     let mut rt = crate::screen_tests::window_of((1180., 800.));
     let clipboard = rune::clipboard::memory();
     rt.use_clipboard(&clipboard);
@@ -806,82 +701,56 @@ fn the_view_takes_the_start_the_live_output_the_record_and_the_detail_in_place()
     let raw = copy(&mut rt, &clipboard);
     press(&mut rt, Key::Text("1".into()));
 
-    // The first reads: the start record, and no output yet.
     let (template, views_reply, template_reply) = watched_page();
     answer(&rt, &views(), &views_reply);
-    reached(&mut rt, "the page's first reads asked for", |rt| {
-        asked_of(rt, &detail(&key, CALL)) == 1
+    reached(&mut rt, "the page's template asked for", |rt| {
+        asked_of(rt, &template) == 1
     });
     answer(&rt, &template, &template_reply);
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), br#"{"result":{}}"#);
     reached(&mut rt, "the start drawn", |rt| {
-        shows(rt, "Started as") && shows(rt, "No output yet.") && watching(rt, &key)
+        shows(rt, "Started as") && shows(rt, "No output yet.")
     });
 
-    // Live output: the page keeps what it shows until the reply lands.
-    hear(&mut rt, &key, None, &v1("06-watch-live"));
-    page_stays_until(&mut rt, "the live output read", |rt| {
-        counts(rt, &key) == (1, 2)
-    });
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    page_stays_until(&mut rt, "the live output", |rt| shows(rt, "test a ... ok"));
-    assert!(!shows(&rt, "No output yet."));
-    assert_eq!(
-        copy(&mut rt, &clipboard)
-            .matches("running 12 tests")
-            .count(),
-        1
-    );
-
-    // The record takes the start's place.
-    hear(&mut rt, &key, None, &v1("08-watch-record"));
-    page_stays_until(&mut rt, "the record's reads", |rt| {
-        counts(rt, &key) == (2, 3)
-    });
-    answer(&rt, &records(&key, CALL), &v1("09-records-ended"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
+    // The record takes the start's place, and its detail is read behind the page.
+    change(&mut rt, &key, CALL, ended());
     page_stays_until(&mut rt, "the record", |rt| {
         shows(rt, "Recorded as") && !shows(rt, "Started as")
     });
-
-    // A refresh that fails leaves the page as it was, with no error.
-    hear(&mut rt, &key, None, &v1("08-watch-record"));
-    page_stays_until(&mut rt, "the refresh", |rt| counts(rt, &key) == (3, 4));
-    fail(&rt, &records(&key, CALL));
+    page_stays_until(&mut rt, "the detail asked for", |rt| details(rt, &key) == 1);
+    // A read that fails leaves the page as it was, with no error.
     fail(&rt, &detail(&key, CALL));
-    page_stays_until(&mut rt, "the failed refresh", |rt| {
+    page_stays_until(&mut rt, "the failed read", |rt| {
         !opened_reads(rt).reading_page()
     });
     settle(&mut rt, 4);
-    assert!(page_drawn(&rt) && shows(&rt, "test a ... ok") && shows(&rt, "Recorded as"));
+    assert!(page_drawn(&rt) && shows(&rt, "No output yet.") && shows(&rt, "Recorded as"));
     assert!(opened_reads(&rt).errors.is_empty());
     assert!(!shows(&rt, "The link to the computer dropped."));
 
-    // The final detail replaces the live output, and the watch lets go.
-    hear(&mut rt, &key, None, &v1("10-watch-detail"));
-    page_stays_until(&mut rt, "the detail's reads", |rt| {
-        counts(rt, &key) == (4, 5)
+    change(&mut rt, &key, CALL, json!({"completion": {"exitCode": 0}}));
+    page_stays_until(&mut rt, "the detail asked for again", |rt| {
+        details(rt, &key) == 2
     });
-    answer(&rt, &records(&key, CALL), &v1("09-records-ended"));
     answer(&rt, &detail(&key, CALL), &v1("11-detail"));
-    page_stays_until(&mut rt, "the final detail", |rt| {
-        shows(rt, "12 passed") && !watching(rt, &key)
-    });
+    page_stays_until(&mut rt, "the final detail", |rt| shows(rt, "12 passed"));
     let copied = copy(&mut rt, &clipboard);
     assert_eq!(copied.matches("running 12 tests").count(), 1);
     assert!(copied.contains("test result: ok. 12 passed"));
 
     press(&mut rt, Key::Text("2".into()));
     assert_eq!(copy(&mut rt, &clipboard), raw, "Raw changed with the page");
-    assert_eq!(counts(&rt, &key), (4, 5));
+    assert_eq!(details(&rt, &key), 2);
 }
 
 #[test]
 fn a_settled_call_opens_again_from_the_cache_and_reads_nothing() {
     let mut rt = crate::screen_tests::window_of((1180., 800.));
     let mut key = None;
-    rt.update(|s, _| key = Some(hold_messages(s, ended_messages())));
+    rt.update(|s, _| {
+        let held = hold_messages(s, ended_messages());
+        s.data.record_call(&held, CALL, ended());
+        key = Some(held);
+    });
     let key = key.unwrap();
     settle(&mut rt, 2);
     open_again(&mut rt, &key);
@@ -893,13 +762,11 @@ fn a_settled_call_opens_again_from_the_cache_and_reads_nothing() {
         asked_of(rt, &detail(&key, CALL)) == 1
     });
     answer(&rt, &page(), &v2("13-template-page"));
-    answer(&rt, &records(&key, CALL), &v1("09-records-ended"));
     answer(&rt, &detail(&key, CALL), &v1("11-detail"));
     reached(&mut rt, "the page read", |rt| {
         !opened_reads(rt).reading_page()
     });
     settle(&mut rt, 6);
-    assert!(!watching(&rt, &key), "a settled page has nothing to hear");
     let sent = |rt: &Runtime<App>| {
         let whole = rt
             .state
@@ -916,11 +783,11 @@ fn a_settled_call_opens_again_from_the_cache_and_reads_nothing() {
             whole,
             asked_views(rt),
             asked_of(rt, &page()),
-            counts(rt, &key),
+            details(rt, &key),
         )
     };
     let before = sent(&rt);
-    assert_eq!(before, (1, 1, 1, (1, 1)));
+    assert_eq!(before, (1, 1, 1, 1));
 
     close(&mut rt);
     open_again(&mut rt, &key);
@@ -930,34 +797,26 @@ fn a_settled_call_opens_again_from_the_cache_and_reads_nothing() {
     });
     settle(&mut rt, 10);
     assert_eq!(sent(&rt), before, "a settled call was read again");
-    assert!(!watching(&rt, &key));
-    assert_eq!(watch_changes(&mut rt), Vec::<&str>::new());
 }
 
 #[test]
 fn a_running_call_opened_again_checks_its_view_once_past_the_cache() {
     let (mut rt, key) = opened();
     close(&mut rt);
-    reached(&mut rt, "the watch let go", |rt| !watching(rt, &key));
+    change(&mut rt, &key, CALL, ended());
 
-    // Opened again, it reads its records and detail, and checks its view
+    // Opened again, it reads the detail that is there now, and checks its view
     // once past the cache, naming the revision held. Its template is held.
     open_again(&mut rt, &key);
     reached(&mut rt, "the reads of the return", |rt| {
-        counts(rt, &key) == (2, 2) && asked_of(rt, &checked_views(1)) == 1
+        details(rt, &key) == 1 && asked_of(rt, &checked_views(1)) == 1
     });
-    answer_whole(&rt);
+    let [whole, _] = ended_messages();
+    answer_whole_with(&rt, whole);
     answer(&rt, &checked_views(1), &grown_views());
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    answer(&rt, &detail(&key, CALL), &v1("07-detail-live"));
-    // The view grew: the records are read once more under it.
-    reached(&mut rt, "the records under the grown view", |rt| {
-        counts(rt, &key) == (3, 2)
-    });
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    reached(&mut rt, "the watch again", |rt| watching(rt, &key));
+    answer(&rt, &detail(&key, CALL), &v1("11-detail"));
     settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), (3, 2));
+    assert_eq!(details(&rt, &key), 1);
     assert_eq!(
         (asked_of(&rt, &views()), asked_of(&rt, &page())),
         (1, 1),
@@ -965,15 +824,12 @@ fn a_running_call_opened_again_checks_its_view_once_past_the_cache() {
     );
     assert_eq!(asked_views(&rt), 2);
 
-    // The grown view is what the next open starts from.
+    // All of it is settled now, so the next open reads nothing.
     close(&mut rt);
     open_again(&mut rt, &key);
-    reached(&mut rt, "the next return's reads", |rt| {
-        counts(rt, &key) == (4, 3) && asked_of(rt, &checked_views(2)) == 1
-    });
-    settle(&mut rt, 6);
-    assert_eq!(asked_views(&rt), 3);
-    assert_eq!(asked_of(&rt, &page()), 1);
+    settle(&mut rt, 10);
+    assert_eq!(details(&rt, &key), 1);
+    assert_eq!((asked_views(&rt), asked_of(&rt, &page())), (2, 1));
 }
 
 #[test]
@@ -981,129 +837,49 @@ fn a_call_read_ahead_while_it_ran_is_checked_again_once_it_is_shown() {
     let (mut rt, key) = opened();
     let [_, next] = messages();
     // The call after it is read ahead: its view and page come from the
-    // cache, its records serve a start, and it has no detail yet.
-    let records_next = String::from_utf8(v1("05-records-running"))
-        .unwrap()
-        .replace(CALL, NEXT);
-    reached(&mut rt, "the next call read ahead", |rt| {
-        for one in rt.state.data.call_dialog_calls.as_deref().unwrap() {
-            match one {
-                Recorded::Exact(Request::Exact(_, _, id), sender) if *id == next.message_id => {
-                    let _ = sender.send(Ok(ExactMessage {
-                        message: next.clone(),
-                        unavailable: None,
-                    }));
-                }
-                Recorded::Page(Request::Page(read), sender) if *read == records(&key, NEXT) => {
-                    let _ = sender.send(Ok(records_next.clone().into_bytes()));
-                }
-                Recorded::Page(Request::Page(read), sender) if *read == detail(&key, NEXT) => {
-                    let _ = sender.send(Ok(br#"{"result":{}}"#.to_vec()));
-                }
-                _ => {}
-            }
-        }
-        asked_of(rt, &detail(&key, NEXT)) == 1
-    });
+    // cache, and it has no detail yet.
+    let whole_asked = |rt: &Runtime<App>| {
+        let calls = rt.state.data.call_dialog_calls.as_deref().unwrap();
+        calls.iter().any(|one| {
+            matches!(one, Recorded::Exact(Request::Exact(_, _, id), _) if *id == next.message_id)
+        })
+    };
+    reached(&mut rt, "the next call read ahead", whole_asked);
+    answer_whole_with(&rt, next.clone());
     settle(&mut rt, 6);
-    assert_eq!(
-        (
-            asked_of(&rt, &records(&key, NEXT)),
-            asked_of(&rt, &checked_views(1))
-        ),
-        (1, 0)
-    );
+    assert_eq!(asked_of(&rt, &checked_views(1)), 0);
+    change(&mut rt, &key, NEXT, ended());
+    settle(&mut rt, 4);
 
-    // Shown, it checks its view past the cache once and reads its records
-    // and detail again: what was read ahead of time does not hold it.
+    // Shown, it checks its view past the cache once and has its own detail: what
+    // was read ahead of time does not hold it.
     press(&mut rt, Key::Right);
-    reached(&mut rt, "the next call's check", |rt| {
-        asked_of(rt, &checked_views(1)) == 1
-            && asked_of(rt, &records(&key, NEXT)) == 2
-            && asked_of(rt, &detail(&key, NEXT)) == 2
+    reached(&mut rt, "the next call's reads", |rt| {
+        asked_of(rt, &checked_views(1)) == 1 && asked_of(rt, &detail(&key, NEXT)) == 1
     });
     answer(&rt, &checked_views(1), &v1("02-views"));
-    answer(&rt, &records(&key, NEXT), records_next.as_bytes());
-    answer(&rt, &detail(&key, NEXT), &v1("07-detail-live"));
+    answer(&rt, &detail(&key, NEXT), &v1("11-detail"));
     settle(&mut rt, 8);
     assert_eq!(asked_of(&rt, &checked_views(1)), 1);
-    assert_eq!(asked_of(&rt, &records(&key, NEXT)), 2);
-    assert_eq!(asked_of(&rt, &detail(&key, NEXT)), 2);
+    assert_eq!(asked_of(&rt, &detail(&key, NEXT)), 1);
     assert_eq!(asked_of(&rt, &page()), 1, "the held page is not read again");
 }
 
 #[test]
-fn a_link_replaced_with_nothing_on_its_way_reads_only_for_the_new_watch() {
+fn a_call_closed_with_a_read_on_its_way_is_read_again_when_opened() {
     let (mut rt, key) = opened();
-    let old = rt.state.data.call_live.number(&key);
-    rt.update(|s, _| {
-        crate::source::connection::connection_changed(&mut s.data, ConnectionState::Dropped);
-        crate::source::connection::connection_changed(
-            &mut s.data,
-            ConnectionState::Restored { epoch: 2 },
-        );
-    });
-    reached(&mut rt, "the watch on the new link", |rt| {
-        rt.state.data.call_live.number(&key) != old && watching(rt, &key)
-    });
-    assert_eq!(watch_changes(&mut rt), ["close", "open"]);
-    settle(&mut rt, 6);
-    assert_eq!(
-        counts(&rt, &key),
-        (1, 1),
-        "nothing was on its way to ask again"
-    );
-    assert_eq!(asked_views(&rt), 1);
-
-    // The old watch's frame reaches nothing; the new one's catch-up reads
-    // once, and its replies land over the new link and settle the page.
-    hear(&mut rt, &key, old, &v1("03-watch-open"));
-    settle(&mut rt, 4);
-    assert_eq!(counts(&rt, &key), (1, 1));
-    hear(&mut rt, &key, None, &v1("03-watch-open"));
-    reached(&mut rt, "the catch-up's reads", |rt| {
-        counts(rt, &key) == (2, 2)
-    });
-    answer(&rt, &records(&key, CALL), &v1("09-records-ended"));
-    answer(&rt, &detail(&key, CALL), &v1("11-detail"));
-    reached(&mut rt, "the page settled", |rt| !watching(rt, &key));
-    settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), (2, 2));
-}
-
-#[test]
-fn a_call_closed_with_a_read_on_its_way_is_checked_again_when_opened() {
-    let mut rt = crate::screen_tests::window_of((1180., 800.));
-    let mut key = None;
-    rt.update(|s, _| key = Some(hold_chat(s)));
-    let key = key.unwrap();
-    settle(&mut rt, 2);
-    open_again(&mut rt, &key);
-    reached(&mut rt, "the view asked for", |rt| asked_views(rt) == 1);
-    answer_whole(&rt);
-    answer(&rt, &views(), &v1("02-views"));
-    reached(&mut rt, "the page's first reads asked for", |rt| {
-        asked_of(rt, &detail(&key, CALL)) == 1
-    });
-    answer(&rt, &page(), &v2("13-template-page"));
-    answer(&rt, &records(&key, CALL), &v1("05-records-running"));
-    settle(&mut rt, 4);
+    change(&mut rt, &key, CALL, ended());
+    reached(&mut rt, "the detail asked for", |rt| details(rt, &key) == 1);
     close(&mut rt);
-
     open_again(&mut rt, &key);
-    reached(&mut rt, "the reads of the return", |rt| {
-        counts(rt, &key) == (2, 2) && asked_of(rt, &checked_views(1)) == 1
+    reached(&mut rt, "the detail asked for again", |rt| {
+        details(rt, &key) == 2
     });
-    // The detail read the closed window sent lands nowhere.
-    assert!(!answer_nth(
-        &rt,
-        &detail(&key, CALL),
-        Some(0),
-        &v1("07-detail-live")
-    ));
+    // The read the closed window sent lands nowhere.
+    let late = answer_nth(&rt, &detail(&key, CALL), Some(0), &v1("11-detail"));
+    assert!(!late);
     settle(&mut rt, 6);
-    assert_eq!(counts(&rt, &key), (2, 2));
-    assert_eq!((asked_views(&rt), asked_of(&rt, &page())), (2, 1));
+    assert_eq!((details(&rt, &key), asked_of(&rt, &page())), (2, 1));
 }
 
 mod named_reads;

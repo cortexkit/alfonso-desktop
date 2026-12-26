@@ -121,11 +121,35 @@ impl Action {
                 kind: HoldKind::Sleep,
                 ..
             } => Some("sleep wake hold"),
-            // The list of standing permissions has no page of its own.
-            Self::View(place) if place == "Computers" => Some("permissions phones apps"),
+            Self::View(place) => place_words(place),
             _ => None,
         }
     }
+}
+
+/// What a person may type for a place whose own name doesn't say it: what it
+/// lists, the names of its tabs, and the other word for the same thing. A
+/// search takes the typed words as one piece of this text, so words that are
+/// often typed together stand together.
+fn place_words(place: &str) -> Option<&'static str> {
+    Some(match place {
+        "Analytics" => "budgets spending limits runs plans quota scores cost money",
+        "Artifacts" => "files documents reports pages",
+        "Backup & Restore" => "recovery key cloud copy",
+        "Catalog" => "plugins skills personas mcp servers install apps",
+        // The list of standing permissions has no page of its own.
+        "Computers" => "permissions phones apps account pair a phone sign in",
+        "Flows" => "automations schedules reminders",
+        "Memories" => "memory notes magic context dreamer",
+        "Projects & Workspaces" => "folders repositories github",
+        "Rooms" => "channels group chats",
+        "Sign-ins & keys" => {
+            "sign in api keys passwords secrets subscriptions providers recovery key passkey"
+        }
+        "Usage" => "plans quota limits reset tokens",
+        crate::wire::health::STATUS_PAGE_PLACE => "health modules services errors",
+        _ => return None,
+    })
 }
 
 /// A name search is for showing that Alfonso. Offer writes when the search
@@ -212,18 +236,6 @@ impl<A> Row<A> {
             keys: Vec::new(),
             label_gives_way: false,
             action,
-        }
-    }
-
-    /// Keeps the row's presentation while attaching the caller's action type.
-    pub fn map_action<B>(self, map: impl FnOnce(A) -> B) -> Row<B> {
-        Row {
-            lead: self.lead,
-            label: self.label,
-            detail: self.detail,
-            keys: self.keys,
-            label_gives_way: self.label_gives_way,
-            action: map(self.action),
         }
     }
 
@@ -315,37 +327,6 @@ pub struct Choices<'a> {
     pub rail_open: bool,
     /// The printed label for Command on macOS and Control elsewhere.
     pub modifier: &'a str,
-}
-
-/// A command in a window that can open another window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WindowAction {
-    Command(Action),
-    NewWindow,
-}
-
-impl WindowAction {
-    /// Search words for the existing action, when it has any.
-    pub fn aliases(&self) -> Option<&'static str> {
-        match self {
-            Self::Command(action) => action.aliases(),
-            Self::NewWindow => None,
-        }
-    }
-}
-
-/// Like [`sections`], with the command that opens another window.
-pub fn window_sections(
-    model: &Model,
-    views: &[View<'_>],
-    choices: Choices<'_>,
-) -> [Section<Row<WindowAction>>; 6] {
-    let new_window = Row::new("New window", Lead::Blank, WindowAction::NewWindow)
-        .key(format!("{}N", choices.modifier));
-    let mut sections = sections(model, views, choices)
-        .map(|section| section.with_entries(|row| row.map_action(WindowAction::Command)));
-    sections[5].entries.insert(0, new_window);
-    sections
 }
 
 /// The shared sections: Asks, Alfonsos, Views, Places, Workspaces and
@@ -623,38 +604,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_command_list_includes_new_window_with_the_platform_modifier() {
-        for modifier in ["⌘", "Ctrl+"] {
-            let sections = window_sections(
-                &Model::sample(0),
-                &[],
-                Choices {
-                    needs_order: NeedsOrder::default(),
-                    rail: &RailList::default(),
-                    rail_open: false,
-                    modifier,
-                },
-            );
-            let app = sections
-                .iter()
-                .find(|section| section.title == Some("App"))
-                .unwrap();
-            let row = app
-                .entries
-                .iter()
-                .find(|row| row.action == WindowAction::NewWindow)
-                .unwrap();
-            assert_eq!(row.label, "New window");
-            assert_eq!(row.keys, [format!("{modifier}N")]);
-            assert!(
-                app.entries
-                    .iter()
-                    .any(|row| row.action == WindowAction::Command(Action::Settings))
-            );
-        }
-    }
-
-    #[test]
     fn installing_a_server_is_offered_by_the_words_every_place_uses() {
         let sections = listed(&placed(true), &RailList::default());
         let row = sections[5]
@@ -839,21 +788,50 @@ mod tests {
     }
 
     #[test]
-    fn permissions_are_found_on_the_page_that_lists_them() {
+    fn a_place_is_found_by_what_it_lists() {
         let view = |id: &str| Action::View(id.into());
         let row = |id: &str| Row::new(format!("Go to {id}"), Lead::Blank, view(id));
         let places = [Section::new(
             "Places",
-            vec![row("Catalog"), row("Computers")],
+            vec![
+                row("Catalog"),
+                row("Computers"),
+                row("Analytics"),
+                row("Memories"),
+                row("Flows"),
+                row("Sign-ins & keys"),
+            ],
         )];
-        let found = filter(&places, "permission", |row| {
-            (&row.label, row.action.aliases())
-        });
-        let [section] = &found[..] else {
-            panic!("one section is found");
-        };
-        let found: Vec<_> = section.entries.iter().map(|row| &row.action).collect();
-        assert_eq!(found, [&view("Computers")]);
+        for (query, place) in [
+            ("permission", "Computers"),
+            ("pair a phone", "Computers"),
+            ("budgets", "Analytics"),
+            ("Spending", "Analytics"),
+            ("plugins", "Catalog"),
+            ("memory", "Memories"),
+            ("automations", "Flows"),
+            ("api key", "Sign-ins & keys"),
+            ("password", "Sign-ins & keys"),
+        ] {
+            let found = filter(&places, query, |row| (&row.label, row.action.aliases()));
+            let [section] = &found[..] else {
+                panic!("{query}: one section is found");
+            };
+            let found: Vec<_> = section.entries.iter().map(|row| &row.action).collect();
+            assert_eq!(found, [&view(place)], "{query}");
+        }
+    }
+
+    /// The words stand under a place's id, so a place that gets another one
+    /// must take its words along.
+    #[test]
+    fn every_place_but_settings_and_the_old_needs_list_has_words() {
+        let without: Vec<_> = crate::views::places()
+            .into_iter()
+            .map(|(name, ..)| name)
+            .filter(|name| place_words(name).is_none())
+            .collect();
+        assert_eq!(without, [crate::panes::needs::SAVED_PLACE_ID, "Settings"]);
     }
 
     #[test]

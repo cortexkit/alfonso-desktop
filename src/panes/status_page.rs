@@ -38,6 +38,7 @@ use rune::{
     rich, row, text,
 };
 
+use super::stops::Stop;
 use super::{Drawn, holds_keyboard, notice, ringed, room, selected};
 use crate::brain::{self, BrainDevice, BrainView};
 use crate::holder::pane_key;
@@ -115,6 +116,10 @@ pub struct Views {
     /// are hidden, which starts it over from the newest. The poll passes it
     /// on to the reads once.
     log_scroll: Option<LogScroll>,
+    /// Whether the last draw had no room for a module's details beside the
+    /// list, so that they cover it and the strip while they are open. Tab,
+    /// which stops only at what is drawn, reads it.
+    narrow: Cell<bool>,
 }
 
 /// The window's logical clock, which the brain's turns and fades are timed
@@ -130,9 +135,9 @@ fn views(s: &App, window: WindowId) -> Option<&Views> {
 }
 
 /// The pane showing the page in `window`, while the page is in sight there
-/// and not replaced by the notice that Subconscious can't be reached.
+/// and not behind a page or a notice that stands in its place.
 fn shown_pane(s: &App, window: WindowId) -> Option<u64> {
-    if crate::module_health::replaces_view(s, window) {
+    if crate::module_health::hides_panes(s, window) {
         return None;
     }
     s.view_of(window)
@@ -177,6 +182,67 @@ fn current<'a>(page: &StatusPage<'a>, reached: Option<&str>) -> Option<&'a str> 
     reached
         .and_then(|id| page.details_target(id))
         .or_else(|| page.tab_target())
+}
+
+/// What the strip says of each module that needs attention, and nothing before
+/// the first read has listed the modules. What the app holds about the vault
+/// is read only for a module whose fix depends on it, so the page isn't drawn
+/// again on every change to Sign-ins & keys.
+fn strip_lines(s: &App, page: &StatusPage<'_>) -> Vec<strip::Line> {
+    if page.rows().is_none() {
+        return Vec::new();
+    }
+    let attention = page.attention();
+    let held = if attention
+        .iter()
+        .any(|line| fixes::reads_vault(line.module_id))
+    {
+        fixes::Held::new(&s.panes.sign_ins.vault)
+    } else {
+        fixes::Held::default()
+    };
+    attention
+        .iter()
+        .map(|line| strip::Line {
+            id: line.module_id.to_owned(),
+            name: line.name.to_owned(),
+            words: line.words().to_owned(),
+            command: line.command().map(str::to_owned),
+            fix: fixes::fix(line.module_id, &held),
+        })
+        .collect()
+}
+
+/// The strip's buttons, in the order drawn.
+fn strip_stops(s: &App, page: &StatusPage<'_>) -> Vec<String> {
+    strip::stops(
+        &strip_lines(s, page),
+        &s.data.permission_setup.hints.shown(),
+        strip::paid_choice(s).as_ref(),
+    )
+}
+
+/// The controls Tab stops at, in the order drawn: the strip's buttons, then
+/// those of the details that are open. The list of modules is the arrows'.
+pub(super) fn stops(s: &InWindow, pane: u64) -> Vec<Stop> {
+    let page = StatusPage::new(&s.data.health, &s.data.module_names);
+    let own = &s.window().panes.status_page;
+    let opened = own
+        .details
+        .as_deref()
+        .filter(|id| page.details_target(id).is_some());
+    let covered = opened.is_some() && own.narrow.get();
+    let mut keys = if covered {
+        Vec::new()
+    } else {
+        strip_stops(s, &page)
+    };
+    if let Some(id) = opened {
+        let line = page.attention().iter().find(|line| line.module_id == id);
+        let command = line.is_some_and(|line| line.command().is_some());
+        keys.extend(details::stops(s, pane, id, command, covered));
+    }
+    keys.into_iter().map(Stop::new).collect()
 }
 
 /// The brain's lights: each listed module the brain has a part for, in its
@@ -502,7 +568,8 @@ fn hold_focus(s: &mut App, window: WindowId, current: Option<&str>, now: Duratio
 /// While the keyboard is on a control in the details, only Esc is the
 /// page's: the other keys are the control's own. Decide… in the strip above
 /// the list, while it is there, is one more stop of the up and down arrows,
-/// before the first module and after the last.
+/// before the first module and after the last. From the strip's other buttons,
+/// which Tab reaches, the arrows go back to the list the same way.
 pub(crate) fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(window) = s.windows.id(tx.window_key()) else {
         return false;
@@ -556,14 +623,17 @@ pub(crate) fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let last = ids.len() - 1;
     let decides = strip::paid_choice(s).is_some_and(|entry| entry.can_decide());
-    let on_decide = decides && tx.focused() == Some(strip::DECIDE);
+    let on_strip = tx.focused().is_some_and(|focused| {
+        let page = StatusPage::new(&s.data.health, &s.data.module_names);
+        strip_stops(s, &page).iter().any(|key| key == focused)
+    });
     let to_decide =
         (ev.key == Key::Up && at == Some(0)) || (ev.key == Key::Down && at == Some(last));
-    if decides && !on_decide && to_decide {
+    if decides && !on_strip && to_decide {
         crate::ui::focus(tx, strip::DECIDE);
         return true;
     }
-    if on_decide {
+    if on_strip {
         let next = match &ev.key {
             Key::Up | Key::End => last,
             Key::Down | Key::Home => 0,
@@ -632,7 +702,7 @@ pub(super) fn health_colour(word: HealthWord, p: &Palette) -> Color {
 pub(super) fn word_ink(word: HealthWord, p: &Palette) -> Color {
     match word {
         HealthWord::Healthy => p.ok,
-        HealthWord::Degraded => p.warn,
+        HealthWord::Degraded => p.page_warning,
         HealthWord::Failing => p.danger,
         HealthWord::Checking
         | HealthWord::NotBackYet
@@ -751,29 +821,8 @@ pub(crate) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     list.narrow = w < NARROW_BELOW;
 
     let window = s.id();
-    // What the app holds about the vault is read only for a module whose
-    // fix depends on it, so the page isn't drawn again on every change to
-    // Sign-ins & keys.
-    let held = if page
-        .attention()
-        .iter()
-        .any(|line| fixes::reads_vault(line.module_id))
-    {
-        fixes::Held::new(&s.panes.sign_ins.vault)
-    } else {
-        fixes::Held::default()
-    };
     let strip = strip::draw(
-        page.attention()
-            .iter()
-            .map(|line| strip::Line {
-                id: line.module_id.to_owned(),
-                name: line.name.to_owned(),
-                words: line.words().to_owned(),
-                command: line.command().map(str::to_owned),
-                fix: fixes::fix(line.module_id, &held),
-            })
-            .collect(),
+        strip_lines(s, &page),
         s.data.disk_reading(),
         s.data.permission_setup.hints.shown(),
         strip::paid_choice(s),
@@ -790,6 +839,7 @@ pub(crate) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         .or(current.filter(|_| keyboard));
     let area = brain_area(s, pane, &shown, lit);
     let narrow = w < NARROW_BELOW;
+    own.narrow.set(narrow);
     let opened = own
         .details
         .as_deref()
@@ -864,9 +914,9 @@ fn head(s: &InWindow, pane: u64, narrow: bool) -> El {
                 + crate::source::routing_page::paid::needs_attention(s),
         ) {
             header::Lead::Attention { pill, healthy } => line
-                .child(head_pill(pill, p.warn, true))
+                .child(head_pill(pill, p.warn, true, p))
                 .child(words(healthy, 13., REGULAR, p.ink_2)),
-            header::Lead::AllHealthy(all) => line.child(head_pill(all, p.ok, false)),
+            header::Lead::AllHealthy(all) => line.child(head_pill(all, p.ok, false, p)),
             header::Lead::Healthy(healthy) => line.child(words(healthy, 13., REGULAR, p.ink_2)),
         }
         .child(rule());
@@ -916,7 +966,7 @@ fn head(s: &InWindow, pane: u64, narrow: bool) -> El {
 
 /// The heading's pill: the modules needing attention on an amber wash with
 /// its sign, or all of them healthy on a green one with a dot.
-fn head_pill(said: String, ink: Color, attention: bool) -> El {
+fn head_pill(said: String, ink: Color, attention: bool, p: &Palette) -> El {
     let pill = row()
         .h(CONTROL_CHIP)
         .px(7.)
@@ -931,7 +981,7 @@ fn head_pill(said: String, ink: Color, attention: bool) -> El {
     } else {
         pill.child(el().size(7., 7.).radius(3.5).fill(ink))
     };
-    pill.child(words(said, 12., SEMIBOLD, ink))
+    pill.child(words(said, 12., SEMIBOLD, p.in_words(ink)))
 }
 
 /// The totals, each figure set a little stronger than its name.

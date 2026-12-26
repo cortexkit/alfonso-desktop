@@ -7,6 +7,15 @@ use serde_json::Value;
 use crate::wire::settings::approval::{Note, NoteKind};
 use crate::wire::settings::{DraftKey, DraftPart, Level};
 
+/// Switched off: their words and their place on a row aren't decided yet.
+const SHOWN: bool = false;
+
+/// Whether rows show them: [`SHOWN`], and always in tests and in a scene, a
+/// window drawn for a picture.
+pub fn notes_on(scene: bool) -> bool {
+    SHOWN || scene || cfg!(any(test, feature = "test-support"))
+}
+
 /// The notes of one row.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowNotes {

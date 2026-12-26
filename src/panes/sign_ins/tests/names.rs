@@ -3,20 +3,17 @@
 //! before, and what each asks of the Catalog and of websites.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use alfonso_core::sign_ins::uses::Section;
 use alfonso_core::wire::cloud_catalog::{Get, Reply};
-use rune::render::write_png;
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
 
 use super::{in_sight, key, row_key, scene, text, wait};
 use crate::panes::sign_ins::TITLE;
 use crate::panes::sign_ins::scenes;
-use crate::screen_tests::gpu::Pictures;
-use crate::screen_tests::{click, labelled, rect_of, settle, window_at_scale, window_of};
+use crate::screen_tests::{click, labelled, rect_of, settle, window_of};
 use crate::shown::Shown;
 use crate::source::site_icons::tests::knows;
 use crate::state::App;
@@ -433,47 +430,4 @@ fn sign_ins_list_connections_of_one_name_as_one_row_by_purpose() {
         rt.state.windows.first().dialog.is_some()
     });
     assert!(super::words(&rt, "GitHub · Releases"));
-}
-
-/// Draws the rows' scenes into the folder `ALFONSO_SIGN_IN_NAMES_PREVIEW`
-/// names, at the two sizes and in both themes.
-#[test]
-#[ignore = "draws the rows into the folder ALFONSO_SIGN_IN_NAMES_PREVIEW names"]
-fn sign_ins_names_pictures() {
-    let folder = PathBuf::from(
-        std::env::var_os("ALFONSO_SIGN_IN_NAMES_PREVIEW")
-            .expect("ALFONSO_SIGN_IN_NAMES_PREVIEW names the folder for the pictures"),
-    );
-    std::fs::create_dir_all(&folder).unwrap();
-    for (width, height) in [(1728, 1080), (1100, 760)] {
-        for (dark, theme) in [(false, "light"), (true, "dark")] {
-            for name in [
-                "sign-ins-names",
-                "sign-ins-names-opened",
-                "sign-ins-names-unread",
-                "sign-ins-names-long",
-                "sign-ins-purposes",
-            ] {
-                let mut rt = window_at_scale((width as f32, height as f32), 2.);
-                let show = crate::scene_table::picture_scenes()
-                    .iter()
-                    .find(|(scene, _)| *scene == name)
-                    .unwrap()
-                    .1;
-                rt.update(|s, _| {
-                    if dark {
-                        crate::screen_tests::questions_design::darken(s);
-                    }
-                    show(s);
-                });
-                settle(&mut rt, 30);
-                let mut pictures = Pictures::sized(width * 2, height * 2);
-                pictures.capture(&mut rt);
-                settle(&mut rt, 3);
-                let rgba = pictures.capture(&mut rt);
-                let file = folder.join(format!("{name}-{width}x{height}-{theme}.png"));
-                write_png(&file, width * 2, height * 2, &rgba).unwrap();
-            }
-        }
-    }
 }

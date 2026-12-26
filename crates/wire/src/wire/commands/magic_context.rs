@@ -114,19 +114,6 @@ impl Commands {
         ))
     }
 
-    /// Ask Magic Context to edit one note ID in the given project.
-    pub fn note_edit(
-        project_id: &str,
-        id: u64,
-        content: &str,
-    ) -> Result<AppPreviewRequest, InvalidArgs> {
-        Ok(preview(
-            project(project_id),
-            "note_edit",
-            [("id", positive(id)?), ("content", content.into())],
-        ))
-    }
-
     /// Ask Magic Context to dismiss one note ID in the given project.
     pub fn note_dismiss(project_id: &str, id: u64) -> Result<AppPreviewRequest, InvalidArgs> {
         Ok(preview(
@@ -523,12 +510,6 @@ mod tests {
                 Commands::dreamer_undo_run("pj-sample", 43).unwrap(),
                 PROJECT,
                 r#"{"run_id":43}"#,
-            ),
-            (
-                "note_edit",
-                Commands::note_edit("pj-sample", 43, "New note").unwrap(),
-                PROJECT,
-                r#"{"id":43,"content":"New note"}"#,
             ),
             (
                 "note_dismiss",

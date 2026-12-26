@@ -20,7 +20,10 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     ops::Deref,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -71,14 +74,20 @@ pub enum FeedState {
 /// summary is shared with the one before.
 /// A batch can use [`Steps::receive`] to update rows and state in arrival
 /// order, then [`Steps::publish`] to make the latest finished read visible.
-/// Until then, `summary` and `session` show the previous publication (or an
-/// empty summary after a restart), not the rows being received.
+/// Until then, `summary` and `session` show the previous publication, not the
+/// rows being received. A feed that starts over is read whole beside the
+/// steps held, which stand until that read is finished.
 pub struct Steps {
     store: Store,
+    /// The steps of a feed that started over, until its first whole read is
+    /// finished and they take the place of `store`.
+    over: Option<Store>,
     /// Each session's shaped steps, by session id, as last built.
     built: HashMap<String, Arc<Session>>,
     /// The sessions whose rows changed since they were last shaped.
     changed: HashSet<Arc<str>>,
+    /// The number of each held session's rows ([`Self::rows_number`]).
+    numbers: HashMap<Arc<str>, u64>,
     /// All changed rows belong to finished reads, so they can be shaped.
     finalized: bool,
     /// The shaped sessions have not yet been published together.
@@ -87,6 +96,8 @@ pub struct Steps {
     publications: usize,
     pub summary: Arc<Summary>,
     pub state: FeedState,
+    /// How the feed has answered lately.
+    pub misses: super::misses::Misses,
     /// Counts the reads that brought new steps, so a reader of another
     /// ledger view, such as the Runs list, can tell the feed moved.
     pub revision: u64,
@@ -104,6 +115,7 @@ impl Steps {
     /// state changed. The new summary isn't visible until [`Self::publish`].
     pub fn receive(&mut self, event: Event) -> bool {
         match event {
+            Event::Reply(reply) if self.over.is_some() => self.receive_over(reply),
             Event::Reply(reply) => {
                 let more = reply.next.is_some();
                 let has_rows = !reply.rows.is_empty();
@@ -132,23 +144,62 @@ impl Steps {
                 changed
             }
             Event::Restart => {
-                self.store = Store::default();
-                self.built.clear();
-                self.changed.clear();
-                self.finalized = false;
-                self.summary_dirty = false;
-                self.summary = Arc::default();
-                true
+                self.over = Some(Store::default());
+                false
             }
             Event::State(state) => {
+                let lasts = match &state {
+                    FeedState::Live => {
+                        self.misses.answered();
+                        false
+                    }
+                    FeedState::Retrying(_) => self.misses.failed(),
+                    FeedState::Reading | FeedState::Refused(_) => false,
+                };
                 if state == self.state {
-                    return false;
+                    return lasts;
                 }
                 crate::log_line!("cache feed: {state:?}, {} steps held", self.len());
                 self.state = state;
                 true
             }
         }
+    }
+
+    /// The state to show: a feed that answered and then failed once is still
+    /// shown as live, since the next try often answers.
+    pub fn shown_state(&self) -> &FeedState {
+        if matches!(self.state, FeedState::Retrying(_)) && self.misses.waited_out() {
+            &FeedState::Live
+        } else {
+            &self.state
+        }
+    }
+
+    /// Takes a page of a feed that started over. Its last page puts every
+    /// step read since in the place of those held.
+    fn receive_over(&mut self, reply: ReadReply) -> bool {
+        let Some(over) = &mut self.over else {
+            return false;
+        };
+        let more = reply.next.is_some();
+        let mut read = HashSet::new();
+        for row in reply.rows {
+            over.apply(row, &mut read);
+        }
+        if more {
+            return false;
+        }
+        let mut store = self.over.take().unwrap_or_default();
+        store.forget_old(&mut read);
+        // The rows of another store are other rows, so every session of
+        // either is shaped again, and one that is only in the old goes.
+        self.changed.extend(self.store.sessions.keys().cloned());
+        self.changed.extend(store.sessions.keys().cloned());
+        self.store = store;
+        self.finalized = true;
+        self.revision += 1;
+        true
     }
 
     /// Publishes the latest finished read, leaving any later unfinished
@@ -196,6 +247,15 @@ impl Steps {
             .filter(move |session| session.session == id)
     }
 
+    /// A number for the rows held for `session`: another one after any of
+    /// them changed, and 0 while there are none. No two feeds share one, so
+    /// what was made from a session's rows stands as long as its number does.
+    /// Rows that report no usage count too, which the shaped session leaves
+    /// out: they still decide what [`Self::contains`].
+    pub fn rows_number(&self, session: &str) -> u64 {
+        self.numbers.get(session).copied().unwrap_or(0)
+    }
+
     pub fn contains(&self, harness: &str, step_ref: &str) -> bool {
         self.store
             .identities
@@ -209,6 +269,11 @@ impl Steps {
             return;
         }
         for session in std::mem::take(&mut self.changed) {
+            if self.store.sessions.contains_key(&session) {
+                self.numbers.insert(session.clone(), next_rows_number());
+            } else {
+                self.numbers.remove(&session);
+            }
             match self.store.session(&session) {
                 Some(shaped) => {
                     self.built.insert(session.to_string(), Arc::new(shaped));
@@ -226,17 +291,26 @@ impl Default for Steps {
     fn default() -> Self {
         Self {
             store: Store::default(),
+            over: None,
             built: HashMap::new(),
             changed: HashSet::new(),
+            numbers: HashMap::new(),
             finalized: false,
             summary_dirty: false,
             #[cfg(test)]
             publications: 0,
             summary: Arc::default(),
             state: FeedState::Reading,
+            misses: Default::default(),
             revision: 0,
         }
     }
+}
+
+/// A number no session's rows in any feed had before.
+fn next_rows_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// The identity index is partitioned by harness. Inside one harness, hash
@@ -428,7 +502,8 @@ impl Store {
 pub enum Event {
     Reply(ReadReply),
     /// The cursor was older than the feed holds; the history is read again
-    /// from the start, so what the window kept is stale.
+    /// from the start, and takes the place of what the window kept once it is
+    /// whole.
     Restart,
     State(FeedState),
 }
@@ -1096,17 +1171,55 @@ mod tests {
         steps.receive(Event::Reply(initial.clone()));
         steps.receive(Event::Restart);
         steps.receive(Event::Reply(empty));
-        assert!(
-            steps.publish().is_none(),
-            "restart discards any pending shape"
-        );
+        steps.publish().expect("the feed was read whole");
         assert!(steps.is_empty() && steps.summary.sessions.is_empty());
         assert_eq!(
-            steps.revision, 4,
+            steps.revision, 5,
             "restart does not rewind the feed revision"
         );
         steps.apply(Event::Reply(initial));
         assert_eq!(steps.len(), 2, "the replay starts a fresh retention window");
+    }
+
+    /// A feed whose cursor expired is read from its start, a page at a time.
+    /// The charts keep what they show until all of it is read.
+    #[test]
+    fn a_feed_that_starts_over_keeps_its_steps_until_it_is_read_whole() {
+        let words = |steps: &Steps| {
+            let sessions = steps.summary.sessions.iter();
+            sessions
+                .map(|s| {
+                    let refs = s.bars.iter().map(|bar| bar.step_ref().to_owned());
+                    (s.session.clone(), refs.collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut whole = page();
+        whole.next = None;
+        let mut steps = Steps::default();
+        steps.apply(Event::Reply(whole.clone()));
+        let shown = words(&steps);
+        assert!(shown.len() > 1);
+
+        assert!(!steps.receive(Event::Restart), "nothing shown changed");
+        let mut first = whole.clone();
+        let rest = first.rows.split_off(1);
+        first.next = Some(first.through.clone());
+        assert!(steps.apply(Event::Reply(first)).is_none());
+        assert_eq!(words(&steps), shown);
+        let row = &whole.rows[2];
+        assert!(steps.contains(&row.harness, &row.step_ref));
+        let mut last = whole.clone();
+        last.rows = rest;
+        steps.apply(Event::Reply(last)).expect("the feed is whole");
+        assert_eq!(words(&steps), shown);
+
+        // A session the feed no longer holds goes with that read.
+        steps.receive(Event::Restart);
+        whole.rows.truncate(1);
+        steps.apply(Event::Reply(whole));
+        assert_eq!(steps.summary.sessions.len(), 1);
+        assert_eq!(steps.len(), 1);
     }
 
     #[test]

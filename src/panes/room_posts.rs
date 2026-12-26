@@ -130,7 +130,7 @@ const ROW_GUESS: f32 = 72.;
 const LAST_GAP: f32 = 16.;
 
 /// The rooms' history on screen, shared by every window that shows a room, and
-/// the drafts, read positions and repair questions, which are the person's own
+/// the drafts and repair questions, which are the person's own
 /// whichever window they were made in. Each Room pane's scroll and folds are
 /// the window's own ([`Views`]).
 #[derive(Default)]
@@ -138,9 +138,6 @@ pub struct State {
     history: RefCell<HashMap<String, Rc<History>>>,
     /// The room composers' open editors for unposted drafts.
     drafts: send::Drafts,
-    /// How far each room's read position was last asked to move, so it is
-    /// asked once for each newer event.
-    pub(crate) marked: alfonso_core::wire::rooms::MarkedRead,
     repair: alfonso_core::panes::room::shared::RepairQuestion,
 }
 
@@ -692,9 +689,7 @@ pub(crate) fn room_body(
                     matches!(rules::seek(&history.keys, read, at), rules::Seek::Older)
                 })
         });
-    let note = if s.data.room_feed_refused(id) {
-        Some(rules::UNREADABLE_ROOM)
-    } else if feed.is_some_and(RoomFeed::is_creating) {
+    let note = if feed.is_some_and(RoomFeed::is_creating) {
         Some(rules::shared::CREATING)
     } else {
         rules::history_notice(feed, history.as_ref().is_some_and(|h| !h.rows.is_empty()))
@@ -720,10 +715,9 @@ pub(crate) fn room_body(
                 ))
         }
         (_, Some(note)) => {
-            if let Some(opened) = opened.filter(|_| {
-                rules::dialog::unreadable(&s.data.rooms, true, held, s.data.room_feed_refused(id))
-                    .is_some()
-            }) {
+            if let Some(opened) =
+                opened.filter(|_| rules::dialog::unreadable(&s.data.rooms, true, held).is_some())
+            {
                 crate::dialog::room::unreadable(s, note, opened.fallback.as_deref())
             } else {
                 draw::quiet(s, note)
@@ -740,13 +734,23 @@ pub(crate) fn room_body(
                 shown,
                 reached_at.map(f32::to_bits),
                 Rc::as_ptr(&position),
+                &picked.title,
             );
             #[cfg(test)]
             let depth = crate::screen_tests::kept_rows::List::read_depth();
             let scroll = rune::memo::region_with(scope.clone(), inputs, || {
                 #[cfg(test)]
                 crate::screen_tests::kept_rows::List::Room.region_built(depth);
-                history_scroll(s, pane, history, look.clone(), shown, position, reached_at)
+                let name = rules::list_name(picked);
+                history_scroll(
+                    s,
+                    pane,
+                    history,
+                    look.clone(),
+                    (shown, name),
+                    position,
+                    reached_at,
+                )
             });
             let newest = alfonso_core::panes::newest::offered(Some(!up)).then(|| {
                 super::newest::draw(
@@ -809,7 +813,7 @@ fn history_scroll(
     pane: u64,
     history: Rc<History>,
     look: RowsLook,
-    shown: u64,
+    (shown, name): (u64, String),
     position: Rc<Cell<f32>>,
     reached_at: Option<f32>,
 ) -> El {
@@ -832,6 +836,7 @@ fn history_scroll(
     let list = col()
         .key(post_list(pane, &id))
         .role("list")
+        .label(name)
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(
@@ -1056,11 +1061,37 @@ fn follow_reached(s: &mut App, pane: u64, tx: &mut Tx) -> bool {
         return false;
     }
     let room = view.room.clone();
-    open_link(s, pane, &room, &stop.destination, tx);
+    let author = author_of(s, &room, &stop.post);
+    let href = stop.destination.clone();
+    let open = move |s: &mut App, tx: &mut Tx| {
+        open_link(s, pane, (&room, author.as_deref()), &href, tx);
+    };
+    crate::ui::links::follow(s, &stop.text, &stop.destination, open, tx);
     true
 }
 
-fn open_link(s: &mut App, pane: u64, room: &str, href: &str, tx: &mut Tx) {
+/// The Fonso that wrote the post named `post` in room `room`, when a Fonso
+/// did.
+fn author_of(s: &App, room: &str, post: &str) -> Option<String> {
+    let history = s
+        .panes
+        .room_posts
+        .history(s, room, s.data.room_feed(room))?;
+    history.rows.iter().find_map(|row| match row {
+        rules::Row::Post(held) if held.key() == post => held.who.agent.clone(),
+        _ => None,
+    })
+}
+
+/// Opens the link `href` of a post in room `room`, which the Fonso `author`
+/// wrote when one did.
+fn open_link(
+    s: &mut App,
+    pane: u64,
+    (room, author): (&str, Option<&str>),
+    href: &str,
+    tx: &mut Tx,
+) {
     let window = s.windows.id_of(tx.window_key());
     s.windows.get_mut(window).panes.room_posts.drop_link(pane);
     if let Some(seq) = alfonso_core::room_refs::post_of(href) {
@@ -1070,7 +1101,11 @@ fn open_link(s: &mut App, pane: u64, room: &str, href: &str, tx: &mut Tx) {
         // The same way as a link anywhere else: a file opens in the reader,
         // a web address in the browser, and nothing leaves a window a
         // script drives.
-        crate::panes::document::open_link(s, href, None, None, tx);
+        let origin = alfonso_core::panes::words::LinkOrigin {
+            agent: author.map(str::to_owned),
+            ..Default::default()
+        };
+        crate::panes::document::open_link(s, href, origin, None, tx);
     }
 }
 
@@ -1308,6 +1343,9 @@ pub(crate) fn poll(s: &mut App, shown: &[u64], tx: &mut Tx) -> (HashSet<String>,
                 .then_some(room)
         })
         .collect();
+    for room in &older {
+        s.data.earlier_at_once(room);
+    }
     for (pane, mut seeking) in seeks {
         let id = seeking.room.clone();
         if !by_room
@@ -1349,6 +1387,11 @@ pub(crate) fn poll(s: &mut App, shown: &[u64], tx: &mut Tx) -> (HashSet<String>,
                 if feed.older_request().is_some() {
                     seeking.reads = reads;
                     older.insert(id.clone());
+                } else if let Some(at) = feed.older_retry_at()
+                    && !feed.reading_older
+                {
+                    // Nothing else wakes the window for the next try.
+                    tx.wake_after(at.saturating_duration_since(std::time::Instant::now()));
                 }
                 true
             }

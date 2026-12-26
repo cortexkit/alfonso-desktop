@@ -29,19 +29,24 @@ pub(crate) fn identify() {
 /// Brings the app forward for a click on one of its notifications, with
 /// `_window`, the window the person used last, in front. On macOS and
 /// Windows the system brings the app forward with its own front window,
-/// which is that one; on Linux the app asks for that window by its handle.
-pub(super) fn focus(_window: Option<&rune::WindowHandle>) {
+/// which is that one; on Linux the app asks for that window by its handle, with
+/// `_token`, the permission the desktop sent along with the click. Wayland
+/// brings no window forward without one and at most marks it.
+pub(super) fn focus(_window: Option<&rune::WindowHandle>, _token: Option<String>) {
     #[cfg(any(target_os = "macos", windows))]
     rune_notify::bring_to_front();
     #[cfg(target_os = "linux")]
     if let Some(window) = _window {
-        window.focus();
+        match _token {
+            Some(token) => window.activate(token),
+            None => window.focus(),
+        }
     }
 }
 
 pub(super) struct System {
     #[cfg(target_os = "linux")]
-    posts: tokio::sync::mpsc::UnboundedSender<Post>,
+    requests: tokio::sync::mpsc::UnboundedSender<linux::Request>,
 }
 
 impl System {
@@ -54,16 +59,17 @@ impl System {
                 click(Click {
                     run: run.into(),
                     key: received.id.clone(),
+                    token: None,
                 });
             }
         });
         #[cfg(target_os = "linux")]
-        let posts = linux::start(_live, click);
+        let requests = linux::start(_live, click);
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         let _ = click;
         Self {
             #[cfg(target_os = "linux")]
-            posts,
+            requests,
         }
     }
 }
@@ -82,7 +88,7 @@ impl Poster for System {
         }
         #[cfg(target_os = "linux")]
         {
-            self.posts.send(post).is_ok()
+            self.requests.send(linux::Request::Post(post)).is_ok()
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         {
@@ -94,6 +100,8 @@ impl Poster for System {
     fn remove(&mut self, _key: &str) {
         #[cfg(any(target_os = "macos", windows))]
         rune_notify::remove(&[_key]);
+        #[cfg(target_os = "linux")]
+        let _ = self.requests.send(linux::Request::Remove(_key.to_owned()));
     }
 }
 

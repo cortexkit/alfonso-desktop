@@ -1158,10 +1158,8 @@ fn withdrawal_link_loss_and_the_same_id_listed_elsewhere_each_say_their_own_sent
 /// it: the decision retires, and a new opening of it stays closed.
 /// Refused because it was revised: the card asks for a new review, and once
 /// Shed lists the revision, that revision is reviewed and answered afresh.
-/// A reply that can't be read: the answer may have arrived, so a new
-/// opening only watches, even after Shed lists the same proposal again.
 #[test]
-fn a_closed_or_revised_refusal_retires_or_reopens_and_an_unreadable_reply_keeps_the_guard() {
+fn a_closed_or_revised_refusal_retires_or_reopens() {
     let mut f = filed(project_decision());
     f.shed.replace_with_refusal(
         Op::CoreAskAnswer.name(),
@@ -1228,26 +1226,72 @@ fn a_closed_or_revised_refusal_retires_or_reopens_and_an_unreadable_reply_keeps_
         assert_eq!(answer["answer"], "Approve");
     }
     f.nothing_elsewhere();
+}
 
-    let mut f = filed(project_decision());
-    f.shed
-        .replace_reply_when(Op::CoreAskAnswer.name(), json!({}), UNREADABLE);
-    f.open_card();
-    approvals::hit(&mut f.w, card::HIRE, 0.);
-    f.w.until("Try again on the card", |rt| enabled(rt, card::RETRY));
-    f.reopen_card("the card opened again, watching", |rt| {
-        says(&rt.elements(), UNCONFIRMED)
-    });
-    assert!(card_inert(&f.w.rt.elements()));
-    let list = f.list.clone();
-    f.relist(&[(SHED, &list)]);
-    f.reopen_card("the card opened once more, still watching", |rt| {
-        says(&rt.elements(), UNCONFIRMED)
-    });
-    assert!(card_inert(&f.w.rt.elements()));
-    f.rests();
-    assert_eq!(changes(&f.shed), [Op::CoreAskAnswer.name()]);
-    f.nothing_elsewhere();
+/// A reply that can't be read: the answer may have arrived or not. The card
+/// opened again takes it over and offers Try again as the first one did,
+/// also over a new link that lists the proposal unchanged. Opening it sends
+/// nothing, and Try again sends the very same answer.
+#[test]
+fn a_card_opened_again_takes_over_an_unconfirmed_answer_and_tries_it_again() {
+    for (way, relinked) in [
+        (card::HIRE, false),
+        (card::HIRE, true),
+        (card::DECLINE, false),
+    ] {
+        let case = format!("{way}, a new link: {relinked}");
+        let mut f = filed(project_decision());
+        f.shed
+            .replace_reply_when(Op::CoreAskAnswer.name(), json!({}), UNREADABLE);
+        f.open_card();
+        approvals::hit(&mut f.w, way, 0.);
+        if way == card::DECLINE {
+            f.w.until("the reply field", |rt| enabled(rt, card::SEND_DECLINE));
+            f.pause();
+            approvals::hit(&mut f.w, card::SEND_DECLINE, 0.);
+        }
+        f.w.until("Try again on the card", |rt| enabled(rt, card::RETRY));
+        if relinked {
+            let was = binding(&f.w.rt, SHED).expect("Shed's link");
+            let list = f.list.clone();
+            f.link_shed(Some(shed_again(&list)));
+            let id = f.id.clone();
+            f.w.until("the proposal listed over the new link", move |rt| {
+                let data = &rt.state.data;
+                binding(rt, SHED).is_some_and(|now| now != was)
+                    && data.proposal_operations.listed_on(&data.ask_at(&id).place)
+                    && data.asks.known_on(Some(SHED))
+            });
+        }
+        f.reopen_card("Try again on the card opened again", |rt| {
+            enabled(rt, card::RETRY)
+        });
+        let drawn = f.w.rt.elements();
+        assert!(!says(&drawn, UNCONFIRMED), "{case}");
+        for key in [card::HIRE, card::DECLINE, card::CHANGE, card::SEND_DECLINE] {
+            assert!(!can_press(&drawn, key), "{case}: {key}");
+        }
+        f.rests();
+        let before = sent(&f.shed, Op::CoreAskAnswer);
+        assert_eq!(before.len(), 1, "{case}: opening it sent nothing");
+
+        let shed = f.shed_now.clone();
+        shed.replace_reply_when(Op::CoreAskAnswer.name(), json!({}), &persisted(&f.w.agent));
+        approvals::hit(&mut f.w, card::RETRY, 0.);
+        let to = shed.clone();
+        let answers = if relinked { 1 } else { 2 };
+        f.w.until("the answer sent again", move |_| {
+            sent(&to, Op::CoreAskAnswer).len() == answers
+        });
+        f.rests();
+        assert_eq!(
+            sent(&shed, Op::CoreAskAnswer).last(),
+            before.last(),
+            "{case}: the very same answer"
+        );
+        assert!(!enabled(&f.w.rt, card::RETRY), "{case}: taken");
+        f.nothing_elsewhere();
+    }
 }
 
 /// Two decisions that read the same, since neither placement can be read,
@@ -1651,25 +1695,11 @@ fn a_receipt_after_the_form_closed_reaches_no_new_opening_and_settles_the_propos
     f.nothing_elsewhere();
 }
 
-/// An answer, or a changed hire, whose reply can't be read may have
-/// arrived: once its opening closes, the card opened again only watches,
-/// with nothing to press and nothing sent again.
+/// A changed hire whose reply can't be read may have arrived. The proposal's
+/// card doesn't show what the person changed, so opened again it only
+/// watches, with nothing to press and nothing sent again.
 #[test]
-fn an_unknown_answer_or_hire_leaves_a_new_opening_only_watching() {
-    let mut f = filed(project_decision());
-    f.shed
-        .replace_reply_when(Op::CoreAskAnswer.name(), json!({}), UNREADABLE);
-    f.open_card();
-    approvals::hit(&mut f.w, card::HIRE, 0.);
-    f.w.until("Try again on the card", |rt| enabled(rt, card::RETRY));
-    f.reopen_card("the card opened again, watching", |rt| {
-        says(&rt.elements(), UNCONFIRMED)
-    });
-    assert!(card_inert(&f.w.rt.elements()));
-    f.rests();
-    assert_eq!(changes(&f.shed), [Op::CoreAskAnswer.name()]);
-    f.nothing_elsewhere();
-
+fn an_unknown_changed_hire_leaves_a_new_opening_only_watching() {
     let mut f = filed(project_decision());
     f.shed
         .replace_reply_when(Op::CoreAgentHire.name(), json!({}), UNREADABLE);

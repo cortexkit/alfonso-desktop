@@ -160,6 +160,7 @@ pub(in crate::source::approval_key::presence_ui) fn waiting(
                 ),
                 summary: confirmation(review.title()),
                 expires_at_ms: review.expires_at_ms() as i64,
+                clock: Default::default(),
             })
         })
         .collect()

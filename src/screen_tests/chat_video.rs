@@ -172,7 +172,7 @@ fn video_tiles_show_the_frame_and_open_the_video_by_pointer_or_ring() {
         rt.state
             .chat_reader(crate::state::FIRST, 2, &agent)
             .and_then(|chat| chat.ringed()),
-        Some("user-msg_clip2:0/message-files/message-file-0")
+        Some("user-msg_clip2:person/message-files/message-file-0")
     );
     press_key(&mut rt, Key::Enter);
     played(&rt, clip, "clip.mp4");
@@ -190,7 +190,7 @@ fn video_tiles_use_the_turned_aspect_and_already_upright_frame() {
 #[test]
 fn a_video_whose_page_gives_its_facts_is_a_tile_of_its_final_height_before_its_thumbnail() {
     let clip = Clip::Frame;
-    let row = "user-msg_clip2:0";
+    let row = "user-msg_clip2:person";
     let (mut rt, _) = pending(clip, false);
     assert!(matches!(
         rt.state.data.chat_thumbs.get(&digest(clip)),

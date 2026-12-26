@@ -169,6 +169,9 @@ pub enum Refusal {
     TargetUnavailable,
     PairingExpired,
     NotExposed,
+    /// `fed_not_exposed` with `detail.reason` `"vault_hold"`: the computer
+    /// holds this device's access to its vault until a person there allows it.
+    VaultHeld,
     NotPaired,
     NotAllowed,
     BadRequest,
@@ -199,6 +202,7 @@ impl Refusal {
             "fed_not_authorized" => Self::NotAuthorized,
             "fed_target_unavailable" => Self::TargetUnavailable,
             "fed_pairing_expired" => Self::PairingExpired,
+            "fed_not_exposed" if super::vault_hold_refusal(code, detail) => Self::VaultHeld,
             "fed_not_exposed" => Self::NotExposed,
             "fed_not_paired" => Self::NotPaired,
             "fed_not_allowed" => Self::NotAllowed,
@@ -485,7 +489,12 @@ mod tests {
     use super::*;
     use subc_protocol::RouteTarget;
 
-    const VECTORS: &str = include_str!("../../../../fixtures/remote-pairing-ops-v1/ops.json");
+    const VECTORS: &str = include_str!("../../../../fixtures/remote-pairing-ops-v2/ops.json");
+    const OLDER_VECTORS: &str = include_str!("../../../../fixtures/remote-pairing-ops-v1/ops.json");
+    const APPROVER_HELD: &str =
+        include_str!("../../../../fixtures/callosum-desktop-approver-v2.6/cases.json");
+    const APPROVER_OLDER: &str =
+        include_str!("../../../../fixtures/callosum-desktop-approver-v2.1/cases.json");
     const ATTEMPT: &str = "abababababababababababababababab";
     const COMPUTER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
     const PHONE: &str = "eedd883da0a9451593dc0a38e583fb77";
@@ -719,8 +728,84 @@ mod tests {
         let refused = module_error(&case("vault-hold-dispatch-refused")["outcome"]["error"]);
         assert_eq!(
             failure(&refused, true),
-            Failure::Refused(Refusal::NotExposed)
+            Failure::Refused(Refusal::VaultHeld)
         );
+        assert_eq!(
+            write_failure(Op::CallosumRemotePairingOpen, &refused),
+            Failure::Refused(Refusal::VaultHeld)
+        );
+    }
+
+    /// Both recorded refusals with `detail.reason` `"vault_hold"` read as
+    /// `VaultHeld` here, never as `Other` (which writes turn into `WriteRefused`).
+    #[test]
+    fn both_recorded_vault_hold_refusals_read_as_vault_held() {
+        let approver: Value = serde_json::from_str(APPROVER_HELD).unwrap();
+        let from_approver: Value =
+            serde_json::from_str(approver["vault_hold"]["held"]["reply"].as_str().unwrap())
+                .unwrap();
+        for value in [
+            case("vault-hold-dispatch-refused")["outcome"]["error"].clone(),
+            from_approver,
+        ] {
+            let refusal = module_error(&value);
+            let CallError::Module(body) = &refusal else {
+                panic!("expected a module refusal");
+            };
+            assert_eq!(Refusal::of(body), Refusal::VaultHeld);
+            assert_eq!(
+                failure(&refusal, false),
+                Failure::Refused(Refusal::VaultHeld)
+            );
+            assert_eq!(
+                failure(&refusal, true),
+                Failure::Refused(Refusal::VaultHeld)
+            );
+            assert_eq!(
+                write_failure(Op::CallosumRemotePairingOpen, &refusal),
+                Failure::Refused(Refusal::VaultHeld)
+            );
+        }
+    }
+
+    /// An older computer's `fed_not_exposed` without `detail.reason` stays
+    /// `NotExposed`, including through a write's refusal mapping.
+    #[test]
+    fn a_refusal_without_the_hold_reason_stays_not_exposed() {
+        let older_ops: Value = serde_json::from_str(OLDER_VECTORS).unwrap();
+        let from_ops = older_ops["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "vault-hold-dispatch-refused")
+            .unwrap()["outcome"]["error"]
+            .clone();
+        let older_approver: Value = serde_json::from_str(APPROVER_OLDER).unwrap();
+        let from_approver: Value = serde_json::from_str(
+            older_approver["vault_hold"]["held"]["reply"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        for value in [
+            from_ops,
+            from_approver,
+            json!({"code": "fed_not_exposed", "message": "not exposed"}),
+        ] {
+            let refusal = module_error(&value);
+            let CallError::Module(body) = &refusal else {
+                panic!("expected a module refusal");
+            };
+            assert_eq!(Refusal::of(body), Refusal::NotExposed);
+            assert_eq!(
+                failure(&refusal, true),
+                Failure::Refused(Refusal::NotExposed)
+            );
+            assert_eq!(
+                write_failure(Op::CallosumRemotePairingOpen, &refusal),
+                Failure::Refused(Refusal::NotExposed)
+            );
+        }
     }
 
     #[test]

@@ -7,20 +7,20 @@ publish = false
 
 [dependencies]
 chrono.workspace = true
+cortexkit-occipital-chat-list.workspace = true
 cortexkit-occipital-lang.workspace = true
 cortexkit-occipital-registry = "=0.1.11"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 subc-protocol.workspace = true
-# One notifier, by which a cut asks the app's task to read the newest page
-# again. No task, timer or connection of tokio's is used here.
-tokio.workspace = true
 
 [features]
 # Sample data built from the test vectors, for the tests of the crates above.
-test-support = []
+test-support = ["samples"]
+# `list::sample` alone: a page of stored messages told as Chat Views tells a
+# chat. The app's sample scenes need it in a build with its `tooling` feature.
+samples = []
 
 [dev-dependencies]
 hex.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["test-util"] }

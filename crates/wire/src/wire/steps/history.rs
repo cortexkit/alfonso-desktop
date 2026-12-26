@@ -89,6 +89,11 @@ pub struct Read {
 }
 
 impl Read {
+    /// The Alfonso whose steps it reads.
+    pub fn agent(&self) -> &str {
+        &self.agent
+    }
+
     pub fn request(&self) -> crate::wire::Request {
         request(Op::UsageCacheSteps, &self.session.params(self.before))
     }
@@ -350,6 +355,24 @@ impl History {
                 .is_none_or(|load| load.again && load.newest_out.is_none())
     }
 
+    /// Whether the Alfonso's newest steps couldn't be read, and none are
+    /// held.
+    pub fn failed(&self, agent: &str) -> bool {
+        self.loads
+            .get(agent)
+            .is_some_and(|load| matches!(load.state, State::Failed(_)))
+    }
+
+    /// Makes the newest steps that couldn't be read due once more. When that
+    /// is, the caller decides: nothing here asks by itself.
+    pub fn ask_again(&mut self, agent: &str) {
+        if let Some(load) = self.loads.get_mut(agent)
+            && matches!(load.state, State::Failed(_))
+        {
+            load.again = true;
+        }
+    }
+
     /// Whether anything is held or on its way for the Alfonso.
     pub fn of_agent(&self, agent: &str) -> bool {
         self.loads.contains_key(agent)
@@ -483,25 +506,38 @@ impl History {
         true
     }
 
+    /// The computer the Alfonso is read from has another link: its newest
+    /// steps are read again, and those held stand until then. Returns
+    /// whether anything shown changed.
+    pub fn read_over(&mut self, agent: &str) -> bool {
+        let Some(load) = self.loads.get_mut(agent) else {
+            return false;
+        };
+        load.newest_out = None;
+        load.older_out = None;
+        load.again = true;
+        match &mut load.state {
+            State::Read(loaded) => loaded.connection_changed(true),
+            State::Reading => self.loads.remove(agent).is_some(),
+            // Why there are no steps stands until the next answer.
+            State::Unsupported | State::Failed(_) => false,
+        }
+    }
+
     pub fn connection_changed(&mut self, restored: bool) -> bool {
         self.disconnected = !restored;
         // A dropped link can't complete an outstanding read. After it comes
         // back, visible sessions can read anew, including those read before;
-        // what was read of those stays to be shown meanwhile.
+        // what was read of those, or why it couldn't be, stays to be shown
+        // meanwhile.
         let mut changed = self.retain(|_, _, pending| !pending);
         for load in self.loads.values_mut() {
             load.newest_out = None;
             load.older_out = None;
+            load.again |= restored;
             if let State::Read(loaded) = &mut load.state {
                 changed |= loaded.connection_changed(restored);
-                load.again |= restored;
             }
-        }
-        if restored {
-            let before = self.loads.len();
-            self.loads
-                .retain(|_, load| matches!(load.state, State::Read(_)));
-            changed |= self.loads.len() != before;
         }
         changed
     }

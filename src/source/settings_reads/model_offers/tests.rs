@@ -43,6 +43,7 @@ fn window(number: u64, looks_only: bool, attempt: Option<u64>, names: &[String])
         checking: false,
         budgets: false,
         budgets_key: None,
+        level_key: None,
         account_order: None,
     }
 }

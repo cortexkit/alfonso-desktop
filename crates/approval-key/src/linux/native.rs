@@ -66,7 +66,17 @@ impl SecretStore for SecretServiceStore {
                 .map(Matches::from)
                 .map_err(search_error)
         };
-        Ok((search(Part::Private)?, search(Part::Public)?))
+        let found = (search(Part::Private)?, search(Part::Public)?);
+        // A service that has no default collection has nowhere to keep a key,
+        // such as one on a desktop where nobody signs in with a password. It
+        // says so only when something is written, so it is asked before.
+        if found.0.is_empty() && found.1.is_empty() {
+            service
+                .get_default_collection()
+                .map(|_| ())
+                .or_else(no_default_collection)?;
+        }
+        Ok(found)
     }
 
     fn read(&self, slot: &SlotId, part: Part) -> Result<Zeroizing<Vec<u8>>, KeyError> {
@@ -98,6 +108,16 @@ impl<T> From<SearchItemsResult<T>> for Matches {
             unlocked: result.unlocked.len(),
             locked: result.locked.len(),
         }
+    }
+}
+
+/// What a failed look for the default collection means for a store in which
+/// no key was found. Any other failure leaves the search's own answer: whether
+/// the store takes a key shows when one is written.
+fn no_default_collection(error: dbus_secret_service::Error) -> Result<(), KeyError> {
+    match error {
+        dbus_secret_service::Error::NoResult => Err(KeyError::NoStore),
+        _ => Ok(()),
     }
 }
 
@@ -159,6 +179,20 @@ mod tests {
             assert_eq!(bus_error(Some(name)), KeyError::StoreUnavailable, "{name}");
         }
         assert_eq!(bus_error(None), KeyError::StoreUnavailable);
+    }
+
+    /// Only a service that has no default collection counts as no store. One
+    /// that is locked or fails is asked again when a key is written.
+    #[test]
+    fn a_service_without_a_default_collection_keeps_no_key() {
+        use dbus_secret_service::Error;
+        assert_eq!(
+            no_default_collection(Error::NoResult),
+            Err(KeyError::NoStore)
+        );
+        for other in [Error::Locked, Error::Prompt, Error::Unavailable] {
+            assert_eq!(no_default_collection(other), Ok(()));
+        }
     }
 
     /// Names the answer that [`on_the_bus_it_was_started_on`] expects.

@@ -57,7 +57,7 @@ fn the_listed_permission_and_the_approved_card_name_the_same_grant() {
         .unwrap();
     let record: Record = serde_json::from_slice(&bytes).unwrap();
     let served: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-approved-grant-card.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-approved-grant-card.json"
     ))
     .unwrap();
     let [module] = served["reply"]["modules"].as_array().unwrap().as_slice() else {

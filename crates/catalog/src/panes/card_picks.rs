@@ -4,6 +4,7 @@
 //! a section that takes exactly one is picked from as a radio group. While
 //! a list's fewest isn't met, the line that asks for a pick names it.
 
+use crate::phrases::and_list;
 use crate::wire::card_picks::{InputKind, Section, Selections};
 
 /// What an empty field for an email address asks for.
@@ -195,11 +196,8 @@ pub fn changed_band(gone: &[String], kept_any: bool) -> String {
         .iter()
         .map(|label| format!("\u{201c}{label}\u{201d}"))
         .collect();
-    let named = match quoted.as_slice() {
-        [] => None,
-        [one] => Some(format!("{one} is gone")),
-        [rest @ .., last] => Some(format!("{} and {last} are gone", rest.join(", "))),
-    };
+    let verb = if quoted.len() == 1 { "is" } else { "are" };
+    let named = (!quoted.is_empty()).then(|| format!("{} {verb} gone", and_list(&quoted)));
     match (named, kept_any) {
         (None, true) => format!("{CHANGED} Your choices are kept."),
         (None, false) => CHANGED.to_owned(),

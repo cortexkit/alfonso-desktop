@@ -14,7 +14,7 @@
 //! calls [`Question::poll`], sends at once what it gives, and hands each
 //! answer back by its number. The sentences are in [`words`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use super::check::{edit_of, key};
@@ -47,6 +47,19 @@ const READS_AFTER_SAVE: [Duration; 3] = [
 const APART: Duration = Duration::from_secs(10);
 /// How often a read nobody waits for is made again after it failed.
 const TRIES: u8 = 3;
+/// How long after a reply the page is read again while it doesn't say yet
+/// what a new key can run. Routing learns of the key at once, but of its
+/// models only when the list of models is read next, and nothing tells the
+/// app when that was. After the last of these it stops asking, because
+/// routing never names a key that runs no models, such as one for a website.
+const LATER: [Duration; 6] = [
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+    Duration::from_secs(80),
+    Duration::from_secs(160),
+    Duration::from_secs(300),
+];
 
 /// What the page says that the question needs, without the rest of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +77,8 @@ pub struct Facts {
 struct PlanFacts {
     id: String,
     accounts: Vec<String>,
+    /// Whether routing knows a model of it.
+    has_models: bool,
     /// Whether tasks may use it by themselves. None for a plan without a
     /// price per use.
     automatic: Option<bool>,
@@ -87,6 +102,7 @@ impl Facts {
                         .iter()
                         .map(|account| account.account_id.clone())
                         .collect(),
+                    has_models: page.models.iter().any(|model| model.plan == plan.id),
                     automatic: plan.paid_automatic.as_ref().map(|setting| setting.value),
                 })
                 .collect(),
@@ -101,6 +117,12 @@ impl Facts {
         self.plans
             .iter()
             .filter(move |plan| plan.accounts.iter().any(|each| each == account))
+    }
+
+    /// Whether routing knows what `account` can run. Before that, it leaves
+    /// the question about it out for that reason alone.
+    fn knows(&self, account: &str) -> bool {
+        self.ready && self.holding(account).any(|plan| plan.has_models)
     }
 
     /// The undecided plan that holds `account`.
@@ -122,6 +144,11 @@ impl Facts {
     }
 }
 
+/// Where routing's settings keep what they say of `plan`.
+fn entry(plan: &str) -> String {
+    format!("/providers/{}", plan.replace('~', "~0").replace('/', "~1"))
+}
+
 /// How routing's `accounts` name the vault's entry `id`: by the provider's
 /// own account id when the entry has one, and otherwise by the entry's id.
 pub fn account_of<'a>(account_id: Option<&'a str>, id: &'a str) -> &'a str {
@@ -135,7 +162,7 @@ pub enum Request {
     /// `route.settings_page`: the page as saved, or with the answer pressed
     /// added to it. [`Question::page_answered`] takes the reply.
     Page { id: u64, query: PageQuery },
-    /// The ids in the vault's list.
+    /// The entries in the vault's list.
     Keys { id: u64 },
     /// `config.plan` of these edits on this generation.
     Plan {
@@ -196,14 +223,30 @@ impl Saved {
     }
 }
 
-/// The ids in the vault's list. Its news come for every change of an entry,
+/// The entries in the vault's list: each one's id, with the name routing
+/// calls it by ([`account_of`]).
+pub type Entries = BTreeMap<String, String>;
+
+/// The vault's list as last read. Its news come for every change of an entry,
 /// such as a sign-in that renewed itself, and only an entry added or removed
 /// can open or close the question.
 #[derive(Default)]
 struct Keys {
-    ids: Option<BTreeSet<String>>,
+    entries: Option<Entries>,
     due: bool,
     out: Option<u64>,
+}
+
+/// The reads that go on until routing says what a new key can run.
+#[derive(Default)]
+struct Later {
+    /// The new keys, as routing calls them. None while it is the whole list
+    /// of models that routing doesn't have yet.
+    accounts: BTreeSet<String>,
+    /// How many of [`LATER`] were read so far.
+    read: usize,
+    /// When the next one is due; none while a reply is on its way.
+    at: Option<Instant>,
 }
 
 /// The question, one for the app.
@@ -229,6 +272,7 @@ pub struct Question {
     asked_at: Option<Instant>,
     keys: Keys,
     saved: Option<Saved>,
+    later: Option<Later>,
     run: Option<Run>,
     /// Why the last answer for a plan wasn't saved.
     note: Option<(String, Note)>,
@@ -292,6 +336,7 @@ impl Question {
             return false;
         }
         self.saved = None;
+        self.later = None;
         self.facts.take().is_some()
     }
 
@@ -304,6 +349,7 @@ impl Question {
         // Entries can have come and gone meanwhile.
         self.keys.due = true;
         self.saved = None;
+        self.later = None;
         self.due = true;
         self.failed = 0;
         self.asked_at = None;
@@ -326,6 +372,7 @@ impl Question {
     /// A key was saved in the app's own dialog at `now`, and that dialog
     /// closed. `account` is what routing will call it ([`account_of`]).
     pub fn key_saved(&mut self, account: String, now: Instant) {
+        self.await_models([account.clone()]);
         self.saved = Some(Saved {
             account,
             at: now,
@@ -394,6 +441,12 @@ impl Question {
         if self.saved.take_if(|saved| !saved.in_time(now)).is_some() {
             self.due = true;
         }
+        if let Some(later) = &mut self.later
+            && later.at.take_if(|at| *at <= now).is_some()
+        {
+            later.read += 1;
+            self.due = true;
+        }
         if self.keys.due && self.keys.out.is_none() {
             let id = self.number();
             self.keys.due = false;
@@ -437,6 +490,12 @@ impl Question {
     }
 
     fn wake(&self, now: Instant) -> Option<Duration> {
+        let later = self.later.as_ref().and_then(|later| later.at);
+        let later = later.and_then(|at| at.checked_duration_since(now));
+        [self.next_read(now), later].into_iter().flatten().min()
+    }
+
+    fn next_read(&self, now: Instant) -> Option<Duration> {
         let Some(saved) = &self.saved else {
             let waits = self.due && self.reads.is_empty() && self.run.is_none();
             return waits.then(|| self.apart(now)).flatten();
@@ -475,6 +534,7 @@ impl Question {
                 self.facts = Some(facts.clone());
             }
         }
+        self.come_back(now, facts.as_ref());
         match why {
             Why::Lookup => self.looked_up(facts.as_ref()),
             Why::Saved => self.after_save(now, facts.as_ref()),
@@ -487,20 +547,63 @@ impl Question {
         true
     }
 
+    /// The keys `accounts` are new: the page is read again until routing says
+    /// what they can run.
+    fn await_models(&mut self, accounts: impl IntoIterator<Item = String>) {
+        let later = self.later.get_or_insert_default();
+        later.accounts.extend(accounts);
+        later.read = 0;
+    }
+
+    /// After a reply: whether the page has to be read again later, and when.
+    fn come_back(&mut self, now: Instant, facts: Option<&Facts>) {
+        if let Some(facts) = facts {
+            if !facts.ready {
+                self.later.get_or_insert_default();
+            }
+            if let Some(later) = &mut self.later {
+                later.accounts.retain(|account| !facts.knows(account));
+                if facts.ready && later.accounts.is_empty() {
+                    self.later = None;
+                }
+            }
+        }
+        if let Some(later) = &mut self.later {
+            match LATER.get(later.read) {
+                Some(wait) => {
+                    crate::log_line!(
+                        "routing settings: routing doesn't say yet what {} can run; asking again \
+                         in {} s",
+                        match later.accounts.len() {
+                            0 => "any key".to_owned(),
+                            1 => "a new key".to_owned(),
+                            more => format!("{more} new keys"),
+                        },
+                        wait.as_secs()
+                    );
+                    later.at = Some(now + *wait);
+                }
+                None => {
+                    crate::log_line!(
+                        "routing settings: routing hasn't said what a new key can run; the page \
+                         isn't read for it any more"
+                    );
+                    self.later = None;
+                }
+            }
+        }
+    }
+
     /// Whether a read made after the save settles what to ask: once routing
-    /// has its list of models and a plan that holds the key, its word is
-    /// final.
+    /// knows a model of the key, its word is final.
     fn after_save(&mut self, now: Instant, facts: Option<&Facts>) {
         let Some(saved) = self.saved.as_mut().filter(|saved| saved.in_time(now)) else {
             self.saved = None;
             return;
         };
-        let Some(facts) = facts.filter(|facts| facts.ready) else {
+        let Some(facts) = facts.filter(|facts| facts.knows(&saved.account)) else {
             return;
         };
-        if facts.holding(&saved.account).next().is_none() {
-            return;
-        }
         let asks = facts
             .about(&saved.account)
             .filter(|plan| plan.locked.is_none());
@@ -510,24 +613,34 @@ impl Question {
         }
     }
 
-    /// Takes the ids in the vault's list, or None when they couldn't be
+    /// Takes the entries in the vault's list, or None when they couldn't be
     /// read. The page is read again only when an entry came or went.
-    pub fn keys_answered(&mut self, id: u64, ids: Option<BTreeSet<String>>) -> bool {
+    pub fn keys_answered(&mut self, id: u64, entries: Option<Entries>) -> bool {
         if self.keys.out.take_if(|out| *out == id).is_none() {
             return false;
         }
-        let Some(ids) = ids else {
+        let Some(entries) = entries else {
             // Whether an entry came or went can't be told.
-            self.keys.ids = None;
+            self.keys.entries = None;
             self.read_again();
             return true;
         };
-        if self.keys.ids.as_ref() != Some(&ids) {
-            // The first list of a connection says nothing new: the page is
-            // read then anyway.
-            if self.keys.ids.replace(ids).is_some() {
-                self.read_again();
-            }
+        // The first list of a connection says nothing new: the page is read
+        // then anyway.
+        let Some(before) = self.keys.entries.replace(entries) else {
+            return true;
+        };
+        let now = self.keys.entries.iter().flatten();
+        let came: Vec<String> = now
+            .filter(|(id, _)| !before.contains_key(*id))
+            .map(|(_, account)| account.clone())
+            .collect();
+        let after = self.keys.entries.as_ref().map_or(0, BTreeMap::len);
+        if !came.is_empty() || after != before.len() {
+            self.read_again();
+        }
+        if !came.is_empty() {
+            self.await_models(came);
         }
         true
     }
@@ -566,7 +679,7 @@ fn only_the_answer(page: &Page, base: &Base, plan: &str, on: bool) -> Option<Vec
     if !(the_answer && nothing_else) {
         return None;
     }
-    let own = format!("/providers/{}", plan.replace('~', "~0").replace('/', "~1"));
+    let own = entry(plan);
     page.edits
         .rows()
         .iter()

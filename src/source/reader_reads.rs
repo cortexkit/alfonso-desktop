@@ -1,5 +1,6 @@
 //! What the artifacts reader reads, when it shows it and not before: the
 //! bytes of a stored file, the review it shows, and a code change's files.
+//! The review whose notes stand beside an open document is read here too.
 //! Core says when each is due (`Artifacts::content_due`, `Reviews::due`,
 //! `Reviews::wants_changes`): a file that can no longer change, which
 //! Prefrontal marks as sealed, is read once while the app holds its bytes,
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use alfonso_core::panes::reader_timing::{DecodeSpan, OpenTiming, ReadSpan};
-use alfonso_core::wire::artifacts::{self, Address, Content, Described, ReadContent};
+use alfonso_core::wire::artifacts::{self, Address, Described, ReadContent};
 use alfonso_core::wire::reviews::{self, REREAD};
 
 use super::{Data, Live};
@@ -154,10 +155,28 @@ pub(crate) struct Wants {
     pub content: Vec<String>,
     /// Stored files the reader shows as PDF previews, with their names.
     pub pdfs: Vec<StoredPdf>,
-    /// The review shown, by the id the list holds it under.
-    pub review: Option<String>,
-    /// A code change shown: its review's id and the round whose files show.
-    pub changes: Option<(String, u64)>,
+    /// The reviews shown, each once, by the id the list holds it under.
+    pub reviews: Vec<String>,
+    /// The code changes shown, each once: its review's id and the round whose
+    /// files show.
+    pub changes: Vec<(String, u64)>,
+}
+
+impl Wants {
+    /// Adds review `id`, unless it is among them.
+    pub fn add_review(&mut self, id: &str) {
+        if !self.reviews.iter().any(|held| held == id) {
+            self.reviews.push(id.to_owned());
+        }
+    }
+
+    /// Adds the files of review `id` as of round `round`, unless files of it
+    /// are among them: the app holds one round's files of a review.
+    pub fn add_changes(&mut self, id: &str, round: u64) {
+        if !self.changes.iter().any(|(held, _)| held == id) {
+            self.changes.push((id.to_owned(), round));
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -171,10 +190,10 @@ pub(crate) struct StoredPdf {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Due {
     pub content: Vec<Address>,
-    pub review: Option<String>,
-    /// The review, its round, and where its next page of files starts, for
+    pub reviews: Vec<String>,
+    /// Each a review, its round, and where its next page of files starts, for
     /// a page after the first.
-    pub changes: Option<(String, u64, Option<String>)>,
+    pub changes: Vec<(String, u64, Option<String>)>,
 }
 
 pub(crate) fn due(data: &Data, wants: &Wants, more_files: Option<&str>) -> Due {
@@ -192,21 +211,29 @@ pub(crate) fn due(data: &Data, wants: &Wants, more_files: Option<&str>) -> Due {
         })
         .map(|id| Address::Artifact(id.clone()))
         .collect();
-    let review = wants.review.clone().filter(|id| data.reviews.due(id));
-    let first = wants
+    let reviews = wants
+        .reviews
+        .iter()
+        .filter(|id| data.reviews.due(id))
+        .cloned()
+        .collect();
+    let now = Instant::now();
+    let mut changes: Vec<_> = wants
         .changes
-        .clone()
-        .filter(|(review, round)| data.reviews.wants_changes(review, *round))
-        .map(|(review, round)| (review, round, None));
-    let next = || {
-        let review = more_files?;
-        let (round, cursor) = data.reviews.next_changes(review)?;
-        Some((review.to_owned(), round, Some(cursor)))
-    };
+        .iter()
+        .filter(|(review, round)| data.reviews.wants_changes(review, *round, now))
+        .map(|(review, round)| (review.clone(), *round, None))
+        .collect();
+    if let Some(review) = more_files
+        && changes.iter().all(|(first, ..)| first != review)
+        && let Some((round, cursor)) = data.reviews.next_changes(review)
+    {
+        changes.push((review.to_owned(), round, Some(cursor)));
+    }
     Due {
         content,
-        review,
-        changes: first.or_else(next),
+        reviews,
+        changes,
     }
 }
 
@@ -214,14 +241,15 @@ pub(crate) fn due(data: &Data, wants: &Wants, more_files: Option<&str>) -> Due {
 /// of them again.
 pub(crate) fn begin(data: &mut Data, due: &Due) {
     for address in &due.content {
-        data.artifacts
-            .set_content(address.artifact_id().to_owned(), Content::Reading);
+        crate::shown::Shown::apply(&mut data.artifacts, |held| {
+            held.begin_content(address.artifact_id().to_owned())
+        });
     }
-    if let Some(id) = &due.review {
+    for id in &due.reviews {
         data.reviews.begin_read(id);
     }
-    if let Some((review, _, _)) = &due.changes {
-        data.reviews.begin_changes(review);
+    for (review, round, _) in &due.changes {
+        data.reviews.begin_changes(review, *round);
     }
 }
 
@@ -238,7 +266,7 @@ pub(crate) fn take_due(data: &mut Data, wants: &Wants, more_files: Option<&str>)
 
 impl Data {
     #[cfg(test)]
-    pub(crate) fn apply_reader_content(&mut self, id: String, content: Content) {
+    pub(crate) fn apply_reader_content(&mut self, id: String, content: artifacts::Content) {
         crate::shown::Shown::apply(&mut self.artifacts, |held| {
             held.arrived_content(id, content)
         });
@@ -265,11 +293,11 @@ impl Data {
     pub(crate) fn apply_review_changes(
         &mut self,
         review: String,
-        result: Result<reviews::Changes, String>,
+        result: Result<reviews::Changes, reviews::Unread>,
         later: bool,
     ) {
         crate::shown::Shown::apply(&mut self.reviews, |held| {
-            held.apply_changes(review, result, later)
+            held.apply_changes(review, result, later, Instant::now())
         });
     }
 }
@@ -317,6 +345,9 @@ impl Live {
         more_files: Option<&str>,
     ) -> Option<Vec<String>> {
         crate::shown::Shown::quiet(&mut data.artifacts).showing_content(&wants.content);
+        for wait in crate::shown::Shown::quiet(&mut data.reviews).changes_wakes(Instant::now()) {
+            self.wake_in(wait);
+        }
         // A file or review is read from the computer that listed it, or the
         // one its Fonso took it to. One
         // whose computer can't be reached now waits for it, rather than
@@ -330,20 +361,12 @@ impl Live {
         wants
             .content
             .retain(|id| reachable(data, data.artifact_computer(id)));
-        if wants
-            .review
-            .as_ref()
-            .is_some_and(|id| !reachable(data, data.review_computer(id)))
-        {
-            wants.review = None;
-        }
-        if wants
+        wants
+            .reviews
+            .retain(|id| reachable(data, data.review_computer(id)));
+        wants
             .changes
-            .as_ref()
-            .is_some_and(|(id, _)| !reachable(data, data.review_computer(id)))
-        {
-            wants.changes = None;
-        }
+            .retain(|(id, _)| reachable(data, data.review_computer(id)));
         if !here && wants == Wants::default() {
             return None;
         }
@@ -385,13 +408,13 @@ impl Live {
                 });
             });
         }
-        if let Some(id) = due.review {
+        for id in due.reviews {
             let computer = data.review_computer(&id).map(str::to_owned);
             if let Some(conn) = self.files_conn(data, computer.as_deref()) {
                 self.read_review(conn, computer, id);
             }
         }
-        if let Some(files) = due.changes {
+        for files in due.changes {
             let computer = data.review_computer(&files.0).map(str::to_owned);
             if let Some(conn) = self.files_conn(data, computer.as_deref()) {
                 self.read_review_files(conn, computer, files);

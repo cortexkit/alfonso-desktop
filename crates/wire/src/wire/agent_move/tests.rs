@@ -96,7 +96,7 @@ fn agent_move_paired_requests_and_replies_match_the_recording() {
 #[test]
 fn every_agent_move_sample_reads_through_the_app_reader_for_its_operation() {
     let cases = cases();
-    assert_eq!(cases.len(), 65, "the tag's cases");
+    assert_eq!(cases.len(), 75, "the tag's cases");
     let mut read = 0;
     for case in &cases {
         let name = case["case"].as_str().unwrap();

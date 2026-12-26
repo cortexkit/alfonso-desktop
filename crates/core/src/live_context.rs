@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use crate::model::Source;
 use crate::wire::context::SessionRef;
 use crate::wire::details::AgentDetails;
 use crate::wire::fleet::Owners;
@@ -71,6 +70,7 @@ pub fn sessions_of(
         .into_iter()
         .chain(sessions.keys_of(agent))
         .chain(workers)
+        .chain(details.workers_let_go(agent).cloned())
         .collect()
 }
 
@@ -78,26 +78,6 @@ pub fn sessions_of(
 pub struct ShownHome {
     pub agent: String,
     pub key: Key,
-}
-
-/// Which homes to follow for the shown Alfonsos. None while the app shows
-/// its built-in sample fleet instead of live data: the watch stops then, and
-/// what was last read live is kept. A live view that shows no Alfonso with a
-/// home gives an empty list, and what was read for the others is let go.
-pub fn shown_homes(
-    source: Source,
-    shown: impl IntoIterator<Item = String>,
-    residences: &Residences,
-) -> Option<Vec<ShownHome>> {
-    (source == Source::Live).then(|| {
-        shown
-            .into_iter()
-            .filter_map(|agent| {
-                let key = home_session(&agent, residences)?;
-                Some(ShownHome { agent, key })
-            })
-            .collect()
-    })
 }
 
 /// The live sessions to watch and read. Only what was read under one of
@@ -176,6 +156,16 @@ impl Runners {
         self.watched.remove(key);
     }
 
+    /// Makes a fresh lookup of the session due over another link to the same
+    /// computer. The name held stays until it answers.
+    pub fn read_over(&mut self, key: &Key, now: Instant) {
+        self.asking.remove(key);
+        self.watched.remove(key);
+        if let Some(known) = self.known.get_mut(key) {
+            known.at = now.checked_sub(RUNNER_TRUSTED).unwrap_or(now);
+        }
+    }
+
     /// Whether an answer, a lookup or a watch's say is held for the session.
     pub fn holds(&self, key: &Key) -> bool {
         self.known.contains_key(key) || self.asking.contains(key) || self.watched.contains(key)
@@ -249,9 +239,10 @@ impl Runners {
     }
 
     /// Finishes a fallback request. A recovered watch takes precedence over
-    /// the reply; otherwise a failed request names the session by its harness
-    /// for the same minute as a successful lookup. Reports whether the name
-    /// (including its first answer) changed.
+    /// the reply. A failed request keeps the name held for the same minute as
+    /// a successful lookup, and names a session that has none by its harness:
+    /// a failure says nothing of a move, and what was read is held under the
+    /// name. Reports whether the name (including its first answer) changed.
     pub fn answered(
         &mut self,
         home: Key,
@@ -259,8 +250,13 @@ impl Runners {
         watched: Option<Option<String>>,
         now: Instant,
     ) -> bool {
-        let runner = head_runner(watched.unwrap_or_else(|| answer.unwrap_or_default()));
         self.asking.remove(&home);
+        let said = watched.map_or(answer, Ok);
+        let runner = match (said, self.known.get(&home)) {
+            (Ok(runner), _) => head_runner(runner),
+            (Err(()), Some(known)) => known.runner.clone(),
+            (Err(()), None) => None,
+        };
         self.remember(home, runner, now)
     }
 
@@ -278,9 +274,11 @@ impl Runners {
         }
     }
 
-    /// Takes the different runner named in a refusal, or makes a fresh
-    /// lookup due if the old answer is stale. Returns whether to read again
-    /// and whether the name a reader uses for the session changed.
+    /// Takes the different runner named in a refusal. Returns whether to read
+    /// again and whether the name a reader uses for the session changed.
+    /// Without another name, the session is read again only if the last
+    /// lookup is stale, once, beside the fresh lookup that is due then. The
+    /// old name stays until that one answers, with what was read under it.
     pub fn take_refusal(
         &mut self,
         session: &SessionRef,
@@ -298,23 +296,18 @@ impl Runners {
                 let runner = head_runner(Some(runner));
                 (true, self.remember(key, runner, now))
             }
-            _ => {
-                let forgotten = self.forget_if_stale(&key, now);
-                (forgotten, forgotten)
-            }
+            _ => (self.stale(&key, now), false),
         }
     }
 
-    /// Forgets `key`'s runner if it was looked up at least a minute ago.
-    fn forget_if_stale(&mut self, key: &Key, now: Instant) -> bool {
-        let stale = self
-            .known
-            .get(key)
-            .is_some_and(|looked| now.duration_since(looked.at) >= RUNNER_TRUSTED);
-        if stale {
-            self.known.remove(key);
-        }
-        stale
+    /// Whether `key`'s runner was looked up at least a minute ago and no
+    /// newer lookup is on its way.
+    fn stale(&self, key: &Key, now: Instant) -> bool {
+        !self.asking.contains(key)
+            && self
+                .known
+                .get(key)
+                .is_some_and(|looked| now.duration_since(looked.at) >= RUNNER_TRUSTED)
     }
 
     /// Seeds the exact name for a fixture that already has Magic Context data.
@@ -518,6 +511,12 @@ mod tests {
             ]),
             "work transcripts use the harness and can name sessions from any details page"
         );
+        assert!(details.let_go_older("a", crate::wire::details::List::Work));
+        assert_eq!(
+            sessions_of("a", &Residences::default(), &Sessions::default(), &details).len(),
+            4,
+            "a worker's chat stays its Alfonso's after its row was let go"
+        );
     }
 
     #[test]
@@ -604,6 +603,19 @@ mod tests {
     }
 
     #[test]
+    fn another_link_looks_a_runner_up_again_and_keeps_its_name() {
+        let key = key("ses_a");
+        let now = Instant::now() + RUNNER_TRUSTED;
+        let mut runners = Runners::default();
+        runners.answered(key.clone(), Ok(Some("thalamus-pi".into())), None, now);
+        let named = runners.context_ref(key.clone());
+        assert!(runners.look_up(&key, None, true, now).is_none());
+        runners.read_over(&key, now);
+        assert_eq!(runners.context_ref(key.clone()), named);
+        assert!(runners.look_up(&key, None, true, now).is_some());
+    }
+
+    #[test]
     fn a_refused_runner_is_looked_up_again_at_most_once_a_minute() {
         let key = key("ses_a");
         let mut runners = Runners::default();
@@ -615,13 +627,41 @@ mod tests {
                 at: now,
             },
         );
-        assert!(
-            !runners.forget_if_stale(&key, now),
-            "a fresh runner was forgotten"
+        let named = runners.context_ref(key.clone()).unwrap();
+        assert_eq!(
+            runners.take_refusal(&named, None, now),
+            (false, false),
+            "a fresh runner was looked up again"
         );
-        assert!(runners.known.contains_key(&key));
-        assert!(runners.forget_if_stale(&key, now + RUNNER_TRUSTED));
-        assert!(!runners.known.contains_key(&key));
+        let later = now + RUNNER_TRUSTED;
+        assert_eq!(runners.take_refusal(&named, None, later), (true, false));
+        // What was read is held under the name, so it stays meanwhile.
+        assert_eq!(runners.context_ref(key.clone()), Some(named.clone()));
+        let next = runners.look_up(&key, None, true, later).unwrap();
+        assert!(runners.apply_lookup(&key, next, later).0);
+        assert_eq!(
+            runners.take_refusal(&named, None, later),
+            (false, false),
+            "a refusal before the lookup answered read again"
+        );
+    }
+
+    /// Entorhinal restarting ends its watch and fails the lookup that
+    /// follows. The context shown is held under the runner's name, so a name
+    /// that fell back to the harness would empty it.
+    #[test]
+    fn a_failed_lookup_keeps_the_runners_name() {
+        let key = key("ses_a");
+        let now = Instant::now();
+        let mut runners = Runners::default();
+        let watched = Some(Some("thalamus-pi".into()));
+        let next = runners.look_up(&key, watched, true, now).unwrap();
+        runners.apply_lookup(&key, next, now);
+        let named = runners.context_ref(key.clone());
+        let next = runners.look_up(&key, None, true, now).unwrap();
+        assert!(runners.apply_lookup(&key, next, now).0);
+        assert!(!runners.answered(key.clone(), Err(()), None, now));
+        assert_eq!(runners.context_ref(key), named);
     }
 
     #[test]
@@ -723,7 +763,7 @@ mod tests {
                 .look_up(&home, None, true, later + RUNNER_TRUSTED)
                 .is_some()
         );
-        assert!(runners.answered(home.clone(), Err(()), None, later));
+        assert!(runners.answered(home.clone(), Ok(None), None, later));
         assert!(!runners.answered(home.clone(), Err(()), None, later));
         assert!(runners.answered(home, reply(), None, later));
     }
@@ -740,12 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn context_reads_keep_only_the_current_names_of_shown_homes() {
-        let residences = residences(&[
-            ("moved", "ses_moved"),
-            ("pending", "ses_pending"),
-            ("hidden", "ses_hidden"),
-        ]);
+    fn the_shown_fonsos_are_named_once_each_the_focused_one_first() {
         let shown = shown_agents(
             Some("moved".into()),
             [
@@ -756,15 +791,16 @@ mod tests {
             ],
         );
         assert_eq!(shown, ["moved", "pending", "no-home"]);
-        assert!(shown_homes(Source::Sample, shown.clone(), &residences).is_none());
-        let homes = shown_homes(Source::Live, shown, &residences).unwrap();
-        assert_eq!(
-            homes
-                .iter()
-                .map(|home| home.agent.as_str())
-                .collect::<Vec<_>>(),
-            ["moved", "pending"]
-        );
+    }
+
+    #[test]
+    fn context_reads_keep_only_the_current_names_of_shown_homes() {
+        let homes = [("moved", "ses_moved"), ("pending", "ses_pending")].map(|(agent, session)| {
+            ShownHome {
+                agent: agent.into(),
+                key: key(session),
+            }
+        });
 
         let now = Instant::now();
         let mut runners = Runners::default();

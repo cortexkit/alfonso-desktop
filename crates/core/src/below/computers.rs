@@ -89,3 +89,59 @@ async fn computers_unpair_refreshes_the_list_and_shows_each_refusal_on_its_row()
         }
     }
 }
+
+/// The recorded device rows become a phone's words on the Computers page:
+/// the version after the resting summary when named, and nothing at all
+/// where it isn't named or while the switch is off.
+#[test]
+fn recorded_app_version_reads_into_the_phone_row_words() {
+    use crate::computer_labels::Names;
+    use crate::panes::computers::{VERSION, device_rows, summary_with_version};
+
+    let vectors: Value =
+        serde_json::from_str(fixture!("app-version-v1/devices-read.json")).unwrap();
+    let case = |name: &str| {
+        vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("recorded case {name}"))["reply"]
+            .clone()
+    };
+
+    let (known, unreadable) = inventory(&serde_json::to_vec(&case("known")).unwrap()).unwrap();
+    assert!(unreadable.is_empty());
+    let (unknown, unreadable) = inventory(&serde_json::to_vec(&case("unknown")).unwrap()).unwrap();
+    assert!(unreadable.is_empty());
+
+    let names = Names::default();
+    let known_row = &device_rows(&known.devices, &names, None, true)
+        .unwrap()
+        .rows[0];
+    assert_eq!(known_row.summary, "Phone · Waiting for it to connect");
+    assert_eq!(known_row.version.as_deref(), Some("1.1 (553)"));
+    assert_eq!(
+        summary_with_version(&known_row.summary, known_row.version.as_deref()),
+        "Phone · Waiting for it to connect · 1.1 (553)"
+    );
+
+    let unknown_row = &device_rows(&unknown.devices, &names, None, true)
+        .unwrap()
+        .rows[0];
+    assert_eq!(unknown_row.version, None);
+    assert_eq!(unknown_row.summary, known_row.summary);
+    assert_eq!(
+        summary_with_version(&unknown_row.summary, unknown_row.version.as_deref()),
+        unknown_row.summary
+    );
+
+    let off = &device_rows(&known.devices, &names, None, false)
+        .unwrap()
+        .rows[0];
+    assert_eq!(
+        off.version, None,
+        "nothing stands there while the switch is off"
+    );
+    assert_eq!(VERSION, "Version");
+}

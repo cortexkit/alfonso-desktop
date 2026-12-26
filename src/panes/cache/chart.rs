@@ -353,7 +353,7 @@ pub(super) fn full(s: &InWindow, v: View, cache: &mut PaneState, w: f32, h: f32)
     if !layout.table {
         cache.sight.no_table();
     }
-    let figures = totals_line(figures, true, v.p);
+    let figures = totals_line(figures, true, width - FIGURES_IN, v.p);
     let footer = col()
         .h(CHART_GAP + layout.footer)
         .w_full()

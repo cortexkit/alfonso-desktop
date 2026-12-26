@@ -5,10 +5,7 @@ use std::{
 
 use alfonso_core::gate::Operation;
 
-use super::super::{
-    computer,
-    folders::{ADD, PICK},
-};
+use super::super::folders::{ADD, PICK};
 use super::{
     App, Calls, Gate, Key, Op, Runtime, Value, default_reply, element, json, key, press, scenes,
     sent, show, text,
@@ -51,6 +48,7 @@ fn recorded(list: &str, write: Op, result: &str, refresh: Option<&str>) -> (Runt
         }));
     });
     show(&mut rt, &id);
+    super::turn_to(&mut rt, super::Part::Folders);
     wait_for(&mut rt, "project folders were not drawn", |rt| {
         rect_of(rt, PICK).is_some()
     });
@@ -87,15 +85,20 @@ fn assert_one_write(calls: &Calls, op: Op, path: &str, read_again: bool) {
     if read_again {
         expected.push((Op::ProjectsEnumerate, json!({})));
     }
-    // Only the folder calls: the memory pack, persona choices and the Made
-    // of row read too.
+    // Only the folder calls: the memory pack, persona choices and what the
+    // Fonso is made of are read too.
     let actual: Vec<(Op, Value)> = calls
         .borrow()
         .iter()
         .filter(|(op, _)| {
             !matches!(
                 op,
-                Op::ProjectGetPack | Op::CoreAgentPersonaChoices | Op::CoreAgentConfiguration
+                Op::ProjectGetPack
+                    | Op::CoreAgentPersonaChoices
+                    | Op::CoreAgentConfiguration
+                    | Op::CoreWorkerRoles
+                    | Op::PluginAccessList
+                    | Op::AbilityAccessList
             )
         })
         .cloned()
@@ -182,8 +185,8 @@ fn details_folders_remove_sends_once_and_shows_the_refreshed_list() {
         |rt| labelled(rt, "Remove /fixture/m-atlas").is_some(),
     );
     assert!(labelled(&rt, "Remove /fixture/a-atlas").is_none());
-    // The Computer row stands right above the folders.
-    rt.update(|_, tx| tx.focus(computer::MOVE, true));
+    // Add a folder… stands right above the folders.
+    rt.update(|_, tx| tx.focus(PICK, true));
     key(&mut rt, Key::Down);
     key(&mut rt, Key::Enter);
     wait_for(&mut rt, "the removed folder stayed in the list", |rt| {
@@ -206,7 +209,10 @@ fn details_folders_mark_the_working_folder_and_offer_remove_on_the_first() {
         text(rt, "Its chat starts in this folder of Atlas.")
     });
 
-    let marker = element(&rt, |e| e.text.as_deref() == Some("· where it starts")).unwrap();
+    let marker = element(&rt, |e| {
+        e.text.as_deref() == Some(alfonso_core::panes::details_dialog::window::STARTS)
+    })
+    .unwrap();
     let [_, row_y, _, row_height] = rect_of(&rt, "details-folder-/fixture/z-atlas").unwrap();
     assert!((row_y..row_y + row_height).contains(&marker.rect[1]));
     assert!(labelled(&rt, "Remove /fixture/a-atlas").is_some());

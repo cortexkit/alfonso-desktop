@@ -690,10 +690,7 @@ pub(super) fn sign_ins(s: &mut App) {
 /// creatures alone.
 fn show(s: &mut App, vault: Option<&str>, list_reads: u32) {
     s.model.source = Source::Live;
-    *s.data.link = Link::Connected {
-        modules: MODULES.len(),
-        ready: MODULES.len(),
-    };
+    link(s);
     let catalog: CatalogList =
         serde_json::from_value(catalog_reply()).expect("the catalog's names");
     *s.data.module_names = ModuleNames::from_catalog(&catalog);
@@ -715,6 +712,20 @@ fn show(s: &mut App, vault: Option<&str>, list_reads: u32) {
     let window = s.windows.first_id();
     *s.windows.get_mut(window).rail_open = false;
     s.show_view(alfonso_core::views::STATUS_PAGE_PLACE);
+}
+
+fn link(s: &mut App) {
+    *s.data.link = Link::Connected {
+        modules: MODULES.len(),
+        ready: MODULES.len(),
+    };
+}
+
+/// Links another page's scene to a CortexKit whose modules are all healthy,
+/// which the status bar then says.
+pub(crate) fn linked(s: &mut App) {
+    link(s);
+    vault_says(s, None);
 }
 
 /// Gives the page the reading's `supervisor.list` reply `seconds` after a

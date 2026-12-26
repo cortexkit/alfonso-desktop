@@ -2,6 +2,8 @@
 //! what a press sends, how long its key lasts, what a lost answer means, and
 //! what each refusal says.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
@@ -636,4 +638,179 @@ fn backup_attempt_a_press_after_a_lost_answer_asks_the_same_computer_under_the_s
     assert_eq!(again, "home");
     let second = press(&mut standing, join_with(&again), "b").unwrap();
     assert_eq!(second.request(), call.request());
+}
+
+const OWN: Press = Press::Start(Start::Own);
+
+fn copied(reason: Option<&str>) -> Setup {
+    let mut value = json!({"state": "copied"});
+    if let Some(reason) = reason {
+        value["reason"] = json!(reason);
+    }
+    setup(value)
+}
+
+fn own_card(st: &Standing, now: std::time::Instant) -> setup::Card {
+    setup::card(
+        st.setup().unwrap(),
+        st.known_at(now),
+        true,
+        "",
+        setup::Limit::Fifty,
+        0,
+        crate::clock::Zone::Utc,
+    )
+    .unwrap()
+}
+
+#[test]
+fn backup_copied_own_press_sends_one_join_without_a_computer_and_no_helper_is_named() {
+    let mut standing = showing(copied(None));
+    let call = standing
+        .press_at(OWN, std::time::Instant::now(), || "own-key".into())
+        .unwrap();
+    assert_eq!(
+        call.request(),
+        (Op::BackupJoin, json!({"requestKey": "own-key"}))
+    );
+    assert_eq!(OWN.operation(THIS_COMPUTER).kind, "engram.backup_join");
+    assert_eq!(OWN.operation(THIS_COMPUTER).target, THIS_COMPUTER);
+    assert_eq!(OWN.operation(THIS_COMPUTER).choice, "");
+    assert_eq!(standing.known().asking, None);
+    // While the call is out, another press starts nothing.
+    assert!(
+        standing
+            .press_at(OWN, std::time::Instant::now(), || "second".into())
+            .is_none()
+    );
+
+    // An `already_running` refusal carries the question that is open now:
+    // show that state, not an error, and owe no overview read.
+    let refusal = refused(
+        "already_running",
+        Some(json!({
+            "message": "Backup setup is already running",
+            "setup": {"state": "waiting_for_person", "onlyHere": true, "requestKey": "request"},
+        })),
+    );
+    assert_eq!(standing.answered(&call, Err(refusal)), None);
+    let shown = standing.setup().unwrap();
+    assert_eq!(shown.state, setup::State::WaitingForPerson);
+    assert!(shown.only_here);
+    assert_eq!(shown.request_key.as_deref(), Some("request"));
+    assert_eq!(standing.line(None), None);
+}
+
+#[test]
+fn backup_copied_a_no_rests_the_button_for_30_seconds_from_the_answer() {
+    let t0 = std::time::Instant::now();
+    let mut standing = showing(copied(None));
+    let call = standing.press_at(OWN, t0, || "k1".into()).unwrap();
+    assert_eq!(
+        standing.answered_at(&call, Ok(ended("copied", "declined", "k1")), t0),
+        None,
+        "a clean answer owes no read"
+    );
+    assert_eq!(
+        standing.decline_pause_until(),
+        Some(t0 + Duration::from_secs(30))
+    );
+
+    for after in [0, 10, 29] {
+        let at = t0 + Duration::from_secs(after);
+        assert!(!standing.can_press_at(at), "{after} s: button rests off");
+        assert!(standing.known_at(at).decline_paused);
+        assert!(standing.press_at(OWN, at, || "too-soon".into()).is_none());
+        assert_eq!(
+            standing.decline_pause_until(),
+            Some(t0 + Duration::from_secs(30)),
+            "a repeated notice must not restart the 30 s"
+        );
+    }
+    // A watch notice of the same decline halfway through doesn't restart it.
+    assert!(!standing.notice_at(
+        Some(ended("copied", "declined", "k1")),
+        t0 + Duration::from_secs(10)
+    ));
+    assert_eq!(
+        standing.decline_pause_until(),
+        Some(t0 + Duration::from_secs(30))
+    );
+    let during = own_card(&standing, t0 + Duration::from_secs(29));
+    let setup::Body::Copied(body) = &during.body else {
+        panic!("expected copied body")
+    };
+    assert_eq!(
+        body.note.as_deref(),
+        Some("You said no. You can try again in a moment.")
+    );
+
+    let after = t0 + Duration::from_secs(30);
+    assert!(standing.decline_pause_left(after).is_none());
+    assert!(standing.can_press_at(after));
+    assert!(!standing.known_at(after).decline_paused);
+    let back = own_card(&standing, after);
+    let setup::Body::Copied(body) = &back.body else {
+        panic!("expected copied body")
+    };
+    assert_eq!(body.note.as_deref(), Some("You said no. Nothing changed."));
+    assert_eq!(back.buttons, [Button::OwnBackup]);
+
+    // The attempt ended at the answer, so a new press after the pause gets a
+    // fresh key.
+    let next = standing
+        .press_at(OWN, after, || "k2".into())
+        .expect("press after 30 s acts");
+    assert_eq!(next.request().1, json!({"requestKey": "k2"}));
+}
+
+#[test]
+fn backup_copied_endings_other_than_a_no_leave_the_button_available() {
+    let t0 = std::time::Instant::now();
+    for reason in [
+        "interrupted",
+        "timed_out",
+        "cancelled",
+        "nobody_can_confirm",
+        "internal",
+    ] {
+        let mut standing = showing(copied(None));
+        let call = standing.press_at(OWN, t0, || "a".into()).unwrap();
+        standing.answered_at(&call, Ok(ended("copied", reason, "a")), t0);
+        assert!(standing.can_press_at(t0), "{reason}");
+        assert_eq!(standing.decline_pause_until(), None, "{reason}");
+        assert!(
+            standing
+                .press_at(OWN, t0, || "b".into())
+                .is_some_and(|next| next.request().1 == json!({"requestKey": "b"}))
+        );
+    }
+    // A "no" while backup is simply off is not the copied refusal backoff.
+    let mut off = showing(state("off"));
+    let call = press(&mut off, FIFTY, "a").unwrap();
+    off.answered_at(&call, Ok(ended("off", "declined", "a")), t0);
+    assert_eq!(off.decline_pause_until(), None);
+}
+
+#[test]
+fn backup_copied_a_lost_answer_reads_the_overview_once_and_sends_nothing_by_itself() {
+    let t0 = std::time::Instant::now();
+    let mut standing = showing(copied(None));
+    let call = standing.press_at(OWN, t0, || "lost-key".into()).unwrap();
+    let read = standing
+        .answered_at(&call, Err(lost()), t0 + Duration::from_secs(1))
+        .expect("a lost answer owes one overview read");
+    assert!(!standing.can_press_at(t0 + Duration::from_secs(1)));
+    standing.read_at(
+        read,
+        Ok(Some(setup(json!({
+            "state": "waiting_for_person", "onlyHere": true, "requestKey": "lost-key",
+        })))),
+        t0 + Duration::from_secs(2),
+    );
+    assert!(standing.can_press_at(t0 + Duration::from_secs(2)));
+    assert_eq!(
+        standing.setup().unwrap().state,
+        setup::State::WaitingForPerson
+    );
 }

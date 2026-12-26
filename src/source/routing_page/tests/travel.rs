@@ -125,15 +125,17 @@ fn a_connection_that_came_back_is_another_one() {
     let (mut s, window) = opened();
     assert!(presses::press(&mut s, window, &never(), By::Press));
     let (old, _) = page_asked(calls(&mut s));
+    let stood = draft(&s).page().cloned().unwrap();
     connection_reported(&mut s.data, ConnectionState::Dropped);
     connect(&mut s, 2);
     let (new, query) = page_asked(sent(&mut s));
     assert_eq!(query, json!({}), "the page is read from the start");
     assert_eq!(draft(&s).unused(), Some(Unused::LinkChanged));
 
-    // The reply over the old connection changes nothing.
+    // The page as last read stands meanwhile, and the reply over the old
+    // connection changes nothing.
     answer_page(&mut s, old, &sample(PAGE_CHANGE));
-    assert!(draft(&s).page().is_none());
+    assert!(Arc::ptr_eq(draft(&s).page().unwrap(), &stood));
     assert_eq!(sent(&mut s), []);
     answer_page(&mut s, new, &sample(PAGE));
     assert!(draft(&s).page().is_some());

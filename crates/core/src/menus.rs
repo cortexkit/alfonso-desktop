@@ -104,6 +104,19 @@ pub fn rail(
     zone: Zone,
     refusals: impl IntoIterator<Item = Refused>,
 ) -> Vec<Row<RailAction>> {
+    rail_with_words(agent, can_open_stop, now_ms, zone, refusals, |refused| {
+        refused.words(&agent.name)
+    })
+}
+
+fn rail_with_words(
+    agent: &Agent,
+    can_open_stop: bool,
+    now_ms: i64,
+    zone: Zone,
+    refusals: impl IntoIterator<Item = Refused>,
+    words: impl Fn(&Refused) -> String,
+) -> Vec<Row<RailAction>> {
     use RailAction::*;
     let mut rows = vec![
         Row::Command(Show),
@@ -123,7 +136,7 @@ pub fn rail(
             refusals
                 .iter()
                 .filter(|refused| refused.change.hold() == kind)
-                .map(|refused| Row::Text(refused.words(&agent.name))),
+                .map(|refused| Row::Text(words(refused))),
         );
         match kind {
             HoldKind::DoNotDisturb => quiet_rows(&mut rows, agent, now_ms, zone),

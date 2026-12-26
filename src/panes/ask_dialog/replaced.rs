@@ -18,6 +18,7 @@ use rune::{LiveRegion, Tx, WakeKey};
 use super::approval_view::{SECRET_FIELD, access, permission};
 use super::{Dialog, Opened, SURFACE, waiting_dialog, waiting_key};
 use crate::dialog::one_holder::Held;
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::state::{App, Which, WindowId};
 
@@ -275,22 +276,29 @@ pub(super) fn shown(s: &mut App, tx: &mut Tx) {
             tx.announce(line, LiveRegion::Polite);
         }
     }
-    let (now, clock) = (crate::gate::now(s), tx.clock());
+    let now = crate::gate::now(s);
+    // The card's page takes its time along when it moves to another window.
+    let clock = shared_clock::now(s, tx);
     let due = places(s, window)
         .filter_map(|at| page(s, window, at)?.change.left.as_ref())
         .filter(|left| left.waits)
-        .map(|left| match left.due.get().filter(|due| *due > clock) {
-            Some(due) => due,
-            None => {
-                let rest = (left.since + WAIT).saturating_duration_since(now);
-                let due = clock + rest.as_secs_f64() + 0.02;
-                left.due.set(Some(due));
-                due
-            }
-        })
+        .map(
+            |left| match left.due.get().filter(|due| *due > clock.seconds()) {
+                Some(due) => due,
+                None => {
+                    let rest = (left.since + WAIT).saturating_duration_since(now);
+                    let due = clock.seconds() + rest.as_secs_f64() + 0.02;
+                    left.due.set(Some(due));
+                    due
+                }
+            },
+        )
         .min_by(f64::total_cmp);
     if let Some(due) = due {
-        tx.wake_at_key(WakeKey::new(WAKES + s.windows.number(window)), due);
+        tx.wake_at_key(
+            WakeKey::new(WAKES + s.windows.number(window)),
+            clock.wake(due),
+        );
     }
 }
 

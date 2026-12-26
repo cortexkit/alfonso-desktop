@@ -18,7 +18,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use alfonso_core::account_login::{self as said, Line, Method, Secret, Standing};
+use alfonso_core::account_login::{
+    self as said, JoinRequest, JoinState, Line, Method, Secret, Standing,
+};
 use alfonso_core::doctor::inputs::StdinLine;
 use alfonso_core::model::Source;
 use alfonso_core::panes::computers::add_here::with_sign_in::{self, Follows, Turn};
@@ -31,6 +33,7 @@ use tokio::runtime::Handle;
 
 use super::ck;
 use super::doctor::line::{Line as Bounded, Lines};
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
 use crate::views::Component;
@@ -40,6 +43,9 @@ mod tests;
 
 /// How long the app waits for the status, which may ask the account service.
 const STATUS_WAIT: Duration = Duration::from_secs(30);
+const STATUS_EVERY: f64 = 30.;
+/// A resume is refused while the vault finishes the request on its own.
+const BUSY_FOR: f64 = 90.;
 /// How long, and how often, Connected Devices is asked for its list again
 /// after this computer was added: it learns of it some seconds later.
 const SETTLE: f64 = 30.;
@@ -222,6 +228,10 @@ pub(crate) struct Driver {
     reading: Option<u64>,
     /// The status is to be read again.
     due: bool,
+    /// The next read of a saved request, on the clock all windows share.
+    next_status: Option<f64>,
+    /// The vault said it was already finishing this request.
+    busy_until: Option<f64>,
     running: Option<Running>,
     child: Option<Child>,
     /// The person is asked how to sign in.
@@ -248,6 +258,8 @@ impl Default for Driver {
             here: None,
             reading: None,
             due: false,
+            next_status: None,
+            busy_until: None,
             running: None,
             child: None,
             choosing: false,
@@ -286,6 +298,10 @@ impl Driver {
 
     pub(crate) fn run(&self) -> Option<&Run> {
         self.running.as_ref().map(|running| &running.run)
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.busy_until.is_some()
     }
 
     /// Whether Connected Devices is still to learn of this computer.
@@ -382,6 +398,21 @@ pub(crate) fn begin(s: &mut App, window: WindowId, account: &str, way: Way, meth
     );
 }
 
+/// Shows the code of the saved request after its own press at the input gate.
+pub(crate) fn resume(s: &mut App, window: WindowId, account: &str) {
+    alfonso_core::log_line!("account login: resuming to show the code");
+    // A read already in flight saw the request before the resume. If the
+    // resume is refused, ask anew rather than waiting on that old answer.
+    s.panes.computers.add_here.reading = None;
+    launch(
+        s,
+        window,
+        Run::resume(account),
+        said::resume_args(account),
+        None,
+    );
+}
+
 /// Starts the run that adds this computer with the app's own finished
 /// sign-in, which was by `way` and which `line` holds. The press that began
 /// that sign-in was for both. Says whether it started: it doesn't where
@@ -394,7 +425,14 @@ pub(crate) fn begin_with_sign_in(
     way: Way,
     line: StdinLine,
 ) -> bool {
-    if s.panes.computers.add_here.here != Some(Standing::NotIn) || !may_begin(s) {
+    if !s
+        .panes
+        .computers
+        .add_here
+        .here()
+        .is_some_and(Standing::can_join)
+        || !may_begin(s)
+    {
         return false;
     }
     alfonso_core::log_line!("account login: starting, with the app's own sign-in");
@@ -534,25 +572,15 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed |= give_turn(s);
     changed |= follow_account(s);
     changed |= look(s);
-    read_status(s);
+    changed |= expire_busy(s, tx);
+    read_status(s, tx);
     changed | settle(s, tx)
 }
 
 fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
     match arrived {
         Arrived::Waited => false,
-        Arrived::Status(number, standing) => {
-            let driver = &mut Shown::quiet(&mut s.panes.computers).add_here;
-            if driver.reading != Some(number) {
-                return false;
-            }
-            driver.reading = None;
-            if driver.here == standing {
-                return false;
-            }
-            s.panes.computers.add_here.here = standing;
-            true
-        }
+        Arrived::Status(number, standing) => take_status(s, tx, number, standing),
         Arrived::Ended(number, exit) => {
             let Some(running) = current(s, number) else {
                 return false;
@@ -592,6 +620,13 @@ fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
                     );
                     s.panes.computers.add_here.child = None;
                 }
+                Next::ReadStatus { busy } => {
+                    let now = shared_clock::now(s, tx).seconds();
+                    let driver = &mut s.panes.computers.add_here;
+                    driver.forget_run();
+                    driver.busy_until = busy.then_some(now + BUSY_FOR);
+                    return true;
+                }
                 Next::Open(page) => {
                     // The press was made in that window: once it is closed,
                     // the page waits for a press of its own.
@@ -608,6 +643,52 @@ fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
             true
         }
     }
+}
+
+fn saved_request(here: Option<&Standing>) -> Option<&JoinRequest> {
+    match here {
+        Some(Standing::Joining(request)) if request.state != JoinState::Cancelled => Some(request),
+        _ => None,
+    }
+}
+
+fn take_status(s: &mut App, tx: &Tx, number: u64, standing: Option<Standing>) -> bool {
+    let driver = &mut Shown::quiet(&mut s.panes.computers).add_here;
+    if driver.reading != Some(number) {
+        return false;
+    }
+    driver.reading = None;
+    let before = saved_request(driver.here());
+    let after = saved_request(standing.as_ref());
+    let now = (before.is_some() || after.is_some()).then(|| shared_clock::now(s, tx).seconds());
+    let driver = &mut Shown::quiet(&mut s.panes.computers).add_here;
+    driver.next_status = now
+        .filter(|_| after.is_some())
+        .map(|now| now + STATUS_EVERY);
+    if driver.here == standing {
+        return false;
+    }
+    let before = saved_request(driver.here());
+    let same_request = before.zip(after).is_some_and(|(before, after)| {
+        before.account_id == after.account_id && before.state == after.state
+    });
+    let joined = match (&standing, before) {
+        (Some(Standing::In(account)), Some(request)) => *account == request.account_id,
+        _ => false,
+    };
+    let driver = &mut s.panes.computers.add_here;
+    driver.here = standing;
+    if !same_request {
+        driver.busy_until = None;
+    }
+    if joined && let Some(now) = now {
+        driver.settling = Some(Settling {
+            until: now + SETTLE,
+            asked: Some(now),
+        });
+        Shown::quiet(&mut s.data.computers).ask_now();
+    }
+    true
 }
 
 /// Lets the app's own request to join go once the run that got its sign-in
@@ -644,6 +725,7 @@ fn current(s: &mut App, number: u64) -> Option<&mut Running> {
 
 /// The run came to an end: this computer may be in the account now.
 fn after_run(s: &mut App, tx: &Tx) {
+    let now = shared_clock::now(s, tx).seconds();
     let driver = &mut s.panes.computers.add_here;
     driver.due = true;
     if let Some(run) = driver.run()
@@ -657,7 +739,7 @@ fn after_run(s: &mut App, tx: &Tx) {
     }
     if driver.run().is_some_and(Run::done) && driver.settling.is_none() {
         driver.settling = Some(Settling {
-            until: tx.clock() + SETTLE,
+            until: now + SETTLE,
             asked: None,
         });
     }
@@ -665,34 +747,44 @@ fn after_run(s: &mut App, tx: &Tx) {
 
 /// The app left the account a run was for, or is in another one: that run
 /// and what the person chose on the card go. A run that got the app's own
-/// sign-in stays while the app itself still joins with it.
+/// sign-in stays while the app itself still joins with it. One that shows
+/// the code of a request stays, too: the request was made in a terminal or
+/// by an app that has left the account since, and names its account itself.
 fn follow_account(s: &mut App) -> bool {
     let account = &s.panes.computers.account;
     let joining = account.joining(None);
     let app = AppSide::of(joining.as_ref(), account.account_id());
     let out = app == AppSide::Out;
-    let gone = match app {
+    let (run_ends, choice_ends) = match app {
         AppSide::In(None) => return false,
         AppSide::In(Some(id)) => {
             let id = id.to_owned();
             let driver = &mut Shown::quiet(&mut s.panes.computers).add_here;
-            driver.running.as_mut().is_some_and(|running| {
+            let other = driver.running.as_mut().is_some_and(|running| {
                 running.app_joins = false;
                 running.run.account() != id
-            })
+            });
+            (other, other)
         }
         AppSide::Out | AppSide::Between => {
             let driver = &s.panes.computers.add_here;
-            let ends = |running: &Running| out || !running.app_joins;
-            driver.running.as_ref().is_some_and(ends) || driver.choosing || driver.folded
+            let ends = |running: &Running| !running.run.is_resume() && (out || !running.app_joins);
+            (
+                driver.running.as_ref().is_some_and(ends),
+                driver.choosing || driver.folded,
+            )
         }
     };
+    let gone = run_ends || choice_ends;
     if gone {
         let driver = &mut s.panes.computers.add_here;
-        driver.forget_run();
+        if run_ends {
+            driver.forget_run();
+        }
         driver.choosing = false;
         driver.folded = false;
         driver.settling = None;
+        driver.busy_until = None;
     }
     if out && s.panes.computers.add_here.took_keyboard {
         Shown::quiet(&mut s.panes.computers).add_here.took_keyboard = false;
@@ -763,15 +855,24 @@ fn look(s: &mut App) -> bool {
 
 /// Asks `ck` which account this computer is in, when that is due and the
 /// page is in sight. While a run goes on, its end asks.
-fn read_status(s: &mut App) {
+fn read_status(s: &mut App, tx: &mut Tx) {
     let driver = &s.panes.computers.add_here;
-    if !driver.due
-        || !driver.seen.shown
+    if !driver.seen.shown
         || driver.reading.is_some()
         || driver.run().is_some_and(Run::running)
         || !may_start(s)
     {
         return;
+    }
+    if !driver.due {
+        let Some(next) = driver.next_status else {
+            return;
+        };
+        let now = shared_clock::now(s, tx);
+        if now.seconds() < next {
+            tx.wake_at(now.wake(next));
+            return;
+        }
     }
     let link = s
         .live
@@ -807,12 +908,27 @@ fn read_status(s: &mut App) {
             match &standing {
                 None => "not known",
                 Some(Standing::NotIn) => "this computer is in no account",
+                Some(Standing::Joining(_)) => "this computer asked to join an account",
                 Some(Standing::In(_)) => "this computer is in an account",
                 Some(Standing::AccountDeleted) => "this computer's account was deleted",
             }
         );
         out.send(Arrived::Status(number, standing));
     });
+}
+
+fn expire_busy(s: &mut App, tx: &mut Tx) -> bool {
+    let driver = &s.panes.computers.add_here;
+    let Some(until) = driver.busy_until.filter(|_| driver.seen.shown) else {
+        return false;
+    };
+    let now = shared_clock::now(s, tx);
+    if now.seconds() < until {
+        tx.wake_at(now.wake(until));
+        return false;
+    }
+    s.panes.computers.add_here.busy_until = None;
+    true
 }
 
 /// Right after this computer was added, asks for the computers again every
@@ -822,7 +938,7 @@ fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let Some(settling) = &s.panes.computers.add_here.settling else {
         return false;
     };
-    let now = tx.clock();
+    let now = shared_clock::now(s, tx).seconds();
     let listed = matches!(&s.data.computers.read, Some(Ok(list)) if list.registry == "synced");
     if listed || now >= settling.until {
         s.panes.computers.add_here.settling = None;

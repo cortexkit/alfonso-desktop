@@ -1,4 +1,6 @@
 use super::*;
+use alfonso_chat::list::shared::Kind;
+use alfonso_core::wire::map_states::{Holds, Revision};
 use std::time::Instant;
 
 pub(crate) fn marks_scene(s: &mut App, level: super::super::levels::Level) {
@@ -25,16 +27,28 @@ pub(crate) fn not_sent_scene(s: &mut App, level: super::super::levels::Level) {
 fn marks_scene_with(s: &mut App, level: super::super::levels::Level, answer: States) {
     let Some(agent) = show(s) else { return };
     let now = Instant::now();
-    let (key, session) = hold_chat(s, &agent, level, "chat-marks", now);
+    let (_, session) = hold_chat(s, &agent, level, "chat-marks", now);
     s.data.map_states.show(std::slice::from_ref(&session));
-    let held = s.data.transcripts.of(&key).unwrap();
+    let page = marks_page();
+    let messages = page["messages"].as_array().into_iter().flatten();
+    let names: Vec<String> = messages
+        .filter_map(|message| Some(message["messageId"].as_str()?.to_owned()))
+        .collect();
+    let held = Holds {
+        names: &names,
+        revision: Revision::Rows(1),
+        older: false,
+    };
     let request = s.data.map_states.request(&session, held, now).unwrap();
     s.data.map_states.begin(&request, now);
     s.data.apply_map_states(&session, &request, Ok(answer));
     s.project_recorded_chat();
     if level == super::super::levels::Level::Activity {
         // The run's folded line is named by its first call's row.
-        let run = format!("run:{}", crate::chat::call_row::id("m2", "read-0"));
+        let run = format!(
+            "run:{}",
+            alfonso_chat::list::thing::key("m2#cread-0", Kind::Call)
+        );
         s.chat_toggle_stretch(s.windows.first_id(), 2, &agent, &run);
     }
 }
@@ -59,21 +73,19 @@ pub(crate) fn hold_chat(
         .runners
         .answered(key.clone(), Ok(Some("thalamus-harness".into())), None, now);
     let session = s.data.runners.context_ref(key.clone()).unwrap();
-    s.data.transcripts.acquire(&key, false);
-    s.data
-        .transcripts
-        .apply_update(&key, 0, transcript::Update::Page(marks_page()));
-    s.data.transcripts.apply_update(
-        &key,
-        0,
-        transcript::Update::Readable(transcript::Readable::Ready),
-    );
+    super::hold_page(s, &key, &marks_page());
     s.chat_pick(s.windows.first_id(), agent, level);
     (key, session)
 }
 
-fn marks_page() -> transcript::Page {
-    use serde_json::{Value, json};
+/// The messages of the same page.
+#[cfg(test)]
+pub(crate) fn marks_messages() -> Vec<transcript::Message> {
+    transcript::page_messages(marks_page().to_string().as_bytes())
+}
+
+fn marks_page() -> Value {
+    use serde_json::json;
 
     let mut recording: Value = serde_json::from_slice(include_bytes!(
         "../../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
@@ -108,7 +120,7 @@ fn marks_page() -> transcript::Page {
         {"type":"reasoning", "partKey":"p", "text":"The previous list counts last week's cakes. I should use the newest order file and check the total printed under the pickup days before reporting how many are left."},
         {"type":"text", "text":"The latest build passed."},
     ]);
-    transcript::page(recording.to_string().as_bytes()).unwrap()
+    recording["result"].take()
 }
 
 pub(crate) fn marks_states() -> States {

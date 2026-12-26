@@ -272,6 +272,9 @@ pub const NOT_YET: &str =
 pub const WITHOUT: &str = "Your answer goes without these notes.";
 /// Said when the notes went and the answer didn't.
 pub const NOTES_SENT: &str = "Your notes are sent. Your answer isn\u{2019}t yet.";
+/// Said when the notes went and the answer may have arrived: the kept answer
+/// above says that itself.
+pub const NOTES_WENT: &str = "Your notes are sent.";
 /// The control under [`NOT_YET`]. Pressing it sends nothing.
 pub const ANSWER_WITHOUT: &str = "Answer without the notes";
 
@@ -290,6 +293,8 @@ pub enum Standing {
     Without,
     /// They went, and the answer didn't.
     NotesSent,
+    /// They went, and no reply came for the answer, so it may have arrived.
+    NotesWent,
 }
 
 impl Standing {
@@ -308,6 +313,7 @@ impl Standing {
             Standing::Refused(reason) => Some(format!("{} {WITHOUT}", sentence(reason))),
             Standing::Without => Some(WITHOUT.to_owned()),
             Standing::NotesSent => (!some).then(|| NOTES_SENT.to_owned()),
+            Standing::NotesWent => (!some).then(|| NOTES_WENT.to_owned()),
         }
     }
 
@@ -317,7 +323,7 @@ impl Standing {
         match self {
             Standing::NotYet | Standing::NotesSent => Tone::Unknown,
             Standing::Refused(_) => Tone::Refused,
-            Standing::Without => Tone::Plain,
+            Standing::Without | Standing::NotesWent => Tone::Plain,
         }
     }
 
@@ -355,7 +361,12 @@ pub fn receipt(result: &Result<Sent, Failed>) -> Receipt {
         Ok(_) => Receipt::Went,
         Err(
             Failed::Unsent(_)
-            | Failed::Round(NotSent::NotNow(_) | NotSent::Moved(_) | NotSent::Unknown(_)),
+            | Failed::Round(
+                NotSent::NotNow(_)
+                | NotSent::Moved(_)
+                | NotSent::MoveRefusal(..)
+                | NotSent::Unknown(_),
+            ),
         ) => Receipt::NotYet,
         Err(Failed::Round(
             NotSent::Refused(reason)
@@ -588,8 +599,9 @@ pub const PATIENCE: f64 = 60.;
 #[derive(Clone, Debug)]
 pub struct Order {
     left: VecDeque<Round>,
-    /// When the round under way stops being waited for, on the window's
-    /// clock.
+    /// When the round under way stops being waited for, on the clock the
+    /// calls below are given: the same one at every call, whichever window
+    /// makes it.
     until: Option<f64>,
 }
 

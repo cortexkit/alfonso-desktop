@@ -486,7 +486,7 @@ pub(crate) fn code_cells(
         .fill(tint)
         .children(numbers.iter().map(|number| {
             row().w(40.).pr(S6).justify_end().children(
-                number.map(|n| label(n.to_string(), CODE, REGULAR, p.ink_4, true).nowrap()),
+                number.map(|n| label(n.to_string(), CODE, REGULAR, p.faint_words(), true).nowrap()),
             )
         }))
         .child(

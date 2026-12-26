@@ -304,8 +304,8 @@ impl<Z: TimeZone> Current<'_, Z> {
     }
 
     /// When an envelope for the vault that filed card `id` is issued now.
-    pub(super) fn issued_at(&self, id: &str) -> i64 {
-        self.approvals.clock_of(id).issued_at(self.now_ms)
+    pub(super) fn vault_issued_at(&self, id: &str) -> i64 {
+        self.approvals.clock_of(id).vault_issued_at(self.now_ms)
     }
 
     pub(super) fn signs_list(&self, opening: &OpenFacts) -> bool {

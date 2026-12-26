@@ -4,9 +4,10 @@
 //! hold and the reply it waits for live in one window. Opening one that
 //! another window holds brings that window forward instead, or, where the
 //! system won't, moves the dialog as it stands into the window the person is
-//! in. The recovery key's dialogs, and Add on Sign-ins & keys, are only
-//! ever brought forward ([`App::forward_to_holder`]): one may be waiting on
-//! the vault, whose answer goes back to its own window.
+//! in. The recovery key's dialogs, Add on Sign-ins & keys and the Doctor are
+//! only ever brought forward ([`App::forward_to_holder`]): one may be waiting
+//! on the vault, or on a program it runs, whose answer goes back to its own
+//! window.
 
 use alfonso_core::one_holder::{self, Activation, Plan};
 use alfonso_core::panes::catalog::review::ReviewKey;
@@ -75,9 +76,14 @@ pub(crate) enum Held {
     /// belong to the app, never to the dialog, so a dialog moved to another
     /// window starts there as a new opening, with nothing approved.
     AddMcpServer,
-    /// A permission reviewed before removal, by the module and its row id.
-    /// Only the window reviewing it can confirm the removal.
-    Permission { module: String, id: String },
+    /// A permission reviewed before removal, by the module and its row id on
+    /// one computer: a paired one by its machine id, or this one. Only the
+    /// window reviewing it can confirm the removal.
+    Permission {
+        machine: Option<String>,
+        module: String,
+        id: String,
+    },
     /// The review of installing or updating one Catalog package from one
     /// computer: one window at most shows it, so a press in another window
     /// can never approve a change that window didn't draw.
@@ -105,6 +111,9 @@ pub(crate) enum Held {
     /// Removing a device from the account, by its fingerprint: one window at
     /// most asks for it and follows it.
     AccountRemoval(String),
+    /// The Doctor: its check, its fix and its conversation run once for the
+    /// app, so one window at most shows them.
+    Doctor,
 }
 
 impl Held {
@@ -159,6 +168,7 @@ impl Dialog {
             Self::RestartAlfonso(_) => Some(Held::RestartAlfonso),
             Self::BackupSetup(opened) => Some(Held::BackupSetup(opened.computer().to_owned())),
             Self::AddPhone(_) => Some(Held::AddPhone),
+            Self::Doctor(_) => Some(Held::Doctor),
             Self::AccountRemoval(opened) => Some(Held::AccountRemoval(opened.device().to_owned())),
             _ => None,
         }
@@ -400,15 +410,7 @@ impl App {
             _ => state.dialog.take(),
         };
         *state.dialog = state.covered_dialogs.pop().map(|(under, _)| under);
-        // A run chart's read lasts while a window shows one.
-        let chart = |dialog: &Dialog| matches!(dialog, Dialog::RunChart(_));
-        let charted = self.windows.iter().any(|state| {
-            state.dialog.as_ref().is_some_and(chart)
-                || state.covered_dialogs.iter().any(|(under, _)| chart(under))
-        });
-        if !charted && self.data.run_chart.is_some() {
-            *self.data.run_chart = None;
-        }
+        self.settle_run_charts();
         taken
     }
 }

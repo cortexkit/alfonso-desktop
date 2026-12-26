@@ -26,6 +26,15 @@ pub(crate) fn begin(rt: &mut Runtime<App>) {
     let _ = crate::gate::take_authorized();
 }
 
+/// [`begin`] in a window whose link a test already plays, which stays as it is.
+pub(crate) fn begin_on_its_link(rt: &mut Runtime<App>) {
+    rt.update(|s, _| {
+        let epoch = *s.data.sign_ins_transport_epoch.get_or_insert(8);
+        s.screen_reader.recorded = Some(Recorder::new(epoch));
+    });
+    let _ = crate::gate::take_authorized();
+}
+
 /// From now on the person confirms every question the moment it is asked.
 /// For a test of what a control does with a screen reader's press after
 /// that, which then has to be made once more.
@@ -173,11 +182,11 @@ pub(crate) fn asks_first(window: &mut dyn FnMut() -> Runtime<App>, control: &Con
     assert_eq!(questions(&rt), Vec::<String>::new());
 }
 
-/// The key of the control a screen reader calls `label`.
+/// The key of the control a screen reader calls `label`, alone or with the
+/// thing it acts on after it.
 pub(crate) fn key_of(rt: &Runtime<App>, label: &str) -> String {
-    rt.elements()
-        .into_iter()
-        .find(|element| element.label.as_deref() == Some(label) && !element.exiting)
-        .and_then(|element| element.key)
+    let elements = rt.elements();
+    crate::screen_tests::offering(&elements, label)
+        .and_then(|at| elements[at].key.clone())
         .unwrap_or_else(|| panic!("no control called {label}"))
 }

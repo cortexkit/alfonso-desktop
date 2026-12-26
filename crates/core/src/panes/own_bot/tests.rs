@@ -22,13 +22,13 @@ fn each_way_a_fonso_stands_on_github_has_its_line_and_at_most_one_button() {
     let cases = [
         (
             Standing::NoBot { key: true },
-            "Writes as you",
+            "Writes as you · Its comments and commits on GitHub carry your name.",
             false,
             Some("Give Mira its own bot…"),
         ),
         (
             Standing::NoBot { key: false },
-            "Doesn’t write on GitHub yet",
+            "Doesn’t write on GitHub yet · With its own bot it can, under its own name.",
             false,
             Some("Give Mira its own bot…"),
         ),

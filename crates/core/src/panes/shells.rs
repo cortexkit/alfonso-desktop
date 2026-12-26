@@ -17,9 +17,10 @@ use crate::model::{Execution, Work, ago};
 use crate::panes::empty::Empty;
 use crate::wire::Op;
 use crate::wire::health::ModuleNames;
-use crate::wire::shells::{Ending, Listed, Row, StopAnswer, Stopped, names_call, stop_answer};
+use crate::wire::shells::{Ending, Listed, Row, StopAnswer, Stopped, stop_answer};
 use crate::wire::stop::StopControl;
-use crate::wire::transcript::{Message, Part, Readable, State as Reading, Transcript};
+use alfonso_chat::list::messages::Messages;
+use alfonso_chat::list::shown::Edge;
 
 pub const TITLE: &str = "Shells";
 
@@ -438,56 +439,30 @@ pub fn step(cursor: Option<usize>, by: isize, count: usize) -> Option<usize> {
 /// in its chat, read back past the command's start.
 pub const CALL_GONE: &str = "This command\u{2019}s call isn\u{2019}t in its chat any more.";
 
-/// The call AFT's call key `key` names among `messages`: its message, its
-/// part's place in that message, and the part.
-pub fn find_call<'a>(messages: &'a [Message], key: &str) -> Option<(&'a Message, usize, &'a Part)> {
-    messages.iter().find_map(|message| {
-        message
-            .parts
-            .iter()
-            .enumerate()
-            .find(|(_, part)| {
-                matches!(part, Part::Tool { call_id: Some(id), .. }
-                    if names_call(key, &message.message_id, id))
-            })
-            .map(|(at, part)| (message, at, part))
-    })
-}
-
-/// What a call dialog opened by a call key does while the call isn't found
-/// in what its chat holds.
+/// What a call dialog does while the call it was opened with isn't in the part
+/// of the chat it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seek {
-    /// The chat's newest page, or an older one, is still on its way, or the
-    /// last older page failed and the chat may still hold the call.
+    /// Nothing of the chat is held yet.
     Wait,
-    /// Read the page before the oldest message held.
+    /// Read what stands above.
     ReadOlder,
-    /// The chat reaches back before the command started, or has nothing
-    /// older, and the call is not in it.
+    /// The chat reaches back before the command started, or begins here, and
+    /// the call is not in it.
     Gone,
 }
 
-/// What to do for a call not found in `transcript`, whose command started
-/// at `started_ms`.
-pub fn seek(transcript: &Transcript, started_ms: u64) -> Seek {
-    if transcript.readable != Readable::Ready
-        || !matches!(transcript.state, Reading::Live | Reading::Empty(_))
-        || transcript.reading_older
-    {
-        return Seek::Wait;
-    }
-    let oldest = transcript
-        .messages
-        .first()
-        .and_then(|message| message.created_at_ms);
-    let reached = oldest.is_some_and(|at| at <= i64::try_from(started_ms).unwrap_or(i64::MAX));
-    match (&transcript.older, &transcript.older_error) {
-        (Some(_), None) if !reached => Seek::ReadOlder,
-        // Reading the page again would fail again at once, round after
-        // round; the dialog keeps reading the chat as it was.
-        (Some(_), Some(_)) if !reached => Seek::Wait,
-        _ => Seek::Gone,
+/// What to do for a call not found in `messages`, whose command started at
+/// `started_ms`, where that is known.
+pub fn seek(messages: &Messages, started_ms: Option<u64>) -> Seek {
+    let mut times = messages.all().iter().filter_map(|it| it.created_at_ms);
+    let oldest = times.next();
+    let started = started_ms.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
+    let reached = oldest.zip(started).is_some_and(|(at, from)| at <= from);
+    match messages.above() {
+        Edge::Unknown => Seek::Wait,
+        Edge::More if !reached => Seek::ReadOlder,
+        Edge::More | Edge::Whole => Seek::Gone,
     }
 }
 

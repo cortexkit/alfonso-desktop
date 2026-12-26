@@ -1,13 +1,14 @@
 //! An Alfonso's delegated work, with filters and the order in which it was launched.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use alfonso_core::model::{Agent, Work};
 use alfonso_core::panes::empty::Quiet;
 use alfonso_core::panes::work::{self, Chip, Filter, Form, Kind, KindCell, Phase, Shown, Tone};
 use rune::{
-    Align, Color, Cursor, El, Icon, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx,
-    col, el, row, text,
+    Align, Color, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, Mods, ScrollFade, ScrollSpec,
+    TextStyle, Tx, col, el, row, text,
 };
 
 use super::{Drawn, detail_end, room};
@@ -33,6 +34,10 @@ const STATE_W: f32 = 16.;
 const AGE_W: f32 = 30.;
 const MODEL_W: f32 = 170.;
 const INDENT: f32 = 18.;
+/// Heights a row is estimated at until it is built: one line, and what its
+/// second line adds.
+const ROW_HEIGHT: f32 = 34.;
+const DETAIL_HEIGHT: f32 = 21.;
 
 /// Each pane keeps its own filter and cursor, even while the strip hides the list.
 /// Each window keeps its own (in its `PaneViews`), with the display scale
@@ -189,7 +194,7 @@ fn strip_title(s: &InWindow, pane: u64) -> El {
                 tab.tab_title().to_uppercase(),
                 10.5,
                 SEMIBOLD,
-                if on { p.ink } else { p.ink_4 },
+                if on { p.ink } else { p.ink_3 },
             )
             .key(format!("tab-{pane}-{}", tab.tab_title().to_lowercase()))
             .role("tab")
@@ -259,7 +264,7 @@ fn list(
     s: &InWindow,
     pane: u64,
     agent: &Agent,
-    rows: &[Shown],
+    rows: &[Shown<'_>],
     selection: Selection,
     form: Form,
 ) -> El {
@@ -298,31 +303,9 @@ fn list(
                 }
             }),
         )
-        .children(rows.iter().enumerate().map(|(at, item)| {
-            let card = work_row(
-                format!("work-{pane}-{at}"),
-                item,
-                ring == Some(at),
-                form,
-                (s.fleet_model().now, s.zone()),
-                p,
-                scale,
-            );
-            use alfonso_core::panes::work_side::{Opening, opening};
-            match opening(&item.work) {
-                Some(opening) => {
-                    let transcript = matches!(opening, Opening::Transcript(_));
-                    let (agent, item) = (agent.to_owned(), item.work.clone());
-                    card.focusable(transcript)
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
-                            if transcript {
-                                crate::ui::focus(tx, crate::holder::pane_key(pane));
-                            }
-                            crate::dialog::work::open_item(s, &agent, &item, tx);
-                        })
-                }
-                None => card,
-            }
+        .children((!rows.is_empty()).then(|| {
+            let look = (ring, form, scale);
+            built_rows(s.id(), pane, agent, rows, look)
         }))
         .children(failed.map(|reason| note(work::older_failed(reason))))
         .child(detail_end::marker());
@@ -336,6 +319,92 @@ fn list(
         .scroll_fade(fade)
         .child(content);
     detail_end::watch(s, pane, viewport, page, params, END)
+}
+
+/// The rows, of which only those near sight are built.
+fn built_rows(
+    window: WindowId,
+    pane: u64,
+    agent: &str,
+    rows: &[Shown<'_>],
+    (ring, form, scale): (Option<usize>, Form, f32),
+) -> El {
+    // Each row's place in the read list, how deep it is nested, and whether
+    // it has a second line.
+    let places: Rc<[(usize, usize, bool)]> = rows
+        .iter()
+        .map(|row| (row.at, row.depth, work::has_second_line(row.work, form)))
+        .collect();
+    let keys: Rc<[String]> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| row_key(pane, row.work, at))
+        .collect();
+    let (named, heights, agent) = (keys.clone(), places.clone(), agent.to_owned());
+    col()
+        .key(format!("work-rows-{pane}"))
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            rows.len(),
+            ROW_HEIGHT,
+            move |_: &App, at| named[at].clone().into(),
+            move |s: &App, at| {
+                let s = &InWindow::new(s, window);
+                let (from, depth, _) = places[at];
+                let Some(item) = s.agent_model(&agent).work().and_then(|all| all.get(from)) else {
+                    return el();
+                };
+                let clock = (s.fleet_model().now, s.zone());
+                let reached = ring == Some(at);
+                let card = work_row(item, depth, reached, form, clock, &s.palette, scale);
+                pressed(card, pane, &agent, item)
+            },
+        )
+        .virtual_rows_version(&keys)
+        .virtual_row_estimates(move |_: &App, at| {
+            ROW_HEIGHT + if heights[at].2 { DETAIL_HEIGHT } else { 0. }
+        })
+        .virtual_overscan(0.5, 0.25)
+}
+
+/// The key of a row. A piece of work keeps it as newer work comes in above,
+/// so the rows in sight stay where they are. The design sample's work has no
+/// ids, and its rows are named by their place `at`.
+fn row_key(pane: u64, work: &Work, at: usize) -> String {
+    if work.id.is_empty() {
+        format!("work-{pane}-{at}")
+    } else {
+        format!("work-{pane}-{}-{}", work.kind, work.id)
+    }
+}
+
+/// The key of the row at `at` in pane `pane` of the first window.
+#[cfg(test)]
+pub(crate) fn row_key_at(s: &App, pane: u64, at: usize) -> String {
+    use crate::views::NodeView as _;
+
+    let root = &s.view_of(crate::state::FIRST).root;
+    let (_, agent) = root.pane_subject(pane).expect("a Fonso's pane");
+    let filter = s.windows.first().panes.work.selection(pane).filter;
+    row_key(pane, work::shown(&s.model.work[agent], filter)[at].work, at)
+}
+
+/// The row with what a press on it opens.
+fn pressed(card: El, pane: u64, agent: &str, item: &Work) -> El {
+    use alfonso_core::panes::work_side::{Opening, opening};
+    let Some(opening) = opening(item) else {
+        return card;
+    };
+    let transcript = matches!(opening, Opening::Transcript(_));
+    let (agent, item) = (agent.to_owned(), item.clone());
+    card.focusable(transcript)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if transcript {
+                crate::ui::focus(tx, crate::holder::pane_key(pane));
+            }
+            crate::dialog::work::open_item(s, &agent, &item, tx);
+        })
 }
 
 /// Rounds line heights to device pixels before stacking rows.
@@ -368,16 +437,16 @@ fn state_cell(phase: Phase, state: &str, p: &Palette) -> El {
 }
 
 fn work_row(
-    key: String,
-    item: &Shown,
+    item: &Work,
+    depth: usize,
     reached: bool,
     form: Form,
     (now, zone): (i64, alfonso_core::clock::Zone),
     p: &Palette,
     scale: f32,
 ) -> El {
-    let words = work::line(&item.work, item.depth, form, now, zone);
-    let depth = item.depth as f32 * INDENT;
+    let words = work::line(item, depth, form, now, zone);
+    let depth = depth as f32 * INDENT;
     let line = row()
         .w_full()
         .min_w(0.)
@@ -398,13 +467,12 @@ fn work_row(
         }))
         .child(state_cell(words.phase, &words.state, p))
         .child(
-            work_text(words.age, 11., colour(words.age_tone, p), scale)
+            work_text(words.age, 11., p.in_words(colour(words.age_tone, p)), scale)
                 .w(AGE_W)
                 .align(Align::End)
                 .nowrap(),
         );
     let card = col()
-        .key(key)
         .w_full()
         .px(ROW_X)
         .py(S6)

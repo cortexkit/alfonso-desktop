@@ -1,3 +1,4 @@
+use crate::phrases::and_list;
 use crate::wire::secret_rule;
 use crate::wire::secrets::{
     DeleteStatement, Entry, Failure, FlowGrant, Grant, HostRule, SecretState, Unusable,
@@ -10,6 +11,9 @@ pub const SEARCH: &str = "Search secrets";
 pub const ADD: &str = "Add a secret…";
 pub const CORRUPT: &str = "The computer can’t read this secret. Delete it and store it again.";
 pub const NO_ACCESS: &str = "No Fonso may use it yet.";
+/// What stands there while the person has paired computers: one of them may
+/// hold a permission that this computer hasn't heard of or can't check.
+pub const NO_ACCESS_HERE: &str = "No Fonso on this computer may use it yet.";
 pub const DELETE_ON_PHONE: &str = "Delete this secret on your phone.";
 /// A key for a port or an IP address that the vault wouldn't take now.
 pub const NO_PORTS: &str =
@@ -48,14 +52,11 @@ pub fn state_line(entry: &Entry, name_of: &dyn Fn(&str) -> Option<String>) -> Op
         1 => names.push(super::fleet::computer_in_sentence(None)),
         many => names.push(format!("{many} computers that aren’t paired here")),
     }
-    let last = names.pop()?;
-    let computers = if names.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", names.join(", "))
-    };
-    Some(StateLine {
-        words: format!("Not on {computers} yet: CortexKit there needs an update."),
+    (!names.is_empty()).then(|| StateLine {
+        words: format!(
+            "Not on {} yet: CortexKit there needs an update.",
+            and_list(&names)
+        ),
         warns: false,
     })
 }
@@ -171,7 +172,15 @@ pub fn location(entry: &Entry) -> Option<String> {
     })
 }
 
-pub fn who(entry: &Entry, now_ms: i64) -> String {
+/// That no Fonso may use a secret, by whether the person has `paired`
+/// computers.
+pub fn no_access(paired: bool) -> &'static str {
+    if paired { NO_ACCESS_HERE } else { NO_ACCESS }
+}
+
+/// Who may use a secret, for its line in the list. `paired` is whether the
+/// person has other computers paired with this one.
+pub fn who(entry: &Entry, now_ms: i64, paired: bool) -> String {
     if entry.state == SecretState::Corrupt {
         return CORRUPT.into();
     }
@@ -181,7 +190,7 @@ pub fn who(entry: &Entry, now_ms: i64) -> String {
         .filter(|grant| grant_live(grant, now_ms))
         .collect();
     match (ordinary.as_slice(), entry.flow_grants.as_slice()) {
-        ([], []) => NO_ACCESS.into(),
+        ([], []) => no_access(paired).into(),
         ([], [flow]) => flow_holder(flow),
         ([grant], _) => format!(
             "{} may use it",
@@ -297,14 +306,21 @@ pub(super) fn flow_timing_of(
     parts.join(" · ")
 }
 
+/// Under the form that adds a secret, once a save got no answer that can be
+/// read: the vault may hold the secret, so saving it again could keep it twice.
+pub const STORE_UNANSWERED: &str = "The vault didn’t answer, so it may have saved the secret. Look at the list before you save it again.";
+
+/// Once a delete of the secret `name` got no answer that can be read.
+pub fn delete_unanswered(name: &str) -> String {
+    format!("Couldn’t tell whether {name} was deleted. Look at the list before trying again.")
+}
+
 pub fn refusal(error: &Failure) -> &'static str {
     match error.code() {
         Some("statement_outdated") => crate::sign_ins::words::STATEMENT_OUTDATED,
-        Some("approval_declined") => {
-            "The computer didn’t confirm it was you, so nothing was deleted."
-        }
+        Some("approval_declined") => "Verifying it’s you didn’t complete, so nothing was deleted.",
         Some("approval_unavailable") => {
-            "The computer couldn’t ask you to confirm, so nothing was deleted."
+            "The computer couldn’t ask you to verify it’s you, so nothing was deleted."
         }
         Some("secret_basic_auth_disabled") => "This computer doesn’t accept sign-in tokens yet.",
         Some("secret_local_programs_disabled") => "Turn on local programs for this vault first.",

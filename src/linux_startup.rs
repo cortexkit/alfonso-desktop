@@ -20,6 +20,18 @@ pub fn disable_dumps() {
     }
 }
 
+/// Subconscious starts the app from a copy in memory. Linux then names the
+/// process after a file descriptor, "3" for instance, and neither a list of
+/// processes nor `pkill` finds Alfonso by its name.
+#[cfg(target_os = "linux")]
+pub fn name_process() {
+    // The most Linux keeps: 15 bytes.
+    let name = c"alfonso-desktop";
+    // SAFETY: PR_SET_NAME reads a C string that outlives the call. A refusal
+    // leaves the old name, which harms nothing.
+    unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+}
+
 /// Rust closes in a child what the app opened itself, but not what the app was
 /// started with: a terminal, a desktop or a test runner can leave files open
 /// for every program that comes after it. No program that the app starts gets
@@ -330,21 +342,26 @@ fn linux_vulkan_opt_in_precedes_app_startup() {
         "#[cfg(target_os = \"linux\")]",
         "linux_startup::disable_dumps();",
         "#[cfg(target_os = \"linux\")]",
+        "linux_startup::name_process();",
+        "#[cfg(target_os = \"linux\")]",
         "linux_startup::pass_no_open_files_on();",
         "module_health::recovery::remember_program();",
         "#[cfg(target_os = \"linux\")]",
         "if instance::only_checks_start() {",
         "linux_startup::check_only();",
         "}",
+        // Only a build with the `chat-probe` feature has these lines. They
+        // open no window, and end the program.
+        "#[cfg(feature = \"chat-probe\")]",
+        "if std::env::args().nth(1).as_deref() == Some(\"--chat-probe\") {",
+        "let found = chat_list_probe::run(std::env::args().skip(2));",
+        "std::process::exit(i32::from(found));",
+        "}",
         "fonts::register_question_serif();",
         "#[cfg(target_os = \"windows\")]",
         "rune::set_app_icon_resource(1);",
         "#[cfg(target_os = \"linux\")]",
-        "{",
         "rune::set_app_id(\"io.cortexkit.alfonso-desktop\");",
-        "rune::set_app_icon(include_bytes!(\"../assets/icon/linux/alfonso-256.png\").as_slice())",
-        ".expect(\"Alfonso's bundled PNG icon must be readable\");",
-        "}",
         "#[cfg(feature = \"tooling\")]",
         "scene_appearance::print_usage_with_runes_help();",
         "#[cfg(target_os = \"linux\")]",
@@ -362,8 +379,19 @@ fn linux_vulkan_opt_in_precedes_app_startup() {
     ];
     assert!(
         statements.take(startup.len()).eq(startup),
-        "main must note its own file, answer --check-start before anything else, name the program, the question's face and its icon, set the Linux frame environment, opt in to loader-free Vulkan, check what a window needs, then give Rune the portal's connections before app startup"
+        "main must note its own file, answer --check-start before anything else, register fonts and platform window defaults, set the Linux frame environment, opt in to loader-free Vulkan, check what a window needs, then give Rune the portal's connections before app startup"
     );
+}
+
+/// Linux keeps the name of the thread that sets it, so this one sets its own.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_the_process_goes_by_the_apps_name() {
+    let name = std::thread::spawn(|| {
+        name_process();
+        std::fs::read_to_string("/proc/thread-self/comm").unwrap()
+    });
+    assert_eq!(name.join().unwrap(), "alfonso-desktop\n");
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use crate::panes::spending::money;
+use crate::phrases::and_list;
 use crate::wire::spend_limits::{
     Balance, CheckMode, Doubt, KindCheck, MediaCheck, MediaKind, MediaRule, OrdinaryLimit,
     OrdinaryScope, RuleMode, Selected, Sent,
@@ -127,11 +128,7 @@ fn kinds_words(kinds: &[MediaKind]) -> String {
         .iter()
         .map(|kind| what_lower(Covers::Only(*kind)))
         .collect();
-    match words.split_last() {
-        Some((last, [])) => (*last).to_owned(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-        None => String::new(),
-    }
+    and_list(&words)
 }
 
 /// The view of a check. `saved` is the accepted settings' list, against

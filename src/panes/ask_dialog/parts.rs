@@ -19,10 +19,11 @@ use rune::{Color, Cursor, El, ScrollFade, ScrollSpec, TextEdit, TextStyle, col, 
 use rune_kit::TextArea;
 
 use super::closed_draft::{self, Slot, ToChat};
+use super::form_sight::{self, Part};
 use super::send::check::{self, Drawn};
 use super::{SERIF, photos, question_box, send};
 use crate::composer_mentions::{self as mentions, BoxAt};
-use crate::dialog::{FootAction, Weight, foot_action, foot_action_with_icon};
+use crate::dialog::{FootAction, Weight, foot_action_with_icon};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
@@ -85,7 +86,7 @@ pub(super) fn form_field(index: usize) -> String {
 /// `colour`. A link in them opens where the same link opens in a chat.
 pub(super) fn prose(s: &App, text: &str, size: f32, colour: Color) -> El {
     let style = prose_style(s, size, colour);
-    ui::reply_prose(text.to_string(), open_link)
+    ui::reply_prose(s, text.to_string(), open_link)
         .style(style)
         .build(&s.kit)
         .w_full()
@@ -96,7 +97,7 @@ const EDGE: f32 = 1.;
 
 pub(super) fn explanation(s: &App, text: &str, key: &str, width: f32) -> El {
     ui::with_diagrams(
-        ui::reply_prose(text.to_string(), open_link),
+        ui::reply_prose(s, text.to_string(), open_link),
         prose_style(s, 13.5, s.palette.ink_2),
         width - 2. * (CARD_PADDING + EDGE),
         format!("ask-diagram-{key}"),
@@ -113,7 +114,7 @@ pub(super) fn explanation(s: &App, text: &str, key: &str, width: f32) -> El {
 /// closing it returns to the ask with its answer fields as they were.
 fn open_link(s: &mut App, href: &str, tx: &mut rune::Tx) {
     super::thread::remember(s, tx);
-    crate::panes::document::open_link(s, href, None, None, tx);
+    super::open_link(s, href, tx);
 }
 
 fn prose_style(s: &App, size: f32, colour: Color) -> rune_kit::MarkdownStyle {
@@ -144,15 +145,15 @@ fn thread_words(s: &InWindow, words: &str, mine: bool, at: usize, room: f32) -> 
     } else {
         words.into()
     };
+    let markdown = mentions::sent(s, s.id(), &words);
     ui::with_diagrams(
-        mentions::sent(s, s.id(), &words),
+        ui::links::linked(s, markdown, &words, None, open_link),
         style,
         room,
         format!("ask-reply-diagram-{at}"),
     )
     .wrap_anywhere(true)
     .selectable(true)
-    .on_link_tx(open_link)
     .build(&s.kit)
     .w_full()
 }
@@ -945,8 +946,8 @@ pub(super) fn composer(
         ask: ask.into(),
         field: field_kind,
     };
-    let ready =
-        draft.is_some_and(|draft| !draft.text.trim().is_empty() || !draft.quotes.is_empty());
+    let ready = !super::relink::between(s, s.id())
+        && draft.is_some_and(|draft| !draft.text.trim().is_empty() || !draft.quotes.is_empty());
     let words = mentions::field(
         row()
             .w_full()
@@ -1238,6 +1239,11 @@ fn question_card(
                     Submit::Back(index),
                     index,
                 )));
+            let own_row = if options.is_empty() {
+                form_sight::marked(s, own_row, index, Part::Answer)
+            } else {
+                own_row
+            };
             col()
                 .w_full()
                 .gap(S8)
@@ -1246,7 +1252,7 @@ fn question_card(
                     let mut note = recommended.contains(&choice.id).then(|| {
                         label(rules::RECOMMENDED, 11.5, SEMIBOLD, p.ask_mark).wrap_anywhere()
                     });
-                    choice_card(
+                    let card = choice_card(
                         row().items_start().py(S10),
                         on,
                         here && reached.option == at,
@@ -1289,7 +1295,12 @@ fn question_card(
                     .children(note)
                     .on_press(move |s: &mut App, tx: &mut rune::Tx| {
                         send::choose(s, tx.window_key(), index, at)
-                    })
+                    });
+                    if at == 0 {
+                        form_sight::marked(s, card, index, Part::Answer)
+                    } else {
+                        card
+                    }
                 }))
                 .child(own_row)
         }
@@ -1299,7 +1310,7 @@ fn question_card(
             step,
             unit,
             ..
-        } => row()
+        } => form_sight::marked(s, row(), index, Part::Answer)
             .w_full()
             .gap(S8)
             .center_y()
@@ -1334,7 +1345,7 @@ fn question_card(
             } else {
                 Submit::Lines
             };
-            field(
+            let field = field(
                 s,
                 ask,
                 &form_field(index),
@@ -1343,22 +1354,27 @@ fn question_card(
                 rows,
                 submit,
                 index,
-            )
+            );
+            form_sight::marked(s, col().w_full().child(field), index, Part::Answer)
         }
-        QuestionKind::Unknown(_) => text(rules::UNANSWERABLE)
-            .font(TextStyle::new(12.5, REGULAR))
-            .color(p.ink_3)
-            .wrap(),
+        QuestionKind::Unknown(_) => {
+            let note = text(rules::UNANSWERABLE)
+                .font(TextStyle::new(12.5, REGULAR))
+                .color(p.ink_3)
+                .wrap();
+            form_sight::marked(s, col().w_full().child(note), index, Part::Answer)
+        }
     };
     let body = col()
         .w_full()
         .gap(S10)
-        .child(
-            question_box::words(s, format!("ask-form-{index}-title"), &question.title)
+        .child({
+            let title = question_box::words(s, format!("ask-form-{index}-title"), &question.title)
                 .font(TextStyle::new(15., SEMIBOLD).family(SERIF))
                 .color(p.ink)
-                .wrap_anywhere(),
-        )
+                .wrap_anywhere();
+            form_sight::marked(s, col().w_full().child(title), index, Part::Title)
+        })
         .children(question.subtitle.as_deref().map(|subtitle| {
             question_box::words(s, format!("ask-form-{index}-subtitle"), subtitle)
                 .font(TextStyle::new(12.5, REGULAR))
@@ -1472,7 +1488,7 @@ const TICKS: f32 = 16.;
 /// pointer resting on the ticks shows what they say, and a screen reader
 /// hears the same words.
 fn written(at: usize, line: &ThreadLine, p: &Palette) -> El {
-    let time = label(line.at.clone(), TIME_SIZE, REGULAR, p.ink_4);
+    let time = label(line.at.clone(), TIME_SIZE, REGULAR, p.ink_3);
     let ticks = match &line.ticks {
         Some((ticks, said)) => {
             let glyph = if ticks.count() == 1 {
@@ -1958,11 +1974,13 @@ pub(super) fn dismiss(s: &InWindow, armed: bool, withheld: bool) -> FootAction {
 /// Photos still being prepared don't change it: a press then says why it
 /// waits (`send::send_form`).
 pub(super) fn send_answers(s: &InWindow, busy: bool, notes: Waiting) -> FootAction {
-    let words = if busy {
-        answer::SENDING.to_owned()
+    let (words, width) = if busy {
+        (answer::SENDING.to_owned(), 0.)
     } else {
-        with_notes(rules::SEND_ANSWERS, notes)
+        form_sight::button_words(s, with_notes(rules::SEND_ANSWERS, notes))
     };
+    // Until the last question was in sight, a press reads on instead.
+    let reads = !busy && form_sight::left(s, s.id()).is_some();
     let weight = if busy {
         Weight::Preparing
     } else {
@@ -1975,10 +1993,31 @@ pub(super) fn send_answers(s: &InWindow, busy: bool, notes: Waiting) -> FootActi
         _ => Vec::new(),
     };
     let drawn = Drawn::of(s, s.id(), check::Kind::Form, &fields, None);
-    let parent = Drawn::parent(drawn.as_ref(), send::SEND_ANSWERS);
-    foot_action(s, send::SEND_ANSWERS, &words, weight)
+    let mut parent = Drawn::parent(drawn.as_ref(), send::SEND_ANSWERS);
+    if reads {
+        // A press that began on "3 more questions" must not end on Send.
+        parent.push_str("-reads");
+    }
+    let (control, drawn_width) = crate::ui::action::draw(
+        &s.palette,
+        &words,
+        weight,
+        crate::ui::action::Size::Form,
+        None,
+        form_sight::WIDEST,
+    );
+    let width = width.max(drawn_width);
+    let control = control
+        .key(send::SEND_ANSWERS)
+        .min_w(width)
+        .justify_center();
+    FootAction::fixed(control, width)
         .bind(|button| {
-            let button = button.help(rules::send_answers_tip(cfg!(target_os = "macos")));
+            let button = if reads {
+                button.help(rules::READ_ON_TIP)
+            } else {
+                button.help(rules::send_answers_tip(cfg!(target_os = "macos")))
+            };
             if busy {
                 button.disabled(true)
             } else {
@@ -1996,8 +2035,15 @@ pub(super) fn send_answers(s: &InWindow, busy: bool, notes: Waiting) -> FootActi
                         ) {
                             return;
                         }
+                        // Every click reads on, the second of a double click
+                        // too. It is counted all the same, so that a quick
+                        // row of them doesn't end in sending the form.
                         let press = s.press_kind(send::SEND_ANSWERS, tx);
-                        send::send_form(s, press, tx);
+                        if reads {
+                            form_sight::reads_on(s, tx);
+                        } else {
+                            send::send_form(s, press, tx);
+                        }
                     })
             }
         })

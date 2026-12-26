@@ -9,11 +9,11 @@
 //! is a dash. Copying the command is the only thing the details do besides
 //! reading: they send nothing.
 
-use alfonso_core::status_page::HealthWord;
 use alfonso_core::status_page::card;
 use alfonso_core::status_page::details::{self as says, Happening};
 use alfonso_core::status_page::figures::{self, Figure};
 use alfonso_core::status_page::supervisor_reads::{LastGood, Terminals};
+use alfonso_core::status_page::{HealthWord, StatusPage};
 use rune::{Color, Cursor, El, ScrollSpec, Span, TextStyle, col, el, rich, row, text};
 
 use super::{Facts, READING, close_details, dot, word_ink, words};
@@ -98,6 +98,55 @@ pub(super) fn draw(s: &InWindow, pane: u64, module: &Facts<'_>, narrow: bool) ->
     }
 }
 
+/// The controls of module `id`'s details in the order drawn: the ways out,
+/// Copy where its health report gives a `command`, the lists that scroll, and
+/// the log's chips, field and lines. `narrow` as [`draw`] takes it.
+pub(super) fn stops(s: &InWindow, pane: u64, id: &str, command: bool, narrow: bool) -> Vec<String> {
+    let reads = s
+        .data
+        .status_page
+        .window(&s.id())
+        .filter(|reads| reads.module() == Some(id));
+    let may_run = StatusPage::new(&s.data.health, &s.data.module_names)
+        .rows()
+        .into_iter()
+        .flatten()
+        .any(|row| row.module_id == id && row.may_run());
+    let mut keys = Vec::new();
+    if narrow {
+        keys.push(back_key(pane));
+    }
+    keys.push(close_key(pane));
+    if command {
+        keys.push(copy_key(pane));
+    }
+    if may_run && super::processes::scrolls(reads) {
+        keys.push(super::processes::viewport(pane));
+    }
+    let happenings = happenings(s, reads, id, may_run);
+    if happenings.is_some_and(|held| held.len() > STARTS_SHOWN) {
+        keys.push(starts_viewport(pane));
+    }
+    keys.extend(super::log::stops(pane, reads));
+    keys
+}
+
+fn back_key(pane: u64) -> String {
+    format!("status-details-back-{pane}")
+}
+
+fn close_key(pane: u64) -> String {
+    format!("status-details-close-{pane}")
+}
+
+fn copy_key(pane: u64) -> String {
+    format!("status-details-copy-{pane}")
+}
+
+fn starts_viewport(pane: u64) -> String {
+    format!("status-starts-{pane}")
+}
+
 /// The module's name and id with the way out, then its health word and
 /// when its health was last checked.
 fn head(s: &InWindow, pane: u64, module: &Facts<'_>, narrow: bool) -> El {
@@ -177,7 +226,7 @@ fn button(key: String, spoken: &str) -> El {
 
 fn close_button(window: WindowId, pane: u64, p: &Palette) -> El {
     pressable(
-        button(format!("status-details-close-{pane}"), says::CLOSE)
+        button(close_key(pane), says::CLOSE)
             .size(26., 26.)
             .center()
             .radius(7.)
@@ -190,7 +239,7 @@ fn close_button(window: WindowId, pane: u64, p: &Palette) -> El {
 /// In a narrow page the details cover the list: this takes them away.
 fn back_button(window: WindowId, pane: u64, p: &Palette) -> El {
     pressable(
-        button(format!("status-details-back-{pane}"), says::BACK)
+        button(back_key(pane), says::BACK)
             .h(26.)
             .px(S6)
             .gap(S6)
@@ -328,7 +377,7 @@ fn copy_button(command: String, pane: u64, p: &Palette) -> El {
             Some(&icons::COPY),
             true,
         )
-        .key(format!("status-details-copy-{pane}"))
+        .key(copy_key(pane))
         .label("Copy the command"),
         move |s: &mut App, tx| crate::panes::document::copy_text(s, command.clone(), tx),
     )
@@ -487,6 +536,26 @@ fn facts(
     )
 }
 
+/// The starts and exits held for module `id`, or none before they are read.
+fn happenings(
+    s: &InWindow,
+    reads: Option<&WindowReads<WindowId>>,
+    id: &str,
+    may_run: bool,
+) -> Option<Vec<Happening>> {
+    let held = reads?
+        .terminals
+        .value
+        .as_ref()
+        .filter(|terminals| terminals.module_id == id);
+    let running = s.data.status_page.spawns.value.as_ref();
+    Some(says::starts_and_exits(
+        running.filter(|_| may_run),
+        Some(held?),
+        id,
+    ))
+}
+
 /// The module's recent starts and exits, newest first, each with its age
 /// on the model's minute clock. The list scrolls past a few.
 fn starts_and_exits(
@@ -513,14 +582,12 @@ fn starts_and_exits(
     let Some(held) = held else {
         return section.child(note(failed.unwrap_or(READING), p));
     };
-    let running = s.data.status_page.spawns.value.as_ref();
-    let happenings =
-        says::starts_and_exits(running.filter(|_| module.row.may_run()), Some(held), id);
+    let happenings = happenings(s, reads, id, module.row.may_run()).unwrap_or_default();
     let section = if happenings.is_empty() {
         section.child(note(says::NO_STARTS_OR_EXITS, p))
     } else {
         let now = s.fleet_model().now;
-        let viewport = format!("status-starts-{pane}");
+        let viewport = starts_viewport(pane);
         let rows = happenings
             .iter()
             .map(|happening| happening_row(happening, now, p));

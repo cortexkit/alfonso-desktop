@@ -39,9 +39,11 @@ pub(super) fn scene(s: &mut App, name: &str) -> Option<Opened> {
         raw: &raw,
         record: None,
         detail: None,
+        runs: super::runs(&opened.part),
         now: START + 60_000,
         zone: s.zone(),
         reading_whole: false,
+        counted: false,
         page_reading: false,
         name_of: &|_| None,
     };

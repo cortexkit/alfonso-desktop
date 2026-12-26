@@ -12,10 +12,17 @@ pub const ALWAYS_WAIT: Level = Level::MIN;
 pub const CHECKPOINT: Level = Level(0.4);
 pub const HANDS_OFF: Level = Level(0.9);
 
-/// The only numbers a pointer or an arrow key moves the slider to, lowest
-/// first. A typed or read number between them stays exactly as it is until
-/// the slider is moved.
+/// The numbers with a name, lowest first. The slider stands anywhere between
+/// them too; these are where a pointer near one of them lands and where a page
+/// key goes.
 pub const STOPS: [Level; 4] = [ALWAYS_WAIT, CHECKPOINT, HANDS_OFF, Level::MAX];
+
+/// How near a stop a pointer has to be to land on it. Wide enough to hit, and
+/// far less than half the way between any two stops.
+const CATCH: f64 = 0.02;
+
+/// How many steps of an arrow key it is from 0 to 1. Every stop is one of them.
+const STEPS: u32 = 20;
 
 impl Level {
     pub const MIN: Self = Self(0.0);
@@ -78,29 +85,43 @@ impl Level {
             .then_some(level)
     }
 
-    /// The stop a new pointer position is nearest to; halfway between two,
-    /// the lower. Never for a held, typed or read number.
-    pub fn nearest_stop(position: f32) -> Option<Self> {
-        if !position.is_finite() {
-            return None;
+    /// Where a pointer at `position` puts the slider: on a stop when it is near
+    /// one, else on the whole hundredth nearest to it. Never for a held, typed
+    /// or read number.
+    pub fn at_pointer(position: f32) -> Option<Self> {
+        let position = f64::from(position);
+        let near = |stop: &Self| (position - stop.0).abs() <= CATCH;
+        STOPS
+            .into_iter()
+            .find(near)
+            .or_else(|| Self::hundredth(position))
+    }
+
+    /// The whole hundredth from 0 to 1 nearest to `value`.
+    pub fn hundredth(value: f64) -> Option<Self> {
+        // Dividing whole numbers gives the very number that its decimal does.
+        (!value.is_nan()).then(|| Self((value.clamp(0., 1.) * 100.).round() / 100.))
+    }
+
+    /// Where a key goes from this exact number: an arrow key to the next
+    /// twentieth strictly that way, a page key (`far`) to the next stop. At or
+    /// past the end that way it stays.
+    pub fn step(self, up: bool, far: bool) -> Self {
+        if far {
+            return self.next_stop(up);
         }
-        let position = position.clamp(0.0, 1.0);
-        // Measure on the pointer's own f32 scale, where the distances to
-        // two neighbouring stops come out exact, so a halfway point is a
-        // true tie and goes to the lower stop.
-        let distance = |stop: &Self| (position - stop.0 as f32).abs();
-        STOPS.into_iter().reduce(|best, stop| {
-            if distance(&stop) < distance(&best) {
-                stop
-            } else {
-                best
-            }
-        })
+        let mut steps = (0..=STEPS).map(|n| Self(f64::from(n) / f64::from(STEPS)));
+        let next = if up {
+            steps.find(|step| step.0 > self.0)
+        } else {
+            steps.rfind(|step| step.0 < self.0)
+        };
+        next.unwrap_or(self)
     }
 
     /// The first stop strictly above this exact number, or strictly below it
     /// when `up` is false. At or past the last stop that way it stays.
-    pub fn next_stop(self, up: bool) -> Self {
+    fn next_stop(self, up: bool) -> Self {
         let next = if up {
             STOPS.into_iter().find(|stop| stop.0 > self.0)
         } else {
@@ -211,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn arrows_go_to_the_next_stop_strictly_that_way_from_the_exact_number() {
+    fn a_page_key_goes_to_the_next_stop_strictly_that_way_from_the_exact_number() {
         for (start, up, expected) in [
             ("0", true, "0.4"),
             ("0.372", true, "0.4"),
@@ -227,7 +248,7 @@ mod tests {
             ("1", true, "1"),
             ("0", false, "0"),
         ] {
-            let moved = level(start).next_stop(up);
+            let moved = level(start).step(up, true);
             assert_eq!(moved, level(expected), "{start} up {up}");
             assert_eq!(moved.to_string(), expected);
         }
@@ -235,27 +256,57 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_goes_to_the_nearest_stop_and_a_tie_to_the_lower() {
+    fn an_arrow_goes_to_the_next_twentieth_and_passes_every_stop() {
+        for (start, up, expected) in [
+            ("0", true, "0.05"),
+            ("0.372", true, "0.4"),
+            ("0.372", false, "0.35"),
+            ("0.4", true, "0.45"),
+            ("0.4", false, "0.35"),
+            ("0.40000000000000002", false, "0.35"),
+            ("0.97", true, "1"),
+            ("1", false, "0.95"),
+            ("1", true, "1"),
+            ("0", false, "0"),
+        ] {
+            let moved = level(start).step(up, false);
+            assert_eq!(moved, level(expected), "{start} up {up}");
+            assert_eq!(moved.to_string(), expected);
+        }
+        let mut at = Level::MIN;
+        let mut passed = vec![at];
+        while at != Level::MAX {
+            at = at.step(true, false);
+            passed.push(at);
+        }
+        assert_eq!(passed.len(), 21);
+        assert!(STOPS.iter().all(|stop| passed.contains(stop)));
+    }
+
+    #[test]
+    fn a_pointer_lands_on_a_stop_near_it_and_anywhere_else_on_a_hundredth() {
         for (position, expected) in [
             (0.0, "0"),
-            (0.2, "0"),
-            (0.200_001, "0.4"),
-            (0.372, "0.4"),
-            (0.65, "0.4"),
-            (0.66, "0.9"),
-            (0.95, "0.9"),
-            (0.96, "1"),
+            (0.019, "0"),
+            (0.03, "0.03"),
+            (0.2, "0.2"),
+            (0.372, "0.37"),
+            (0.385, "0.4"),
+            (0.415, "0.4"),
+            (0.43, "0.43"),
+            (0.555, "0.56"),
+            (0.885, "0.9"),
+            (0.95, "0.95"),
+            (0.985, "1"),
             (-3.0, "0"),
             (7.0, "1"),
         ] {
-            assert_eq!(
-                Level::nearest_stop(position),
-                Some(level(expected)),
-                "{position}"
-            );
+            let at = Level::at_pointer(position);
+            assert_eq!(at, Some(level(expected)), "{position}");
+            assert_eq!(at.unwrap().to_string(), expected);
         }
-        assert_eq!(Level::nearest_stop(f32::NAN), None);
-        assert_eq!(Level::nearest_stop(f32::INFINITY), None);
+        assert_eq!(Level::at_pointer(f32::NAN), None);
+        assert_eq!(Level::hundredth(0.4149), Some(level("0.41")));
         assert_eq!(
             [ALWAYS_WAIT.get(), CHECKPOINT.get(), HANDS_OFF.get()],
             [0.0, 0.4, 0.9]

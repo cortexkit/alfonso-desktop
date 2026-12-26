@@ -69,7 +69,7 @@ fn field(s: &InWindow, pane: u64, query: &TextEdit) -> El {
         .key(field_key(pane))
         .label(SEARCH_TOOLS)
         .single_line()
-        .placeholder(SEARCH_TOOLS, p.ink_4)
+        .placeholder(SEARCH_TOOLS, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .min_w(0.)

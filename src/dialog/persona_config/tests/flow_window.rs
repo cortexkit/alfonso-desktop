@@ -258,23 +258,22 @@ fn pointer_and_keyboard_open_disclosures_each_on_its_own() {
     wait_for(&mut rt, "the docs copy closed", |rt| !open(rt, DOCS_COPY));
     assert!(open(&rt, BOARD_COPY), "closing one leaves the other");
 
-    // From the strip, Tab goes back to the row that held the keyboard.
-    let strip = tab_key(Tab::Flows);
+    // From the list of pages, Tab goes back to the row that held the keyboard.
+    let strip = control_of(&rt, Tab::Flows);
     rt.update(move |_, tx| tx.focus(&strip, true));
     settle(&mut rt, 2);
     rt.key(KeyEvent::from(Key::Tab));
     wait_for(&mut rt, "the keyboard back on the docs copy", |rt| {
         drawn(rt, &docs).is_some_and(|e| e.focused)
     });
-    press(&mut rt, &board);
+    press_row(&mut rt, &board);
     wait_for(&mut rt, "the board copy closed", |rt| !open(rt, BOARD_COPY));
 }
 
-/// Escape on the Flows tab leaves by the page's existing way out: the page
-/// closes over the details, nothing is sent, and a new opening shows its
-/// copies closed again.
+/// Escape on the flows closes the details: nothing is sent, and a new opening
+/// shows its copies closed again.
 #[test]
-fn escape_closes_the_page_back_to_the_details_and_sends_nothing() {
+fn escape_on_the_flows_closes_the_details_and_sends_nothing() {
     let (mut rt, _) = flows_window(0);
     rt.update(|s, tx| tab::turn_copy(s, BOARD_COPY, tx));
     settle(&mut rt, 2);
@@ -284,15 +283,17 @@ fn escape_closes_the_page_back_to_the_details_and_sends_nothing() {
     settle(&mut rt, 2);
     crate::gate::take_attempted();
     rt.key(KeyEvent::from(Key::Escape));
-    wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(&mut rt, "the page gone", |rt| !page_open(rt));
     assert!(
         crate::gate::take_attempted().is_empty(),
         "Escape asks the gate nothing"
     );
     assert!(crate::gate::take_authorized().is_empty());
-    press(&mut rt, crate::dialog::details::MADE_OF);
+    open_details(&mut rt);
+    crate::dialog::details::tests::turn_to(
+        &mut rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
     wait_for(&mut rt, "the page again", page_open);
     show_tab(&mut rt, Tab::Flows);
     wait_for(&mut rt, "the board copy's row", |rt| {

@@ -118,11 +118,16 @@ fn quota_window_distinguishes_unread_refused_empty_and_older_readings() {
     rt.update(|s, _| crate::live_quota_readings(s));
     rt.frame(0.);
     assert!(rect_of(&rt, "quota-card-2-codex").is_some());
+    let stands = |rt: &Runtime<App>| {
+        ["quota-card-2-codex", "quota-spending-line"].map(|key| rect_of(rt, key))
+    };
+    let before = stands(&rt);
     rt.update(|s, _| {
         s.data
             .apply_quota(Event::Failed("the read was refused".into()))
     });
     rt.frame(0.);
+    assert_eq!(stands(&rt), before, "nothing moves for the line");
     assert!(
         top_of(
             &rt,

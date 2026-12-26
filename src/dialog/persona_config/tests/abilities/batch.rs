@@ -162,6 +162,7 @@ pub(super) fn window_with_choices(
 /// Ticks `ability` on and picks `option` in its list.
 fn turn_on(rt: &mut Runtime<App>, ability: &str, option: &str) {
     space(rt, ability_key(ability, "check"));
+    open_row(rt, ability);
     wait_for(rt, "its list", |rt| shows(rt, &pick_of(ability, option)));
     space(rt, pick_of(ability, option));
 }
@@ -188,6 +189,7 @@ fn ability_batch_replays_each_recorded_exchange_here() {
         for item in &items {
             let (ability, key, option) = samples::pick(item);
             space(&mut rt, ability_key(ability, "check"));
+            open_row(&mut rt, ability);
             let pick = ability_key(ability, &format!("pick-{key}-{option}"));
             wait_for(&mut rt, "the recorded choice", |rt| shows(rt, &pick));
             space(&mut rt, pick);
@@ -329,9 +331,7 @@ fn three_items() -> [Value; 3] {
 }
 
 fn details_again(rt: &mut Runtime<App>) {
-    wait_for(rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(rt, "the details again", super::super::page_done);
 }
 
 /// The save chord, Cmd+Return.

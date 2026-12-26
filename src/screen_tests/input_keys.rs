@@ -6,9 +6,8 @@ use super::*;
 
 use alfonso_core::input::{KeyChoice, SendKey};
 use alfonso_core::panes::chat_files::send_operation;
-use alfonso_core::wire::outbox::SendState;
+use alfonso_core::wire::outbox::{Delivery, SendState};
 use alfonso_core::wire::stop;
-use alfonso_core::wire::transcript::Update;
 
 const WORDS: &str = "Look at the failing test first";
 /// The run the recorded running chat has.
@@ -85,9 +84,9 @@ fn hold_option_return(rt: &mut Runtime<App>, seconds: f64) {
 fn not_interruptible(rt: &mut Runtime<App>, key: &alfonso_core::wire::transcript::Key) {
     let key = key.clone();
     rt.update(move |s, _| {
-        let mut sender = s.data.transcripts.of(&key).unwrap().sender.clone();
-        sender.interrupt = false;
-        s.data.transcripts.apply_test(&key, Update::Sender(sender));
+        let mut page = crate::chat::scenes::running_page();
+        page["sender"]["interrupt"] = false.into();
+        crate::chat::scenes::hold_page(s, &key, &page);
     });
     settle(rt, 2);
 }
@@ -174,6 +173,87 @@ fn an_interrupt_whose_message_was_refused_or_lost_leaves_the_turn_running() {
             "{state:?}: the turn was stopped"
         );
     }
+}
+
+/// A model that can't take a file has the message go out a second time, under
+/// another id. It is the same message, and the turn stops once it is taken.
+#[test]
+fn an_interrupt_whose_message_went_out_a_second_time_stops_the_turn() {
+    let (mut rt, _, key) = typed();
+    hold_option_return(&mut rt, 1.7);
+    let id = sends(&rt)[0].id.clone();
+    rt.update(move |s, _| {
+        let again = Delivery {
+            state: SendState::Taken,
+            refusal: None,
+            uploads: Vec::new(),
+            id: "went-again".into(),
+            wait: None,
+            renew: false,
+            holder_changed: false,
+            unreachable: false,
+            for_now: None,
+        };
+        s.data.outbox.apply_delivery(&id, again);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        rt.state.chat_stop_operations,
+        [stop::operation(&key.1, RUN)]
+    );
+}
+
+/// Somebody who interrupts while they read an old message is at the chat's end
+/// with their own. What lies between the two isn't read.
+#[test]
+fn an_interrupt_sent_beside_an_old_message_is_seen_at_the_end() {
+    use crate::chat::going::{Request, Ring, Stand, Target, go};
+
+    let (mut rt, agent, key) = typed();
+    let mut page = crate::chat::scenes::running_page();
+    let rows = page["messages"].as_array_mut().unwrap();
+    for row in rows.iter_mut() {
+        row["ordinal"] = (row["ordinal"].as_u64().unwrap() + 600).into();
+    }
+    let old = (1..=600).map(|at| {
+        serde_json::json!({
+            "messageId": format!("old{at}"), "ordinal": at, "role": "assistant",
+            "createdAtMs": at, "replyMethod": "text",
+            "parts": [{"type": "text", "text": format!("Old reply {at}"), "partIndex": 0}],
+        })
+    });
+    rows.splice(0..0, old);
+    let whole = alfonso_chat::list::sample::Sample::of_page(&page).opening();
+    rt.update(|s, _| s.data.hold_chat_end(&key, &whole, 40));
+    settle(&mut rt, 3);
+    // What the pane reads by itself above the chat's end.
+    let reads = |rt: &Runtime<App>| rt.state.data.chat_list_asks(&key).len();
+    while reads(&rt) > 0 {
+        rt.update(|s, _| assert!(s.data.serve_chat_list(&key, &whole)));
+        settle(&mut rt, 3);
+    }
+    let request = Request {
+        window: rt.state.windows.first_id(),
+        pane: chat_pane(&rt),
+        subject: crate::chat::subject::Subject::Alfonso(agent),
+        target: Target::Message("old100".into()),
+        stand: Stand::Top,
+        ring: Ring::Stays,
+    };
+    rt.update(|s, tx| assert!(!go(s, request, tx)));
+    settle(&mut rt, 1);
+    assert_eq!(reads(&rt), 1);
+    rt.update(|s, _| assert!(s.data.serve_chat_list(&key, &whole)));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(top_of(&rt, "Old reply 100").is_some(), "it isn't there");
+
+    hold_option_return(&mut rt, 1.7);
+    settle(&mut rt, 3);
+    assert_eq!(sends(&rt).len(), 1);
+    assert!(top_of(&rt, "Old reply 100").is_none());
+    assert!(top_of(&rt, WORDS).is_some(), "the message isn't in sight");
 }
 
 #[test]
@@ -305,37 +385,4 @@ fn the_bar_names_each_key_by_its_setting_while_a_reply_runs() {
             (SendKey::Option.label(mac), "Interrupt"),
         ]
     );
-}
-
-/// Draws the message box mid-hold of a key set to Interrupt, for looking
-/// at the hold: `INTERRUPT_CAPTURE` names the picture to write.
-#[test]
-#[ignore = "writes a PNG and needs an off-screen GPU"]
-fn capture_the_interrupt_hold() {
-    use rune::render::write_png;
-
-    let path = std::path::PathBuf::from(
-        std::env::var_os("INTERRUPT_CAPTURE").expect("set INTERRUPT_CAPTURE"),
-    );
-    let (mut rt, agent, _) = typed();
-    rt.key(option_return());
-    rt.frame(0.);
-    pass(&mut rt, 0.8);
-    assert!(
-        rt.state
-            .stop_look(crate::state::FIRST, &agent)
-            .interrupting
-            .is_some()
-    );
-    let (width, height) = (1400, 900);
-    // One capturer for both pictures: it keeps the glyphs it has drawn.
-    let mut pictures = super::gpu::Pictures::sized(width, height);
-    let pixels = pictures.capture(&mut rt);
-    write_png(&path, width, height, &pixels).unwrap();
-    // And the hint after letting go early.
-    rt.key_up(option_return());
-    rt.frame(0.);
-    let after = path.with_file_name("interrupt-hint.png");
-    let pixels = pictures.capture(&mut rt);
-    write_png(&after, width, height, &pixels).unwrap();
 }

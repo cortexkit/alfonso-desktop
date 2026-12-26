@@ -983,3 +983,42 @@ fn an_effect_the_card_has_no_words_for_stays_on_the_phone() {
         U::Value,
     );
 }
+
+/// A card without an end that is over although nobody answered it is no
+/// "no": its changes go on waiting, and the page says so, on this computer's
+/// list and a paired one's.
+#[test]
+fn a_card_that_ended_without_an_answer_never_reads_as_a_no() {
+    use crate::wire::consent::{Answered, Approvals, EXPIRED_FIRST, Update, answered};
+
+    let without_end = |mut card: Value| {
+        card.as_object_mut().unwrap().remove("expiresAtMs");
+        card
+    };
+    for (filed, waits) in [(without_end(served()), true), (served(), false)] {
+        let mut over = filed.clone();
+        over["state"] = "expired".into();
+        let (filed, left) = (read(&filed), read(&over));
+        for computer in [None, Some("mac-garden")] {
+            let mut held = Approvals::default();
+            let mut apply = |update| match computer {
+                None => held.apply(update),
+                Some(there) => held.apply_there(there, update),
+            };
+            apply(Update::All(vec![filed.clone()]));
+            assert!(apply(Update::Changed(Box::new(left.clone()))));
+            assert_eq!(held.ended_unanswered(&left.id), waits);
+            held.apply(Update::Changed(Box::new(filed.clone())));
+            assert!(!held.ended_unanswered(&left.id), "asked again");
+        }
+        // An answer that came too late says the same.
+        let late = json!({"result": {"ok": false, "code": "conflict", "elicitation": over}});
+        let (outcome, _) = answered(late.to_string().as_bytes()).unwrap();
+        let words = if waits {
+            ENDED_UNANSWERED
+        } else {
+            EXPIRED_FIRST
+        };
+        assert!(matches!(outcome, Answered::Closed(said) if said == words));
+    }
+}

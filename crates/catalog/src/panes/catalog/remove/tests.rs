@@ -121,6 +121,66 @@ fn a_memory_pack_names_its_projects_and_their_default() {
     );
 }
 
+/// The person confirms the whole plan, so the box names what else it
+/// uninstalls: the recorded removal of a pack takes the pack it is built on
+/// along.
+#[test]
+fn a_removal_names_the_packages_that_go_along() {
+    let name_of = "@cortexkit/memory-old";
+    let title = |leaving: &Leaving| match leaving.name.as_str() {
+        "@cortexkit/memory-base" => "Memory base".into(),
+        other => short(other),
+    };
+    let mut removals = planned(name_of, preview_reply(resets("preview_null_reset")));
+    let line = also_removed(name_of, removals.of(name_of).unwrap(), title);
+    assert_eq!(
+        line,
+        Some(Also::Whole(
+            "Also removes Memory base, which nothing else uses.".into()
+        ))
+    );
+
+    // One that goes alone says nothing, and neither does a plan still unread.
+    let alone = planned(name_of, preview_reply(resets("preview_default_reset")));
+    assert_eq!(
+        also_removed(name_of, alone.of(name_of).unwrap(), title),
+        None
+    );
+    assert_eq!(also_removed(name_of, &Removing::default(), title), None);
+
+    // Three are named; the rest are counted until the person asks for them.
+    let Some(PlanAnswer::Plan(plan)) = removals.packages.get_mut(name_of).unwrap().plan.as_mut()
+    else {
+        panic!("the plan was read");
+    };
+    let named = |name: &str| Leaving {
+        name: format!("@example/{name}"),
+        version: "1.0.0".into(),
+    };
+    plan.leaving.extend(["one", "two"].map(named));
+    let line = also_removed(name_of, removals.of(name_of).unwrap(), title);
+    let three = "Also removes Memory base, one and two, which nothing else uses.";
+    assert_eq!(line, Some(Also::Whole(three.into())));
+    let Some(PlanAnswer::Plan(plan)) = removals.packages.get_mut(name_of).unwrap().plan.as_mut()
+    else {
+        panic!("the plan was read");
+    };
+    plan.leaving.extend(["three", "four"].map(named));
+    let line = also_removed(name_of, removals.of(name_of).unwrap(), title);
+    assert_eq!(
+        line,
+        Some(Also::Cut {
+            start: "Also removes Memory base, one, two".into(),
+            more: "and 2 more".into(),
+            end: "which nothing else uses.",
+        })
+    );
+    removals.show_all_leaving(name_of);
+    let line = also_removed(name_of, removals.of(name_of).unwrap(), title);
+    let all = "Also removes Memory base, one, two, three and four, which nothing else uses.";
+    assert_eq!(line, Some(Also::Whole(all.into())));
+}
+
 /// A pack a kind of project uses as its default has no action, only why.
 #[test]
 fn a_kinds_default_pack_cannot_be_removed() {

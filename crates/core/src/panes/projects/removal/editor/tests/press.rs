@@ -422,7 +422,7 @@ fn a_preview_reply_that_does_not_match_stops_with_no_second_preview_and_no_write
                 })))
             }) as Answer,
             None,
-            "This computer couldn’t confirm the removal. Nothing was removed.",
+            "This computer couldn’t ask you to verify it’s you. Nothing was removed.",
         ),
         (
             (|_| {

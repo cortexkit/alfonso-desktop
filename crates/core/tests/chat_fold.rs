@@ -10,7 +10,7 @@ use serde_json::{Value, from_str, from_value, to_value};
 #[test]
 fn a_served_summary_uses_the_record_in_place_of_the_start() {
     use alfonso_core::wire::tool_display::{Call, PinView, Read, ToolDisplay};
-    use alfonso_core::wire::transcript::{Part, page};
+    use alfonso_core::wire::transcript::{Part, page_messages};
     use serde_json::{from_slice, json};
 
     macro_rules! served {
@@ -21,9 +21,8 @@ fn a_served_summary_uses_the_record_in_place_of_the_start() {
             ))[..]
         };
     }
-    let transcript = page(served!("01-page.json")).unwrap();
-    let calls: Vec<_> = transcript
-        .messages
+    let messages = page_messages(served!("01-page.json"));
+    let calls: Vec<_> = messages
         .iter()
         .flat_map(|m| &m.parts)
         .filter_map(|part| {
@@ -36,24 +35,10 @@ fn a_served_summary_uses_the_record_in_place_of_the_start() {
     assert_eq!(calls.len(), 2);
     let key = ("broca".to_owned(), "alfonso:head".to_owned());
     let mut display = ToolDisplay::default();
-    display.shown(&key, calls.iter().map(|(_, c)| c.clone()).collect());
     let views = Read::Views(vec![calls[0].1.pin.clone()], Default::default());
-    let records = Read::Records(
-        key.clone(),
-        calls.iter().map(|(_, c)| c.key.clone()).collect(),
-    );
     let check = |read: &Read, input: &[u8]| {
-        let (op, params) = read.request();
-        let mut recorded = from_slice::<Value>(input).unwrap();
-        if matches!(read, Read::Records(..)) {
-            // Chat Views defaults to Model Runner. The recording names it
-            // explicitly; Desktop omits it, as for the transcript page.
-            assert_eq!(recorded["params"]["harness"], "broca");
-            recorded["params"]
-                .as_object_mut()
-                .unwrap()
-                .remove("harness");
-        }
+        let (op, params) = read.request().unwrap();
+        let recorded = from_slice::<Value>(input).unwrap();
         assert_eq!(json!({"method":op.name(), "params":params}), recorded);
     };
     check(&views, served!("02-views.request.json"));
@@ -69,20 +54,11 @@ fn a_served_summary_uses_the_record_in_place_of_the_start() {
     assert!(reopened.land_bytes(&views, Ok(&restored)).is_empty());
     assert_eq!(reopened.pin(&calls[0].1.pin), display.pin(&calls[0].1.pin));
     let expected: Value = from_slice(served!("05-words.json")).unwrap();
-    for (name, request, response) in [
-        (
-            "03-records-started",
-            served!("03-records-started.request.json"),
-            served!("03-records-started.json"),
-        ),
-        (
-            "04-records-one-ended",
-            served!("04-records-one-ended.request.json"),
-            served!("04-records-one-ended.json"),
-        ),
+    for (name, records) in [
+        ("03-records-started", served!("03-records-started.json")),
+        ("04-records-one-ended", served!("04-records-one-ended.json")),
     ] {
-        check(&records, request);
-        assert!(display.land_bytes(&records, Ok(response)).is_empty());
+        assert!(display.land_records(&key, records).is_empty());
         for (tool, call) in &calls {
             let Some(PinView::View(view)) = display.pin(&call.pin) else {
                 panic!("missing view")

@@ -3,10 +3,9 @@
 
 pub mod run;
 
+use crate::phrases::and_list;
 use crate::wire::connections::coverage::{Coverage, Reason};
 
-/// Keep the current pages until the connection can be offered for real.
-pub const OFFERED: bool = false;
 pub const NAME: &str = "GitHub";
 pub const KEY: &str = "apikey:github";
 
@@ -169,11 +168,8 @@ impl State {
         }
     }
 
-    pub fn sign_ins(&self, offered: bool, opened: bool, confirming: bool) -> Option<Row<'_>> {
+    pub fn sign_ins(&self, opened: bool, confirming: bool) -> Option<Row<'_>> {
         use Action as A;
-        if !offered {
-            return None;
-        }
         let (status, dot, body) = match self {
             Self::Unknown => return None,
             Self::NotConnected => (
@@ -255,11 +251,8 @@ impl State {
 
     /// What replaces the empty GitHub account notice, after the account list
     /// has finished loading and returned no accounts.
-    pub fn new_project(&self, offered: bool) -> Option<Words<'_>> {
+    pub fn new_project(&self) -> Option<Words<'_>> {
         use Action as A;
-        if !offered {
-            return None;
-        }
         Some(match self {
             Self::Unknown | Self::Connected { .. } | Self::NotDisconnected { .. } => return None,
             Self::NotConnected => Words {
@@ -290,11 +283,11 @@ impl State {
     /// What a project's page says when its Fonsos hear nothing of its GitHub
     /// repository. Nothing while either the connection or the repository
     /// isn't known, and while hearing starts by itself.
-    pub fn project(&self, offered: bool, about: About<'_>) -> Option<ProjectLine> {
+    pub fn project(&self, about: About<'_>) -> Option<ProjectLine> {
         let Coverage::NotCovered(reason) = about.coverage else {
             return None;
         };
-        if !offered || *self == Self::Unknown {
+        if *self == Self::Unknown {
             return None;
         }
         let only = |line: String| ProjectLine {
@@ -348,11 +341,10 @@ fn several(all: usize, others: &[&str]) -> String {
     let line = format!(
         "This repository belongs to {projects}, so no Fonso hears about its issues and pull requests."
     );
-    let names = match others {
-        [] => return line,
-        [name] => (*name).to_owned(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
+    if others.is_empty() {
+        return line;
+    }
+    let names = and_list(others);
     // Some names can be missing, and then these aren't "the" others.
     let which = match (others.len() + 1 >= all, others.len()) {
         (true, 1) => "The other one is",

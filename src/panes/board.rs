@@ -7,6 +7,7 @@ use alfonso_core::model::{Agent, Item, ItemState, Lane};
 use alfonso_core::panes::board::{
     self as rules, BoardRep, BoardRow, FinishedChange, Fold, ItemMark, ItemMeta, MetaMark, Segment,
 };
+use alfonso_core::spoken;
 use rune::{
     Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx, col,
     el, row, text,
@@ -316,8 +317,17 @@ impl Row {
                 finished,
             } => lane_card(&lanes[self.lane], *open, *reached, *finished, a),
         };
+        let spoken = match &self.body {
+            RowBody::Later { label, .. } => label.clone(),
+            RowBody::LaterLane { text, .. } => text.clone(),
+            RowBody::Lane { .. } => {
+                let lane = &lanes[self.lane];
+                format!("{}, {}", lane.title, rules::lane_done(lane))
+            }
+        };
         col()
             .role("listitem")
+            .label(spoken)
             .pb(gap)
             .child(body)
             .children(reveal_marker(&a.s, a.pane, &self.key))
@@ -748,10 +758,11 @@ fn lane_items(lane: &Lane, finished: bool, a: &Around<'_>) -> El {
     let id = lane.id.clone();
     let items = rules::lane_items(lane, finished);
     let gathered = items.finished_label.map(|label| {
+        // Every lane has this button, so its spoken name says whose it is.
         button(
             row().gap(LANE_ICON_GAP).py(S4).center_y(),
             format!("board-{pane}-finished-{id}"),
-            label.clone(),
+            spoken::about(&label, &lane.title),
             finished,
         )
         .on_press(move |s: &mut App| {
@@ -966,7 +977,7 @@ mod tests {
     use super::*;
     use crate::holder::pane_key;
     use crate::palette::Theme;
-    use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
+    use crate::screen_tests::{click, labelled, offered, rect_of, settle, top_of, window_of};
     use crate::views::Component;
     use rune::Runtime;
 
@@ -1010,10 +1021,10 @@ mod tests {
         let mut rt = board_window((520., 900.));
         assert!(top_of(&rt, ACTIVE).is_some());
         assert!(top_of(&rt, DONE).is_none());
-        let finished = labelled(&rt, "3 finished").expect("finished items control");
+        let finished = offered(&rt, "3 finished").expect("finished items control");
         click(&mut rt, finished);
         assert!(top_of(&rt, DONE).unwrap() < top_of(&rt, ACTIVE).unwrap());
-        assert!(labelled(&rt, "Hide finished").is_some());
+        assert!(offered(&rt, "Hide finished").is_some());
         let lane = labelled(&rt, LANE).expect("lane title control");
         click(&mut rt, lane);
         assert!(top_of(&rt, ACTIVE).is_none());
@@ -1080,7 +1091,7 @@ mod tests {
                     status: "Waiting".into(),
                     items: vec![item],
                 };
-                s.model.boards.insert(agent.clone(), vec![lane]);
+                s.model.boards.insert(agent.clone(), vec![lane].into());
                 s.show_pane_alone(agent, Component::Board);
             });
             settle(&mut rt, 3);

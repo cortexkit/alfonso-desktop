@@ -8,6 +8,8 @@
 pub enum SignError {
     /// The person cancelled or declined the check.
     Cancelled,
+    /// This computer couldn't ask the person, or couldn't open its key store.
+    Unavailable,
     /// The key store couldn't sign.
     Failed,
 }

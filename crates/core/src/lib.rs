@@ -40,17 +40,18 @@ extern crate alfonso_wire;
 pub use alfonso_analytics::analytics;
 pub use alfonso_catalog::{connect, sign_ins, site_icons};
 pub use alfonso_settings::{app_update, service_restart};
+pub(crate) use alfonso_wire::snapshot;
 pub use alfonso_wire::{
-    account_login, anchor, appearance, approval_registration, attachments, autonomy_level,
-    chat_levels, clock, computer_check, computer_permissions, context_parts, demand, details_calls,
-    dnd, doctor, fleet_secret_card, gate, github_relay, grant_approval, grant_review, hold, input,
-    instance, log, log_line, model, module_name, module_names, money, no_link, operator_review,
-    partial_json, paths, permission_card, permission_words, presence_approval, presence_system,
-    quick_sessions, reader_timing, references, reveal, settings_card_approval, setup, spend_pause,
-    stack, times, tool_label, vault_access_view, vault_card_approval, vault_view, versions,
-    visible_text, voice, wire,
+    account_login, anchor, appearance, approval_registration, approvals_under_way, attachments,
+    autonomy_level, chat_levels, clock, computer_check, computer_labels, computer_permissions,
+    context_parts, demand, details_calls, dnd, doctor, fleet_secret_card, gate, github_relay,
+    grant_approval, grant_review, hold, input, instance, log, log_line, model, module_name,
+    module_names, money, no_link, operator_review, paths, permission_card, permission_sign,
+    permission_words, phrases, presence_approval, presence_system, quick_sessions, reader_timing,
+    references, second_key, settings_card_approval, setup, sizes, spend_pause, spoken, stack,
+    times, tool_label, vault_access_view, vault_card_approval, vault_view, versions, visible_text,
+    voice, wire,
 };
-pub(crate) use alfonso_wire::{computer_labels, snapshot};
 
 pub mod artifacts_list;
 #[cfg(test)]
@@ -62,6 +63,7 @@ pub mod drafts;
 pub mod gate_words;
 /// The places a window can go back and forward through.
 pub mod history;
+pub mod link_text;
 pub mod links;
 pub mod live;
 pub mod live_context;

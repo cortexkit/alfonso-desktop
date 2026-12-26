@@ -153,8 +153,184 @@ fn the_dispatch_verdict_decides_whether_a_lost_reply_is_safe_to_retry() {
     );
 }
 
-/// The change ran, but nobody here can read whether it succeeded, so it counts
-/// as unknown and the log says why.
+/// Both refusals recorded with `detail.reason` `"vault_hold"`, replayed through
+/// the link's terminal, change-verdict and catalog-offer readers, stay a
+/// refusal carrying their detail and leave the catalog's offer standing.
+#[test]
+fn recorded_vault_hold_refusals_stay_refusals_with_their_reason_and_offer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::catalog;
+
+    let approver: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/callosum-desktop-approver-v2.6/cases.json"
+    )))
+    .unwrap();
+    let from_approver = approver["vault_hold"]["held"]["reply"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let ops: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/remote-pairing-ops-v2/ops.json"
+    )))
+    .unwrap();
+    let from_ops = serde_json::to_vec(
+        &ops["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "vault-hold-dispatch-refused")
+            .unwrap()["outcome"]["error"],
+    )
+    .unwrap();
+
+    fn expect_refused(result: Result<Vec<u8>, LinkError>, detail_json: &serde_json::Value) {
+        match result {
+            Err(error @ LinkError::Refused { .. }) => {
+                let LinkError::Refused { code, detail, .. } = error else {
+                    unreachable!()
+                };
+                assert_eq!(code, "fed_not_exposed");
+                let detail: serde_json::Value =
+                    serde_json::from_slice(&detail.expect("refusal detail kept")).unwrap();
+                assert_eq!(&detail, detail_json);
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    for body in [from_approver, from_ops] {
+        let detail_json =
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["detail"].clone();
+        let terminal_reply = || reply(CallFrameKind::Error, false, &body);
+        assert!(catalog::vault_hold_reply(&terminal_reply()));
+        expect_refused(terminal(peer(), terminal_reply()), &detail_json);
+        for method in [
+            "access.approve",
+            "secret.approve",
+            "secret.list",
+            "secret.phone_keys_register",
+        ] {
+            for verdict in [MutationVerdict::DidNotRun, MutationVerdict::Ran] {
+                expect_refused(
+                    change_answer(peer(), Ok((terminal_reply(), verdict)), false, method),
+                    &detail_json,
+                );
+            }
+        }
+        // Checked catalog calls keep the refusal and its offer token.
+        let detail = detail_json.to_string().into_bytes();
+        for source in [
+            change_answer(
+                peer(),
+                Ok((terminal_reply(), MutationVerdict::DidNotRun)),
+                false,
+                "access.approve",
+            )
+            .unwrap_err(),
+            LinkError::Refused {
+                code: "fed_not_exposed".into(),
+                message: String::new(),
+                detail: Some(detail.clone()),
+            },
+        ] {
+            let offer = Arc::new(AtomicBool::new(true));
+            let checked = catalog::checked_error(source.clone(), Some(&offer));
+            assert!(matches!(checked, LinkError::Refused { .. }), "{checked:?}");
+            assert!(offer.load(Ordering::Acquire));
+        }
+    }
+}
+
+/// Plain `fed_not_exposed` with no `detail.reason` (an older computer, or a
+/// store that couldn't be read) keeps the link's earlier reading: unsent for
+/// other changes, `NotExposed` for phone-key registration, and `OperationNotShared`
+/// (with its offer token spent) for checked calls.
+#[test]
+fn refusals_without_hold_reason_keep_their_earlier_link_reading() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::catalog;
+
+    let older_approver: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/callosum-desktop-approver-v2.1/cases.json"
+    )))
+    .unwrap();
+    let from_approver = older_approver["vault_hold"]["held"]["reply"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let older_ops: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/remote-pairing-ops-v1/ops.json"
+    )))
+    .unwrap();
+    let from_ops = serde_json::to_vec(
+        &older_ops["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "vault-hold-dispatch-refused")
+            .unwrap()["outcome"]["error"],
+    )
+    .unwrap();
+
+    for body in [
+        from_approver,
+        from_ops,
+        br#"{"code":"fed_not_exposed","message":"busy","detail":{"reason":"module_warming"}}"#
+            .to_vec(),
+    ] {
+        let terminal_reply = || reply(CallFrameKind::Error, false, &body);
+        assert!(!catalog::vault_hold_reply(&terminal_reply()));
+        assert!(!catalog::vault_hold("fed_not_exposed", None));
+        assert_eq!(
+            change_answer(
+                peer(),
+                Ok((terminal_reply(), MutationVerdict::DidNotRun)),
+                false,
+                "access.approve"
+            ),
+            Err(LinkError::NotSent { timed_out: false })
+        );
+        assert_eq!(
+            change_answer(
+                peer(),
+                Ok((terminal_reply(), MutationVerdict::DidNotRun)),
+                false,
+                "secret.approve"
+            ),
+            Err(LinkError::NotSent { timed_out: false })
+        );
+        assert!(matches!(
+            change_answer(
+                peer(),
+                Ok((terminal_reply(), MutationVerdict::DidNotRun)),
+                false,
+                "secret.phone_keys_register"
+            ),
+            Err(LinkError::Refused { code, .. }) if code == "fed_not_exposed"
+        ));
+        assert!(catalog::unexposed(&terminal_reply()));
+        let offer = Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            catalog::checked_error(
+                terminal(peer(), terminal_reply()).unwrap_err(),
+                Some(&offer)
+            ),
+            LinkError::OperationNotShared
+        );
+        assert!(!offer.load(Ordering::Acquire));
+    }
+}
+
+/// The change ran, but its answer is missing here: the link says it ran and
+/// its answer is missing, never that it wasn't sent, and the log says why.
 #[test]
 fn a_change_whose_answer_was_too_long_is_unknown_and_its_log_line_says_so() {
     let lines = Arc::new(Mutex::new(Vec::new()));
@@ -170,13 +346,10 @@ fn a_change_whose_answer_was_too_long_is_unknown_and_its_log_line_says_so() {
     // a listener for the whole process the answer is yes on every thread.
     let _ = tracing::subscriber::set_global_default(Lines(Arc::default()));
     tracing::subscriber::with_default(Lines(lines.clone()), || {
-        for (timed_out, expected) in [
-            (false, LinkError::CannotBeReached),
-            (true, LinkError::TimedOut),
-        ] {
+        for timed_out in [false, true] {
             assert_eq!(
                 change_answer(peer(), Err(left_out()), timed_out, "send"),
-                Err(expected)
+                Err(LinkError::AnswerGone)
             );
         }
     });
@@ -184,6 +357,73 @@ fn a_change_whose_answer_was_too_long_is_unknown_and_its_log_line_says_so() {
     assert_eq!(lines.len(), 2);
     for line in &*lines {
         assert!(line.contains("cause=AnswerLeftOut"), "{line}");
+    }
+}
+
+/// Recovery's `AnswerGone` reaches a change's caller as `OutcomeUnknown` with
+/// `UnknownCause::AnswerLeftOut`, whatever kind the saved row kept. The change
+/// ran on the other computer, so none of them may read as unsent or unreachable.
+#[test]
+fn a_change_whose_stored_answer_is_gone_ran_and_is_never_not_sent() {
+    for reason in [
+        "the change ran and ended with an error, but this device doesn't keep its answer",
+        "the change ran and ended without an error, but this device doesn't keep its answer",
+        "the change ran, but this device doesn't keep its answer",
+    ] {
+        let answer_gone = || OriginCallError::OutcomeUnknown {
+            effect: EffectRef {
+                incarnation: "i".into(),
+                seq: 7,
+            },
+            cause: UnknownCause::AnswerLeftOut,
+            reason: reason.to_owned(),
+        };
+        for timed_out in [false, true] {
+            assert_eq!(
+                change_answer(peer(), Err(answer_gone()), timed_out, "send"),
+                Err(LinkError::AnswerGone),
+                "{reason}"
+            );
+        }
+    }
+    let words = LinkError::AnswerGone.to_string();
+    assert_eq!(
+        words,
+        "The change ran on the other computer, but its answer is missing."
+    );
+
+    // Outcomes where nobody knows whether the change ran keep their reading:
+    // not `NotSent`, and not a claim that the change ran.
+    let peer = peer();
+    for cause in [
+        UnknownCause::DeadlinePassed,
+        UnknownCause::ConnectionEnded,
+        UnknownCause::NobodyKnows,
+        UnknownCause::Stopped,
+        UnknownCause::DeviceFailed,
+    ] {
+        let lost = || OriginCallError::OutcomeUnknown {
+            effect: EffectRef {
+                incarnation: "i".into(),
+                seq: 8,
+            },
+            cause,
+            reason: "no answer".into(),
+        };
+        assert_eq!(
+            change_answer(peer, Err(lost()), false, "send"),
+            Err(LinkError::CannotBeReached)
+        );
+        assert_eq!(
+            change_answer(peer, Err(lost()), true, "send"),
+            Err(LinkError::TimedOut)
+        );
+    }
+    for error in [OriginCallError::Ambiguous, OriginCallError::BodyOmitted] {
+        assert_eq!(
+            change_answer(peer, Err(error), false, "send"),
+            Err(LinkError::CannotBeReached)
+        );
     }
 }
 

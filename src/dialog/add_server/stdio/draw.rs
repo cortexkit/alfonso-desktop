@@ -135,7 +135,7 @@ fn sandbox_section(s: &App, stdio: &Stdio) -> Vec<El> {
             .shrink()
             .key("add-server-sandbox");
         if gone {
-            title.color(s.palette.ink_4)
+            title.color(s.palette.faint_words())
         } else {
             title
         }
@@ -323,7 +323,7 @@ pub(in super::super) fn heading(name: &str, computer: Option<String>) -> Option<
 fn choice(s: &App, access: Access, picked: bool, available: bool) -> El {
     let p = &s.palette;
     let ink = match (available, picked) {
-        (false, _) => p.ink_4,
+        (false, _) => p.faint_words(),
         (true, true) => p.picked_mark,
         (true, false) => p.ink_2,
     };
@@ -402,7 +402,7 @@ fn typed_folder(s: &App, typed: &Typed, window: WindowId) -> El {
         move |s| super::typed(s, window).map(|typed| &mut typed.edit),
         move |s, _| super::typed_folder_edited(s, window),
     )
-    .placeholder(words::FOLDER_PATH, s.palette.ink_4)
+    .placeholder(words::FOLDER_PATH, s.palette.ink_3)
     .on_input_key(|s: &mut App, ev, tx: &mut Tx| {
         if ev.key != Key::Enter || ev.mods != Mods::default() {
             return false;

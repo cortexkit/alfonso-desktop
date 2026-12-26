@@ -7,14 +7,14 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
 use super::{Dialog, sandbox_scenes};
-use crate::screen_tests::{click, labelled, rect_of, top_of, window_of};
+use crate::screen_tests::{click, labelled, read_card, rect_of, top_of, window_of};
 use crate::source::ApprovalReply;
 use crate::state::App;
 
 const RUN: &str = "option-1";
 const DECLINE: &str = "option-2";
-const CONFIRM: &str = "Confirm on this computer…";
-const REFUSED: &str = "This computer didn’t confirm it, so the command didn’t run.";
+const CONFIRM: &str = "Verify it\u{2019}s you…";
+const REFUSED: &str = "Verifying it’s you didn’t complete, so the command didn’t run.";
 type Wire = Rc<RefCell<Vec<Arc<AnswerRequest>>>>;
 
 fn wait(rt: &mut Runtime<App>, expected: impl Fn(&Runtime<App>) -> bool) {
@@ -51,6 +51,13 @@ fn window(lookalike: bool) -> (Runtime<App>, Wire) {
 fn hit(rt: &mut Runtime<App>, key: &str) {
     let rect = rect_of(rt, key).unwrap_or_else(|| panic!("{key} not drawn"));
     click(rt, rect);
+}
+
+/// Reads the card to its end, which an answer that runs the command waits
+/// for, and presses Run once.
+fn run(rt: &mut Runtime<App>) {
+    read_card(rt);
+    hit(rt, RUN);
 }
 
 fn key(rt: &mut Runtime<App>, key: Key) {
@@ -110,7 +117,7 @@ fn quick_session_command_has_two_choices_even_in_a_window_that_supports_always()
     let _ = crate::gate::take_authorized();
     key(&mut rt, Key::Text("3".into()));
     assert!(wire.borrow().is_empty());
-    hit(&mut rt, RUN);
+    run(&mut rt);
     assert_eq!(wire.borrow().len(), 1);
     assert_answer(&wire.borrow()[0], "run_once", "Run once");
 }
@@ -118,7 +125,7 @@ fn quick_session_command_has_two_choices_even_in_a_window_that_supports_always()
 #[test]
 fn sandbox_escape_one_press_sends_run_once_with_the_long_deadline() {
     let (mut rt, wire) = window(false);
-    hit(&mut rt, RUN);
+    run(&mut rt);
     let requests = wire.borrow();
     assert_eq!(requests.len(), 1, "one Run once press must send one answer");
     let request = &requests[0];
@@ -161,7 +168,7 @@ fn sandbox_escape_decline_sends_at_once_with_the_normal_deadline() {
 #[test]
 fn sandbox_escape_waits_for_the_computer_and_blocks_both_answers_even_after_reopening() {
     let (mut rt, wire) = window(false);
-    hit(&mut rt, RUN);
+    run(&mut rt);
     assert_waiting(&mut rt);
     key(&mut rt, Key::Escape);
     wait(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
@@ -189,7 +196,7 @@ fn assert_waiting(rt: &mut Runtime<App>) {
         top_of(rt, CONFIRM).is_some() && top_of(rt, line).is_some()
     });
     assert!(top_of(rt, line).unwrap() > top_of(rt, "Don't run").unwrap());
-    assert!(labelled(rt, "Confirm on this computer…, 1").is_none());
+    assert!(labelled(rt, "Verify it\u{2019}s you…, 1").is_none());
     assert!(labelled(rt, "Don't run, 2").is_none());
 }
 
@@ -215,7 +222,7 @@ fn sandbox_escape_lookalike_offers_only_decline() {
 #[test]
 fn sandbox_escape_a_failed_computer_check_leaves_both_answers_available() {
     let (mut rt, wire) = window(false);
-    hit(&mut rt, RUN);
+    run(&mut rt);
     deliver(&mut rt, &wire, AnswerDelivery::CommandCheckRefused);
     wait(&mut rt, |rt| top_of(rt, REFUSED).is_some());
     assert!(matches!(
@@ -237,7 +244,7 @@ fn sandbox_escape_a_failed_computer_check_leaves_both_answers_available() {
 #[test]
 fn sandbox_escape_a_peer_build_refusal_still_makes_the_card_read_only() {
     let (mut rt, wire) = window(false);
-    hit(&mut rt, RUN);
+    run(&mut rt);
     deliver(&mut rt, &wire, AnswerDelivery::CommandNotHere);
     wait(&mut rt, |rt| top_of(rt, escape::NOT_HERE).is_some());
     assert!(rect_of(&rt, "sandbox-command").is_some());

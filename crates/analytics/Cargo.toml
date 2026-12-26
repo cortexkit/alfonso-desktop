@@ -13,10 +13,6 @@ cortexkit-agent-identity.workspace = true
 # buckets days in. Already in the build, under chrono's clock.
 iana-time-zone = "0.1"
 serde.workspace = true
-# preserve_order: a tool's parameters show in the order its schema lists
-# them, as the model reads them. Naming it here keeps that order when this
-# crate builds alone.
-serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 subc-client-rs.workspace = true
 
 [features]
@@ -25,3 +21,4 @@ test-support = ["alfonso-wire/test-support"]
 
 [dev-dependencies]
 alfonso-wire = { path = "../wire", features = ["test-support"] }
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }

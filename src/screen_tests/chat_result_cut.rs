@@ -2,16 +2,18 @@
 //! must open the right step and show the result the model actually received.
 
 use super::{click, paired_reads::window_with_recorder, press_key, press_return, rect_of};
-use crate::{
-    chat::{call_row, levels::Level},
-    panes::step_log,
-    state::FIRST,
-    views::Component,
-};
+use crate::{chat::levels::Level, panes::step_log, state::FIRST, views::Component};
+use alfonso_chat::list::sample::Sample;
 use rune::Key;
 use serde_json::{Value, json};
 
 const PAGE: &str = "session.transcript_page";
+
+/// The page as the opening of the chat's list, which the step log reads.
+pub(super) fn listed(page: &[u8]) -> Vec<u8> {
+    let page = serde_json::from_slice(page).unwrap();
+    serde_json::to_vec(&Sample::of_page(&page).opening()).unwrap()
+}
 
 fn replay(pane: Component, page: &[u8], exact: &[u8], failed: bool) {
     let reply: Value = serde_json::from_slice(exact).unwrap();
@@ -35,12 +37,10 @@ fn replay(pane: Component, page: &[u8], exact: &[u8], failed: bool) {
         }
         here.reply_when(PAGE, json!({"messageOrdinal":2}), exact.to_vec())
             .reply(PAGE, page.to_vec())
-            .events("session.transcript_watch", vec![])
-            .events("session.display_watch", vec![])
-            .events("session.notices_watch", vec![]);
+            .events("session.chat_watch", vec![listed(page)]);
     });
     let row = if pane == Component::Chat {
-        format!("row-{}", call_row::id(id, "cut-fixture"))
+        format!("row-{}", crate::chat::served::call(id, "cut-fixture"))
     } else {
         step_log::head_key(2, id)
     };
@@ -152,12 +152,10 @@ fn replay_whole(pane: Component, page: &[u8], exact: &[u8], folded: bool) {
         }
         here.reply_when(PAGE, json!({"messageOrdinal":2}), exact.to_vec())
             .reply(PAGE, page.to_vec())
-            .events("session.transcript_watch", vec![])
-            .events("session.display_watch", vec![])
-            .events("session.notices_watch", vec![]);
+            .events("session.chat_watch", vec![listed(page)]);
     });
     let row = if pane == Component::Chat {
-        format!("row-{}", call_row::id(id, "cut-fixture"))
+        format!("row-{}", crate::chat::served::call(id, "cut-fixture"))
     } else {
         step_log::head_key(2, id)
     };

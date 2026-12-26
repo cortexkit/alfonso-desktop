@@ -42,8 +42,9 @@ impl<Z> StatusContext<'_, Z> {
     }
 }
 
-/// One status query issued on the actual transport of an earlier answer.
-/// Only this query declares grant-card support; it does not retry the answer.
+/// One status query about an earlier answer, to the computer that answer went
+/// to. Only this query declares grant-card support; it does not retry the
+/// answer.
 #[must_use]
 pub struct StatusRead {
     state: Weak<Mutex<State>>,
@@ -79,7 +80,7 @@ pub enum LostAnswer {
     /// The one automatic status read has not ended yet, or is still due.
     Checking,
     /// The automatic read ended without settling the answer. Only a manual
-    /// check through [`Rules::begin_status`] on the same connection remains.
+    /// check through [`Rules::begin_status`] remains.
     Unconfirmed,
 }
 
@@ -138,24 +139,51 @@ impl StatusRead {
     }
 }
 
+/// Where a card read about an answer can go now.
+enum Reach {
+    Route(LiveRoute),
+    /// Nothing reaches the computer now. It may connect again.
+    NotConnected,
+    /// That computer was paired anew since: what it says now is no answer to
+    /// what was sent under the earlier pairing.
+    PairedAnew,
+}
+
 impl StatusBasis {
-    fn live_route<Z>(&self, live: &StatusContext<'_, Z>) -> Option<LiveRoute> {
+    /// The connection there is now to the computer the answer went to, under
+    /// the same pairing. It can be a later one than the answer went over: an
+    /// answer is mostly lost because its own connection broke.
+    fn reach<Z>(&self, live: &StatusContext<'_, Z>) -> Reach {
         let facts = &self.facts;
         let route = match facts.route.generation() {
-            RouteGeneration::Here(_) => live.routes.here()?,
+            RouteGeneration::Here(_) => live.routes.here(),
             RouteGeneration::Paired(_) => {
-                let pairing = live.registration.pairing_identity(&facts.key.computer)?;
-                (Some(&pairing) == facts.pairing.as_ref()).then_some(())?;
-                live.routes.paired(&facts.key.computer)?
+                match live.registration.pairing_identity(&facts.key.computer) {
+                    None => return Reach::NotConnected,
+                    Some(pairing) if Some(&pairing) != facts.pairing.as_ref() => {
+                        return Reach::PairedAnew;
+                    }
+                    Some(_) => live.routes.paired(&facts.key.computer),
+                }
             }
         };
-        (route.identity() == facts.route).then_some(route)
+        route
+            .filter(|route| route.computer() == facts.key.computer)
+            .map_or(Reach::NotConnected, Reach::Route)
+    }
+
+    fn live_route<Z>(&self, live: &StatusContext<'_, Z>) -> Option<LiveRoute> {
+        match self.reach(live) {
+            Reach::Route(route) => Some(route),
+            Reach::NotConnected | Reach::PairedAnew => None,
+        }
     }
 }
 
 impl Rules {
-    /// Begin a single status read on the bound route, even if its list is no
-    /// longer fresh. A read issued before the loss cannot release the slot.
+    /// Begin a single status read over the connection there is now to the
+    /// computer the answer went to, even if its list is no longer fresh. A
+    /// read issued before the loss cannot release the slot.
     pub fn begin_status(
         &mut self,
         live: &mut StatusContext<'_, impl TimeZone>,
@@ -178,9 +206,11 @@ impl Rules {
     /// attempt, and never while the write is outstanding or after the slot
     /// was freed or settled.
     ///
-    /// The read goes only to the route, connection and pairing the answer was
-    /// sent on. If that route is gone the read is used up without sending, so
-    /// [`Self::lost_answer`] can report the answer as unconfirmed.
+    /// The read goes only to the computer the answer was sent to, under the
+    /// same pairing. While that computer isn't connected the read stays due,
+    /// for the poll after it connects again. Once it was paired anew the read
+    /// is used up without sending, so [`Self::lost_answer`] can report the
+    /// answer as unconfirmed.
     pub fn begin_automatic_status(
         &mut self,
         live: &mut StatusContext<'_, impl TimeZone>,
@@ -193,6 +223,10 @@ impl Rules {
             computer: computer.into(),
             id: id.into(),
         };
+        let due = self.state.lock().unwrap().status_basis(&key)?;
+        if matches!(due.reach(live), Reach::NotConnected) {
+            return None;
+        }
         // Claiming under the same lock that names the attempt means the read
         // can only ever be charged to the attempt it was begun for.
         let basis = self.state.lock().unwrap().claim_automatic(&key)?;
@@ -232,6 +266,23 @@ impl Rules {
             computer: computer.into(),
             id: id.into(),
         })
+    }
+
+    /// Whether [`Self::begin_status`] could read now for the answer to this
+    /// card. False only while its computer isn't connected, and once it was
+    /// paired anew. This reads only.
+    pub fn status_reaches(
+        &self,
+        live: &StatusContext<'_, impl TimeZone>,
+        computer: &str,
+        id: &str,
+    ) -> bool {
+        let key = SlotKey {
+            computer: computer.into(),
+            id: id.into(),
+        };
+        let basis = self.state.lock().unwrap().status_basis(&key);
+        basis.is_none_or(|basis| basis.live_route(live).is_some())
     }
 
     fn status_on(
@@ -308,6 +359,9 @@ impl Rules {
         )?;
         if let Some(answered) = matched {
             self.state.lock().unwrap().apply_status(&basis, answered);
+            if answered {
+                self.under_way.over(&basis.facts.kept_key());
+            }
         }
         // The reply came over the link that the check above found current.
         let told = result

@@ -585,3 +585,16 @@ fn a_press_that_never_left_says_so_and_reads_nothing_twice() {
     ));
     assert_eq!(kept.programs.next_read(false, kept.now), None);
 }
+
+/// Third-Party Harnesses takes these for the person only over a route that names
+/// no session: one with a session is refused with `caller_forbidden`.
+#[test]
+fn every_request_names_no_session() {
+    for op in [Op::HarnessStatus, Op::HarnessInstall, Op::HarnessRemove] {
+        let (_, identity, _) = crate::wire::request(op, &serde_json::json!({}));
+        assert_eq!(identity.session, "", "{op:?}");
+        assert!(!identity.harness.is_empty());
+    }
+    let (_, other, _) = crate::wire::request(Op::CoreImportList, &serde_json::json!({}));
+    assert!(!other.session.is_empty());
+}

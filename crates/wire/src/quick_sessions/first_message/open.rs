@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{
-    AppliedChoices, Generation, OwnerKey, PersonaPick, PickBlock, Sessions, list::same_model,
-};
+use super::super::{AppliedChoices, Generation, OwnerKey, PersonaPick, PickBlock, Sessions};
 use super::{ModelRead, OpenDraft, OpenDraftId, OpenPicks, OpenPlace, OpenSnapshots};
 use crate::wire::head_model::Selection;
 use crate::wire::quick_sessions::{
@@ -156,7 +154,7 @@ impl Frozen {
             && row.runner == self.runner
             && row.harness == self.harness
             && row.persona == self.binding.persona.selector()
-            && same_model(&row.model, &self.model)
+            && row.model.same_as(&self.model)
     }
 
     fn version_notice(&self, row: &Row) -> Option<VersionNotice> {

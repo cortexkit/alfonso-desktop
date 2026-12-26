@@ -643,14 +643,16 @@ mod scoped_tests {
     const ALL: Sight = Sight::Shown(Ok(FLEET_RANGE));
 
     fn app() -> App {
-        App::with_config(
+        let mut app = App::with_config(
             crate::state::Options {
                 sample: true,
                 ..Default::default()
             },
             None,
             true,
-        )
+        );
+        *app.data.analytics = Analytics::this_computer();
+        app
     }
 
     fn fleet_frame(name: &str) -> Value {
@@ -951,7 +953,7 @@ mod scoped_tests {
     #[test]
     fn only_this_runs_watch_can_request_visible_rows() {
         let mut held = Held::<u8>::default();
-        let analytics = Analytics::default();
+        let analytics = Analytics::this_computer();
         let sights = [(1, LOCAL)];
         let clock = Instant::now();
         held.sync(sights.to_vec(), CONNECTED, &analytics);

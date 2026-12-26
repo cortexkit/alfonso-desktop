@@ -35,6 +35,8 @@ const TICK: f32 = 12.;
 
 pub(super) fn draw(s: &App, opened: &Opened, shown: picks::Shown<'_>) -> El {
     let p = &s.palette;
+    let held = crate::panes::ask_dialog::lasting::held(s, opened);
+    let signs = held.as_ref().map(|held| &held.shown.signs);
     let band = shown.band.map(|line| {
         row()
             .key("approval-picks-changed")
@@ -58,18 +60,10 @@ pub(super) fn draw(s: &App, opened: &Opened, shown: picks::Shown<'_>) -> El {
         .gap(S8)
         .children(band)
         .children(shown.sections.iter().map(|section| {
-            let fonsos = opened
-                .lasting
-                .get()
-                .is_some_and(|held| held.signs.covers(section.key));
+            let fonsos = signs.is_some_and(|signs| signs.covers(section.key));
             list(s, section, fonsos, PICKS_TAB, send::toggle_card_pick)
         }))
-        .children(
-            opened
-                .lasting
-                .get()
-                .and_then(|held| signs::draw(s, &held.signs, PICKS_TAB, send::signs_again)),
-        );
+        .children(signs.and_then(|signs| signs::draw(s, signs, PICKS_TAB, send::signs_again)));
     block(s, picks::CAPTION, body)
 }
 

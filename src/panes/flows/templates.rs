@@ -31,10 +31,9 @@ pub(super) fn list(s: &InWindow, pane: u64) -> El {
         }
         Ok(rows) => rows,
         Err(rules::Notice::Failed(_)) => {
-            return col().px(GUTTER).child(note(
-                &rules::templates_unavailable(s.data.display_this_name()),
-                p,
-            ));
+            return col()
+                .px(GUTTER)
+                .child(note(&rules::templates_unavailable(s.data.this_label()), p));
         }
         Err(reason) => return col().px(GUTTER).child(note(reason.words(), p)),
     };

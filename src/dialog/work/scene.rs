@@ -1,21 +1,19 @@
 //! Sample transcripts, session facts and context replies, drawn without the daemon.
 
-use std::time::Instant;
-
 use alfonso_core::{
     context_parts::{Body, EntryBody, Part, Row},
     model::{Source, Work},
     panes::work_side::SideTab,
     wire::{
         context, plan_view, session_facts,
-        transcript::{self, Key, Readable, Update},
-        wake, work_row,
+        transcript::{self, Key},
+        work_row,
     },
 };
 use serde_json::{Value, json};
 
 use super::open;
-use crate::{state::App, views::Component};
+use crate::{source::chat_list::Sample, state::App, views::Component};
 
 pub(crate) const FIRST: &str = "alfonso:reading-the-plan";
 pub(crate) const SECOND: &str = "alfonso:checking-the-source";
@@ -93,9 +91,8 @@ pub(crate) fn seed(s: &mut App, long: bool) -> String {
         ),
     ] {
         let key: Key = ("broca".into(), session.into());
-        s.data.transcripts.acquire(&key, false);
-        let page = transcript::page(bytes).expect("pinned transcript page");
-        s.data.transcripts.apply_update(&key, 0, Update::Page(page));
+        let page = serde_json::from_slice(bytes).expect("pinned transcript page");
+        crate::panes::step_log::scene::hold(s, &key, &page);
     }
     agent
 }
@@ -196,19 +193,12 @@ pub(crate) fn addressee(s: &mut App) {
         {"kind": "peer_message", "refs": {"id": "pm_review"}, "at": at + 60_000,
          "from": {"agent_id": agent}, "excerpt": "The notes are ready. Please include the failing test in your report."}
     ]}}}});
-    let chats = &mut s.data.transcripts;
-    chats.acquire(&key, false);
-    chats.apply_update(&key, 0, Update::Readable(Readable::Ready));
-    let page = transcript::page(page.to_string().as_bytes()).unwrap();
-    chats.apply_update(&key, 0, Update::Page(page));
-    let now = Instant::now();
-    let asked = chats.begin_wakes(&key, now).unwrap();
-    let records = wake::decode_records(wakes.to_string().as_bytes()).unwrap();
-    chats.apply_wakes(&key, &asked, Ok(records), now);
+    let mut list = Sample::of_page(&page);
+    list.knows(&wakes);
+    s.data.hold_chat_list(&key, &list);
 
     s.work_side.set_open(false);
     assert!(open(s, s.windows.first_id(), &agent, &item));
-    s.project_recorded_chat();
 }
 
 pub(crate) fn recorded_part(row: Row) -> Part {
@@ -279,29 +269,12 @@ pub(crate) fn worker_ask(s: &mut App) {
     .unwrap();
     s.show_pane_alone(agent.clone(), Component::Work);
     s.model.work.insert(agent.clone(), vec![item.clone()]);
-    let chats = &mut s.data.transcripts;
-    chats.acquire(&key, false);
-    chats.apply_update(&key, 0, Update::Readable(Readable::Ready));
-    // The recorded messages hold two asks a worker filed. They were
-    // recorded as Occipital's Simple view of a chat, which the store files
-    // apart from the chat's own messages, so they are served here as an
-    // ordinary page of the worker's chat.
-    let recorded: Value = serde_json::from_slice(include_bytes!(
+    // The recorded messages hold two asks a worker filed.
+    let page: Value = serde_json::from_slice(include_bytes!(
         "../../../fixtures/phone-reader-simple-v8/01-newest-page.json"
     ))
     .expect("pinned transcript page");
-    let page = json!({"result": {"messages": recorded["result"]["messages"]}});
-    let page = transcript::page(page.to_string().as_bytes()).expect("the messages read");
-    chats.apply_update(&key, 0, Update::Page(page));
-    // Rows that woke the worker wait for their wake records before they
-    // show. None was recorded with these messages.
-    let now = Instant::now();
-    if let Some(asked) = chats.begin_wakes(&key, now) {
-        let records = wake::decode_records(br#"{"result": {"messages": {}}}"#)
-            .expect("an empty records reply reads");
-        chats.apply_wakes(&key, &asked, Ok(records), now);
-    }
+    s.data.hold_chat_list(&key, &Sample::of_page(&page));
     s.work_side.set_open(false);
     assert!(open(s, s.windows.first_id(), &agent, &item));
-    s.project_recorded_chat();
 }

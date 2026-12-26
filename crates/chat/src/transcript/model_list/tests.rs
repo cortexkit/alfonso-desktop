@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use super::super::{Ending, Tone, page};
+use super::super::{Ending, Tone, recorded_run};
 use super::*;
 use crate::clock::Zone;
 
@@ -15,14 +15,9 @@ const REPLACED_PAGE: &[u8] =
 const UNREADABLE_PAGE: &[u8] =
     fixture_bytes!("phone-reader-catalog-withdrawn-v1/08-page-run-stopped-unreadable.json");
 
-/// The run a recorded page ends with.
-fn recorded(bytes: &[u8]) -> LastRun {
-    page(bytes).unwrap().last_run.expect("the page's last run")
-}
-
 /// The recorded run without a cause, given one that no recording has.
 fn with_cause(cause: &str) -> LastRun {
-    let mut run = recorded(WITHDRAWN_PAGE);
+    let mut run = recorded_run(WITHDRAWN_PAGE);
     run.error.as_mut().unwrap().cause = Some(cause.into());
     run
 }
@@ -35,13 +30,13 @@ fn a_stopped_reply_says_what_is_wrong_with_the_model_list_and_stays_calm() {
     let unchecked = "The reply stopped: Studio couldn\u{2019}t check the list of AI models.";
     for (run, words) in [
         (
-            recorded(WITHDRAWN_PAGE),
+            recorded_run(WITHDRAWN_PAGE),
             "The reply stopped: CortexKit no longer trusts its list of AI models.",
         ),
-        (recorded(UNREADABLE_PAGE), unchecked),
+        (recorded_run(UNREADABLE_PAGE), unchecked),
         (with_cause("model_list_refresh_failed"), unchecked),
         (
-            recorded(REPLACED_PAGE),
+            recorded_run(REPLACED_PAGE),
             "The reply stopped because the list of AI models changed. Send a message to continue.",
         ),
         (
@@ -86,7 +81,7 @@ fn a_computer_without_a_name_is_this_one_or_the_other_one() {
     assert_eq!(computer_label(Some("Studio"), true), "Studio");
     assert_eq!(computer_label(None, false), "This computer");
     assert_eq!(computer_label(Some(" "), true), "The other computer");
-    let run = recorded(UNREADABLE_PAGE);
+    let run = recorded_run(UNREADABLE_PAGE);
     assert_eq!(
         run.ending(0, Zone::Utc).unwrap().words,
         "The reply stopped: This computer couldn\u{2019}t check the list of AI models."
@@ -100,6 +95,6 @@ fn a_refusals_cause_is_read_whatever_its_shape() {
     let of = |detail| ModelList::of_refusal(Some(&detail));
     assert_eq!(of(json!({"cause": null})), Some(ModelList::Withdrawn));
     assert_eq!(of(json!({"cause": {"newer": "shape"}})), None);
-    // Only a stopped reply can say that the list was replaced.
+    // A replaced list keeps no message waiting, so a refusal never names it.
     assert_eq!(of(json!({"cause": "model_list_replaced"})), None);
 }

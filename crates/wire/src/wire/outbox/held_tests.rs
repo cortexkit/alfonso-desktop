@@ -1,6 +1,5 @@
 use super::*;
-use crate::wire::residence::Activity;
-use crate::wire::transcript::{HoldWindow, Page, Sender, Transcript, Update, page};
+use crate::wire::transcript::HoldWindow;
 
 const FIRST_RECEIPT: &[u8] = fixture_bytes!("phone-reader-send-held-v1/01-send-held.json");
 const FIRST_PAGE: &[u8] = fixture_bytes!("phone-reader-send-held-v1/02-page-held.json");
@@ -16,7 +15,7 @@ const GIVE_UP_AT: i64 = 1_795_640_660_000;
 
 struct Chat {
     key: Key,
-    all: Transcripts,
+    queued: Vec<QueuedSend>,
     outbox: Outbox,
     sends: Vec<String>,
 }
@@ -24,11 +23,9 @@ struct Chat {
 impl Chat {
     fn new() -> Self {
         let key = ("broca".into(), "ses_head".into());
-        let mut all = Transcripts::default();
-        all.apply_test(&key, Update::Readable(Readable::Ready));
         Self {
             key,
-            all,
+            queued: Vec::new(),
             outbox: Outbox::default(),
             sends: Vec::new(),
         }
@@ -81,42 +78,28 @@ impl Chat {
     }
 
     fn reconcile(&mut self, now: i64) {
-        let arrived = self.outbox.arrived(&self.all);
-        self.outbox.drop_ids(&arrived);
-        for (id, entry) in self.outbox.queue_updates(&self.all) {
-            assert_eq!(self.outbox.apply_queue_entry(&id, &entry, now), None);
+        for entry in &self.queued {
+            let wait = self
+                .outbox
+                .apply_queue_entry(&entry.client_message_id, entry, now);
+            assert_eq!(wait, None);
         }
     }
 
     fn newest(&mut self, bytes: &[u8], now: i64) {
-        let page = page(bytes).unwrap();
-        assert_eq!(page.sender, None);
-        assert_eq!(page.last_run, None);
-        assert_eq!(page.activity, None);
-        self.all.apply_test(&self.key, Update::Page(page));
-        // The sample page omits the running turn and sender permissions.
-        // Supply the facts a live chat also reads: it is in a turn and
-        // the app's sender is allowed to steer and promote.
-        self.all
-            .apply_test(&self.key, Update::Activity(Activity::Busy));
-        self.all.apply_test(
-            &self.key,
-            Update::Sender(Sender {
-                modes: vec!["steer".into()],
-                promote: true,
-                ..Sender::default()
-            }),
-        );
+        self.queued = listed(bytes);
         self.reconcile(now);
-    }
-
-    fn transcript(&self) -> &Transcript {
-        self.all.of(&self.key).unwrap()
     }
 
     fn standing(&self, id: &str) -> Standing {
         let sent = self.outbox.get(id).unwrap();
-        let behind = behind(&sent, self.transcript(), "Abel");
+        // A turn runs that this app may add to.
+        let may_go = |entry: &QueuedSend| entry.client_message_id == id && entry.runner_queued();
+        let waits = !sent.steer && sent.state == SendState::Taken;
+        let behind = waits.then(|| Behind {
+            name: "Abel".into(),
+            send_now: self.queued.iter().any(may_go),
+        });
         standing(
             &sent,
             behind.as_ref(),
@@ -130,7 +113,7 @@ impl Chat {
 }
 
 fn assert_queue(chat: &Chat, expected: &[(&str, Option<i64>)]) {
-    let rows = &chat.transcript().queued;
+    let rows = &chat.queued;
     assert_eq!(rows.len(), expected.len());
     for (row, (id, since)) in rows.iter().zip(expected) {
         assert_eq!(
@@ -173,7 +156,6 @@ fn held_sends_wait_in_order_then_become_runner_queued() {
 
     chat.newest(FIRST_PAGE, FIRST_AT);
     assert_queue(&chat, &[("c-first", Some(FIRST_AT))]);
-    assert!(chat.transcript().promotable().is_empty());
     assert_eq!(chat.sends, ["c-first"]);
 
     let second_at = FIRST_AT + 2_000;
@@ -187,12 +169,10 @@ fn held_sends_wait_in_order_then_become_runner_queued() {
         &chat,
         &[("c-first", Some(FIRST_AT)), ("c-second", Some(second_at))],
     );
-    assert!(chat.transcript().promotable().is_empty());
     assert_eq!(chat.sends, ["c-first", "c-second"]);
 
     chat.newest(TAKEN_PAGE, second_at + 1_000);
     assert_queue(&chat, &[("c-first", None), ("c-second", None)]);
-    assert_eq!(chat.transcript().promotable(), ["c-first", "c-second"]);
     assert_eq!(chat.sends, ["c-first", "c-second"]);
 }
 
@@ -287,7 +267,7 @@ fn held_steer_gives_up_and_only_sends_again_as_a_new_message() {
     assert_eq!(chat.outbox.get("c-steer").unwrap().state, SendState::Held);
 
     chat.newest(STEER_PAGE, FIRST_AT + 60_000);
-    let queued = &chat.transcript().queued;
+    let queued = &chat.queued;
     assert_eq!(
         queued
             .iter()
@@ -307,7 +287,7 @@ fn held_steer_gives_up_and_only_sends_again_as_a_new_message() {
     assert_eq!(chat.sends, ["c-steer"]);
 
     chat.newest(GAVE_UP_PAGE, GIVE_UP_AT);
-    let ended = &chat.transcript().queued[2];
+    let ended = &chat.queued[2];
     assert!(ended.unsent());
     assert_eq!(ended.client_message_id, "c-steer");
     assert_eq!(ended.reason.as_deref(), Some("runner_unavailable"));
@@ -345,10 +325,9 @@ fn held_fields_absent_on_old_replies_keep_the_runner_queued_state() {
     let receipt = super::super::decode::<Receipt>(body).unwrap();
     assert!(receipt.ok && !receipt.held);
     assert_eq!(outcome(Ok(body.to_vec())), SendState::Taken);
-    let Page { queued, .. } = page(fixture_bytes!(
+    let queued = listed(fixture_bytes!(
         "phone-reader-queued-sends-v1/06-newest-page-while-queued.json"
-    ))
-    .unwrap();
+    ));
     let first = &queued[0];
     assert_eq!(
         first.client_message_id,

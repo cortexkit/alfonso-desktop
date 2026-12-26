@@ -137,8 +137,12 @@ impl Place {
         }
     }
 
-    /// Whether it is the place the window `which` shows.
+    /// Whether it is the place the window `which` shows. A quick session
+    /// stands in front of every place.
     fn on(self, s: &App, which: impl Which) -> bool {
+        if crate::source::quick_sessions::area::stands(s, which) {
+            return false;
+        }
         let showing = &s.view_of(which).id;
         match self {
             Self::View(index) => s.views()[index].id == *showing,
@@ -290,8 +294,8 @@ fn more_row(s: &InWindow, more: &rules::More, open_name: Option<&str>) -> El {
     .has_popup(HasPopup::Dialog)
     .expanded(s.window().rail_split.panel.is_some())
     .controls(PANEL)
-    .focusable(true)
-    .press_on_return()
+    // Tab stops here, unlike at the places: the folded ones are behind it.
+    .tab_index(0)
     // A pointer press leaves the keyboard where it was, for the panel to
     // give back when a press outside closes it.
     .preserve_focus_on_press(true)

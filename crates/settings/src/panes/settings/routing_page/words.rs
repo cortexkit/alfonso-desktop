@@ -17,6 +17,7 @@ use crate::analytics::provider_name;
 use crate::clock::Zone;
 use crate::model::{number, written_at};
 use crate::panes::settings::navigation::Tab;
+use crate::phrases::capitalized;
 use crate::wire::routing_page as wire;
 use crate::wire::routing_page::{
     AccountState, AccountTrouble, BelowBar, Billing, CatalogState, CellState, Changes, ChoiceKind,
@@ -244,14 +245,7 @@ pub fn names_unlabelled(
 /// A group of reviewers. Routing names it only by a code such as
 /// `code_review`, which reads "Code review".
 pub fn reviewers_of(class: &str) -> String {
-    capital(&class.replace(['_', '-'], " "))
-}
-
-fn capital(words: &str) -> String {
-    let mut chars = words.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+    capitalized(&class.replace(['_', '-'], " "))
 }
 
 /// A sentence's words where they follow others: "Out of quota" becomes
@@ -1113,6 +1107,7 @@ pub fn empty_seat(why: Option<&SeatMissing>) -> &'static str {
             "The other allowed models aren\u{2019}t good enough for this panel."
         }
         Some(SeatMissing::CatalogWithdrawn) => CATALOG_WITHDRAWN,
+        Some(SeatMissing::CatalogNotLoaded) => CATALOG_NOT_LOADED,
         Some(SeatMissing::Unknown(_)) | None => "This seat has no model.",
     }
 }
@@ -2587,6 +2582,7 @@ mod tests {
                 empty_seat(Some(&SeatMissing::SizeReduced)),
                 empty_seat(Some(&SeatMissing::BelowFloor)),
                 empty_seat(Some(&SeatMissing::CatalogWithdrawn)),
+                empty_seat(Some(&SeatMissing::CatalogNotLoaded)),
                 empty_seat(Some(&later())),
                 empty_seat(None),
             ],
@@ -2595,6 +2591,7 @@ mod tests {
                 "Not enough allowed models can run right now.",
                 "The other allowed models aren’t good enough for this panel.",
                 CATALOG_WITHDRAWN,
+                CATALOG_NOT_LOADED,
                 "This seat has no model.",
                 "This seat has no model."
             ]

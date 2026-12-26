@@ -15,14 +15,14 @@ use std::{
 use alfonso_core::{
     magic_context::{
         place::{Destination, TITLE, Tab},
-        simulator::{Answer, OUT_OF_RANGE, Query},
+        simulator::{Answer, OUT_OF_RANGE, Query, Who},
     },
     wire::{Op, context::SessionRef, memories::fit::SAMPLES},
 };
-use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::Value;
 
-use super::{focus, key, key_with, open_tab, project, tab_to, until, window_replies};
+use super::{focus, key, key_with, open_tab, project, tab_to, until, view_mut, window_replies};
 use crate::{
     screen_tests::{
         rect_of, window_at_scale,
@@ -549,6 +549,60 @@ fn simulator_reads_again_after_magic_context_is_not_ready() {
     });
     assert_eq!(fit_reads(&calls).len(), 2);
     assert!(shows_within(&rt, "500", "mc-sim-setting"));
+}
+
+/// A page that couldn't be read goes again after a pause, so one refusal
+/// doesn't end the list there for good.
+#[test]
+fn simulator_asks_again_for_a_page_that_failed() {
+    let refused = Rc::new(Cell::new(true));
+    let (mut rt, calls, _) = simulator(
+        move |op, params| match op {
+            Op::McMemoriesFit if params.get("cursor").is_some() => {
+                Some(if refused.replace(false) {
+                    br#"{"error":{"code":"store_unavailable","message":"away"}}"#.to_vec()
+                } else {
+                    reply("memories-fit-page-2", |_| {})
+                })
+            }
+            Op::McMemoriesFit if params.get("session").is_some() => {
+                Some(reply("memories-fit-page-1", |_| {}))
+            }
+            _ => answers(op, params),
+        },
+        false,
+    );
+    until(&mut rt, |rt| {
+        rt.state
+            .data
+            .magic_context
+            .simulator
+            .ranking(&query(Some(session()), None))
+            .is_some_and(|ranking| ranking.fit.next.is_none())
+    });
+    let pages = fit_reads(&calls);
+    let pages = pages.iter().filter(|params| params.get("cursor").is_some());
+    assert_eq!(pages.count(), 2, "once, and once more after the pause");
+}
+
+/// Magic Context takes a Fonso's chat only with the name of its runner,
+/// which is looked up for the Fonsos in sight. The one picked here counts as
+/// one, though no other pane shows it: without that the tab reads forever.
+#[test]
+fn simulator_brings_the_picked_fonso_into_sight() {
+    let (mut rt, _, _) = simulator(answers, false);
+    let mut picked = String::new();
+    rt.update(|s, _| {
+        let agent = s.model.agents.last_mut().unwrap();
+        agent.project_id = Some(PROJECT.into());
+        picked.clone_from(&agent.id);
+    });
+    assert!(!rt.state.context_agents_in_sight().contains(&picked));
+    let who = picked.clone();
+    rt.update(move |s, _| view_mut(s).simulator.pick(Who::Alfonso(who)));
+    assert!(rt.state.context_agents_in_sight().contains(&picked));
+    open_tab(&mut rt, "Memories");
+    assert!(!rt.state.context_agents_in_sight().contains(&picked));
 }
 
 #[test]
@@ -1232,175 +1286,4 @@ fn simulator_sides_scroll_apart() {
             && rect_of(rt, "mc-sim-who").is_some_and(|control| inside(control, side))
     });
     assert_eq!(top(&rt, "mc-sim-row-1"), row);
-}
-
-/// One box `crates/design-check` compares, from the body's corner; words are marked
-/// so the check samples their ink.
-fn frame_box(id: &str, [x, y, w, h]: [f32; 4], body: [f32; 4], words: bool) -> Value {
-    serde_json::json!({
-        "id": id, "x": x - body[0], "y": y - body[1], "w": w, "h": h, "text": words,
-    })
-}
-
-/// How far right the ink in `rect` reaches, from the picture: a line of
-/// words may be given a box wider than its last letter.
-fn ink_end(pixels: &[u8], stride: usize, scale: f32, [x, y, w, h]: [f32; 4]) -> f32 {
-    let px = |at: f32| (at * scale).round() as usize;
-    let colour = |col: usize, row: usize| {
-        let at = (row * stride + col) * 4;
-        [pixels[at], pixels[at + 1], pixels[at + 2]]
-    };
-    let ground = colour(px(x), px(y));
-    let mut end = px(x);
-    for row in px(y)..px(y + h) {
-        for col in px(x)..px(x + w) {
-            if colour(col, row)
-                .iter()
-                .zip(ground)
-                .any(|(a, b)| a.abs_diff(b) > 48)
-            {
-                end = end.max(col + 1);
-            }
-        }
-    }
-    end as f32 / scale
-}
-
-/// Pictures of the tab's body at three window sizes, with the boxes
-/// `crates/design-check` compares with reference pictures, which aren't in this
-/// repository. `SIMULATOR_CAPTURE` names a folder; each size is written to
-/// `simulator/<window width>.png` and `.json` under it, at twice as many pixels as
-/// points.
-#[test]
-#[ignore = "writes PNGs and needs an off-screen GPU"]
-fn capture_simulator_bodies() {
-    use rune::render::write_png;
-
-    const SCALE: f32 = 2.;
-    let folder =
-        PathBuf::from(std::env::var_os("SIMULATOR_CAPTURE").expect("set SIMULATOR_CAPTURE"))
-            .join("simulator");
-    std::fs::create_dir_all(&folder).unwrap();
-    for (window, width, height) in BODIES {
-        let (mut rt, (window_w, window_h)) = sized_to(width, height, SCALE);
-        let (pixels_w, pixels_h) = (
-            (window_w * SCALE).round() as u32,
-            (window_h * SCALE).round() as u32,
-        );
-        let pixels = crate::screen_tests::gpu::Pictures::sized(pixels_w, pixels_h).capture(&mut rt);
-        let stride = pixels_w as usize;
-        let body = body(&rt);
-        let (left, top) = (
-            (body[0] * SCALE).round() as usize,
-            (body[1] * SCALE).round() as usize,
-        );
-        let (crop_w, crop_h) = (
-            (width * SCALE).round() as usize,
-            (height * SCALE).round() as usize,
-        );
-        let mut crop = Vec::with_capacity(crop_w * crop_h * 4);
-        for row in top..top + crop_h {
-            let start = (row * stride + left) * 4;
-            crop.extend_from_slice(&pixels[start..start + crop_w * 4]);
-        }
-        write_png(
-            &folder.join(format!("{window}.png")),
-            crop_w as u32,
-            crop_h as u32,
-            &crop,
-        )
-        .unwrap();
-        let words = |text: &str, within: [f32; 4]| {
-            let [x, y, _, h] = drawn_words(&rt, text, within);
-            let end = ink_end(&pixels, stride, SCALE, drawn_words(&rt, text, within));
-            [x, y, end - x, h]
-        };
-        let side = rect_of(&rt, "mc-sim-side").unwrap();
-        let list = rect_of(&rt, "mc-sim-list").unwrap();
-        let row = rect_of(&rt, "mc-sim-row-1").unwrap();
-        let score_bar = rt
-            .elements()
-            .into_iter()
-            .find(|e: &ElementInfo| {
-                !e.exiting
-                    && (e.rect[2] - 40.).abs() < 0.1
-                    && (e.rect[3] - 4.).abs() < 0.1
-                    && inside(e.rect, row)
-            })
-            .map(|e| e.rect)
-            .expect("row 1's importance bar");
-        // The headline's first line: its box, one line of its type high.
-        let head = {
-            let [x, y, w, h] = rect_of(&rt, "mc-sim-band-head").expect("the headline");
-            [x, y, w, h.min(15. * crate::ui::scale::LINE_HEIGHT)]
-        };
-        let head_end = ink_end(&pixels, stride, SCALE, head);
-        let mut boxes = vec![
-            frame_box("side", side, body, false),
-            frame_box("list", list, body, false),
-            frame_box("seen-by", words("Seen by", side), body, true),
-            frame_box(
-                "who",
-                outer(rect_of(&rt, "mc-sim-who").unwrap()),
-                body,
-                false,
-            ),
-            frame_box("limit", words("Limit", side), body, true),
-            frame_box(
-                "field",
-                outer(rect_of(&rt, "mc-sim-limit-box").unwrap()),
-                body,
-                false,
-            ),
-            frame_box("setting", words("Setting", side), body, true),
-            frame_box(
-                "band-head",
-                [head[0], head[1], head_end - head[0], head[3]],
-                body,
-                true,
-            ),
-            frame_box("bar", rect_of(&rt, "mc-sim-pool").unwrap(), body, false),
-        ];
-        for (id, part, tokens) in [
-            ("about-you", "About you", "2,140"),
-            ("workspace", "Workspace", "610"),
-            ("this-project", "This project", "5,230"),
-            ("unused", "Unused", "20"),
-        ] {
-            boxes.push(frame_box(
-                &format!("legend-{id}"),
-                words(part, side),
-                body,
-                true,
-            ));
-            boxes.push(frame_box(
-                &format!("legend-{id}-tokens"),
-                words(tokens, side),
-                body,
-                true,
-            ));
-        }
-        boxes.extend([
-            frame_box("heading", words("In its context", list), body, true),
-            frame_box("heading-count", words("31", list), body, true),
-            frame_box(
-                "row-1",
-                [row[0], row[1] - 1., row[2], row[3] + 1.],
-                body,
-                false,
-            ),
-            frame_box("row-1-place", words("1", row), body, true),
-            frame_box("row-1-score-bar", score_bar, body, false),
-            frame_box("row-1-tokens", words("43 tokens", row), body, true),
-        ]);
-        let frame = serde_json::json!({
-            "board": "simulator", "state": window.to_string(), "width": width,
-            "height": height, "scale": SCALE, "boxes": boxes,
-        });
-        std::fs::write(
-            folder.join(format!("{window}.json")),
-            serde_json::to_vec_pretty(&frame).unwrap(),
-        )
-        .unwrap();
-    }
 }

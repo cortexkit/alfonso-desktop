@@ -23,7 +23,7 @@ use alfonso_core::wire::connect::Client;
 use alfonso_core::wire::login::{AccountId, Provider, ProviderMode};
 use rune::{Cursor, El, KeyEvent, Mods, TextEdit, Tx, col, row, text};
 
-use super::{State, actions, create, note, personal, session};
+use super::{State, actions, away, create, note, personal, session};
 use crate::dialog::one_holder::Held;
 use crate::dialog::{Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::icons::CHEVRON_LEFT;
@@ -46,7 +46,7 @@ pub(super) const CANCEL: &str = "sign-ins-add-cancel";
 pub(super) const BACK: &str = "sign-ins-add-back";
 
 /// How wide the dialog stands, in points.
-const WIDTH: f32 = 560.;
+pub(super) const WIDTH: f32 = 560.;
 
 /// What the window's dialog keeps of the flow: the page it opened over,
 /// which it closes with when the window shows another.
@@ -337,11 +337,11 @@ fn may_continue(s: &App, picker: &Picker) -> bool {
             })
         }
         Some(Pick::Provider(_)) if selected(s, picker).is_some_and(key_fields::several_values) => {
-            s.panes.sign_ins.vault.panel().is_none()
+            !s.panes.sign_ins.vault.sign_in_open()
                 && selected(s, picker).is_some_and(key_fields::fillable)
         }
         Some(Pick::Provider(_)) => {
-            s.panes.sign_ins.vault.panel().is_none()
+            !s.panes.sign_ins.vault.sign_in_open()
                 && selected(s, picker).is_some_and(|entry| {
                     let account = match entry.account_id {
                         AccountId::None => true,
@@ -380,7 +380,21 @@ pub(super) fn open_github(s: &mut App, tx: &mut Tx) {
 
 /// Opens the dialog as Add does, over any page, with the catalog's entry
 /// `id` picked and in sight; with none, on the whole list.
+///
+/// A sign-in that failed gives way to the new one: it is the page's own Add
+/// that shows it again.
 pub(crate) fn at(s: &mut App, id: Option<&str>, tx: &mut Tx) {
+    let open = s.window_holds(&Held::AddSignIn, s.windows.id_of(tx.window_key()))
+        || s.holder_of(&Held::AddSignIn, s.windows.id_of(tx.window_key()))
+            .is_some();
+    if !open
+        && !tx.key_repeat()
+        && !s.windows.get(tx.window_key()).gate.looks_only()
+        && add_panel(&s.panes.sign_ins.vault).is_some_and(Panel::ended)
+    {
+        s.panes.sign_ins.vault.let_go_of_failure();
+        s.panes.sign_ins.add = None;
+    }
     open_with(s, tx, |s| {
         id.and_then(|id| entry(s, id))
             .map(|entry| Picker {
@@ -401,12 +415,7 @@ fn open_with(s: &mut App, tx: &mut Tx, fresh: impl FnOnce(&App) -> Picker) {
         return;
     }
     // A row's or an install card's sign-in holds the vault's one sign-in.
-    if s.panes
-        .sign_ins
-        .vault
-        .panel()
-        .is_some_and(|panel| !is_add(panel))
-    {
+    if add_panel(&s.panes.sign_ins.vault).is_none() && away::lead(s, super::list::ADD_KEY, tx) {
         return;
     }
     if !in_flow(&s.panes.sign_ins) {
@@ -581,9 +590,15 @@ pub(super) fn primary_button(
 }
 
 /// Cancel, or Close after a sign-in failed, on Add's own steps and list:
-/// ends the whole flow, as the head's close button and Escape do.
+/// ends the whole flow, its sign-in with it.
 fn cancel_button(s: &App, label: &str) -> FootAction {
-    cancel_with(s, CANCEL, label, crate::dialog::close)
+    cancel_with(s, CANCEL, label, cancel)
+}
+
+fn cancel(s: &mut App, tx: &mut Tx) {
+    if end_sign_in(s, tx) {
+        crate::dialog::close(s, tx);
+    }
 }
 
 /// Cancel, or Close after a sign-in failed, keyed `key`, doing `press`.
@@ -755,11 +770,21 @@ pub(crate) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/// A press that closes the dialog (Cancel, the close button, Escape, a
-/// press outside it): ends the flow, cancelling its sign-in through the
-/// window's gate. Returns whether the dialog may close: a sign-in the
-/// window may not cancel now keeps it open, with any typed key cleared.
+/// A press that closes the dialog (the close button, Escape, a press outside
+/// it). A sign-in in the browser goes on without the dialog; anything else
+/// ends here, as Cancel ends it. Returns whether the dialog may close.
 pub(crate) fn closing(s: &mut App, tx: &mut Tx) -> bool {
+    if !add_panel(&s.panes.sign_ins.vault).is_some_and(Panel::in_browser) && !end_sign_in(s, tx) {
+        return false;
+    }
+    left(s);
+    true
+}
+
+/// Cancels the flow's sign-in, if it has one, through the window's gate.
+/// False, and it stays with any typed key cleared, when the window may not
+/// cancel it now.
+fn end_sign_in(s: &mut App, tx: &mut Tx) -> bool {
     if add_panel(&s.panes.sign_ins.vault).is_some() {
         let press = if tx.key_repeat() {
             alfonso_core::gate::Press::Refused
@@ -770,11 +795,8 @@ pub(crate) fn closing(s: &mut App, tx: &mut Tx) -> bool {
             state.secret.clear();
             state.vault.close(Close::Panel, input)
         });
-        if add_panel(&s.panes.sign_ins.vault).is_some() {
-            return false;
-        }
+        return add_panel(&s.panes.sign_ins.vault).is_none();
     }
-    left(s);
     true
 }
 
@@ -784,15 +806,18 @@ pub(crate) fn closing(s: &mut App, tx: &mut Tx) -> bool {
 pub(crate) fn left(s: &mut App) {
     let state = &mut *s.panes.sign_ins;
     state.secret.clear();
-    state.add = None;
     state.program = None;
     setup::drop_setup(state);
-    // A sign-in made with the person's own app belongs to the dialog that
-    // set it up. Once that dialog is gone it is let go of without a cancel
-    // (the vault's session runs out by itself), so no later dialog shows
-    // or acts on it.
-    if let Some(opening) = add_panel(&state.vault).and_then(Panel::opening) {
-        state.vault.invalidate_personal_opening(opening);
+    // The list stays with a sign-in in the browser, so Add shows its step as
+    // it was. Before that a sign-in made with the person's own app belongs to
+    // the dialog that set it up: it is let go of without a cancel (the vault's
+    // session runs out by itself), so no later dialog shows or acts on it.
+    let panel = add_panel(&state.vault);
+    if !panel.is_some_and(Panel::in_browser) {
+        state.add = None;
+        if let Some(opening) = panel.and_then(Panel::opening) {
+            state.vault.invalidate_personal_opening(opening);
+        }
     }
     if let Some(form) = state.create.take() {
         state.vault.drop_creation_of(form.owner());

@@ -75,11 +75,8 @@ pub(super) fn unseen(s: &mut App) {
     crate::reader_scene(s, "art_scene_document");
     let key = panes::artifacts::place_key(s, crate::state::SCENE);
     let listing = s.data.artifacts.by_agent.get_mut(&key).unwrap();
-    let summary = listing
-        .rows
-        .iter_mut()
-        .find(|row| row.id == REVIEW)
-        .unwrap()
+    let row = listing.rows.iter_mut().find(|row| row.id == REVIEW);
+    let summary = std::sync::Arc::make_mut(row.unwrap())
         .review
         .as_mut()
         .unwrap();
@@ -155,6 +152,7 @@ pub(super) fn long(s: &mut App) {
         .iter_mut()
         .find(|row| row.id == REVIEW)
         .unwrap();
+    let row = std::sync::Arc::make_mut(row);
     row.title = LONG.repeat(2);
     row.review.as_mut().unwrap().title = row.title.clone();
     let mut note = picked(s);
@@ -303,7 +301,7 @@ fn focus_reading(s: &mut App, row: &str, title: &str) {
         .rows
         .iter()
         .find(|listed| listed.id == row)
-        .and_then(alfonso_core::artifacts_list::reading)
+        .and_then(|row| alfonso_core::artifacts_list::reading(row))
         .expect("the reader shows the row");
     let listed = panes::document::listed::Listed {
         pane,

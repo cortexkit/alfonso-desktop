@@ -82,6 +82,9 @@ pub const CHECK_STATUS: &str = "Check status";
 
 /// What a computer whose Fonsos and Projects can't prepare reviews says.
 pub const UNSUPPORTED: &str = "Update CortexKit on this computer to review packages.";
+/// What the dialog says when the review holds something this Alfonso can't
+/// show, so the person could approve what they never saw.
+pub const APP_TOO_OLD: &str = "Update Alfonso to review this.";
 /// What the dialog says when a module the packages need couldn't take part.
 pub const SERVICE_UNAVAILABLE: &str = "A required service isn\u{2019}t available.";
 /// What the dialog says when the request for a review got no answer.
@@ -169,7 +172,7 @@ pub fn approval_changed_aside(computer: &str) -> String {
 }
 
 pub fn approval_sent(computer: &str) -> String {
-    format!("Waiting for confirmation on {computer}…")
+    format!("Waiting for you to verify it\u{2019}s you on {computer}…")
 }
 
 pub fn approval_applying(computer: &str) -> String {
@@ -219,7 +222,7 @@ pub fn approval_local_only(computer: &str) -> String {
 pub fn approval_refused(code: &Code, computer: &str) -> String {
     match code {
         Code::CallerForbidden { .. } => "You can’t approve this version here.".into(),
-        Code::OperatorDeclined => format!("Approval wasn’t confirmed on {computer}."),
+        Code::OperatorDeclined => format!("Verifying it’s you didn’t complete on {computer}."),
         Code::OperatorPresenceUnavailable
         | Code::OperatorPresenceBlocked
         | Code::OperatorTimedOut => {
@@ -228,7 +231,7 @@ pub fn approval_refused(code: &Code, computer: &str) -> String {
             } else {
                 computer
             };
-            format!("{subject} couldn’t show the confirmation.")
+            format!("{subject} couldn’t ask you to verify it’s you.")
         }
         Code::RequestKeyConflict => CONFLICT.into(),
         Code::ReviewExpired
@@ -238,7 +241,8 @@ pub fn approval_refused(code: &Code, computer: &str) -> String {
         | Code::SourceUnknown
         | Code::SourceMismatch
         | Code::NotInReview
-        | Code::ConsumerUnavailable => refused_because(code).unwrap_or_default().into(),
+        | Code::ConsumerUnavailable
+        | Code::AppTooOld => refused_because(code).unwrap_or_default().into(),
         _ => "This version couldn’t be approved.".into(),
     }
 }
@@ -344,6 +348,7 @@ pub fn refused_because(code: &Code) -> Option<&'static str> {
         Code::ConsumerUnavailable => SERVICE_UNAVAILABLE,
         Code::ReviewBoundToProposal => super::PROPOSAL,
         Code::UnknownMethod => UNSUPPORTED,
+        Code::AppTooOld => APP_TOO_OLD,
         Code::ReviewApplying
         | Code::RequestKeyConflict
         | Code::ApprovalNotNeeded
@@ -355,15 +360,6 @@ pub fn refused_because(code: &Code) -> Option<&'static str> {
         | Code::InvalidParams
         | Code::Unrecognized(_) => return None,
     })
-}
-
-/// `words` as one phrase, with "and" before the last of them.
-pub(super) fn and_list(words: &[String]) -> String {
-    match words.split_last() {
-        None => String::new(),
-        Some((one, [])) => one.clone(),
-        Some((one, rest)) => format!("{} and {one}", rest.join(", ")),
-    }
 }
 
 /// The most packages named under [`super::NOT_CHECKED`]; the rest are

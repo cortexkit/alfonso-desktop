@@ -2,7 +2,6 @@
 //! computer the Fonso left, which then knows no such review; the app asks
 //! where the Fonso lives now before it says that the review is gone.
 
-use alfonso_core::wire::review_moves::ELSEWHERE;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::remote_panes::{fed, group, lists_artifacts};
@@ -33,7 +32,7 @@ fn asked_for_review(recorder: &Recorder) -> usize {
         .count()
 }
 
-type Questions = UnboundedReceiver<Vec<(String, String)>>;
+pub(super) type Questions = UnboundedReceiver<Vec<(String, String)>>;
 
 /// A window on the review that Workshop lists and no longer has. Shed has it
 /// when `on_shed` says so.
@@ -78,7 +77,7 @@ fn window(on_shed: bool) -> (Paired, Arc<Recorder>, Arc<Recorder>, Questions) {
 
 /// Answers every question where a Fonso lives until `ready`: the focused one
 /// at the box `at`, or with no answer at all.
-fn answer_until(
+pub(super) fn answer_until(
     w: &mut Paired,
     questions: &mut Questions,
     at: Option<(&'static str, &'static str)>,
@@ -145,6 +144,9 @@ fn a_review_is_not_called_gone_while_nobody_knows_where_its_fonso_lives() {
     answer_until(&mut w, &mut questions, None, "why it isn't shown", |rt| {
         failed(rt).is_some()
     });
-    assert_eq!(failed(&w.rt), Some(ELSEWHERE));
+    assert_eq!(
+        failed(&w.rt),
+        Some("This review may be on another computer now. It can’t be read right now.")
+    );
     assert_eq!(asked_for_review(&shed), 0);
 }

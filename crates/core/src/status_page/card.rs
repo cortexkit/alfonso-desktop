@@ -9,7 +9,11 @@ use crate::status_page::supervisor_reads::{ModuleResources, SpawnSnapshot};
 use crate::wire::health::reported_command;
 
 /// The last line of a hover card: how to reach the module's details.
-pub const CARD_HINT: &str = "Click or press Return for details and its log";
+pub const CARD_HINT: &str = if cfg!(target_os = "macos") {
+    "Click or press Return for details and its log"
+} else {
+    "Click or press Enter for details and its log"
+};
 
 /// The words beside a healthy module's health word on its hover card.
 pub const RUNNING_NORMALLY: &str = "Running normally";

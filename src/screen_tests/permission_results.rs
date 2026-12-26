@@ -32,7 +32,7 @@ const STATES: [(&str, &str); 9] = [
     ("revoke", "Revoke on Studio"),
     (
         "remaining",
-        "Portable \u{b7} 75bc40e3. Access was already removed on Studio.",
+        "Portable. Access was already removed on Studio.",
     ),
     ("here", "Access was removed on Studio only."),
     ("detail", "Answered at 14:30"),
@@ -117,7 +117,11 @@ fn offers_review(rt: &Runtime<App>) -> bool {
         !e.exiting
             && e.path.starts_with(&within)
             && e.role == "button"
-            && e.label.as_deref() == Some("Revoke\u{2026}")
+            && e.label.as_deref().is_some_and(|label| {
+                // The control that unfolds the computers starts with how a
+                // removal stands.
+                label.starts_with("Revoke ") && !label.starts_with("Revoke pending")
+            })
     })
 }
 
@@ -157,9 +161,9 @@ fn each_scene_shows_the_lists_words_and_none_that_no_field_gives() {
                 "Scope: Post comments on issues and pull requests.",
                 "On this computer",
                 "On all computers",
-                "Studio \u{b7} f358a05c. Portable keeps this permission.",
-                "Studio \u{b7} f358a05c and Portable \u{b7} 75bc40e3.",
-                "Confirm on this computer",
+                "Studio. Portable keeps this permission.",
+                "Studio and Portable.",
+                "Verify it\u{2019}s you",
                 "Cancel",
                 "2 computers",
             ],
@@ -185,7 +189,7 @@ fn each_scene_shows_the_lists_words_and_none_that_no_field_gives() {
             "waiting" => &["No confirmation yet", "Applied", "Answered at 14:32"],
             "refused" => &["1 of 2 computers confirmed", "Applied", "Answered at 14:30"],
             "pending" => &["Revoke pending", "Removed", "Answered at 14:32"],
-            "complete" => &["Removed", "75bc40e3"],
+            "complete" => &["Removed", "Portable"],
             _ => unreachable!(),
         };
         for words in expected {

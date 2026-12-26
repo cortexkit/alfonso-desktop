@@ -443,7 +443,11 @@ fn rule_row(
             } else {
                 Tone::Room
             };
-            let ink = if balance.reached { p.warn } else { p.ink_2 };
+            let ink = if balance.reached {
+                p.page_warning
+            } else {
+                p.ink_2
+            };
             let face = col()
                 .w(lay.amount)
                 .gap(S8)
@@ -473,7 +477,7 @@ fn rule_row(
                 .w(lay.amount)
                 .justify_end()
                 .a11y_hidden()
-                .child(styled("\u{2014}", BODY, p.ink_4)),
+                .child(styled("\u{2014}", BODY, p.faint_words())),
         ),
         None => None,
     };
@@ -537,6 +541,6 @@ fn slot(s: &App, window: WindowId, pane: u64, shown: &Shown, data: &Row) -> El {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budget_media_tests.rs"]
 pub(crate) mod tests;

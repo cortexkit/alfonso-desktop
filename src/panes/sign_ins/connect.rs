@@ -26,12 +26,12 @@ mod tests;
 use alfonso_core::connect::DescribeRead;
 use alfonso_core::connect::{self, Describe, End, Need, Titles};
 use alfonso_core::panes::catalog::review::after_install::needs as permissions_after;
-use alfonso_core::sign_ins::state::{ConnectMethod, Owner, PanelPhase};
+use alfonso_core::sign_ins::state::{ConnectMethod, Owner, Panel, PanelPhase};
 use alfonso_core::wire::connect::Field;
 use alfonso_core::wire::login::server;
 use rune::Tx;
 
-use super::{actions, route};
+use super::{actions, away, route};
 use crate::dialog::Dialog;
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
@@ -40,7 +40,7 @@ pub(crate) use after_install::{section as after_install, waits as after_install_
 pub(crate) use draw::{Look, connected, hint_offered, noted_section, section, session_for};
 /// The key form and the voice-and-media step, which the form that adds a
 /// key an automation waits for draws too.
-pub(super) use draw::{Of, asks_about_account, key_form, media_step};
+pub(super) use draw::{Of, another_open, asks_about_account, key_form, media_step};
 #[cfg(test)]
 pub(crate) use draw::{elsewhere_section, pictured_section};
 
@@ -266,22 +266,23 @@ pub(crate) fn window_needs(s: &App, window: WindowId) -> Vec<Need> {
     }
 }
 
+/// The needs of the card `window`'s dialog shows, and of an installation's
+/// result under another dialog, which keeps what its rows stand for, so it
+/// says the same once that dialog closes.
+pub(super) fn needs_over(s: &App, window: WindowId) -> Vec<Need> {
+    let covered = s.windows.get(window).covered_dialogs.iter();
+    let covered = covered.flat_map(|(under, _)| match under {
+        Dialog::CatalogReview(opened) => permissions_after(&opened.dialog),
+        _ => Vec::new(),
+    });
+    window_needs(s, window).into_iter().chain(covered).collect()
+}
+
 /// Every need any open window's card shows, each once.
 pub(super) fn open_needs(s: &App) -> Vec<Need> {
     let mut needs: Vec<Need> = Vec::new();
     for window in s.windows.ids() {
-        // An installation's result under another dialog keeps what its rows
-        // stand for, so it says the same once that dialog closes.
-        let covered =
-            s.windows
-                .get(window)
-                .covered_dialogs
-                .iter()
-                .flat_map(|(under, _)| match under {
-                    Dialog::CatalogReview(opened) => permissions_after(&opened.dialog),
-                    _ => Vec::new(),
-                });
-        for need in window_needs(s, window).into_iter().chain(covered) {
+        for need in needs_over(s, window) {
             if !needs.contains(&need) {
                 needs.push(need);
             }
@@ -409,8 +410,20 @@ pub(crate) fn sign_in(s: &mut App, need: &Need, control: &str, tx: &mut Tx) {
 /// starts the browser sign-in for `need`, that server's exact address,
 /// under the service name `name`, as a card's row starts it, through the
 /// press `tx` handles on `control`. No card shows the need, so the Catalog
-/// checks before calling that the connection is still the one it drew.
+/// checks before calling that the connection is still the one it drew. While
+/// another sign-in is open, the press shows that one instead.
 pub(crate) fn sign_in_server(s: &mut App, need: &Need, name: &str, control: &str, tx: &mut Tx) {
+    // The second click of a double click finds this very sign-in begun.
+    let own = |panel: &Panel| panel.connect() == Some(need);
+    if s.panes
+        .sign_ins
+        .vault
+        .panel()
+        .is_none_or(|panel| !own(panel))
+        && away::lead(s, control, tx)
+    {
+        return;
+    }
     let need = need.clone();
     let name = connect::server_name(Some(name), need.resource.as_deref());
     actions::control(s, control, tx, move |state, input| {

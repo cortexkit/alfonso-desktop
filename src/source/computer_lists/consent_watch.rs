@@ -211,7 +211,10 @@ impl Window {
         }
     }
 
-    async fn assert_reopened(&self, cursor: Option<Value>, calls: usize) {
+    /// A second watch was opened, and no list was asked for beside it. It
+    /// starts anew, without the cursor of the first: a permission was pending
+    /// or the first one failed, and only a full read proves the cards again.
+    async fn assert_reopened(&self) {
         tokio::time::timeout(Duration::from_secs(4), async {
             loop {
                 let asked = self.link.asked();
@@ -219,8 +222,8 @@ impl Window {
                 if watches.len() >= 2 {
                     assert_eq!(watches.len(), 2);
                     assert!(watches.iter().all(|ask| ask.method == WATCH && !ask.write));
-                    assert_eq!(watches[1].params.get("cursor"), cursor.as_ref());
-                    assert_eq!(asked.iter().filter(|ask| !ask.watch).count(), calls);
+                    assert_eq!(watches[1].params.get("cursor"), None);
+                    assert!(asked.iter().all(|ask| ask.watch));
                     assert!(
                         asked
                             .iter()
@@ -232,7 +235,7 @@ impl Window {
             }
         })
         .await
-        .expect("the watcher reopened with the last cursor");
+        .expect("the watcher opened again");
     }
 }
 
@@ -411,18 +414,17 @@ async fn skipped_and_unreadable_watch_items_retire_evidence_without_touching_dis
     let b = row(B);
     let trusted = changed(&skipped(A), 11);
     let no_identity = changed(r#"{"state":"answered"}"#, 12);
-    for (event, retire_a, retire_b, cursor) in [
-        (trusted.as_str(), true, false, 11),
-        (&no_identity, true, true, 12),
-        ("{", true, true, 10),
-        (r#"{"type":7,"cursor":13}"#, true, true, 10),
+    for (event, retire_a, retire_b) in [
+        (trusted.as_str(), true, false),
+        (&no_identity, true, true),
+        ("{", true, true),
+        (r#"{"type":7,"cursor":13}"#, true, true),
         (
             r#"{"type":"changed","type":"future","cursor":13}"#,
             true,
             true,
-            10,
         ),
-        (r#"{"type":"future","cursor":13}"#, false, false, 10),
+        (r#"{"type":"future","cursor":13}"#, false, false),
     ] {
         let mut window = Window::new(|_| {});
         window.display(&[&a, &b]);
@@ -460,7 +462,7 @@ async fn skipped_and_unreadable_watch_items_retire_evidence_without_touching_dis
         assert_eq!(observed.contains(B), !retire_b);
         window.end();
         window.take(1).await;
-        window.assert_reopened(Some(json!(cursor)), 0).await;
+        window.assert_reopened().await;
         assert_eq!(window.shown(), before);
     }
 }
@@ -492,7 +494,7 @@ async fn watch_end_and_refusals_retire_early_but_only_fail_the_display_when_repo
         let out = window.start();
         window.end();
         window.take(if error.is_some() { 2 } else { 1 }).await;
-        window.assert_reopened(Some(json!(21)), 0).await;
+        window.assert_reopened().await;
         assert!(old_opening != window.data.approvals.grant_visit_marker(Some(COMPUTER), A));
         assert!(window.opening(A).is_none());
         assert!(window.settle(out, &[&a]).is_empty());
@@ -506,7 +508,7 @@ async fn watch_end_and_refusals_retire_early_but_only_fail_the_display_when_repo
     window.display(&[&a]);
     let marker = window.data.approvals.grant_visit_marker(Some(COMPUTER), A);
     window.take(2).await;
-    window.assert_reopened(None, 0).await;
+    window.assert_reopened().await;
     assert!(
         window
             .data

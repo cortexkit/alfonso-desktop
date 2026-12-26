@@ -179,6 +179,7 @@ impl Drawn {
         let path = &self.target.path;
         self.names == Shown::version(&s.data.module_names)
             && self.epoch == s.data.sign_ins_transport_epoch
+            && !s.data.module_names.relisting()
             && routing::order_rule(s, key, path) == OrderRule::Picker
             && routing::order_view(s, key, path).as_ref() == Some(&self.view)
             && s.data.settings.drafts.get(key) == self.draft.as_ref()
@@ -247,6 +248,7 @@ pub(super) fn open(s: &mut App, key: &DraftKey, path: &str, return_focus: String
         || window.menu.is_some()
         || !editable(s, which, key)
         || !on_page(s, which, key, path)
+        || s.data.module_names.relisting()
         || routing::order_rule(s, key, path) != OrderRule::Picker
         || !routing::order_view(s, key, path).is_some_and(|view| view.readable())
     {

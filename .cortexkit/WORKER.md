@@ -82,10 +82,11 @@ document for its area in `docs/`, never into these two.
   asks for it by name, once, at the end. The head runs the gate over several merged
   deliveries. A test that fails and looks unrelated: rerun that one test by name on
   the base commit, never the suite.
-- A change that touches a pane Rune keeps between frames says so in the report, because
-  its window tests need a run with `--release` as well: a debug build draws every kept
-  pane again to compare it, so a draw that does work besides drawing shows its fault only
-  in release.
+- A change that touches a pane Rune keeps between frames runs its window tests once more
+  with `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false`: with those checks on, Rune draws every
+  kept pane again to compare it, so a draw that does work besides drawing shows its fault
+  only without them. Never build with `--release` for that: it takes most of an hour. Name
+  the pane in the report.
 - A fix comes with a test that fails without it. You needn't prove that by undoing
   the fix; `script/red` does it where a brief asks for it by name.
 - A window test waits for the state it expects (for example, until both picked

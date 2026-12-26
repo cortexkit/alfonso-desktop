@@ -89,7 +89,7 @@ fn grant(held: &Permissions) -> Grant {
 
 /// The card of the first row `held` lists.
 fn card(held: &Permissions, removals: &Removals) -> Card {
-    let machines = Machines::of(held.inventory.as_ref().unwrap());
+    let machines = Machines::of(held.inventory.as_ref().unwrap(), &Default::default());
     match shared_row(held, removals, &machines, &grant(held), true) {
         Some(SharedRow::Card(card)) => *card,
         other => panic!("no card: {other:?}"),
@@ -284,7 +284,16 @@ fn a_failure_offers_no_review_on_either_scope() {
     assert_eq!(scopes(&held, &Removals::default(), &row, true), None);
     for scope in [RemovalScope::AllComputers, RemovalScope::ThisComputer] {
         assert!(
-            review_of(&held, &removals, &Model::sample(0), &row, scope, true).is_none(),
+            review_of(
+                &held,
+                &removals,
+                &Model::sample(0),
+                &Default::default(),
+                &row,
+                scope,
+                true
+            )
+            .is_none(),
             "{scope:?}"
         );
     }
@@ -502,6 +511,7 @@ fn the_other_rows_keep_their_own_controls_beside_a_failure() {
         alfonso: None,
         names: &names,
         computers: None,
+        called: &Default::default(),
         connections: Connections::default(),
         computer: None,
         zone: crate::clock::Zone::Utc,

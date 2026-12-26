@@ -435,7 +435,8 @@ fn plan(w: &mut Window, plan: serde_json::Value) {
 }
 
 /// However long the paths in a plan are, all of each shows above the
-/// answers, which stay in the window, and Approve signs the plan.
+/// answers, which stay in the window, and Approve signs the plan once its
+/// end was in sight.
 #[test]
 fn a_plan_of_files_shows_whole_with_both_answers_in_sight() {
     let mut w = window(CheckOutcome::Approved, true, None);
@@ -455,6 +456,7 @@ fn a_plan_of_files_shows_whole_with_both_answers_in_sight() {
             "{option}: {top} {height}"
         );
     }
+    crate::screen_tests::read_card(&mut w.rt);
     hit(&mut w.rt, &send::option_key(APPROVE), 0.);
     w.check();
     assert_eq!(params(&w.sent.borrow()[0])["choiceId"], "approve");

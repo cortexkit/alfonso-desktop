@@ -12,8 +12,6 @@
 
 use std::path::PathBuf;
 
-use alfonso_core::wire::transcript::cache;
-
 use super::chat::{
     Chat, Runner, back, box_words, drawn_text, identity, opened, prompt, queue_chat, settle_gate,
     sheet, shown, type_words, until_drawn, writes,
@@ -38,28 +36,35 @@ mod words;
 /// The id of the session [`opened`] shows, on Studio.
 const ROW: &str = "qs_a";
 
-/// Studio's session's chat shown in window 1, read, with a saved copy of it
-/// in the isolated cache.
+/// Studio's session's chat shown in window 1, read, with a copy of it on disk in
+/// the isolated cache.
 fn showing_chat() -> Chat {
-    let chat = opened(Runner::ModelRunner, Archive::ChatV1);
-    saved_copy(&chat.rig, &chat.chat);
+    let mut chat = opened(Runner::ModelRunner, Archive::ChatV1);
+    saved_copy(&mut chat.rig, &chat.chat);
     chat.a.take_captured();
     chat
 }
 
-/// Puts a saved copy of `chat` in the isolated cache, as an earlier save
-/// left it, and gives its path.
-fn saved_copy(rig: &Rig, chat: &QuickChatKey) -> PathBuf {
+/// Keeps a copy of `chat`, which is held, in the isolated cache, and gives its
+/// path.
+pub(super) fn saved_copy(rig: &mut Rig, chat: &QuickChatKey) -> PathBuf {
+    let folder = rig.interaction_cache().expect("an isolated cache");
+    let folder = folder.join("chats");
+    let listed = chat.listed();
+    rig.rt.update(move |s, _| {
+        s.data.keep_chat_lists_in(Some(&folder));
+        s.chat_screens.copies = Some(folder);
+        s.data.write_chat_copy(&listed);
+    });
     let path = copy_of(rig, chat);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "{}").unwrap();
+    assert!(path.exists(), "no copy was written");
     path
 }
 
-/// Where `chat`'s saved copy lies in the isolated cache.
-fn copy_of(rig: &Rig, chat: &QuickChatKey) -> PathBuf {
-    let folder = cache::quick_dir(rig.interaction_cache().expect("an isolated cache"));
-    folder.join(cache::quick_file_name(chat))
+/// Where `chat`'s copy lies in the isolated cache, once all that was given to the
+/// disk is done.
+pub(super) fn copy_of(rig: &Rig, chat: &QuickChatKey) -> PathBuf {
+    rig.rt.state.data.chat_copy(&chat.listed())
 }
 
 /// The next new delete goes out under `key`, as a recording names it.
@@ -165,19 +170,14 @@ fn back_on_the_page(rig: &Rig) {
 /// Nothing of `chat` is left in the app but the words windows still hold.
 #[track_caller]
 fn nothing_stored(rig: &mut Rig, chat: &QuickChatKey) {
-    rig.rt
-        .update(|s, _| crate::source::quick_sessions::chats::save(s));
-    assert!(!copy_of(rig, chat).exists(), "a saved copy came back");
-    let transcripts = &rig.host().chats.transcripts;
-    assert!(transcripts.is_retired(chat));
     if shown(rig).as_ref() != Some(chat) {
-        assert!(transcripts.of(chat).is_none(), "its messages are held");
-        let subject = crate::chat::subject::Subject::quick(chat);
-        assert!(
-            rig.rt.state.held_chat(subject.key()).is_none(),
-            "its rows are held"
-        );
+        let listed = chat.listed();
+        rig.until("its messages let go", |rig| {
+            rig.rt.state.data.held_chat_list(&listed).is_none()
+        });
     }
+    assert!(!rig.host().chats.sendable(chat));
+    assert!(!copy_of(rig, chat).exists(), "a copy came back");
     assert!(rig.host().engine().row(&row_key_of(A, ROW)).is_none());
 }
 
@@ -313,4 +313,42 @@ fn a_look_only_window_and_a_computer_not_ready_delete_nothing() {
         assert_eq!(deletes::standing(s, &shown), (Stage::Asking, None));
     });
     assert!(sent(&link).is_empty());
+}
+
+/// A window that only looks takes the copies away from the whole run: it neither
+/// writes one nor reads one.
+#[test]
+fn no_copy_is_written_while_a_window_only_looks() {
+    let Chat { mut rig, chat, .. } = showing_chat();
+    let path = copy_of(&rig, &chat);
+    std::fs::remove_file(&path).unwrap();
+    rig.rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    rig.settle();
+    assert!(!rig.rt.state.data.keeps_chat_copies());
+    rig.rt
+        .update(move |s, _| s.data.write_chat_copy(&chat.listed()));
+    rig.settle();
+    assert!(!path.exists());
+}
+
+/// Who leaves the account has no paired computers any more. What was read from them
+/// doesn't stay on this one, not even as the last thing a chat writes when it is
+/// left.
+#[test]
+fn the_copy_of_a_paired_computers_session_goes_when_the_account_is_left() {
+    use alfonso_fed::RuntimeState;
+
+    let Chat { mut rig, chat, .. } = showing_chat();
+    let path = copy_of(&rig, &chat);
+    rig.settle();
+    assert!(path.exists(), "it stays as long as the account does");
+    rig.rt.update(|s, _| {
+        let left = RuntimeState::NotJoined { reason: None };
+        s.panes.computers.account.record_state(left);
+    });
+    rig.settle();
+    rig.settle();
+    let listed = chat.listed();
+    rig.rt.update(move |s, _| s.data.write_chat_copy(&listed));
+    assert!(!copy_of(&rig, &chat).exists());
 }

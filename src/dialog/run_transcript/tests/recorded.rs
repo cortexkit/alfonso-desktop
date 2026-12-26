@@ -7,7 +7,6 @@
 //! step, chat and id added here are made up.
 
 use alfonso_core::wire::runs::Item;
-use alfonso_core::wire::transcript::Role;
 
 use super::*;
 use offer::Opening;
@@ -608,11 +607,10 @@ fn each_member_of_a_job_opens_by_its_own_references_alone() {
 
 #[test]
 fn the_recorded_start_may_be_the_prompt_while_any_other_anchor_must_be_a_reply() {
-    let mut prompt = message(5);
-    prompt.role = Role::User;
-    assert!(offer::opens_at(&prompt, Opening::Start));
-    assert!(!offer::opens_at(&prompt, Opening::Reply));
-    assert!(offer::opens_at(&message(5), Opening::Start));
+    use alfonso_chat::list::shared::Kind;
+    assert!(offer::opens_at(Kind::Person, Opening::Start));
+    assert!(!offer::opens_at(Kind::Person, Opening::Reply));
+    assert!(offer::opens_at(Kind::Say, Opening::Start));
 }
 
 // The reader of a recorded run as a window shows it.
@@ -666,24 +664,12 @@ fn change_to(rt: &mut Runtime<App>, body: Vec<u8>) {
 /// standing for `first` written by `role` and `second` the model's reply.
 fn hold_chat(rt: &mut Runtime<App>, key: Key, (first, role): (&str, &str), second: &str) {
     let mut held = page(1, 60, false);
-    held.messages[4] = serde_json::from_value(json!({
+    held["messages"][4] = json!({
         "messageId": first, "ordinal": 5, "role": role,
         "parts": [{"type": "text", "text": words(5)}],
-    }))
-    .expect("the run's first message");
-    held.messages[5].message_id = second.to_owned();
-    rt.update(move |s, _| {
-        s.data.update_transcript(&key, |chat| {
-            chat.apply_test(&key, Update::Readable(Readable::Ready));
-            chat.apply_test(&key, Update::Page(held));
-            // A message the person wrote is shown once the app has read
-            // whether it also has a record of what prompted it.
-            let now = std::time::Instant::now();
-            if let Some(asked) = chat.begin_wakes(&key, now) {
-                chat.apply_wakes(&key, &asked, Ok(Default::default()), now);
-            }
-        });
     });
+    held["messages"][5]["messageId"] = json!(second);
+    hold(rt, &key, &held);
     for _ in 0..60 {
         rt.frame(1. / 60.);
         if !matches!(

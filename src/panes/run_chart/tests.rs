@@ -1,6 +1,7 @@
 use rune::{Key, KeyEvent, Mods, Runtime, WheelEvent};
 
 use super::*;
+use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{click, press_return, rect_of, settle, top_of, window_of};
 
 mod side;
@@ -31,8 +32,8 @@ fn open_on(graph: &Graph, size: (f32, f32)) -> (Runtime<App>, u64) {
 fn notice(rt: &mut Runtime<App>, graph: Graph) {
     rt.update(|s, _| {
         s.data
-            .run_chart
-            .as_mut()
+            .run_charts
+            .first_mut()
             .expect("run dialog opened")
             .notice(graph)
     });
@@ -65,7 +66,7 @@ fn held(rt: &Runtime<App>) -> &Opened {
 }
 
 fn picked(rt: &Runtime<App>) -> &str {
-    &runs(&rt.state)
+    &runs(&rt.state, held(rt))
         .unwrap()
         .picked_step()
         .expect("a picked step")
@@ -99,7 +100,7 @@ fn return_opens_the_campaign_on_its_first_step_and_escape_returns_focus_to_work(
     assert!(focused(&rt, &crate::holder::pane_key(pane)));
     rt.update(|_, tx| tx.blur());
     settle(&mut rt, 1);
-    let row = rect_of(&rt, &format!("work-{pane}-0")).unwrap();
+    let row = rect_of(&rt, &crate::panes::work::row_key_at(&rt.state, pane, 0)).unwrap();
     click(&mut rt, row);
     assert!(focused(&rt, map::CHART));
     let close = rect_of(&rt, crate::dialog::CLOSE_BUTTON).unwrap();
@@ -328,8 +329,9 @@ fn only_the_picked_session_is_read_and_a_sessionless_step_shows_its_facts() {
         let subject = held(&rt).session(&rt.state).unwrap().0;
         assert_eq!(
             rt.state
-                .chats
-                .keys()
+                .shown_chats(crate::state::FIRST)
+                .iter()
+                .map(|(subject, _)| subject.key())
                 .filter(|key| key.starts_with("chart-step:"))
                 .collect::<Vec<_>>(),
             [&subject.key().to_owned()]
@@ -362,8 +364,8 @@ fn a_watch_change_redraws_without_resetting_pick_or_view_and_closing_cancels_the
     });
     rt.update(|s, _| {
         s.data
-            .run_chart
-            .as_mut()
+            .run_charts
+            .first_mut()
             .unwrap()
             .hold_test_subscription(follow)
     });
@@ -379,7 +381,7 @@ fn a_watch_change_redraws_without_resetting_pick_or_view_and_closing_cancels_the
     assert_eq!(view(&rt), held_view);
     assert!(top_of(&rt, "Changed by the run's watch").is_some());
     press(&mut rt, Key::Escape);
-    assert!(rt.state.data.run_chart.is_none());
+    assert!(rt.state.data.run_charts.first().is_none());
     executor.block_on(async {
         let result = tokio::time::timeout(std::time::Duration::from_millis(200), ended).await;
         assert!(
@@ -418,42 +420,57 @@ fn at_a_thousand_by_seven_hundred_both_sides_fit_at_or_above_core_minimums() {
     assert!(rect_of(&rt, SIDE).unwrap()[2] >= rules::TRANSCRIPT_LEAST);
 }
 
-#[test]
-#[ignore = "manual chart frame measurement"]
-fn measure_a_hundred_steps_panning_the_chart() {
-    use std::time::Instant;
+/// Opens the chart of `graph`'s run in the window `which`, with `graph` as
+/// what its read answered.
+fn read_in(s: &mut App, which: impl Which, graph: &Graph) {
+    install(s, which, &graph.id, "agent", &graph.title);
+    let chart = opened(s, which).unwrap().chart.clone();
+    let read = s.data.run_charts.get_mut(&chart).unwrap();
+    read.notice(graph.clone());
+}
 
-    let mut graph = scene::campaign();
-    graph.nodes.truncate(1);
-    for index in 1..100 {
-        let mut step = graph.nodes[0].clone();
-        step.label = format!("Stage {index}: Review the routing switch");
-        step.parents = vec![graph.nodes[index - 1].id.clone()];
-        step.id = format!("synthetic-{index}");
-        graph.nodes.push(step);
-    }
-    let (mut rt, _) = open_on(&graph, LARGE);
-    let visible = rt
-        .elements()
-        .iter()
-        .filter(|el| {
-            el.key
-                .as_deref()
-                .is_some_and(|key| key.starts_with("step-"))
-        })
-        .count();
-    let [x, y, w, h] = chart(&rt);
-    let mut frames = Vec::new();
-    for index in 0..120 {
-        let delta = if index % 2 == 0 { -28. } else { 28. };
-        rt.wheel_event(WheelEvent::new(0., delta).at(x + w / 2., y + h / 2.));
-        let from = Instant::now();
-        rt.frame(0.);
-        frames.push(from.elapsed().as_secs_f64() * 1000.);
-    }
-    frames.sort_by(f64::total_cmp);
-    println!(
-        "100 steps, {visible} cards drawn initially; 120 changing headless frames: median {:.3} ms, p95 {:.3} ms, max {:.3} ms",
-        frames[60], frames[113], frames[119]
-    );
+/// Whether the chart a window shows names `graph`'s run and counts its steps.
+fn shows(rt: &Runtime<App>, graph: &Graph) -> bool {
+    top_of(rt, &rules::head_line(graph)).is_some()
+}
+
+#[test]
+fn what_another_window_opens_or_closes_leaves_a_windows_chart_as_it_is() {
+    let (first, second) = (scene::campaign(), scene::decode(GROUPED));
+    assert_ne!(rules::head_line(&first), rules::head_line(&second));
+    let (mut rt, b) = two_windows();
+    rt.update(|s, _| read_in(s, crate::state::FIRST, &first));
+    settle(&mut rt, 2);
+    assert!(shows(&rt, &first));
+
+    // Any other dialog, opened and closed.
+    in_window(&mut rt, &b, |s, tx| {
+        crate::panes::commands::open(s, tx.window_key());
+    });
+    settle(&mut rt, 2);
+    assert!(shows(&rt, &first), "the list of commands opened elsewhere");
+    in_window(&mut rt, &b, |s, tx| s.close_dialog(tx.window_key()));
+    settle(&mut rt, 2);
+    assert!(shows(&rt, &first), "it closed");
+
+    // The chart of another run, and a pick in it.
+    in_window(&mut rt, &b, |s, tx| {
+        read_in(s, tx.window_key(), &second);
+        map::pick(s, &second.nodes[0].id, tx);
+    });
+    settle(&mut rt, 2);
+    assert!(shows(&rt, &first) && !shows(&rt, &second));
+    assert!(runs(&rt.state, held(&rt)).unwrap().step.is_none());
+    let other = rt.with_window(&b, |window| {
+        settle(window, 2);
+        shows(window, &second) && !shows(window, &first)
+    });
+    assert_eq!(other, Some(true));
+
+    // Closing that window ends its own read alone.
+    assert_eq!(rt.state.data.run_charts.openings().count(), 2);
+    assert!(rt.request_close_window(&b));
+    assert_eq!(rt.state.data.run_charts.openings().count(), 1);
+    settle(&mut rt, 2);
+    assert!(shows(&rt, &first));
 }

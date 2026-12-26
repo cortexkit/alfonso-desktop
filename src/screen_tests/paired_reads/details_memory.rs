@@ -82,6 +82,13 @@ fn a_details_dialog_reads_the_chat_meta_of_an_alfonso_no_group_shows() {
     w.until("the meta row of the dialog's Fonso read", |_| {
         asked_meta(&here, &session)
     });
+    w.rt.update(|s, tx| {
+        crate::dialog::details::show_page(
+            s,
+            alfonso_core::panes::details_dialog::window::Part::Memory,
+            tx,
+        );
+    });
     w.until("the Memory row naming the built-in pack", |rt| {
         drawn(rt, "Built-in memory")
     });

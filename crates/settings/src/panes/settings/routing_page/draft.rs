@@ -265,6 +265,10 @@ pub struct PageDraft {
     serial: u64,
     link: LinkId,
     eligible: bool,
+    /// Whether a page that was read stands although `eligible` is false,
+    /// because it isn't known yet whether routing serves it on the next
+    /// connection.
+    unsettled: bool,
     /// How many windows show the page.
     windows: usize,
     /// The last good reply.
@@ -308,8 +312,9 @@ impl PageDraft {
 
     /// Whether the page stands in place of the module's list of settings:
     /// while routing serves it, and as long as its draft holds a change.
+    /// A page that was read also stands while the connection is gone.
     pub fn stands(&self) -> bool {
-        self.eligible || self.holds_change()
+        self.eligible || self.unsettled || self.holds_change()
     }
 
     /// Whether the draft holds a change: from the first press it accepts
@@ -344,9 +349,20 @@ impl PageDraft {
         }
     }
 
-    /// Whether the page takes `change` from the person now.
+    /// [`Self::off`] as the controls are drawn. While the connection is gone
+    /// for a moment they look as they did, and a press on one does nothing.
+    /// A page that holds a change says that it can't be taken now.
+    pub fn drawn_off(&self) -> Option<Off> {
+        self.off().filter(|off| {
+            let away = self.unsettled && !self.holds_change();
+            !(away && *off == Off::NotEligible)
+        })
+    }
+
+    /// Whether the control that asks for `change` is drawn as one that takes
+    /// it now.
     pub fn takes(&self, change: &AskedChange) -> Result<(), Shut> {
-        self.asking(change).map(drop)
+        self.asking_unless(self.drawn_off(), change).map(drop)
     }
 
     /// The value last asked for on `control`, while it has no reply yet:
@@ -423,7 +439,11 @@ impl PageDraft {
 
     /// `change` as a press made now, if the page takes it.
     fn asking(&self, change: &AskedChange) -> Result<Ask, Shut> {
-        let page = match (self.off(), &self.page) {
+        self.asking_unless(self.off(), change)
+    }
+
+    fn asking_unless(&self, off: Option<Off>, change: &AskedChange) -> Result<Ask, Shut> {
+        let page = match (off, &self.page) {
             (Some(off), _) => return Err(Shut::Off(off)),
             (None, None) => return Err(Shut::Off(Off::Reading)),
             (None, Some(page)) => page,
@@ -933,6 +953,19 @@ impl PageDraft {
     /// the queue belong to the old one and are dropped. A save under way
     /// goes on: it notices the new [`Self::link`] itself.
     pub fn link_changed(&mut self, eligible: bool) {
+        self.unsettled = false;
+        self.relink(eligible);
+    }
+
+    /// As [`Self::link_changed`], while it isn't known yet whether routing
+    /// serves the page on the next connection. A page that was read stays in
+    /// sight until [`Self::set_eligible`] says.
+    pub fn link_unsettled(&mut self) {
+        self.unsettled = self.page.is_some() && self.stands();
+        self.relink(false);
+    }
+
+    fn relink(&mut self, eligible: bool) {
         self.link.0 += 1;
         self.eligible = eligible;
         if self.saving {
@@ -954,9 +987,21 @@ impl PageDraft {
     /// Settings lists its module. While it doesn't, a draft that holds a
     /// change is kept, with what the person asked for since.
     pub fn set_eligible(&mut self, eligible: bool) -> bool {
+        let unsettled = std::mem::take(&mut self.unsettled);
         if self.eligible == eligible {
-            return false;
+            self.close_unless_wanted();
+            return unsettled;
         }
+        self.turn_eligible(eligible)
+    }
+
+    /// The connection is gone, and nothing can be asked before the next one.
+    pub fn out_of_reach(&mut self) -> bool {
+        self.unsettled = self.page.is_some() && self.stands();
+        self.eligible && self.turn_eligible(false)
+    }
+
+    fn turn_eligible(&mut self, eligible: bool) -> bool {
         self.eligible = eligible;
         if eligible {
             return true;

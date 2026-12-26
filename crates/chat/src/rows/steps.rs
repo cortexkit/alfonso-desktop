@@ -29,10 +29,9 @@ pub(super) mod tests;
 
 use std::sync::Arc;
 
-pub(super) use changes::rising;
 pub use changes::{Change, ChangeSet};
 pub use list::{Applied, Beside, Held, List};
-pub(super) use parts::{Gap, Laid, LaidThing, numbered};
+pub(crate) use parts::{Gap, Laid, LaidThing};
 pub use parts::{HandOff, Order, Part, Parts, Thing, Touched};
 pub use tally::Summary;
 pub(super) use tally::{Counted, Tally};
@@ -53,6 +52,8 @@ pub struct Row {
     pub stretch: Option<Arc<str>>,
     /// Whether to draw a sent message's status below its bubble.
     pub show_standing: bool,
+    /// As [`Part::stopped`].
+    pub stopped: bool,
 }
 
 /// What stands between a row and the one before it.

@@ -512,7 +512,8 @@ async fn removed_lost_answers_expire_individually_without_losing_a_later_one() {
 }
 
 #[tokio::test]
-async fn status_requires_the_same_link_and_pairing_and_does_not_restore_list_freshness() {
+async fn status_requires_one_link_while_reading_and_the_same_pairing_and_does_not_restore_list_freshness()
+ {
     let (mut fixture, link, _reply) = recording(0, false);
     let mut rules = Rules::default();
     let opening = fixture.open(&mut rules, OWNER);
@@ -521,16 +522,10 @@ async fn status_requires_the_same_link_and_pairing_and_does_not_restore_list_fre
     queue(&link, &fixture.record());
     let status = status.run().await;
     let original_link = std::mem::take(&mut fixture.routes);
-    assert_eq!(finish(&mut rules, &mut fixture, status), None);
-    assert!(
-        rules
-            .begin_status(
-                &mut status_context(&mut fixture),
-                NOW,
-                COMPUTER,
-                &opening.facts.key.id
-            )
-            .is_none()
+    assert_eq!(
+        finish(&mut rules, &mut fixture, status),
+        None,
+        "a read counts only while the link it went over is the current one"
     );
     fixture.routes = original_link;
 

@@ -35,6 +35,8 @@ pub(super) const SAVE: &str = "flow-key-save";
 pub(super) const NAME: &str = "flow-key-name";
 pub(super) const CONTINUE: &str = "flow-key-continue";
 pub(super) const RETRY: &str = "flow-key-retry";
+/// The line that says another sign-in is open.
+pub(super) const WAITS: &str = "flow-key-waits";
 /// The button that leaves the form: Cancel, or Close once nothing can follow.
 pub(super) const LEAVE: &str = "flow-key-leave";
 
@@ -101,6 +103,7 @@ pub(crate) fn row(s: &InWindow, pane: u64, asked: KeyNeeded, buttons: &mut Butto
     let Some(offer) = offer(s, s.id(), &asked) else {
         return line;
     };
+    let waits = vault.sign_in_open();
     let button = if vault.flow_key_may_open() {
         let drawn = buttons.bind(offer);
         let (revision, rect) = (drawn.revision, drawn.rect.clone());
@@ -119,7 +122,7 @@ pub(crate) fn row(s: &InWindow, pane: u64, asked: KeyNeeded, buttons: &mut Butto
         let button = add_button(s, pane, &asked, spoken, false, |_: &mut App, _: &mut Tx| {});
         rune::row().key("flow-key-waiting").child(button)
     };
-    rune::row()
+    let line = rune::row()
         .w_full()
         .min_w(0.)
         // The button is taller than the words of the lines above it.
@@ -127,7 +130,16 @@ pub(crate) fn row(s: &InWindow, pane: u64, asked: KeyNeeded, buttons: &mut Butto
         .center_y()
         .gap(S10)
         .child(line.grow(1.).shrink())
-        .child(button)
+        .child(button);
+    if !waits {
+        return line;
+    }
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S4)
+        .child(line)
+        .child(connect::another_open(s, WAITS.into()))
 }
 
 fn add_button(
@@ -228,6 +240,10 @@ fn key_step(s: &App, form: &FlowKey, open: &Open) -> El {
         }))
         .children(takes_key.then(|| key_field(s, form, open)))
         .children(words_below.map(|words| words.key("flow-key-words")))
+        .children(
+            ((naming || form.retry_label().is_some()) && s.panes.sign_ins.vault.sign_in_open())
+                .then(|| connect::another_open(s, WAITS.into())),
+        )
         .child(
             rune::row()
                 .key("flow-key-buttons")

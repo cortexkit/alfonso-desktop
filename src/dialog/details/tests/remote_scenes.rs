@@ -54,6 +54,17 @@ fn button(rt: &Runtime<App>, label: &str) -> Option<bool> {
         .map(|(_, enabled)| enabled)
 }
 
+/// What archiving does, which Archive… says as its help.
+fn archive_offer(rt: &Runtime<App>) -> Option<String> {
+    let archive = super::element(rt, |e| e.key.as_deref() == Some(super::archive::ROW))?;
+    archive.help
+}
+
+/// Shows the folders of the open details.
+fn folders(rt: &mut Runtime<App>) {
+    super::turn_to(rt, super::Part::Folders);
+}
+
 /// Checks that each button in `expected` is drawn as able to act or not,
 /// or isn't drawn, as given.
 fn expect_buttons(rt: &Runtime<App>, what: &str, expected: &[(&str, Option<bool>)]) {
@@ -115,32 +126,19 @@ fn the_paired_scenes_are_registered_and_the_path_field_scenes_are_not() {
 #[test]
 fn at_rest_every_change_can_act_and_the_start_cant_be_removed() {
     for size in SIZES {
-        let rt = scene("remote-actions", size);
+        let mut rt = scene("remote-actions", size);
         let what = format!("remote-actions at {size:?}");
         assert!(
             super::element(&rt, |e| e.key.as_deref() == Some("details-elsewhere-note")).is_none(),
             "{what}: redundant ready banner"
         );
         assert!(
-            super::element(&rt, |e| e
-                .text
-                .as_deref()
-                .is_some_and(|t| t.contains("lives on Studio")))
-            .is_some(),
-            "{what}: subtitle must name the holder"
+            super::element(&rt, |e| e.text.as_deref().is_some_and(|t| t == "on Studio")).is_some(),
+            "{what}: the column must name the holder"
         );
-        assert!(
-            text(
-                &rt,
-                "It stops and is saved to a file on Studio. You can bring it back."
-            ),
-            "{what}"
-        );
-        assert!(
-            !text(
-                &rt,
-                "It stops and is saved to one file. You can bring it back."
-            ),
+        assert_eq!(
+            archive_offer(&rt).as_deref(),
+            Some("It stops and is saved to a file on Studio. You can bring it back."),
             "{what}"
         );
         expect_buttons(
@@ -149,11 +147,18 @@ fn at_rest_every_change_can_act_and_the_start_cant_be_removed() {
             &[
                 ("Set up approvals…", None),
                 ("Move…", Some(true)),
+                ("Archive Alba", Some(true)),
+                ("Retire Alba", Some(true)),
+            ],
+        );
+        folders(&mut rt);
+        expect_buttons(
+            &rt,
+            &what,
+            &[
                 ("Remove /home/ada/Atlas", None),
                 ("Remove /home/ada/Atlas-notes", Some(true)),
                 ("Add folder…", Some(true)),
-                ("Archive…", Some(true)),
-                ("Retire…", Some(true)),
             ],
         );
         no_path_field(&rt, &what);
@@ -163,25 +168,21 @@ fn at_rest_every_change_can_act_and_the_start_cant_be_removed() {
 #[test]
 fn the_archive_row_names_the_holder_only_for_an_alfonso_on_a_paired_computer() {
     let rt = scene("details-rest", SIZES[0]);
-    assert!(text(
-        &rt,
-        "It stops and is saved to one file. You can bring it back."
-    ));
-    assert!(!text(
-        &rt,
-        "It stops and is saved to a file on Studio. You can bring it back."
-    ));
+    assert_eq!(
+        archive_offer(&rt).as_deref(),
+        Some("It stops and is saved to one file. You can bring it back.")
+    );
     let rt = scene("remote-key", SIZES[0]);
-    assert!(text(
-        &rt,
-        "It stops and is saved to a file on Studio. You can bring it back."
-    ));
+    assert_eq!(
+        archive_offer(&rt).as_deref(),
+        Some("It stops and is saved to a file on Studio. You can bring it back.")
+    );
 }
 
 #[test]
 fn before_approvals_are_set_up_only_retire_and_the_setup_can_act() {
     for size in SIZES {
-        let rt = scene("remote-key", size);
+        let mut rt = scene("remote-key", size);
         let what = format!("remote-key at {size:?}");
         assert!(
             text(
@@ -196,10 +197,17 @@ fn before_approvals_are_set_up_only_retire_and_the_setup_can_act() {
             &[
                 ("Set up approvals…", Some(true)),
                 ("Move…", Some(false)),
+                ("Archive Alba", Some(false)),
+                ("Retire Alba", Some(true)),
+            ],
+        );
+        folders(&mut rt);
+        expect_buttons(
+            &rt,
+            &what,
+            &[
                 ("Remove /home/ada/Atlas-notes", Some(false)),
                 ("Add folder…", Some(false)),
-                ("Archive…", Some(false)),
-                ("Retire…", Some(true)),
             ],
         );
         no_path_field(&rt, &what);
@@ -215,7 +223,7 @@ fn the_move_offers_studios_other_computers_and_names_both() {
             "Office",
             "Laptop",
             "Can’t read its memory yet",
-            "Move Alba from Studio to Office. Confirm on this computer.",
+            "Move Alba from Studio to Office. This computer asks you to verify it\u{2019}s you.",
         ] {
             assert!(text(&rt, words), "{what}: {words:?}");
         }
@@ -241,7 +249,7 @@ fn the_archive_confirms_with_account_keys_and_a_password_holder_keeps_it_off() {
         let what = format!("remote-archive at {size:?}");
         for words in [
             "Its chat is open. Archiving closes it and saves its conversation.",
-            "The file will be saved on Studio, protected with your account’s backup keys. Confirm on this computer.",
+            "The file will be saved on Studio, protected with your account’s backup keys. This computer asks you to verify it\u{2019}s you.",
         ] {
             assert!(text(&rt, words), "{what}: {words:?}");
         }
@@ -277,7 +285,7 @@ fn retire_counts_studios_open_work_and_offers_archive_instead_only_when_studio_c
         let rt = scene("remote-retire", size);
         let what = format!("remote-retire at {size:?}");
         for words in [
-            "Confirm on this computer. Alba’s chat and work will stop on Studio.",
+            "This computer asks you to verify it\u{2019}s you. Alba’s chat and work will stop on Studio.",
             "7 pieces of delegated work are open",
             "3 asks wait on you",
             "1 chat is open",

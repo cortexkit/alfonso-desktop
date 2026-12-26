@@ -23,7 +23,7 @@
 //! An answer that may have arrived without this computer hearing back is
 //! followed until the rules say where its card stands ([`recover`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use alfonso_core::approval_registration::first_allow::Carried;
@@ -112,7 +112,7 @@ impl Status {
         match self {
             Self::Proving => CHECKING,
             Self::DeclineOnly => "Approval isn’t available.",
-            Self::Waiting => "Waiting for confirmation…",
+            Self::Waiting => "Waiting for you to verify it\u{2019}s you…",
             Self::Verifying => VERIFYING,
             Self::NeedsUpdate => NEEDS_UPDATE,
             Self::Sending => "Sending the answer…",
@@ -139,9 +139,18 @@ impl Status {
 pub(crate) struct Drawn {
     /// The opening of the dialog this belongs to ([`crate::panes::ask_dialog::Opened::serial`]).
     pub(crate) serial: u64,
+    /// The record actually picked when this footer was prepared, if any.
+    pub(crate) record: Option<String>,
     pub(crate) allow: Option<u64>,
     pub(crate) decline: Option<u64>,
     pub(crate) status: Option<Status>,
+    /// Proof or registration is still being read. Draw an inert answer in
+    /// the slot without giving it any of the bindings used for a press.
+    pub(crate) preparing: bool,
+    /// The words of a held vault's line when `status` is [`Status::NotSent`].
+    /// Held words need the paired computer's name and this app's fingerprint
+    /// there, which a fixed `Status` string can't carry.
+    pub(crate) vault_hold: Option<String>,
     /// Check again, offered instead of the rows while an answer this
     /// computer sent can't be confirmed.
     pub(crate) check_again: Option<CheckAgain>,
@@ -154,7 +163,7 @@ pub(crate) struct Drawn {
 }
 
 /// What a review draws of a first Allow ([`super::first_allow`]). Its line
-/// always stands in the same place, above the answers.
+/// always stands in the same place, below the answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum First {
     /// The setup offered stands as the review's own Allow. The line says
@@ -356,6 +365,13 @@ fn probe<'a>(s: &'a App, window: &'a WindowState) -> Option<Probe<'a>> {
     })
 }
 
+/// Whether the poll can prepare a review that the window has just opened.
+/// A window with no live source or no review the poll can hold has nothing
+/// to wait for.
+pub(crate) fn can_prepare(s: &App, which: WindowId) -> bool {
+    s.live.is_some() && probe(s, s.windows.get(which)).is_some()
+}
+
 struct Row {
     binding: u64,
     decision: Decision,
@@ -385,6 +401,10 @@ enum Stage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Note {
     NotSent,
+    /// The card's computer holds its vault back from this app. It stands in
+    /// [`Status::NotSent`]'s place in the footer, with [`Drawn::vault_hold`]'s
+    /// words, and like any note is replaced by the next press.
+    VaultHeld,
     /// [`Status::NothingApproved`].
     NothingApproved,
     /// [`Status::Changed`].
@@ -640,6 +660,7 @@ impl Held {
             (
                 Some(
                     note @ (Note::NotSent
+                    | Note::VaultHeld
                     | Note::NothingApproved
                     | Note::Changed
                     | Note::VaultRefused(_)
@@ -661,9 +682,17 @@ impl Held {
         let show_setup = status.is_none() || status == Some(Status::DeclineOnly);
         Drawn {
             serial: self.found.serial,
+            record: self
+                .found
+                .pick
+                .as_ref()
+                .filter(|(_, picked)| *picked)
+                .map(|(id, _)| id.clone()),
             allow,
             decline,
             status,
+            preparing: false,
+            vault_hold: None,
             check_again: None,
             setup: if show_setup {
                 self.setup.drawn.clone()
@@ -723,6 +752,7 @@ impl Held {
         if matches!(drawn.first, Some(First::Over(_))) && drawn.status == Some(Status::NotSent) {
             // The reason says it in this review's own words.
             drawn.status = None;
+            drawn.vault_hold = None;
         }
         drawn
     }
@@ -793,6 +823,7 @@ fn end_checks(s: &mut App) -> bool {
         if checks.waiting(check.serial) {
             continue;
         }
+        alfonso_core::log_line!("approval key: the check for a press ended without a yes");
         held.check = None;
         held.take_row(check.binding);
         held.setup.binding = None;
@@ -962,6 +993,25 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         Shown::peek(&data.computer_bindings),
         device.as_ref(),
     );
+    // Computer names and this app's fingerprint for held-vault notes, read
+    // before `data.approval_keys` is borrowed mutably below. Every held review
+    // is included, since this poll's completions may add a note of this kind.
+    let held_vault_inputs: BTreeMap<u64, (String, Option<String>)> = data
+        .approval_keys
+        .grant
+        .held
+        .iter()
+        .filter_map(|(&window, held)| {
+            let computer = held.found.computer.clone().or_else(|| {
+                data.approvals
+                    .computer_of(&held.found.id)
+                    .map(str::to_owned)
+            })?;
+            let other = data.approval_computer_name(&computer);
+            let app = data.approval_keys.view(&computer).app;
+            Some((window, (other, app)))
+        })
+        .collect();
     let keys = &mut data.approval_keys;
     let current = Current {
         approvals: &data.approvals,
@@ -987,7 +1037,15 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
             Some((window, challenge))
         })
         .collect();
+    let looking_for_key = keys.key_lookup_pending();
+    let paired_card_reads: BTreeSet<_> = keys
+        .computers
+        .keys()
+        .filter(|computer| keys.card_read_out(computer))
+        .map(String::as_str)
+        .collect();
     let driver = &mut keys.grant;
+    recover::take_back(driver, &current);
     // Reviews whose windows changed were ended above, so a completion for
     // one of them finds no review to act on, and a signature for one of
     // them is dropped unsent.
@@ -1061,9 +1119,15 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                         held.note = Some(Note::NothingApproved);
                     }
                     Err(Refusal::Unavailable) => {
+                        alfonso_core::log_line!(
+                            "approval key: the request or the key changed before it was signed"
+                        );
                         held.note = Some(held.lost_note(&driver.rules));
                     }
                     Err(refusal) => {
+                        alfonso_core::log_line!(
+                            "approval key: an answer isn't signed: {refusal:?}"
+                        );
                         let which = s.windows.numbered_id(window);
                         let serial = held.found.serial;
                         match which.filter(|&which| keys.first.answers_grant(which, serial)) {
@@ -1078,6 +1142,7 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
             // A signature that comes after its attempt was cancelled, or a
             // signing task that ended without one: nothing was sent.
             (Completion::Signed(_) | Completion::Dropped, Stage::Signing | Stage::Cancelled) => {
+                alfonso_core::log_line!("approval key: signing ended without a signature");
                 held.note.get_or_insert(Note::NotSent);
             }
             (Completion::Answered(AnswerOutcome::Accepted, _), _) => {
@@ -1089,6 +1154,9 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
             (Completion::Answered(AnswerOutcome::Refused, _), _) => held.note = Some(Note::Refused),
             (Completion::Answered(AnswerOutcome::VaultRefused(why), _), _) => {
                 held.note = Some(Note::VaultRefused(why));
+            }
+            (Completion::Answered(AnswerOutcome::VaultHeld, _), _) => {
+                held.note = Some(Note::VaultHeld);
             }
             // The card's slot says what became of an answer that may have
             // arrived.
@@ -1128,6 +1196,17 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         .is_some_and(|ticket| keys.registration.local_read_out(ticket));
     for (&window, held) in &mut driver.held {
         held.refresh(&mut driver.rules, &current, window);
+        // An answer from before the start may stand for this card, which only
+        // the registered key can tell. While that is being read, neither
+        // answer is offered.
+        let reading = looking_for_key
+            || match current.approvals.computer_of(&held.found.id) {
+                Some(computer) => paired_card_reads.contains(computer),
+                None => local_card_reading,
+            };
+        if reading && driver.rules.waits_for_key(&current, &held.found.id) {
+            held.clear_rows();
+        }
         let backed_out = held.note == Some(Note::BackedOut);
         if backed_out {
             held.note = None;
@@ -1181,6 +1260,13 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                 let computer = data.approvals.computer_of(&held.found.id);
                 let proving = held.found.computer.is_none()
                     || keys.grant_lists.contains_key(&computer.map(str::to_owned));
+                drawn.preparing = held.reading.is_some()
+                    || proving
+                    || looking_for_key
+                    || match computer {
+                        Some(computer) => paired_card_reads.contains(computer),
+                        None => local_card_reading,
+                    };
                 if held.opening.is_none() && drawn.status.is_none() && proving {
                     drawn.status = Some(Status::Proving);
                 }
@@ -1202,6 +1288,17 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                     }
                     None => drawn,
                 };
+                let mut drawn = drawn;
+                if held.note == Some(Note::VaultHeld)
+                    && drawn.status == Some(Status::NotSent)
+                    && let Some((other, app)) = held_vault_inputs.get(&window)
+                {
+                    drawn.vault_hold =
+                        Some(alfonso_core::panes::approval_key::held_back_try_again(
+                            other,
+                            app.as_deref(),
+                        ));
+                }
                 (window, drawn)
             })
             .collect()
@@ -1271,6 +1368,15 @@ impl Timer {
 }
 
 impl ApprovalKeys {
+    /// Keeps each permission answer that asks a vault first in `under_way`,
+    /// and brings back the ones from before the start.
+    pub(crate) fn keep_grants_in(
+        &mut self,
+        under_way: alfonso_core::approvals_under_way::UnderWay,
+    ) {
+        self.grant.rules.keep_in(under_way);
+    }
+
     /// What the permission review in the window numbered `window` draws for
     /// answering, if that is the review of the dialog opening `serial`.
     pub(crate) fn grant_drawn(&self, window: u64, serial: u64) -> Option<&Drawn> {
@@ -1278,6 +1384,18 @@ impl ApprovalKeys {
             .grant
             .get(&window)
             .filter(|drawn| drawn.serial == serial)
+    }
+
+    /// A duration change can be drawn before the driver has prepared that
+    /// record. The previous duration's binding must not stand in for it.
+    pub(crate) fn grant_record_drawn(
+        &self,
+        window: u64,
+        serial: u64,
+        record: &str,
+    ) -> Option<&Drawn> {
+        self.grant_drawn(window, serial)
+            .filter(|drawn| drawn.record.as_deref() == Some(record))
     }
 
     /// A picture's stand-in for what the driver would offer. No press can act on
@@ -1396,6 +1514,12 @@ pub(crate) fn ready(s: &App, window: WindowId, press: &GrantPress, operation: &O
         route_conn(&s.data.approvals, current.routes, &held.found.id).is_some()
     })
     .unwrap_or(false)
+}
+
+/// Whether `press` is on the answer that allows what the review in `window`
+/// asks for.
+pub(crate) fn allows(s: &App, window: WindowId, press: &GrantPress) -> bool {
+    pressed_row(s, window, press).is_some_and(|row| row.decision == Decision::Allow)
 }
 
 /// "Allow 3 permissions": an answer and how many permissions it covers.
@@ -1598,6 +1722,7 @@ pub(crate) fn check_refused(s: &mut App, press: &GrantPress) {
     {
         return;
     }
+    alfonso_core::log_line!("approval key: a press couldn't be put to the person");
     if held.take_row(press.binding).is_some() && held.note != Some(Note::Refused) {
         held.note = Some(Note::NotSent);
     }
@@ -1773,6 +1898,7 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
         Ok(Started::Ready(request)) => request,
         Ok(Started::Sign(job)) => {
             let Some(signer) = signer else {
+                alfonso_core::log_line!("approval key: the question for the check can't be put");
                 // Dropping the job gives its reservation back unsigned.
                 drop(job);
                 held.note = Some(Note::NotSent);
@@ -1793,6 +1919,7 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
                     .as_ref()
                     .and_then(|opening| driver.rules.begin_reread(&mut owners, now, opening));
                 let Some(read) = read else {
+                    alfonso_core::log_line!("approval key: the card couldn't be read again");
                     // Dropping the job gives its reservation back unsigned.
                     drop(job);
                     held.note = Some(Note::NotSent);
@@ -1818,7 +1945,8 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
         }
         // Another answer to the card is under way: its slot says so.
         Err(Refusal::Busy) => return,
-        Err(_) => {
+        Err(refusal) => {
+            alfonso_core::log_line!("approval key: an answer didn't start: {refusal:?}");
             held.note = Some(Note::NotSent);
             return;
         }
@@ -1934,6 +2062,7 @@ pub(crate) fn window_activated(s: &mut App, window: u64) {
         } else {
             attempt.stage = Stage::Cancelled;
         }
+        alfonso_core::log_line!("approval key: another window became active, nothing signed");
         held.note = Some(Note::NotSent);
         // Ending the review's opening in the rules gives back the answer's
         // reservation, so the rules refuse its signature. The opening is

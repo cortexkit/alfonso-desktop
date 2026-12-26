@@ -438,7 +438,8 @@ fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(test)]
     {
         // Rune has advanced this frame's clock but has not delivered its input yet.
-        s.gate_clock = tx.clock();
+        // The gate's time is one for all windows, as it is outside a test.
+        s.gate_clock = crate::shared_clock::now(s, tx).seconds();
     }
     let ran_command = crate::panes::commands::run_pending(s, tx);
     let notice_expired = crate::pages::expire_notice(s, tx);
@@ -453,8 +454,7 @@ fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
     // After the app's poll, so the page sees the health it just applied.
     let status_page = crate::panes::status_page::poll(s, tx);
     let permission_card = crate::permission_card::poll(s, tx);
-    crate::chat::pane::show_requested(s, tx);
-    crate::notices_panel::chat::poll(s, tx);
+    crate::chat::going::poll(s, tx);
     retitle(s, tx);
     keep_least_size(s, tx);
     crate::panes::sign_ins::poll(s, tx)
@@ -502,11 +502,25 @@ fn retitle(s: &mut App, tx: &mut Tx) {
     let title = if s.run().is_setup() {
         s.run().window_title().to_owned()
     } else {
-        title(s.run().window_title(), s.view_of(key).title())
+        title(s.run().window_title(), page_title(s, key))
     };
     if Shown::peek(&s.window_place).title(number) != Some(title.as_str()) {
         Shown::quiet(&mut s.window_place).retitle(number, title.clone());
         tx.set_title(title);
+    }
+}
+
+/// The title of what the window `key` shows: its page, or the quick session
+/// in front of it.
+fn page_title<'a>(s: &'a App, key: Option<&str>) -> &'a str {
+    use crate::source::quick_sessions::area::{Showing, showing, visit};
+    match showing(s, key) {
+        None => s.view_of(key).title(),
+        Some(Showing::Chat) => visit(s, key)
+            .and_then(|visit| visit.known.as_ref())
+            .map_or("Quick session", |known| known.title.as_str()),
+        Some(Showing::Form(_)) => crate::rail::quick_area::FORM_TITLE,
+        Some(Showing::Nothing) => "Quick sessions",
     }
 }
 
@@ -582,7 +596,12 @@ pub(crate) fn focus(s: &mut App, active: bool, tx: &mut Tx) {
         // app quits.
         return;
     }
+    let reactivated = active && !*s.windows.get(tx.window_key()).window_active;
     crate::gate::focus(s, active, tx);
+    if reactivated {
+        let which = s.windows.id_of(tx.window_key());
+        crate::source::approval_key::retry_key_for_review(s, which);
+    }
     let number = s.windows.number(tx.window_key());
     if active {
         // An Allow being signed for a review in another window of this app

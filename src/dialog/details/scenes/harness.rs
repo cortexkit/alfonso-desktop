@@ -64,7 +64,7 @@ fn opus() -> ModelRef {
 }
 
 /// The details dialog of Clio on OpenCode with Claude Opus 5.5.
-pub(super) fn begin(s: &mut App, long: bool) -> String {
+pub(in crate::dialog::details) fn begin(s: &mut App, long: bool) -> String {
     super::start(s, false, long);
     let id = super::super::opened(s, crate::state::SCENE)
         .unwrap()
@@ -393,7 +393,7 @@ fn pick(s: &mut App) {
     choosing(s, false, false);
 }
 
-fn pick_runner(s: &mut App) {
+pub(crate) fn pick_runner(s: &mut App) {
     choosing(s, false, true);
 }
 

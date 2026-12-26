@@ -99,7 +99,9 @@ fn rebuilt_views(rt: &mut Runtime<App>) -> SessionRef {
             cached_estimated: false,
             service_tiers: Default::default(),
         };
-        s.model.cache.insert(agent.clone(), vec![turn(8), turn(1)]);
+        s.model
+            .cache
+            .insert(agent.clone(), vec![turn(8), turn(1)].into());
         s.show_pane_alone(agent, Component::Cache);
     });
     settle(rt, 5);
@@ -277,7 +279,7 @@ fn alfonso_cache_polls_follow_the_measured_views_tab_and_alfonso() {
 #[test]
 fn alfonso_cache_keys_go_to_either_end_zoom_out_and_name_the_keys() {
     let mut rt = sample_window((1500., 760.));
-    for words in ["←→", "↑↓", "Enter", "+ −", "Home End"] {
+    for words in ["←→", "↑↓", alfonso_core::input::RETURN, "+ −", "Home End"] {
         assert!(top_of(&rt, words).is_some(), "missing key hint {words}");
     }
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
@@ -663,4 +665,50 @@ fn step_speed_cache_names_only_served_speed_in_request_rows_and_all_speeds_in_he
     });
     assert_eq!(text_count(&narrow, "· Fast"), 0);
     assert!(top_of(&narrow, "Stable").is_some());
+}
+
+/// A figure cut at the pane's edge reads as a smaller one, so a narrow pane
+/// leaves the number of busts to the tooltip.
+#[test]
+fn a_narrow_pane_leaves_a_figure_out_before_it_is_cut() {
+    let mut narrow = window_of((980., 640.));
+    let (_, scene) = crate::SCENES
+        .iter()
+        .find(|(name, _)| *name == "focus-paired-panes")
+        .unwrap();
+    narrow.update(|s, _| scene(s));
+    settle(&mut narrow, 4);
+    for (rt, both) in [(narrow, false), (sample_window((760., 520.)), true)] {
+        let panes = rt.state.view_of(crate::state::FIRST).root.panes();
+        let (pane, _) = panes
+            .iter()
+            .find(|(_, shown)| *shown == Component::Cache)
+            .unwrap();
+        let sheet = rect_of(&rt, &pane_key(*pane)).unwrap();
+        let drawn = rt.elements();
+        let share = drawn
+            .iter()
+            .find(|el| !el.exiting && el.text.as_deref() == Some("from cache"))
+            .expect("the share from cache is drawn");
+        let line: Vec<_> = drawn
+            .iter()
+            .filter(|el| !el.exiting && el.text.is_some())
+            .filter(|el| el.rect[0] >= sheet[0] && el.rect[0] < sheet[0] + sheet[2])
+            .filter(|el| (el.rect[1] - share.rect[1]).abs() < 8.)
+            // Words the pane only measures, which nobody sees.
+            .filter(|el| !el.path.contains("-measures"))
+            .collect();
+        for el in &line {
+            assert!(
+                (el.rect[2] - el.visible[2]).abs() < 0.5,
+                "{:?} is cut: {:?} of {:?}",
+                el.text,
+                el.visible,
+                el.rect
+            );
+        }
+        let counts =
+            |el: &&&rune::ElementInfo| matches!(el.text.as_deref(), Some("bust" | "busts"));
+        assert_eq!(line.iter().filter(counts).count(), usize::from(both));
+    }
 }

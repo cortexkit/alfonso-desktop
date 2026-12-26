@@ -1,5 +1,5 @@
 //! The pinned recordings of permissions shared across computers
-//! (`fixtures/permissions-fleet-v1.6`), and rows built from them, for the
+//! (`fixtures/permissions-fleet-v1.7`), and rows built from them, for the
 //! tests of this pane's rules. Recordings are read as served; a test that
 //! needs another case changes a copy, never the recording.
 

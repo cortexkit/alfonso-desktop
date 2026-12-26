@@ -1167,6 +1167,13 @@ fn every_ending_says_the_words_for_its_kind_and_change() {
             None,
         ),
         (
+            Ending::AppTooOld,
+            "Update Alfonso to review this.",
+            None,
+            None,
+            None,
+        ),
+        (
             Ending::ServiceUnavailable,
             "A required service isn\u{2019}t available.",
             None,

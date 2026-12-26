@@ -73,6 +73,9 @@ impl Arrival {
 pub(crate) enum Event {
     Arrived(Arrival, Option<ApprovalReadStamp>),
     Pinned(Box<approval::Answer>),
+    /// What the ticks of the review in this opening give, for the preparation
+    /// of this number.
+    Picked(u64, u64, Raw),
     /// How the apply sent under this key ended.
     Applied(String, Box<Reply<Applied>>),
     /// How the status read of the approval under this key ended.
@@ -146,7 +149,13 @@ pub(crate) struct Reviews {
     /// The watch of each paired computer's list while a window shows a
     /// result, with the number of the connection it runs over.
     follows: BTreeMap<String, (u64, Follow)>,
+    /// What came back about the permissions behind a review's ticks, by its
+    /// opening and the number of its preparation.
+    picked: Vec<(u64, u64, Raw)>,
 }
+
+/// A reply as it came.
+pub(crate) type Raw = Result<Vec<u8>, CallError>;
 
 /// A running watch, which ends when this is dropped.
 struct Follow(tokio::task::AbortHandle);
@@ -349,11 +358,56 @@ pub(crate) fn ask(s: &mut App, opening: u64, asked: Asked) {
 /// paired computer's catalog lists operations and no such features, so a
 /// request to one always goes out plain.
 fn accepting(s: &App, request: Request) -> Request {
-    if Shown::peek(&s.data.cloud_catalog).shared_lists {
-        wire::accepting_shared_lists(request)
+    let held = Shown::peek(&s.data.cloud_catalog);
+    let request = if held.shared_lists {
+        wire::accepting_growth_text(wire::accepting_shared_lists(request))
+    } else {
+        request
+    };
+    if held.signed_picks && alfonso_core::permission_sign::offered() {
+        wire::accepting_signed_picks(request)
     } else {
         request
     }
+}
+
+/// Forgets the answers about ticks for reviews that no window holds any more.
+pub(crate) fn retire_picked(s: &mut App, held: &HashSet<u64>) {
+    let gone = |picked: &[(u64, u64, Raw)]| picked.iter().any(|(id, ..)| !held.contains(id));
+    if gone(&Shown::peek(&s.data.cloud_catalog).reviews.picked) {
+        let picked = &mut Shown::quiet(&mut s.data.cloud_catalog).reviews.picked;
+        picked.retain(|(id, ..)| held.contains(id));
+    }
+}
+
+/// Asks this computer's service which permissions the ticks of the review in
+/// opening `opening` give, for the preparation `number` of that opening.
+pub(crate) fn ask_picked(s: &mut App, opening: u64, number: u64, request: Request) {
+    let arrived = move |result| CatalogEvent::Review(Event::Picked(opening, number, result));
+    if !write(s, request, arrived) {
+        let lost = CallError::OutcomeUnknown("no connection to this computer's service".into());
+        Shown::quiet(&mut s.data.cloud_catalog)
+            .reviews
+            .picked
+            .push((opening, number, Err(lost)));
+        s.wake_for_poll();
+    }
+}
+
+/// The answers for the opening `opening`, by the preparation each is for.
+/// Those for another window's review stay for its own poll.
+pub(crate) fn take_picked(s: &mut App, opening: u64) -> Vec<(u64, Raw)> {
+    if Shown::peek(&s.data.cloud_catalog).reviews.picked.is_empty() {
+        return Vec::new();
+    }
+    let picked = &mut Shown::quiet(&mut s.data.cloud_catalog).reviews.picked;
+    let (own, others) = std::mem::take(picked)
+        .into_iter()
+        .partition::<Vec<_>, _>(|(id, ..)| *id == opening);
+    *picked = others;
+    own.into_iter()
+        .map(|(_, number, reply)| (number, reply))
+        .collect()
 }
 
 /// Sends `asked`, the preparing of a review of several updates for the
@@ -488,6 +542,10 @@ fn apply_here(held: &mut Held, event: Event) -> bool {
         }
         // The source poll checks a local approval read after draining notices.
         Event::Arrived(_, Some(_)) => false,
+        Event::Picked(opening, number, reply) => {
+            reviews.picked.push((opening, number, reply));
+            false
+        }
         Event::Pinned(_) => false,
         Event::Remote(..) | Event::RemoteApplied(..) | Event::RemoteStatus(..) => false,
         Event::Applied(key, reply) => {
@@ -528,6 +586,11 @@ fn apply_here(held: &mut Held, event: Event) -> bool {
                         Ok(rows) => Listed::Read(rows),
                         Err(failure) => {
                             alfonso_core::log_line!("catalog.installed on {computer}: {failure:?}");
+                            // A list read again keeps its rows: a failure
+                            // doesn't say that any of them changed.
+                            if matches!(listed, Listed::Read(_)) {
+                                return full_differs;
+                            }
                             Listed::Failed
                         }
                     };

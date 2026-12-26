@@ -19,13 +19,20 @@ use crate::ui::scale::{S10, S16};
 const FIELD: &str = "device-answer-code";
 const SEND: &str = "device-answer-send";
 
+/// A refusal shown under the dialog's question, with whether it was
+/// `setup_required` on this computer.
+struct FailureLine {
+    words: String,
+    setup_required: bool,
+}
+
 /// The picked card, the person's typing and the reply meant for this dialog.
 pub struct Opened {
     card: Card,
     decision: Decision,
     field: TextEdit,
     reply: Option<Receiver<Answer>>,
-    failure: Option<String>,
+    failure: Option<FailureLine>,
 }
 
 /// Opens the question for this card; opening it sends nothing. Another
@@ -90,7 +97,10 @@ fn send(s: &mut App, tx: &mut Tx) {
     };
     // The device asked to join while this question was open.
     if again && opened.decision == Decision::Approve {
-        opened.failure = Some(device_approvals::JOINS_AGAIN.into());
+        opened.failure = Some(FailureLine {
+            words: device_approvals::JOINS_AGAIN.into(),
+            setup_required: false,
+        });
         tx.instant();
         return;
     }
@@ -103,7 +113,10 @@ fn send(s: &mut App, tx: &mut Tx) {
     ) {
         Ok(code) => code,
         Err(reason) => {
-            opened.failure = Some(reason.into());
+            opened.failure = Some(FailureLine {
+                words: reason.into(),
+                setup_required: false,
+            });
             tx.instant();
             return;
         }
@@ -115,7 +128,10 @@ fn send(s: &mut App, tx: &mut Tx) {
     tx.instant();
     let reply = s.answer_device(card, decision, code);
     if let Some(opened) = opened_mut(s, tx.window_key()) {
-        opened.failure = reply.is_none().then(|| rules::NO_LINK.into());
+        opened.failure = reply.is_none().then(|| FailureLine {
+            words: rules::NO_LINK.into(),
+            setup_required: false,
+        });
         opened.reply = reply;
     }
 }
@@ -145,12 +161,16 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The answer to what the dialog in the window `window` sent.
 fn landed(s: &mut App, window: WindowId, answer: Answer) {
+    let setup_required = matches!(&answer, Answer::RefusedSetup(_));
     match rules::disposition(answer) {
         rules::Disposition::Close => s.close_dialog(window),
         rules::Disposition::Stay(reason) => {
             if let Some(opened) = opened_mut(s, window) {
                 opened.reply = None;
-                opened.failure = Some(reason);
+                opened.failure = Some(FailureLine {
+                    words: reason,
+                    setup_required,
+                });
             }
         }
     }
@@ -249,7 +269,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                     .then(|| code_entry(s, FIELD, &opened.field, s.id(), field_mut, key)),
             )
             .children(opened.failure.as_ref().map(|reason| {
-                words(reason, 12., REGULAR, p.write_failure(reason)).wrap_anywhere()
+                let line =
+                    crate::ui::setup_offer::confirmation(s, &reason.words, reason.setup_required);
+                crate::ui::setup_offer::element(
+                    s,
+                    "device-answer-setup-operator-prompt",
+                    &line,
+                    |text| words(text, 12., REGULAR, p.write_failure(text)).wrap_anywhere(),
+                )
             })),
         foot,
     }
@@ -257,3 +284,27 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
 
 #[cfg(test)]
 mod tests;
+
+/// Clears a `setup_required` refusal on an open or covered device-answer
+/// dialog once the service says it can ask. Returns whether one was cleared.
+pub(crate) fn clear_setup_refusal(opened: &mut Opened) -> bool {
+    let clear = opened
+        .failure
+        .as_ref()
+        .is_some_and(|failure| failure.setup_required);
+    if clear {
+        opened.failure = None;
+    }
+    clear
+}
+
+/// The digits typed into the device-answer dialog open in `window`, for tests
+/// checking that a sheet opened over it kept what the person typed.
+#[cfg(test)]
+pub(crate) fn typed_digits(s: &App) -> Option<String> {
+    let window = s.windows.first_id();
+    match &*s.windows.get(window).dialog {
+        Some(crate::dialog::Dialog::DeviceApproval(opened)) => Some(opened.field.text.to_string()),
+        _ => None,
+    }
+}

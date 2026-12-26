@@ -35,11 +35,11 @@ fn a_commands_check_follows_the_setting_as_recorded_here_and_over_a_pairing() {
     for (paired, recorded) in [
         (
             true,
-            fixture!("card-check-setting-v1.1/paired-desktop.json"),
+            fixture!("card-check-setting-v1.2/paired-desktop.json"),
         ),
         (
             false,
-            fixture!("card-check-setting-v1.1/local-desktop.json"),
+            fixture!("card-check-setting-v1.2/local-desktop.json"),
         ),
     ] {
         let recorded = vectors(recorded);

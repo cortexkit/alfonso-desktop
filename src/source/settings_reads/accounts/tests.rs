@@ -82,6 +82,7 @@ fn window(number: u64, path: Option<&str>) -> WindowDemand {
         checking: false,
         budgets: false,
         budgets_key: None,
+        level_key: None,
         account_order: None,
     }
     .with_account_order(path)
@@ -466,6 +467,20 @@ fn account_reads_fail_a_read_whose_catalog_or_connection_changed() {
     assert_eq!(b.inventory(1), &Inventory::Failed, "the provider moved");
     b.answer(&call, MODULE, Ok(&body("every-provider.json")));
     assert_eq!(b.inventory(1), &Inventory::Failed);
+
+    // The page stands while the modules are listed again: the visit goes on,
+    // its rows keep their names, and it reads once the provider is back.
+    let mut b = bench();
+    let call = b.poll_one(here());
+    b.answer(&call, MODULE, Ok(&body("every-provider.json")));
+    let visit = b.visit(1).unwrap().id;
+    Shown::apply(&mut b.data.module_names, ModuleNames::forget_providers);
+    assert!(b.poll(here()).is_empty());
+    assert!(b.named(1).is_some());
+    b.data.apply_module_names(catalog(&[(MODULE, true)]));
+    let again = b.poll_one(here());
+    assert_eq!(again.visit, visit);
+    assert!(b.named(1).is_some());
 
     let mut b = bench();
     let call = b.poll_one(here());

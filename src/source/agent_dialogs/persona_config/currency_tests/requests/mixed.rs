@@ -125,7 +125,7 @@ impl Page {
     /// Presses the plugin's check.
     fn switch_drive(&mut self) {
         let key = page::plugin_key_at(&self.at(), DRIVE, "check");
-        self.press_on(Tab::Plugins, &key);
+        self.press_on(Tab::Abilities, &key);
     }
 
     /// Turns the ability on, with one calendar for it to read.
@@ -140,6 +140,10 @@ impl Page {
             held.unwrap().choices.contains_key(CALENDAR)
         });
         self.frame();
+        self.press_on(
+            Tab::Abilities,
+            &page::ability_key_at(&at, CALENDAR, "reads"),
+        );
         let pick = format!("pick-calendar-{WORK}");
         self.press_on(Tab::Abilities, &page::ability_key_at(&at, CALENDAR, &pick));
     }
@@ -283,7 +287,7 @@ fn mixed(on: On, grant_first: bool, answers: Answers, case: &str) {
         Answers::GrantDeclined => {
             page.settled();
             assert!(page.page_open(), "{case}");
-            page.update(|s, tx| page::pick_tab(s, Tab::Plugins, tx));
+            page.update(|s, tx| page::pick_tab(s, Tab::Abilities, tx));
             page.frame();
             assert!(page.says("stays off."), "{case}: the plugin's row says why");
             assert_eq!(page.note(), None, "{case}: nothing is left to save");
@@ -324,8 +328,10 @@ fn a_mixed_save_overtaken_on_its_way_out_sends_no_part() {
             }));
         });
         page.press_save(&case);
-        let waits = &page.rt.state.data.agent_dialogs.before_save;
-        assert!(waits.is_none(), "{case}: the page let it through");
+        // Here the page asks first whether the plugin has a permission to sign.
+        page.until("the page letting it through", |page| {
+            page.rt.state.data.agent_dialogs.before_save.is_none()
+        });
         page.until("the read the hint asks for", |page| page.reads() > reads);
         page.idle();
         assert_eq!(page.written(), [] as [Value; 0], "{case}");

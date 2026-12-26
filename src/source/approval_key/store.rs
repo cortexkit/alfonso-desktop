@@ -11,10 +11,15 @@ use alfonso_core::approval_registration::{self as registration, KeyFailure, Keys
 use alfonso_core::grant_approval;
 use alfonso_core::log_line;
 use alfonso_core::panes::approval_key::{System, check_reason};
+use alfonso_core::panes::lasting::PRESS_ENOUGH;
+use alfonso_core::permission_sign::Second;
+use alfonso_core::second_key::{self, Statement};
 use alfonso_core::wire::app_confirm::{self, Confirmed};
 use alfonso_core::wire::paired_approval::local::LocalPlan;
 use alfonso_core::wire::paired_approval::registration::ApprovalPublicKey;
-use alfonso_core::wire::paired_approval::vault_kept::{SignRefusal, read_signature};
+use alfonso_core::wire::paired_approval::vault_kept::{
+    SignRefusal, read_signature, read_signatures,
+};
 use alfonso_core::wire::setting_status::SigningInput;
 use subc_client_rs::{AppConfirmAction, AppConfirmTargets};
 
@@ -30,6 +35,9 @@ pub(crate) fn slot() -> Slot {
     let group = None;
     Slot::new("io.cortexkit.alfonso.approval", "desktop", group)
 }
+
+/// How long the vault may take to make the second key at a press.
+const MAKES_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How to open the store, chosen when it is first needed.
 #[derive(Clone)]
@@ -368,11 +376,50 @@ impl Signer {
             });
         }
         let action = app_confirm::approve_bot_permissions(facts);
+        if matches!(
+            action,
+            AppConfirmAction::ApproveGrant {
+                targets: AppConfirmTargets::EveryComputer,
+                ..
+            }
+        ) {
+            // Only the lifting of a "no" that holds on every computer. Not
+            // all of them may be known here, so no words name them.
+            return Some(Self {
+                reason: facts.summary(),
+                action,
+                store,
+                opener,
+                system,
+                daemon,
+                kind: Kind::Card,
+                vault: None,
+                unsigned: Default::default(),
+            });
+        }
         let mut signer = Self::new(store, opener, system, daemon, action, None)?;
         if facts.signed_things() > 1 {
             signer.reason = fitted(signer.reason, &signer.action, facts.computers().len());
         }
         Some(signer)
+    }
+
+    /// For the statement about the second key, where the system asks at every
+    /// signature.
+    pub(super) fn for_second_key(
+        store: Store,
+        opener: Opener,
+        system: System,
+        daemon: Option<DaemonCheck>,
+    ) -> Option<Self> {
+        let here = alfonso_core::panes::approval_key::THIS_COMPUTER;
+        let action = app_confirm::approve_for_computer(here, PRESS_ENOUGH);
+        let paired = Some((here, PRESS_ENOUGH));
+        let own = Self::new(store, opener, system, daemon, action, paired)?;
+        Some(Self {
+            kind: Kind::Card,
+            ..own
+        })
     }
 
     /// For one change of this computer's own settings, asked for by a card
@@ -396,16 +443,20 @@ impl Signer {
     /// The private path to the key store's one raw signing call. Core creates
     /// each signing job only after it uses the person's press to authorize
     /// that operation once. Only the job can create the typed signing input.
+    /// The one check also covers the statement `second`, which comes back
+    /// unsigned where it couldn't.
     fn sign_bytes(
         &self,
         bytes: &[u8],
+        second: Option<&Statement>,
         kind: Kind,
         public: Option<&[u8]>,
         check: impl FnOnce() -> CheckOutcome,
-    ) -> Result<Vec<u8>, Unsigned> {
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), Unsigned> {
         let result = if self.kind == kind && kind.names_its_key() == public.is_some() {
-            self.sign_inner(bytes, public, check)
+            self.sign_inner(bytes, second, public, check)
         } else {
+            log_line!("approval key: nothing signed, the text is for another kind of request");
             Err(Unsigned::Failed)
         };
         if let Err(why) = result
@@ -419,14 +470,45 @@ impl Signer {
     fn sign_inner(
         &self,
         bytes: &[u8],
+        second: Option<&Statement>,
         public: Option<&[u8]>,
         check: impl FnOnce() -> CheckOutcome,
-    ) -> Result<Vec<u8>, Unsigned> {
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), Unsigned> {
         let (store, key) = approval_for_signing(&self.store, &self.opener)?;
         if public.is_some_and(|expected| key.public().as_bytes() != expected) {
+            log_line!(
+                "approval key: nothing signed, the store holds another key than the registered one"
+            );
             return Err(Unsigned::Failed);
         }
-        sign_with_check(&store, &key, bytes, &self.reason, check)
+        let Some(second) = second else {
+            return sign_with_check(&store, &key, bytes, None, &self.reason, check);
+        };
+        let own = self.reason.trim_end_matches('.');
+        let reason = format!("{own}. {PRESS_ENOUGH}");
+        sign_with_check(&store, &key, bytes, Some(second.text()), &reason, check)
+    }
+
+    /// Whether the system asks the person at every signature, so that no
+    /// check covers two texts.
+    fn asks_each_time(&self) -> bool {
+        approval_for_signing(&self.store, &self.opener)
+            .is_ok_and(|(_, key)| key.guard() == GuardKind::WindowsHello)
+    }
+
+    /// The statement about the second key, which the vault here makes and
+    /// keeps, for a press that offered it. None leaves the permission to be
+    /// signed as without it.
+    fn second_statement(&self, offer: &second_key::Offer) -> Option<Statement> {
+        let vault = self.vault.as_ref()?;
+        let call = vault.link.call(Step::SecondKey, offer.call(), vault.epoch);
+        // The person waits for the check meanwhile, so a vault that takes long
+        // is left out.
+        let reply = vault
+            .runtime
+            .block_on(async { tokio::time::timeout(MAKES_WITHIN, call).await })
+            .ok()?;
+        offer.statement(reply.as_deref())
     }
 
     /// The check the daemon shows when the key store leaves the prompt to
@@ -453,10 +535,16 @@ fn approval_for_signing(
     store: &Store,
     opener: &Opener,
 ) -> Result<(KeyStore, keys::ApprovalKey), Unsigned> {
-    let store = store.get(opener).map_err(|_| Unsigned::Unavailable)?;
+    let store = store.get(opener).map_err(|error| {
+        log_line!("approval key: nothing signed, the key store didn't open: {error}");
+        Unsigned::Unavailable
+    })?;
     let key = store.find_approval(&slot()).map_err(|error| match error {
         KeyError::CancelledOrDeclined => Unsigned::Declined,
-        _ => Unsigned::Failed,
+        _ => {
+            log_line!("approval key: nothing signed, the key store didn't give the key: {error}");
+            Unsigned::Failed
+        }
     })?;
     Ok((store, key))
 }
@@ -465,11 +553,12 @@ fn sign_with_check(
     store: &KeyStore,
     key: &keys::ApprovalKey,
     bytes: &[u8],
+    also: Option<&[u8]>,
     reason: &str,
     check: impl FnOnce() -> CheckOutcome,
-) -> Result<Vec<u8>, Unsigned> {
+) -> Result<(Vec<u8>, Option<Vec<u8>>), Unsigned> {
     let mut declined = false;
-    let result = keys::sign_desktop_approval_bytes(store, key, bytes, reason, |_| {
+    let result = keys::sign_desktop_approval_texts(store, key, bytes, also, reason, |_| {
         let outcome = check();
         declined = outcome == CheckOutcome::CancelledOrDeclined;
         outcome
@@ -478,7 +567,10 @@ fn sign_with_check(
         KeyError::CancelledOrDeclined => Unsigned::Declined,
         KeyError::CheckUnavailable => Unsigned::Unavailable,
         _ if declined => Unsigned::Declined,
-        _ => Unsigned::Failed,
+        _ => {
+            log_line!("approval key: nothing signed after the check: {error}");
+            Unsigned::Failed
+        }
     })
 }
 
@@ -488,13 +580,20 @@ fn confirm_with_daemon(
     action: AppConfirmAction,
 ) -> CheckOutcome {
     let Some(daemon) = daemon.filter(|_| system == System::Linux) else {
+        log_line!("approval key: no connection to ask the person through");
         return CheckOutcome::Unavailable;
     };
     let answer = daemon.runtime.block_on(daemon.consumer.app_confirm(action));
     match app_confirm::confirmed(&answer) {
         Confirmed::Yes => CheckOutcome::Approved,
         Confirmed::Declined => CheckOutcome::CancelledOrDeclined,
-        Confirmed::Unavailable => CheckOutcome::Unavailable,
+        Confirmed::Unavailable => {
+            match &answer {
+                Err(error) => log_line!("approval key: the person couldn't be asked: {error}"),
+                Ok(_) => log_line!("approval key: an answer to the check this app doesn't know"),
+            }
+            CheckOutcome::Unavailable
+        }
     }
 }
 
@@ -544,6 +643,7 @@ impl<F: Fn() -> bool> alfonso_core::presence_approval::ReviewSigner for GuardedR
             &store,
             &key,
             material.as_bytes(),
+            None,
             &material.check_reason(),
             || {
                 let action = material.app_confirm_action();
@@ -568,6 +668,7 @@ impl<F: Fn() -> bool> alfonso_core::presence_approval::ReviewSigner for GuardedR
                 }
             },
         )
+        .map(|(signature, _)| signature)
         .map_err(review_sign_error)
     }
 }
@@ -586,11 +687,14 @@ impl alfonso_core::presence_approval::Signer for Signer {
         input: alfonso_core::presence_approval::SigningInput,
     ) -> Result<Vec<u8>, alfonso_core::presence_approval::SignError> {
         use alfonso_core::presence_approval::SignError;
-        self.sign_bytes(input.as_bytes(), Kind::Paired, None, || self.daemon_check())
-            .map_err(|why| match why {
-                Unsigned::Declined => SignError::Cancelled,
-                _ => SignError::Failed,
-            })
+        self.sign_bytes(input.as_bytes(), None, Kind::Paired, None, || {
+            self.daemon_check()
+        })
+        .map(|(signature, _)| signature)
+        .map_err(|why| match why {
+            Unsigned::Declined => SignError::Cancelled,
+            _ => SignError::Failed,
+        })
     }
 }
 
@@ -600,11 +704,14 @@ impl alfonso_core::vault_card_approval::Signer for Signer {
         input: alfonso_core::vault_card_approval::SigningInput<'_>,
     ) -> Result<Vec<u8>, alfonso_core::vault_card_approval::SignError> {
         use alfonso_core::vault_card_approval::SignError;
-        self.sign_bytes(input.as_bytes(), Kind::Paired, None, || self.daemon_check())
-            .map_err(|why| match why {
-                Unsigned::Declined => SignError::Cancelled,
-                _ => SignError::Failed,
-            })
+        self.sign_bytes(input.as_bytes(), None, Kind::Paired, None, || {
+            self.daemon_check()
+        })
+        .map(|(signature, _)| signature)
+        .map_err(|why| match why {
+            Unsigned::Declined => SignError::Cancelled,
+            _ => SignError::Failed,
+        })
     }
 }
 
@@ -616,11 +723,15 @@ impl alfonso_core::fleet_secret_card::paired::Signer for Signer {
         input: alfonso_core::fleet_secret_card::paired::SigningInput<'_>,
     ) -> Result<Vec<u8>, alfonso_core::fleet_secret_card::paired::SignError> {
         use alfonso_core::fleet_secret_card::paired::SignError;
-        self.sign_bytes(input.as_bytes(), Kind::Paired, None, || self.daemon_check())
-            .map_err(|why| match why {
-                Unsigned::Declined => SignError::Cancelled,
-                _ => SignError::Failed,
-            })
+        self.sign_bytes(input.as_bytes(), None, Kind::Paired, None, || {
+            self.daemon_check()
+        })
+        .map(|(signature, _)| signature)
+        .map_err(|why| match why {
+            Unsigned::Declined => SignError::Cancelled,
+            Unsigned::Unavailable => SignError::Unavailable,
+            Unsigned::Failed => SignError::Failed,
+        })
     }
 }
 
@@ -630,11 +741,14 @@ impl alfonso_core::wire::setting_status::Signer for Signer {
         input: SigningInput<'_>,
     ) -> Result<Vec<u8>, alfonso_core::vault_card_approval::SignError> {
         use alfonso_core::vault_card_approval::SignError;
-        self.sign_bytes(input.as_bytes(), Kind::Shared, None, || self.daemon_check())
-            .map_err(|why| match why {
-                Unsigned::Declined => SignError::Cancelled,
-                _ => SignError::Failed,
-            })
+        self.sign_bytes(input.as_bytes(), None, Kind::Shared, None, || {
+            self.daemon_check()
+        })
+        .map(|(signature, _)| signature)
+        .map_err(|why| match why {
+            Unsigned::Declined => SignError::Cancelled,
+            _ => SignError::Failed,
+        })
     }
 }
 
@@ -644,9 +758,14 @@ impl alfonso_core::settings_card_approval::Signer for Signer {
         input: alfonso_core::settings_card_approval::SigningInput<'_>,
     ) -> Result<Vec<u8>, alfonso_core::settings_card_approval::SignError> {
         use alfonso_core::settings_card_approval::SignError;
-        self.sign_bytes(input.as_bytes(), Kind::Here, Some(input.public()), || {
-            self.daemon_check()
-        })
+        self.sign_bytes(
+            input.as_bytes(),
+            None,
+            Kind::Here,
+            Some(input.public()),
+            || self.daemon_check(),
+        )
+        .map(|(signature, _)| signature)
         .map_err(|why| match why {
             Unsigned::Declined => SignError::Cancelled,
             Unsigned::Unavailable => SignError::Unavailable,
@@ -686,19 +805,22 @@ fn signed_by_the_vault(
     let reply = vault
         .runtime
         .block_on(vault.link.call(Step::VaultSign, call, vault.epoch));
-    read_signature(reply.as_deref()).map_err(|why| {
-        if why != SignRefusal::Declined {
-            log_line!("approval key: the vault didn't sign an answer: {why:?}");
-        }
-        match why {
-            SignRefusal::Declined => SignError::Cancelled,
-            SignRefusal::PresenceUnavailable | SignRefusal::StoreError => SignError::Unavailable,
-            SignRefusal::PasswordMissing => SignError::NoPassword,
-            SignRefusal::KeyMissing | SignRefusal::NotServed => SignError::KeyGone,
-            SignRefusal::NotSignable => SignError::NotSignable,
-            SignRefusal::Refused(_) | SignRefusal::NotSent | SignRefusal::Lost => SignError::Failed,
-        }
-    })
+    read_signature(reply.as_deref()).map_err(unsigned_by_the_vault)
+}
+
+fn unsigned_by_the_vault(why: SignRefusal) -> grant_approval::SignError {
+    use grant_approval::SignError;
+    if why != SignRefusal::Declined {
+        log_line!("approval key: the vault didn't sign an answer: {why:?}");
+    }
+    match why {
+        SignRefusal::Declined => SignError::Cancelled,
+        SignRefusal::PresenceUnavailable | SignRefusal::StoreError => SignError::Unavailable,
+        SignRefusal::PasswordMissing => SignError::NoPassword,
+        SignRefusal::KeyMissing | SignRefusal::NotServed => SignError::KeyGone,
+        SignRefusal::NotSignable => SignError::NotSignable,
+        SignRefusal::Refused(_) | SignRefusal::NotSent | SignRefusal::Lost => SignError::Failed,
+    }
 }
 
 /// Signs one text for a whole card, after one check of the person. The
@@ -729,11 +851,130 @@ impl grant_approval::Signer for Signer {
                 CheckOutcome::CancelledOrDeclined
             }
         };
-        self.sign_bytes(input.text(), Kind::Card, Some(input.public()), check)
+        self.sign_bytes(input.text(), None, Kind::Card, Some(input.public()), check)
+            .map(|(signature, _)| signature)
             .map_err(|why| match why {
                 Unsigned::Declined => SignError::Cancelled,
-                _ => SignError::Failed,
+                Unsigned::Unavailable => SignError::Unavailable,
+                Unsigned::Failed => SignError::Failed,
             })
+    }
+}
+
+/// Signs what the Permissions page's dialog or an approval card showed, as a
+/// permission card is signed. Either can close while the person is asked:
+/// then nothing is signed, whatever they answered.
+///
+/// A card's everyday permission may be one that the second key signs, which
+/// the vault keeps and asks nobody for; or its check may set that key up.
+/// Nothing that goes wrong with that costs the permission.
+impl alfonso_core::permission_sign::Signer for Signer {
+    fn sign(
+        &self,
+        input: alfonso_core::permission_sign::SigningInput<'_>,
+    ) -> Result<Vec<u8>, grant_approval::SignError> {
+        self.sign_with_second(input).map(|(signature, _)| signature)
+    }
+
+    fn sign_with_second(
+        &self,
+        input: alfonso_core::permission_sign::SigningInput<'_>,
+    ) -> Result<(Vec<u8>, Option<Second>), grant_approval::SignError> {
+        use grant_approval::SignError;
+        if !app_confirm::asks_for(&self.action, input.confirmation()) {
+            return Err(SignError::Failed);
+        }
+        let statement = input
+            .second_key()
+            .and_then(|offer| self.second_statement(offer));
+        if !input.is_wanted() {
+            return Err(SignError::Cancelled);
+        }
+        let call = |second: Option<&Statement>| input.vault_call(second);
+        if let Some(both) = call(statement.as_ref()) {
+            let vault = self.vault.as_ref();
+            return match statement {
+                None => signed_by_the_vault(vault, both).map(|signature| (signature, None)),
+                Some(statement) => {
+                    both_by_the_vault(vault, both, || call(None)).map(|(signature, second)| {
+                        let signed = second.map(|second| Second::Signed(statement, second));
+                        (signature, signed)
+                    })
+                }
+            };
+        }
+        let check = || {
+            let outcome = self.daemon_check();
+            if input.is_wanted() {
+                outcome
+            } else {
+                CheckOutcome::CancelledOrDeclined
+            }
+        };
+        let later = statement.is_some() && self.asks_each_time();
+        let second = statement.as_ref().filter(|_| !later);
+        let signed = self.sign_bytes(
+            input.text(),
+            second,
+            Kind::Card,
+            Some(input.public()),
+            check,
+        );
+        let (signature, own) = signed.map_err(|why| match why {
+            Unsigned::Declined => SignError::Cancelled,
+            Unsigned::Unavailable => SignError::Unavailable,
+            Unsigned::Failed => SignError::Failed,
+        })?;
+        let second = match (statement, own) {
+            (Some(statement), Some(own)) => Some(Second::Signed(statement, own)),
+            (Some(statement), None) if later => Some(Second::Ask(statement)),
+            _ => None,
+        };
+        Ok((signature, second))
+    }
+}
+
+/// Has the vault sign a permission and the statement about the second key
+/// after one question. A vault that doesn't know the statement refuses the
+/// call before it asks anybody, and gets `alone`, the permission's own.
+fn both_by_the_vault(
+    vault: Option<&VaultLink>,
+    both: LocalPlan,
+    alone: impl FnOnce() -> Option<LocalPlan>,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), grant_approval::SignError> {
+    use grant_approval::SignError;
+    let link = vault.ok_or(SignError::Failed)?;
+    let call = link.link.call(Step::VaultSign, both, link.epoch);
+    let reply = link.runtime.block_on(call);
+    match read_signatures(reply.as_deref()) {
+        Ok(signed) => Ok(signed),
+        Err(why) if refused_unasked(&why) => {
+            log_line!("second key: the vault doesn't sign its statement: {why:?}");
+            let alone = alone().ok_or(SignError::Failed)?;
+            signed_by_the_vault(vault, alone).map(|signature| (signature, None))
+        }
+        Err(why) => Err(unsigned_by_the_vault(why)),
+    }
+}
+
+/// Whether the vault gave the refusal `why` before it asked the person, so
+/// that the permission alone may still be signed with one question.
+fn refused_unasked(why: &SignRefusal) -> bool {
+    match why {
+        SignRefusal::Refused(code) => code == "invalid_params",
+        SignRefusal::NotSignable | SignRefusal::KeyMissing => true,
+        _ => false,
+    }
+}
+
+/// Signs the statement about the second key after a question of its own,
+/// where the system asks at every signature.
+impl alfonso_core::second_key::Signer for Signer {
+    fn sign(&self, input: second_key::SigningInput<'_>) -> Option<Vec<u8>> {
+        let check = || self.daemon_check();
+        self.sign_bytes(input.text(), None, Kind::Card, Some(input.public()), check)
+            .ok()
+            .map(|(signature, _)| signature)
     }
 }
 
@@ -746,8 +987,8 @@ pub(crate) fn test_vault_signature(
 ) -> (Vec<u8>, Vec<u8>) {
     let store = memory.open(KeyForm::P256, GuardKind::PasswordOnly);
     let key = store.make_approval_if_absent(&slot()).unwrap();
-    let signed = sign_with_check(&store, &key, bytes, "test", || CheckOutcome::Approved);
-    (signed.unwrap(), key.public().as_bytes().to_vec())
+    let signed = sign_with_check(&store, &key, bytes, None, "test", || CheckOutcome::Approved);
+    (signed.unwrap().0, key.public().as_bytes().to_vec())
 }
 
 #[cfg(all(test, tests_in = "source"))]

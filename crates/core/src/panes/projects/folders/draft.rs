@@ -16,7 +16,7 @@ use super::{
     name::{self, NameField, NameRule},
     vault::Picker,
 };
-use crate::wire::projects::folder_jobs::FailReason;
+use crate::wire::projects::folder_jobs::{FailReason, Unconfirmed};
 
 /// What holds a form's Add back until a change answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +190,7 @@ impl Draft {
         match refusal {
             Refusal::FolderExists => self.block = Some(Block::Exists),
             Refusal::KeyConflict => self.block = Some(Block::KeyConflict),
-            Refusal::GitMissing | Refusal::WorkspaceFolderMissing => {}
+            Refusal::GitMissing | Refusal::WorkspaceFolderMissing | Refusal::NotConfirmed(_) => {}
         }
     }
 
@@ -220,6 +220,8 @@ pub enum Refusal {
     WorkspaceFolderMissing,
     /// The key was taken for another request: never sent again.
     KeyConflict,
+    /// Nobody confirmed it to the computer: a new Add asks once more.
+    NotConfirmed(Unconfirmed),
 }
 
 /// The notice for a folder that already exists.
@@ -290,7 +292,9 @@ pub fn foot(source: &NewSource, computer: &str, paired: bool) -> (String, &'stat
     let line = match (source.clones(), paired) {
         (false, _) => "Creates an empty Git repository and approves the folder for Fonsos.".into(),
         (true, false) => format!("Clones the repository and approves the folder on {computer}."),
-        (true, true) => format!("Confirm here to clone the repository on {computer}."),
+        (true, true) => {
+            format!("Verify it\u{2019}s you here to clone the repository on {computer}.")
+        }
     };
     let add = if paired {
         "Add project\u{2026}"

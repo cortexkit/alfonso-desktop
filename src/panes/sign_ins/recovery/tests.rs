@@ -468,6 +468,98 @@ fn recovery_window_lost_confirm_that_the_vault_didnt_keep() {
     assert!(take().is_empty());
 }
 
+/// The connection to the vault becomes `epoch` (none: no daemon at all), and
+/// the page's poll sees it. A fresh one reads the key's state again, which is
+/// answered with `status`.
+fn link(rt: &mut Runtime<App>, epoch: Option<u64>, status: &str) {
+    rt.update(move |s, tx| {
+        s.panes.sign_ins.recovery.driver.test_epoch = Some(epoch);
+        super::poll(s, true, tx);
+    });
+    rt.frame(0.);
+    if epoch.is_some() {
+        answer_status(rt, status.as_bytes().to_vec());
+    }
+}
+
+/// Presses `control` long enough after the last press that Rune doesn't take
+/// the two for a double click.
+fn press_later(rt: &mut Runtime<App>, control: &str) {
+    for _ in 0..20 {
+        rt.frame(1. / 30.);
+    }
+    press(rt, control);
+}
+
+/// Each way the connection goes: replaced straight away by a fresh one, and
+/// dropped with no daemon left.
+const LINKS: [Option<u64>; 2] = [Some(1), None];
+
+/// The answer to "I've written them down" can't come any more once the
+/// connection it went over is gone, though the vault may have kept the words.
+/// The dialog asks for the restart that settles it, which goes by when the
+/// words were sent.
+#[test]
+fn recovery_window_asks_whether_the_words_were_kept_once_the_link_is_lost() {
+    for epoch in LINKS {
+        let mut rt = place(&plainly_kept());
+        continue_from_strip(&mut rt, "Replace the recovery key");
+        words_shown(&mut rt, PREPARED, true);
+        written(&mut rt);
+        link(&mut rt, epoch, &plainly_kept());
+        wait(&mut rt, "the dialog waits forever", |rt| {
+            shows(rt, rules::words::UNSURE_TITLE)
+        });
+        assert!(words_held(&rt), "{epoch:?}: the words stay on screen");
+        assert!(take().is_empty(), "{epoch:?}: nothing is sent again");
+        if epoch.is_none() {
+            link(&mut rt, Some(2), &plainly_kept());
+        }
+        press_later(&mut rt, RESTART);
+        let (_, purpose) = take().pop().expect("the restart goes");
+        land(&mut rt, purpose, Answer::Restarted(Ok(true)));
+        answer_settle(&mut rt, reopened(NEW_KEY, SENT_AT + 1));
+        wait(&mut rt, "the words were kept", |rt| {
+            shows(rt, rules::words::REPLACED_BODY)
+        });
+    }
+}
+
+/// The dialog's other waits end with the connection as well, each at its own
+/// button, which can be pressed again.
+#[test]
+fn recovery_window_waits_for_nothing_on_a_lost_link() {
+    let mut rt = place(&plainly_kept());
+    continue_from_strip(&mut rt, "Replace the recovery key");
+    assert_eq!(take().len(), 1, "the prepare went");
+    link(&mut rt, Some(1), &plainly_kept());
+    wait(&mut rt, "Continue says why", |rt| {
+        shows(rt, rules::words::NO_ANSWER)
+    });
+    press_later(&mut rt, CONTINUE);
+    assert_eq!(take().len(), 1, "a fresh press asks once");
+
+    let mut rt = restarted();
+    assert_eq!(take().len(), 1, "a read waits for the vault");
+    link(&mut rt, Some(1), &plainly_kept());
+    wait(&mut rt, "the restart says why", |rt| {
+        shows(rt, rules::words::NOT_BACK)
+    });
+    press_later(&mut rt, RESTART);
+    assert!(matches!(take().as_slice(), [(Sent::Restart, _)]));
+
+    let mut rt = place(PENDING);
+    press(&mut rt, STRIP_ACTION);
+    press_later(&mut rt, FINISH);
+    assert_eq!(take().len(), 1, "the discard went");
+    link(&mut rt, Some(1), PENDING);
+    wait(&mut rt, "Finish says why", |rt| {
+        shows(rt, rules::words::NO_ANSWER)
+    });
+    press_later(&mut rt, FINISH);
+    assert_eq!(take().len(), 1, "a fresh press asks once");
+}
+
 #[test]
 fn recovery_window_finishes_a_change_then_offers_to_replace() {
     let mut rt = place(PENDING);
@@ -605,4 +697,29 @@ fn recovery_window_secrets_never_reach_a_log_line_a_saved_setting_or_the_clipboa
     rt.frame(0.);
     wait(&mut rt, "Escape closes the dialog", |rt| step(rt).is_none());
     assert!(!words_held(&rt), "closing wipes the words");
+}
+
+/// The vault asks the person at this computer before it makes, keeps or
+/// throws away a recovery key, and may wait 290 seconds for them.
+#[test]
+fn a_change_of_the_recovery_key_waits_for_the_person_and_a_read_does_not() {
+    use crate::dialog::recovery_choice::Reply;
+
+    let rt = place(NO_KEY);
+    let window = window_id(&rt);
+    for purpose in [
+        Purpose::Prepare(window),
+        Purpose::Confirm {
+            window,
+            sent_at_ms: SENT_AT,
+        },
+        Purpose::Discard(window),
+        Purpose::Choice(window, 1, Reply::Prepare),
+        Purpose::Choice(window, 1, Reply::Confirm),
+    ] {
+        let wait = driver::plain_options(purpose).timeout;
+        assert_eq!(wait.as_secs(), 300, "{purpose:?}");
+    }
+    let read = driver::plain_options(Purpose::Status).timeout;
+    assert_eq!(read.as_secs(), 20);
 }

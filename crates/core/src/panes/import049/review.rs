@@ -6,13 +6,15 @@
 //! take the head's place if the project has none when the import starts. A
 //! project that comes without a chat says so, and lists no Alfonso.
 
-use crate::computer_check::VERIFY_MID;
+use crate::wire::mc_import::projects::Counts;
 use crate::wire::model_names::Names;
 
 use super::chats::{Group, GroupKey, key};
 use super::gone;
-use super::launch::Launch;
 use super::memories::{self, of_projects};
+use super::no_model;
+use super::places::both_words;
+use super::programs::Stands;
 use super::setup::{
     HEAD, Models, Project, Setup, Workspace, existing_head, model_label, reports_to, workspace_of,
 };
@@ -125,22 +127,6 @@ pub fn about(setup: &Setup, groups: &[Group]) -> String {
     }
 }
 
-/// How often this computer asks the person to verify it's them, said before
-/// the press on Import when it is more than once. Each new project is
-/// registered by itself, and each registration asks. `before` is what an
-/// earlier press sent.
-pub fn checks_words(setup: &Setup, before: Option<&Launch>) -> Option<String> {
-    let asks = setup
-        .projects
-        .iter()
-        .filter(|project| matches!(project.key, GroupKey::Folder(_)))
-        .filter(|project| before.is_none_or(|before| before.registers(&project.key)))
-        .count();
-    (asks > 1).then(|| {
-        format!("Your computer asks {asks} times to {VERIFY_MID}, once for each new project.")
-    })
-}
-
 /// The words of the button that imports: "Import 5 chats", "Import 5 chats
 /// and the memories of 1 project" or "Import the memories of 2 projects".
 pub fn import_words(setup: &Setup) -> String {
@@ -149,6 +135,15 @@ pub fn import_words(setup: &Setup) -> String {
     let alone = (alone > 0).then(|| of_projects(alone));
     let what: Vec<String> = chats.into_iter().chain(alone).collect();
     format!("Import {}", what.join(" and "))
+}
+
+/// Why Import is off for want of a model, for the review's foot. A list can
+/// change while the review stands.
+pub fn no_model_words(setup: &Setup, models: &Models, stands: Stands) -> Option<String> {
+    setup
+        .projects
+        .iter()
+        .find_map(|project| no_model::missing(project, models, stands))
 }
 
 /// The promise above the button.
@@ -178,6 +173,55 @@ fn sub(setup: &Setup, project: &Project, group: &Group, known: &Known) -> String
     }
 }
 
+/// What comes into `project` besides its chats.
+fn knowledge(setup: &Setup, project: &Project, group: &Group, groups: &[Group]) -> String {
+    let own = group.memories.and_then(|memories| memories.counts);
+    if project.alone() {
+        let olds = group.olds.iter().map(|old| old.counts);
+        let sum = own.into_iter().chain(olds).reduce(|sum, one| Counts {
+            memories: sum.memories.saturating_add(one.memories),
+            notes: sum.notes.saturating_add(one.notes),
+        });
+        return match sum {
+            Some(counts) => format!(
+                "{} \u{b7} {}",
+                memories::ONLY,
+                super::counts::review_words(counts)
+            ),
+            None => memories::ONLY.into(),
+        };
+    }
+    if group.left && group.all_from_elsewhere() {
+        return gone::REMEMBERED.into();
+    }
+    // Two folders of one old project that become two projects here.
+    let comes = |key: &GroupKey| setup.projects.iter().any(|one| one.key == *key);
+    let shared = match &group.elsewhere {
+        Some((home, _)) if comes(home) => groups
+            .iter()
+            .find(|one| one.key == *home)
+            .and_then(|home| home.memories?.counts),
+        Some(_) => None,
+        None => own.filter(|_| {
+            groups.iter().any(|other| {
+                comes(&other.key)
+                    && other
+                        .elsewhere
+                        .as_ref()
+                        .is_some_and(|(home, _)| *home == group.key)
+            })
+        }),
+    };
+    let more = shared.map(both_words).or_else(|| {
+        let olds = group.olds_words()?;
+        Some(format!("So do {olds}."))
+    });
+    match more {
+        Some(more) => format!("{KNOWLEDGE} {more}"),
+        None => KNOWLEDGE.into(),
+    }
+}
+
 /// One card per project, in the pages' order. Its lines go in the order the
 /// import sends them: the chat named as the head first.
 pub fn cards(
@@ -203,6 +247,10 @@ pub fn cards(
                         .iter()
                         .find(|chat| key(chat) == one.chat)
                         .map_or_else(String::new, |chat| super::chats::title_line(&chat.title));
+                    let title = match group.chat_from(&one.chat) {
+                        Some(from) => format!("{title} \u{b7} {from}"),
+                        None => title,
+                    };
                     let harness = harness_words(&one.chat.harness);
                     let (runs, detail) = match model_label(models, one, names) {
                         Some(label) => (format!("{harness} \u{b7} {}", label.name), label.detail),
@@ -228,20 +276,10 @@ pub fn cards(
                     first.name
                 )
             });
-            let counts = group.memories.and_then(|memories| memories.counts);
             Some(Card {
                 name: group.name(),
                 sub: sub(setup, project, group, known),
-                knowledge: match counts {
-                    _ if !project.alone() && group.all_from_elsewhere => gone::REMEMBERED.into(),
-                    _ if !project.alone() => KNOWLEDGE.into(),
-                    Some(counts) => format!(
-                        "{} \u{b7} {}",
-                        memories::ONLY,
-                        super::counts::review_words(counts)
-                    ),
-                    None => memories::ONLY.into(),
-                },
+                knowledge: knowledge(setup, project, group, groups),
                 lines,
                 note,
             })

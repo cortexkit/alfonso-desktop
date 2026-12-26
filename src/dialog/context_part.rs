@@ -71,10 +71,6 @@ pub struct Opened {
 }
 
 impl Opened {
-    pub(crate) fn session(&self) -> &SessionRef {
-        &self.request.session
-    }
-
     /// The quick session's visit that opened it, if one did.
     pub(crate) fn at(&self) -> Option<At> {
         self.quick.as_ref().map(|(_, at)| *at)

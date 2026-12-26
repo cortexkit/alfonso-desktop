@@ -81,10 +81,10 @@ fn old_client_rows_are_left_out() {
 /// review the app's current install path sends, which that path's own tests
 /// cover until it is retired.
 #[test]
-fn catalog_hire_v1_5_rows_are_left_out() {
+fn catalog_hire_v1_8_rows_are_left_out() {
     excluded(
-        "catalog-hire-v1.5/app-approval.json",
-        fixture!("catalog-hire-v1.5/app-approval.json"),
+        "catalog-hire-v1.8/app-approval.json",
+        fixture!("catalog-hire-v1.8/app-approval.json"),
         AGENT_COORDINATION,
         &[
             "prepare_app_picks",
@@ -96,8 +96,8 @@ fn catalog_hire_v1_5_rows_are_left_out() {
         &["agent.create", "catalog.hire_prepare"],
     );
     excluded(
-        "catalog-hire-v1.5/hire.json",
-        fixture!("catalog-hire-v1.5/hire.json"),
+        "catalog-hire-v1.8/hire.json",
+        fixture!("catalog-hire-v1.8/hire.json"),
         "catalog.hire_prepare, agent.create and catalog.card_status belong to Agent Coordination's hiring; the app never sends them",
         &[
             "prepare",
@@ -120,8 +120,8 @@ fn catalog_hire_v1_5_rows_are_left_out() {
         ],
     );
     excluded(
-        "catalog-hire-v1.5/refusals.json",
-        fixture!("catalog-hire-v1.5/refusals.json"),
+        "catalog-hire-v1.8/refusals.json",
+        fixture!("catalog-hire-v1.8/refusals.json"),
         AGENT_COORDINATION,
         &[
             "caller_forbidden",
@@ -150,22 +150,29 @@ fn catalog_hire_v1_5_rows_are_left_out() {
         &["agent.create"],
     );
     excluded(
-        "catalog-hire-v1.5/retry-refusals.json",
-        fixture!("catalog-hire-v1.5/retry-refusals.json"),
+        "catalog-hire-v1.8/create-role-shape-refusals.json",
+        fixture!("catalog-hire-v1.8/create-role-shape-refusals.json"),
+        AGENT_COORDINATION,
+        &["shape", "invalid_project_id", "invalid_workspace_id"],
+        &["agent.create"],
+    );
+    excluded(
+        "catalog-hire-v1.8/retry-refusals.json",
+        fixture!("catalog-hire-v1.8/retry-refusals.json"),
         AGENT_COORDINATION,
         &["package_not_installed", "pin_conflict"],
         &["agent.create"],
     );
     excluded(
-        "catalog-hire-v1.5/new-root-reviews.json",
-        fixture!("catalog-hire-v1.5/new-root-reviews.json"),
+        "catalog-hire-v1.8/new-root-reviews.json",
+        fixture!("catalog-hire-v1.8/new-root-reviews.json"),
         "catalog.install_target_set's review belongs to the install path in use now, whose own tests cover it",
         &["skill", "flow", "persona"],
         &["catalog.install_target_set"],
     );
     excluded(
-        "catalog-hire-v1.5/catalog-install-tool.json",
-        fixture!("catalog-hire-v1.5/catalog-install-tool.json"),
+        "catalog-hire-v1.8/catalog-install-tool.json",
+        fixture!("catalog-hire-v1.8/catalog-install-tool.json"),
         PROPOSAL_TOOL,
         &[
             "preparing",
@@ -177,15 +184,15 @@ fn catalog_hire_v1_5_rows_are_left_out() {
         &["catalog_install"],
     );
     excluded(
-        "catalog-hire-v1.5/catalog-install-no-question.json",
-        fixture!("catalog-hire-v1.5/catalog-install-no-question.json"),
+        "catalog-hire-v1.8/catalog-install-no-question.json",
+        fixture!("catalog-hire-v1.8/catalog-install-no-question.json"),
         PROPOSAL_TOOL,
         &["no_question"],
         &["catalog_install"],
     );
     excluded(
-        "catalog-hire-v1.5/tool-catalog.json",
-        fixture!("catalog-hire-v1.5/tool-catalog.json"),
+        "catalog-hire-v1.8/tool-catalog.json",
+        fixture!("catalog-hire-v1.8/tool-catalog.json"),
         "the proposal tool's description is read by the model, never by the app",
         &["all_tools", "catalog_install_only", "digest_only"],
         &["tool.catalog"],

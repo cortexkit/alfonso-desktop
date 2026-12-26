@@ -7,8 +7,8 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use cingulate_grant::{GrantPayload, Holder, Name, Names, RecordFacts, render};
-use cortexkit_fleet_records::{Computers, Record as FleetRecord};
+use cingulate_grant::{GrantPayload, Holder, Name, Names, RecordFacts, permission_lines, render};
+use cortexkit_fleet_records::{Computers, Grant, Record as FleetRecord};
 use serde_json::{Map, Value};
 
 use crate::signable::SignedRecord;
@@ -26,13 +26,37 @@ pub(crate) const MAX_RECORD_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 
 // The limits of grant-card-batch/v1 on one card that carries several records.
+// One signature may cover 64, but a card that asks for all of its records at
+// once stays at 32.
 const BUNDLE_RECORDS: std::ops::RangeInclusive<usize> = 2..=32;
 const MAX_BUNDLE_ROWS: usize = 64;
 const MAX_BUNDLE_COMPUTERS: usize = 64;
 const MAX_BUNDLE_PAYLOAD_BYTES: usize = 256 * 1024;
 
-pub(crate) const ANSWER_REQUESTER: &str = "reserved:claustrum";
+/// The Credential Vault, by the name it signs its records with.
 pub(crate) const ANSWER_ISSUER: &str = "claustrum";
+/// Service Connections, by the name it signs its records with.
+const CONNECTIONS_ISSUER: &str = "plexus";
+
+/// The name that the service behind `requester`, a card's `requesterLabel`,
+/// signs its records with, or none for one whose permissions this app can't
+/// read.
+fn issuer_of(requester: &str) -> Option<&'static str> {
+    match requester {
+        "reserved:claustrum" => Some(ANSWER_ISSUER),
+        "reserved:plexus" => Some(CONNECTIONS_ISSUER),
+        "reserved:cerebellum" => Some("cerebellum"),
+        _ => None,
+    }
+}
+
+/// Whether the service that filed `outer` is one whose permission cards the
+/// person can answer in this app. Which of its rows is up to its table
+/// ([`ScopeTuple::answered_here`]).
+pub(crate) fn from_answerable_service(outer: &Value) -> bool {
+    let issuer = outer["requesterLabel"].as_str().and_then(issuer_of);
+    matches!(issuer, Some(ANSWER_ISSUER | CONNECTIONS_ISSUER))
+}
 
 /// The checked permissions one card asks for, in filing order: a single
 /// record, two or more on a card that carries several, or one record for each
@@ -536,53 +560,35 @@ impl CheckedRecord {
     ) -> Result<Self, ReviewError> {
         use ReviewError::*;
 
-        let record_bytes = bytes.record.as_deref().ok_or(Record)?;
-        let signed = SignedRecord::decode(record_bytes).ok_or(Record)?;
+        let signed = signed_record(bytes)?;
         let FleetRecord::Grant(record) = signed.record() else {
             facts.record = DecodedRecord::NotGrant;
             return Err(Record);
         };
         facts.record = DecodedRecord::Grant {
-            issuer_matches: record.issuer == ANSWER_ISSUER,
+            issuer_matches: outer["requesterLabel"].as_str().and_then(issuer_of)
+                == Some(record.issuer.as_str()),
             distinct_id: outer["elicitationId"] != record.id,
             deliver_until_ms: record.deliver_until_ms,
         };
-        let Computers::Listed(computers) = &record.computers else {
-            return Err(Record);
-        };
-        let issued_at_ms = i64::try_from(record.issued_at_ms).map_err(|_| Record)?;
-        let deliver_until_ms = i64::try_from(record.deliver_until_ms).map_err(|_| Record)?;
-        let payload_bytes = bytes.payload.as_deref().ok_or(Payload)?;
-        let payload = GrantPayload::decode(
-            payload_bytes,
-            RecordFacts {
-                id: &record.id,
-                computers,
-                payload_digest: &record.payload_digest,
-                issued_at_ms,
-            },
-        )
-        .map_err(|_| Payload)?;
-        let from_vault = payload.issuer() == ANSWER_ISSUER;
-        let in_scope = from_vault
-            && scope_tuples(&payload).all(|row| match form {
-                Form::Alternatives => row == AGENT_SECRET_USE,
-                Form::Single | Form::Listed => row.answered_here(),
-            });
+        let (payload, issued_at_ms, deliver_until_ms) = grant_payload(record, bytes)?;
+        let issuer = payload.issuer();
+        let from_vault = issuer == ANSWER_ISSUER;
+        let in_scope = scope_tuples(&payload).all(|row| match form {
+            Form::Alternatives => from_vault && row == AGENT_SECRET_USE,
+            Form::Single | Form::Listed => row.answered_here(issuer),
+        });
         facts.payload_in_scope = Some(match form {
             Form::Single => in_scope,
             // Another decision only keeps the records off one card. It
             // doesn't make the rows a kind this app may not decline.
-            Form::Listed => {
-                from_vault
-                    && scope_tuples(&payload).all(|row| {
-                        let kept = ScopeTuple {
-                            decision: Decision::KeepExisting,
-                            ..row
-                        };
-                        kept.answered_here()
-                    })
-            }
+            Form::Listed => scope_tuples(&payload).all(|row| {
+                let kept = ScopeTuple {
+                    decision: Decision::KeepExisting,
+                    ..row
+                };
+                kept.answered_here(issuer)
+            }),
             // A choice is only ever offered about a saved secret, whose
             // cards this app has always declined.
             Form::Alternatives => from_vault,
@@ -602,7 +608,7 @@ impl CheckedRecord {
             payload_digest: record.payload_digest.clone(),
             issued_at_ms,
             deliver_until_ms,
-            signed: signed.with_payload(payload_bytes),
+            signed: signed.with_payload(payload.canonical_bytes()),
             in_scope,
         })
     }
@@ -679,6 +685,80 @@ impl CheckedRecord {
     }
 }
 
+fn signed_record(bytes: &RecordBytes) -> Result<SignedRecord, ReviewError> {
+    let record = bytes.record.as_deref().ok_or(ReviewError::Record)?;
+    SignedRecord::decode(record).ok_or(ReviewError::Record)
+}
+
+/// The permissions `bytes` carry for `record`, checked against it, and when
+/// the record was issued and until when it can be delivered.
+fn grant_payload(
+    record: &Grant,
+    bytes: &RecordBytes,
+) -> Result<(GrantPayload, i64, i64), ReviewError> {
+    use ReviewError::{Payload, Record};
+
+    let Computers::Listed(computers) = &record.computers else {
+        return Err(Record);
+    };
+    let issued_at_ms = i64::try_from(record.issued_at_ms).map_err(|_| Record)?;
+    let deliver_until_ms = i64::try_from(record.deliver_until_ms).map_err(|_| Record)?;
+    let payload = GrantPayload::decode(
+        bytes.payload.as_deref().ok_or(Payload)?,
+        RecordFacts {
+            id: &record.id,
+            computers,
+            payload_digest: &record.payload_digest,
+            issued_at_ms,
+        },
+    )
+    .map_err(|_| Payload)?;
+    Ok((payload, issued_at_ms, deliver_until_ms))
+}
+
+/// A permission's record that no card asks about, such as one the
+/// Permissions page has the person confirm.
+pub(crate) struct ListedGrant {
+    pub(crate) signed: SignedRecord,
+    pub(crate) payload: GrantPayload,
+    pub(crate) card: GrantCard,
+    /// One sentence for each row, made here from the signed bytes.
+    pub(crate) lines: Vec<String>,
+    /// The names the served card gave for what the payload names by ID.
+    pub(crate) names: Names,
+    pub(crate) issued_at_ms: i64,
+    pub(crate) deliver_until_ms: i64,
+}
+
+impl ListedGrant {
+    /// Reads `entry` (`record_b64url`, `payload_b64url`, `card`). It takes
+    /// only names from what was served: the card and the sentences are made
+    /// here from the bytes that get signed.
+    pub(crate) fn decode(entry: &Value) -> Result<Self, ReviewError> {
+        let bytes = RecordBytes::of(entry);
+        let signed = signed_record(&bytes)?;
+        let FleetRecord::Grant(record) = signed.record() else {
+            return Err(ReviewError::Record);
+        };
+        let (payload, issued_at_ms, deliver_until_ms) = grant_payload(record, &bytes)?;
+        if record.issuer != payload.issuer() {
+            return Err(ReviewError::RecordIssuerMismatch);
+        }
+        let names = names_beside(&payload, &entry["card"]);
+        let card = render(&payload, &names);
+        let lines = permission_lines(&payload, &names);
+        Ok(Self {
+            signed: signed.with_payload(payload.canonical_bytes()),
+            payload,
+            card,
+            lines,
+            names,
+            issued_at_ms,
+            deliver_until_ms,
+        })
+    }
+}
+
 /// What must hold between the `listed` records of one card, beyond each
 /// record's own checks. `records` are the ones read, in filing order.
 fn check_bundle(
@@ -735,13 +815,8 @@ fn check_outer(
 ) -> Result<(), ReviewError> {
     use ReviewError::{Alternatives, Bundle, Outer, RequesterMismatch};
 
-    let requester = match outer["requesterLabel"].as_str() {
-        Some(ANSWER_REQUESTER) => ANSWER_ISSUER,
-        Some("reserved:plexus") => "plexus",
-        Some("reserved:cerebellum") => "cerebellum",
-        _ => return Err(RequesterMismatch),
-    };
-    if payload.issuer() != requester {
+    let requester = outer["requesterLabel"].as_str().and_then(issuer_of);
+    if requester != Some(payload.issuer()) {
         return Err(RequesterMismatch);
     }
     let id = outer["elicitationId"].as_str().ok_or(Outer)?;
@@ -973,7 +1048,7 @@ fn effect_index(effect: Effect) -> usize {
     }
 }
 
-fn holder_kind(holder: &Holder) -> HolderKind {
+pub(crate) fn holder_kind(holder: &Holder) -> HolderKind {
     match holder {
         Holder::Agent { .. } => HolderKind::Agent,
         Holder::Project { .. } => HolderKind::Project,
@@ -1018,8 +1093,14 @@ const BOT_REPOSITORY_USE: ScopeTuple = ScopeTuple {
 };
 
 impl ScopeTuple {
-    fn answered_here(&self) -> bool {
-        *self == NEW_SCOPE || KEEP_SCOPE.contains(self)
+    /// Whether this app may answer for such a row on a card of the service
+    /// that signs as `issuer`.
+    fn answered_here(&self, issuer: &str) -> bool {
+        match issuer {
+            ANSWER_ISSUER => *self == NEW_SCOPE || KEEP_SCOPE.contains(self),
+            CONNECTIONS_ISSUER => PLUGIN_KEEP_SCOPE.contains(self),
+            _ => false,
+        }
     }
 }
 
@@ -1080,6 +1161,32 @@ const KEEP_SCOPE: [ScopeTuple; 6] = [
     },
 ];
 
+/// What a Fonso may already do with a plugin: use the plugin, or use one of
+/// its tools without asking, which its action names.
+const PLUGIN_KEEP: ScopeTuple = ScopeTuple {
+    payload_kind: PayloadKind::V1,
+    decision: Decision::KeepExisting,
+    holder: HolderKind::Agent,
+    subject: SubjectKind::Package,
+    resource: None,
+    has_actions: true,
+    has_groups: false,
+};
+
+/// The rows of Service Connections this app may answer for: the permissions
+/// for plugins that the person gave earlier, which a card asks them to keep.
+/// New ones are given where the plugin is turned on and on a call's own card,
+/// never on a card like this.
+const PLUGIN_KEEP_SCOPE: [ScopeTuple; 2] = [
+    PLUGIN_KEEP,
+    // Emails to one address or domain, sent without asking.
+    ScopeTuple {
+        subject: SubjectKind::Connection,
+        resource: Some(ResourceKind::Email),
+        ..PLUGIN_KEEP
+    },
+];
+
 fn scope_tuples(payload: &GrantPayload) -> impl Iterator<Item = ScopeTuple> + '_ {
     payload.rows().iter().map(|row| ScopeTuple {
         payload_kind: payload.kind(),
@@ -1096,6 +1203,8 @@ fn scope_tuples(payload: &GrantPayload) -> impl Iterator<Item = ScopeTuple> + '_
 pub(crate) mod bundle_tests;
 #[cfg(test)]
 pub(crate) mod choices_tests;
+#[cfg(test)]
+mod plugins_tests;
 
 #[cfg(test)]
 mod scope_tests {
@@ -1163,6 +1272,9 @@ mod scope_tests {
             }
         }
         assert_eq!(observed, [NEW_SCOPE, BOT_REPOSITORY_KEEP]);
-        assert!(observed.iter().all(ScopeTuple::answered_here));
+        for tuple in &observed {
+            assert!(tuple.answered_here(ANSWER_ISSUER));
+            assert!(!tuple.answered_here(CONNECTIONS_ISSUER));
+        }
     }
 }

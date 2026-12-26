@@ -272,9 +272,14 @@ fn explore_swap_keeps_the_same_fonso_and_dates_in_show_runs() {
     let (mut rt, pane) = window(SIZE);
     explore_yesterday(&mut rt);
     drill(&mut rt, Grouping::Runner, Some("broca"));
-    let table = spend::explore(&rt.state.data.analytics, &spend::Names::default(), true)
-        .table
-        .unwrap();
+    let table = spend::explore(
+        &rt.state.data.analytics,
+        &spend::Names::default(),
+        &rt.state.data.machines(),
+        true,
+    )
+    .table
+    .unwrap();
     let column = table
         .columns
         .iter()

@@ -120,6 +120,62 @@ impl TimeZone for FallBack {
     }
 }
 
+/// Midnight on 6 September 2026 doesn't exist: the clock goes on from 23:59
+/// to 01:00, as in Chile.
+#[derive(Clone)]
+struct SkippedMidnight;
+
+impl TimeZone for SkippedMidnight {
+    type Offset = FixedOffset;
+
+    fn from_offset(_: &Self::Offset) -> Self {
+        Self
+    }
+
+    fn offset_from_local_date(&self, date: &NaiveDate) -> LocalResult<Self::Offset> {
+        self.offset_from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+    }
+
+    fn offset_from_local_datetime(&self, at: &NaiveDateTime) -> LocalResult<Self::Offset> {
+        let transition = day(2026, 9, 6);
+        if *at < transition.and_hms_opt(0, 0, 0).unwrap() {
+            LocalResult::Single(FixedOffset::west_opt(4 * 3600).unwrap())
+        } else if *at < transition.and_hms_opt(1, 0, 0).unwrap() {
+            LocalResult::None
+        } else {
+            LocalResult::Single(FixedOffset::west_opt(3 * 3600).unwrap())
+        }
+    }
+
+    fn offset_from_utc_date(&self, date: &NaiveDate) -> Self::Offset {
+        self.offset_from_utc_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+    }
+
+    fn offset_from_utc_datetime(&self, at: &NaiveDateTime) -> Self::Offset {
+        let cutoff = day(2026, 9, 6).and_hms_opt(4, 0, 0).unwrap();
+        FixedOffset::west_opt(if *at < cutoff { 4 } else { 3 } * 3600).unwrap()
+    }
+}
+
+/// The period before is laid over the span by the time of day, so an hour or
+/// a day must not be lost on a day whose clock changes.
+#[test]
+fn a_time_of_day_is_found_again_on_a_day_whose_clock_changes() {
+    use crate::analytics::spend::later;
+    let twice = FallBack.with_ymd_and_hms(2026, 10, 31, 1, 30, 0).unwrap();
+    assert_eq!(
+        later(&FallBack, twice.timestamp_millis(), 1),
+        Some(ms("2026-11-01T01:30:00-04:00"))
+    );
+    let skipped = SkippedMidnight
+        .with_ymd_and_hms(2026, 9, 5, 0, 0, 0)
+        .unwrap();
+    assert_eq!(
+        later(&SkippedMidnight, skipped.timestamp_millis(), 1),
+        Some(ms("2026-09-06T01:00:00-03:00"))
+    );
+}
+
 #[test]
 fn thirty_local_days_with_a_clock_change_fit_the_widened_hour_limit() {
     let now = FallBack.with_ymd_and_hms(2026, 11, 28, 23, 59, 0).unwrap();
@@ -330,10 +386,10 @@ fn dates_and_spoken_labels_are_in_calendar_order() {
 
 #[test]
 fn first_recorded_day_is_only_read_on_open_and_after_failure() {
-    let mut state = Analytics::with(Choices {
+    let mut state = Analytics {
         tab: Tab::Plans,
-        ..Choices::default()
-    });
+        ..Analytics::this_computer()
+    };
     let clock = Instant::now();
     let read = |state: &mut Analytics| {
         state
@@ -369,11 +425,11 @@ fn first_recorded_day_is_only_read_on_open_and_after_failure() {
 
 #[test]
 fn narrowing_plans_never_changes_quota_and_going_back_does_not_reread() {
-    let mut state = Analytics::with(Choices {
+    let mut state = Analytics {
         span: Span::Quarter,
         tab: Tab::Plans,
-        ..Choices::default()
-    });
+        ..Analytics::this_computer()
+    };
     let at = Utc.with_ymd_and_hms(2026, 11, 28, 11, 30, 0).unwrap();
     let clock = Instant::now();
     let first = state.begin_reads(at, "UTC", clock);

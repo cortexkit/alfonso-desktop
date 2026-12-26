@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::phrases::and_list;
 use crate::wire::catalog::AttachmentLimits;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _, ImageFormat, codecs::jpeg::JpegEncoder};
@@ -89,7 +90,7 @@ pub fn document_budget(
 
 /// The same reason is shown when adding a file or when the host refuses a send.
 pub fn document_budget_note(limit: u64, model: &str) -> String {
-    let size = crate::model::bytes(limit);
+    let size = crate::sizes::size(limit);
     format!(
         "These files are more than {model} can take in one message ({size} together). Send them in separate messages."
     )
@@ -216,10 +217,10 @@ pub fn kinds(types: &[String]) -> String {
             words.push(word);
         }
     }
-    match words.as_slice() {
-        [] => "no files".to_string(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    if words.is_empty() {
+        "no files".into()
+    } else {
+        and_list(&words)
     }
 }
 
@@ -264,8 +265,8 @@ pub fn stage_with_bounds(name: &str, bytes: Vec<u8>, bounds: Bounds) -> Result<S
     let over = |size: u64, max: u64| {
         format!(
             "{name} is {}, over the {} a file may have.",
-            crate::model::bytes(size),
-            crate::model::bytes(max)
+            crate::sizes::size(size),
+            crate::sizes::size(max)
         )
     };
     let source_max = bounds.source_bytes_for(mime);
@@ -414,25 +415,6 @@ fn encode_jpeg(image: &DynamicImage) -> Result<Vec<u8>, String> {
         .encode_image(&rgb)
         .map_err(|error| error.to_string())?;
     Ok(out)
-}
-
-/// A square thumbnail of image `bytes`, `side` pixels across, as PNG: the
-/// middle of the image, cut to a square, then scaled. The composer's tray
-/// draws a staged image as a small square tile; an image cut to the tile's
-/// shape fills it exactly, so its rounded corners hold, where one scaled to
-/// cover the tile would spill past its edges. None for bytes that aren't an
-/// image this app reads.
-pub fn square_thumbnail(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
-    let image = decode_upright(bytes).ok()?;
-    let (w, h) = (image.width(), image.height());
-    let edge = w.min(h).max(1);
-    let square = image.crop_imm((w - edge) / 2, (h - edge) / 2, edge, edge);
-    let scaled = if edge > side {
-        square.thumbnail(side, side)
-    } else {
-        square
-    };
-    encode_png(&scaled).ok()
 }
 
 /// A display copy fitting `width` by `height` pixels, preserving its aspect
@@ -590,29 +572,6 @@ mod tests {
         );
         let staged = stage_with_bounds("shot.png", png(16, 8, |_, _| [1, 2, 3]), limits).unwrap();
         assert_eq!(staged.pixels(), Some((8, 4)));
-    }
-
-    #[test]
-    fn a_tall_image_thumbnails_to_a_square_from_its_middle() {
-        // Red top, green middle, blue bottom: the square comes from the middle.
-        let tall = png(100, 900, |_, y| match y {
-            0..300 => [255, 0, 0],
-            300..600 => [0, 255, 0],
-            _ => [0, 0, 255],
-        });
-        let thumb = image::load_from_memory(&square_thumbnail(&tall, 64).unwrap()).unwrap();
-        assert_eq!((thumb.width(), thumb.height()), (64, 64));
-        let middle = thumb.to_rgb8().get_pixel(32, 32).0;
-        assert!(
-            middle[1] > 200 && middle[0] < 50 && middle[2] < 50,
-            "{middle:?}"
-        );
-        // A small image keeps its own pixels, cut to a square.
-        let small =
-            image::load_from_memory(&square_thumbnail(&png(40, 20, |_, _| [9, 9, 9]), 64).unwrap())
-                .unwrap();
-        assert_eq!((small.width(), small.height()), (20, 20));
-        assert!(square_thumbnail(b"not an image", 64).is_none());
     }
 
     fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {

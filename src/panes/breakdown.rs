@@ -424,7 +424,11 @@ fn figure(f: Figure, p: &Palette) -> El {
                 f.words,
                 12.,
                 MEDIUM,
-                if f.tone == Tone::Warn { p.warn } else { p.ink },
+                if f.tone == Tone::Warn {
+                    p.page_warning
+                } else {
+                    p.ink
+                },
             )
             .wrap()
             .shrink(),

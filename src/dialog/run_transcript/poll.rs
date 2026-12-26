@@ -13,16 +13,21 @@
 //! for the new message, and nothing more is read for the old one. Once the
 //! row is reached it stays there, whatever is named later.
 
+use alfonso_chat::list::messages::Messages;
+use alfonso_chat::list::shared::{Kind, View};
+use alfonso_chat::list::shown::{Edge, Place};
 use alfonso_core::analytics::runs::live::Window;
 use alfonso_core::history::RunView;
 use alfonso_core::panes::work_side as hints;
-use alfonso_core::step_log;
 use alfonso_core::wire::runs::v2::{DetailPages, ExecutionKey, Transcript};
+use alfonso_core::wire::transcript::Key;
 use rune::Tx;
 
-use super::offer::{self, Finding, Offer, Opening, Target};
+use super::offer::{self, Offer, Opening, Target};
 use super::{Dialog, Found, OPEN_KEY, Opened, PANE, held, run_detail};
+use crate::chat::going::{self, Answer};
 use crate::chat::subject::Subject;
+use crate::shown::Shown;
 use crate::source::runs_tab;
 use crate::state::{App, WindowId};
 
@@ -202,25 +207,17 @@ fn search(s: &mut App, window: WindowId) -> bool {
             let named = named.as_ref().map(|(message, at)| (message.as_str(), *at));
             named != opened_at(opened)
         });
-    let (found, read_older) = match &renamed {
+    let named = opened.named;
+    let found = match &renamed {
         // The chat of a message named anew is read under its own subject,
         // whose rows are looked through from the next poll on.
-        Some(Some(_)) => (Found::Finding, false),
-        Some(None) => (Found::Missing, false),
-        None if opened.named => locate(
-            s,
-            window,
-            opened,
-            &opened.target.message,
-            opened.target.opening,
-        ),
-        None => (Found::Missing, false),
+        Some(Some(_)) => Found::Finding,
+        Some(None) => Found::Missing,
+        None if named => locate(s, window),
+        None => Found::Missing,
     };
-    let changed = renamed.is_some() || opened.found != found;
-    if read_older {
-        let chat = opened.target.chat.clone();
-        s.read_older_page(&chat, false);
-    }
+    let changed =
+        renamed.is_some() || super::opened(s, window).is_some_and(|opened| opened.found != found);
     if let Some(Dialog::RunTranscript(held)) = &mut *s.windows.get_mut(window).dialog {
         held.seen = seen;
         if let Some(named) = renamed {
@@ -257,65 +254,85 @@ fn opened_at(opened: &Opened) -> Option<(&str, Opening)> {
         .then_some((target.message.as_str(), target.opening))
 }
 
-/// Where message `message`, the one the run opens at and `opening` to it,
-/// stands in the chat of `opened`, the reader on top of window `window`,
-/// and whether the page before the messages held is to be read next. The
-/// row comes from the exact record of the message each row was made from,
-/// never from a message with a similar id.
-fn locate(
-    s: &App,
-    window: WindowId,
-    opened: &Opened,
-    message: &str,
-    opening: Opening,
-) -> (Found, bool) {
-    let chat = &opened.target.chat;
-    let transcripts = &s.data.transcripts;
-    let held = transcripts
-        .of(chat)
-        .and_then(|held| held.messages.iter().find(|row| row.message_id == message));
-    if held.is_some_and(|held| !offer::opens_at(held, opening)) {
-        return (Found::Missing, false);
+/// Where the message the run opens at stands in the chat of the reader on
+/// top of window `window`. A part of the chat around it is read while the
+/// message isn't held, however far back it is.
+fn locate(s: &mut App, window: WindowId) -> Found {
+    let Some(Dialog::RunTranscript(opened)) =
+        &mut *Shown::quiet(&mut s.windows.get_mut(window).dialog)
+    else {
+        return Found::Missing;
+    };
+    let mut search = std::mem::take(&mut opened.search);
+    let (chat, subject) = (opened.target.chat.clone(), opened.subject.clone());
+    let (message, opening) = (opened.target.message.clone(), opened.target.opening);
+    let may_open = match first_kind(s, &chat, &message) {
+        Some(kind) => offer::opens_at(kind, opening),
+        None => !s.data.holds_all_of(&chat),
+    };
+    if !may_open {
+        return Found::Missing;
     }
-    let reader = s.chat_of(window, PANE, &opened.subject);
-    if let Some(row) = reader.and_then(|reader| reader.row_for(message)) {
-        // The line marking the run's start may stand over the input right
-        // before the message, so that input is read in first: when the
-        // message is the first one held, the page before it is read, once.
-        let first = transcripts
-            .of(chat)
-            .filter(|held| {
-                held.messages
-                    .first()
-                    .is_some_and(|m| m.message_id == message)
-            })
-            .filter(|held| held.older.is_some() && held.older_error.is_none());
-        if let Some(held) = first {
-            if held.reading_older {
-                return (Found::Finding, false);
-            }
-            if transcripts.older_request(chat).is_some() {
-                return (Found::Finding, true);
-            }
-        }
-        return (Found::At(row.to_owned()), false);
+    let at = going::listed::At {
+        window,
+        pane: PANE,
+        subject: &subject,
+        chat: &chat,
+    };
+    let target = going::Target::Message(message);
+    let answer = going::listed::look(s, &at, &target, None, &mut search);
+    if let Some(Dialog::RunTranscript(opened)) =
+        &mut *Shown::quiet(&mut s.windows.get_mut(window).dialog)
+    {
+        opened.search = search;
     }
-    match offer::finding(transcripts, chat, message) {
-        Finding::Wait => (Found::Finding, false),
-        Finding::ReadOlder => (Found::Finding, true),
-        Finding::Missing => (Found::Missing, false),
-        // Held, but no row shows it: once the rows are made from every
-        // message held, the chat can't be brought to it. Until then the
-        // rows are still to be made.
-        Finding::Held => {
-            let messages = transcripts.of(chat).map_or(0, |chat| chat.messages.len());
-            if reader.is_some_and(|reader| reader.messages_made_from() >= messages) {
-                (Found::Missing, false)
-            } else {
-                (Found::Finding, false)
-            }
-        }
+    match answer {
+        // The line marking the run's start may stand over the input right before
+        // the message, so what stands right above it has to be there first.
+        Answer::Here(_) if !holds_above(s, window) => Found::Finding,
+        Answer::Here(here) => Found::At(here.row),
+        Answer::Looking | Answer::Following(_) => Found::Finding,
+        Answer::NotThere(_) => Found::Missing,
     }
+}
+
+/// The kind of the first entry of message `message`, where that is held.
+fn first_kind(s: &App, chat: &Key, message: &str) -> Option<Kind> {
+    let held = s.data.held_chat_list(chat)?.held();
+    let runs = held.runs(View::Full);
+    let mut entries = runs.iter().flat_map(|run| &run.entries);
+    let first = entries.find(|entry| entry.message.as_deref() == Some(message))?;
+    Some(first.kind)
+}
+
+/// The messages around the one the run opens at, as the list has them.
+fn around(s: &App, opened: &Opened) -> Option<Messages> {
+    let held = s.data.held_chat_list(&opened.target.chat)?.held();
+    let runs = held.runs(View::Full);
+    let mut entries = runs.iter().flat_map(|run| &run.entries);
+    let message = Some(opened.target.message.as_str());
+    let first = entries.find(|entry| entry.message.as_deref() == message)?;
+    let mut messages = Messages::default();
+    messages.take(held, 1, Place::Around(&first.id));
+    Some(messages)
+}
+
+/// Whether something stands above the message the run opens at, or nothing in the
+/// chat does.
+fn holds_above(s: &App, window: WindowId) -> bool {
+    let Some(messages) = super::opened(s, window).and_then(|opened| around(s, opened)) else {
+        return false;
+    };
+    let target = super::opened(s, window).map(|opened| opened.target.message.as_str());
+    let first = messages
+        .all()
+        .first()
+        .map(|first| first.message_id.as_str());
+    // A read that fails is tried again by itself. The reader doesn't wait for it.
+    let fails = super::opened(s, window)
+        .and_then(|opened| s.data.held_chat_list(&opened.target.chat))
+        .is_some_and(|follow| follow.trouble().is_some());
+    first != target || messages.above() == Edge::Whole || fails
 }
 
 /// Settles the reader on top of window `window`, whose search has just
@@ -331,15 +348,15 @@ fn land(s: &mut App, window: WindowId, tx: &mut Tx) {
         return;
     };
     let chat = opened.target.chat.clone();
-    let held = s.data.transcripts.of(&chat);
-    let paired = held
-        .and_then(|held| hints::paired_input(&held.messages, &opened.target.message))
+    let held = around(s, opened);
+    let held = held.as_ref().map_or(&[][..], Messages::all);
+    let paired = hints::paired_input(held, &opened.target.message)
         .map(|input| input.message_id.clone())
         .filter(|input| together(s, window, opened, input, anchor));
     let restore = opened.restore.clone().unwrap_or_default();
-    let is_step = |id: &str| {
-        held.is_some_and(|held| step_log::steps_of(&held.messages).any(|(_, m)| m.message_id == id))
-    };
+    // The person can have picked a step anywhere in the chat, not only near the
+    // run's start.
+    let is_step = |id: &str| first_kind(s, &chat, id).is_some();
     let pick = restore.pick.filter(|id| is_step(id)).unwrap_or_else(|| {
         paired
             .clone()
@@ -365,8 +382,8 @@ fn together(s: &App, window: WindowId, opened: &Opened, input: &str, anchor: &st
     let Some(chat) = s.chat_of(window, PANE, &opened.subject) else {
         return false;
     };
-    chat.row_for(input)
-        .is_some_and(|row| chat.follows(row, anchor))
+    s.row_for(window, PANE, &opened.subject, input)
+        .is_some_and(|row| chat.follows(&row, anchor))
 }
 
 /// Notes where the person is in the reader on top of window `window`,

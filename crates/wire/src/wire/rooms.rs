@@ -618,6 +618,8 @@ pub struct RoomFeed {
     reading: bool,
     /// A read of the events before those held is on its way.
     pub reading_older: bool,
+    /// Why the last read of the events before those held failed.
+    pub older_failed: Option<String>,
     /// When a read of the room's events, or of those before them, that
     /// failed may be tried again ([`Retry`]).
     retry: Option<Retry>,
@@ -629,19 +631,32 @@ pub struct RoomFeed {
 /// goes through. The room pane asks on every draw and again after every
 /// read, and while the module that serves rooms isn't running, Subconscious
 /// refuses each read at once, so with no wait the app asked thousands of
-/// times a second.
-#[derive(Clone, Copy, Debug)]
-struct Retry {
+/// times a second. The reader waits the same for a code change's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retry {
     at: Instant,
     wait: Duration,
 }
 
 impl Retry {
     const FIRST: Duration = Duration::from_secs(1);
-    const MOST: Duration = Duration::from_secs(60);
+    pub const MOST: Duration = Duration::from_secs(60);
+
+    /// The longest wait, from `now`.
+    pub fn longest(now: Instant) -> Retry {
+        Retry {
+            at: now + Self::MOST,
+            wait: Self::MOST,
+        }
+    }
+
+    /// How long `self` still waits at `now`.
+    pub fn left(self, now: Instant) -> Duration {
+        self.at.saturating_duration_since(now)
+    }
 
     /// The wait after one more failure at `now`, following `last`.
-    fn after(last: Option<Retry>, now: Instant) -> Retry {
+    pub fn after(last: Option<Retry>, now: Instant) -> Retry {
         let wait = last.map_or(Self::FIRST, |last| (last.wait * 2).min(Self::MOST));
         Retry {
             at: now + wait,
@@ -650,7 +665,7 @@ impl Retry {
     }
 
     /// Whether `retry` still holds reads back at `now`.
-    fn waits(retry: Option<Retry>, now: Instant) -> bool {
+    pub fn waits(retry: Option<Retry>, now: Instant) -> bool {
         retry.is_some_and(|retry| now < retry.at)
     }
 }
@@ -692,7 +707,7 @@ impl RoomFeed {
         &mut self,
         writes: &mut RoomWrites,
         room: &str,
-        result: Result<DetailRead, String>,
+        mut result: Result<DetailRead, String>,
     ) {
         if self.room.as_deref() != Some(room) {
             return;
@@ -702,18 +717,35 @@ impl RoomFeed {
             Ok(_) => None,
             Err(_) => Some(Retry::after(self.older_retry, Instant::now())),
         };
-        if let Ok(detail) = &result {
-            self.set_hub_state(detail.extras.hub.clone());
+        if let Ok(detail) = &mut result {
+            self.set_hub_state(detail.extras.hub.take());
+            self.add_event_ids(std::mem::take(&mut detail.extras.event_ids));
+            self.older_failed = None;
         }
         match (result, self.read.as_mut()) {
             (Ok(detail), Some(Ok(held))) => {
                 log_unreadable(&detail.unreadable);
                 held.prepend(detail.read);
             }
-            (Err(reason), _) => log_line!("rooms: {reason}"),
+            (Err(reason), _) => {
+                log_line!("rooms: {reason}");
+                self.older_failed = Some(reason);
+            }
             _ => {}
         }
         writes.clear_arrived(self);
+    }
+
+    /// When the app may read the events before those held again by itself,
+    /// after a read of them failed.
+    pub fn older_retry_at(&self) -> Option<Instant> {
+        self.older_retry.map(|retry| retry.at)
+    }
+
+    /// The person asked for the events before those held: the pause after a
+    /// failed read is only for what the app tries by itself.
+    pub fn older_at_once(&mut self) {
+        self.older_retry = None;
     }
 
     /// What showing `room` needs read: `None` when nothing (the feed shows
@@ -793,6 +825,7 @@ impl RoomFeed {
             (Ok((read, unreadable)), _, _) => {
                 log_unreadable(&unreadable);
                 self.read = Some(Ok(read));
+                writes.clear_passed(self);
             }
             (Err(reason), Some(Ok(_)), _) => log_line!("rooms: {reason}"),
             (Err(reason), _, _) => self.read = Some(Err(reason)),
@@ -1100,6 +1133,25 @@ impl RoomWrites {
     }
 }
 
+impl RoomWrites {
+    /// Lets go of the writes that arrived and whose events stand further up
+    /// than `feed`, just read afresh, reaches. A fresh read holds only the
+    /// room's newest events. A write made before the oldest of them, whose own
+    /// event isn't among them, would otherwise stand as the newest for good.
+    fn clear_passed(&mut self, feed: &RoomFeed) {
+        let (Some(room), Some(Ok(read))) = (feed.room.as_deref(), &feed.read) else {
+            return;
+        };
+        let Some(oldest) = read.events.first().and_then(|event| event.at) else {
+            return;
+        };
+        self.retain(room, |pending| {
+            let made = pending.params["now"].as_i64();
+            pending.state != SendState::Taken || made.is_none_or(|made| made >= oldest)
+        });
+    }
+}
+
 /// How many events one read of older history takes.
 const OLDER: u64 = 50;
 
@@ -1244,23 +1296,61 @@ impl SavedPost {
 }
 
 /// How far each room's read position was last asked to move, so it is asked
-/// once per newer event.
+/// once per newer event, and again after a growing pause when that failed: a
+/// room the person has read would else show as unread until its next event.
 #[derive(Default)]
 pub struct MarkedRead {
-    through: std::collections::HashMap<String, u64>,
+    rooms: std::collections::HashMap<String, Marked>,
+}
+
+#[derive(Default)]
+struct Marked {
+    through: u64,
+    /// The last request hasn't been answered yet.
+    out: bool,
+    /// Set while the last request failed.
+    retry: Option<Retry>,
+    /// The window was asked to look again once the pause is over.
+    wake_asked: bool,
 }
 
 impl MarkedRead {
-    /// Whether `room`'s read position has not been asked to move through
-    /// `through` yet. Changes nothing.
-    pub fn wants(&self, room: &str, through: u64) -> bool {
-        !self.through.get(room).is_some_and(|&done| done >= through)
+    /// Whether `room`'s read position should be asked to move through
+    /// `through` at `now`. Changes nothing.
+    pub fn wants(&self, room: &str, through: u64, now: Instant) -> bool {
+        self.rooms.get(room).is_none_or(|last| {
+            let again = last.retry.is_some() && !Retry::waits(last.retry, now);
+            through > last.through || (!last.out && again)
+        })
     }
 
     /// Records that `room`'s read position was asked to move through
     /// `through`.
     pub fn record(&mut self, room: &str, through: u64) {
-        self.through.insert(room.to_string(), through);
+        let last = self.rooms.entry(room.to_string()).or_default();
+        last.through = through;
+        last.out = true;
+    }
+
+    /// Takes whether the request to move `room`'s read position through
+    /// `through` `failed`, unless a newer one is on its way.
+    pub fn answered(&mut self, room: &str, through: u64, failed: bool, now: Instant) {
+        if let Some(last) = self.rooms.get_mut(room)
+            && last.through == through
+        {
+            last.out = false;
+            last.retry = failed.then(|| Retry::after(last.retry, now));
+            last.wake_asked = false;
+        }
+    }
+
+    /// How long the pause of `room` still lasts at `now`, for the caller to
+    /// wake the window then. Returned only the first time, so that each pause
+    /// gets one wake.
+    pub fn wake(&mut self, room: &str, now: Instant) -> Option<Duration> {
+        let last = self.rooms.get_mut(room).filter(|last| !last.out)?;
+        let left = last.retry?.left(now);
+        (!std::mem::replace(&mut last.wake_asked, true)).then_some(left)
     }
 }
 
@@ -1281,27 +1371,6 @@ fn read_counts(reply: &Value) -> Result<(u64, u64), String> {
             .ok_or_else(|| format!("a read reply without its {key}"))
     };
     Ok((count("unreadCount")?, count("mentionCount")?))
-}
-
-/// Moves the person's read position in `room` through event sequence
-/// `through`, and returns the room's unread and mention counts after it.
-pub async fn send_mark_read(
-    consumer: &SubcConsumer,
-    room: &str,
-    through: u64,
-) -> Result<(u64, u64), String> {
-    let params = mark_read_params(room, through);
-    let (target, identity, body) = request(Op::CoreRoomMarkRead, &params);
-    match super::call(consumer, target, identity, body, call_options()).await {
-        Ok(bytes) => decode::<Value>(&bytes)
-            .map_err(|error| format!("a reply this app cannot read: {error}"))
-            .and_then(|reply| read_counts(&reply)),
-        Err(CallError::Module(refusal)) => Err(format!(
-            concat!(crate::module_name!(PREFRONTAL), " refused: {} ({})"),
-            refusal.message, refusal.code
-        )),
-        Err(error) => Err(super::out_of_reach("prefrontal", &error)),
-    }
 }
 
 /// The params of `rooms.invite` adding the registry agent `agent`, by name,
@@ -2268,6 +2337,33 @@ pub mod tests {
         counts.remove("mentionCount");
         let older = row(served).unwrap();
         assert_eq!((older.unread, older.mentions), (None, None));
+    }
+
+    #[test]
+    fn a_read_position_that_got_no_answer_is_sent_again_after_a_growing_pause() {
+        let start = Instant::now();
+        let mut marks = MarkedRead::default();
+        let mut sent = Vec::new();
+        for second in 0..20 {
+            let now = start + Duration::from_secs(second);
+            if marks.wants("rm", 7, now) {
+                sent.push(second);
+                marks.record("rm", 7);
+                assert!(!marks.wants("rm", 7, now), "one at a time");
+                marks.answered("rm", 7, true, now);
+                assert!(marks.wake("rm", now).is_some());
+                assert_eq!(marks.wake("rm", now), None, "named once");
+            }
+        }
+        assert_eq!(sent, [0, 1, 3, 7, 15]);
+        let now = start + Duration::from_secs(20);
+        assert!(marks.wants("rm", 8, now), "a newer event goes at once");
+        marks.record("rm", 8);
+        marks.answered("rm", 7, true, now);
+        marks.answered("rm", 8, false, now);
+        let much_later = now + Duration::from_secs(4000);
+        assert!(!marks.wants("rm", 8, much_later), "answered");
+        assert_eq!(marks.wake("rm", much_later), None);
     }
 
     #[test]

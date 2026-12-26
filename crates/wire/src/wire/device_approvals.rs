@@ -31,7 +31,7 @@ use std::{
 };
 
 use serde_json::Value;
-use subc_client_rs::{CallError, SubcConsumer};
+use subc_client_rs::{CallError, CallOptions, SubcConsumer};
 use tokio::sync::mpsc;
 
 use super::{Op, SnapshotEvent, SnapshotWatch, call_options, request};
@@ -245,10 +245,15 @@ pub fn answer_failure(error: &CallError) -> Answer {
     match error {
         CallError::Module(refusal) => {
             super::log_write_refusal("callosum", Op::CallosumDeviceApprovalAnswer.name(), refusal);
-            Answer::Refused(
-                super::operator_confirmation::sentence(refusal)
-                    .unwrap_or_else(|| refused(&refusal.code, refusal.detail.as_ref())),
-            )
+            if let Some(sentence) = super::operator_confirmation::sentence(refusal) {
+                if super::operator_confirmation::setup_required(refusal) {
+                    Answer::RefusedSetup(sentence)
+                } else {
+                    Answer::Refused(sentence)
+                }
+            } else {
+                Answer::Refused(refused(&refusal.code, refusal.detail.as_ref()))
+            }
         }
         // The request may have reached callosum and the account before the
         // route was lost.
@@ -336,6 +341,11 @@ pub enum Answer {
     Taken(Decision),
     /// Refused before or without changing anything.
     Refused(String),
+    /// Refused with `detail.reason` `setup_required`: this computer's
+    /// confirmation setup is missing. Carries Callosum's sentence apart
+    /// from that fact so places can offer setting that check up without
+    /// searching the sentence's text.
+    RefusedSetup(String),
     /// Tried, with no reply to say whether the account applied it. A route
     /// lost on the way may have failed before the request reached the
     /// account, or after it did; the app cannot tell which.
@@ -362,6 +372,15 @@ pub struct DeviceApprovals {
 }
 
 impl DeviceApprovals {
+    /// Forgets refusals that happened only because this computer's check
+    /// setup was missing, once the service says it can ask now. Returns
+    /// whether any were forgotten.
+    pub fn clear_setup_refusals(&mut self) -> bool {
+        let before = self.answers.len();
+        self.answers
+            .retain(|_, (_, answer)| !matches!(answer, Answer::RefusedSetup(_)));
+        self.answers.len() != before
+    }
     /// Whether the person asked to check again and no successful read has
     /// landed since.
     #[cfg(any(test, feature = "test-support"))]
@@ -454,7 +473,7 @@ impl DeviceApprovals {
                     match answer {
                         Answer::Unknown(_) if recheck => !listed,
                         Answer::Taken(_) | Answer::Unknown(_) => true,
-                        Answer::Sending | Answer::Refused(_) => listed,
+                        Answer::Sending | Answer::Refused(_) | Answer::RefusedSetup(_) => listed,
                     }
                 });
                 self.read = Some(Ok(cards));
@@ -490,6 +509,7 @@ impl DeviceApprovals {
             | SnapshotEvent::WatchDown(_, None)
             | SnapshotEvent::Stopped
             | SnapshotEvent::WatchStopped(_)
+            | SnapshotEvent::WatchNotOffered(_)
             | SnapshotEvent::Hint(..) => {}
         }
     }
@@ -559,8 +579,17 @@ pub async fn send_answer(
     answer_outcome(
         card,
         decision,
-        super::call(consumer, target, identity, body, call_options()).await,
+        super::call(consumer, target, identity, body, answer_options(decision)).await,
     )
+}
+
+/// How long an answer waits: Callosum asks the person at this computer before
+/// it sends any approval, and asks nothing for a refusal.
+fn answer_options(decision: Decision) -> CallOptions {
+    match decision {
+        Decision::Approve => super::confirmation_options(),
+        Decision::Cancel => call_options(),
+    }
 }
 
 /// Says whether an answer was taken, refused, or may have reached the account.
@@ -582,6 +611,14 @@ pub fn answer_outcome(
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
     use super::*;
+
+    /// Every recorded approval asked the person at the computer once
+    /// (`operator_prompts`), and no refusal did.
+    #[test]
+    fn approving_a_device_waits_for_the_person() {
+        assert_eq!(answer_options(Decision::Approve).timeout.as_secs(), 300);
+        assert_eq!(answer_options(Decision::Cancel).timeout.as_secs(), 20);
+    }
 
     #[test]
     fn local_management_approval_notices_replace_the_full_snapshot() {
@@ -873,7 +910,7 @@ pub mod tests {
         let read = |error: Value| {
             let refusal = serde_json::from_value(error).unwrap();
             match answer_failure(&CallError::Module(refusal)) {
-                Answer::Refused(words) => words,
+                Answer::Refused(words) | Answer::RefusedSetup(words) => words,
                 other => panic!("a refusal read as {other:?}"),
             }
         };
@@ -933,10 +970,12 @@ pub mod tests {
         let words = |refusal| answer_failure(&CallError::Module(refusal));
         let refusals = refusals("Nothing was sent.");
         for refusal in &refusals {
-            assert_eq!(
-                words(refusal.clone()),
+            let expected = if crate::wire::operator_confirmation::setup_required(refusal) {
+                Answer::RefusedSetup(refusal.message.clone())
+            } else {
                 Answer::Refused(refusal.message.clone())
-            );
+            };
+            assert_eq!(words(refusal.clone()), expected);
         }
         for (at, today) in [
             (

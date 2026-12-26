@@ -4,7 +4,7 @@
 use super::*;
 use crate::rail::quick_area::{self, AREA};
 use crate::rail::quick_form::{
-    CHANGE, CHOOSE_COMPUTER, CHOOSE_FOLDER, CHOOSE_MODEL, CHOOSE_PROJECT, missing_words,
+    CHANGE, CHOOSE_COMPUTER, CHOOSE_FOLDER, CHOOSE_PROJECT, missing_words,
 };
 use crate::source::quick_sessions::recorders::{personas_of, routing_catalog};
 use crate::state::InWindow;
@@ -240,8 +240,25 @@ fn press_mods(rt: &mut Runtime<App>, key: Key, shift: bool) {
     settle(rt, 4);
 }
 
+/// Send takes no press before every choice is made, and the form says which one
+/// is missing, once there are words that could go.
 #[test]
-fn another_computer_clears_every_choice_but_a_project_it_has() {
+fn words_that_cannot_go_yet_say_what_is_still_to_be_chosen() {
+    const MISSING: &str = "Choose a computer to send this.";
+    let mut desk = unplaced();
+    settle(&mut desk.rig.rt, 2);
+    assert!(!drawn_text(&desk.rig.rt, MISSING), "nothing is written yet");
+    desk.types("Hello");
+    settle(&mut desk.rig.rt, 2);
+    assert!(!desk.sends());
+    assert!(drawn_text(&desk.rig.rt, MISSING));
+    let mut desk = desk.on_studio().with_recorded_choices();
+    desk.until_sends();
+    assert!(!drawn_text(&desk.rig.rt, MISSING));
+}
+
+#[test]
+fn another_computer_keeps_every_choice_it_has_too() {
     let mut desk = unplaced();
     let b = desk.rig.pair("fb", B);
     serve(&b.script);
@@ -249,13 +266,15 @@ fn another_computer_clears_every_choice_but_a_project_it_has() {
     let mut desk = desk.on_studio().with_recorded_choices();
     desk.types("Hello");
     desk.until_sends();
+    let before = desk.form().picks().clone();
+    assert!(before.harness.is_some() && before.model.is_some());
     desk.choose(COMPUTER, WORKSHOP);
     assert_eq!(desk.says(COMPUTER), Some(format!("Computer, {WORKSHOP}")));
     // The project the person picked is chosen again, since Workshop has it,
-    // in its first folder there. Nothing else is chosen in place of the rest,
-    // even once everything is read.
+    // in its first folder there. The program stays, and so does the model,
+    // which Workshop offers as well.
     desk.until_on(PROJECT);
-    desk.rig.settle();
+    desk.until_sends();
     let picks = desk.form().picks().clone();
     assert_eq!(
         (
@@ -264,21 +283,21 @@ fn another_computer_clears_every_choice_but_a_project_it_has() {
             picks.harness,
             picks.model
         ),
-        (Some("proj_two_roots"), Some(FIRST_FOLDER), None, None)
+        (
+            Some("proj_two_roots"),
+            Some(FIRST_FOLDER),
+            before.harness,
+            before.model
+        )
     );
     assert_eq!(desk.says(PROJECT), Some(format!("Project, {TWO_ROOTS}")));
-    assert_eq!(desk.says(MODEL), Some(format!("Model, {CHOOSE_MODEL}")));
     // The words stay, and so does the persona's exact selector, which
     // Workshop has among its three.
     assert_eq!(desk.box_words(), "Hello");
     assert_eq!(picks.persona.as_deref(), Some(CODE));
-    assert!(!desk.sends());
 
-    // Send needs every choice made there, and then goes there alone.
+    // Send goes there alone.
     desk.choose(PROJECT, ONE_ROOT);
-    desk.choose(RUNNER, "Model Runner");
-    desk.until_on(MODEL);
-    desk.choose(MODEL, "Example Model");
     desk.send();
     desk.rig.settle();
     assert!(desk.sent().is_empty(), "sent to Studio");

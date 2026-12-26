@@ -15,6 +15,8 @@ use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
 use crate::source::connection::testing::LinkControl;
 use crate::source::stack::Read;
 
+mod whole_window;
+
 const REASON: &str = "CortexKit isn’t running on this computer.";
 const LINKED: Link = Link::Connected {
     modules: 4,
@@ -95,7 +97,10 @@ fn live_window() -> (Runtime<App>, LinkControl) {
         s.model.source = Source::Live;
         *s.data.link = Link::Connecting;
         *s.live = Some(live);
+        // As at the app's start, where no page came before.
+        *s.outage = Default::default();
     });
+    rt.frame(0.6);
     settle(&mut rt, 3);
     (rt, control)
 }
@@ -260,7 +265,7 @@ fn the_page_offers_the_command_a_health_summary_gives() {
 }
 
 #[test]
-fn a_live_view_shows_the_connection_and_failure_then_comes_back_on_a_link() {
+fn a_live_window_shows_the_connection_and_failure_then_the_view_on_a_link() {
     let (mut rt, control) = live_window();
     let pane = crate::holder::pane_key(rt.state.view_of(crate::state::FIRST).root.panes()[0].0);
     assert_eq!(
@@ -270,10 +275,7 @@ fn a_live_view_shows_the_connection_and_failure_then_comes_back_on_a_link() {
     assert!(rect_of(&rt, "connect-now").is_none());
     assert!(rect_of(&rt, &pane).is_none());
     for edge in ["title-bar", "rail", "status"] {
-        assert!(
-            rect_of(&rt, edge).is_some(),
-            "the notice replaced the {edge}"
-        );
+        assert!(rect_of(&rt, edge).is_none(), "the {edge} stands around it");
     }
     control
         .attempt()
@@ -282,19 +284,6 @@ fn a_live_view_shows_the_connection_and_failure_then_comes_back_on_a_link() {
     let next = control.timer(1);
     refresh(&mut rt);
     assert_eq!(keyed(&rt, "no-link-reason").text.as_deref(), Some(REASON));
-    assert_eq!(keyed(&rt, "link").help.as_deref(), Some(REASON));
-    click_key(&mut rt, "open-settings");
-    assert!(
-        rect_of(&rt, "no-link").is_none(),
-        "Settings draws without a link"
-    );
-    rt.update(|s, tx| {
-        let id = s.views()[0].id.clone();
-        s.open_view_keyed(&id, tx);
-    });
-    refresh(&mut rt);
-    assert!(rect_of(&rt, "no-link").is_some());
-
     next();
     control.drain_wakes();
     control.attempt().send(LINKED).unwrap();
@@ -315,7 +304,7 @@ fn the_design_sample_never_shows_the_notice_even_with_an_unavailable_link() {
     refresh(&mut rt);
     assert!(
         rect_of(&rt, "no-link").is_none(),
-        "the notice covered the design sample"
+        "the page covered the design sample"
     );
 
     rt.update(|s, _| {
@@ -337,14 +326,12 @@ fn a_second_press_cannot_start_another_try_while_try_now_is_out() {
     let manual = control.attempt();
     let busy = keyed(&rt, "connect-now");
     assert_eq!(busy.label.as_deref(), Some("Trying…"));
-    assert!(!busy.focusable);
     click_key(&mut rt, "connect-now");
     control.assert_no_attempt();
 
-    // The command is still offered in this link state, so unlike the
-    // disabled button it reaches the same action a second time.
-    query(&mut rt, TRY_COMMAND);
-    assert!(option(&rt, TRY_COMMAND).is_some());
+    // It keeps the keyboard, so that Return works once the try has ended, but
+    // a press by it does nothing meanwhile either.
+    assert!(busy.focused);
     press(&mut rt, Key::Enter);
     control.assert_no_attempt();
 
@@ -364,22 +351,21 @@ fn a_second_press_cannot_start_another_try_while_try_now_is_out() {
 }
 
 #[test]
-fn the_commands_open_the_page_and_start_a_try_only_when_their_link_state_offers_them() {
+fn the_command_list_opens_the_modules_page_once_there_is_a_link_and_not_before() {
     let (mut rt, control) = live_window();
-    query(&mut rt, TRY_COMMAND);
-    assert!(option(&rt, TRY_COMMAND).is_none());
-    press(&mut rt, Key::Escape);
-    press(&mut rt, Key::Escape);
+    let closed = |rt: &mut Runtime<App>| {
+        query(rt, TRY_COMMAND);
+        assert!(rt.state.windows.first().dialog.is_none());
+    };
+    closed(&mut rt);
     control
         .attempt()
         .send(Link::Unavailable(REASON.into()))
         .unwrap();
     let _old_timer = control.timer(1);
     refresh(&mut rt);
-    query(&mut rt, TRY_COMMAND);
-    assert!(option(&rt, TRY_COMMAND).is_some());
-    assert!(top_of(&rt, "APP").is_some());
-    press(&mut rt, Key::Enter);
+    closed(&mut rt);
+    click_key(&mut rt, "connect-now");
     let manual = control.attempt();
     control.drain_wakes();
     manual.send(LINKED).unwrap();
@@ -489,7 +475,6 @@ fn scripted_retry_presses_start_no_try_but_the_timer_still_can() {
     rt.update(|s, _| s.windows.first_mut().gate.look_only());
     click_key(&mut rt, "connect-now");
     assert_eq!(keyed(&rt, "connect-now").label.as_deref(), Some("Try now"));
-    query(&mut rt, TRY_COMMAND);
     press(&mut rt, Key::Enter);
     control.assert_no_attempt();
     timer();

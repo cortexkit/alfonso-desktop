@@ -39,7 +39,7 @@ pub(in crate::panes::ask_dialog) fn allows_vault(s: &App, opened: &Opened) -> bo
     opened.vault_home.allows(expected) && !not_home
 }
 
-/// Whether the open card is a secret-use, flow-install or bot-binding card,
+/// Whether the open card is a secret-use or flow-install card,
 /// which this computer allows only as the vault's home in confirm mode.
 fn follows_home(s: &App, opened: &Opened) -> bool {
     match s.data.approvals.cards.get(&opened.id) {
@@ -65,11 +65,12 @@ pub(super) fn waiting(s: &App, opened: &Opened) -> bool {
     })
 }
 
+/// Whether the vault holds a grant for the open card without its answer, or
+/// may hold one: the card then only goes on with that, and isn't allowed anew.
 pub(in crate::panes::ask_dialog) fn must_retry(s: &App, opened: &Opened) -> bool {
-    matches!(
-        opened.vault_stop(&s.panes.ask_dialog),
-        Some(Stopped::Unconfirmed)
-    )
+    opened
+        .vault_stop(&s.panes.ask_dialog)
+        .is_some_and(Stopped::hides_decline)
 }
 
 fn refusal<'a>(s: &'a App, opened: &'a Opened) -> Option<&'a ConfirmationRefusal> {
@@ -103,7 +104,7 @@ pub(super) fn note(s: &App, opened: &Opened, expected: Option<&str>) -> Option<S
     ))
 }
 
-/// The line a secret-use, flow-install or bot-binding card keeps while this
+/// The line a secret-use or flow-install card keeps while this
 /// computer can't allow it: approving here is off, or another computer holds
 /// the vault. None for any other card, and before the vault answers.
 pub(super) fn home_line(s: &App, opened: &Opened) -> Option<String> {

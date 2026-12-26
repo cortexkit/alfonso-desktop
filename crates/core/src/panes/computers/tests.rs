@@ -76,12 +76,9 @@ fn a_phone_or_app_with_no_name_is_named_by_its_kind_never_its_fingerprint() {
         listed("app", Some("  ")),
         listed("phone", Some("Ada's phone")),
     ];
-    let none = Candidates {
-        registry: "synced".into(),
-        automatic_shares: None,
-        devices: Vec::new(),
-    };
-    let rows = device_rows(&devices, Some(&none), None).unwrap().rows;
+    let rows = device_rows(&devices, &Names::default(), None, true)
+        .unwrap()
+        .rows;
     let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(names, ["Unnamed phone", "Unnamed app", "Ada's phone"]);
     for row in &rows {
@@ -113,6 +110,36 @@ fn a_tunnel_reads_as_callosums_health_classes_it() {
         "Not connected: tls failed"
     );
     assert_eq!(read("warming", None).1, Link::Unknown);
+}
+
+/// Another page says of a computer that isn't connected what its row here says.
+/// Where Callosum says nothing, or a state this app doesn't know, it isn't
+/// called "not connected".
+#[test]
+fn a_computer_that_isnt_connected_reads_the_same_elsewhere_and_unknown_says_nothing() {
+    const NOW: i64 = 1_800_000_000_000;
+    let says = |device: Option<&Device>| not_connected(device, NOW, Zone::Local);
+    for up in ["established", "dormant"] {
+        assert_eq!(says(Some(&device(up, None))), None, "{up}");
+    }
+    for (tunnel, words) in [
+        ("closed:not_running", "Not connected"),
+        ("closed:tls_failed", "Not connected: tls failed"),
+        ("awaiting_dial", "Waiting for it to connect"),
+        ("dialing", "Connecting…"),
+    ] {
+        let mut device = device(tunnel, None);
+        device.last_seen = None;
+        assert_eq!(says(Some(&device)), Some((words.into(), None)));
+        assert_eq!(connection(&device).0, words);
+        device.last_seen = Some(NOW - 3 * 3_600_000);
+        assert_eq!(
+            says(Some(&device)),
+            Some((words.into(), Some("Last heard from 3 h ago".into())))
+        );
+    }
+    assert_eq!(says(None), None);
+    assert_eq!(says(Some(&device("warming", None))), None);
 }
 
 #[test]
@@ -320,6 +347,50 @@ fn computers_relay_is_short_in_the_row_and_full_inside() {
     );
 }
 
+/// Callosum keeps listing a computer that was removed from the account and
+/// joined it again, with its trust set aside. Its row says what to do, never
+/// only "Not paired". One it doesn't list, or still counts as removed, doesn't.
+#[test]
+fn a_row_says_that_a_computer_which_is_back_needs_to_be_paired_again() {
+    let row = |state, trust: Option<&str>, online| {
+        let computer = Candidate {
+            online,
+            ..computer("Test VM", state)
+        };
+        let device = trust.map(|trust| Device {
+            trust: Some(trust.into()),
+            ..device("closed:fed_suspended", None)
+        });
+        card(
+            &computer,
+            device.as_ref(),
+            false,
+            "mac-garden",
+            false,
+            0,
+            Zone::Local,
+        )
+        .summary
+    };
+    assert_eq!(
+        row("available", Some("suspended"), Some(true)),
+        "Linux \u{b7} Needs to be paired again"
+    );
+    assert_eq!(
+        row("available", Some("suspended"), Some(false)),
+        "Linux \u{b7} Needs to be paired again \u{b7} Offline"
+    );
+    assert_eq!(row("available", None, None), "Linux \u{b7} Not paired");
+    assert_eq!(
+        row("available", Some("tombstoned"), None),
+        "Linux \u{b7} Not paired"
+    );
+    assert_eq!(
+        row("unavailable", Some("suspended"), None),
+        "Linux \u{b7} Removed from the account"
+    );
+}
+
 #[test]
 fn computers_row_status_keeps_each_other_connection_state() {
     for (state, tunnel, expected) in [
@@ -357,15 +428,16 @@ fn computers_row_status_keeps_each_other_connection_state() {
         Zone::Local,
     );
     assert_eq!(row.summary, "Linux · Paired");
-    let local = this_computer(&Inventory {
+    let mut held = Computers::default();
+    held.inventory = Some(Inventory {
         fingerprint: Some("01234567".into()),
         name: Some("mac-garden".into()),
         devices: vec![],
         unpaired_hub: None,
         local_network_refused: false,
         ..Inventory::default()
-    })
-    .unwrap();
+    });
+    let local = this_computer(&held).unwrap();
     assert_eq!(local.summary, "This computer");
     assert_eq!(local.pairing_id, "0123 4567");
 }
@@ -559,7 +631,7 @@ fn every_open_computer_row_button_names_an_operation_or_opens_a_step() {
         for button in &detail.buttons {
             match button.action() {
                 Some(ActionKey::Add) => {
-                    let chooser = super::remote::Adding::choose(id, &candidate.name);
+                    let chooser = super::remote::Adding::choose(id);
                     assert!(chooser.picking());
                     assert_eq!(chooser.target, id);
                 }
@@ -630,4 +702,121 @@ fn computers_closed_row_has_no_number_action_for_the_gate() {
         action_key("v", false, None, &state),
         Some(ActionKey::Vault)
     ));
+}
+
+#[test]
+fn device_version_words_follow_the_switch_and_skip_missing_versions() {
+    assert!(versions_offered(false), "versions are on in tests");
+    assert_eq!(
+        version_words(&AppVersion {
+            version: "1.1".into(),
+            build: "553".into(),
+            seen_ms: 10,
+        }),
+        "1.1 (553)"
+    );
+    assert_eq!(
+        version_words(&AppVersion {
+            version: "1.1".into(),
+            build: "1.1".into(),
+            seen_ms: 10,
+        }),
+        "1.1",
+        "only the version when build equals version"
+    );
+    assert_eq!(
+        version_words(&AppVersion {
+            version: "1.1".into(),
+            build: "1.10".into(),
+            seen_ms: 10,
+        }),
+        "1.1 (1.10)",
+        "only exact equality folds the build away"
+    );
+    assert_eq!(
+        summary_with_version("Phone · iOS · Connected", Some("1.1 (553)")),
+        "Phone · iOS · Connected · 1.1 (553)"
+    );
+    assert_eq!(
+        summary_with_version("Phone · iOS · Connected", None),
+        "Phone · iOS · Connected"
+    );
+
+    let with_version = |class: &str, fingerprint: &str, version: &str, build: &str| Device {
+        fingerprint: fingerprint.into(),
+        name: Some(format!("{class} name")),
+        platform: Some("ios".into()),
+        class: class.into(),
+        tunnel: "established".into(),
+        app_version: Some(AppVersion {
+            version: version.into(),
+            build: build.into(),
+            seen_ms: 10,
+        }),
+        ..device("established", Some("direct"))
+    };
+    let devices = [
+        with_version("phone", "p1", "1.1", "553"),
+        with_version("app", "a1", "2.4", "2.4"),
+        Device {
+            fingerprint: "p2".into(),
+            name: Some("Phone without version".into()),
+            platform: Some("android".into()),
+            class: "phone".into(),
+            tunnel: "established".into(),
+            ..device("established", Some("direct"))
+        },
+        with_version("computer", "c1", "9.9", "999"),
+    ];
+    let names = Names::default();
+    let shown = device_rows(&devices, &names, None, true).unwrap();
+    assert_eq!(
+        shown.rows.len(),
+        3,
+        "a computer never makes a phone/app row"
+    );
+    assert_eq!(shown.rows[0].version.as_deref(), Some("1.1 (553)"));
+    assert_eq!(shown.rows[1].version.as_deref(), Some("2.4"));
+    assert_eq!(shown.rows[2].version, None);
+    assert_eq!(shown.rows[0].summary, "Phone · iOS · Connected");
+
+    let hidden = device_rows(&devices, &names, None, false).unwrap();
+    assert!(hidden.rows.iter().all(|row| row.version.is_none()));
+}
+
+#[test]
+fn a_paired_computers_card_ignores_app_version_even_when_it_is_sent() {
+    let candidate = computer("Office Mac", "paired");
+    let base = device("established", Some("direct"));
+    let with = Device {
+        app_version: Some(AppVersion {
+            version: "9.9".into(),
+            build: "999".into(),
+            seen_ms: 10,
+        }),
+        ..base.clone()
+    };
+    for open in [false, true] {
+        let plain = card(&candidate, Some(&base), open, "Here", false, 0, Zone::Local);
+        let carried = card(&candidate, Some(&with), open, "Here", false, 0, Zone::Local);
+        assert_eq!(carried.name, plain.name);
+        assert_eq!(carried.summary, plain.summary);
+        assert!(!carried.summary.contains("9.9") && !carried.summary.contains("999"));
+        match (plain.detail, carried.detail) {
+            (None, None) => {}
+            (Some(plain), Some(carried)) => {
+                assert_eq!(carried.connection, plain.connection);
+                assert_eq!(carried.heard, plain.heard);
+                assert_eq!(carried.pairing_id, plain.pairing_id);
+                assert_eq!(carried.sharing_caption, plain.sharing_caption);
+                assert_eq!(carried.switches.len(), plain.switches.len());
+                assert_eq!(carried.buttons.len(), plain.buttons.len());
+            }
+            (a, b) => panic!(
+                "detail presence changed with app_version: {} {}",
+                a.is_some(),
+                b.is_some()
+            ),
+        }
+    }
 }

@@ -7,21 +7,17 @@
 use alfonso_core::panes::details_dialog::elsewhere::{self as rules, Away, Change, Control};
 use alfonso_core::panes::details_dialog::remote_actions::{Action, Approval, Review};
 use alfonso_core::panes::details_dialog::shown_source::ShownSource;
-use rune::{El, Tx, row};
+use rune::{El, Tx};
 
-use super::draw::{button, line, wrap};
+use super::draw::{button, line};
 use super::{Opened, remote};
 use crate::dialog::Weight;
 use crate::state::{App, InWindow, WindowId};
-use crate::ui::scale::{RADIUS_CARD, S10, S12};
 
 /// The type size, in points, of the note at the top of the details and of
 /// the words a row shows in place of its button: the size of the dialog's
 /// other row notices.
 pub(super) const NOTICE_SIZE: f32 = 12.;
-
-/// The side, in points, of the computer icon beside that note.
-const ICON_SIZE: f32 = 14.;
 
 /// The widest, in points, the words in place of a row's button may be. A
 /// long computer name is cut short there, so the row's value keeps its room.
@@ -31,7 +27,18 @@ const THERE_WIDTH: f32 = 260.;
 pub(super) fn away<'a>(s: &'a App, agent: &str) -> Option<Away<'a>> {
     s.data
         .elsewhere(agent)
-        .then(|| Away::new(s.data.holder_name(agent), s.data.waiting_to_write(agent)))
+        .then(|| Away::named(s.data.holder_name(agent), s.data.waiting_to_write(agent)))
+}
+
+/// Where the Alfonso is, under its name, and whether that computer can't be
+/// reached. A link that was lost only a moment ago isn't said there yet, as in
+/// its chat.
+pub(super) fn place(s: &App, agent: &str) -> Option<(String, bool)> {
+    let away = s
+        .data
+        .elsewhere(agent)
+        .then(|| Away::named(s.data.holder_name(agent), s.data.says_no_link(agent)))?;
+    Some(alfonso_core::panes::details_dialog::window::place(&away))
 }
 
 /// The paired action whose offers decide the row of `change` for an
@@ -126,45 +133,30 @@ fn open_setup(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>) {
     crate::panes::computers::open_on(s, &holder.fingerprint, tx);
 }
 
-/// Show the paired computer's connection notice or approval setup, if needed.
-pub(super) fn note(s: &InWindow, opened: &Opened, name: &str) -> Option<El> {
-    let away = away(s, opened.agent())?;
+/// Why approvals still have to be set up before some of the changes, with the
+/// button that leads there; none once they are, and none for an Alfonso here.
+pub(super) fn setup(s: &InWindow, opened: &Opened, name: &str) -> Option<(String, El)> {
     let source = s.data.shown_source(opened.agent());
-    let approval = remote::holder_approval(s, &source);
-    let words = rules::approval_note(name, &away, approval)?;
-    let setup = (approval == Approval::Missing).then(|| {
-        let target = setup_target(s, s.id());
-        button(
-            s,
-            SETUP,
-            rules::SET_UP,
-            Weight::Plain,
-            target.is_some(),
-            move |s, tx| {
-                if let Some(review) = &target {
-                    open_setup(s, tx, review);
-                }
-            },
-        )
-        .control
-    });
-    let p = &s.palette;
-    Some(
-        row()
-            .key("details-elsewhere-note")
-            .mx(20.)
-            .mt(S12)
-            .px(S12)
-            .py(S10)
-            .gap(S10)
-            .center_y()
-            .min_w(0.)
-            .radius(RADIUS_CARD)
-            .fill(p.sheet_2)
-            .child(crate::ui::icon(&crate::icons::MONITOR, ICON_SIZE, p.ink_2).a11y_hidden())
-            .child(wrap(words, NOTICE_SIZE, p.ink_2).grow(1.).shrink())
-            .children(setup),
+    if remote::holder_approval(s, &source) != Approval::Missing {
+        return None;
+    }
+    let away = away(s, opened.agent())?;
+    let words = rules::approval_note(name, &away, Approval::Missing)?;
+    let target = setup_target(s, s.id());
+    let setup = button(
+        s,
+        SETUP,
+        rules::SET_UP,
+        Weight::Plain,
+        target.is_some(),
+        move |s, tx| {
+            if let Some(review) = &target {
+                open_setup(s, tx, review);
+            }
+        },
     )
+    .control;
+    Some((words, setup))
 }
 
 /// The Folders row's words for an Alfonso on another computer, while only

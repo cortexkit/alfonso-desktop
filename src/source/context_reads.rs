@@ -64,7 +64,7 @@ impl Data {
         agent: &str,
         event: alfonso_core::wire::SnapshotEvent<sessions::Notice>,
     ) {
-        let paired = self.away(agent) == Some(super::reach::Away::Paired);
+        let paired = self.away(agent).is_some();
         let previous = paired.then(|| self.sessions.head_of(agent)).flatten();
         crate::shown::ShownBy::apply_key(&mut self.sessions, agent, |held| {
             held.agent(agent).apply(event)
@@ -146,6 +146,15 @@ impl Data {
     /// Ends read demand for sessions no pane shows, keeping the last good
     /// section for each kind of reading a pane can return to.
     fn keep_context(&mut self, sessions: &ContextSessions) {
+        // A session another runner serves now is the same chat.
+        fn carry<T>(reads: &mut ShownBy<SessionRef, SessionRead<T>>, sessions: &ContextSessions) {
+            for session in sessions.sessions() {
+                ShownBy::apply_key(reads, session, |held| held.carry(session));
+            }
+        }
+        carry(&mut self.breakdowns, sessions);
+        carry(&mut self.metas, sessions);
+        carry(&mut self.summarizers, sessions);
         ShownBy::quiet(&mut self.breakdowns).keep_for_revisit(|session| sessions.keeps(session));
         ShownBy::quiet(&mut self.metas).keep_for_revisit(|session| sessions.keeps(session));
         ShownBy::quiet(&mut self.summarizers).keep_for_revisit(|session| sessions.keeps(session));
@@ -473,9 +482,15 @@ impl Live {
                 };
                 reads(data).landed(&session, &sent, &at, answer);
                 if let Some(runner) = moved.filter(|_| session == at) {
+                    let mut again = false;
                     Shown::apply(&mut data.runners, |held| {
-                        held.take_refusal(&session, runner, Instant::now()).1
+                        let (due, renamed) = held.take_refusal(&session, runner, Instant::now());
+                        again = due && !renamed;
+                        renamed
                     });
+                    if again {
+                        data.read_context_again(vec![session]);
+                    }
                 }
             });
         });
@@ -639,6 +654,35 @@ mod tests {
                 (session.clone(), Section::Meta),
                 (session, Section::Summarizer)
             ]
+        );
+    }
+
+    #[test]
+    fn what_was_read_of_a_home_stays_when_its_runner_changes() {
+        let (mut data, shown, session) = home();
+        name_runner(&mut data, &session);
+        data.summarizers.set_asked(&session);
+        data.summarizers.apply(&session, Err("offline".into()));
+        data.metas.set_asked(&session);
+        let pin: serde_json::Value = serde_json::from_str(include_str!(
+            "../../fixtures/mc-app-read/session_data.read/meta.json"
+        ))
+        .unwrap();
+        let meta = || context::meta(pin["response"].to_string().as_bytes()).unwrap();
+        data.apply_meta(&session, meta());
+        let next = SessionRef {
+            runner: "thalamus-harness".into(),
+            ..session.clone()
+        };
+        name_runner(&mut data, &next);
+        let (sessions, reads) = due(&data, &shown);
+        assert!(reads.contains(&(next.clone(), Section::Meta)));
+        data.keep_context(&sessions);
+        assert_eq!(data.meta(&next), Some(&Ok(meta())));
+        assert!(data.metas.of(&session).is_none());
+        assert!(
+            due(&data, &shown).1.contains(&(next, Section::Meta)),
+            "what went along isn't an answer under the new name"
         );
     }
 

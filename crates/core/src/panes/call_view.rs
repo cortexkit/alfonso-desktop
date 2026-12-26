@@ -704,6 +704,13 @@ pub struct Call<'a> {
     pub raw: &'a Raw,
     pub record: Option<&'a Record>,
     pub detail: Option<&'a Value>,
+    /// Whether the call still runs, by the chat's list: its part can't tell a
+    /// call that runs from one whose end nobody recorded.
+    pub runs: bool,
+    /// The dialog's head counts by the second how long it has run. Nothing else
+    /// on the page says it then: by the page's clock, which goes by the minute,
+    /// it would be another number.
+    pub counted: bool,
     pub now: u64,
     pub zone: crate::clock::Zone,
     /// Whether the dialog is still reading the whole call: its full input
@@ -883,7 +890,7 @@ fn partial(call: &Call<'_>) -> bool {
     let transcript::Part::Tool { media, .. } = call.part else {
         return false;
     };
-    let running = super::call_dialog::outcome(call.part).is_some_and(|ended| ended.running);
+    let running = call.runs;
     let result_missing = match &output.value {
         None => media.is_empty(),
         Some(text) => output.shortened || output.bytes.is_some_and(|n| n > text.len() as u64),

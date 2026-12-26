@@ -205,3 +205,87 @@ fn another_runner_under_the_dialog_closes_it_and_takes_nothing() {
     );
     assert_eq!(desk.box_words(), "Hello");
 }
+
+#[test]
+fn empty_model_lists_in_quick_sessions_refresh_and_open_the_right_pages() {
+    use alfonso_core::wire::Op;
+    let models = json!({"result":{"catalog_version":"41", "runner_module":"broca", "models":[
+        {"provider":"example", "model":"example-first", "service_tiers":["standard"]},
+        {"provider":"example", "model":"example-second", "service_tiers":["standard"]}
+    ]}});
+    for (reason, words, page) in [
+        (
+            "list_pending",
+            "Model Runner is still starting. Its models show in a minute or two.",
+            None,
+        ),
+        (
+            "no_login_fits",
+            "No sign-in or key here works with Model Runner. Add one, or sign in again.",
+            Some(crate::panes::sign_ins::TITLE),
+        ),
+        (
+            "switched_off",
+            "Your model settings leave no model for Model Runner.",
+            Some(crate::views::SETTINGS_PLACE),
+        ),
+    ] {
+        let mut rig = connected((1280., 800.));
+        rig.rt.update(|s, _| name_computers(s));
+        let script = rig.service().script.clone();
+        serve(&script);
+        script.always(
+            "catalog.list",
+            crate::source::quick_sessions::recorders::routing_catalog(),
+        );
+        script.always(MODELS, json!({"result": {
+            "catalog_version":"41", "runner_module":"broca", "models":[], "empty":{"reason":reason}
+        }}));
+        rig.ready_here();
+        rig.rt.update(crate::rail::quick_area::start);
+        let id = shown(&rig).expect("a form on this computer");
+        let mut desk = Desk {
+            rig,
+            a: Recorder::new(),
+            id,
+        };
+        desk.types("Notes for tomorrow");
+        desk.until_says(words);
+        script.always(MODELS, models.clone());
+        if let Some(page) = page {
+            desk.clicks("quick-empty-models-open");
+            assert_eq!(
+                desk.rig.rt.state.view_of(FIRST).id,
+                crate::views::place_key(page)
+            );
+            if reason == "switched_off" {
+                assert_eq!(
+                    *crate::panes::settings::shown_page(&desk.rig.rt.state, FIRST),
+                    alfonso_core::panes::settings::Page::Module(
+                        Op::RoutingSettingsPage.module().into()
+                    )
+                );
+            }
+            assert_ne!(
+                showing(&desk.rig.rt.state, FIRST),
+                Some(Showing::Form(desk.id))
+            );
+            let id = desk.id;
+            desk.rig.rt.update(|s, _| {
+                assert_eq!(
+                    crate::source::quick_sessions::area::open_new(s, FIRST),
+                    Some(id)
+                );
+            });
+        } else {
+            assert!(rect_of(&desk.rig.rt, "quick-empty-models-open").is_none());
+            desk.rig.rt.frame(9.);
+            assert!(drawn_text(&desk.rig.rt, words));
+            desk.rig.rt.frame(1.1);
+        }
+        desk.choose(MODEL, "Example Second");
+        assert_eq!(desk.says(MODEL).as_deref(), Some("Model, Example Second"));
+        assert_eq!(desk.box_words(), "Notes for tomorrow");
+        assert_eq!(script.count("session.open"), 0);
+    }
+}

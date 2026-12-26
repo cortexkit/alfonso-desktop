@@ -1599,6 +1599,8 @@ fn a_look_only_window_sends_no_clear_for_a_suspension() {
     assert!(route.writes.is_empty());
 }
 
+mod outlast;
+mod rewatch;
 mod versions;
 
 mod withdrawn;

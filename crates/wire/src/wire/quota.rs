@@ -421,7 +421,7 @@ async fn follow_once(
     let (target, identity, body) = request(Op::InsulaUsageWatch, &serde_json::json!({}));
     let mut watch = match consumer.subscribe(target, identity, body, options).await {
         Ok(watch) => watch,
-        Err(CallError::Module(refusal)) if refusal.code == "unknown_method" => {
+        Err(CallError::Module(refusal)) if super::not_offered(&refusal.code) => {
             return Err(Stop::NoWatch);
         }
         Err(error) if super::watch_route_dead("insula", &error) => return Err(Stop::RouteDead),
@@ -435,7 +435,7 @@ async fn follow_once(
     // An insula without the watch refuses it here, not when subscribing.
     match super::ended(&mut watch).await {
         Err(error) if super::watch_route_dead("insula", &error) => Err(Stop::RouteDead),
-        Err(CallError::Module(refusal)) if refusal.code == "unknown_method" => Err(Stop::NoWatch),
+        Err(CallError::Module(refusal)) if super::not_offered(&refusal.code) => Err(Stop::NoWatch),
         ended => ended.map_err(stop_for),
     }
 }

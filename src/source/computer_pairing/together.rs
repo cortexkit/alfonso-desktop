@@ -253,13 +253,12 @@ fn report(s: &App, rules: &Together) -> Option<Report> {
 
 /// The other computer's name and this one's, as the page shows them.
 fn names(s: &App, computer: &str) -> (String, String) {
-    let held = Shown::peek(&s.data.computers);
-    let list = held.read.as_ref().and_then(|read| read.as_ref().ok());
-    let name = list
-        .and_then(|list| list.devices.iter().find(|c| c.fingerprint == computer))
-        .map_or_else(|| "the other computer".into(), |c| c.name.clone());
-    let here = held.inventory.as_ref().and_then(|i| i.name.clone());
-    (name, here.unwrap_or_else(|| "this computer".into()))
+    let name = s
+        .data
+        .computer_label(computer)
+        .unwrap_or("the other computer");
+    let here = s.data.this_label().unwrap_or("this computer");
+    (name.to_owned(), here.to_owned())
 }
 
 /// Hands the rules `event`, does what they say and whatever follows from it
@@ -317,9 +316,7 @@ fn run(s: &mut App, action: Action) -> Option<Event> {
             s.data.approval_keys.make_for_pairing();
         }
         Action::Confirm(app) => {
-            if alfonso_core::panes::computers::introductions::offered()
-                && !super::still_matches(s, window, &going.also_pairs)
-            {
+            if !super::still_matches(s, window, &going.also_pairs) {
                 let generation = s.data.computer_pairing.generation();
                 answered(&mut s.data, generation, Ok(()), false);
                 return Some(Event::Stopped);

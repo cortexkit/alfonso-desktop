@@ -35,7 +35,7 @@ fn pressed(case: &Case, duration: Duration) -> (Operation, Value, Sent) {
     let mut told = None;
     let issued = drawn
         .clone()
-        .activate(Some(&drawn), true, FILED, FILED, |op| {
+        .activate(Some(&drawn), true, FILED, |op| {
             told = Some(op.clone());
             gate.press(op, Press::Direct, now).is_ok()
         })

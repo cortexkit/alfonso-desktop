@@ -20,6 +20,18 @@ pub const ONLY_PHOTOS: &str = "Only photos can be attached here.";
 /// while a photo it would carry was still being prepared.
 pub const WAIT_FOR_PHOTOS: &str = "Wait for the photos to finish preparing, then send again.";
 
+/// The line shown when files were chosen for a question that can't take them
+/// any more. `computer` names the computer that asked the question, where the
+/// reason is that it can't be reached.
+pub fn not_attached(computer: Option<&str>) -> String {
+    match computer {
+        Some(computer) => {
+            format!("{computer} can\u{2019}t be reached right now, so nothing was attached.")
+        }
+        None => "This question can\u{2019}t take files right now, so nothing was attached.".into(),
+    }
+}
+
 /// Whether a send that carries one field's photos was pressed while one of
 /// them was still being prepared (read, turned upright and encoded). The
 /// controls look the same while photos are prepared, so nothing changes

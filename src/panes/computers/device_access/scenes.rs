@@ -4,7 +4,7 @@
 use alfonso_core::{
     panes::computers::device_access::{Control, Editor, Press, Row, Tree},
     wire::{
-        computers::Device,
+        computers::{AppVersion, Device},
         device_access::{
             Access, Aggregate, Class, Failure, Group, Kind, Module, Preview, Reason, Saved, Source,
             Target, Use, UseRef, UseState,
@@ -48,6 +48,12 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("computers-devices-long", |s| {
         stage(s, Story::Long);
+    }),
+    ("computers-device-versions", |s| {
+        versions_stage(s, false);
+    }),
+    ("computers-device-versions-opened", |s| {
+        versions_stage(s, true);
     }),
 ];
 
@@ -252,6 +258,98 @@ pub(in crate::panes::computers) fn stage(s: &mut App, story: Story) -> u64 {
     )
     .then_some(pane);
     pane
+}
+
+/// Phones and an app on the Computers page for reviewing device versions:
+/// a phone naming version and build, an app whose build equals its version,
+/// and one phone that named none. The paired computer also carries a version
+/// in the sample inventory to show that its row never draws one. `opened`
+/// opens the first phone's row to show the Version line in its details.
+fn versions_stage(s: &mut App, opened: bool) {
+    storyboard(s, Storyboard::Rest);
+    const VERSIONED_PHONE: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
+    const VERSIONED_APP: &str = "bb22bb22bb22bb22bb22bb22bb22bb22";
+    const PLAIN_PHONE: &str = "cc33cc33cc33cc33cc33cc33cc33cc33";
+    let seen_ms = 1_795_876_800_000;
+    let listed = |fingerprint: &str, name: &str, platform: &str, class: &str, app_version| Device {
+        fingerprint: fingerprint.into(),
+        name: Some(name.into()),
+        platform: Some(platform.into()),
+        class: class.into(),
+        tunnel: "established".into(),
+        carrier: Some("direct".into()),
+        app_version,
+        ..Device::default()
+    };
+    let phone_version = AppVersion {
+        version: "1.1".into(),
+        build: "553".into(),
+        seen_ms,
+    };
+    {
+        let inventory = s
+            .data
+            .computers
+            .inventory
+            .as_mut()
+            .expect("an example inventory");
+        inventory.devices[0].app_version = Some(AppVersion {
+            version: "9.9".into(),
+            build: "999".into(),
+            seen_ms,
+        });
+        inventory.devices.extend([
+            listed(
+                VERSIONED_PHONE,
+                "Ada’s iPhone",
+                "ios",
+                "phone",
+                Some(phone_version.clone()),
+            ),
+            listed(
+                VERSIONED_APP,
+                "Alfonso on ada-mbp",
+                "macos",
+                "app",
+                Some(AppVersion {
+                    version: "2.4".into(),
+                    build: "2.4".into(),
+                    seen_ms,
+                }),
+            ),
+            listed(PLAIN_PHONE, "Ada’s Pixel", "android", "phone", None),
+        ]);
+    }
+    if opened {
+        let pane = s
+            .shown_panes(s.windows.first_id())
+            .into_iter()
+            .find(|(_, component)| *component == crate::views::Component::Computers)
+            .expect("a Computers pane")
+            .0;
+        device_access::edit(&mut s.data, VERSIONED_PHONE, |editor| {
+            editor.report(Access {
+                fingerprint: VERSIONED_PHONE.into(),
+                name: "Ada’s iPhone".into(),
+                class: Class::Phone,
+                profile: "mobile".into(),
+                customized: false,
+                revision: 1,
+                modules: modules(Story::Rest),
+            })
+        });
+        crate::panes::computers::put_away(
+            s,
+            crate::state::SCENE,
+            pane,
+            Some(VERSIONED_PHONE.into()),
+        );
+        s.windows
+            .scene_mut()
+            .panes
+            .computers
+            .pick(pane, VERSIONED_PHONE.into());
+    }
 }
 
 fn finish_preview(editor: &mut Editor, also_off: Vec<UseRef>) {

@@ -7,6 +7,7 @@ use alfonso_core::{
     panes::{call_dialog as rules, call_view::aft},
     step_log::ExactRead,
     wire::{
+        quick_chat::listed_session,
         shells::{
             self, Ending, Offsets, OutputFrame, Printed, Row, Selection, SelectionChange, Target,
             WatchFrame,
@@ -36,9 +37,7 @@ pub(super) fn target(
             call_id: call_id.as_deref()?.into(),
         });
     }
-    if !aft::is_shell_task_tool(tool)
-        || rules::outcome(part).is_some_and(|outcome| !outcome.running)
-    {
+    if !aft::is_shell_task_tool(tool) || rules::has_ended(part) {
         return None;
     }
     let input = rules::raw(id, part, read)?.input;
@@ -97,7 +96,7 @@ pub(super) fn begin(
     let target = match launch {
         Some(task) => Target::Task(task.into()),
         None if !bash && matches!(read, Some(ExactRead::Reading)) => return None,
-        None => target(&chat.1, id, part, read)?,
+        None => target(listed_session(chat), id, part, read)?,
     };
     Some(Following::new(target))
 }
@@ -473,7 +472,6 @@ fn output(
 
 #[cfg(test)]
 mod plan_tests {
-    use alfonso_core::wire::tool_display::Read;
     use serde_json::{Value, json};
 
     use super::*;
@@ -492,10 +490,8 @@ mod plan_tests {
         let records = json!({"result": {"calls": {"ck_plan": {
             "detail": false, "record": {"command": "sleep 90"}, "completion": completion
         }}, "loadingWindowMs": 5000}});
-        reads.display.land_bytes(
-            &Read::Records(chat.clone(), vec!["ck_plan".into()]),
-            Ok(&serde_json::to_vec(&records).unwrap()),
-        );
+        let records = serde_json::to_vec(&records).unwrap();
+        reads.display.land_records(&chat, &records);
         assert!(
             tool_display::Call::of(&part)
                 .and_then(|call| reads.display.record(&chat, &call.key))

@@ -43,6 +43,8 @@ pub(in super::super) fn chosen(part: Value) -> View {
         detail: None,
         now: 1_900_000,
         reading_whole: false,
+        runs: !crate::panes::call_dialog::has_ended(part),
+        counted: false,
         page_reading: false,
         name_of: &|_| None,
     };

@@ -368,12 +368,7 @@ fn choose(s: &mut App, tx: &mut Tx) {
             if workspace {
                 form.workspace_folder = Some(path);
             } else {
-                if form.project_name.text.is_empty()
-                    || form.suggested.as_deref() == Some(form.project_name.text.as_str())
-                {
-                    form.project_name = TextEdit::new(&name);
-                    form.suggested = Some(name);
-                }
+                form.name_after(&name);
                 form.project_folder = Some(path);
                 // A project with a folder isn't one without.
                 form.no_folder = false;

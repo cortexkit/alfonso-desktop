@@ -325,7 +325,7 @@ fn idle_frame_with_stand_in_connections_writes_no_cells_and_builds_no_panes() {
     let before: usize = panes.iter().map(|id| builds_of(*id)).sum();
     rt.update(|s, _| {
         let agent = s.current_agent(crate::state::FIRST).unwrap().to_owned();
-        s.edit_chat_reader(crate::state::FIRST, 4, &agent, |_| {});
+        s.edit_chat_reader(crate::state::FIRST, 4, &agent, |_, _| {});
     });
     rt.frame(0.);
     assert!(panes.iter().map(|id| builds_of(*id)).sum::<usize>() > before);

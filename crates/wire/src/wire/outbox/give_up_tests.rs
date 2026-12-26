@@ -118,9 +118,9 @@ impl Chat {
     }
 
     fn shown(&self) -> Standing {
-        standing_in_chat(
+        standing_behind(
             &self.outbox.sent[0],
-            None,
+            (None, None),
             "Abel",
             Computers {
                 moved_to: || None,

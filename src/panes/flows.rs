@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use alfonso_core::model::Agent;
+use alfonso_core::model::{Agent, Model};
 use alfonso_core::panes::flows::{self as rules, ListItem, NameClock, Notice, Selection, Tone};
 use alfonso_core::wire::flows::{Flows, Scope, StateFilter, Tab};
 use rune::{
@@ -13,9 +13,11 @@ use rune::{
 use super::{Drawn, GUTTER, HEAD, LINE_HEIGHT, note, room};
 use crate::state::{InWindow, Which};
 use crate::ui::scale::{S8, S12};
+use crate::ui::typed;
 use crate::{
     palette::Palette,
-    shown::Shown,
+    shown::{Shown, ShownBy},
+    source::Data,
     state::App,
     ui::{REGULAR, SEMIBOLD},
     views::{Component, NodeView},
@@ -28,6 +30,7 @@ pub(crate) mod scenes;
 pub(super) mod templates;
 #[cfg(test)]
 mod tests;
+pub(crate) mod there_scenes;
 
 const FADE: f32 = 18.;
 const ROW_ESTIMATE: f32 = 78.;
@@ -49,8 +52,12 @@ struct RemovedEnd {
     view: String,
     pane: u64,
     scope: Scope,
-    cursor: String,
+    cursor: Cursors,
 }
+
+/// Where the removed flows read so far end on each computer that has more of
+/// them: none for this one, a paired one by its fingerprint.
+type Cursors = Vec<(Option<String>, String)>;
 
 pub(crate) fn selection(s: &App, which: impl Which) -> Selection<'_> {
     Selection {
@@ -68,15 +75,77 @@ pub(crate) fn selection(s: &App, which: impl Which) -> Selection<'_> {
     }
 }
 
+/// The flows a list read for `scope` shows, of this computer and the paired
+/// ones.
+pub(crate) fn sources<'a>(s: &'a App, scope: &Scope) -> rules::Sources<'a> {
+    s.data.flow_sources(s.sample(), scope, None)
+}
+
+/// The flows among which `data` holds the place's pick: those of the picked
+/// flow's computer alone, so no other computer's news builds its details
+/// again. With nothing picked, all of them, as a details pane on its own then
+/// shows a first one.
+pub(crate) fn pick_sources(data: &Data, sample: bool) -> rules::Sources<'_> {
+    let held = &data.flows;
+    let on = held
+        .picked
+        .is_some()
+        .then_some(held.picked_on.as_deref())
+        .map(|on| data.flow_sources(sample, &held.scope, Some(on)))
+        .filter(|sources| !sources.list.is_empty());
+    on.unwrap_or_else(|| data.flow_sources(sample, &held.scope, None))
+}
+
+/// The flow the details in the window `which` show, with its computer.
+pub(crate) fn picked(
+    s: &App,
+    which: impl Which,
+) -> Option<(rules::Source<'_>, &alfonso_core::wire::flows::Flow)> {
+    let selection = selection(s, which);
+    picked_in(&s.data, s.sample(), &s.model, selection)
+}
+
+/// [`picked`] from `data` and `model`, for `selection`.
+pub(super) fn picked_in<'a>(
+    data: &'a Data,
+    sample: bool,
+    model: &Model,
+    selection: Selection<'_>,
+) -> Option<(rules::Source<'a>, &'a alfonso_core::wire::flows::Flow)> {
+    let held = &data.flows;
+    if !selection.alone && held.tab == Tab::Templates {
+        return None;
+    }
+    rules::picked_over(held, &pick_sources(data, sample), model, selection)
+}
+
+/// Picks the flow `id` of the paired computer `computer`, or of this one, in
+/// the place. An Uninstall readied for any other flow is let go of.
+pub(crate) fn pick(s: &mut App, computer: Option<&str>, id: String) {
+    s.data.disarm_flows();
+    if let Some(computer) = computer {
+        let kept = id.clone();
+        s.data.change_flows(Some(computer), |held| {
+            held.opened_calls.retain(|(flow, _)| *flow == kept);
+        });
+    }
+    rules::pick_on(&mut s.data.flows, computer, id);
+}
+
+/// Where the removed flows of `scope` read so far end on each computer.
+fn cursors(s: &App, scope: &Scope) -> Cursors {
+    let sources = sources(s, scope).list;
+    let ends = sources.into_iter().filter_map(|source| {
+        let cursor = source.held.removed.get(scope)?.cursor.clone()?;
+        Some((source.computer.map(str::to_owned), cursor))
+    });
+    ends.collect()
+}
+
 /// Whether the window `which` last saw the end of the removed flows a list
 /// read for `scope` shows, in a Flows pane still in sight, with more of
 /// them to read.
 pub(crate) fn removed_near(s: &App, which: impl Which, scope: &Scope) -> bool {
-    let held = &s.data.flows;
-    let cursor = held
-        .removed
-        .get(scope)
-        .and_then(|pages| pages.cursor.as_deref());
     s.windows
         .get(which)
         .panes
@@ -87,7 +156,7 @@ pub(crate) fn removed_near(s: &App, which: impl Which, scope: &Scope) -> bool {
         .is_some_and(|seen| {
             seen.view == s.view_of(which).id
                 && seen.scope == *scope
-                && Some(seen.cursor.as_str()) == cursor
+                && seen.cursor == cursors(s, scope)
                 && s.shown_panes(which)
                     .contains(&(seen.pane, Component::Flows))
         })
@@ -127,10 +196,15 @@ fn listed<'a>(
 ) -> Result<rules::List, Notice<'a>> {
     let selection = selection(s, which);
     let (held, model, modules) = (&s.data.flows, &s.model, &s.data.module_names);
+    let sources = sources(s, &scope_of(held, group));
     match group {
-        None => rules::list(held, model, modules, selection.query, selection.clock),
-        Some(agent) => rules::group_list(
+        None => {
+            let (query, clock) = (selection.query, selection.clock);
+            rules::list_over(held, &sources, model, modules, query, clock)
+        }
+        Some(agent) => rules::group_list_over(
             held,
+            &sources,
             agent,
             model,
             modules,
@@ -152,11 +226,18 @@ pub(crate) fn offers_removed(s: &App, which: impl Which, pane: u64, group: Optio
     rules::shows_removed(filter, query)
 }
 
-/// Shows `flow` picked in the Flows place, in the window `tx` is for, as a
-/// link from elsewhere in the app opens it: every Alfonso's flows, its
-/// group open and nothing typed narrowing the list, so its row is in sight.
-pub(crate) fn show(s: &mut App, flow: &alfonso_core::wire::flows::Flow, tx: &mut Tx) {
-    rules::show_flow(&mut s.data.flows, flow);
+/// Shows `flow` of the paired computer `computer`, or of this one, picked in
+/// the Flows place, in the window `tx` is for, as a link from elsewhere in
+/// the app opens it: every Alfonso's flows, its group open and nothing typed
+/// narrowing the list, so its row is in sight.
+pub(crate) fn show(
+    s: &mut App,
+    computer: Option<&str>,
+    flow: &alfonso_core::wire::flows::Flow,
+    tx: &mut Tx,
+) {
+    s.data.disarm_flows();
+    rules::show_flow_on(&mut s.data.flows, computer, flow);
     let own = &mut s.windows.get_mut(tx.window_key()).panes.flows;
     if !own.query.text.is_empty() {
         own.query = TextEdit::new("");
@@ -165,14 +246,15 @@ pub(crate) fn show(s: &mut App, flow: &alfonso_core::wire::flows::Flow, tx: &mut
 }
 
 fn watch_end(s: &InWindow, pane: u64, scope: &Scope, scroll: El, present: bool) -> El {
-    let held = &s.data.flows;
-    let cursor = present
-        .then(|| held.removed.get(scope)?.cursor.clone())
-        .flatten();
     let end = s.window().panes.flows.end.clone();
-    let Some(cursor) = cursor else {
-        return scroll;
+    let cursor = if present {
+        cursors(s, scope)
+    } else {
+        Vec::new()
     };
+    if cursor.is_empty() {
+        return scroll;
+    }
     let marker = RemovedEnd {
         view: s.view().id.clone(),
         pane,
@@ -258,6 +340,8 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
                         // height that shows its search and state filter.
                         .virtual_rows_version((
                             Shown::version(&s.data.flows),
+                            ShownBy::version(&s.data.flows_there),
+                            Shown::version(&s.data.flow_computers),
                             Shown::version(&s.panes.flow_details),
                             Shown::version(&s.window().panes.flows),
                             s.fleet_model().now,
@@ -309,10 +393,21 @@ fn clear_end(s: &mut App) {
 fn toggle_removed(s: &mut App, scope: &Scope) {
     let held = &mut *s.data.flows;
     held.show_removed = !held.show_removed;
-    if held.show_removed
-        && let Some(pages) = held.removed.get_mut(scope)
-    {
-        pages.error = None;
+    if held.show_removed {
+        let failed = sources(s, scope).list.into_iter().filter(|source| {
+            let pages = source.held.removed.get(scope);
+            pages.is_some_and(|pages| pages.error.is_some())
+        });
+        let failed: Vec<Option<String>> = failed
+            .map(|source| source.computer.map(str::to_owned))
+            .collect();
+        for computer in failed {
+            s.data.change_flows(computer.as_deref(), |held| {
+                if let Some(pages) = held.removed.get_mut(scope) {
+                    pages.error = None;
+                }
+            });
+        }
     }
     clear_end(s);
 }
@@ -375,7 +470,8 @@ pub(super) fn step_key(key: &Key) -> Option<isize> {
 /// so their letters do nothing there, and `/` reaches its search only while
 /// the pane is tall enough to show it.
 pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() {
+    let slash = typed::sign(ev) == Some("/");
+    if ev.mods != Mods::default() && !slash {
         return false;
     }
     // As it is drawn: an Alfonso this computer doesn't know draws the
@@ -386,9 +482,7 @@ pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut 
     let scope = scope_of(held, group);
     let flows_tab = !place || held.tab == Tab::Flows;
     match &ev.key {
-        Key::Text(key) if key == "/" && (place || narrows(pane)) => {
-            crate::ui::focus(tx, controls::search_key(pane))
-        }
+        _ if slash && (place || narrows(pane)) => crate::ui::focus(tx, controls::search_key(pane)),
         Key::Text(key) if key == "t" && place => {
             let tab = if held.tab == Tab::Flows {
                 Tab::Templates
@@ -402,12 +496,12 @@ pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut 
             if key == "e"
                 && flows_tab
                 && offers_removed(s, tx.window_key(), pane, group)
-                && held
-                    .lists
-                    .get(&scope)
-                    .and_then(|list| list.as_ref().ok())
-                    .and_then(|list| list.removed_count)
-                    .is_some_and(|count| count > 0) =>
+                && sources(s, &scope).list.iter().any(|source| {
+                    let list = source.held.lists.get(&scope);
+                    list.and_then(|list| list.as_ref().ok())
+                        .and_then(|list| list.removed_count)
+                        .is_some_and(|count| count > 0)
+                }) =>
         {
             toggle_removed(s, &scope);
             tx.scroll_into_view_in(
@@ -443,8 +537,11 @@ pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut 
                 ) {
                     let (item, card) = rows[i];
                     let (id, slot) = (card.id.clone(), slot(pane, item));
-                    super::sign_ins::flow_row_selected(s, &id, tx);
-                    rules::pick(&mut s.data.flows, id);
+                    let computer = card.computer.clone();
+                    if computer.is_none() {
+                        super::sign_ins::flow_row_selected(s, &id, tx);
+                    }
+                    pick(s, computer.as_deref(), id);
                     tx.scroll_into_view_in(list_key(pane), slot);
                 }
             }

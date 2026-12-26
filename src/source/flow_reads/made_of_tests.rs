@@ -148,10 +148,15 @@ impl Reads {
         self.rt.set_window_key(None);
     }
 
-    /// Opens `agent`'s Made of page in `window` on `tab`.
+    /// Opens `agent`'s details in `window` on `tab`.
     pub(super) fn open(&mut self, window: Option<&str>, agent: &str, tab: Tab) {
         self.in_window(window, |s, tx| {
-            persona_config::open(s, agent, "back", tx);
+            crate::dialog::persona_config::scenes::on_tab(
+                s,
+                agent,
+                alfonso_core::panes::persona_config::Tab::Tools,
+                tx,
+            );
             persona_config::pick_tab(s, tab, tx);
         });
     }
@@ -160,8 +165,13 @@ impl Reads {
         self.in_window(window, crate::dialog::close);
     }
 
+    /// What the pages want of this computer. What they want of a paired one
+    /// is tested with its reads.
     pub(super) fn demand(&self) -> Demand {
-        Demand::in_sight(&self.rt.state)
+        Demand {
+            there: Default::default(),
+            ..Demand::in_sight(&self.rt.state)
+        }
     }
 
     /// One poll's flow reads, as the window's poll makes them: what landed
@@ -171,7 +181,8 @@ impl Reads {
         self.rt.update(|s, tx| {
             live.take(&mut s.data, &mut s.chat_files);
             let demand = Demand::in_sight(s);
-            live.read_flows(&mut s.data, demand, tx);
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, demand, now, tx);
         });
     }
 
@@ -296,7 +307,12 @@ fn made_of_reads_flows_only_uncovered_on_the_flows_tab_of_an_existing_alfonso() 
     reads.in_window(None, |s, tx| crate::dialog::details::open(s, &opened, tx));
     nothing(&mut reads, "the details alone");
     reads.in_window(None, |s, tx| {
-        persona_config::open(s, &opened, crate::dialog::details::MADE_OF, tx);
+        crate::dialog::persona_config::scenes::on_tab(
+            s,
+            &opened,
+            alfonso_core::panes::persona_config::Tab::Tools,
+            tx,
+        );
     });
     nothing(&mut reads, "Made of on Tools");
     reads.in_window(None, |s, tx| persona_config::pick_tab(s, Tab::Skills, tx));

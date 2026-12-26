@@ -35,15 +35,15 @@ pub(super) fn window(
     )
 }
 
-/// Shows the picked color on the app's real icon, as a window opens and
-/// after each pick. Only the regular app's own live window does: not the
-/// review copy, the setup program, or a window a script drives.
+/// Show the saved icon before the first window opens and after each pick.
+/// Only the regular app's own live window applies a pick to the desktop.
 pub(super) fn show_icon(run: Run, appearance: &Appearance) {
-    // Windows and Linux don't change their icon yet, and offer no pick.
-    #[cfg(not(target_os = "macos"))]
-    let _ = (run, appearance);
     #[cfg(target_os = "macos")]
     run.desktop(|| crate::dock_icon::show(appearance.icon.pick()));
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    crate::desktop_icon::show(run, appearance.icon.pick());
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    let _ = (run, appearance);
 }
 
 impl App {

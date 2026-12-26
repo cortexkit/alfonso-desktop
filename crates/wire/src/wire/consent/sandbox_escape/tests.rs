@@ -191,19 +191,19 @@ fn sandbox_escape_takes_a_windows_computers_paths_as_they_are() {
 /// that computer and one paired with it get them.
 #[test]
 fn a_windows_computers_cards_read_and_name_their_paths_whole() {
-    let command = vectors(fixture!("windows-paths-v1-pretag/sandbox-escape.json"));
+    let command = vectors(fixture!("windows-paths-v1.1/sandbox-escape.json"));
     for (file, path) in [
         (command.clone(), None),
         (
-            vectors(fixture!("windows-paths-v1-pretag/tool-read.json")),
+            vectors(fixture!("windows-paths-v1.1/tool-read.json")),
             Some("C:\\"),
         ),
         (
-            vectors(fixture!("windows-paths-v1-pretag/tool-write.json")),
+            vectors(fixture!("windows-paths-v1.1/tool-write.json")),
             Some("\\\\server\\share\\folder\\a.txt"),
         ),
         (
-            vectors(fixture!("windows-paths-v1-pretag/tool-exec.json")),
+            vectors(fixture!("windows-paths-v1.1/tool-exec.json")),
             Some("C:\\"),
         ),
     ] {
@@ -215,7 +215,7 @@ fn a_windows_computers_cards_read_and_name_their_paths_whole() {
         }
     }
     // A permission for a whole folder says so in words, not as a pattern.
-    let folders = vectors(fixture!("windows-paths-v1-pretag/covered-folders.json"));
+    let folders = vectors(fixture!("windows-paths-v1.1/covered-folders.json"));
     for file in folders.as_object().unwrap().values() {
         let read = card(&file["get"]["reply"]["result"]).unwrap();
         let mut facts = read.facts.iter();

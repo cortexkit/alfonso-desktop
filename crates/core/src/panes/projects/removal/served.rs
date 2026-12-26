@@ -4,11 +4,10 @@
 //! serves by name. While one of them isn't listed, the app offers only the
 //! review that removes the registration.
 
-use serde_json::json;
 use subc_client_rs::CatalogList;
-use subc_protocol::{RouteTarget, manifest::ProviderRole};
 
-use crate::wire::{Op, is_prefrontal, request};
+use crate::wire::Op;
+pub use crate::wire::served::serves;
 
 /// The reviews and the status reads of the three services that hold a
 /// project's records, and the read that names this computer.
@@ -63,42 +62,13 @@ impl Served {
     }
 }
 
-/// Whether a running module lists `op` on the surface the app sends it to.
-pub fn serves(catalog: &CatalogList, op: Op) -> bool {
-    let (target, _, _) = request(op, &json!({}));
-    catalog
-        .modules
-        .iter()
-        .filter(|module| module.is_running())
-        .any(|module| match &target {
-            RouteTarget::ManagementSurface { module_id } => {
-                (module.module_id == *module_id
-                    || (is_prefrontal(module_id) && is_prefrontal(&module.module_id)))
-                    && module.roles.iter().any(|role| {
-                        matches!(role, ProviderRole::ManagementSurface { operations, .. }
-                            if operations.iter().any(|served| served.name == op.name()))
-                    })
-            }
-            RouteTarget::InternalService {
-                module_id,
-                service_id,
-            } => {
-                module.module_id == *module_id
-                    && module.roles.iter().any(|role| {
-                        matches!(role, ProviderRole::InternalService { service_id: id, operations, .. }
-                            if id == service_id && operations.iter().any(|served| served == op.name()))
-                    })
-            }
-            RouteTarget::ToolProvider { .. } => false,
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use subc_protocol::RouteTarget;
 
     use super::*;
-
+    use crate::wire::request;
     /// A catalog serving each operation of `ops` on the surface the app
     /// sends it to.
     fn catalog(ops: &[Op]) -> CatalogList {

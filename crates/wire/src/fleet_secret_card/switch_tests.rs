@@ -38,10 +38,9 @@ use crate::wire::{Op, call_options};
 
 /// What every read of a list declares while the app answers no fleet card,
 /// written out.
-const HIDING: [&str; 19] = [
+const HIDING: [&str; 18] = [
     "option-group",
     "secret-use-approval",
-    "manifest-binding-approval",
     "sandbox-escape-approval",
     "vault-access-approval",
     "sandbox-escape-always",
@@ -61,10 +60,9 @@ const HIDING: [&str; 19] = [
 ];
 
 /// What it declares while the app answers them, written out.
-const DECLARING: [&str; 21] = [
+const DECLARING: [&str; 20] = [
     "option-group",
     "secret-use-approval",
-    "manifest-binding-approval",
     "sandbox-escape-approval",
     "vault-access-approval",
     "sandbox-escape-always",
@@ -386,7 +384,6 @@ fn passes_its_route(
                 registrations: &rules,
                 readiness: None,
                 duration: Duration::Once,
-                issued_at_ms: 0,
                 window: 1,
                 opening: 1,
                 review_revision: 0,
@@ -416,10 +413,7 @@ fn the_switch_adds_the_two_features_and_no_other() {
     for on in [false, true] {
         let _set = switched_for_tests(on);
         assert_eq!(json!(list_features()), declared(on));
-        assert!(!list_features().contains(&"broker-action-approval"));
-        for undeclared in ["grant-card-alternatives", "broker-action-approval"] {
-            assert!(!FLEET_FEATURES.contains(&undeclared), "{undeclared}");
-        }
+        assert!(!FLEET_FEATURES.contains(&"grant-card-alternatives"));
         assert_eq!(
             json!(FLEET_FEATURES),
             json!(["secret-use-approval", "secret-use-envelope"])
@@ -741,7 +735,7 @@ async fn a_local_allow_goes_once_and_its_filing_listed_again_takes_nothing_more(
         let granted = json!({"result": {"results": [
             {"request_id": review().request_id(), "outcome": "granted"}
         ]}});
-        let (_, outcome) = attempts
+        let outcome = attempts
             .commit_returned(&key, &Ok(serde_json::to_vec(&granted).unwrap()), now)
             .unwrap();
         assert_eq!(outcome, Committed::Granted);
@@ -750,7 +744,7 @@ async fn a_local_allow_goes_once_and_its_filing_listed_again_takes_nothing_more(
         let write = Write::new(conn.clone(), Arc::default());
         let lost = send_fleet_choice(&write, &choice).await;
         assert_eq!(chosen(&lost), Chosen::Unproven);
-        attempts.chose(&key, true);
+        attempts.chose(&key, &Chosen::Unproven, "");
         assert_eq!(
             service.asked("consent.answer"),
             [recording(V19, answer)["params"].clone()],
@@ -769,7 +763,7 @@ async fn a_local_allow_goes_once_and_its_filing_listed_again_takes_nothing_more(
                 assert!(!attempts.free(&key, at), "{list}: a second Allow");
             }
             assert!(!attempts.shows_allow(&key), "{list}: Allow shown");
-            assert!(!attempts.declines(&key, &filed), "{list}: a Decline after");
+            assert!(!attempts.declines(&key), "{list}: a Decline after");
         }
         service.wait_for(vec![records[1].clone()]);
         assert_eq!(read_back(&conn, target()).await, Readback::Absent);

@@ -78,7 +78,7 @@ pub(crate) fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>
         .panes
         .notes
         .for_pane(&window.view.id, pane)
-        .and_then(|view| s.panes.notes.lists.get(&view.home))
+        .and_then(|view| super::list(s, &view.home))
         .and_then(|list| list.rows().iter().find(|note| note.id == id))
     else {
         return;

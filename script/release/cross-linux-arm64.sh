@@ -252,7 +252,7 @@ if [[ ${CROSS_ARM64_PROBE_ONLY:-0} == 1 ]]; then exit; fi
 # runners. Apt resolves all shared libraries that WebKitGTK brings with it.
 release_deps=(libc6-dev libssl-dev libwebkit2gtk-4.1-dev libx11-dev libx11-xcb-dev
     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev)
-binaries=(alfonso-desktop alfonso-desktop-bus alfonso-desktop-pdf alfonso-desktop-page-view)
+binaries=(alfonso-desktop alfonso-launcher alfonso-desktop-bus alfonso-desktop-pdf alfonso-desktop-page-view)
 
 build_release() {
     local target=$1
@@ -260,6 +260,7 @@ build_release() {
     cargo build --locked --release -p alfonso-pdf-renderer --bin alfonso-desktop-pdf --target "$target"
     cargo build --locked --release -p alfonso-page-view --bin alfonso-desktop-page-view --target "$target"
     cargo build --locked --release -p alfonso-bus-helper --bin alfonso-desktop-bus --target "$target"
+    cargo build --locked --release -p alfonso-launcher --bin alfonso-launcher --target "$target"
 }
 
 inspect_release() {

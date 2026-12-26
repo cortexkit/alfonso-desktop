@@ -150,6 +150,12 @@ struct RowStop {
     shown: bool,
 }
 
+/// Whether any shell of the Fonso's was read.
+pub(super) fn lists_any(s: &InWindow, agent: &Agent) -> bool {
+    let (listed, _) = s.data.shells.for_pane(&agent.id);
+    listed.is_some_and(|listed| !listed.rows().is_empty())
+}
+
 /// The pane's content for `agent`, in pane `pane`.
 pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
     let (listed, unreachable) = s.data.shells.for_pane(&agent.id);

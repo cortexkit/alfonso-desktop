@@ -22,6 +22,7 @@ use crate::source::{AskReply, AskSend};
 use crate::{AskScene, ask_scene};
 
 mod checks;
+mod covered;
 mod follow_up;
 
 /// What the test's wire was given: each request's params, as the bytes
@@ -47,7 +48,7 @@ pub(super) type Shared = Rc<RefCell<Wire>>;
 /// A window on the design sample with `which`'s pinned ask open, made a
 /// live window with no connection, its gate settled, and a wire that
 /// answers each send with the next of `replies`, or holds it back when
-/// they are used up.
+/// they are used up. A form was read to its last question.
 pub(super) fn live(
     which: AskScene,
     replies: Vec<Result<Option<Vec<ThreadEntry>>, Refused>>,
@@ -84,6 +85,11 @@ fn live_with(
         }));
     });
     settle(&mut rt, 3);
+    let form = matches!(&*rt.state.windows.first().dialog, Some(Dialog::Ask(opened))
+        if opened.taken.form.is_some());
+    if form {
+        crate::screen_tests::read_form(&mut rt);
+    }
     (rt, shared)
 }
 
@@ -1192,9 +1198,10 @@ fn a_closed_ask_keeps_only_the_unsent_revision_when_the_send_finishes_late() {
             s.model.asks.retain(|ask| ask.id != id);
         });
         settle(&mut rt, 3);
-        // Only the words written since stand in the box: what is still on
-        // its way isn't offered as unsent.
-        assert_eq!(rect_of(&rt, "ask-copy-draft").is_some(), edited);
+        // While the question is on its way, its reply still says whether the
+        // ask closed or moved to another computer, so nothing is offered as
+        // left over yet. The words written since stand in the box.
+        assert!(rect_of(&rt, "ask-copy-draft").is_none());
         assert_eq!(
             rt.state.panes.ask_dialog.written(&id, ASKED),
             if edited { "My next question" } else { "" }

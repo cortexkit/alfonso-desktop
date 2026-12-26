@@ -20,6 +20,8 @@ use crate::screen_tests::{click, rect_of, settle, window_of};
 mod counts;
 mod memories;
 mod model;
+mod persona_catalog;
+mod places;
 mod programs;
 mod walk;
 
@@ -38,6 +40,7 @@ fn recorded(sample: &str) -> Value {
     sample["replies"][0].clone()
 }
 
+const SCAN_ANEW: &[u8] = include_bytes!("../../../fixtures/mc-import-scan-v4/scan.reply.json");
 const START: &str = include_str!("../../../fixtures/import-run-app-v1/start-accepted.json");
 const LIST: &str = include_str!("../../../fixtures/import-run-app-v1/list.json");
 const RETRY: &str = include_str!("../../../fixtures/import-run-app-v1/retry-accepted.json");
@@ -53,6 +56,26 @@ fn refused(sample: &str) -> Result<Vec<u8>, CallError> {
     ))
 }
 
+/// The registry's answer to several projects at once, which refuses those
+/// `stops` names, each with its code.
+fn together(params: &Value, stops: &[(&str, &str)]) -> Value {
+    let spaces = params["newWorkspaces"].as_array().unwrap().iter().map(
+        |one| json!({"status": "created", "workspaceId": one["workspaceId"], "name": one["name"]}),
+    );
+    let projects = params["projects"].as_array().unwrap().iter().map(|one| {
+        match stops.iter().find(|(name, _)| one["name"] == *name) {
+            Some((name, code)) => json!({"status": "refused", "name": name,
+                "error": {"code": code, "message": "not worded for people"}}),
+            None => json!({"status": "registered", "project": {
+                "projectId": one["projectId"], "name": one["name"], "roots": one["roots"],
+                "folderApprovals": null, "generation": 2, "noop": false}}),
+        }
+    });
+    json!({"result": {
+        "workspaces": spaces.collect::<Vec<_>>(), "projects": projects.collect::<Vec<_>>(),
+    }})
+}
+
 fn answer(op: Op, params: &Value, watch: &Watch) -> Result<Vec<u8>, CallError> {
     let reply = match op {
         Op::RoutingHeadChoices => json!({"result": {
@@ -62,6 +85,7 @@ fn answer(op: Op, params: &Value, watch: &Watch) -> Result<Vec<u8>, CallError> {
         Op::ProjectRegister => json!({"result": {
             "projectId": params["projectId"], "name": params["name"], "roots": params["roots"],
             "folderApprovals": null, "generation": 2, "noop": false}}),
+        Op::ProjectRegisterMany => together(params, &[]),
         // Prefrontal's recorded replies to the start, the list, a read of
         // the run, Try again and the watch; unary ones wrapped as they come
         // live, the watch's frames bare.
@@ -327,6 +351,108 @@ fn refused_after_register(new_workspace: bool) -> (Runtime<App>, Sent) {
         })
     });
     (rt, sent)
+}
+
+/// The projects and workspaces an import registered stand on the Projects
+/// page after it, also when its start was refused: the list is read again
+/// once the import answered, and not before.
+#[test]
+fn an_import_has_the_list_of_projects_read_again_even_when_its_start_is_refused() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for refuses in [false, true] {
+        let (mut rt, sent) = window(Stage::Review, None, Watch::Run(name_conflict_run()));
+        let listed = Arc::new(AtomicUsize::new(0));
+        let (count, log) = (listed.clone(), sent.clone());
+        rt.update(move |s, _| {
+            let list = json!({"result": super::scenes::registry()}).to_string();
+            s.data.projects.calls = Some(Arc::new(move |request| {
+                if request.op() != Op::ProjectsEnumerate {
+                    return Err(CallError::NotSent("only the list is asked for".into()));
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(list.clone().into_bytes())
+            }));
+            if refuses {
+                Shown::quiet(&mut s.data.import049).calls = Some(Arc::new(move |op, params| {
+                    log.lock().unwrap().push((op, params.clone()));
+                    if op == Op::CoreImportStart {
+                        return refused(include_str!(
+                            "../../../fixtures/import-run-app-v1/start-too-many-chats.json"
+                        ));
+                    }
+                    answer(op, params, &Watch::Unknown)
+                }));
+            }
+        });
+        settle(&mut rt, 5);
+        assert_eq!(listed.load(Ordering::SeqCst), 0, "nothing changed yet");
+        press(&mut rt, IMPORT);
+        assert_eq!(sent_of(&sent, Op::ProjectRegister).len(), 1);
+        assert_eq!(sent_of(&sent, Op::CoreImportStart).len(), 1);
+        settle(&mut rt, 10);
+        assert_eq!(listed.load(Ordering::SeqCst), 1, "refused: {refuses}");
+    }
+}
+
+/// Without the list of projects Import is off and says so. Once the list is
+/// there, a folder that is a project already goes into it, with the names and
+/// the head the person gave its chats, and one press imports everything.
+#[test]
+fn import_waits_for_the_list_of_projects_and_then_goes_with_every_choice_kept() {
+    let (mut rt, sent) = window(Stage::Review, None, Watch::Run(name_conflict_run()));
+    let mut head = None;
+    let hook = |project: &setup::Project| {
+        let hook = project.alfonsos.iter().find(|one| one.name == "Hook")?;
+        Some(hook.chat.clone())
+    };
+    rt.update(|s, _| {
+        super::scenes::unlist(s);
+        let sheet = opened_mut(s, crate::state::FIRST).unwrap();
+        let mut pages = sheet.setup.projects.iter_mut();
+        let billing = pages.find(|page| hook(page).is_some()).unwrap();
+        assert!(matches!(billing.key, GroupKey::Folder(_)));
+        billing.head = hook(billing);
+        head = billing.head.clone();
+    });
+    settle(&mut rt, 4);
+    let note = |rt: &Runtime<App>| words_of(rt, "import049-foot-note");
+    let unread = alfonso_core::panes::projects::LIST_UNREAD;
+    assert_eq!(note(&rt).as_deref(), Some(unread));
+    press(&mut rt, IMPORT);
+    assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+    assert!(sent_of(&sent, Op::ProjectRegister).is_empty());
+    rt.update(|s, _| {
+        let sheet = opened(s, crate::state::FIRST).unwrap();
+        assert!(sheet.launching.is_none(), "nothing is kept for later");
+        s.data.projects.registry = Some(serde_json::from_value(super::scenes::registry()).unwrap());
+        s.data.projects.failed = false;
+    });
+    settle(&mut rt, 4);
+    assert_eq!(note(&rt), None);
+    let sheet = opened(&rt.state, crate::state::FIRST).unwrap();
+    assert_eq!(sheet.stage, Stage::Review);
+    let mut pages = sheet.setup.projects.iter();
+    let billing = pages.find(|page| hook(page).is_some()).unwrap();
+    assert_eq!(billing.key, GroupKey::Project("pj-billing-api".into()));
+    assert_eq!(billing.workspace, Workspace::Existing("wk-acme".into()));
+    assert_eq!(billing.head, head);
+    for at in 0..2 {
+        let card = format!("import049-review-{at}");
+        assert!(rect_of(&rt, &card).is_some(), "{card}");
+    }
+    // A second click soon after the first would read as a double click.
+    rt.frame(1.);
+    press(&mut rt, IMPORT);
+    let starts = sent_of(&sent, Op::CoreImportStart);
+    assert_eq!(starts.len(), 1);
+    let projects = starts[0]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    let billing = projects
+        .iter()
+        .find(|one| one["projectId"] == "pj-billing-api")
+        .expect("billing-api");
+    assert_eq!(billing["head"]["name"], "Hook");
+    assert_eq!(sent_of(&sent, Op::ProjectRegister).len(), 1);
 }
 
 /// Another window may refresh Projects between the refusal and the retry.
@@ -1156,11 +1282,91 @@ fn reopen(rt: &mut Runtime<App>) {
     settle(rt, 4);
 }
 
+/// Where Import stood the next page has Close, and a double click is one
+/// press on Import: the page that says how the import goes stays.
+#[test]
+fn a_double_click_on_import_leaves_the_page_that_follows_open() {
+    let (mut rt, sent) = window(Stage::Review, None, Watch::Run(name_conflict_run()));
+    let import = rect_of(&rt, IMPORT).expect("Import");
+    click(&mut rt, import);
+    settle(&mut rt, 4);
+    assert_eq!(stage(&rt.state), Some(Stage::Import));
+    let close = rect_of(&rt, CLOSE).expect("Close");
+    let middle = [import[0] + import[2] / 2., import[1] + import[3] / 2.];
+    assert!(
+        (close[0]..close[0] + close[2]).contains(&middle[0])
+            && (close[1]..close[1] + close[3]).contains(&middle[1]),
+        "Close stands elsewhere: {close:?}, Import stood at {import:?}"
+    );
+    click(&mut rt, import);
+    settle(&mut rt, 4);
+    assert_eq!(stage(&rt.state), Some(Stage::Import), "still open");
+    assert_eq!(sent_of(&sent, Op::CoreImportStart).len(), 1);
+
+    rt.update(|s, _| s.gate_clock += 1.);
+    press(&mut rt, CLOSE);
+    assert!(opened(&rt.state, crate::state::FIRST).is_none());
+}
+
+/// Somebody who first tried one chat comes back for the rest: once an import
+/// is finished and its sheet was closed, the next opening starts at the first
+/// step. One that finished while its sheet was away shows what came of it
+/// first, and one that goes on is shown again as often as it is opened.
+#[test]
+fn a_finished_import_that_was_seen_gives_way_to_the_next() {
+    let going = name_conflict_run();
+    let mut done = recorded(LIST)["imports"][0].clone();
+    done["importId"] = json!(recorded_import());
+    assert_eq!(done["state"], "done");
+    let watch = Arc::new(Mutex::new(Watch::Run(going.clone())));
+    let (mut rt, sent) = window_following(Stage::Import, Some(going), watch.clone());
+    rt.update(|s, _| {
+        let held = Shown::quiet(&mut s.data.import049);
+        let others = held.calls.take().unwrap();
+        held.calls = Some(Arc::new(move |op, params| {
+            let answered = others(op, params);
+            match op {
+                Op::McImportScan => Ok(SCAN_ANEW.into()),
+                _ => answered,
+            }
+        }));
+    });
+    let before = rt.state.data.import049.scan.clone();
+    reopen(&mut rt);
+    assert_eq!(stage(&rt.state), Some(Stage::Import), "it goes on");
+    // Each visit reads whether anything is left, this one included.
+    let earlier = sent_of(&sent, Op::McImportScan).len();
+
+    press(&mut rt, CLOSE);
+    *watch.lock().unwrap() = Watch::Run(done);
+    rt.update(open);
+    settle(&mut rt, 4);
+    until(&mut rt, "the finished import", |s| {
+        s.data
+            .import049
+            .run(&recorded_import())
+            .is_some_and(|run| run.state.ended())
+    });
+    assert_eq!(stage(&rt.state), Some(Stage::Import), "what came of it");
+
+    // The chats that came with it aren't offered again.
+    until(&mut rt, "the chats read anew", |s| {
+        let held = &s.data.import049;
+        !held.scanning && held.fresh_scan() != before.as_ref()
+    });
+    reopen(&mut rt);
+    assert_eq!(stage(&rt.state), Some(Stage::Found), "the next import");
+    assert!(sent_of(&sent, Op::McImportScan).len() > earlier);
+    assert_ne!(rt.state.data.import049.scan, before);
+    let sheet = opened(&rt.state, crate::state::FIRST).unwrap();
+    assert!(sheet.run.is_none());
+    assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+}
+
 /// A sign-in made while the import was put away can give OpenCode models.
 /// Its previous empty answer must not outlive the visit that saw it.
 #[test]
 fn returning_to_import_checks_only_missing_model_choices_once() {
-    use alfonso_core::panes::details_dialog::harness::Listing;
     let reopen = |rt: &mut Runtime<App>| {
         press(rt, crate::dialog::CLOSE_BUTTON);
         assert!(opened(&rt.state, crate::state::FIRST).is_none());
@@ -1168,7 +1374,7 @@ fn returning_to_import_checks_only_missing_model_choices_once() {
         settle(rt, 4);
     };
     for (old, return_to_sheet) in [
-        (Listing::Read(Vec::new()), true),
+        (Listing::EMPTY, true),
         (Listing::Failed("Offline".into()), false),
     ] {
         let (mut rt, sent) = window(Stage::Project(0), None, Watch::Run(name_conflict_run()));

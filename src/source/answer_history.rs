@@ -304,8 +304,8 @@ impl Live {
             Standing::Offered(data.permission_reads.link())
         };
         let mut standings = BTreeMap::from([(None, here)]);
-        let own = Shown::peek(&data.this_computer).clone();
-        let mut computers = BTreeMap::from([(None, own.unwrap_or_else(|| "This computer".into()))]);
+        let own = data.this_label().unwrap_or("This computer").to_owned();
+        let mut computers = BTreeMap::from([(None, own)]);
         let mut paired: Vec<String> = data.links.paired_computers().into_iter().collect();
         paired.sort();
         let reads = &mut data.answer_history_reads;

@@ -6,6 +6,7 @@
 //! its words per window under the chat's whole key.
 
 use alfonso_core::input::{self, SendKey};
+use alfonso_core::panes::chat_files::ChatFiles;
 use alfonso_core::panes::room::quote_box::{Remove, chat_source};
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx};
 use rune_kit::TextArea;
@@ -110,17 +111,23 @@ pub(super) fn quote(
     clicked: Option<&str>,
     tx: &mut Tx,
 ) -> bool {
-    let Some(chat) = s
-        .held_chat(to.subject().key())
-        .filter(|chat| !chat.recorded)
-    else {
+    let subject = to.subject();
+    if matches!(to, ChatRef::Agent(_)) && !takes_words(s, to) {
         return false;
-    };
+    }
+    if s.chat_is_recorded(subject.key())
+        || s.chat_reader(tx.window_key(), pane, subject.key())
+            .is_none()
+    {
+        return false;
+    }
     let passage = match clicked {
         Some(text) => text.to_owned(),
         None => {
             let selection = tx.text_selection().map_or("", |selected| selected.text());
-            chat_source(selection, || chat.newest_reply())
+            chat_source(selection, || {
+                s.newest_reply(tx.window_key(), pane, subject.key())
+            })
         }
     };
     let which = tx.window_key();
@@ -132,10 +139,11 @@ pub(super) fn quote(
 }
 
 /// Whether the box over `chat` takes words: not once a quick session is gone,
-/// whose words are only kept to copy.
+/// whose words are only kept to copy, nor while a Fonso lives where its chat
+/// can't be reached, whose box isn't there.
 pub(super) fn takes_words(s: &App, chat: ChatRef) -> bool {
     match chat {
-        ChatRef::Agent(_) => true,
+        ChatRef::Agent(agent) => s.data.moved_away(agent).is_none(),
         ChatRef::Quick(key) => s.data.quick_sessions.chats.sendable(key),
     }
 }
@@ -150,18 +158,17 @@ fn draft_mut<'a>(s: &'a mut App, which: impl Which, chat: ChatRef) -> Option<&'a
     }
 }
 
-/// How many files the window `which`'s box over `chat` holds; none for a
-/// chat with no box.
+/// How many files the window `which`'s box over `chat` holds, with those that
+/// aren't ready yet; none for a chat with no box.
 fn files_held(s: &App, which: impl Which, chat: ChatRef) -> Option<usize> {
+    let count = |files: &ChatFiles| files.staged.len() + files.preparing();
     match chat {
-        ChatRef::Agent(agent) => s.composer(agent).map(|chat| chat.files.staged.len()),
-        ChatRef::Quick(key) => Some(
-            s.data
-                .quick_sessions
-                .chats
-                .draft(s.windows.number(which), key)
-                .map_or(0, |draft| draft.files.len()),
-        ),
+        ChatRef::Agent(agent) => s.composer(agent).map(|chat| count(&chat.files)),
+        ChatRef::Quick(key) => {
+            let chats = &s.data.quick_sessions.chats;
+            let draft = chats.draft(s.windows.number(which), key);
+            Some(draft.map_or(0, |draft| count(&draft.files)))
+        }
     }
 }
 

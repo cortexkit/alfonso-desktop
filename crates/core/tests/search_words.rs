@@ -17,18 +17,18 @@ fn exchange(read: &Read, name: &str, version: &str) -> Vec<u8> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../fixtures/phone-reader-search-views-{version}"
     ));
-    let mut request: Value =
+    let request: Value =
         serde_json::from_slice(&std::fs::read(root.join(format!("{name}.request.json"))).unwrap())
             .unwrap();
-    if matches!(read, Read::Records(..)) {
-        // Model Runner is the default when Desktop omits the harness.
-        assert_eq!(
-            request["params"].as_object_mut().unwrap().remove("harness"),
-            Some(json!("broca"))
-        );
-    }
-    let (op, params) = read.request();
+    let (op, params) = read.request().unwrap();
     assert_eq!(json!({"method":op.name(),"params":params}), request);
+    std::fs::read(root.join(format!("{name}.json"))).unwrap()
+}
+
+fn records(name: &str, version: &str) -> Vec<u8> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../fixtures/phone-reader-search-views-{version}"
+    ));
     std::fs::read(root.join(format!("{name}.json"))).unwrap()
 }
 
@@ -59,7 +59,6 @@ fn search_queries_follow_their_own_call_from_start_to_result_or_refusal() {
             finished_at_ms: None,
         })
         .collect();
-    display.shown(&session, calls.clone());
     let request = Read::Views(
         vec![calls[0].pin.clone(), calls[4].pin.clone()],
         Default::default(),
@@ -70,10 +69,6 @@ fn search_queries_follow_their_own_call_from_start_to_result_or_refusal() {
             .is_empty()
     );
     let provider = sample("views.reply");
-    let records = Read::Records(
-        session.clone(),
-        calls.iter().map(|c| c.key.clone()).collect(),
-    );
     for (reply, expected_starts) in [
         ("02-records-running", 2),
         ("03-records-finished", 0),
@@ -81,7 +76,7 @@ fn search_queries_follow_their_own_call_from_start_to_result_or_refusal() {
     ] {
         assert!(
             display
-                .land_bytes(&records, Ok(&exchange(&records, reply, "v1")))
+                .land_records(&session, &records(reply, "v1"))
                 .is_empty()
         );
         let mut starts = 0;
@@ -128,13 +123,10 @@ fn search_queries_follow_their_own_call_from_start_to_result_or_refusal() {
 
 #[test]
 fn resumed_search_uses_its_own_stored_query_even_after_a_late_start() {
-    let page = alfonso_core::wire::transcript::page(include_bytes!(
+    let page = alfonso_core::wire::transcript::page_messages(include_bytes!(
         "../../../fixtures/phone-reader-search-views-v2/00-page.json"
-    ))
-    .unwrap();
-    assert!(page.unreadable.is_empty());
+    ));
     let calls: Vec<_> = page
-        .messages
         .iter()
         .flat_map(|m| &m.parts)
         .filter_map(Call::of)
@@ -191,7 +183,6 @@ fn resumed_search_uses_its_own_stored_query_even_after_a_late_start() {
     );
     let session = ("broca".into(), "alfonso:head".into());
     let mut display = ToolDisplay::default();
-    display.shown(&session, calls.clone());
     let pins = Read::Views(
         vec![resumed.pin.clone(), calls[4].pin.clone()],
         Default::default(),
@@ -201,10 +192,6 @@ fn resumed_search_uses_its_own_stored_query_even_after_a_late_start() {
             .land_bytes(&pins, Ok(&exchange(&pins, "01-views", "v2")))
             .is_empty()
     );
-    let read = Read::Records(
-        session.clone(),
-        calls.iter().map(|c| c.key.clone()).collect(),
-    );
     for (reply, running) in [
         ("02-records-running", true),
         ("03-records-finished", false),
@@ -212,7 +199,7 @@ fn resumed_search_uses_its_own_stored_query_even_after_a_late_start() {
     ] {
         assert!(
             display
-                .land_bytes(&read, Ok(&exchange(&read, reply, "v2")))
+                .land_records(&session, &records(reply, "v2"))
                 .is_empty()
         );
         let failed = display

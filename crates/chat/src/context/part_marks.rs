@@ -31,22 +31,46 @@ fn names(part: &PartRef, key: Option<&str>) -> bool {
     matches!((part, key), (PartRef::PartKey(part), Some(key)) if part == key)
 }
 
+/// What a chat calls a tool call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallName<'a> {
+    /// The key of its part, which is its place in the stored message.
+    pub part: Option<&'a str>,
+    /// The id that the model gave the call.
+    pub id: Option<&'a str>,
+}
+
+/// Which of `all` is a call and the part that Magic Context names. `pair` gives
+/// for each what Magic Context calls the part and what the chat calls the call.
+///
+/// Magic Context calls a call what its runner does: by its place in the message
+/// on Model Runner and OpenCode 2, and by its id on Claude Code, Pi and
+/// Antigravity. The chat knows both. A place counts before an id, so that an id
+/// that looks like a place never takes another call's.
+pub fn find_call<'a, T>(
+    all: impl Iterator<Item = T> + Clone,
+    pair: impl Fn(&T) -> (&'a PartRef, CallName<'a>),
+) -> Option<T> {
+    let by = |name: fn(CallName<'a>) -> Option<&'a str>| {
+        all.clone().find(|one| {
+            let (part, call) = pair(one);
+            names(part, name(call))
+        })
+    };
+    by(|call| call.part).or_else(|| by(|call| call.id))
+}
+
 impl MessageState {
     /// An unnamed call has no mark unless the entire message was dropped.
     /// The item count, not the stamp or drop record's size, is the cost now.
-    pub fn call_mark(&self, key: Option<&str>) -> Option<CallMark<'_>> {
-        let item = self
-            .items
-            .iter()
-            .flatten()
-            .find(|i| names(&i.part_ref, key));
-        let stamp = self
-            .stamped_parts
-            .iter()
-            .find(|s| names(&s.part_ref, key))
-            .map(|s| s.stage.as_str());
+    pub fn call_mark(&self, call: CallName<'_>) -> Option<CallMark<'_>> {
+        let items = self.items.iter().flatten();
+        let item = find_call(items, |item| (&item.part_ref, call));
+        let stamp = find_call(self.stamped_parts.iter(), |stamp| (&stamp.part_ref, call));
+        let stamp = stamp.map(|stamp| stamp.stage.as_str());
+        let drops = self.dropped_parts.iter();
         let dropped = self.state == State::Dropped
-            || self.dropped_parts.iter().any(|d| names(&d.part_ref, key));
+            || find_call(drops, |dropped| (&dropped.part_ref, call)).is_some();
         if item.is_none() && stamp.is_none() && !dropped {
             return None;
         }

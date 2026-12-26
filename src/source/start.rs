@@ -193,7 +193,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !connected(s) {
         return changed;
     }
-    let now = tx.clock();
+    let now = crate::shared_clock::now(s, tx).seconds();
     let read = Shown::peek(&s.panes.sign_ins).vault.rows().map(plans);
     let held = Shown::peek(&s.data.start);
     let arrived = !held.in_sight;

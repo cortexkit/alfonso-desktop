@@ -5,11 +5,12 @@ use alfonso_core::panes::doctor::fix::{self as fix_rules, Action, Display, Outco
 use alfonso_core::panes::doctor::{self as rules, Body, CalledFrom, Card, Fold, Row};
 use rune::{Cursor, Cx, El, Key, KeyEvent, Mods, Tx, col, el, row};
 
+use super::one_holder::Held;
 use super::{CLOSE_BUTTON, Foot, Frame, Ground, Head, SURFACE, frame_text};
 use crate::icons;
 use crate::instance::Run;
 use crate::source::doctor::Recording;
-use crate::state::{App, InWindow, Which};
+use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, pressable};
 
@@ -58,7 +59,7 @@ impl ReturnTo {
                 agent,
                 message,
             } => crate::chat::pane::return_from_doctor(s, pane, &agent, &message, tx),
-            Self::Notice if crate::module_health::offers_doctor(s, tx.window_key()) => {
+            Self::Notice if crate::module_health::offers_doctor(s) => {
                 crate::ui::focus_when_shown(tx, crate::module_health::DOCTOR_BUTTON);
             }
             Self::Notice => {}
@@ -127,7 +128,29 @@ fn active_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     }
 }
 
+/// The window `window` closes, and a Doctor it shows ends with it: its check,
+/// its conversation, and the app's part in a fix.
+pub(crate) fn window_closing(s: &mut App, window: WindowId) {
+    if s.window_holds(&Held::Doctor, window) {
+        close(s, window);
+    }
+}
+
 impl App {
+    /// Opens the Doctor for a press in the window `tx` runs in. Where another
+    /// window shows it, that window comes forward and nothing opens here.
+    pub(crate) fn press_doctor(
+        &mut self,
+        from: CalledFrom,
+        context: Option<FromContext<'_>>,
+        return_to: Option<ReturnTo>,
+        tx: &mut Tx,
+    ) {
+        if !self.forward_to_holder(&Held::Doctor, tx) {
+            self.open_doctor(tx.window_key(), from, context, return_to);
+        }
+    }
+
     pub(crate) fn open_doctor(
         &mut self,
         which: impl Which,
@@ -155,10 +178,12 @@ impl App {
         cache: impl FnOnce() -> Option<std::path::PathBuf>,
     ) {
         let recording = self.doctor_recording.take();
+        let window = self.windows.id_of(which);
         if matches!(
-            &*self.windows.get(which).dialog,
+            &*self.windows.get(window).dialog,
             Some(super::Dialog::Doctor(_))
-        ) {
+        ) || self.holder_of(&Held::Doctor, window).is_some()
+        {
             return;
         }
         let context = if matches!(from, CalledFrom::RefusedMessage { .. }) {
@@ -187,15 +212,7 @@ impl App {
                 context_file,
                 return_to,
             )));
-            // The page for a copy Subconscious doesn't recognise hides the
-            // workspace's dialog, with what the person typed in it, and
-            // gives it back later. Opening the doctor in its place would
-            // lose it.
-            if crate::module_health::recovery::shows(self).is_some() {
-                self.cover_with_reader(which, doctor, None);
-            } else {
-                self.open_dialog(which, doctor);
-            }
+            self.open_over_page(window, doctor);
         }
         if started {
             self.doctor_check.take(&mut self.data);

@@ -18,25 +18,30 @@ use alfonso_core::setup::state::SetupState;
 use rune::{Key, KeyEvent, Mods, Tx};
 
 use super::{Dialog, SURFACE};
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::source::setup::{Driver, Read, Recording, Start};
 use crate::state::{App, Which, WindowId};
-use crate::ui::secret_words::SecretWords;
+use crate::ui::secret_words::{SecretWords, field_key};
 
 pub(super) mod draw;
 mod safety;
 pub(super) use draw::draw;
 pub(crate) mod full;
 pub(crate) mod getting_started_scenes;
+#[cfg(any(feature = "tooling", test))]
+pub(crate) mod operator_prompt_scenes;
 pub(crate) mod program;
 #[cfg(any(feature = "tooling", test))]
 pub(crate) mod recovery_scenes;
 pub(crate) mod scenes;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 /// The Stop setup button, which takes a hold.
 const STOP_KEY: &str = "setup-stop";
+/// How long the Copy button says "Copied", as elsewhere in the app.
+const COPY_FEEDBACK: std::time::Duration = std::time::Duration::from_secs(2);
 /// The recovery words' fields, numbered from 0.
 const WORDS: &str = "setup-word";
 /// What the keys of the open question's choices start with.
@@ -71,6 +76,8 @@ pub struct Opened {
     follow: rules::Follow,
     /// The version of the setup run the following last looked at.
     followed_run: Option<u64>,
+    /// On the model's clock, when the Copy button's "Copied" ends.
+    copied_until: Option<f64>,
     /// Set by the parts list when the person scrolls it, until the next
     /// poll notes when that was.
     by_hand: Rc<Cell<bool>>,
@@ -95,6 +102,7 @@ impl Opened {
             open_failure: Default::default(),
             follow: rules::Follow::default(),
             followed_run: None,
+            copied_until: None,
             by_hand: Rc::default(),
             #[cfg(any(feature = "tooling", test))]
             recovery: None,
@@ -138,6 +146,17 @@ fn active_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     }
 }
 
+/// Whether `window` shows the sheet, also under another dialog.
+fn shows_sheet(s: &App, window: WindowId) -> bool {
+    let sheet = |dialog: &Dialog| matches!(dialog, Dialog::Setup(_));
+    s.windows.find(window).is_some_and(|window| {
+        Shown::peek(&window.dialog).as_ref().is_some_and(sheet)
+            || Shown::peek(&window.covered_dialogs)
+                .iter()
+                .any(|(dialog, _)| sheet(dialog))
+    })
+}
+
 /// The state the sheet draws: the run, or nothing yet.
 pub(super) fn state(s: &App) -> &SetupState {
     static EMPTY: std::sync::OnceLock<SetupState> = std::sync::OnceLock::new();
@@ -149,7 +168,14 @@ pub(super) fn state(s: &App) -> &SetupState {
 
 fn step(s: &App) -> Step<'_> {
     let failure = s.data.setup.as_ref().and_then(|read| read.start_failure());
-    rules::step(state(s), failure)
+    rules::operator_prompt::step_for(entry(s), state(s), failure)
+}
+
+pub(super) fn entry(s: &App) -> Entry {
+    s.data
+        .setup
+        .as_ref()
+        .map_or(Entry::RunAgain, |read| read.entry)
 }
 
 fn open_page<'a>(s: &'a App, step: &Step<'_>) -> Option<&'a Page> {
@@ -215,8 +241,9 @@ fn start_full(s: &mut App, entry: Entry, control: &str, tx: &mut Tx) {
 
 fn open(s: &mut App, entry: Entry, control: &str, full: bool, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
+    let focus = tx.focused().map(str::to_owned);
     if Driver::reopens_current(&s.data) {
-        open_sheet(s, which, None);
+        open_sheet(s, which, None, focus);
         // A sheet is a modal that takes the keyboard as it opens; the
         // whole window is no modal, so it is given the keyboard here.
         if full {
@@ -229,7 +256,8 @@ fn open(s: &mut App, entry: Entry, control: &str, full: bool, tx: &mut Tx) {
         return;
     }
     let recording = s.setup_recording.take();
-    begin_setup(s, which, entry, recording, Some(tx.clock()));
+    let now = shared_clock::now(s, tx).seconds();
+    begin_setup(s, which, entry, recording, Some(now), focus);
     if full {
         show_full(s, which);
     }
@@ -255,7 +283,7 @@ pub(crate) fn full(s: &App, which: impl Which) -> bool {
 #[cfg(any(feature = "tooling", test))]
 pub(crate) fn begin(s: &mut App, which: impl Which, entry: Entry, recording: Option<Recording>) {
     let which = s.windows.id_of(which);
-    begin_setup(s, which, entry, recording, None);
+    begin_setup(s, which, entry, recording, None, None);
 }
 
 fn begin_setup(
@@ -264,6 +292,7 @@ fn begin_setup(
     entry: Entry,
     recording: Option<Recording>,
     pressed_at: Option<f64>,
+    focus: Option<String>,
 ) {
     let run = s.run();
     let start = Start {
@@ -276,11 +305,11 @@ fn begin_setup(
         || s.setup_run.start(&mut s.data, s.live.as_ref(), run, start);
     // A look-only window starts nothing and still shows the sheet.
     if accepted || run.own_window(|| ()).is_none() {
-        open_sheet(s, which, recording);
+        open_sheet(s, which, recording, focus);
     }
 }
 
-fn open_sheet(s: &mut App, which: impl Which, recording: Option<Recording>) {
+fn open_sheet(s: &mut App, which: impl Which, recording: Option<Recording>, focus: Option<String>) {
     if opened(s, which).is_some() {
         if let Some(opened) = active_mut(s, which) {
             let (full, drawn_whole) = (opened.full, opened.drawn_whole.get());
@@ -290,15 +319,30 @@ fn open_sheet(s: &mut App, which: impl Which, recording: Option<Recording>) {
         }
         return;
     }
-    s.open_dialog(which, Dialog::Setup(Box::new(Opened::new(recording))));
+    let dialog = Dialog::Setup(Box::new(Opened::new(recording)));
+    if s.windows.get(which).dialog.is_some() {
+        // Covering rather than replacing keeps the dialog under the sheet
+        // (and what the person typed into it) to give back on close.
+        s.cover_with_reader(which, dialog, focus);
+    } else {
+        s.open_dialog(which, dialog);
+    }
 }
 
 /// The sheet is closing: a held Stop lets go, and a run that has ended is
-/// forgotten. One still at work goes on; Settings shows it again. When the
-/// whole window showed setup, what the window read of this computer before
-/// it may no longer hold, so the service is read again.
+/// forgotten once no other window shows how it ended. One still at work goes
+/// on; Settings shows it again. When the whole window showed setup, what the
+/// window read of this computer before it may no longer hold, so the service
+/// is read again. What setups left undone is read again whichever way setup
+/// was shown.
 pub(super) fn close(s: &mut App, which: impl Which) {
-    Driver::cancel_restart(&mut s.data, s.windows.id_of(which));
+    let operator_prompt_run = s
+        .data
+        .setup
+        .as_ref()
+        .is_some_and(|read| read.entry == Entry::OperatorPrompt);
+    let which_id = s.windows.id_of(which);
+    Driver::cancel_restart(&mut s.data, which_id);
     if opened(s, which).is_some_and(|opened| opened.hold.is_some()) {
         s.windows.get_mut(which).holds.let_go();
     }
@@ -311,7 +355,19 @@ pub(super) fn close(s: &mut App, which: impl Which) {
         s.service
             .after_setup(&mut s.data, run, finished, had_cortexkit);
     }
-    s.setup_run.forget_ended(&mut s.data);
+    let elsewhere =
+        (s.windows.ids().into_iter()).any(|window| window != which_id && shows_sheet(s, window));
+    if !elsewhere {
+        s.setup_run.forget_ended(&mut s.data);
+    }
+    s.unfinished.again();
+    if operator_prompt_run {
+        // Read the service's state again for the window this sheet covered:
+        // once it says this computer can ask, the old refusal goes with it.
+        crate::ui::setup_offer::mark_for_recheck(s, which_id);
+        s.data.operator_prompt_after_refusal(true);
+        s.wake_for_poll();
+    }
 }
 
 /// Does what a button or key on the sheet does.
@@ -402,7 +458,9 @@ pub(super) fn act(s: &mut App, act: Act, control: &str, tx: &mut Tx) {
                 return;
             }
             let recording = opened(s, which).and_then(|opened| opened.recording);
-            begin_setup(s, which, entry, recording, Some(tx.clock()));
+            let focus = tx.focused().map(str::to_owned);
+            let now = shared_clock::now(s, tx).seconds();
+            begin_setup(s, which, entry, recording, Some(now), focus);
             crate::ui::focus(tx, SURFACE);
         }
         Act::Start(entry) => {
@@ -415,7 +473,9 @@ pub(super) fn act(s: &mut App, act: Act, control: &str, tx: &mut Tx) {
             // Another setup than the one shown, so a scene's or a test's
             // recording of that one isn't played again for it.
             let recording = s.setup_recording.take();
-            begin_setup(s, which, entry, recording, Some(tx.clock()));
+            let focus = tx.focused().map(str::to_owned);
+            let now = shared_clock::now(s, tx).seconds();
+            begin_setup(s, which, entry, recording, Some(now), focus);
             crate::ui::focus(tx, SURFACE);
         }
         Act::OpenApp => {
@@ -433,6 +493,7 @@ pub(super) fn act(s: &mut App, act: Act, control: &str, tx: &mut Tx) {
             }
         }
         Act::OpenLog => open_log(s, tx),
+        Act::CopyCommand => copy_admin_command(s, tx),
         Act::Close => {
             // Once CortexKit is set up, the setup program has nothing more
             // to do: closing its last page ends it.
@@ -615,8 +676,7 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let fields = opened(s, which).map_or(0, |opened| opened.words.len());
-    let in_words =
-        (0..fields).any(|at| tx.focus_within(&crate::ui::secret_words::field_key(WORDS, at)));
+    let in_words = (0..fields).any(|at| tx.focus_within(&field_key(WORDS, at)));
     let foot = draw::foot_rules(s, which);
     let launch = open_page(s, &step(s));
     let whole = launch.is_some() || lacking(s, &step(s)).is_some();
@@ -665,6 +725,17 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // the last control can be reached by no other key.
         Key::PageUp | Key::PageDown if !in_words => {
             tx.scroll_page(draw::STEP, if ev.key == Key::PageDown { 1 } else { -1 });
+            true
+        }
+        // Skip stands before Continue, so Tab after the last word would reach
+        // the button that throws all of them away, with Return as the next
+        // key. Once every word is there, it goes on to Continue instead.
+        Key::Tab
+            if fields > 0
+                && tx.focus_within(&field_key(WORDS, fields - 1))
+                && draw::words_ready(s, which, &step(s)) =>
+        {
+            crate::ui::focus(tx, draw::button_key(&Act::SendWords));
             true
         }
         Key::Enter => {
@@ -820,27 +891,55 @@ fn poll_hold(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// Takes what setup said, moves a waiting start or a held Stop on, and
-/// readies the word fields for a new request.
+/// Copies the administrator's command for the `needs_administrator` page
+/// to the clipboard. Only copies it: nothing here runs the command, and a
+/// look-only window's gate refuses the clipboard write inside `copy_text_then`.
+fn copy_admin_command(s: &mut App, tx: &mut Tx) {
+    let command = match step(s) {
+        Step::OperatorPromptLimited(part) => {
+            rules::operator_prompt::needs_admin_command(part).map(str::to_owned)
+        }
+        _ => None,
+    };
+    let Some(command) = command else { return };
+    crate::panes::document::outside::copy_text_then(
+        s,
+        command,
+        tx,
+        move |s, window, result, tx| {
+            if result.is_err() {
+                return;
+            }
+            let clock = shared_clock::now(s, tx);
+            let until = clock.seconds() + COPY_FEEDBACK.as_secs_f64();
+            if let Some(opened) = active_mut(s, window) {
+                opened.copied_until = Some(until);
+            }
+            tx.wake_at(clock.wake(until));
+        },
+    );
+}
+
+/// Whether the sheet's Copy button shows "Copied" now.
+fn copied_now(s: &App, which: WindowId) -> bool {
+    opened(s, which).is_some_and(|opened| opened.copied_until.is_some())
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     let mut changed = s.setup_run.take(&mut s.data);
+    changed |= crate::ui::setup_offer::poll_recheck(s, tx);
     let run = s.run();
     if let Some(owner) = Driver::restart_owner(&s.data) {
         let before = crate::shown::write_stamp();
-        let still_open = s.windows.find(owner).is_some_and(|window| {
-            matches!(Shown::peek(&window.dialog), Some(Dialog::Setup(_)))
-                || Shown::peek(&window.covered_dialogs)
-                    .iter()
-                    .any(|(dialog, _)| matches!(dialog, Dialog::Setup(_)))
-        });
-        if !still_open {
+        let clock = shared_clock::now(s, tx);
+        if !shows_sheet(s, owner) {
             Driver::cancel_restart(&mut s.data, owner);
         } else if let Some(deadline) =
             s.setup_run
-                .poll_restart(&mut s.data, s.live.as_ref(), run, tx.clock())
+                .poll_restart(&mut s.data, s.live.as_ref(), run, clock.seconds())
         {
-            tx.wake_at(deadline);
+            tx.wake_at(clock.wake(deadline));
         }
         changed |= crate::shown::write_stamp() != before;
     }
@@ -865,6 +964,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 opened.words.clear();
                 opened.words_for = Some(id);
                 changed = true;
+                // The first word typed goes into the first field.
+                crate::ui::focus_when_shown(tx, field_key(WORDS, 0));
             }
         }
         (None, Some(Some(_))) => {
@@ -874,6 +975,15 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
         _ => {}
+    }
+    // Expire "Copied" on the one wake that was scheduled for it.
+    if let Some(until) = opened(s, which).and_then(|o| o.copied_until)
+        && shared_clock::now(s, tx).seconds() >= until
+    {
+        if let Some(opened) = active_mut(s, which) {
+            opened.copied_until = None;
+        }
+        changed = true;
     }
     changed |= poll_hold(s, tx);
     follow_parts(s, which, tx);

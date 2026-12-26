@@ -107,3 +107,56 @@ fn a_shell_output_page_draws_fallback_then_the_matching_shell_output() {
         assert!(watch.is_closed() && output.is_closed());
     }
 }
+
+/// What a running command prints reaches its page through the command's own watch.
+/// The call's entry in the chat's list says nothing of it.
+#[test]
+fn an_open_page_grows_with_its_command_while_the_entry_stands_still() {
+    let mut rt = window();
+    hit(&mut rt, &first_row(&message()));
+    rt.update(|s, tx| {
+        active_mut(s, tx.window_key()).unwrap().test_page = Some(evaluated(WITH_TASK));
+    });
+    // The page follows the command it names, and no longer the call's own.
+    reached(&mut rt, |rt| {
+        has_text(rt, "Waiting for output…") && watch(rt).is_some()
+    });
+    settle(&mut rt, 2);
+    let (_, watch) = watch(&rt).unwrap();
+    let mut update = running_watch()["reply"][0].clone();
+    update["rows"][0]["task_id"] = json!("bg_7f3a");
+    send_watch(&watch, &update);
+    let output = |rt: &Runtime<App>| {
+        reads(rt).iter().rev().find_map(|read| match read {
+            Recorded::ShellOutput(id, _, send) if id == "bg_7f3a" => Some(send.clone()),
+            _ => None,
+        })
+    };
+    reached(&mut rt, |rt| output(rt).is_some());
+    let output = output(&rt).unwrap();
+    let start = json!({"type": "start", "task_id": "bg_7f3a", "ansi": "strip"});
+    send_output(&output, &start);
+
+    let stands = |rt: &Runtime<App>| {
+        let list = rt.state.data.chat_list(opened(rt).chat.as_ref().unwrap());
+        (list.unwrap().held().changes(), reads(rt).len())
+    };
+    let before = stands(&rt);
+    let mut at = 0;
+    let mut printed = String::new();
+    for line in ["count 1\n", "count 2\n", "count 3\n"] {
+        let end = at + line.len();
+        let chunk = json!({"type": "chunk", "stream": "stdout", "offset": at, "end_offset": end,
+            "text": line});
+        send_output(&output, &chunk);
+        printed.push_str(line);
+        reached(&mut rt, |rt| {
+            let shell = opened(rt).reads.live_shell();
+            shell.is_some_and(|shell| shell.text == printed) && has_text(rt, line.trim_end())
+        });
+        at = end;
+    }
+    settle(&mut rt, 4);
+    assert_eq!(stands(&rt), before, "the growing output asked for a read");
+    assert!(!has_text(&rt, "Waiting for output…"));
+}

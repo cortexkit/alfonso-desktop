@@ -304,12 +304,21 @@ fn routing_provider_loss_on_the_older_schema_holds_the_removal_and_never_sets_th
         rules_routing::FALLBACK_REMOVED_IN_DRAFT
     )));
 
+    // While the modules are only listed again the page stands as it was, and
+    // a list without a provider changes it.
     rt.update(|s, _| Shown::apply(&mut s.data.module_names, ModuleNames::forget_providers));
+    settle(&mut rt, 3);
+    assert!(!shows(&rt, rules_routing::FALLBACK_READ_ONLY));
+    assert!(shows(&rt, rules_routing::FALLBACK_REMOVED_IN_DRAFT));
+    rt.update(|s, _| s.data.apply_module_names(catalog(false)));
+    assert!(eventually(&mut rt, |rt| shows(
+        rt,
+        rules_routing::FALLBACK_READ_ONLY
+    )));
     assert!(
-        eventually(&mut rt, |rt| shows(rt, rules_routing::FALLBACK_HELD)),
+        shows(&rt, rules_routing::FALLBACK_HELD),
         "the foot says why the draft can't be reviewed"
     );
-    assert!(shows(&rt, rules_routing::FALLBACK_READ_ONLY));
     assert!(rect_of(&rt, &value(&rt, FALLBACK)).is_none());
     press_edit(&mut rt, FALLBACK, EditAction::Set(json!(true)));
     press_edit(

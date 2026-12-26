@@ -2,16 +2,22 @@
 //! may do, the rules, what was done in the person's name), Add a rule, and
 //! one call of the history.
 
+use alfonso_core::panes::connection_rules::all_computers::{
+    Block, EVERYWHERE, TRY_AGAIN, here_only,
+};
 use alfonso_core::panes::connection_rules::{
     self as rules, ActionRow, AddLine, EntryRow, Lead, Mark, RowWrite, RuleRow, View, Who,
 };
+use alfonso_core::spoken;
 use alfonso_core::wire::connection_rules::{Listed, RuleEffect};
-use rune::{Color, Cursor, El, IntoPressHandler, TextStyle, Tx, col, el, row, text_input};
+use rune::{
+    Color, Cursor, El, IntoPressHandler, LiveRegion, TextStyle, Tx, col, el, row, text_input,
+};
 use rune_kit::{SegmentedControl, Switch};
 
 use super::{
     ADD, ADD_RULE, DOMAIN, EFFECT, Opened, SHOW_OLDER, TO, WHAT, WHO, action_key, alfonsos,
-    entry_key, opened_mut, rule_button_key, rule_key, setting_key,
+    entry_key, for_all, opened_mut, rule_button_key, rule_key, setting_key,
 };
 use crate::dialog::{BODY_TAB, Foot, Frame, Ground, Head, Weight, foot_action, head_tile};
 use crate::icons;
@@ -59,21 +65,34 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             } else {
                 Weight::Preparing
             };
-            foot.actions.push(
-                foot_action(s, ADD, &form.button(), weight).bind(move |button| {
-                    button
-                        .cursor(crate::ui::hand_if(ready))
-                        .focusable(true)
-                        .tab_index(BODY_TAB)
-                        .press_on_return()
-                        .disabled(!ready)
-                        .on_press(super::press_add)
-                }),
-            );
+            let words = if for_all::goes_again(s, opened) {
+                TRY_AGAIN.to_owned()
+            } else {
+                form.button()
+            };
+            let mut button = foot_action(s, ADD, &words, weight).bind(move |button| {
+                button
+                    .cursor(crate::ui::hand_if(ready))
+                    .focusable(true)
+                    .tab_index(BODY_TAB)
+                    .press_on_return()
+                    .disabled(!ready)
+                    .on_press(super::press_add)
+            });
+            let (block, drawn) = for_all::block(s, opened).unzip();
+            let drawn = drawn.flatten();
+            if block.is_some() {
+                // A press that began on what stood here before must not end
+                // on this.
+                let revision = opened.all.revision() * 2 + u64::from(drawn.is_some());
+                button = button.for_review(opened.serial, revision, None, None, ready);
+            }
+            for_all::note_drawn(opened, drawn);
+            foot.actions.push(button);
             (
                 rules::ADD_TITLE.to_owned(),
                 opened.name.clone(),
-                add_view(s, opened, form),
+                add_view(s, opened, form, block),
                 NARROW,
             )
         }
@@ -208,7 +227,7 @@ fn dropdown_face(p: &Palette, lead: Option<El>, words: &str, width: f32, placeho
         .border_layout()
         .children(lead.map(El::a11y_hidden))
         .child(
-            line(words, BODY, if placeholder { p.ink_4 } else { p.ink })
+            line(words, BODY, if placeholder { p.ink_3 } else { p.ink })
                 .grow(1.)
                 .min_w(0.)
                 .shrink()
@@ -485,18 +504,20 @@ fn rule_row(s: &InWindow, opened: &Opened, shown: &RuleRow) -> El {
                         .wrap_anywhere(),
                 )
                 .child(caption(shown.under.clone(), p.ink_3))
+                .children(shown.elsewhere.map(|words| caption(words, p.ink_3)))
                 .children(refused.map(|words| caption(words, p.danger).role("alert"))),
         )
         .child(tag(shown.tag(), ink, p))
-        .child(
-            small_button(
-                s,
-                shown.button(),
-                !sending,
-                move |s: &mut App, tx: &mut Tx| super::press_revoke(s, &rule, tx),
-            )
-            .key(rule_button_key(&shown.id)),
-        )
+        .children(shown.button().map(|words| {
+            small_button(s, words, !sending, move |s: &mut App, tx: &mut Tx| {
+                super::press_revoke(s, &rule, tx)
+            })
+            .key(rule_button_key(&shown.id))
+            .label(spoken::on(
+                words,
+                &format!("{}, {}", shown.title, shown.under),
+            ))
+        }))
 }
 
 fn entry_row(s: &InWindow, shown: &EntryRow) -> El {
@@ -556,7 +577,30 @@ fn labelled(p: &Palette, label: &str, control: El) -> El {
         .child(control)
 }
 
-fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm) -> El {
+/// Where the rule counts, above the buttons. Its room is there before there
+/// is anything to say, so that an answer moves nothing: two lines for what
+/// would be signed, which one long name can take, and one for where it counts.
+fn computers_block(s: &InWindow, block: Block) -> El {
+    const LINE: f32 = 16.;
+    let p = &s.palette;
+    let (lines, counts) = match block {
+        Block::Empty => (Vec::new(), None),
+        Block::Everywhere(lines) => (lines, Some(EVERYWHERE.to_owned())),
+        Block::HereOnly(from) => (Vec::new(), Some(here_only(from, s.model.now, s.zone()))),
+    };
+    col()
+        .key("connection-add-computers")
+        .w_full()
+        .min_w(0.)
+        .min_h(3. * LINE + S4)
+        .gap(S4)
+        .role("status")
+        .live_region(LiveRegion::Polite)
+        .children(lines.into_iter().map(|words| caption(words, p.ink)))
+        .children(counts.map(|words| caption(words, p.ink_3)))
+}
+
+fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Option<Block>) -> El {
     let p = &s.palette;
     let window = s.id();
     let name = namer(s);
@@ -614,7 +658,7 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm) -> El {
             .key(TO)
             .label(placeholder.to_owned())
             .single_line()
-            .placeholder(placeholder.to_owned(), p.ink_4)
+            .placeholder(placeholder.to_owned(), p.ink_3)
             .color(p.ink)
             .caret(p.ink, p.text_selection)
             .grow(1.)
@@ -725,6 +769,7 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm) -> El {
                 )
                 .children(under),
         )
+        .children(computers.map(|block| computers_block(s, block)))
 }
 
 // ---- One call

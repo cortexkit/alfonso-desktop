@@ -19,7 +19,7 @@ pub(crate) struct FleetArchives {
     pub(crate) listing: Option<Listing>,
     list_due: bool,
     /// The last read of the list failed, and the next poll notes when: the
-    /// answer lands without the windows' clock.
+    /// answer lands without the clock all windows share.
     list_failed: bool,
     /// The link the list is read over was replaced since the last poll.
     link_new: bool,
@@ -248,7 +248,7 @@ fn in_sight(s: &App) -> bool {
 }
 
 /// Reads what Fleet and the dialog on the archive file `dialog` show, at
-/// `now` on the windows' clock. Returns when a list that couldn't be read
+/// `now` on the clock all windows share. Returns when a list that couldn't be read
 /// goes again.
 pub(crate) fn poll(s: &mut App, dialog: Option<&str>, now: f64) -> Option<f64> {
     let visible = in_sight(s);
@@ -721,9 +721,7 @@ pub(crate) fn frame(data: &mut Data, file: &str, status: Status) {
         crate::shown::ShownBy::quiet(&mut data.places).read_again();
         data.want_places();
         if let Some(chat) = data.chat_of(&agent) {
-            crate::shown::ShownBy::apply_key(&mut data.transcripts, &chat, |transcripts| {
-                transcripts.clear_archive(&chat, file)
-            });
+            data.chat_is_back(&chat, Some(file));
         }
     }
 }

@@ -10,7 +10,7 @@ use rune::{El, Key, Tx, col, row, text_input};
 use super::super::draw::{command, words};
 use super::super::point_of;
 use super::{
-    change_key, delete_key, export_key, field_key, older_key, one, shown_delete, shown_export,
+    change_key, delete_key, export_key, field_key, older_key, shown_delete, shown_export,
     shown_limit, shown_older,
 };
 use crate::palette::Palette;
@@ -126,7 +126,7 @@ pub(crate) fn head_actions(s: &InWindow, pane: u64, place: &Place) -> Option<El>
     if !super::at_top(place) {
         return None;
     }
-    let point = point_of(s, place)?;
+    let point = point_of(s, s.id(), place)?;
     let export = exports::offered(point).then(|| {
         small(
             s,
@@ -141,9 +141,7 @@ pub(crate) fn head_actions(s: &InWindow, pane: u64, place: &Place) -> Option<El>
     let delete = match deleting::deletable(point) {
         Deletable::Offered => {
             // Pressed once, it waits for the preview that opens the box.
-            let reading = s.data.backup.delete.as_ref().is_some_and(|held| {
-                held.deletion == one(point) && held.reading && held.plan.is_none()
-            });
+            let reading = super::previewing(s, point);
             Some(small(
                 s,
                 delete_key(pane),
@@ -167,7 +165,7 @@ pub(crate) fn kept_note(s: &InWindow, place: &Place) -> Option<El> {
     if !super::at_top(place) {
         return None;
     }
-    match deleting::deletable(point_of(s, place)?) {
+    match deleting::deletable(point_of(s, s.id(), place)?) {
         Deletable::Blocked(why) => Some(
             words(why, 12., 16., REGULAR, s.palette.ink_3)
                 .test_id("delete-blocked")
@@ -179,10 +177,11 @@ pub(crate) fn kept_note(s: &InWindow, place: &Place) -> Option<El> {
     }
 }
 
-/// The name a computer gave itself, for the words about its last restore
-/// point.
-fn own_name<'a>(s: &'a App, computer: &str) -> Option<&'a str> {
-    rules::own_name(computer, s.data.backup.computers.as_deref())
+/// What a computer that has a name is called, for the words about its last
+/// restore point.
+fn own_name(s: &App, computer: &str) -> Option<String> {
+    let computers = super::super::computers(s);
+    rules::own_name(computer, computers.as_deref()).map(str::to_owned)
 }
 
 /// The box that confirms deleting the restore point opened, once its
@@ -217,7 +216,7 @@ pub(crate) fn delete_box(s: &InWindow, pane: u64) -> Option<El> {
     Some(
         frame
             .child(line(
-                deleting::one_says(plan, own_name(s, &point.computer)),
+                deleting::one_says(plan, own_name(s, &point.computer).as_deref()),
                 false,
                 p,
             ))
@@ -252,7 +251,7 @@ pub(crate) fn older_box(s: &App, window: WindowId, pane: u64, computer: &str) ->
     let off = super::deleting(s);
     let spans = choice_or_off(
         s,
-        format!("backup-{pane}-older-spans"),
+        super::spans_key(pane),
         deleting::OLDER_HEAD,
         &Span::ALL.map(|span| Choice::text(span.words())),
         picked,
@@ -291,7 +290,7 @@ pub(crate) fn older_box(s: &App, window: WindowId, pane: u64, computer: &str) ->
     let Selector::OlderThan(before) = held.deletion.selector else {
         return None;
     };
-    let said = deleting::older(plan, own_name(s, computer), before, now, zone);
+    let said = deleting::older(plan, own_name(s, computer).as_deref(), before, now, zone);
     for said in said.lines {
         frame = frame.child(line(said, false, p));
     }

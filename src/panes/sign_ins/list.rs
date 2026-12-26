@@ -80,7 +80,7 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
         // A row's or an install card's sign-in holds the vault's one
         // sign-in until it ends. Add's own flow does not: a press brings
         // its dialog back, here or in the window that shows it.
-        let held = vault.panel().is_some_and(|panel| !add::is_add(panel));
+        let held = vault.sign_in_open() && !vault.panel().is_some_and(add::is_add);
         super::add_button(s, ADD, !held, add::open)
             .key(ADD_KEY)
             .on_key(|s: &mut App, event, tx| {
@@ -115,23 +115,18 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
                 .then(|| super::recovery::password_strip(s))
                 .flatten(),
         )
-        // An install card's sign-in shows here too, under its own words;
-        // a row's shows in its row, and Add's in Add's dialog.
-        .children(
-            vault
-                .panel()
-                .filter(|panel| panel.connect().is_some())
-                .map(|panel| {
-                    session::draw(
-                        s,
-                        pane,
-                        session::Face {
-                            key_note: vault.panel_key_note(panel),
-                            ..session::Face::from(panel)
-                        },
-                    )
-                }),
-        )
+        // An install card's sign-in shows here too, under its own words, and
+        // so does Add's while its dialog is closed; a row's shows in its row.
+        .children(super::away::boxed(s).map(|panel| {
+            session::draw(
+                s,
+                pane,
+                session::Face {
+                    key_note: vault.panel_key_note(panel),
+                    ..session::Face::from(panel)
+                },
+            )
+        }))
         .children(super::search::offered(s).then(|| super::search::field(s, pane)))
         .children(match vault.rows() {
             Some([])
@@ -455,6 +450,26 @@ impl<'a> Words<'a> {
     }
 }
 
+/// The listing `at` of the vault row `connector`, as its buttons name it to a
+/// screen reader: what tells the row from the others, without how it stands.
+pub(super) fn called(s: &App, connector: &Connector, at: &Listing) -> String {
+    let mut called = Words::of(s, connector).line();
+    // Two accounts of one server read alike but for where the server is.
+    let host = names::host(connector).filter(|host| !called.contains(host));
+    let under = under(connector, at);
+    for part in [host, under.as_deref()].into_iter().flatten() {
+        called.push_str(", ");
+        called.push_str(part);
+    }
+    called
+}
+
+/// Two listings of one key read alike but for the section each is under, which
+/// their spoken names say.
+fn under(connector: &Connector, at: &Listing) -> Option<String> {
+    (uses::sections(connector).len() > 1).then(|| format!("under {}", at.section.heading()))
+}
+
 /// The listing `at` of the vault row `connector`.
 fn card(
     s: &InWindow,
@@ -513,10 +528,7 @@ fn card(
         .then(|| super::outside::row_searches(s, connector))
         .flatten();
     let summary_plan = plan.filter(|_| status.line.is_none());
-    // Two listings of one key read alike but for the section each is under,
-    // which their spoken labels say.
-    let under =
-        (uses::sections(connector).len() > 1).then(|| format!("under {}", at.section.heading()));
+    let under = under(connector, at);
     let marked = connector.this_computer_only;
     let spoken = [
         Some(shown_name),
@@ -617,12 +629,12 @@ fn card(
             {
                 p.ink_3
             } else {
-                mark
+                p.in_words(mark)
             };
             (message, ink)
         })
         // Service Connections' word, only where the vault's own says nothing.
-        .or(outside.map(|(words, warns)| (words, if warns { p.warn } else { p.ink_3 })))
+        .or(outside.map(|(words, warns)| (words, if warns { p.page_warning } else { p.ink_3 })))
         .map(|(message, ink)| {
             let line = line(message, 12.5, REGULAR, ink)
                 .key(format!("{}-status", row_key(pane, at)))
@@ -669,7 +681,7 @@ fn card(
     let disclose = row()
         .key(disclosure_key)
         .role("button")
-        .label(spoken)
+        .label(spoken.clone())
         .expanded(opened)
         .focusable(false)
         .focus_selected(picked)
@@ -717,6 +729,7 @@ fn card(
         super::versions::row_controls(
             s,
             conflict.candidates.len(),
+            &called(s, connector, at),
             key.clone(),
             move |s: &mut App, tx: &mut rune::Tx| {
                 let id = id.clone();
@@ -749,6 +762,7 @@ fn card(
     };
     col()
         .role("listitem")
+        .label(spoken)
         .min_w(0.)
         .w_full()
         .corners([
@@ -978,18 +992,7 @@ impl Names for ComputerNames<'_> {
     }
 
     fn computer(&self, member_id: &str) -> Option<String> {
-        let fingerprint = member_id.strip_prefix("fed-computer:")?;
-        self.0
-            .data
-            .computers
-            .read
-            .as_ref()?
-            .as_ref()
-            .ok()?
-            .devices
-            .iter()
-            .find(|device| device.fingerprint == fingerprint)
-            .map(|device| device.name.clone())
+        super::secrets::fleet::computer_name(self.0, member_id).map(str::to_owned)
     }
 
     fn this_computer(&self) -> Option<String> {

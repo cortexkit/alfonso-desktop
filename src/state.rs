@@ -4,7 +4,6 @@
 //! shows on its own is in [`window::WindowState`]; the rest is shared.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -13,10 +12,8 @@ use alfonso_core::chat_levels::ResolvedDetail;
 #[cfg(test)]
 use alfonso_core::gate::Operation;
 use alfonso_core::gate::Press;
-use alfonso_core::history::{self, Place, Shown as Reading};
 use alfonso_core::hold::{TICK, Tick};
 use alfonso_core::model::{Agent, Model, Source};
-use alfonso_core::panes::chat_working;
 use alfonso_core::wire::Link;
 #[cfg(test)]
 use alfonso_core::wire::Op;
@@ -27,7 +24,7 @@ use alfonso_core::wire::outbox;
 #[cfg(test)]
 use alfonso_core::wire::rooms;
 use alfonso_core::wire::stop::{self, StopControl};
-use alfonso_core::wire::transcript::{Key, Transcript};
+use alfonso_core::wire::transcript::Key;
 use rune::{Tx, Waker};
 use rune_kit::Kit;
 
@@ -35,21 +32,20 @@ use crate::chat::{
     self,
     items::{Does, Item},
     levels::{Detail, Kind, Level, Levels, Stretches},
-    pane::{Chat, Composer, Made, PaneChat},
+    pane::{Chat, Composer, PaneChat},
     subject::Subject,
 };
 use crate::creatures::Creatures;
 use crate::module_health::recovery;
 use crate::palette::Palette;
 use crate::shown::{Change, Shown, ShownBy};
-use crate::source::call_dialog::running as running_words;
 use crate::source::{self, Data, Live};
 use crate::views::{self, NodeView as _};
 
+pub(crate) mod chat_beside;
 mod chat_moves;
-mod chat_paging;
 mod chat_readers;
-mod chat_retention;
+pub(crate) mod chat_screens;
 pub(crate) mod chat_unsent;
 mod chat_wake;
 pub(crate) mod chat_writes;
@@ -131,10 +127,14 @@ pub struct GapDrag {
 // | Data::map_revision | The poll's serial number for changed context replies. |
 // | Data::rendered_avatars | The poll drains completed sets into the creatures cell; draws never read the inbox. |
 // | Data::cache_history_answers | The poll drains replies into stored steps after checking which panes are shown; draws never read the inbox. |
+// | Data::cache_history_again | The poll's record of whose stored steps couldn't be read and when each is asked for again; no draw reads it. |
+// | Data::room_marks | The poll's record of the read positions it asked the rooms to take, and when a failed one goes again; no draw reads it. |
 // | Data::links | The account's links for the binding decision; panes read only bindings. |
 // | Data::reach | The poll's record of decided Alfonsos, their tasks and chats; no draw reads it. |
 // | Data::computer_lists | The poll's record of which lists each paired computer is watched for; draws read only the lists themselves. |
+// | Data::computer_id_reads | The poll's record of when it asks which machine each paired computer is; draws read only computer_names. |
 // | Data::paired_follows | The poll's record of which paired computer's fleet is watched, over which link; draws read only paired_plans. |
+// | Data::hire_follows | What the fleet watches said of new Fonsos whose hire failed at a step; the poll hands it to the hire dialog, which draws its own steps. |
 // | Data::quick_sessions | The poll's quick-session engine, driver and the links they read over; draws read only quick_session_rails. |
 // | Data::stats_reads | Which computer was asked for its speeds when, and the answers not yet put in words; the pane reads only stats and stats_details. |
 // | Data::model_name_reads | The pending catalog read and its deadlines belong to the poll; panes read only model_names. |
@@ -146,22 +146,34 @@ pub struct GapDrag {
 // | Data::magic_context_driver | The Magic Context watch, its pending calls and notices belong to the poll; panes read only magic_context. |
 // | Data::status_page | The status page's reads, watches and schedule belong to the poll; the page draws only from the cells inside it (list, CPU, starts, provenance, each window's reads). |
 // | Data::context_moves | The chats Magic Context reported moved, used only to address reads and watches when they are sent; no draw reads it. |
+// | Data::chat_drawn | What the poll makes the panes' rows from; every pane draws rows and words of its own, which are cells. |
+// | Data::chat_arrived | The person's messages that a pane still draws as unsent, which the poll adds to the rows; no draw reads it. |
+// | Data::chat_told | What reads by name said of messages, until the poll takes it in; no draw reads it. |
+// | Data::goes_again | Messages about to leave a second time, which wait for the poll to save their new id first; no draw reads it. |
+// | Data::chat_pauses | When a chat may be asked again for a message by name; no draw reads it. |
+// | Data::chat_not_deleted | Why a deletion failed, which the poll adds to the message's row; no draw reads it. |
+// | Data::chat_words_went | Which messages' words went again already, asked only when Send again is pressed; no draw reads it. |
 // | Data::call_cache | Call-reader answers the poll keeps for later steps; a draw reads only the open dialog's own reads. |
 // | Data::call_ahead | The poll's two permits for reading calls ahead; no draw reads it. |
-// | Data::call_live | The watches open calls share, their hints and the connection number that rules out old replies. |
-// | Data::call_words | What the chats' stretch lines read of their calls' records, which the poll hands each chat as a copy; no draw reads it. |
+// | Data::call_link | The connection number that rules out old replies to an open call's reads; no draw reads it. |
+// | Data::call_words | Which views the poll asked for to word the chats' calls, and when one may be asked for again; no draw reads it. |
 // | Data::stack_started | How the last start of the service ended, until the poll hands it to the stack driver; no draw reads it. |
 // | Data::where_notices | The count of Entorhinal's location notices, which the poll compares to read a followed move again; no draw reads it. |
 // | Data::permission_setup_reads | The poll's record of the reads, the press and the watch for Settings' Computer permissions page; draws read only permission_setup. |
 // | Data::answer_history_reads | The poll's watch of each paired computer's catalog and of what was answered, for the History tab of Permissions; the tab draws only answer_history. |
-// | Data::permission_reads | The poll's schedule of permission list reads and the revokes on their way; panes draw only the permissions and their removals. |
+// | Data::moved_away_waits | Since when each Fonso's computer looks as if it were off; only the poll reads it, and what lasts goes into Data::moved_away, which draws. |
+// | Data::chats_here | The chat each Fonso on screen had here. The poll writes it only while the Fonso is here, and draws ask for it only while Data::moved_away says that it isn't. |
+// | Data::permission_reads | The poll's schedule of permission list reads and the revokes on their way; panes draw only the permissions and their removals, and of the paired computers what Data::elsewhere is written for. |
 // | App::windows | Each window's state has its own cells inside WindowState. |
-// | App::arrival_read_failure | Only the opening, closing and polling handlers hold or use the fallback. |
 // | App::fleet_seen | The poll's note of the fleet list it last checked picks against; no draw reads it. |
-// | App::run_chats | The poll's note of which run transcripts some window shows, used only to let go of the rest; no draw reads it. |
+// | App::chats_beside | The poll makes rows from it, which panes draw. The one part a row reads itself, a countdown, has its own cell. |
+// | App::running_calls | The poll writes the texts, which Rune paints by themselves; a draw only takes a handle to one. |
+// | App::chat_screens | What the windows' screens said they show of the chats in this poll; no draw reads it. |
 // | App::chat_wakes | A pending clear delays an authorized message; only the poll reads its reply and deadline. |
 // | App::screen_reader | Only the initiating handler and the poll use the outstanding computer check. |
+// | App::built_model | What the last model was built from and the parts it shares with the next; only the poll reads it. |
 // | App::chat_moves | Only the poll and close handler use the retry deadline and pending save; panes draw the messages from the outbox. |
+// | App::window_starts | When each window's clock started, for the times the poll and the press handlers compare across windows; no draw reads it. |
 // | App::saves | The queues of the files the app writes; no draw reads them. |
 // | App::clock | Its source and calendar are set when the window opens and never replaced. |
 // | App::run | The choice to start a live source does not change after the window opens. |
@@ -177,8 +189,10 @@ pub struct GapDrag {
 // | App::update_run | The update's inbox and the poll's own records of it; the poll drains it into Data::update and Data::update_outside, which the dialog and the bars draw. |
 // | App::main_computer_run | The inbox of the program that joins this computer to another, its input, and the note as last kept; the Computers place's poll drains it into Data::main_computer, which the place draws. |
 // | App::service | The service status read's and start's inbox; the poll drains it into Data::stack, which the no-link notice draws. |
+// | App::unfinished | The inbox of the read of what a setup left undone; the poll drains it into Data::unfinished, which Settings' Setup page and Setup's last page draw. |
 // | App::spare_editor | The throwaway editor an edit handler hands Rune once its field has gone; nothing reads it. |
 // | App::cache_reads | The Cache panes' reason-read plan, kept between polls so an unchanged poll does no work; only the poll reads it, and the panes draw Data::cache_why. |
+// | App::approvals_under_way | The file of approvals whose second write isn't over, and which lists of cards were looked through for them; the poll gives them back to the dialog and the card drivers, whose own cells are drawn. |
 // | App::open_failures | The background open requests' press counter and inbox; the window's poll drains it into the Shown state of each dialog or pane that shows the result. |
 pub struct App {
     run: crate::instance::Run,
@@ -205,6 +219,9 @@ pub struct App {
     /// What each window shows on its own.
     pub windows: window::Windows,
     pub model: ShownBy<Option<String>, Model>,
+    /// What the live model was last built from, and what of it is kept for
+    /// the next. Only the poll reads it.
+    built_model: source::Built,
     /// The person's pages, then the places, in the order they are reached,
     /// with the counters that give each new page and pane an id never used
     /// before. Every window shows these; which one each shows, and what it
@@ -217,6 +234,7 @@ pub struct App {
     chat_moves: chat_moves::Moves,
     /// Writes the app's own files away from the window's thread.
     pub(crate) saves: crate::snapshot_writer::Saves,
+    pub(crate) approvals_under_way: crate::approvals_under_way::State,
     pub(crate) reset_files: Shown<Option<alfonso_core::wire::saved_reset::ResetFiles>>,
     #[cfg(test)]
     pub(crate) place_write_calls: Option<source::place_writes::Calls>,
@@ -261,7 +279,11 @@ pub struct App {
     pub chats: ShownBy<String, HashMap<String, Chat>>,
     /// The run, step and work transcripts some window shows; each one's
     /// chat is let go once no window does.
-    run_chats: HashSet<String>,
+    /// What every window shows of the chats that are read as one list.
+    pub(crate) chat_screens: chat_screens::ChatScreens,
+    /// What the app knows of them beside their lists.
+    pub(crate) chats_beside: chat_beside::ChatsBeside,
+    pub(crate) running_calls: running_calls::RunningCalls,
     /// Unsent words, files and editor state stay with the Alfonso, not the reader.
     pub(crate) chat_composers: ShownBy<String, HashMap<String, Composer>>,
     chat_looks: ShownBy<String, HashMap<String, ChatLook>>,
@@ -279,6 +301,10 @@ pub struct App {
     pub chat_stop_operations: Vec<Operation>,
     #[cfg(test)]
     pub chat_promotions: Option<Vec<(Operation, String)>>,
+    /// Each Fonso's pane draws the sample it was given, also where the Fonso has a
+    /// session: for a test of rows that no chat has together.
+    #[cfg(test)]
+    pub(crate) draws_samples: bool,
     /// Saved widths for the work dialog and the state of its details side.
     pub(crate) work_side: Shown<crate::panes::work_side::Preferences>,
     /// The level a real chat opens at.
@@ -310,6 +336,8 @@ pub struct App {
     /// The window's elapsed frame time, not the time it took to draw them.
     #[cfg(test)]
     pub(crate) gate_clock: f64,
+    /// When each window's clock started, on the clock they share.
+    pub(crate) window_starts: std::cell::RefCell<crate::shared_clock::Starts>,
     pub(crate) presence: Shown<Option<crate::presence::Look>>,
     pub(crate) notifications: Shown<Option<crate::notifications::Driver>>,
     /// The last permission reported by the desktop notification driver.
@@ -335,13 +363,16 @@ pub struct App {
     pub(crate) update_run: source::update::Driver,
     pub(crate) main_computer_run: source::main_computer::Driver,
     pub(crate) service: source::stack::Driver,
+    pub(crate) unfinished: source::unfinished::Driver,
     /// The restart into a waiting version, and what the status bar says
     /// after one.
     pub(crate) app_update: Shown<source::app_update::State>,
     /// CortexKit's service restarted and no longer recognises this copy, and
     /// how far opening Alfonso again is.
     pub(crate) restarted: Shown<recovery::restarted::Restarted>,
-    pub(crate) arrival_read_failure: Option<crate::chat::arrival::ReadFailure>,
+    /// How long there has been no connection to CortexKit, and what the
+    /// window makes of it.
+    pub(crate) outage: Shown<crate::module_health::no_link::Absence>,
     /// What a text field's edit handler hands Rune once the field has gone
     /// ([`App::editor_or_spare`]).
     spare_editor: rune::TextEdit,
@@ -364,33 +395,6 @@ pub struct App {
 
 #[cfg(test)]
 impl App {
-    pub(crate) fn keyed_cell_names(&self) -> impl Iterator<Item = (u64, &'static str)> {
-        [
-            ("App::model", ShownBy::key_ids(&self.model)),
-            ("App::chats", ShownBy::key_ids(&self.chats)),
-            (
-                "App::chat_composers",
-                ShownBy::key_ids(&self.chat_composers),
-            ),
-            ("App::chat_looks", ShownBy::key_ids(&self.chat_looks)),
-        ]
-        .into_iter()
-        .chain(self.windows.iter().map(|window| {
-            (
-                "WindowState::pane_chats",
-                ShownBy::key_ids(&window.pane_chats),
-            )
-        }))
-        .chain(
-            self.windows
-                .iter()
-                .map(|window| ("Boxes::chats", ShownBy::key_ids(&window.boxes.chats))),
-        )
-        .flat_map(|(name, ids)| ids.into_iter().map(move |id| (id, name)))
-        .chain(self.data.keyed_cell_names())
-        .chain(self.panes.step_log.count_cell_names())
-    }
-
     pub(crate) fn cell_versions(
         &self,
         touch: bool,
@@ -435,6 +439,7 @@ impl App {
             notifications_off,
             app_update,
             restarted,
+            outage,
             documents,
             permission_card,
         )
@@ -513,6 +518,7 @@ mod appearance;
 mod chat_drafts;
 pub(crate) mod command_hold;
 mod covered;
+mod history_steps;
 mod in_sight;
 mod in_window;
 mod input_settings;
@@ -522,6 +528,7 @@ pub(crate) mod pdf;
 mod permissions;
 mod reset_hold;
 mod room_writes;
+mod running_calls;
 pub(crate) mod saved_files;
 mod spare_editor;
 mod subjects;
@@ -547,6 +554,8 @@ pub struct StopLook {
     pub hint: Option<&'static str>,
     /// Why the last stop of this run failed, even if a draft now shows Send.
     pub failed: Option<String>,
+    /// The run that a hold on Stop ends.
+    pub run: Option<String>,
 }
 
 /// Transcript facts a chat draws outside its rows. Gathering them in the
@@ -555,6 +564,10 @@ pub struct StopLook {
 pub(crate) struct ChatLook {
     pub notice: Option<String>,
     pub not_readable: bool,
+    /// What stands over the rows: why nothing new comes to a chat that has them from
+    /// before, where the person can do something about it, or why the person's own
+    /// messages are all there is to see.
+    pub trouble: Option<String>,
     pub loading_history: bool,
     /// There is a place to write but not yet a destination for a first send.
     pub draft_only: bool,
@@ -576,14 +589,6 @@ pub(crate) struct ChatLook {
 const SAMPLE_CHATS: [&str; 6] = ["whole", "arrivals", "asks", "endings", "marks", "quotes"];
 
 /// Follow the chats on screen and the home chats that another pane draws from.
-fn wanted_chats(chats: &HashSet<Key>, homes: &[(u64, views::Component, Key)]) -> HashSet<Key> {
-    chats
-        .iter()
-        .chain(homes.iter().map(|(_, _, key)| key))
-        .cloned()
-        .collect()
-}
-
 /// The moment the first window state was made, before any deadline a press
 /// can set. The core's rules ask whether a deadline (a hint's, an armed
 /// control's) is still ahead with an instant; the poll lets go of each one
@@ -684,6 +689,7 @@ impl App {
         let input_path = config.map(|folder| folder.join(alfonso_core::input::FILE));
         let input = input_settings::initial(&options, input_path.as_deref());
         let mut data = Box::new(Data::new(link));
+        let mut approvals_under_way = crate::approvals_under_way::State::default();
         if !looks_only
             && !options.sample
             && !run.draws_pictures()
@@ -691,6 +697,8 @@ impl App {
         {
             data.approval_keys.load_dismissals(dir, now);
             data.approval_keys.load_choice(dir);
+            data.approval_keys.load_second_key(dir);
+            approvals_under_way = crate::approvals_under_way::State::open(dir, &saves, now);
         }
         let chat_moves = chat_moves::Moves::open(config, &mut data.outbox);
         let mut drafts = crate::drafts::DraftsFile::open(config);
@@ -731,12 +739,14 @@ impl App {
                 looks_only,
             ),
             model: model.into(),
+            built_model: Default::default(),
             pages: pages.into(),
             views_file: views_file.into(),
             window_place: window_file.into(),
             drafts: drafts.into(),
             chat_moves,
             saves,
+            approvals_under_way: Default::default(),
             reset_files: config.map(source::place_writes::reset_files).into(),
             #[cfg(test)]
             place_write_calls: None,
@@ -769,10 +779,14 @@ impl App {
             chat_stop_operations: Vec::new(),
             #[cfg(test)]
             chat_promotions: None,
+            #[cfg(test)]
+            draws_samples: false,
             chats: ShownBy::default(),
             chat_composers: ShownBy::default(),
             chat_looks: ShownBy::default(),
-            run_chats: HashSet::new(),
+            chat_screens: Default::default(),
+            chats_beside: Default::default(),
+            running_calls: Default::default(),
             chat_levels: chat_levels.into(),
             chat_levels_file: chat_levels_file.into(),
             work_side: crate::panes::work_side::Preferences::load(config).into(),
@@ -797,6 +811,7 @@ impl App {
             gate_epoch: Instant::now(),
             #[cfg(test)]
             gate_clock: 0.,
+            window_starts: Default::default(),
             presence: None.into(),
             notifications: None.into(),
             notifications_off: false.into(),
@@ -816,9 +831,10 @@ impl App {
             update_run: Default::default(),
             main_computer_run: Default::default(),
             service: Default::default(),
+            unfinished: Default::default(),
             app_update: source::app_update::State::opened(run).into(),
             restarted: Default::default(),
-            arrival_read_failure: None,
+            outage: Default::default(),
             spare_editor: rune::TextEdit::default(),
             fleet_seen: 0,
             brain_device: Default::default(),
@@ -836,6 +852,7 @@ impl App {
         }
         app.panes.needs.load(config);
         app.panes.ask_dialog.load(config);
+        approvals_under_way.hand_to(&mut app);
         if crate::panes::analytics::opens_on_runs(&app) {
             crate::panes::analytics::open_on_runs(&mut app);
         }
@@ -846,7 +863,10 @@ impl App {
         if options.sample {
             app.fill_sample_chats();
             if let Some(folder) = &options.recorded {
+                #[cfg(any(test, feature = "tooling"))]
                 app.fill_recorded_chat(std::path::Path::new(folder));
+                #[cfg(not(any(test, feature = "tooling")))]
+                eprintln!("{folder}: this build shows no saved chats");
             }
             if let Some(path) = &options.approvals
                 && let Err(error) = app.hold_recorded_approvals(path)
@@ -895,17 +915,48 @@ impl App {
     }
 
     /// Gives the first Alfonso on the rail the chat saved in `folder`.
+    #[cfg(any(test, feature = "tooling"))]
     fn fill_recorded_chat(&mut self, folder: &std::path::Path) {
         let Some(agent) = crate::rail::order(&self.model, None).first().copied() else {
             return;
         };
-        let messages = match chat::live::recorded(folder) {
-            Ok(messages) => messages,
-            Err(reason) => return eprintln!("{reason}"),
-        };
-        let mut chat = Chat::from_messages(&messages, &agent.name, *self.opens_at, self.zone());
-        chat.recorded = true;
-        self.put_chat(&agent.id.clone(), chat);
+        let agent = agent.id.clone();
+        match chat::live::recorded(folder) {
+            Ok(page) => {
+                self.hold_saved_chat(&agent, &page);
+                let chat = self.saved_chat_of(&agent);
+                Shown::apply(&mut self.chats_beside.recorded, |held| held.insert(chat));
+            }
+            Err(reason) => eprintln!("{reason}"),
+        }
+    }
+
+    /// The session of the chat that a sample or a test gives `agent`, which has
+    /// one from now on. No messages go there.
+    pub(crate) fn saved_chat_of(&mut self, agent: &str) -> Key {
+        if let Some(chat) = self.data.chat_of(agent) {
+            return chat;
+        }
+        let chat: Key = ("broca".into(), format!("saved:{agent}"));
+        let row = serde_json::from_value(serde_json::json!({
+            "agentId": agent, "activity": "idle",
+            "residence": {"harness": chat.0, "session": chat.1, "state": "active"},
+        }));
+        let row = row.expect("a row of the fleet reads");
+        self.data.residences.rows.insert(agent.to_owned(), row);
+        chat
+    }
+
+    /// Gives `agent` the chat of a saved page. It has no clock of its own, so it
+    /// reads as on the day its newest message was written: times from that day
+    /// alone, others with their day.
+    pub(crate) fn hold_saved_chat(&mut self, agent: &str, page: &serde_json::Value) {
+        let chat = self.saved_chat_of(agent);
+        let messages = page["messages"].as_array().into_iter().flatten();
+        let newest = messages.filter_map(|m| m["createdAtMs"].as_i64()).max();
+        let sample = source::chat_list::Sample::of_page(page);
+        self.data.hold_chat_list(&chat, &sample);
+        self.chats_beside.days.insert(chat, newest.unwrap_or(0));
     }
 
     /// Gives the design sample's Alfonsos its chats.
@@ -1005,55 +1056,10 @@ impl App {
         let mut any = false;
         for agent in subjects {
             let key = self.data.chat_of(&agent);
-            let not_readable = key
-                .as_ref()
-                .is_some_and(|key| self.data.transcripts.is_not_readable(key));
             self.keep_composer(&agent);
-            let transcript = key.as_ref().and_then(|key| self.data.transcripts.of(key));
-            use alfonso_core::wire::transcript::{Readable, State};
-            let notice = if not_readable {
-                let name = self
-                    .model
-                    .agent(&agent)
-                    .map_or("This Fonso", |agent| agent.name.as_str());
-                key.as_ref()
-                    .and_then(|key| self.data.transcripts.refusal_words(key, name))
-            } else if self.chats.get(&agent).is_some_and(Chat::has_items) {
-                None
-            } else if let Some(chat) = transcript
-                && chat.messages.is_empty()
-                && let State::Unlocking(cause) = chat.state
-            {
-                Some(cause.words().into())
-            } else if self.sample() {
-                Some("The design has no chat for this Fonso.".to_owned())
-            } else if key.is_none() {
-                Some(chat_writes::NO_SESSION.to_owned())
-            } else if let Some(chat) = transcript
-                && chat.readable != Readable::Ready
-            {
-                match chat.readable {
-                    Readable::Unrecorded => Some("Waiting for a runner to start this chat.".into()),
-                    other => other.waiting().map(str::to_owned),
-                }
-            } else {
-                Some(match transcript.map(|chat| &chat.state) {
-                    Some(State::Failed(reason)) => reason.clone(),
-                    Some(State::Empty(_)) => "No messages yet.".to_owned(),
-                    _ => "Reading the chat…".to_owned(),
-                })
-            };
-            let look = ChatLook {
-                notice,
-                not_readable,
-                loading_history: transcript.is_some_and(|chat| chat.intake),
-                draft_only: self.first_message_waits(&agent, key.as_ref()),
-                stop: self.stop_look(which, &agent),
-                steers: transcript.is_some_and(Transcript::steers),
-                takes_steer: transcript.is_some_and(Transcript::takes_steer),
-                takes_files: chat::files::target(&self.data, &agent).takes_files(),
-                running: transcript.is_some_and(Transcript::busy),
-                interruptible: self.interruptible(&agent).is_some(),
+            let look = match &key {
+                Some(key) => self.list_look(which, &agent, key),
+                None => self.look_without_a_chat(which, &agent),
             };
             ShownBy::apply_key(&mut self.chat_looks, &agent, |store| {
                 if store.get(&agent) == Some(&look) {
@@ -1065,6 +1071,92 @@ impl App {
             });
         }
         any
+    }
+
+    /// How the chat of a Fonso without a session looks: one of the design's
+    /// samples, or none at all.
+    fn look_without_a_chat(&self, which: impl Which, agent: &str) -> ChatLook {
+        let has_rows = self.chats.get(agent).is_some_and(Chat::has_items);
+        let notice = if has_rows {
+            None
+        } else if let Some(away) = self.data.moved_away(agent) {
+            Some(away.in_a_pane())
+        } else if self.sample() {
+            Some("The design has no chat for this Fonso.".to_owned())
+        } else {
+            Some(chat_writes::NO_SESSION.to_owned())
+        };
+        ChatLook {
+            notice,
+            not_readable: false,
+            trouble: None,
+            loading_history: false,
+            draft_only: self.first_message_waits(agent, None),
+            stop: self.stop_look(which, agent),
+            steers: false,
+            takes_steer: false,
+            takes_files: chat::files::target(&self.data, agent).takes_files(),
+            running: false,
+            interruptible: self.interruptible(agent).is_some(),
+        }
+    }
+
+    /// How the chat `key` of `agent` looks beside its rows.
+    fn list_look(&self, which: impl Which, agent: &str, key: &Key) -> ChatLook {
+        use alfonso_chat::list::{screens::Reading, shown::Edge, words};
+        use alfonso_core::wire::transcript::Readable;
+        let follow = self.data.held_chat_list(key);
+        let refused = follow.and_then(|follow| follow.refused());
+        let not_readable = refused.is_some_and(words::is_forbidden);
+        let own = Reading::own(key);
+        let has_rows = self.data.chat_drawn.things(&own).next().is_some();
+        let now = self.data.chat_now(key);
+        let said = refused.and_then(|_| self.data.chat_list_words(key));
+        let still = || self.data.chat_still_words(key);
+        let readable = self.data.fonso_readable(agent, key);
+        // Why nothing of the chat itself is there.
+        let edge = self.data.chat_drawn.edge_above(&own).unwrap_or_default();
+        let nothing = || {
+            let waits = match readable {
+                Readable::Unrecorded => Some("This chat hasn\u{2019}t started yet."),
+                other => other.waiting(),
+            };
+            let words = waits.map(str::to_owned);
+            let words = words.or_else(|| self.data.chat_list_words(key));
+            words.unwrap_or_else(|| match edge {
+                Edge::Whole => "No messages yet.".to_owned(),
+                _ => "Reading the chat…".to_owned(),
+            })
+        };
+        let away = self.data.moved_away(agent);
+        let notice = if not_readable {
+            said.clone()
+        } else {
+            let nothing = || away.map_or_else(nothing, |away| away.in_a_pane());
+            (!has_rows).then(nothing)
+        };
+        // Rows that stand there before anything was read are the person's own
+        // messages. Without a word over them the chat would look empty and new.
+        let trouble = said.or_else(|| (edge == Edge::Unknown).then(nothing));
+        let shows = self
+            .chats_beside
+            .of(&own)
+            .is_some_and(|beside| beside.shows);
+        ChatLook {
+            notice,
+            not_readable,
+            // The notice under the chat says why nothing new comes to it.
+            trouble: (trouble.or_else(still))
+                .filter(|_| has_rows && !not_readable && away.is_none()),
+            loading_history: now.as_ref().is_some_and(|now| now.intake) && !shows,
+            draft_only: self.first_message_waits(agent, Some(key)),
+            stop: self.stop_look(which, agent),
+            steers: now.as_ref().is_some_and(|now| now.steers()),
+            takes_steer: now.as_ref().is_some_and(|now| now.takes_steer()),
+            takes_files: chat::files::target(&self.data, agent).takes_files(),
+            running: now.as_ref().is_some_and(|now| now.busy()),
+            interruptible: self.interruptible(agent).is_some(),
+        }
     }
 
     pub(crate) fn composer_mut(&mut self, agent: &str) -> Option<&mut Composer> {
@@ -1118,16 +1210,6 @@ impl App {
                 .is_some()
         {
             if before.and_then(|detail| detail.level) != detail.level {
-                self.resume_history(which, &format!("chat-{pane}"));
-                let key = (id, pane);
-                for window in self.windows.iter_mut() {
-                    window.chat_folds.retain(|(reader, _), folds| {
-                        if reader == &key {
-                            folds.retain(|_, choice| choice.open.is_none());
-                        }
-                        !folds.is_empty()
-                    });
-                }
                 // Whether some pane hides the work decides whether the poll
                 // works out the words of the line at the chat's end.
                 self.wake_for_poll();
@@ -1167,27 +1249,11 @@ impl App {
         subject: &Subject,
         visible: Range<usize>,
     ) {
-        let chat_key = subject.key();
-        let changed = self
-            .chat_of(which, pane, subject)
-            .is_some_and(|chat| !chat.sees(&visible));
-        if changed {
-            // Chat rows and the composer draw the projected chat and draft,
-            // not the visible range or the retry counters it resets.
-            let key = self.pane_chat_key(which, pane);
-            if !subject.read_only()
-                && let Some(reader) = ShownBy::quiet(&mut self.windows.get_mut(which).pane_chats)
-                    .get_mut(&key)
-                    .filter(|reader| reader.subject == chat_key)
-            {
-                reader.saw(visible.clone());
-            } else if let Some(chat) = ShownBy::quiet(&mut self.chats).get_mut(chat_key) {
-                chat.saw(visible.clone());
-            }
-            #[cfg(test)]
-            if let Some(chat) = ShownBy::quiet(&mut self.chats).get_mut(chat_key) {
-                chat.saw(visible);
-            }
+        // Chat rows and the composer draw the projected chat and draft, not
+        // the visible range or the retry counters it resets.
+        if self.note_in_chat_reader(which, pane, subject.key(), |chat| {
+            !chat.sees(&visible) && chat.saw(visible)
+        }) {
             self.wake_for_poll();
         }
     }
@@ -1205,18 +1271,18 @@ impl App {
             if !window.on_screen || window.gate.looks_only() {
                 continue;
             }
-            for (subject, key) in self.shown_chats(which) {
+            let quick = self.shown_quick_chats(which).into_iter();
+            let quick = quick.map(|(subject, chat)| (subject, chat.listed()));
+            for (subject, key) in self.shown_chats(which).into_iter().chain(quick) {
                 let name = subject.key();
                 let readers = ShownBy::peek(&window.pane_chats)
-                    .values()
-                    .filter(|reader| reader.subject == name)
-                    .flat_map(|reader| reader.lines_in_sight());
-                let own = subject
-                    .read_only()
-                    .then(|| ShownBy::peek(&self.chats).get(name))
-                    .flatten()
-                    .into_iter()
-                    .flat_map(|chat| chat.lines_in_sight());
+                    .iter()
+                    .filter(|((_, _, of), reader)| of == name && reader.listed().is_some())
+                    .filter_map(|((_, pane, of), reader)| {
+                        let parts = self.chat_parts(which, *pane, of)?;
+                        Some(reader.lines_in_sight(&parts))
+                    })
+                    .flatten();
                 let at = match lines.iter().position(|(held, _)| *held == key) {
                     Some(at) => at,
                     None => {
@@ -1224,7 +1290,7 @@ impl App {
                         lines.len() - 1
                     }
                 };
-                for call in readers.chain(own) {
+                for call in readers {
                     if !lines[at].1.iter().any(|held| held.key == call.key) {
                         lines[at].1.push(call);
                     }
@@ -1235,35 +1301,16 @@ impl App {
         lines
     }
 
-    /// The person tried to go further up in a chat by the wheel or a key.
-    /// Where its first row is already in sight, the chat may ask for older
-    /// history again ([`PaneChat::tried_further_up`]), and the poll starts
-    /// the read.
-    pub(crate) fn chat_tried_up(&mut self, which: impl Which, pane: u64, subject: &Subject) {
-        self.resume_history(which, &subject.viewport(pane));
-        let chat_key = subject.key();
-        let key = self.pane_chat_key(which, pane);
-        // As in `chat_saw`, nothing drawn reads what this changes.
-        let changed = if !subject.read_only()
-            && let Some(reader) = ShownBy::quiet(&mut self.windows.get_mut(which).pane_chats)
-                .get_mut(&key)
-                .filter(|reader| reader.subject == chat_key)
-        {
-            reader.tried_further_up()
-        } else if let Some(chat) = ShownBy::quiet(&mut self.chats).get_mut(chat_key) {
-            chat.tried_further_up()
-        } else {
-            false
-        };
-        if changed {
-            self.wake_for_poll();
-        }
-    }
-
     /// Reads the exact message `id` of chat `key` for a step the person
-    /// opened, where the data layer says the held copy isn't whole.
-    pub(crate) fn read_step_exact(&mut self, key: &Key, id: &str) {
-        source::exact_reads::read(self.live.as_ref(), &mut self.data, key, id);
+    /// opened, where the data layer says the held copy isn't whole. `around`
+    /// names the part of the chat the step is held in.
+    pub(crate) fn read_step_exact(
+        &mut self,
+        key: &Key,
+        around: &source::chat_messages::Around,
+        id: &str,
+    ) {
+        source::exact_reads::read(self.live.as_ref(), &mut self.data, (key, around), id);
     }
 
     /// Has the app polled again. A draw can bring into sight something
@@ -1383,7 +1430,7 @@ impl App {
                         files,
                         now_ms(),
                         steer,
-                        &self.data.transcripts,
+                        self.data.chat_stands(agent, key),
                     ),
                     None => outbox::refused(agent, text, files, "", now_ms()),
                 };
@@ -1406,7 +1453,7 @@ impl App {
                     files,
                     now_ms(),
                     steer,
-                    &self.data.transcripts,
+                    self.data.chat_stands(agent, &key),
                 )
                 .with_runner(runner.as_deref())
                 .with_attachment_model(attachment_model);
@@ -1509,7 +1556,22 @@ impl App {
         control: &str,
         tx: &mut Tx,
     ) {
+        // The row of a list is named after the message's entry.
+        let id = alfonso_chat::list::thing::entry_of(id);
+        if let Some(chat) = self.quick_chat_of(tx.window_key(), agent) {
+            if does == Does::SendNow {
+                source::quick_sessions::chats::sent::send_now(self, pane, &chat, id, control, tx);
+            }
+            return;
+        }
         let Some(sent) = self.data.outbox.get(id) else {
+            match does {
+                Does::Delete | Does::Discard => self.take_back(agent, id, false, control, tx),
+                Does::TryAgain => {
+                    self.send_words_again(pane, agent, id, (wake_shown, shown), control, tx);
+                }
+                _ => {}
+            }
             return;
         };
         if matches!(does, Does::TryAgain | Does::SendNow)
@@ -1524,7 +1586,7 @@ impl App {
         }
         match does {
             Does::CallDoctor => {
-                crate::chat::pane::call_doctor(self, tx.window_key(), pane, agent, &sent);
+                crate::chat::pane::call_doctor(self, pane, agent, &sent, tx);
                 return;
             }
             // Neither changes anything by itself: the dialog asks first.
@@ -1557,36 +1619,17 @@ impl App {
                 self.promote_sent(pane, agent, sent, (wake_shown, shown), control, tx);
                 return;
             }
-            // The words go back to the message box, after what it holds,
-            // on a new line. Sending them again makes a new message.
-            Does::Edit => {
-                self.data.outbox.edit(id);
-                let taken = self.data.outbox.take_editing(agent);
-                if let Some(chat) = ShownBy::quiet(&mut self.chat_composers).get_mut(agent) {
-                    let mut draft = chat.draft.draft().clone();
-                    for sent in taken {
-                        // The outbox keeps the composed Markdown, not the fields
-                        // that made it. Edit appends it as text below any new quotes.
-                        draft.text = chat.files_mut().restore_editing(&draft.text, &sent);
-                    }
-                    self.set_chat_draft(agent, draft);
-                    // The words came back to be edited: the caret of the
-                    // window that asked stands after them.
-                    let field = self.chat_draft_field(tx.window_key(), agent, None);
-                    let end = field.text.len();
-                    field.set_selection(end, end);
+            Does::Edit | Does::Delete | Does::Discard => {
+                if self.chat_has_refused(agent, id) {
+                    self.take_back(agent, id, does == Does::Edit, control, tx);
+                    return;
                 }
-                self.save_chat_draft(agent);
-                // The words are back in the box and the message no longer
-                // waits beside it: the file takes both at once.
-                self.keep_chat_sent();
-                let looks_only = self.windows.get(tx.window_key()).gate.looks_only();
-                crate::shown::Shown::quiet(&mut self.drafts).flush_pending(looks_only);
+                self.put_away(agent, id, does == Does::Edit, tx);
             }
-            Does::Delete | Does::Discard => self.data.outbox.discard(id),
         }
         // The chat shows what the press did in the frame the press draws.
         self.show_sent();
+        self.sync_all_chat_panes();
     }
 
     /// Sends the actions of this press, after each passes its own gate check.
@@ -1656,7 +1699,8 @@ impl App {
         let Some(key) = self.data.chat_of(agent) else {
             return StopLook::default();
         };
-        let run = stop::stoppable_run(true, self.data.transcripts.of(&key));
+        let run = self.data.chat_stoppable(&key);
+        let run = run.as_deref();
         let none = stop::Stop::default();
         let asked = self.data.stops.get(&key).unwrap_or(&none);
         let control = asked.control(run, self.composer(agent).is_some_and(Composer::has_message));
@@ -1678,6 +1722,7 @@ impl App {
             // (`step_hold`), so this asks only whether it is still kept.
             hint: asked.hint(control.is_some(), opened()),
             failed: asked.failure_words(run),
+            run: run.map(str::to_owned),
         }
     }
 
@@ -1698,8 +1743,8 @@ impl App {
             || shown
                 .key
                 .as_ref()
-                .and_then(|key| self.data.transcripts.of(key))
-                .and_then(|t| t.stoppable())
+                .and_then(|key| self.data.chat_stoppable(key))
+                .as_deref()
                 != run
         {
             return;
@@ -1722,16 +1767,15 @@ impl App {
     }
 
     fn begin_turn_stop(&mut self, agent: &str, press: Press, from: Option<StopKey>, tx: &mut Tx) {
-        if self.data.waiting_to_write(agent) {
+        if self.data.out_of_hand(agent) {
             return;
         }
         let Some(key) = self.data.chat_of(agent) else {
             return;
         };
-        let Some(run) = stop::stoppable_run(true, self.data.transcripts.of(&key)) else {
+        let Some(run) = self.data.chat_stoppable(&key) else {
             return;
         };
-        let run = run.to_string();
         let may = self
             .data
             .stops
@@ -1850,7 +1894,8 @@ impl App {
     /// `run`, ready to be held: the run can still be stopped, no stop of it
     /// is on its way or answered, and nothing written has put Send back.
     fn stop_offered(&self, key: &Key, run: &str) -> bool {
-        let stoppable = stop::stoppable_run(true, self.data.transcripts.of(key));
+        let stoppable = self.data.chat_stoppable(key);
+        let stoppable = stoppable.as_deref();
         if stoppable != Some(run) {
             return false;
         }
@@ -2288,53 +2333,22 @@ impl App {
     /// messages its chat doesn't hold yet, each with how it stands and what
     /// the person can do about it. Returns whether any chat changed.
     fn show_sent(&mut self) -> bool {
-        let mut any = false;
+        let samples = self.show_sent_in_samples();
+        self.draw_chat_lists().0 || samples
+    }
+
+    /// The same for the chats of the design's samples, which are no lists.
+    fn show_sent_in_samples(&mut self) -> bool {
+        let mut any = self.take_refused_words_back();
         let agents: Vec<String> = self.chats.keys().cloned().collect();
         for agent in agents {
-            // The outgoing messages belong only to a known Alfonso's chat.
+            // The outgoing messages belong only to a known Alfonso's chat. Where
+            // the chat is one list, they are drawn with it.
             let Some(name) = self.model.agent(&agent).map(|agent| agent.name.as_str()) else {
                 continue;
             };
-            let key = self.data.chat_of(&agent);
-            let transcript = key
-                .as_ref()
-                .and_then(|key| self.data.transcripts.of(key).map(|chat| (key, chat)));
-            // Words refused with too many files go back into the message
-            // box. Looked at through shared borrows first: taking a chat
-            // mutably builds again every pane that shows it, changed or not.
-            let refused = self.data.outbox.for_agent(&agent).any(|sent| {
-                matches!(
-                    sent.state,
-                    alfonso_core::wire::outbox::SendState::TooManyFiles(_)
-                )
-            });
-            if refused {
-                let chat = ShownBy::quiet(&mut self.chat_composers).get_mut(&agent);
-                let mut restored = Vec::new();
-                if let Some(chat) = chat {
-                    let mut draft = chat.draft.draft().clone();
-                    for sent in self.data.outbox.for_agent(&agent) {
-                        if let Some(words) = chat.files_mut().restore_refused(&draft.text, sent) {
-                            draft.text = words;
-                            restored.push(sent.id.clone());
-                        }
-                    }
-                    if !restored.is_empty() {
-                        chat.draft.set(draft);
-                        self.drafts.set(&agent, chat.draft.draft().clone());
-                    }
-                }
-                any |= !restored.is_empty();
-                if !restored.is_empty() {
-                    self.data.outbox.drop_ids(&restored);
-                    ShownBy::apply_key(&mut self.chat_composers, &agent, |_| true);
-                    chat_drafts::follow_in(
-                        &mut self.windows,
-                        &self.chat_composers,
-                        &self.model,
-                        &agent,
-                    );
-                }
+            if self.data.chat_of(&agent).is_some() {
+                continue;
             }
             // The model's clock, which moves once a minute: a sent message's
             // line names a day only when a time is on another day, so the
@@ -2347,21 +2361,24 @@ impl App {
                 .outbox
                 .for_agent(&agent)
                 .map(|sent| {
-                    let same = self.data.sent_computer(sent);
                     // Send again on a refused placement goes only to the chat
                     // the message went to, while it is still where it goes.
                     let moved = sent.placement_refusal().is_some()
                         && !self.data.placement_destination(sent);
                     let item = chat::live::outgoing(
                         sent,
-                        transcript.filter(|_| same),
+                        (None, None),
                         name,
                         outbox::Computers {
-                            moved_to: chat::files::target(&self.data, &agent).elsewhere,
-                            serving: self.data.serving_name(&agent, sent.computer.as_deref()),
+                            moved_to: chat::files::target(&self.data, &agent).elsewhere.as_deref(),
+                            serving: self
+                                .data
+                                .serving_name(&agent, sent.computer.as_deref())
+                                .as_deref(),
                         },
                         waiting
                             || moved
+                            || self.data.out_of_reach(sent)
                             || (place.fingerprint() != sent.computer.as_deref()
                                 && !matches!(
                                     sent.state,
@@ -2370,10 +2387,13 @@ impl App {
                         now,
                         &self.clock,
                     );
+                    let item = self.data.with_changed_runner(sent, item);
                     chat::needs_program::shown(
                         sent,
                         &self.data.harness_programs,
-                        self.data.serving_name(&agent, sent.computer.as_deref()),
+                        self.data
+                            .serving_name(&agent, sent.computer.as_deref())
+                            .as_deref(),
                         item,
                     )
                 })
@@ -2389,6 +2409,54 @@ impl App {
         any
     }
 
+    /// Puts words refused with too many files back into the message box.
+    fn take_refused_words_back(&mut self) -> bool {
+        // Looked at through shared borrows first: taking a chat mutably builds
+        // again every pane that shows it, changed or not.
+        let refused = |sent: &&outbox::Sent| {
+            matches!(
+                sent.state,
+                alfonso_core::wire::outbox::SendState::TooManyFiles(_)
+            )
+        };
+        let mut agents: Vec<String> = Vec::new();
+        for sent in self.data.outbox.sent.iter().filter(refused) {
+            if !agents.contains(&sent.agent) {
+                agents.push(sent.agent.clone());
+            }
+        }
+        let mut any = false;
+        for agent in agents {
+            let chat = ShownBy::quiet(&mut self.chat_composers).get_mut(&agent);
+            let mut restored = Vec::new();
+            if let Some(chat) = chat {
+                let mut draft = chat.draft.draft().clone();
+                for sent in self.data.outbox.for_agent(&agent) {
+                    if let Some(words) = chat.files_mut().restore_refused(&draft.text, sent) {
+                        draft.text = words;
+                        restored.push(sent.id.clone());
+                    }
+                }
+                if !restored.is_empty() {
+                    chat.draft.set(draft);
+                    self.drafts.set(&agent, chat.draft.draft().clone());
+                }
+            }
+            if !restored.is_empty() {
+                any = true;
+                self.data.outbox.drop_ids(&restored);
+                ShownBy::apply_key(&mut self.chat_composers, &agent, |_| true);
+                chat_drafts::follow_in(
+                    &mut self.windows,
+                    &self.chat_composers,
+                    &self.model,
+                    &agent,
+                );
+            }
+        }
+        any
+    }
+
     /// A press on the line of a stretch in the chat at `chat_key`, in the
     /// window `which`.
     pub fn chat_toggle_stretch(
@@ -2398,8 +2466,9 @@ impl App {
         chat_key: &str,
         stretch: &str,
     ) {
-        self.edit_chat_reader(which, pane, chat_key, |chat| chat.toggle_stretch(stretch));
-        self.remember_fold(which, pane, chat_key, stretch);
+        self.edit_chat_reader(which, pane, chat_key, |chat, parts| {
+            chat.toggle_stretch(stretch, parts)
+        });
     }
 
     /// A press on a piece of thinking in the chat at `chat_key`, in the
@@ -2411,8 +2480,9 @@ impl App {
         chat_key: &str,
         piece: &str,
     ) {
-        self.edit_chat_reader(which, pane, chat_key, |chat| chat.toggle_thinking(piece));
-        self.remember_fold(which, pane, chat_key, piece);
+        self.edit_chat_reader(which, pane, chat_key, |chat, parts| {
+            chat.toggle_thinking(piece, parts)
+        });
     }
 
     /// `AppSpec::setup`: called once with the waker that redraws the window
@@ -2501,8 +2571,14 @@ impl App {
         self.creatures.colour(&mut self.model, |_| {});
     }
 
-    pub(crate) fn saw_creature_scale(&self, scale: f32) {
-        if Shown::peek(&self.creatures).saw_scale(scale) {
+    /// Notes the scale of the screen the window `window` draws on. All windows
+    /// share the avatars, so they are drawn for the sharpest screen one of
+    /// them is on: made for each window's own, they would be made again at
+    /// every frame of two windows on two screens.
+    pub(crate) fn saw_creature_scale(&self, window: WindowId, scale: f32) {
+        self.windows.get(window).scale.set(scale);
+        let scales = self.windows.iter().map(|window| window.scale.get());
+        if Shown::peek(&self.creatures).saw_scale(scales.fold(scale, f32::max)) {
             self.wake_for_poll();
         }
     }
@@ -2527,6 +2603,7 @@ impl App {
         let doctor = crate::dialog::doctor::poll_talk(self, tx, taken) || doctor;
         let setup = crate::dialog::setup::poll(self, tx)
             | crate::module_health::poll(self, tx)
+            | source::unfinished::poll(self)
             | crate::ui::open_failure::poll(self);
         let minute = self
             .model_clock_tick(tx)
@@ -2551,8 +2628,7 @@ impl App {
         let interrupts = self.poll_interrupts();
         let chat_moves = self.poll_chat_moves(tx);
         crate::panes::analytics::keep_changed(self, tx.window_key());
-        let refused = self.drop_refused_chat_views()
-            | crate::dialog::call::forget_refused_contents(self, tx.window_key());
+        let refused = crate::dialog::call::forget_refused_contents(self, tx.window_key());
         let step_counts = self.poll_step_log_counts();
         let model_names = source::model_name_reads::poll(self);
         let approvals = crate::approvals_panel::close_if_empty(self, tx);
@@ -2611,6 +2687,11 @@ impl App {
         let page = crate::panes::document::native_page::poll(self, tx);
         let conversation = crate::dialog::conversation::poll(self, tx);
         let work_lookup = crate::dialog::work::lookup::poll(self, tx);
+        // After the window's own poll, which decides where each Fonso is read
+        // from and takes what its chat answered.
+        source::computer_ids::poll(self, tx);
+        let moved_away = source::moved_away::poll(self, tx) || moved_away;
+        chat::moved_away::keep_keyboard(self, tx);
         let chat_looks = self.sync_chat_looks(tx.window_key());
         // A voice message's text goes into its box's draft.
         let voice = crate::voice::poll(self, tx);
@@ -2622,20 +2703,28 @@ impl App {
         let room_posts = crate::panes::room_posts::waiting::poll(self, tx);
         // A New room form's wait for the room hub ending turns its Create on.
         let new_room = crate::dialog::new_room::poll(self, tx);
+        // After everything that can change the list of computers.
+        let computer_names = self.data.follow_computer_names();
+        // A name that came after this poll built the model is in it now, not
+        // only with the next arrival or minute: the rail and Fleet read it. A
+        // window with no connection keeps the sample it shows.
+        if computer_names && Shown::peek(&self.live).is_some() {
+            self.rebuild_model(self.model.now, false);
+        }
         // Last of all: whether anything is unfinished is only known now.
         let restarted = recovery::restarted::poll(self, tx);
-        if self.drafts.has_work(
-            self.windows.get(tx.window_key()).gate.looks_only(),
-            tx.clock(),
-        ) {
-            self.drafts
-                .poll(self.windows.get(tx.window_key()).gate.looks_only(), tx);
+        let shared_now = crate::shared_clock::now(self, tx);
+        let looks_only = self.windows.get(tx.window_key()).gate.looks_only();
+        if self.drafts.has_work(looks_only, shared_now.seconds()) {
+            self.drafts.poll(looks_only, shared_now, tx);
         }
+        self.say_goes_again_kept();
         self.save_window_place(if minute.is_some() {
             crate::placement::Save::Minute
         } else {
             crate::placement::Save::View
         });
+        self.count_running_calls(tx);
         let any = changed
             || screen_reader
             || stored_pictures
@@ -2669,6 +2758,7 @@ impl App {
             || boxes
             || room_posts
             || new_room
+            || computer_names
             || restarted
             || conversation
             || work_lookup
@@ -2716,69 +2806,6 @@ impl App {
         any
     }
 
-    fn drop_refused_chat_views(&mut self) -> bool {
-        let transcripts = ShownBy::peek(&self.data.transcripts);
-        if transcripts.refused_keys().next().is_none() {
-            return false;
-        }
-        let gone: HashSet<_> = ShownBy::peek(&self.chats)
-            .iter()
-            .filter(|(subject, chat)| {
-                chat.has_read_content()
-                    && (chat
-                        .stored_history
-                        .as_ref()
-                        .is_some_and(|history| transcripts.is_not_readable(history.key()))
-                        || self
-                            .data
-                            .chat_of(subject)
-                            .is_some_and(|key| transcripts.is_not_readable(&key)))
-            })
-            .map(|(subject, _)| subject.clone())
-            .collect();
-        for subject in &gone {
-            ShownBy::quiet(&mut self.chats).remove(subject);
-            ShownBy::forget(&mut self.chats, subject);
-        }
-        // Every window's readers of a refused chat go with it.
-        for window in self.windows.iter_mut() {
-            let panes: Vec<_> = ShownBy::peek(&window.pane_chats)
-                .iter()
-                .filter(|(_, pane)| gone.contains(&pane.subject))
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in panes {
-                ShownBy::quiet(&mut window.pane_chats).remove(&key);
-                ShownBy::forget(&mut window.pane_chats, &key);
-            }
-        }
-        // A refusal takes away what the reader supplied, not the person's
-        // own sends. Create an empty chat so the usual sent-message rows can show.
-        let homes: HashSet<_> = self
-            .in_sight(|window| self.shown_chat_panes(window))
-            .into_iter()
-            .filter(|(_, agent, _)| {
-                !self.chats.contains_key(*agent)
-                    && self
-                        .data
-                        .chat_of(agent)
-                        .is_some_and(|key| self.data.transcripts.is_not_readable(&key))
-            })
-            .map(|(_, agent, _)| agent.to_owned())
-            .collect();
-        for agent in &homes {
-            self.put_chat(
-                agent,
-                Chat::new(Vec::new(), false, String::new(), *self.opens_at),
-            );
-        }
-        if !homes.is_empty() {
-            self.show_sent();
-            self.sync_all_chat_panes();
-        }
-        !gone.is_empty() || !homes.is_empty()
-    }
-
     fn poll_commands(&mut self, tx: &mut Tx) -> bool {
         let mut chats: Vec<_> = self
             .chats_in_sight()
@@ -2824,7 +2851,7 @@ impl App {
         let covered = self.covered(which);
         let chat = match &*window.dialog {
             Some(Dialog::CommandSheet(opened)) => Some(opened.chat.clone()),
-            Some(Dialog::Commands(_)) if !covered && !self.data.waiting_to_write(&window.focus) => {
+            Some(Dialog::Commands(_)) if !covered && !self.data.out_of_hand(&window.focus) => {
                 self.data.chat_of(&window.focus)
             }
             _ => None,
@@ -2868,19 +2895,14 @@ impl App {
         let call = source::call_dialog::poll(self, tx)
             | crate::dialog::call::files::poll(self, tx.window_key());
         let call = call | shells | source::shells::poll(self);
-        // Which calls' pages want a live watch, after each dialog took what
-        // came for it; the watches follow below, before the chats are.
-        let call_watches = source::call_dialog::live::demands(self);
-        // The calls of the stretch lines in sight, whose views and records
-        // their words come from; read below, beside the calls' watches.
+        // The calls of the stretch lines in sight, whose views their words come
+        // from.
         let call_lines = self.call_lines_in_sight();
-        // Compared through a shared borrow, and stored only when it changed.
-        let map_scale = !self.panes.context_map.keeps_scale(tx.scale())
-            && self.panes.context_map.scale(tx.scale());
         let step_hold = !self.holds_archive_stop(tx.window_key()) && self.step_hold(tx);
         let flow_confirmation = crate::panes::flow_details::expire(self, tx);
-        let quota_confirmation =
-            self.panes.quotas.confirmation_due(tx) && self.panes.quotas.expire_confirmation(tx);
+        let shared_now = crate::shared_clock::now(self, tx);
+        let quota_confirmation = self.panes.quotas.confirmation_due(shared_now, tx)
+            && self.panes.quotas.expire_confirmation(shared_now, tx);
         let held = step_hold | flow_confirmation | quota_confirmation;
         let shown_flows = source::flow_reads::Demand::in_sight(self);
         // A window's Artifacts refinement that its rail filter no longer
@@ -2909,7 +2931,6 @@ impl App {
             || pictures
             || context_part
             || call
-            || map_scale
             || held
             || reviews_seen
             || reader_pdfs
@@ -2932,7 +2953,7 @@ impl App {
         source::approval_key::settle_unshown(self);
         let approval_rows = source::approval_key::rows_in_sight(self);
         let was_connected = self.data.link.is_connected();
-        let was_hidden = recovery::shows(self).is_some();
+        let gate_now = crate::gate::now(self);
         let changed = if let Some(live) = Shown::quiet(&mut self.live).as_mut() {
             // A hint queued just before the person left Flows must not
             // start a read off screen.
@@ -2952,24 +2973,8 @@ impl App {
         } else {
             false
         };
-        // At once in every window, before anything below takes an answer that
-        // a press in the workspace waits for. A window the system doesn't
-        // draw now would hear of the page only later. Setup may stand in
-        // front of the page as the whole window, and what was pressed in it
-        // stays: only the draw knows, and the page then says so itself as it
-        // mounts.
-        recovery::restarted::look(self);
-        if !was_hidden && recovery::shows(self).is_some() {
-            for window in self.windows.ids() {
-                if !matches!(
-                    Shown::peek(&self.windows.get(window).dialog),
-                    Some(crate::dialog::Dialog::Setup(_))
-                ) {
-                    crate::gate::workspace_hidden(self, window);
-                }
-            }
-        }
-        recovery::reopen::follow_start(self, tx);
+        let window_changed = crate::module_health::follow(self, tx) || window_changed;
+        recovery::reopen::follow_start(self);
         // After the arrivals: an overview just taken may ask for a key whose
         // time to be added ends before anything else wakes this window.
         let window_changed = crate::panes::flow_details::wake_for_keys(self, tx) || window_changed;
@@ -3031,46 +3036,11 @@ impl App {
             } else {
                 room_changed
             };
-            let readers = self.transcripts_in_sight();
-            #[cfg(test)]
-            let (retained, retention_readers) = if self
-                .windows
-                .get(tx.window_key())
-                .chat_retention
-                .test_now
-                .is_some()
-            {
-                let shown = self.chats_in_sight();
-                let own = self.shown_chats(tx.window_key());
-                self.poll_chat_retention(tx.window_key(), &own);
-                (
-                    self.drop_unshown_chats(&shown) | self.fill_chats(&shown, &HashSet::new()).0,
-                    shown,
-                )
-            } else {
-                (false, Vec::new())
-            };
-            #[cfg(not(test))]
-            let retained = false;
-            let released = self.keep_run_chats();
-            let (filled, _) = self.fill_chats(&readers, &HashSet::new());
-            #[cfg(test)]
-            let filled = if self.test_clock.is_some() {
-                let shown = self.chats_in_sight();
-                let (changed, due) = self.fill_chats(&shown, &HashSet::new());
-                if let Some(wait) = due {
-                    tx.wake_at(tx.clock() + wait.as_secs_f64());
-                }
-                filled || changed
-            } else {
-                filled
-            };
             let sides = crate::dialog::work::sides_in_sight(self);
             for (_, worker) in &sides {
                 source::work_reads::poll(None, &mut self.data, worker, Instant::now());
             }
-            let homes = self.home_chats_in_sight();
-            self.read_step_pages(&homes, &sides);
+            let chat_lists = self.poll_chat_screens();
             let asked = crate::panes::ask_dialog::poll(self, tx);
             let agent_dialogs = crate::dialog::poll_agent_dialogs(self, tx)
                 | crate::chat::arrival::poll_read_failure(self, tx);
@@ -3083,31 +3053,26 @@ impl App {
                 source::artifact_reads::replay_place_reads(self, &shown_places);
                 crate::panes::reader::replay_reads(self);
             }
-            let sent = self.show_sent();
-            let chats = self.sync_all_chat_panes();
+            let sent = self.show_sent_in_samples();
+            let waiting: HashSet<String> = self.data.asks.held_ids().map(str::to_owned).collect();
+            self.chats_beside.waits_for(&waiting);
+            self.poll_chat_screens();
+            let (drawn, drawn_due) = self.draw_chat_lists();
+            if let Some(wait) = drawn_due {
+                tx.wake_at(tx.clock() + wait.as_secs_f64());
+            }
+            let chats = self.sync_held_chat_panes() || drawn;
             let window = tx.window_key().map(str::to_owned);
             self.glide_arrivals(window.as_deref(), tx);
-            source::call_dialog::live::reconcile(
-                None,
-                &mut self.data,
-                &call_watches,
-                &HashSet::new(),
-            );
-            #[cfg(test)]
-            for (subject, key) in retention_readers {
-                self.read_older(&subject, &key);
-            }
             let any = window_changed
                 || sent
                 || creatures
                 || chats
-                || retained
                 || settings_changed
                 || detail_pages_changed
                 || cache_history
                 || room_changed
-                || released
-                || filled
+                || chat_lists
                 || asked
                 || agent_dialogs
                 || device;
@@ -3124,7 +3089,6 @@ impl App {
                         ("context_part", context_part),
                         ("call", call),
                         ("pictures", pictures),
-                        ("map_scale", map_scale),
                         ("held", held),
                         ("held: step_hold", step_hold),
                         ("held: Flows confirmation", flow_confirmation),
@@ -3132,9 +3096,8 @@ impl App {
                         ("settings_changed", settings_changed),
                         ("detail_pages_changed", detail_pages_changed),
                         ("room_changed", room_changed),
+                        ("chat_lists", chat_lists),
                         ("older_started", false),
-                        ("released", released),
-                        ("filled", filled),
                         ("chat_panes", chats),
                         ("sent", sent),
                         ("asked", asked),
@@ -3150,9 +3113,13 @@ impl App {
         // Before any read: an Alfonso whose place or computer's link changed
         // forgets what was read through its old binding.
         let changed = live.rebind(&mut self.data) || changed;
-        live.follow_moved_reviews(&mut self.data);
+        // A failed read or a lost link this frame brought is looked at in it.
+        let changed = source::waited_out::poll(&mut self.data, gate_now, tx) || changed;
         // Each paired computer's own asks are followed over its link.
         live.follow_computers(&mut self.data);
+        // A holder lookup and the new holder's link can arrive together.
+        live.follow_moved_reviews(&mut self.data);
+        live.follow_moved_questions(&mut self.data);
         // And what it holds for this desktop's approvals, with its presence
         // requests. This desktop's account key is taken here, after the
         // account's own poll and every arrival, so the reads are bound to the
@@ -3160,7 +3127,7 @@ impl App {
         let device_key = self.panes.computers.account.account_key();
         let now = approval_now;
         live.run_approval_keys(&mut self.data, device_key, approval_rows, now);
-        live.read_run_chart(&mut self.data, tx);
+        live.read_run_charts(&mut self.data, tx);
         if changed
             && self
                 .chat_files
@@ -3196,9 +3163,13 @@ impl App {
             let at = minute.unwrap_or_else(|| {
                 // The shared clock is stable between ticks, including on
                 // arrivals. Catch up if the first frame after a pause takes
-                // an arrival before it takes the minute's wake.
+                // an arrival before it takes the minute's wake, and for an
+                // approval filed since the last tick: by the older time it
+                // would lie in the future, and couldn't be allowed until the
+                // next tick.
                 if self.model.source != Source::Live
                     || (!was_connected && self.data.link.is_connected())
+                    || self.data.approvals.filed_between(self.model.now, sampled)
                     || sampled.saturating_sub(self.model.now)
                         > alfonso_core::live::CLOCK_REFRESH.as_millis() as i64
                 {
@@ -3269,7 +3240,7 @@ impl App {
         // frame: which ones are in sight changes with the view, with the
         // Alfonso a group shows, and with what Prefrontal says of sessions.
         let shown = self.chats_in_sight();
-        let released = self.drop_unshown_chats(&shown);
+        let released = self.drop_unshown_chats();
         let artifacts = self.artifacts_in_sight();
         let artifacts_there = self.artifacts_on_pages();
         // Again after the model was rebuilt: each place list follows its
@@ -3285,15 +3256,7 @@ impl App {
         let wall = self.app_clock_ms();
         let computers = source::computer_reads::Demand::in_sight(self);
         let analytics = source::analytics_reads::Demand::in_sight(self);
-        let chats = shown.iter().map(|(_, key)| key.clone()).collect();
-        let ask_chats = shown
-            .iter()
-            .filter(|(subject, _)| !subject.read_only())
-            .map(|(_, key)| key.clone())
-            .collect();
         let homes = self.home_chats_in_sight();
-        let wanted = wanted_chats(&chats, &homes);
-        let modal_transcripts = self.modal_transcripts();
         // A view or focus change can bring an Alfonso into sight without a
         // new fleet row, so also check pane reads when the model didn't change.
         let shown_agents = self.agents_in_sight();
@@ -3307,14 +3270,14 @@ impl App {
         let plan_agents = crate::dialog::plan_change::agents_open(self);
         let page_agents = self.agents_on_pages();
         let covered_chats = self.covered_map_chats();
-        // Again now the arrivals may have forgotten a chat read elsewhere.
-        let kept_for_back = self.settle_covered();
-        self.data.reserve_chats(&kept_for_back);
+        self.settle_covered();
         // The asks that wait on the person now, as each computer's
         // Prefrontal lists them. An ask card says that it waits from these
         // lists, and not from the chat.
         let waiting: HashSet<String> = self.data.asks.held_ids().map(str::to_owned).collect();
+        self.chats_beside.waits_for(&waiting);
         let permissions_shown = source::permission_reads::in_sight(self);
+        source::permission_reads::elsewhere::follow_pages(self);
         let (showing, older, room_changed) = self.poll_rooms(tx);
         let (thumbs, thumbs_due) = chat::files::thumbs_due(self, Instant::now());
         let call_thumbs = crate::dialog::call::thumbs_in_sight(self);
@@ -3323,11 +3286,12 @@ impl App {
         let mut spending_due = None;
         let mut runs_changed = false;
         let mut runs_due = None;
-        let mut released_cuts = Vec::new();
         let mut reader_reads = None;
         // A quiet borrow, for the reason given above where the connection is
         // first taken in this poll.
         source::magic_context::demand(self);
+        let chat_lists = self.poll_chat_screens();
+        let shared_now = crate::shared_clock::now(self, tx);
         if let Some(live) = Shown::quiet(&mut self.live).as_mut() {
             live.watch_room_list(&mut self.data);
             for room in showing {
@@ -3349,7 +3313,7 @@ impl App {
             live.follow_paired_plans(&mut self.data, plans.map(String::as_str));
             live.read_artifacts(&mut self.data, &artifacts);
             let more = Shown::quiet(&mut self.panes.artifacts).take_more();
-            live.read_place_artifacts(&mut self.data, &places, &more, tx);
+            live.read_place_artifacts(&mut self.data, &places, &more, shared_now, tx);
             // Every artifact list in sight also lists what each paired
             // computer lists.
             live.read_artifacts_there(
@@ -3366,21 +3330,13 @@ impl App {
             };
             reader_reads = live.read_reader(&mut self.data, &readers, more_files.as_deref());
             live.read_ahead(&mut self.data, &ahead);
-            live.read_flows(&mut self.data, flows, tx);
+            live.read_flows_there(&mut self.data, &flows, wall, shared_now, tx);
+            live.read_flows(&mut self.data, flows, shared_now, tx);
             (runs_changed, runs_due) = live.read_runs_tab(&mut self.data, runs_tab, Instant::now());
             spending_due = live.read_spending(&mut self.data, spending, wall);
-            live.read_computers(&mut self.data, computers, tx);
+            live.read_computers(&mut self.data, computers, shared_now, tx);
             live.read_analytics(&mut self.data, analytics, tx);
-            let word_watches = live.read_call_words(&mut self.data, &call_lines);
-            live.watch_calls(&mut self.data, &call_watches, &word_watches, &wanted);
-            released_cuts = live.show_chats(
-                &mut self.data,
-                &wanted,
-                &chats,
-                &ask_chats,
-                &waiting,
-                &modal_transcripts,
-            );
+            live.read_call_views(&mut self.data, &call_lines);
             live.read_chat_thumbs(&mut self.data, thumbs);
             live.read_call_thumbs(&mut self.data, call_thumbs);
             live.read_chat_attachment_limits(
@@ -3400,11 +3356,10 @@ impl App {
                     .filter_map(|(subject, key)| (!subject.read_only()).then_some(key)),
                 &covered_chats,
             );
+            live.read_list_marks(&mut self.data, self.chats_beside.messages());
+            live.read_listed_asks(&mut self.data, self.chats_beside.asks());
         }
-        released_cuts.extend(self.data.end_reservations(&kept_for_back));
-        for key in released_cuts {
-            self.prune_chat_folds(&key);
-        }
+        let permissions_there = crate::panes::permissions::elsewhere::poll(self, tx);
         // Again now this poll has taken what was read: a file read ahead
         // that just came starts decoding at once.
         crate::panes::reader::decode_ahead(self);
@@ -3414,11 +3369,9 @@ impl App {
         self.read_account_approvals();
         self.read_closed_asks();
         crate::dialog::step::read_cut_off(self);
-        let own = self.shown_chats(tx.window_key());
-        let retention_due = self.poll_chat_retention(tx.window_key(), &own);
-        let (filled, due) = self.fill_chats(&shown, &waiting);
-        self.poll_presence(tx);
-        let sent = self.show_sent();
+        let sent = self.show_sent_in_samples();
+        let (drawn, drawn_due) = self.draw_chat_lists();
+        self.poll_presence();
         let sides = crate::dialog::work::sides_in_sight(self);
         let side_due = sides
             .iter()
@@ -3432,7 +3385,8 @@ impl App {
         // A run's age uses the shared model clock, not the reply-pacing wake.
         self.wake_for(
             tx.window_key(),
-            due.into_iter()
+            drawn_due
+                .into_iter()
                 .chain(room_due)
                 .chain(folders_due)
                 .chain(spending_due)
@@ -3441,35 +3395,26 @@ impl App {
                 .chain(settings_due)
                 .chain(detail_pages_due)
                 .chain(thumbs_due)
-                .chain(retention_due)
                 .min(),
         );
-        // A read of older history that added no row leaves the chat's first
-        // rows in sight with nothing to say so again, so each chat is asked
-        // here whether it wants more.
-        let chat_panes = self.sync_all_chat_panes();
+        let chat_panes = self.sync_held_chat_panes() || drawn;
         let window = tx.window_key().map(str::to_owned);
         self.glide_arrivals(window.as_deref(), tx);
-        for (subject, key) in &shown {
-            self.read_older(subject, key);
-        }
-        // A page may advance its cursor without adding a visible step. The
-        // list's visible range then doesn't change, but it still needs history.
-        self.read_step_pages(&homes, &sides);
         let any = window_changed
             || changed
             || runs_changed
             || creatures
             || settings_changed
             || detail_pages_changed
-            || filled
             || chat_panes
             || sent
             || room_changed
+            || chat_lists
             || older_started
             || released
             || asked
             || agent_dialogs
+            || permissions_there
             || device;
         #[cfg(any(feature = "tooling", test))]
         crate::poll_log::record(|log| {
@@ -3485,7 +3430,6 @@ impl App {
                     ("context_part", context_part),
                     ("call", call),
                     ("pictures", pictures),
-                    ("map_scale", map_scale),
                     ("held", held),
                     ("held: step_hold", step_hold),
                     ("held: Flows confirmation", flow_confirmation),
@@ -3493,13 +3437,14 @@ impl App {
                     ("settings_changed", settings_changed),
                     ("detail_pages_changed", detail_pages_changed),
                     ("room_changed", room_changed),
+                    ("chat_lists", chat_lists),
                     ("older_started", older_started),
                     ("released", released),
-                    ("filled", filled),
                     ("chat_panes", chat_panes),
                     ("sent", sent),
                     ("asked", asked),
                     ("agent_dialogs", agent_dialogs),
+                    ("permissions_there", permissions_there),
                     ("reviews_seen", reviews_seen),
                     ("device", device),
                 ],
@@ -3510,7 +3455,11 @@ impl App {
 
     fn poll_detail_pages(&mut self) -> (bool, Option<Duration>) {
         let near = self.on_pages_in_sight(|window| crate::panes::detail_end::near(self, window));
-        source::agent_reads::poll_pages(self.live.as_ref(), &mut self.data, near)
+        let (changed, due) =
+            source::agent_reads::poll_pages(self.live.as_ref(), &mut self.data, near);
+        let let_go = crate::panes::detail_end::let_go_unshown(self)
+            | crate::notices_panel::let_go_unshown(self);
+        (changed || let_go, due)
     }
 
     fn poll_creatures(&mut self) -> bool {
@@ -3547,8 +3496,16 @@ impl App {
     /// Builds the model again with `at` as its clock. Every pane words its
     /// ages and countdowns from that clock. A live creature can become
     /// sleepy on a minute tick even without a new fleet row.
+    ///
+    /// Does nothing while the model is still the one what it's made from
+    /// gives: the words of a reply arrive many times a second, and none of
+    /// them is in the model.
     fn rebuild_model(&mut self, at: i64, source_changed: bool) {
-        let mut model = source::model(&self.data, at);
+        self.data.follow_computer_names();
+        let held = ShownBy::peek(&self.model);
+        let Some(mut model) = self.built_model.again(&self.data, at, held) else {
+            return;
+        };
         if source_changed || model.source == Source::Live {
             let writer = Shown::peek(&self.notifications)
                 .as_ref()
@@ -3560,6 +3517,9 @@ impl App {
         self.creatures.colour(&mut model, |_| {});
         ShownBy::apply(&mut self.model, |held| {
             let (mut agents, fleet) = model.changes_from(held);
+            if !fleet && !agents.is_empty() && !model.places_as(held) {
+                agents.insert(subjects::PLACES.to_owned());
+            }
             if !fleet {
                 let faces = subjects::changed_faces(&agents, &model, held);
                 agents.extend(faces);
@@ -3744,546 +3704,18 @@ impl App {
         }
     }
 
-    /// Draws a recording through the same projection as a connected chat,
-    /// without following the session or sending anything to it.
-    /// It is set up at start, for the first window.
+    /// Shows the chats that a recording gave as those of recordings, which take no
+    /// message, for the first window.
     pub(crate) fn project_recorded_chat(&mut self) {
         let first = self.windows.first_id();
-        let shown = self.shown_chats(first);
-        // The first pass makes the chats, which may still wait for the rest
-        // of what a live one would bring.
-        self.fill_chats(&shown, &HashSet::new());
-        for (subject, _) in &shown {
-            if let Some(chat) = self.chats.get_mut(subject.key()) {
-                chat.opens.at_once();
-                chat.recorded = true;
-            }
+        let listed = self.chat_panes_in_sight(first).into_iter();
+        let listed: Vec<Key> = listed
+            .filter_map(|(_, agent, _)| self.data.chat_of(agent))
+            .collect();
+        for chat in listed {
+            Shown::apply(&mut self.chats_beside.recorded, |held| held.insert(chat));
         }
-        self.fill_chats(&shown, &HashSet::new());
         self.sync_chat_panes(first);
-    }
-
-    /// Makes each chat in `shown` again from what the data layer holds of
-    /// it, where that changed since the chat was last made. Returns
-    /// whether any was projected, even if the projection matches what's
-    /// already shown, and how long until the next paced word or countdown wake.
-    fn fill_chats(
-        &mut self,
-        shown: &[(Subject, Key)],
-        waiting: &HashSet<String>,
-    ) -> (bool, Option<Duration>) {
-        #[cfg(test)]
-        let at = self.test_reveal_at;
-        #[cfg(not(test))]
-        let at = None;
-        let (projected, due) = self.fill_chats_at(
-            shown,
-            waiting,
-            at,
-            #[cfg(test)]
-            false,
-        );
-        // A newly visible chat can reuse the final search record even if
-        // the dialog that read it has already closed.
-        let renamed = source::call_dialog::search_titles(self, shown);
-        // Each chat's stretch lines take what is held of their calls' views
-        // and records.
-        let worded = source::call_words::publish(self, shown);
-        (projected || renamed || worded, due)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sync_home_chat_for_test(&mut self, agent: &str) {
-        let key = self.data.chat_of(agent).expect("the test chat's session");
-        chat::files::Files::settle_arrived(&mut self.chat_files, &mut self.data);
-        self.fill_chats(
-            &[(Subject::Alfonso(agent.to_owned()), key)],
-            &HashSet::new(),
-        );
-    }
-
-    fn fill_chats_at(
-        &mut self,
-        shown: &[(Subject, Key)],
-        waiting: &HashSet<String>,
-        at: Option<Instant>,
-        #[cfg(test)] whole: bool,
-    ) -> (bool, Option<Duration>) {
-        let zone = self.zone();
-        let now = if self.live.is_some() {
-            *Shown::peek(&self.arrival_clock)
-        } else {
-            self.clock.now()
-        };
-        let mut any = false;
-        let mut due: Option<Duration> = None;
-        let mut countdown_now = None;
-        let mut waiting_ids: Vec<_> = waiting.iter().collect();
-        waiting_ids.sort_unstable();
-        for (subject, key) in shown {
-            let Some(transcript) = self.data.transcripts.of(key) else {
-                continue;
-            };
-            // What the line at the chat's end names while the Alfonso works:
-            // the call its reader says runs now, worded from what the app
-            // already holds of that call. Only a chat whose line can name it
-            // works it out: one in a turn, which the person can write to,
-            // with a pane in some window that hides the work. And only again
-            // when what the words are worked out from changed.
-            let names = transcript.in_turn()
-                && !subject.read_only()
-                && self.some_chat_pane_hides_work(subject.key());
-            let running = transcript.running.as_ref().filter(|_| names);
-            // The call dialogs open on this chat, listed afresh each time.
-            let dialogs = || {
-                self.windows
-                    .iter()
-                    .filter_map(|window| match Shown::peek(&window.dialog) {
-                        Some(crate::dialog::Dialog::Call(opened))
-                            if opened.chat.as_ref() == Some(key) =>
-                        {
-                            let cell = &window.dialog;
-                            Some((Shown::id(cell), Shown::version(cell), &opened.reads.display))
-                        }
-                        _ => None,
-                    })
-            };
-            let unchanged = ShownBy::peek(&self.chats)
-                .get(subject.key())
-                .and_then(|chat| chat.doing_from.as_ref())
-                .is_some_and(|held| held.hold(key, running, &self.data.call_cache, dialogs));
-            // Only collect the dialogs on a change. Use that same list for
-            // both the activity line and the inputs that let us reuse it.
-            let worked = (!unchanged).then(|| {
-                let open: Vec<_> = match running {
-                    Some(_) => dialogs().collect(),
-                    None => Vec::new(),
-                };
-                let cache = &self.data.call_cache;
-                let displays = open.iter().map(|(_, _, display)| *display);
-                let doing = running_words::words(key, running, cache, displays);
-                (doing, running_words::Inputs::of(key, running, cache, &open))
-            });
-            let marks = self.data.chat_marks(key);
-            let marks_revision = marks.as_ref().map(|marks| marks.revision);
-            let details_say = Shown::peek(&self.data.attachment_details).says(key);
-            let alfonso = subject.alfonso(self);
-            let speaker = if let Some(alfonso) = alfonso {
-                alfonso.name.clone()
-            } else if subject.is_run()
-                && let Some(run) = subject.reader(self)
-            {
-                run.name
-            } else if let Some(name) = subject.work_name(self) {
-                name.to_owned()
-            } else {
-                continue;
-            };
-            // Whom the chat's asks go to is part of what the chat is made from:
-            // the Alfonso's name can arrive after the chat was first made.
-            let ask_to = subject.ask_to(&|id| self.model.agent(id).map(|agent| agent.name.clone()));
-            let chat_key = subject.key();
-            let mut countdown = String::new();
-            let mut ending = None;
-            if !subject.read_only()
-                && let Some(run) = &transcript.last_run
-            {
-                let timed = if run.retry_wait().is_some() {
-                    let now = *countdown_now.get_or_insert_with(|| self.app_clock_ms());
-                    let received = transcript.retry_received_at().unwrap_or(now);
-                    run.retry_at(received, now).map(|(line, next)| {
-                        (
-                            line,
-                            now,
-                            next.filter(|_| transcript.retry_received_at().is_some()),
-                        )
-                    })
-                } else if let Some(reset) = run.account_limit_reset() {
-                    let now = *countdown_now.get_or_insert_with(|| self.app_clock_ms());
-                    run.ending(now, zone)
-                        .map(|line| (line, now, reset.next_wake(now, zone)))
-                } else if let Some(limit) = run.spend_limit_paused() {
-                    // A run paused at a spending limit counts down to the
-                    // limit's reset in the usage-limit line's time forms.
-                    let now = *countdown_now.get_or_insert_with(|| self.app_clock_ms());
-                    run.ending(now, zone).map(|line| {
-                        (
-                            line,
-                            now,
-                            alfonso_core::panes::spending::pause::next_change(&limit, now, zone),
-                        )
-                    })
-                } else {
-                    let computer = alfonso.map_or_else(
-                        || alfonso_core::wire::transcript::computer_label(None, false),
-                        |alfonso| self.data.serving_label(&alfonso.id),
-                    );
-                    ending = chat::live::run_ending(run, self.model.now, zone, computer);
-                    None
-                };
-                if let Some((mut line, now, next)) = timed {
-                    if let Some(next) = next {
-                        let wait = Duration::from_millis(next.saturating_sub(now) as u64);
-                        due = Some(due.map_or(wait, |other| other.min(wait)));
-                    }
-                    countdown = std::mem::take(&mut line.words);
-                    ending = Some(chat::live::ending_line(run, line, true));
-                }
-            }
-            let only_words = !subject.read_only() && self.all_chat_panes_show_no_work(chat_key);
-            let show_thinking = subject.read_only() || self.shows_live_thinking(chat_key);
-            let live = transcript.in_turn();
-            // How long the Alfonso has been at it, from when the turn running
-            // now began: never from a turn that has already ended.
-            let elapsed = if live
-                && let Some(alfonso) = alfonso
-                && let Some(since) = chat_working::working_since(
-                    transcript,
-                    alfonso.state,
-                    alfonso.since,
-                    &self.data.outbox,
-                    key,
-                ) {
-                chat::fold::lasted(now.saturating_sub(since).max(0))
-            } else {
-                String::new()
-            };
-            // The line at the chat's end names the words worked out above,
-            // and the chat keeps what they were worked out from. A chat not
-            // held yet takes both where it is made, below.
-            let runs = running.map(|call| call.call_key.as_str());
-            let worked = match worked {
-                Some((doing, inputs)) if self.chats.contains_key(chat_key) => {
-                    // Only that line reads the words, by a cell of their own.
-                    let chat = ShownBy::quiet(&mut self.chats).get_mut(chat_key).unwrap();
-                    any |= !chat.shows_doing(&doing) || !chat.names_running(runs);
-                    chat.set_doing(doing);
-                    chat.set_running(runs);
-                    chat.doing_from = Some(inputs);
-                    None
-                }
-                worked => worked,
-            };
-            // The replies the display stream holds that the chat's messages
-            // don't hold whole yet, by the data layer's rule for when a
-            // stored copy takes a streamed reply's place. Drop an unstored
-            // reply when its turn ends.
-            let at = at.unwrap_or_else(Instant::now);
-            // A chat at rest, already made from what the data layer holds,
-            // has nothing to change. That is decided through shared borrows:
-            // taking the chat mutably builds again every pane that shows it.
-            if transcript.live.is_none()
-                && let Some(chat) = self.chats.get(chat_key)
-                && chat.reveal().0.is_none()
-                && chat::live::History::holds(
-                    chat.stored_history.as_ref(),
-                    key,
-                    transcript,
-                    details_say,
-                )
-                && chat.shows_elapsed(&elapsed)
-            {
-                let history = chat.stored_history.as_ref().unwrap();
-                let writing = writing_of(transcript, history, None, None, live, at);
-                due = [due, writing_due(&writing, live, at)]
-                    .into_iter()
-                    .flatten()
-                    .min();
-                let made_from = self.chat_made_from(
-                    subject,
-                    transcript,
-                    history,
-                    chat,
-                    &writing,
-                    &speaker,
-                    &ask_to,
-                    &waiting_ids,
-                    only_words,
-                    marks_revision,
-                    ending.as_ref().map(|line| &line.text),
-                );
-                if chat.made_from() == Some(made_from) {
-                    let chat = ShownBy::quiet(&mut self.chats).get_mut(chat_key).unwrap();
-                    chat.follow_history(transcript.paging_epoch());
-                    any |= chat.set_countdown_words(countdown);
-                    continue;
-                }
-            }
-            // The reply being written shows a few words at a time, and its
-            // chat keeps how far it has shown. A chat the window has not
-            // held before starts here, with nothing in it yet.
-            let opens_at = if subject.read_only() {
-                Level::Everything
-            } else {
-                *self.opens_at
-            };
-            if !self.chats.contains_key(chat_key) {
-                let mut chat = Chat::new(Vec::new(), false, String::new(), opens_at);
-                if let Some((doing, inputs)) = worked {
-                    chat.set_doing(doing);
-                    chat.set_running(runs);
-                    chat.doing_from = Some(inputs);
-                }
-                // The session is still borrowed below. Insert the data and
-                // only change the subject's token, not all visible readers.
-                ShownBy::apply_key(&mut self.chats, chat_key, |store| {
-                    store.insert(chat_key.to_owned(), chat);
-                    true
-                });
-                if !subject.read_only() && !self.chat_composers.contains_key(chat_key) {
-                    let draft = self.drafts.get(chat_key).cloned().unwrap_or_default();
-                    ShownBy::apply_key(&mut self.chat_composers, chat_key, |store| {
-                        store.insert(chat_key.to_owned(), Composer::new(draft));
-                        true
-                    });
-                }
-            }
-            let chat = ShownBy::quiet(&mut self.chats).get_mut(chat_key).unwrap();
-            if chat.made_from().is_none()
-                && let Some(wait) = chat.opens.wait(transcript.opening(), at)
-            {
-                due = Some(due.map_or(wait, |other| other.min(wait)));
-                continue;
-            }
-            // Chat and run-reader draws use the projected items and origins.
-            // The pacing offsets, stored-history caches and projection mark
-            // only help the poll compute those values, and the elapsed words
-            // have a cell of their own.
-            let chat = ShownBy::quiet(&mut self.chats).get_mut(chat_key).unwrap();
-            // While the service identifies which messages woke the agent,
-            // keep the person's open or collapsed groups. Only discard a
-            // choice when the new history actually replaces its message.
-            let history_changed = !chat::live::History::holds(
-                chat.stored_history.as_ref(),
-                key,
-                transcript,
-                details_say,
-            );
-            chat.follow_history(transcript.paging_epoch());
-            any |= chat.set_countdown_words(countdown);
-            let history =
-                chat::live::History::keep(&mut chat.stored_history, key, transcript, details_say);
-            let live_copy = transcript
-                .live
-                .as_ref()
-                .and_then(|reply| history.stored_copy(reply, &transcript.messages));
-            // A message stored after the reply's copy, such as the person's
-            // message accepted between two steps, means the reply is over.
-            let followed =
-                live_copy.is_some_and(|copy| history.followed(copy, &transcript.messages));
-            chat.observe(transcript, live_copy, followed, at);
-            let calls_run = transcript.calls_run();
-            let wait = transcript
-                .live
-                .as_ref()
-                .and_then(|reply| chat.step(reply, live_copy, calls_run, at, show_thinking));
-            due = [due, wait].into_iter().flatten().min();
-            let reveal = chat.reveal().0.cloned();
-            let history = chat.stored_history.as_ref().unwrap();
-            let writing = writing_of(transcript, history, reveal.as_ref(), live_copy, live, at);
-            due = [due, writing_due(&writing, live, at)]
-                .into_iter()
-                .flatten()
-                .min();
-            // An Alfonso that speaks with `say`, shown at the level of the
-            // conversation alone, has its older history from Occipital's
-            // Simple view: the conversation from before the messages held,
-            // without the work. It stands before the messages held.
-            let simple = &transcript.simple.messages;
-            let says = !subject.read_only() && history.says(&writing);
-            let conversation = says && only_words;
-            let made_from = Self::made_from_parts(
-                subject,
-                transcript,
-                writing_shape(&writing),
-                chat.reveal().1,
-                *self.data.asks_read,
-                conversation,
-                history.says(&writing),
-                ending.as_ref().map(|line| &line.text),
-                &speaker,
-                &ask_to,
-                &waiting_ids,
-                marks_revision,
-                alfonso_core::panes::room::day_of(self.model.now, zone),
-            );
-            if chat.made_from() == Some(made_from) {
-                chat.set_elapsed(elapsed);
-                continue;
-            }
-            let simple = if conversation { simple.as_slice() } else { &[] };
-            let held = chat::live::Held {
-                zone,
-                now: self.model.now,
-                messages: &transcript.messages,
-                wakes: &transcript.wakes,
-                notice_records: &transcript.notice_records,
-                rode: &transcript.notices,
-                writing: &writing,
-                standing: &|call, failed| {
-                    self.data
-                        .ask_calls
-                        .standing(key, call, failed, |id| waiting.contains(id))
-                },
-                recipient: &|call, sent| self.data.ask_calls.recipient(key, call, sent).cloned(),
-                live,
-            };
-            let name_of = |id: &str| self.model.agent(id).map(|agent| agent.name.clone());
-            let identity = chat::live::Identity {
-                transcript: Some(transcript),
-                ..subject.identity(&speaker, &name_of)
-            };
-            let projection = history
-                .project(&held, simple, &identity, &name_of, key, subject.read_only())
-                .with_marks(marks.as_ref());
-            let made = Made {
-                mark: made_from,
-                messages: projection.len(),
-                simple_reads: transcript.simple.reads,
-                says,
-            };
-            let mut resume = || {
-                let asks = (!subject.read_only()).then(|| {
-                    let mut hash = DefaultHasher::new();
-                    (*self.data.asks_read, &waiting_ids).hash(&mut hash);
-                    hash.finish()
-                });
-                projection.resume(
-                    &mut chat.stored_prefix,
-                    transcript.content_revision(),
-                    history.cut(&projection),
-                    conversation,
-                    asks,
-                )
-            };
-            #[cfg(test)]
-            let (mut items, mut origins) = if whole {
-                chat::live::stored_items_with_facts(
-                    &held,
-                    simple,
-                    &identity,
-                    &name_of,
-                    history,
-                    subject.read_only(),
-                    marks.as_ref(),
-                )
-            } else {
-                resume()
-            };
-            #[cfg(not(test))]
-            let (mut items, mut origins) = resume();
-            Shown::peek(&self.chat_files).keep_sent_keys(&key.1, &mut items, &mut origins);
-            items.extend(ending.map(chat::items::Item::Line));
-            any = true;
-            // Nothing drawn reads the parts themselves: a pane takes what
-            // changed in them when it is told of the chat below.
-            if !chat.take_items(items, live) && chat.stands(&origins, live, says) {
-                chat.set_elapsed(elapsed);
-                chat.remember_projection(made, false);
-                continue;
-            }
-            if history_changed && !subject.read_only() {
-                for window in self.windows.iter_mut() {
-                    window.chat_folds.retain(|(_, session), choices| {
-                        if session == key {
-                            choices.retain(|id, choice| !chat.lost_fold(id, choice, &origins));
-                        }
-                        !choices.is_empty()
-                    });
-                }
-            }
-            ShownBy::apply_key(&mut self.chats, chat_key, |store| {
-                let chat = store.get_mut(chat_key).unwrap();
-                chat.set_origins(origins, history_changed);
-                chat.show_taken(live, elapsed, made);
-                true
-            });
-        }
-        (any, due)
-    }
-
-    /// What chat `chat` of `subject` would be made from now, for a chat whose
-    /// stored history is current and that writes no reply: the same mark
-    /// `fill_chats_at` keeps, computed through shared borrows.
-    #[allow(clippy::too_many_arguments)]
-    fn chat_made_from(
-        &self,
-        subject: &Subject,
-        transcript: &Transcript,
-        history: &chat::live::History,
-        chat: &Chat,
-        writing: &[chat::live::Writing<'_>],
-        speaker: &str,
-        ask_to: &chat::tools::AskTo,
-        waiting_ids: &[&String],
-        only_words: bool,
-        marks_revision: Option<u64>,
-        ending: Option<&String>,
-    ) -> u64 {
-        let says = history.says(writing);
-        let conversation = !subject.read_only() && says && only_words;
-        Self::made_from_parts(
-            subject,
-            transcript,
-            writing_shape(writing),
-            chat.reveal().1,
-            *self.data.asks_read,
-            conversation,
-            says,
-            ending,
-            speaker,
-            ask_to,
-            waiting_ids,
-            marks_revision,
-            alfonso_core::panes::room::day_of(self.model.now, self.zone()),
-        )
-    }
-
-    /// What a chat's items are made from, besides the chat's messages. A
-    /// stored copy takes a reply's place a moment after it holds the reply,
-    /// with no change to the messages then. The reply being written shows
-    /// more with each step of its pacing. Ask cards and context marks follow
-    /// their own reads. A time in the chat names its day when that isn't
-    /// `today`, so the items are made again when the day changes.
-    #[allow(clippy::too_many_arguments)]
-    fn made_from_parts(
-        subject: &Subject,
-        transcript: &Transcript,
-        writing: u64,
-        revealed: u64,
-        asks_read: u64,
-        conversation: bool,
-        says: bool,
-        ending: Option<&String>,
-        speaker: &str,
-        ask_to: &chat::tools::AskTo,
-        waiting_ids: &[&String],
-        marks_revision: Option<u64>,
-        today: Option<chrono::NaiveDate>,
-    ) -> u64 {
-        let mut made_from = DefaultHasher::new();
-        (
-            transcript.revision(),
-            writing,
-            revealed,
-            (!subject.read_only()).then_some(asks_read),
-            conversation,
-            says,
-            ending,
-            marks_revision,
-            today,
-        )
-            .hash(&mut made_from);
-        if subject.read_only() {
-            speaker.hash(&mut made_from);
-            ask_to.hash(&mut made_from);
-            if let Subject::Work { kind, .. } = subject {
-                kind.hash(&mut made_from);
-            }
-        } else {
-            waiting_ids.hash(&mut made_from);
-        }
-        made_from.finish()
     }
 
     /// Gives every group that has no Alfonso yet one to show: the Alfonso
@@ -4372,329 +3804,6 @@ impl App {
         self.agent_model(id).agent()
     }
 
-    /// Where the first window is now, for a test that opens one window.
-    #[cfg(test)]
-    pub(crate) fn place(&self) -> Place {
-        self.place_of(self.windows.first_id())
-    }
-
-    /// Where the window `which` is now. The Notices panel sits under any
-    /// dialog.
-    pub(crate) fn place_of(&self, which: impl Which) -> Place {
-        let window = self.windows.get(which);
-        let dialogs = window
-            .notices_panel
-            .is_open()
-            .then_some(Reading::Notices)
-            .into_iter()
-            .chain(
-                window
-                    .covered_dialogs
-                    .iter()
-                    .filter_map(|(dialog, _)| dialog.reading()),
-            )
-            .chain(
-                window
-                    .dialog
-                    .as_ref()
-                    .and_then(crate::dialog::Dialog::reading),
-            )
-            .collect();
-        Place {
-            view: window.view.id.clone(),
-            groups: window
-                .view
-                .root
-                .group_subjects()
-                .into_iter()
-                .map(|(group, agent)| (group, agent.to_owned()))
-                .collect(),
-            tabs: alfonso_core::history::PaneTab::of(&window.view.root),
-            focus: window.focus.clone(),
-            dialogs,
-            settings: crate::panes::settings::places::place(self, which),
-            analytics: crate::panes::analytics::runs_entry::place(self, which),
-        }
-    }
-
-    /// Notes the place a scene or a test set up in the one window it opens.
-    pub(crate) fn note_place(&mut self) {
-        let first = self.windows.first_id();
-        let place = self.place_of(first);
-        self.windows.get_mut(first).pages.history.note(place);
-    }
-
-    /// Changes the observer's key only when the window `which` shows
-    /// another place.
-    pub(crate) fn history_observer_key(&self, which: impl Which) -> &'static str {
-        let (last, key) = &*self.windows.get(which).history_observed;
-        let next = key ^ (last.as_ref() != Some(&self.place_of(which)));
-        if next {
-            "history-place-a"
-        } else {
-            "history-place-b"
-        }
-    }
-
-    /// Records the place from Rune's mount hook, after input has changed the
-    /// view tree but before it is drawn. Only changed arrows need a rebuild:
-    /// the arrows are all that draws the history, so a note that leaves them
-    /// as they were is kept without writing the window's pages.
-    pub(crate) fn observe_history(&mut self, tx: &mut Tx) {
-        let here = self.place_of(tx.window_key());
-        let window = self.windows.get_mut(tx.window_key());
-        let arrows = |history: &alfonso_core::history::History| {
-            (history.can_go_back(), history.can_go_forward())
-        };
-        let was = arrows(&window.pages.history);
-        if window.history_observed.0.as_ref() != Some(&here) {
-            *window.history_observed = (Some(here.clone()), !window.history_observed.1);
-            Shown::apply(&mut window.pages, |pages| {
-                pages.history.note(here);
-                arrows(&pages.history) != was
-            });
-        }
-        if was == arrows(&window.pages.history) {
-            tx.live_only();
-        }
-    }
-
-    fn history_blocked(&self, which: impl Which) -> bool {
-        // A short menu under a control is a picker like the command list:
-        // a step while it is open would leave it over a view it has no
-        // control in, so history waits for it too.
-        let window = self.windows.get(which);
-        let notices = usize::from(window.notices_panel.is_open());
-        let open = notices
-            + usize::from(window.approvals_panel.is_some())
-            + usize::from(window.dialog.is_some())
-            + window.covered_dialogs.len()
-            + usize::from(window.menu.is_some())
-            + usize::from(crate::panes::analytics::runs_filters::is_open(self, which));
-        // A reading counts as one only while nothing in it is half done:
-        // closing it would drop what the person typed in one of its own
-        // forms, or undo a half-made spend of a saved usage reset (a screen
-        // reader, which can't hold, spends one with two presses of the same
-        // button, and the first press has been made), or cancel a hold on
-        // one of its buttons. Only
-        // the dialog on top takes input, so only it can hold or be readied.
-        let readied = |dialog: &crate::dialog::Dialog| {
-            matches!(dialog, crate::dialog::Dialog::UsageAccount(_))
-                && self.panes.quotas.confirmation_due.is_some()
-        };
-        let top = window.dialog.as_ref().is_some_and(|dialog| {
-            dialog.at_rest() && !readied(dialog) && !window.holds.is_holding()
-        });
-        let readings = notices
-            + usize::from(top)
-            + window
-                .covered_dialogs
-                .iter()
-                .filter(|(dialog, _)| dialog.at_rest())
-                .count();
-        history::blocked(open, readings)
-    }
-
-    /// Shows another place without repeating any action taken there.
-    pub(crate) fn go(&mut self, forward: bool, tx: &mut Tx) {
-        // A mouse's Back reaches the root of the page that hides the
-        // workspace too, and there is no step to take from it.
-        if recovery::shows(self).is_some() || self.history_blocked(tx.window_key()) {
-            return;
-        }
-        if self.quick_history(tx.window_key()) {
-            if !forward && !crate::rail::panel::holds_keys(self, tx.window_key()) {
-                self.quick_back(tx);
-            }
-            return;
-        }
-        // The row Settings is at is kept with the place it leaves.
-        let here = self.place_of(tx.window_key());
-        let window = self.windows.get_mut(tx.window_key());
-        window.pages.history.note(here.clone());
-        let from = here.dialogs.clone();
-        let to = if forward {
-            window.pages.history.forward(here)
-        } else {
-            window.pages.history.back(here)
-        };
-        let Some(to) = to else { return };
-        self.windows.get_mut(tx.window_key()).work_search.leave();
-        tx.instant();
-        self.restore_readings(&from, &to.dialogs, tx);
-        self.press_leaving_view(&to.view, tx);
-        self.show_view_in(tx.window_key(), views::place_key(&to.view));
-        let view_key = self.view_of(tx.window_key()).id.clone();
-        // The step puts back the Alfonsos this window showed there.
-        for (group, agent) in &to.groups {
-            self.pick_agent(tx.window_key(), *group, agent);
-        }
-        // And the tab each pane showed; a pane closed since has left the
-        // history.
-        for tab in &to.tabs {
-            self.show_tab(tx.window_key(), tab.pane, tab.shown);
-        }
-        let groups = self.view_of(tx.window_key()).root.group_subjects();
-        let focused = groups.iter().find(|(_, agent)| *agent == to.focus);
-        let (group, focus) = (
-            focused.map(|(group, _)| *group),
-            focused
-                .or_else(|| groups.first())
-                .map_or(to.focus.clone(), |(_, agent)| (*agent).to_owned()),
-        );
-        let window = self.windows.get_mut(tx.window_key());
-        if let Some(group) = group {
-            window.pages.last_group.insert(view_key, group);
-        }
-        *window.focus = focus;
-        // A surviving ask keeps its own field in focus; a new one takes the
-        // keyboard through the modal. The view behind neither takes it away.
-        let free = self.windows.get(tx.window_key()).dialog.is_none();
-        if free {
-            if self.windows.get(tx.window_key()).notices_panel.is_open() {
-                crate::ui::focus(tx, crate::notices_panel::SURFACE);
-            } else if let Some(Reading::Words {
-                card: Some(card), ..
-            }) = from.last()
-            {
-                crate::ui::focus(tx, card);
-            } else {
-                tx.blur();
-            }
-        }
-        // Settings shows the page, scope, search and row it showed there;
-        // the row takes the keyboard when nothing over the view holds it.
-        if let Some(settings) = &to.settings {
-            let focus = free && !self.windows.get(tx.window_key()).notices_panel.is_open();
-            crate::panes::settings::places::arrive(self, settings, focus, tx);
-        }
-        crate::panes::analytics::runs_entry::arrive(self, to.analytics.as_ref(), tx);
-        crate::dialog::run_detail::history::arrived(self, &from, &to.dialogs, tx);
-        let place = self.place_of(tx.window_key());
-        self.windows
-            .get_mut(tx.window_key())
-            .pages
-            .history
-            .arrived(place);
-    }
-
-    fn restore_readings(&mut self, from: &[Reading], to: &[Reading], tx: &mut Tx) {
-        let plan = history::restore(from, to);
-        for reading in plan.close.iter().rev() {
-            match reading {
-                Reading::Notices => crate::notices_panel::toggle(self, tx),
-                Reading::Ask { .. }
-                | Reading::Run { .. }
-                | Reading::Work(_)
-                | Reading::Call { .. }
-                | Reading::Conversation(_)
-                | Reading::Words { .. }
-                | Reading::Room(_)
-                | Reading::Document(_)
-                | Reading::Listed(_)
-                | Reading::Details { .. }
-                | Reading::ContextPart(_)
-                | Reading::Step(_)
-                | Reading::MagicNote { .. }
-                | Reading::UsageAccount { .. }
-                | Reading::PlanChange { .. }
-                | Reading::RunDetail(_)
-                | Reading::RunTranscript(_) => self.close_dialog(tx.window_key()),
-            }
-        }
-        if let Some((_, reading)) = plan.reading {
-            crate::panes::ask_dialog::set_reading(self, reading, Some(tx));
-        }
-        for reading in plan.open {
-            let opened = match reading {
-                Reading::Notices => {
-                    crate::notices_panel::toggle(self, tx);
-                    self.windows.get(tx.window_key()).notices_panel.is_open()
-                }
-                Reading::Ask { id, reading } => {
-                    let opened = if matches!(
-                        &*self.windows.get(tx.window_key()).dialog,
-                        Some(crate::dialog::Dialog::Call(_))
-                    ) {
-                        crate::panes::ask_dialog::open_from_view_over(self, id, tx)
-                    } else {
-                        crate::panes::ask_dialog::open(
-                            self,
-                            crate::dialog::one_holder::By::Press(tx),
-                            id,
-                        )
-                    };
-                    if opened {
-                        crate::ui::focus(tx, crate::dialog::SURFACE);
-                        if reading.is_some() {
-                            crate::panes::ask_dialog::set_reading(self, *reading, Some(tx));
-                        }
-                    }
-                    opened
-                }
-                Reading::Run { run, agent, title } => {
-                    crate::panes::run_chart::open(self, run, agent, title, tx);
-                    true
-                }
-                Reading::Work(reading) => {
-                    let over = matches!(
-                        &*self.windows.get(tx.window_key()).dialog,
-                        Some(crate::dialog::Dialog::Call(_))
-                    );
-                    crate::dialog::work::reopen(self, reading, over, tx)
-                }
-                Reading::Call { chat, id } => crate::dialog::call::reopen(self, chat, id, tx),
-                Reading::Conversation(opening) => {
-                    crate::dialog::conversation::reopen(self, opening, tx);
-                    true
-                }
-                Reading::Words { page, card } => {
-                    crate::dialog::words::open(self, page.clone(), card.clone(), tx);
-                    true
-                }
-                Reading::Room(open) => {
-                    crate::dialog::room::reopen(self, open, tx);
-                    true
-                }
-                Reading::Document(document) => {
-                    crate::panes::document::open(self, document.clone(), Some(tx));
-                    true
-                }
-                Reading::Listed(reading) => {
-                    crate::panes::document::listed::reopen(self, reading, tx)
-                }
-                Reading::Details { agent } => crate::dialog::details::reopen(self, agent, tx),
-                Reading::ContextPart(reading) => {
-                    crate::dialog::context_part::reopen(self, reading, tx);
-                    true
-                }
-                Reading::Step(reading) => crate::dialog::step::reopen(self, reading, tx),
-                Reading::MagicNote { pane, home, note } => {
-                    crate::magic_context::notes::dialog::reopen(self, *pane, home, *note, tx)
-                }
-                Reading::UsageAccount { pane, account } => {
-                    crate::dialog::usage_account::open(self, *pane, account, tx);
-                    matches!(
-                        &*self.windows.get(tx.window_key()).dialog,
-                        Some(crate::dialog::Dialog::UsageAccount(opened)) if opened.id == *account
-                    )
-                }
-                Reading::PlanChange { agent } => {
-                    crate::dialog::plan_change::reopen(self, agent, tx)
-                }
-                Reading::RunDetail(reading) => {
-                    crate::dialog::run_detail::history::reopen(self, reading, tx)
-                }
-                Reading::RunTranscript(reading) => {
-                    crate::dialog::run_transcript::reopen(self, reading, tx)
-                }
-            };
-            if !opened {
-                break;
-            }
-        }
-    }
-
     /// Whether the window draws the sample fleet.
     pub fn sample(&self) -> bool {
         self.fleet_model().source == Source::Sample
@@ -4707,71 +3816,11 @@ impl Default for App {
     }
 }
 
-/// The replies the display stream holds that the chat's messages don't hold
-/// whole yet, each with what shows at its places by the data layer's rule
-/// for when a stored part takes a live block's place ([`Live::pieces`]).
-/// Unstored replies are dropped when the turn ends. A stored part still
-/// waits behind live words not yet shown, so it never jumps ahead of them.
-///
-/// [`Live::pieces`]: alfonso_core::wire::transcript::Live::pieces
-fn writing_of<'a>(
-    transcript: &'a Transcript,
-    history: &chat::live::History,
-    reveal: Option<&crate::reveal::Reveal>,
-    live_copy: Option<&'a alfonso_core::wire::transcript::Message>,
-    live: bool,
-    at: Instant,
-) -> Vec<chat::live::Writing<'a>> {
-    let calls_run = transcript.calls_run();
-    transcript
-        .finished
-        .iter()
-        .map(|reply| (reply, history.stored_copy(reply, &transcript.messages)))
-        .chain(transcript.live.iter().map(|reply| (reply, live_copy)))
-        .map(|(reply, stored)| chat::live::Writing::new(reply, stored, reveal, calls_run))
-        .filter(|one| match one.in_place_of {
-            Some(_) => !one.pieces.landed,
-            None => !one.reply.unmatched(&[], live, at),
-        })
-        .collect()
-}
-
-/// A completed reply without a saved copy expires after a short grace
-/// period, but only outside a turn. A saved copy needs no timer here:
-/// the text animation already wakes the window when the words finish.
-fn writing_due(writing: &[chat::live::Writing<'_>], live: bool, at: Instant) -> Option<Duration> {
-    writing
-        .iter()
-        .filter_map(|one| one.deadline(live))
-        .filter(|deadline| *deadline > at)
-        .map(|deadline| deadline - at)
-        .min()
-}
-
-/// A mark of what the replies being written show, which changes whenever
-/// a place of one changes from live to stored or shows more.
-fn writing_shape(writing: &[chat::live::Writing<'_>]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    writing.len().hash(&mut hasher);
-    for one in writing {
-        one.shape(&mut hasher);
-    }
-    hasher.finish()
-}
-
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
-
-#[cfg(test)]
-#[path = "chat_tail_tests.rs"]
-mod chat_tail_tests;
-
-#[cfg(test)]
-#[path = "chat_order_tests.rs"]
-mod chat_order_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4899,80 +3948,26 @@ mod tests {
         assert_eq!(rt.state.model.now, start);
     }
 
+    /// A step log and a context map say in each poll which chat they read, and
+    /// no other read of the chat is made for them.
     #[test]
-    fn a_step_log_follows_its_home_without_chat_only_reads() {
-        let mut rt = window();
-        let app = &mut rt.state;
-        let agent = crate::rail::order(&app.model, None)[0].id.clone();
-        let key = ("pi".to_string(), "home".to_string());
-        let home = serde_json::from_value(serde_json::json!({
-            "agentId": agent, "activity": "idle",
-            "residence": {"harness": key.0, "session": key.1, "state": "active"},
-        }))
-        .unwrap();
-        app.data.residences.rows.insert(agent.clone(), home);
-        let due = |s: &App| {
-            let chats = s
-                .shown_chats(crate::state::FIRST)
-                .into_iter()
-                .map(|(_, key)| key)
-                .collect();
-            (
-                wanted_chats(&chats, &s.shown_home_chats(crate::state::FIRST)),
-                chats,
-            )
-        };
-
-        app.show_pane_alone(agent.clone(), Component::StepLog);
-        let (followed, beside) = due(app);
-        assert_eq!(followed, HashSet::from([key.clone()]));
-        assert!(
-            !beside.contains(&key),
-            "no call notices or ask cards are drawn"
-        );
-
-        app.show_alone(agent.clone());
-        let (followed, beside) = due(app);
-        assert_eq!(followed, HashSet::from([key.clone()]));
-        assert!(
-            beside.contains(&key),
-            "a chat needs its call notices and ask cards"
-        );
-
-        app.show_pane_alone(agent, Component::Board);
-        let (followed, beside) = due(app);
-        assert!(followed.is_empty());
-        assert!(beside.is_empty());
-    }
-
-    #[test]
-    fn a_context_map_follows_its_home_without_chat_only_reads() {
-        let mut rt = window();
-        crate::live_context_map_scene(&mut rt.state);
-        let app = &mut rt.state;
-        let agent = crate::rail::order(&app.model, None)[0].id.clone();
-        let key = app.data.chat_of(&agent).unwrap();
-        let demand = |s: &App| {
-            let chats = s
-                .shown_chats(crate::state::FIRST)
-                .into_iter()
-                .map(|(_, key)| key)
-                .collect();
-            (
-                wanted_chats(&chats, &s.shown_home_chats(crate::state::FIRST)),
-                chats,
-            )
-        };
-        let (followed, beside) = demand(app);
-        assert_eq!(followed, HashSet::from([key]));
-        assert!(
-            beside.is_empty(),
-            "no ask or call-notice reads for a map alone"
-        );
-
-        app.show_pane_alone(agent, Component::Board);
-        let (followed, beside) = demand(app);
-        assert!(followed.is_empty(), "the hidden map no longer holds a chat");
-        assert!(beside.is_empty());
+    fn a_step_log_and_a_context_map_read_their_home_and_nothing_beside_it() {
+        for component in [Component::StepLog, Component::ContextMap] {
+            let mut rt = window();
+            crate::live_context_map_scene(&mut rt.state);
+            let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
+            let key = rt.state.data.chat_of(&agent).unwrap();
+            let show = |rt: &mut rune::Runtime<App>, component| {
+                rt.update(|s, _| s.show_pane_alone(agent.clone(), component));
+                crate::screen_tests::settle(rt, 2);
+                let said = rt.state.chat_screens.said.iter();
+                let said: Vec<Key> = said.map(|(_, chat, _)| chat.clone()).collect();
+                (said, rt.state.shown_chats(crate::state::FIRST).len())
+            };
+            assert_eq!(show(&mut rt, component), (vec![key.clone()], 0));
+            assert!(rt.state.data.messages(&key, None).is_some());
+            assert_eq!(show(&mut rt, Component::Board), (Vec::new(), 0));
+            assert!(rt.state.data.messages(&key, None).is_none(), "let go");
+        }
     }
 }

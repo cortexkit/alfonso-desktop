@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use alfonso_core::{
     history::Document,
-    wire::{Op, media, transcript},
+    wire::{Op, media},
 };
 
 use super::*;
@@ -17,10 +17,10 @@ use crate::{
 
 /// Each item's place in the chat: the message that sends it, then its place
 /// among that message's items.
-const H264: &str = "say-media-m2:0:media-0";
-const AV1: &str = "say-media-m2:0:media-1";
-const WEBM: &str = "say-media-m4:0:media-0";
-const PDF: &str = "say-media-m4:0:media-1";
+const H264: &str = "say-media-m2#ccall_clips:say:media-0";
+const AV1: &str = "say-media-m2#ccall_clips:say:media-1";
+const WEBM: &str = "say-media-m4#ccall_more:say:media-0";
+const PDF: &str = "say-media-m4#ccall_more:say:media-1";
 const PLAY: &str = "message-video-play";
 const LENGTH: &str = "message-video-length";
 const SIZE: (u32, u32) = (1000, 800);
@@ -47,11 +47,11 @@ fn reads(rt: &Runtime<App>) -> Vec<serde_json::Value> {
 
 /// Shows `page` as the recorded chat and waits until `tile` is drawn and
 /// `asked` reads of stills went out.
-fn showing(page: transcript::Page, tile: &str, asked: usize) -> Runtime<App> {
+fn showing(page: serde_json::Value, tile: &str, asked: usize) -> Runtime<App> {
     let mut rt = window_of((SIZE.0 as f32, SIZE.1 as f32));
     rt.update(|s, _| {
         s.computer_calls = Some(Default::default());
-        say_video::show(s, page).expect("the sample shows a chat");
+        say_video::show(s, &page).expect("the sample shows a chat");
     });
     wait(&mut rt, "the chat with its stills asked for", |rt| {
         rect_of(rt, tile).is_some() && reads(rt).len() >= asked
@@ -191,14 +191,11 @@ fn an_av1_say_video_keeps_its_tile_with_no_still() {
 #[test]
 fn a_say_video_occipital_says_its_message_does_not_send_is_a_file_and_logged() {
     let mut page = say_video::page();
-    let clip = page.messages[1].parts[0].clone();
-    page.messages.retain(|message| message.message_id != "m2");
-    let (transcript::Part::Message(sent), transcript::Part::Message(claimed)) =
-        (&clip, &mut page.messages[2].parts[0])
-    else {
-        panic!("the samples' say messages moved");
-    };
-    claimed.media[0] = sent.media[0].clone();
+    let clip = page["messages"][1]["parts"][0]["media"][0].clone();
+    assert!(clip.is_object(), "the samples' say messages moved");
+    let messages = page["messages"].as_array_mut().unwrap();
+    messages.retain(|message| message["messageId"] != "m2");
+    messages[2]["parts"][0]["media"][0] = clip;
     let mut rt = showing(page, WEBM, 1);
     assert_eq!(reads(&rt), [Still::OtherMessage.request()]);
     tile(&rt, WEBM, "clip.mp4");

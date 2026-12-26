@@ -29,7 +29,7 @@ fn request(op: super::super::Op, ids: &[&str]) -> ApprovalRequest {
 }
 
 #[test]
-fn the_vaults_replies_to_paired_hour_flow_and_manifest_requests_read() {
+fn the_vaults_replies_to_paired_hour_and_flow_requests_read() {
     let sample = sample();
     let granted = |id: &str| ApprovalResult {
         request_id: id.into(),
@@ -55,18 +55,5 @@ fn the_vaults_replies_to_paired_hour_flow_and_manifest_requests_read() {
             granted("01HF7YAT000000000000000001"),
             granted("01HF7YAT000000000000000002"),
         ]))
-    );
-    assert_eq!(
-        request(
-            super::super::Op::VaultManifestApprove,
-            &["01HF7YAT000000000000000001"]
-        )
-        .reply(&body(&sample, "app_manifest_approval")),
-        Ok(ApprovalReply::Manifest {
-            proposal_id: "01HF7YAT000000000000000001".into(),
-            manifest_sha256: "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3"
-                .into(),
-            version: 29,
-        })
     );
 }

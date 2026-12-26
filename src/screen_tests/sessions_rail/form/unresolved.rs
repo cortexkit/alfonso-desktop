@@ -41,10 +41,17 @@ fn on_page(desk: &Desk, at: &str) {
 /// Opens a new form and goes Back from it: to a form left behind, or else to
 /// the page.
 fn new_and_back(desk: &mut Desk) -> Option<OpenDraftId> {
+    another_and_back(desk, "")
+}
+
+/// Presses New, which shows another form than `desk`'s, saying `words`, and
+/// goes Back from it.
+#[track_caller]
+fn another_and_back(desk: &mut Desk, words: &str) -> Option<OpenDraftId> {
     let new = open(&mut desk.rig);
     assert_ne!(new, desk.id, "a form used twice");
     let form = forms::form(&desk.rig.rt.state, new).expect("a new form");
-    assert_eq!(form.words().text, "", "words copied into a new form");
+    assert_eq!(form.words().text, words, "words copied into a new form");
     press(&mut desk.rig.rt, Key::Escape);
     desk.rig.settle();
     shown(&desk.rig)
@@ -213,7 +220,10 @@ fn an_unanswered_form_is_kept_as_it_is_until_its_own_check_settles_it() {
     desk.rig.rt.update(crate::rail::quick_area::back);
     settle(&mut desk.rig.rt, 2);
     on_page(&desk, "Back from the row's chat");
-    assert_eq!(new_and_back(&mut desk), Some(desk.id));
+    // New shows the other message, which was never sent. Back from there
+    // shows the one that got no answer.
+    let other = "Other words";
+    assert_eq!(another_and_back(&mut desk, other), Some(desk.id));
     waits(&desk, "with its session listed");
 
     // Its own check settles it.
@@ -226,7 +236,8 @@ fn an_unanswered_form_is_kept_as_it_is_until_its_own_check_settles_it() {
     desk.rig.rt.update(crate::rail::quick_area::back);
     settle(&mut desk.rig.rt, 2);
     on_page(&desk, "Back from its chat");
-    assert_eq!(new_and_back(&mut desk), None, "Back to the settled form");
+    let after = another_and_back(&mut desk, other);
+    assert_eq!(after, None, "Back to the settled form");
 
     assert_eq!(copied(&clipboard), "Hello");
     assert!(desk.sent().is_empty(), "sent again");
@@ -503,11 +514,12 @@ pub(super) fn second_window(rig: &mut Rig) -> String {
 }
 
 /// Words the person wrote over a message that did make its session were
-/// never sent, so they are a draft like any other: kept, and not on a later
-/// form's Back steps. They may be written before the answer comes, or after
-/// another window's frame took it and before this window's next one.
+/// never sent, so they are a draft like any other: New opens them again, and
+/// Back from them leaves the area. Before New did that, they were kept where
+/// nothing led back to them. They may be written before the answer comes, or
+/// after another window's frame took it and before this window's next one.
 #[test]
-fn newer_words_over_a_message_that_went_are_a_draft_and_not_come_back_to() {
+fn newer_words_over_a_message_that_went_are_a_draft_that_new_opens() {
     for after in [false, true] {
         let case = format!("written after the answer {after}");
         let mut desk = written();
@@ -549,8 +561,9 @@ fn newer_words_over_a_message_that_went_are_a_draft_and_not_come_back_to() {
         assert_eq!(chat_shown(&desk.rig), None, "{case}: a chat over them");
         assert_eq!(desk.box_words(), "Hello again", "{case}");
         back_to_page(&mut desk);
-        assert_eq!(new_and_back(&mut desk), None, "{case}");
-        assert_eq!(desk.box_words(), "Hello again", "{case}: kept all the same");
+        assert_eq!(open(&mut desk.rig), id, "{case}");
+        assert_eq!(desk.box_words(), "Hello again", "{case}: as it was left");
+        back_to_page(&mut desk);
         assert_eq!(desk.sent().len(), 1, "{case}");
     }
 }

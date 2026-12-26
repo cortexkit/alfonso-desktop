@@ -3,6 +3,7 @@
 use crate::clock::Zone;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
+use alfonso_chat::list::messages::Messages;
 use cortexkit_usage_steps::feed_host_for_harness;
 use serde_json::Value;
 
@@ -10,10 +11,9 @@ pub use alfonso_chat::files::chat_file_name;
 
 use crate::model::{clock_seconds, number, tokens, written_at_seconds};
 use crate::step_speed;
-use crate::wire::artifacts;
 use crate::wire::steps::{Count, Fared, Health, Step, approx_short, approx_words};
 use crate::wire::transcript::{
-    ExactMessage, Key, Message, Part, Readable, Role, State, StepReply, Transcript, step_reply,
+    ExactMessage, Key, Message, Part, Readable, Role, StepReply, step_reply,
 };
 
 const PREVIEW_LINES: usize = 12;
@@ -47,56 +47,111 @@ impl ExactRead {
     }
 }
 
+/// How many bytes of whole messages are kept, by their size on the wire. A
+/// message can have the whole output of its calls.
+const WHOLE_BYTES: usize = 32 * 1024 * 1024;
+
+/// So many of the newest reads stay whatever their size. Steps that are open at
+/// the same time would otherwise push each other out and be read without end.
+const WHOLE_LEAST: usize = 8;
+
 /// Shared across panes, but never written to the disk chat cache.
 #[derive(Default)]
-pub struct ExactReads(HashMap<(Key, String), ExactRead>);
+pub struct ExactReads {
+    by: HashMap<(Key, String), Kept>,
+    /// The number of the last read that was set.
+    last: u64,
+}
+
+struct Kept {
+    read: ExactRead,
+    bytes: usize,
+    /// Reads set later have higher numbers.
+    number: u64,
+}
 
 impl ExactReads {
     /// The read of message `id` of `key`'s chat on its own, with every part
     /// complete rather than shortened as a page serves it, when one was made.
     pub fn of(&self, key: &Key, id: &str) -> Option<&ExactRead> {
-        self.0.get(&(key.clone(), id.to_string()))
+        let kept = self.by.get(&(key.clone(), id.to_string()))?;
+        Some(&kept.read)
     }
 
-    /// Whether an opened step needs a full read, and what to ask for. A
-    /// message with a call but no ordinal can't be read by the exact reader.
+    /// Whether an opened step needs a full read, and what to ask for. A step
+    /// that is still being written has no number yet, and is asked for by it
+    /// once it is stored.
     pub fn request(
         &self,
         key: &Key,
         message: &Message,
         readable: Option<Readable>,
-    ) -> Option<Result<ExactRequest, String>> {
+    ) -> Option<ExactRequest> {
         if !has_tools(message)
             || readable != Some(Readable::Ready)
             || !wants_read(self.of(key, &message.message_id))
         {
             return None;
         }
-        Some(match message.ordinal {
-            Some(ordinal) => Ok(ExactRequest {
-                key: key.clone(),
-                ordinal,
-                message_id: message.message_id.clone(),
-            }),
-            None => Err("This message has no number for a full call read.".into()),
+        Some(ExactRequest {
+            key: key.clone(),
+            ordinal: message.ordinal?,
+            message_id: message.message_id.clone(),
         })
     }
 
     pub fn set(&mut self, key: Key, id: String, read: ExactRead) {
-        self.0.insert((key, id), read);
+        self.put((key, id), read, 0);
+    }
+
+    /// The answer to a read of message `id`, with how many bytes it has. When
+    /// all of them together take too much, the ones read longest ago go.
+    pub fn land(&mut self, key: Key, id: String, answer: Result<(ExactMessage, usize), String>) {
+        let bytes = answer.as_ref().map_or(0, |(_, bytes)| *bytes);
+        let answer = answer.map(|(message, _)| message);
+        self.put((key, id), ExactRead::answered(answer), bytes);
+        let mut all: Vec<(u64, usize)> = self
+            .by
+            .values()
+            .map(|kept| (kept.number, kept.bytes))
+            .collect();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        let mut taken = 0;
+        let too_many = all.into_iter().enumerate().find(|(at, (_, bytes))| {
+            taken += bytes;
+            *at >= WHOLE_LEAST && taken > WHOLE_BYTES
+        });
+        if let Some((_, (newest_gone, _))) = too_many {
+            let stays =
+                |kept: &Kept| kept.number > newest_gone || matches!(kept.read, ExactRead::Reading);
+            self.by.retain(|_, kept| stays(kept));
+        }
+    }
+
+    fn put(&mut self, of: (Key, String), read: ExactRead, bytes: usize) {
+        self.last += 1;
+        let number = self.last;
+        let kept = Kept {
+            read,
+            bytes,
+            number,
+        };
+        self.by.insert(of, kept);
     }
 
     pub fn forget(&mut self, key: &Key) {
-        self.0.retain(|(held, _), _| held != key);
+        self.by.retain(|(held, _), _| held != key);
     }
 
-    pub fn retain_messages(&mut self, key: &Key, kept: &std::collections::HashSet<&str>) {
-        self.0
-            .retain(|(held, id), _| held != key || kept.contains(id.as_str()));
+    /// The reads of `key`'s messages under way were stopped, and are asked
+    /// for again. Those that answered stay.
+    pub fn drop_unanswered(&mut self, key: &Key) {
+        self.by
+            .retain(|(held, _), kept| held != key || !matches!(kept.read, ExactRead::Reading));
     }
 
     pub fn holds(&self, key: &Key) -> bool {
-        self.0.keys().any(|(held, _)| held == key)
+        self.by.keys().any(|(held, _)| held == key)
     }
 }
 
@@ -108,7 +163,8 @@ fn has_tools(message: &Message) -> bool {
 }
 
 /// Whether opening a row should read its message whole, given what is held
-/// for it. A whole call is kept for the app run. A failed read, or a call
+/// for it. A whole call is kept while there is room for it and the app holds the
+/// chat. A failed read, or a call
 /// whose result the runner hadn't recorded yet, is read again the next time
 /// its row opens, so a call that was still running shows its result once
 /// done. A read already under way isn't sent twice.
@@ -134,13 +190,16 @@ pub fn steps_of(messages: &[Message]) -> impl Iterator<Item = (usize, &Message)>
 pub const NO_SESSION: &str = "This work has no session to read.";
 pub const READING_CHAT: &str = "Reading the chat…";
 
-/// Once there are rows, the log shows them even if a later read failed.
-pub fn empty_line(has_steps: bool, chat: &Transcript) -> Option<String> {
-    (!has_steps).then(|| match &chat.state {
-        State::Failed(reason) => reason.clone(),
-        State::Unlocking(cause) if chat.messages.is_empty() => cause.words().into(),
-        State::Idle | State::Loading => READING_CHAT.into(),
-        _ => "No messages in this chat.".into(),
+/// What stands in a dialog for a step that its chat doesn't have any more.
+pub const STEP_GONE: &str = "This step isn\u{2019}t available.";
+
+/// The words in the place of a log without steps. `why` says why the chat
+/// can't be read, when it can't, and `read` whether its end was read. A log
+/// that has steps shows them, also when a later read failed.
+pub fn empty_line(why: Option<String>, read: bool) -> String {
+    why.unwrap_or_else(|| match read {
+        true => "No messages in this chat.".into(),
+        false => READING_CHAT.into(),
     })
 }
 
@@ -457,7 +516,7 @@ pub fn output(raw: &str, expanded: bool, size: Option<u64>) -> Output {
     let more = (lines > PREVIEW_LINES && !expanded).then(|| {
         format!(
             "Show all {lines} lines · {}",
-            crate::wire::artifacts::size(size.unwrap_or(raw.len() as u64))
+            crate::sizes::size(size.unwrap_or(raw.len() as u64))
         )
     });
     let text = if more.is_some() {
@@ -731,12 +790,21 @@ pub enum PartCard {
         title: &'static str,
         text: String,
     },
-    Call(Call),
+    Call(Box<Call>),
 }
 
 pub struct Call {
     pub tool: String,
-    pub duration_size: String,
+    /// The id the model gave the call.
+    call_id: Option<Box<str>>,
+    /// How long it took, or a dash.
+    pub took: String,
+    pub size: String,
+    /// When it began, in Unix milliseconds, while it runs ([`follow_calls`]).
+    pub running_since: Option<i64>,
+    /// What the command in the background is called that it is about
+    /// ([`follow_calls`]).
+    pub about: Option<String>,
     pub input_label: &'static str,
     pub arguments_note: Option<&'static str>,
     pub input: Result<(String, bool), &'static str>,
@@ -746,6 +814,64 @@ pub struct Call {
     pub output_unloaded: Option<(&'static str, &'static str)>,
     pub failed: bool,
     pub files: Vec<ShownFile>,
+}
+
+/// How long a call took: to the hundredth below a minute, and above it in the
+/// words that count while it runs.
+fn took_words(ms: u64) -> String {
+    if ms < 60_000 {
+        return format!("{:.2} s", ms as f64 / 1000.);
+    }
+    alfonso_chat::rows::fold::lasted(i64::try_from(ms).unwrap_or(i64::MAX))
+}
+
+impl Call {
+    /// How long it took and how much came back.
+    pub fn figures(&self) -> String {
+        format!("{} · {}", self.took, self.size)
+    }
+}
+
+/// Says on the cards of step `id` which of its calls still run, and which
+/// commands they are about, as the chat's list has them in `messages`. The
+/// step itself, which can be a copy read earlier, knows neither.
+pub fn follow_calls(opened: &mut OpenedStep, messages: &Messages, id: &str) {
+    let OpenedStep::Message(step) = opened else {
+        return;
+    };
+    let cards = step.parts.iter_mut();
+    let mut cards: Vec<&mut Call> = cards
+        .filter_map(|part| match &mut part.card {
+            PartCard::Call(call) => Some(&mut **call),
+            _ => None,
+        })
+        .collect();
+    if cards.is_empty() {
+        return;
+    }
+    for call in messages
+        .calls()
+        .filter(|call| call.message.message_id == id)
+    {
+        let Part::Tool {
+            tool,
+            call_id: Some(call_id),
+            arguments,
+            started_at_ms,
+            ..
+        } = call.part
+        else {
+            continue;
+        };
+        let mut same = cards.iter_mut();
+        let Some(card) = same.find(|card| card.call_id.as_ref() == Some(call_id)) else {
+            continue;
+        };
+        let began = started_at_ms.and_then(|at| i64::try_from(at).ok());
+        card.running_since = began.filter(|_| call.runs);
+        let about = messages.command_of(tool, arguments.as_deref().unwrap_or_default());
+        card.about = about.map(str::to_owned);
+    }
 }
 
 fn exact_status(read: Option<&ExactRead>) -> Option<(String, Option<String>)> {
@@ -848,18 +974,24 @@ const OUTPUT: &str = "Output";
 pub const OUTPUT_NOT_LOADED: &str = "The output isn\u{2019}t loaded here.";
 pub const COUNTS_NOT_LOADED: &str = "Token counts aren\u{2019}t loaded here.";
 
-/// [`details`] of a step shown from the copy the chat holds and nothing
-/// else: neither its token counts nor its whole calls were asked for. What
-/// the copy leaves out is said to be not loaded, since it may well exist.
+/// [`details`] of a step of a quick session. The app reads no token counts for
+/// one, so they are said to be not loaded, as they may well exist. `exact` is the
+/// read of the message on its own, once it was asked for. Until then the same is
+/// said of each output that the chat's copy leaves out.
 pub fn held_details(
     page: &Message,
     line: &Line,
+    exact: Option<&ExactRead>,
     expanded: impl Fn(usize) -> bool,
 ) -> Option<OpenedStep> {
-    let mut opened = details(page, line, None, None, expanded)?;
+    let mut opened = details(page, line, None, exact, expanded)?;
     if let OpenedStep::Message(message) = &mut opened {
         if let Some(DetailCounts::Missing(words)) = &mut message.counts {
             *words = COUNTS_NOT_LOADED;
+        }
+        // While it is read, and once it was, the read says how it stands.
+        if exact.is_some() {
+            return Some(opened);
         }
         for shown in &mut message.parts {
             if let PartCard::Call(call) = &mut shown.card
@@ -904,6 +1036,7 @@ fn shown_part(part: &Part, expanded: bool) -> Option<PartCard> {
     Some(match part {
         Part::Tool {
             tool,
+            call_id,
             arguments,
             content,
             media,
@@ -915,14 +1048,18 @@ fn shown_part(part: &Part, expanded: bool) -> Option<PartCard> {
             status,
             ..
         } => {
-            let duration = started_at_ms
+            let took = started_at_ms
                 .zip(*finished_at_ms)
                 .and_then(|(start, end)| end.checked_sub(start))
-                .map_or_else(|| "—".into(), |ms| format!("{:.2} s", ms as f64 / 1000.));
-            let size = output_bytes.map_or_else(|| "—".into(), artifacts::size);
-            PartCard::Call(Call {
+                .map_or_else(|| "—".into(), took_words);
+            let size = output_bytes.map_or_else(|| "—".into(), crate::sizes::size);
+            PartCard::Call(Box::new(Call {
                 tool: tool.clone(),
-                duration_size: format!("{duration} · {size}"),
+                call_id: call_id.clone(),
+                took,
+                size,
+                running_since: None,
+                about: None,
                 input_label: "Input",
                 arguments_note: arguments_truncated.then_some("Arguments were cut short"),
                 input: arguments
@@ -946,7 +1083,7 @@ fn shown_part(part: &Part, expanded: bool) -> Option<PartCard> {
                         height: file.height,
                     })
                     .collect(),
-            })
+            }))
         }
         Part::File { .. } => return None,
         Part::Reasoning { text: raw, .. } if raw.trim().is_empty() => {
@@ -1120,7 +1257,7 @@ mod tests {
             ]),
         );
         let line = line(std::slice::from_ref(&page), 0, false, None, Zone::Utc).unwrap();
-        let Some(OpenedStep::Message(held)) = held_details(&page, &line, |_| false) else {
+        let Some(OpenedStep::Message(held)) = held_details(&page, &line, None, |_| false) else {
             panic!()
         };
         let marks: Vec<_> = held
@@ -1137,6 +1274,16 @@ mod tests {
         assert!(
             matches!(held.counts, Some(DetailCounts::Missing(words)) if words == COUNTS_NOT_LOADED)
         );
+        // Once the calls are asked for, the read says how it stands.
+        let asked = held_details(&page, &line, Some(&ExactRead::Reading), |_| false);
+        let Some(OpenedStep::Message(asked)) = asked else {
+            panic!()
+        };
+        assert!(asked.status.is_some());
+        assert!(asked.parts.iter().all(|shown| match &shown.card {
+            PartCard::Call(call) => call.output_unloaded.is_none(),
+            _ => panic!(),
+        }));
         // The ordinary dialog asks for both, and marks neither.
         let Some(OpenedStep::Message(asked)) = details(&page, &line, None, None, |_| false) else {
             panic!()
@@ -1149,7 +1296,7 @@ mod tests {
         // What the person wrote has no counts to load.
         let written = message("user", json!([{"type": "text", "text": "Go on."}]));
         let line = super::line(std::slice::from_ref(&written), 0, false, None, Zone::Utc).unwrap();
-        let Some(OpenedStep::Message(held)) = held_details(&written, &line, |_| false) else {
+        let Some(OpenedStep::Message(held)) = held_details(&written, &line, None, |_| false) else {
             panic!()
         };
         assert!(held.counts.is_none());
@@ -1285,13 +1432,12 @@ mod tests {
         ))
         .unwrap();
         let served = serde_json::to_vec(&json!({ "result": recorded })).unwrap();
-        let page = crate::wire::transcript::page(&served).unwrap();
+        let page = crate::wire::transcript::page_messages(&served);
         let at = page
-            .messages
             .iter()
             .position(|m| m.message_id == "failed-assistant-4")
             .unwrap();
-        let newest = [page.messages[at].clone()];
+        let newest = [page[at].clone()];
         assert_eq!(
             step_reply(&newest, 0, true),
             Some(StepReply::Failed(
@@ -1374,12 +1520,11 @@ mod tests {
         assert_eq!(summary(&reply).text, "The tests now pass.");
         // A recorded page of messages sent to a Claude Code agent while it
         // worked: the host's sentences sit before and after the person's words.
-        let framed = crate::wire::transcript::page(include_bytes!(
+        let framed = crate::wire::transcript::page_messages(include_bytes!(
             "../../../fixtures/phone-reader-host-frames-v2/01-newest-page.json"
-        ))
-        .unwrap();
+        ));
         assert_eq!(
-            summary(&framed.messages[0]),
+            summary(&framed[0]),
             Summary {
                 text: "please also check the logs".into(),
                 reasoning: false,
@@ -1387,7 +1532,7 @@ mod tests {
             }
         );
         assert_eq!(
-            summary(&framed.messages[7]),
+            summary(&framed[7]),
             Summary {
                 text: "Try the blue dial. Leave the brass latch open.".into(),
                 reasoning: false,
@@ -1523,7 +1668,7 @@ mod tests {
         let preview = output(&text, false, Some(4900));
         assert_eq!(preview.text.lines().count(), 12);
         assert_eq!(preview.text.lines().last(), Some("line 12"));
-        assert_eq!(preview.more.as_deref(), Some("Show all 30 lines · 4.9 KB"));
+        assert_eq!(preview.more.as_deref(), Some("Show all 30 lines · 5 KB"));
         let full = output(&text, true, Some(4900));
         assert_eq!(full.text.lines().count(), 30);
         assert_eq!(full.text, text);
@@ -1799,24 +1944,54 @@ mod tests {
     }
 
     #[test]
+    fn whole_messages_read_longest_ago_go_when_they_take_too_much() {
+        let key: Key = ("broca".into(), "chat".into());
+        let whole = || ExactMessage {
+            message: message("assistant", json!([{"type":"tool", "tool":"read"}])),
+            unavailable: None,
+        };
+        let mut reads = ExactReads::default();
+        reads.set(key.clone(), "out".into(), ExactRead::Reading);
+        for at in 0..WHOLE_LEAST {
+            reads.land(
+                key.clone(),
+                format!("large {at}"),
+                Ok((whole(), WHOLE_BYTES)),
+            );
+        }
+        let held = |reads: &ExactReads, id: &str| reads.of(&key, id).is_some();
+        assert!(held(&reads, "large 0"), "steps open together all stay");
+        reads.land(key.clone(), "one more".into(), Ok((whole(), 10)));
+        assert!(!held(&reads, "large 0"));
+        assert!(held(&reads, "large 1") && held(&reads, "one more"));
+        assert!(held(&reads, "out"), "it is still on its way");
+
+        // Many small ones have room beside each other.
+        let mut reads = ExactReads::default();
+        for at in 0..100 {
+            reads.land(key.clone(), format!("small {at}"), Ok((whole(), 50_000)));
+        }
+        assert!((0..100).all(|at| held(&reads, &format!("small {at}"))));
+    }
+
+    #[test]
     fn step_log_plans_a_read_only_for_a_readable_numbered_call() {
         let key = ("broca".into(), "chat".into());
         let mut page = message("assistant", json!([{"type":"tool", "tool":"read"}]));
         let mut reads = ExactReads::default();
         assert!(reads.request(&key, &page, None).is_none());
-        let request = reads
-            .request(&key, &page, Some(Readable::Ready))
-            .unwrap()
-            .unwrap();
+        let request = reads.request(&key, &page, Some(Readable::Ready)).unwrap();
         assert_eq!(request.key, key);
         assert_eq!(request.ordinal, 1);
         assert_eq!(request.message_id, page.message_id);
         reads.set(key.clone(), page.message_id.clone(), ExactRead::Reading);
         assert!(reads.request(&key, &page, Some(Readable::Ready)).is_none());
         reads.set(key.clone(), page.message_id.clone(), ExactRead::stopped());
+        assert!(reads.request(&key, &page, Some(Readable::Ready)).is_some());
         page.ordinal = None;
         assert!(
-            matches!(reads.request(&key, &page, Some(Readable::Ready)), Some(Err(reason)) if reason == "This message has no number for a full call read.")
+            reads.request(&key, &page, Some(Readable::Ready)).is_none(),
+            "a step that isn't stored yet has nothing to be asked for by"
         );
         page.parts.clear();
         assert!(reads.request(&key, &page, Some(Readable::Ready)).is_none());

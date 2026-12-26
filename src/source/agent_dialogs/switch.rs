@@ -73,6 +73,12 @@ impl Moves {
         self.followed.remove(agent);
     }
 
+    /// The watch of `agent`'s move was closed with the link it ran over. The
+    /// move stays as last told, and the next poll that wants it watches again.
+    pub(crate) fn unwatch(&mut self, agent: &str) {
+        self.watches.remove(agent);
+    }
+
     /// A move a press here started, so its ending shows even when it ends
     /// before the watch has shown it open.
     pub(crate) fn started(data: &mut Data, agent: &str, switch_id: String) {

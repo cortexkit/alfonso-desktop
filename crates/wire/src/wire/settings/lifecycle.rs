@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use subc_client_rs::{CallError, ConfigWatchEvent, SubcConsumer};
-pub use subc_control::operator_prompt::{OperatorPrompt, OperatorPromptState};
+pub use subc_control::operator_prompt::{OperatorPrompt, OperatorPromptState, RULE_OUTDATED};
 
 use crate::wire::{REOPEN_AFTER, projects::computers::is_machine_id};
 
@@ -92,6 +92,17 @@ const PROJECTS_SERVED: &str = "config.settings.projects/v1";
 /// that lists it means the command can be typed on this computer.
 pub const HUB_COMMANDS: &str = "hub-commands/v1";
 
+/// Capability a daemon's `server.describe` lists from the release whose `ck`
+/// runs `ck setup operator-prompt --stream`: setting up only this computer's
+/// check that it can ask whether it's the person. Listed on every system,
+/// though only Linux reports `setup_required`.
+pub const OPERATOR_PROMPT_SETUP: &str = "operator-prompt-setup/v1";
+
+/// The capability of a service on which Settings protection can be turned on
+/// without harm: everything that runs goes on, and starts again after a
+/// restart. Older ones could bring CortexKit to a standstill.
+pub const SETTINGS_PROTECTION: &str = "settings-protection/v1";
+
 /// The longest pause before the watch is opened again after it failed.
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
@@ -106,6 +117,12 @@ pub struct Description {
     pub machine_id: Option<String>,
     /// What this computer last said about asking for system confirmation.
     pub operator_prompt: Option<OperatorPrompt>,
+    /// Whether the service lists [`OPERATOR_PROMPT_SETUP`], saying the `ck`
+    /// installed with it can run that one part as a stream. False when
+    /// absent: a missing capability means no button and today's sentence.
+    pub operator_prompt_setup: bool,
+    /// Whether the service lists [`SETTINGS_PROTECTION`].
+    pub settings_protection: bool,
 }
 
 impl Description {
@@ -141,6 +158,8 @@ pub fn description(
         hub_commands: serves(HUB_COMMANDS),
         machine_id: None,
         operator_prompt: None,
+        operator_prompt_setup: serves(OPERATOR_PROMPT_SETUP),
+        settings_protection: serves(SETTINGS_PROTECTION),
     }
 }
 
@@ -254,6 +273,9 @@ mod tests {
             assert_eq!(described.projects, Some(true));
             assert!(described.disk.is_some());
             assert!(described.hub_commands);
+            assert!(!described.operator_prompt_setup);
+            let offered = description(&[SERVED.to_owned(), OPERATOR_PROMPT_SETUP.to_owned()], None);
+            assert!(offered.operator_prompt_setup);
         }
     }
 }

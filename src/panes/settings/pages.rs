@@ -396,6 +396,7 @@ fn notes(s: &InWindow, pane: u64, key: &DraftKey) -> Vec<El> {
     let mut notes = Vec::new();
     notes.extend(super::routing_page::controls_off(s, key, p));
     notes.extend(super::file_change::banner(s, id));
+    notes.extend(super::file_change::project_banner(s, key));
     notes.extend(
         module
             .and_then(|row| row.status_reason.as_deref())
@@ -467,7 +468,12 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
     let mut page = page.children(notes(s, pane, &key));
     page = match state.schemas.get(id) {
         None => page.child(notice(s, pane, rules::MODULE_READING)),
-        Some(Err(why)) => page.child(notice(s, pane, why)),
+        // Where the settings themselves couldn't be read either, the notes
+        // above offer to read both again.
+        Some(Err(why)) => {
+            let again = status.retry_reason().is_none();
+            page.child(undescribed(s, pane, &key, why, again))
+        }
         Some(Ok(schema)) if schema.fields.is_empty() => {
             page.child(note(rules::MODULE_NO_SETTINGS, p))
         }
@@ -1143,15 +1149,42 @@ fn form(s: &InWindow, pane: u64, key: &DraftKey, schema: &Schema, width: f32) ->
 /// The link under a note that says a level's settings couldn't be read,
 /// which reads that module's settings at that scope again.
 fn read_again(s: &InWindow, pane: u64, key: &DraftKey) -> El {
-    let module = rules::module_row(&s.data.settings, &key.module_id)
+    row().min_w(0.).px(S4).child(read_again_link(s, pane, key))
+}
+
+fn read_again_link(s: &InWindow, pane: u64, key: &DraftKey) -> El {
+    let module = module_title(s, &key.module_id);
+    fields::read_again(s, key, format!("settings-read-again-{pane}"), &module)
+}
+
+fn module_title(s: &App, id: &str) -> String {
+    rules::module_row(&s.data.settings, id)
         .map(|row| rules::module_title(row, &s.data.module_names))
-        .unwrap_or_default();
-    row().min_w(0.).px(S4).child(fields::read_again(
-        s,
-        key,
-        format!("settings-read-again-{pane}"),
-        &module,
-    ))
+        .unwrap_or_default()
+}
+
+/// What stands in place of a module's page while what its settings are
+/// couldn't be read, with `why` as the reason kept: that it has none, or why
+/// they couldn't be read. Under that stands Read again where `again` says so,
+/// which reads them and their values.
+fn undescribed(s: &InWindow, pane: u64, key: &DraftKey, why: &str, again: bool) -> El {
+    let id = &key.module_id;
+    let runs = s.data.module_names.runs(id);
+    let why = match rules::undescribed(why, runs, &module_title(s, id)) {
+        rules::Undescribed::NoSettings => return note(rules::MODULE_NO_SETTINGS, &s.palette),
+        rules::Undescribed::Unread(why) => why,
+    };
+    let link = again.then(|| {
+        row()
+            .min_w(0.)
+            .px(super::super::GUTTER)
+            .child(read_again_link(s, pane, key))
+    });
+    col()
+        .w_full()
+        .min_w(0.)
+        .child(notice(s, pane, &why))
+        .children(link)
 }
 
 fn values_page(s: &InWindow, pane: u64, id: &str, path: &str, width: f32) -> El {
@@ -1165,7 +1198,10 @@ fn values_page(s: &InWindow, pane: u64, id: &str, path: &str, width: f32) -> El 
     // is gone. Each stays this page and offers no other setting's controls.
     let field = match state.schemas.get(id) {
         None => return col().child(notice(s, pane, rules::MODULE_READING)),
-        Some(Err(why)) => return col().child(notice(s, pane, why)),
+        Some(Err(why)) => {
+            let key = DraftKey::new(id, views(s, s.id()).level.clone());
+            return undescribed(s, pane, &key, why, true);
+        }
         Some(Ok(schema)) => editing::known_field(schema, path),
     };
     let Some(field) = field else {

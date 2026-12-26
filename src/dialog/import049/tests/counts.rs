@@ -11,7 +11,7 @@ use super::*;
 macro_rules! reply {
     ($name:literal) => {
         include_str!(concat!(
-            "../../../../fixtures/mc-import-projects-v2-pretag/projects.",
+            "../../../../fixtures/mc-import-projects-v2/projects.",
             $name,
             "reply.json"
         ))

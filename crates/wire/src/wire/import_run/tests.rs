@@ -79,10 +79,10 @@ fn the_pinned_samples_are_the_producers_bytes() {
         .filter(|name| !matches!(name.as_str(), "SHA256SUMS" | "PROVENANCE.md"))
         .collect();
     assert_eq!(held, listed);
-    assert_eq!(listed.len(), 72, "71 samples and the README");
+    assert_eq!(listed.len(), 79, "78 samples and the README");
     assert_eq!(
         hex::encode(Sha256::digest(bytes("SHA256SUMS"))),
-        "720fdf780fa6d4a56c487ea92d0791a8daf369ad228142c7d507c9e23e5d7f83",
+        "454ee315d21900cda87f347c8958bf22d8193cb328719dd1b85747cace0c6c23",
         "the SHA256SUMS PROVENANCE.md names"
     );
 }
@@ -94,7 +94,7 @@ fn the_pinned_samples_are_the_producers_bytes() {
 #[test]
 fn every_pinned_sample_decodes() {
     let all = samples();
-    assert_eq!(all.len(), 71, "the pinned set has 71 samples");
+    assert_eq!(all.len(), 78, "the pinned set has 78 samples");
     let steps = |row: &Value| row["steps"].as_array().map_or(0, Vec::len);
     let whole = |name: &str, run: &Run, sent: &Value| {
         let rows = sent["rows"].as_array().unwrap();
@@ -185,8 +185,7 @@ fn every_pinned_sample_decodes() {
 
 /// The start the app builds is the recorded accepted start, byte for byte,
 /// but for what the app sends otherwise: an avatar drawn by the app (the sample
-/// leaves the genome to Prefrontal), and no model variant (the app's model
-/// lists have none). Each Alfonso names its chat's folder, and its tag is
+/// leaves the genome to Prefrontal). Each Alfonso names its chat's folder, and its tag is
 /// its name in capitals.
 #[test]
 fn a_start_is_the_recorded_request() {
@@ -209,14 +208,15 @@ fn a_start_is_the_recorded_request() {
                     },
                     folder: "/import-sample/nested".into(),
                     name: "Ada".into(),
-                    model: ModelRef {
-                        provider: "anthropic".into(),
-                        model: "claude".into(),
+                    model: Selection {
+                        variant: Some("fast".into()),
+                        ..Selection::plain("anthropic", "claude")
                     },
                     avatar: avatar.clone(),
                 },
                 hires: vec![],
             }),
+            old_projects: Vec::new(),
         }],
     );
     let sent_head = &request.params()["projects"][0]["head"];
@@ -227,7 +227,6 @@ fn a_start_is_the_recorded_request() {
     let mut wanted = recorded["request"].clone();
     let head = &mut wanted["params"]["projects"][0]["head"];
     head["avatar"]["genome"] = json!(hex::encode(&avatar.genome));
-    head["model"].as_object_mut().unwrap().remove("variant");
     wanted.sort_all_objects();
     assert_eq!(
         String::from_utf8(request.body()).unwrap(),
@@ -236,6 +235,37 @@ fn a_start_is_the_recorded_request() {
     let operation = request.operation();
     assert_eq!(operation.kind, "import.start");
     assert_eq!(operation.target, "sample-start");
+}
+
+/// Old projects are named by their ids beside the project they come into, with
+/// chats and without, as in the recorded starts.
+#[test]
+fn a_start_names_old_projects_as_the_recorded_ones_do() {
+    let recorded = |name: &str| sample(name)["request"].clone();
+    let alone = |name: &str| {
+        let wanted = &recorded(name)["params"];
+        let project = &wanted["projects"][0];
+        let old = project["oldProjects"].as_array().unwrap().iter();
+        let sent = start(
+            wanted["requestKey"].as_str().unwrap(),
+            &[ProjectStart {
+                project_id: project["projectId"].as_str().unwrap().into(),
+                chats: None,
+                old_projects: old.map(|id| id.as_str().unwrap().into()).collect(),
+            }],
+        );
+        (sent.params()["projects"][0].clone(), project.clone())
+    };
+    let (sent, wanted) = alone("start-knowledge-only-old-projects.json");
+    assert_eq!(sent, wanted);
+    let (sent, wanted) = alone("start-old-projects.json");
+    assert_eq!(sent["oldProjects"], wanted["oldProjects"]);
+    // Prefrontal refuses an id that is there twice.
+    let refused = refusal(&first("start-duplicate-old-project.json"));
+    assert!(matches!(
+        start_reply(refused),
+        Err(StartFailure::Refused { code, .. }) if code == "invalid_params"
+    ));
 }
 
 /// Only the avatar types an import takes, each with its own genome length,
@@ -563,4 +593,120 @@ fn a_projects_row_names_what_it_brought_count_by_count() {
     assert_eq!(with(json!({})), counts(None, None));
     assert_eq!(with(json!(812)), None);
     assert_eq!(with(Value::Null), None);
+}
+
+/// A stop for `persona_install_failed` can carry `reason` and `package` in
+/// `detail`. Each is optional on its own, and an unfamiliar shape of either
+/// reads as absent without losing the row, its stop or its sentence — over
+/// both a reply wrapped in `result` and a bare watch frame.
+#[test]
+fn a_persona_install_stop_reads_its_reason_and_package() {
+    const MESSAGE: &str =
+        "The publisher of this persona has to be trusted before it can be installed.";
+    let base = first("status-name-conflict.json")["import"]["rows"][1].clone();
+    assert!(base.is_object(), "the recorded sample has a chat row");
+
+    // Reads `detail` through both decoders and checks that the row itself
+    // always survives whole.
+    let read = |detail: Option<Value>| -> (Option<StopDetail>, Vec<Row>) {
+        let mut row = base.clone();
+        row["stopped"] = json!({
+            "code": "persona_install_failed",
+            "retryable": true,
+            "message": MESSAGE,
+        });
+        if let Some(detail) = detail {
+            row["stopped"]["detail"] = detail;
+        }
+        let mut reply = first("status-name-conflict.json").clone();
+        reply["import"]["rows"][1] = row.clone();
+        let run = status_reply(live(&reply)).expect("a live status reply reads");
+        assert_eq!(run.rows.len(), 2, "the unary reply keeps both rows");
+        let from_status = run.rows[1].clone();
+        assert_eq!(from_status.row_id, base["rowId"].as_str().unwrap());
+        assert_eq!(from_status.state, RowState::Failed);
+        assert_eq!(
+            from_status.steps.len(),
+            base["steps"].as_array().unwrap().len()
+        );
+
+        let frame = json!({"kind": "row", "row": row});
+        let from_watch = match notice(frame.to_string().as_bytes()).expect("a bare row frame reads")
+        {
+            Notice::Row(row) => *row,
+            other => panic!("expected a row frame, got {other:?}"),
+        };
+        assert_eq!(from_watch, from_status, "watch frame and status agree");
+
+        let stop = from_status.stopped.expect("the row keeps its stop");
+        assert_eq!(stop.code, "persona_install_failed");
+        assert_eq!(stop.retryable, Some(true));
+        assert_eq!(stop.message.as_deref(), Some(MESSAGE));
+        (stop.detail, run.rows)
+    };
+
+    // No detail at all, or null detail.
+    for detail in [None, Some(Value::Null)] {
+        assert_eq!(read(detail).0, None);
+    }
+
+    // Both members, one of them, or an empty object, with unrelated members
+    // passed over.
+    let reason = json!("publisher_trust_required");
+    let package = json!("@cortexkit/persona-swe-head");
+    for (detail, want_reason, want_package) in [
+        (
+            json!({"reason": reason, "package": package, "other": 7}),
+            Some("publisher_trust_required"),
+            Some("@cortexkit/persona-swe-head"),
+        ),
+        (
+            json!({"reason": "pick_invalid"}),
+            Some("pick_invalid"),
+            None,
+        ),
+        (
+            json!({"package": "@cortexkit/persona-swe-head"}),
+            None,
+            Some("@cortexkit/persona-swe-head"),
+        ),
+        (json!({}), None, None),
+    ] {
+        let stop_detail = read(Some(detail)).0.expect("an object detail is read");
+        assert_eq!(stop_detail.reason.as_deref(), want_reason);
+        assert_eq!(stop_detail.package.as_deref(), want_package);
+    }
+
+    // Odd shapes of `reason` leave `package` readable and the row in place.
+    for odd in [
+        Value::Null,
+        json!(42),
+        json!(true),
+        json!(["publisher_trust_required"]),
+        json!({"code": "publisher_trust_required"}),
+    ] {
+        let detail = read(Some(json!({"reason": odd, "package": package})))
+            .0
+            .unwrap();
+        assert_eq!(detail.reason, None);
+        assert_eq!(
+            detail.package.as_deref(),
+            Some("@cortexkit/persona-swe-head")
+        );
+    }
+
+    // Odd shapes of `package` leave `reason` readable and the row in place.
+    for odd in [
+        Value::Null,
+        json!(17),
+        json!(false),
+        json!(["@cortexkit/persona-swe-head"]),
+        json!({"name": "@cortexkit/persona-swe-head"}),
+    ] {
+        let detail = read(Some(json!({"reason": reason, "package": odd})))
+            .0
+            .unwrap();
+        assert_eq!(detail.reason.as_deref(), Some("publisher_trust_required"));
+        assert_eq!(detail.package, None);
+    }
 }

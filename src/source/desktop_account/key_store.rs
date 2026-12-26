@@ -13,7 +13,7 @@ use alfonso_core::panes::computers::deletion::Step;
 use alfonso_core::panes::computers::desktop::{
     self as rules, Action, Asks, Joining, KeyStore, Way,
 };
-use alfonso_fed::login::SignIn;
+use alfonso_fed::login::{SecondAccount, SignIn};
 use alfonso_fed::{JoinPlatform, KeyStoreFailure, RuntimeState};
 
 use super::deletion::Purpose;
@@ -29,8 +29,9 @@ const AGAIN_AFTER: Duration = Duration::from_secs(10);
 enum Next {
     /// The ways to sign in.
     Choose,
-    /// The sign-in, by the way the person picked.
-    SignIn(Way),
+    /// The sign-in, by the way the person picked, and whether it asks for a
+    /// second account.
+    SignIn(Way, SecondAccount),
     /// The request to join. The press is the one that finished the sign-in.
     Join(SignIn, Action),
 }
@@ -40,7 +41,8 @@ impl Next {
     fn press(&self) -> Action {
         match self {
             Self::Choose => Action::Choose,
-            Self::SignIn(way) => Action::Way(*way),
+            Self::SignIn(_, SecondAccount::Yes) => Action::SecondAccount,
+            Self::SignIn(way, SecondAccount::No) => Action::Way(*way),
             Self::Join(_, press) => *press,
         }
     }
@@ -117,8 +119,8 @@ impl Driver {
     }
 
     /// Starts the sign-in `way`, once the key store keeps something.
-    pub(super) fn check_before_sign_in(&mut self, way: Way) {
-        self.check_key_store(Next::SignIn(way), None);
+    pub(super) fn check_before_sign_in(&mut self, way: Way, second: SecondAccount) {
+        self.check_key_store(Next::SignIn(way, second), None);
     }
 
     /// Asks to join with `sign_in`, once the key store still keeps something:
@@ -143,6 +145,14 @@ impl Driver {
     pub(crate) fn key_store_press(&self) -> Option<Action> {
         let next = self.key_store.next.as_ref()?;
         (!self.key_store.checking).then(|| next.press())
+    }
+
+    /// The way to sign in that the key store stopped.
+    pub(crate) fn key_store_way(&self) -> Option<Way> {
+        match self.key_store.next.as_ref()? {
+            Next::SignIn(way, _) => Some(*way),
+            Next::Choose | Next::Join(..) => None,
+        }
     }
 
     pub(crate) fn try_key_store(&mut self) {
@@ -224,7 +234,7 @@ impl Driver {
             // The account can have changed while the person unlocked the
             // store. Nothing is sent for one that needs no sign-in.
             _ if !matches!(self.state, Some(RuntimeState::NotJoined { .. })) => {}
-            Some(Next::SignIn(way)) => self.start_sign_in(way, None),
+            Some(Next::SignIn(way, second)) => self.start_sign_in(way, None, second),
             Some(Next::Join(sign_in, _)) => self.join(sign_in, computer),
             None => {}
         }
@@ -253,8 +263,15 @@ impl Driver {
         self.key_store.asking
     }
 
-    /// A pressed Try again on the saved account that can't be read.
+    /// A pressed Try again on the saved account that can't be read, or whose
+    /// file can't be opened.
     pub(crate) fn reopen(&mut self) {
+        if self.opening.failed.is_some() {
+            #[cfg(test)]
+            self.requests.push(Action::Reopen);
+            self.opening.now.notify_one();
+            return;
+        }
         if self.busy
             || self.key_store.pressed.is_some()
             || !matches!(self.state, Some(RuntimeState::Unavailable))
@@ -430,6 +447,11 @@ impl Driver {
     pub(crate) fn record_reopened(&mut self, state: Option<RuntimeState>) {
         self.queued.get_mut().push_back(Event::Reopened);
         self.queue_states_for_test(state.into_iter().map(|state| (state, Vec::new())).collect());
+    }
+
+    /// The file of the saved account couldn't be opened.
+    pub(crate) fn record_not_opened(&mut self, why: rules::NotOpened) {
+        self.queued.get_mut().push_back(Event::NotOpened(why));
     }
 
     /// A finished sign-in, as the browser or a typed code gives it.

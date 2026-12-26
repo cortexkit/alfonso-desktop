@@ -1,6 +1,6 @@
 use super::*;
 use crate::wire::projects::kinds::{Answer, Installed, installed_reply};
-use crate::wire::projects::review::{PackageRef, Refusal};
+use crate::wire::projects::review::{PackageRef, Refusal, status_reply};
 
 const PERSONA: &str = "@example/persona-cto";
 const SECOND: &str = "@example/persona-second-root";
@@ -1727,6 +1727,36 @@ fn approve_here_learns_a_missing_id_only_before_losing_dispatch_continuity() {
             assert!(point.act.is_none());
         }
     }
+}
+
+/// An approval here that never arrived says that it wasn't sent, as one the
+/// connection turned away does, and a new review can be asked for.
+#[test]
+fn approve_here_that_never_arrived_can_be_reviewed_again() {
+    let rows = synthetic([installed(SKILL, "skill", true, None)]);
+    let now = now(inventory(&rows));
+    let mut attempts = Attempts::default();
+    let mut dialog = checked_local(&v1(SKILL), &now, None, SKILL_CASE, "approval");
+    let drawn = dialog.drawn(&attempts, &now);
+    dialog
+        .dispatch(&drawn, &now, &mut attempts, |_| true)
+        .unwrap();
+    assert!(attempts.apply_answered("approval", no_answer()));
+    let again = origin(2, Some("studio-id"));
+    assert!(
+        dialog
+            .check_status_on(&mut attempts, Some(&again))
+            .is_some()
+    );
+    let unknown = json!({"result": {"state": "unknown"}});
+    assert!(attempts.status_answered(
+        "approval",
+        status_reply(Ok(serde_json::to_vec(&unknown).unwrap()))
+    ));
+    let point = dialog.view(&attempts, &now).point.unwrap();
+    assert_eq!(point.label, words::APPROVAL_NOT_SENT);
+    assert_eq!(point.act, Some(Act::ReviewAgain));
+    assert!(!attempts.get("approval").unwrap().state.unresolved());
 }
 
 #[test]

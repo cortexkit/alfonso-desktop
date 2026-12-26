@@ -10,7 +10,6 @@ use alfonso_core::wire::transcript::Key;
 use crate::state::App;
 
 use super::items::Party;
-use super::live::Identity;
 use super::tools::AskTo;
 
 /// An Alfonso's chat, a quick session's chat, or the read-only transcript
@@ -37,6 +36,16 @@ pub enum Subject {
         agent: String,
         kind: String,
     },
+}
+
+/// Whom the rows of a chat name, and which of its texts have a row of their own.
+pub(crate) struct Names {
+    /// Who the chat's messages are written to.
+    pub addressee: Party,
+    /// The system's instructions and each module's prompt have rows.
+    pub prompts: bool,
+    /// Whom the chat's asks go to.
+    pub ask_to: AskTo,
 }
 
 /// Who answers in a run's transcript opened from an execution's detail:
@@ -66,7 +75,7 @@ pub const QUICK_SPEAKER: &str = "Quick session";
 /// two computers' sessions with one harness and session id never share it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickSubject {
-    chat: QuickChatKey,
+    pub(crate) chat: QuickChatKey,
     id: String,
 }
 
@@ -153,7 +162,16 @@ impl Subject {
         }
     }
 
+    /// The quick session's chat, when it is one.
+    pub(crate) fn quick_chat(&self) -> Option<&QuickChatKey> {
+        match self {
+            Self::Quick(quick) => Some(&quick.chat),
+            _ => None,
+        }
+    }
+
     /// Whether the subject is a read-only run transcript.
+    #[cfg(test)]
     pub fn is_run(&self) -> bool {
         matches!(
             self,
@@ -207,35 +225,22 @@ impl Subject {
         matches!(self, Self::Quick(_)).then_some(QUICK_SPEAKER)
     }
 
-    /// Who replies in the subject's chat, named `speaker`, and whom it
-    /// answers. Only a run's transcript opened from Analytics shows the
-    /// system's instructions and each module's prompt as entries of their
-    /// own: a chart step's or a delegated worker's transcript shows them as
-    /// an Alfonso's chat does. `name_of` gives an Alfonso's name by its id,
-    /// for whom the chat's asks go to ([`Self::ask_to`]).
-    pub(crate) fn identity<'a>(
-        &self,
-        speaker: &'a str,
-        name_of: &dyn Fn(&str) -> Option<String>,
-    ) -> Identity<'a> {
-        let ask_to = self.ask_to(name_of);
-        match self {
-            Self::Work { kind, .. } => Identity {
-                speaker,
-                addressee: Party::Worker { kind: kind.clone() },
-                transcript: None,
-                prompts: false,
-                ask_to,
+    /// Whom this chat's rows name, where `speaker` replies in it. Only a run's
+    /// transcript opened from Analytics shows the system's instructions and each
+    /// module's prompt as entries of their own: a chart step's or a delegated
+    /// worker's transcript shows them as a Fonso's chat does. `name_of` gives a
+    /// Fonso's name by its id, for whom the chat's asks go to ([`Self::ask_to`]).
+    pub(crate) fn names(&self, speaker: &str, name_of: &dyn Fn(&str) -> Option<String>) -> Names {
+        Names {
+            addressee: match self {
+                Self::Work { kind, .. } => Party::Worker { kind: kind.clone() },
+                _ => Party::Alfonso {
+                    name: speaker.to_owned(),
+                    id: None,
+                },
             },
-            Self::Run { .. } => Identity {
-                prompts: true,
-                ask_to,
-                ..Identity::alfonso(speaker)
-            },
-            Self::Alfonso(_) | Self::Quick(_) | Self::Step { .. } => Identity {
-                ask_to,
-                ..Identity::alfonso(speaker)
-            },
+            prompts: matches!(self, Self::Run { .. }),
+            ask_to: self.ask_to(name_of),
         }
     }
 

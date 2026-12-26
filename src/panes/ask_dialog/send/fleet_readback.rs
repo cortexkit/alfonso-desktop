@@ -24,10 +24,11 @@
 
 use alfonso_core::fleet_secret_card::decline::Feed;
 use alfonso_core::fleet_secret_card::readback::{Fold, Readback, Step, Target};
-use alfonso_core::wire::consent::Card;
+use alfonso_core::panes::ask_dialog::approval;
+use alfonso_core::wire::consent::{Answered, Card};
 use subc_client_rs::CallError;
 
-use super::super::Dialog;
+use super::super::sender;
 use crate::state::{App, WindowId};
 
 /// The reads under way, for the whole app.
@@ -218,14 +219,32 @@ fn told(s: &mut App, here: WindowId, read: Read, readback: Readback) {
     if read.decline {
         s.panes.ask_dialog.fleet_unresolved.told(&target);
     }
+    if readback == Readback::Absent && !read.decline {
+        s.panes
+            .ask_dialog
+            .fleet_attempts
+            .no_longer_waits(target.card(), target.round());
+    }
     if readback == Readback::Absent && still_the_filing(s, here, &read.route, &target) {
         let which = super::holder_or(s, target.card(), here);
+        // The vault granted before the choice went, so a card gone from its
+        // list after this app's own Allow is that Allow's doing.
+        let allowed = !read.decline
+            && s.panes
+                .ask_dialog
+                .fleet_attempts
+                .allowed(target.card(), target.round());
+        let outcome = if allowed {
+            approval::outcome(Ok(Answered::Taken))
+        } else {
+            super::ended_while_checking()
+        };
         super::apply_approval_outcome(
             s,
             which,
             target.card(),
             target.round(),
-            super::ended_while_checking(),
+            outcome,
             false,
             false,
         );
@@ -234,7 +253,7 @@ fn told(s: &mut App, here: WindowId, read: Read, readback: Readback) {
 
 /// Whether the card listed under `target`'s id is that filing on `route`,
 /// or none is, and the window holding it shows that same filing or none.
-fn still_the_filing(s: &App, here: WindowId, route: &Route, target: &Target) -> bool {
+pub(super) fn still_the_filing(s: &App, here: WindowId, route: &Route, target: &Target) -> bool {
     let same = |card: &Card| {
         card.fleet
             .as_deref()
@@ -245,11 +264,7 @@ fn still_the_filing(s: &App, here: WindowId, route: &Route, target: &Target) -> 
         Some(card) => same(card) && s.data.approvals.computer_of(&card.id) == route.computer(),
     };
     let which = super::holder_or(s, target.card(), here);
-    let shown = match &*s.windows.get(which).dialog {
-        Some(Dialog::Ask(opened)) if opened.id == target.card() => {
-            opened.approval_card.borrow().as_ref().is_none_or(same)
-        }
-        _ => true,
-    };
+    let shown = sender::in_window(&s.windows, which, target.card())
+        .is_none_or(|opened| opened.approval_card.borrow().as_ref().is_none_or(same));
     route.current(s) && listed && shown
 }

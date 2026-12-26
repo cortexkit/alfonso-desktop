@@ -5,7 +5,7 @@ A sample recorded by another CortexKit product is never edited here. When one th
 public repository holds something the check reports, an exception lets exactly those bytes pass: it names
 the file, the kind of finding, the file's digest and why the value is no private one. The same goes for the
 license texts in licenses/, which must keep their authors' names and addresses, and for the app's compiled
-icon in assets/icon/macos/, whose bytes can happen to look like a site's name.
+icons in assets/icon/, whose bytes can happen to look like a site's name.
 
     script/public-exceptions.py --reason "Ids made by the test program that recorded the sample" --category execution-id fixtures/NAME
     script/public-exceptions.py --prune
@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-OTHERS = re.compile(r"(?:fixtures/([^/]+)/.+|(licenses)/.+|assets/(icon)/macos/.+\.car)")
+OTHERS = re.compile(r"(?:fixtures/([^/]+)/.+|(licenses)/.+|assets/(icon)/(?:macos/.+\.car|windows/.+\.ico))")
 # These name what nobody may publish, so no sample may keep them.
 NEVER = {"deny-list", "pem-key"}
 

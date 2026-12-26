@@ -9,6 +9,7 @@
 use alfonso_core::artifacts_list::{self, Steps};
 use alfonso_core::history::{Document, ListedReading, Shown};
 use alfonso_core::panes::document as rules;
+use alfonso_core::panes::words::LinkOrigin;
 use rune::{El, Key, KeyEvent, Mods, Tx, row};
 
 use super::Opened;
@@ -82,9 +83,20 @@ fn pick(s: &mut App, listed: &Listed, tx: &mut Tx) {
     );
 }
 
+/// `document`, which row `row` of a list shows. A review of a file by its
+/// path is listed by the computer that the file is on.
+fn on_its_computer(s: &App, row: &str, document: Document) -> Document {
+    let origin = LinkOrigin {
+        computer: s.data.review_computer(row).map(str::to_owned),
+        ..LinkOrigin::default()
+    };
+    s.data.readable_here(document, &origin)
+}
+
 /// Opens `document`, which row `listed.row` of the list shows, in the
 /// reader, and picks the row in the list.
 pub(crate) fn open(s: &mut App, document: Document, listed: Listed, tx: &mut Tx) {
+    let document = on_its_computer(s, &listed.row, document);
     pick(s, &listed, tx);
     super::open(s, document, Some(&mut *tx));
     if let Some(Dialog::Document(view)) = &mut *s.windows.get_mut(tx.window_key()).dialog {
@@ -137,6 +149,7 @@ pub(crate) fn step(s: &mut App, forward: bool, tx: &mut Tx) -> bool {
     let Some((row, document)) = next else {
         return true;
     };
+    let document = on_its_computer(s, &row, document);
     let listed = Listed { row, ..listed };
     let window = s.windows.id_of(tx.window_key());
     let mut next = Opened::new(s, window, document);

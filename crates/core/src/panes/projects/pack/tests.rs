@@ -98,7 +98,7 @@ fn pack_row_says_where_the_pack_comes_from() {
         words(&unset, Some(&domain), None),
         pair(
             "@cortexkit/memory-swe",
-            "Version 1.0.0 · the default for its domain"
+            "Version 1.0.0 · the default for its kind"
         )
     );
     assert_eq!(
@@ -109,7 +109,7 @@ fn pack_row_says_where_the_pack_comes_from() {
         ),
         pair(
             "@cortexkit/memory-swe",
-            "Version 1.0.0 · the default for projects with no domain"
+            "Version 1.0.0 · the default for projects with no kind"
         )
     );
     assert_eq!(
@@ -131,7 +131,7 @@ fn pack_row_says_where_the_pack_comes_from() {
         ),
         pair(
             "None",
-            "This project’s domain has more than one default pack."
+            "This project’s kind has more than one default pack."
         )
     );
 }

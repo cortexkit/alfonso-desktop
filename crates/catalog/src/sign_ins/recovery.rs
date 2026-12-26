@@ -551,6 +551,25 @@ impl Step {
         };
     }
 
+    /// The connection to the vault was lost or replaced, and with it the
+    /// answer to what the step waits for. `sent_at_ms` is when "I've written
+    /// them down" last went. Returns whether the step was waiting.
+    pub fn link_lost(&mut self, sent_at_ms: i64) -> bool {
+        if !self.busy() {
+            return false;
+        }
+        match self {
+            Self::Intro { .. } => drop(self.prepared(Err(Failure::Lost))),
+            Self::Words { .. } => self.confirmed(Err(Failure::Lost), sent_at_ms),
+            Self::Unsure { .. } => {
+                self.settling(None);
+            }
+            Self::Finish { .. } => self.discarded(Err(Failure::Lost)),
+            Self::Kept { .. } | Self::Discarded { .. } | Self::Finished { .. } => {}
+        }
+        true
+    }
+
     /// A read of the vault's state, which settles a discard whose answer
     /// was lost.
     pub fn status_read(&mut self, status: &Status) {

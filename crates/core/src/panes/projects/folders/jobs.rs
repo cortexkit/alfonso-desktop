@@ -613,6 +613,7 @@ impl Owner {
             Answer::Refused(AddRefusal::WorkspaceFolderMissing) => {
                 resolved(Refusal::WorkspaceFolderMissing)
             }
+            Answer::Refused(AddRefusal::NotConfirmed(why)) => resolved(Refusal::NotConfirmed(why)),
             // The key, or the existing project the request names, belongs to
             // another request: it is never sent again.
             Answer::Refused(

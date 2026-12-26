@@ -36,6 +36,9 @@ pub(crate) enum Record {
     Deposit(DepositPublic),
 }
 
+/// The signature over the text, and the one over what the same check covered.
+pub(crate) type Signatures = (Vec<u8>, Option<Vec<u8>>);
+
 pub(crate) type Check<'a> = Box<dyn FnOnce(&str) -> CheckOutcome + 'a>;
 
 // Every implementation supplies the same system-call boundary. Native backends
@@ -53,14 +56,17 @@ pub(crate) trait SystemCalls: Send + Sync {
 
     /// Check the person, then sign with the expected key, not a replacement.
     /// For software keys, do not retrieve the private entry before the check.
+    /// The same check covers `also`, or that stays unsigned: the person is
+    /// never asked a second time, and a failure there fails nothing else.
     fn sign_checked(
         &self,
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
+        also: Option<&[u8]>,
         reason: &str,
         check: Check<'_>,
-    ) -> Result<Vec<u8>, KeyError>;
+    ) -> Result<Signatures, KeyError>;
 }
 
 // A reopened store shares the same lock as any other handle to the slot in

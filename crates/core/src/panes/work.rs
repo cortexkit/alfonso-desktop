@@ -2,9 +2,12 @@
 //!
 //! Which form and rows to show, their words, and how the filters and cursor move.
 
+use std::collections::HashMap;
+
 use crate::clock::Zone;
 use crate::model::Work;
 use crate::panes::empty::{Empty, Quiet};
+use crate::phrases::capitalized;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
@@ -167,6 +170,16 @@ impl Phase {
     }
 }
 
+/// Whether `item` can still come to look different: it hasn't ended, as far
+/// as its row says.
+pub fn may_change(item: &Work) -> bool {
+    let over = matches!(
+        Phase::of(item.shown_state()),
+        Phase::Done | Phase::Failed | Phase::Stopped
+    );
+    item.ended_at.is_none() && !over
+}
+
 /// How strongly a state or age should draw, independent of the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -179,11 +192,7 @@ pub enum Tone {
 /// Prefrontal's state word as a person reads it: "awaiting_owner" as "Awaiting
 /// owner".
 pub fn state_words(state: &str) -> String {
-    let words = state.replace('_', " ");
-    let mut chars = words.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+    capitalized(&state.replace('_', " "))
 }
 
 /// Which work the pane lists: all of it, or one kind.
@@ -232,9 +241,11 @@ impl Filter {
 
 /// One row of the list: a piece of work and how many levels it sits under
 /// the work that launched it, 0 for work listed at the top.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shown {
-    pub work: Work,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown<'a> {
+    pub work: &'a Work,
+    /// Its place among the items the list was made from.
+    pub at: usize,
     pub depth: usize,
 }
 
@@ -242,49 +253,63 @@ pub struct Shown {
 /// launched it and one level deeper, to any depth, in the order of `items`
 /// among work launched by the same piece. Work whose parent isn't listed,
 /// because the filter hides it or Prefrontal named none, sits at the top.
-pub fn shown(items: &[Work], filter: Filter) -> Vec<Shown> {
-    let kept: Vec<&Work> = items.iter().filter(|work| filter.admits(work)).collect();
-    let parent_of: Vec<Option<usize>> = kept
+pub fn shown(items: &[Work], filter: Filter) -> Vec<Shown<'_>> {
+    let (from, kept): (Vec<usize>, Vec<&Work>) = items
         .iter()
         .enumerate()
-        .map(|(at, work)| {
-            let parent = work.parent.as_ref()?;
-            kept.iter()
-                .position(|w| w.id == parent.id && w.kind == parent.kind)
-                .filter(|&p| p != at)
-        })
-        .collect();
+        .filter(|(_, work)| filter.admits(work))
+        .unzip();
+    let mut places: HashMap<(&str, &str), usize> = HashMap::with_capacity(kept.len());
+    for (at, work) in kept.iter().enumerate() {
+        places.entry((&work.kind, &work.id)).or_insert(at);
+    }
+    // Each row's children, and whether it has a parent here.
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); kept.len()];
+    let mut nested = vec![false; kept.len()];
+    for (at, work) in kept.iter().enumerate() {
+        let parent = work.parent.as_ref();
+        let parent = parent.and_then(|parent| {
+            let place = places.get(&(parent.kind.as_str(), parent.id.as_str()));
+            place.copied().filter(|&place| place != at)
+        });
+        if let Some(parent) = parent {
+            children[parent].push(at);
+            nested[at] = true;
+        }
+    }
     fn place(
         at: usize,
         depth: usize,
-        kept: &[&Work],
-        parent_of: &[Option<usize>],
+        children: &[Vec<usize>],
         placed: &mut [bool],
-        rows: &mut Vec<Shown>,
+        rows: &mut Vec<(usize, usize)>,
     ) {
         if placed[at] {
             return;
         }
         placed[at] = true;
-        rows.push(Shown {
-            work: kept[at].clone(),
-            depth,
-        });
-        for child in (0..kept.len()).filter(|&c| parent_of[c] == Some(at)) {
-            place(child, depth + 1, kept, parent_of, placed, rows);
+        rows.push((at, depth));
+        for &child in &children[at] {
+            place(child, depth + 1, children, placed, rows);
         }
     }
     let mut placed = vec![false; kept.len()];
     let mut rows = Vec::with_capacity(kept.len());
-    for at in (0..kept.len()).filter(|&at| parent_of[at].is_none()) {
-        place(at, 0, &kept, &parent_of, &mut placed, &mut rows);
+    for at in (0..kept.len()).filter(|&at| !nested[at]) {
+        place(at, 0, &children, &mut placed, &mut rows);
     }
     // Work in a loop of parents, which Prefrontal never sends, has no top to
     // hang from; it is listed from wherever the loop is first entered.
     for at in 0..kept.len() {
-        place(at, 0, &kept, &parent_of, &mut placed, &mut rows);
+        place(at, 0, &children, &mut placed, &mut rows);
     }
-    rows
+    rows.into_iter()
+        .map(|(at, depth)| Shown {
+            work: kept[at],
+            at: from[at],
+            depth,
+        })
+        .collect()
 }
 
 /// Live running or waiting workers, of `kind` or of every kind.
@@ -439,6 +464,11 @@ fn detail(work: &Work, form: Form) -> Detail {
             .then(detail)
             .filter(|words| !words.is_empty()),
     }
+}
+
+/// Whether the row has a second line, for its detail.
+pub fn has_second_line(work: &Work, form: Form) -> bool {
+    detail(work, form).below.is_some()
 }
 
 /// What a row shows in addition to its indentation. Only work with a run
@@ -689,7 +719,7 @@ mod tests {
         }
     }
 
-    fn tree(rows: &[Shown]) -> Vec<(&str, usize)> {
+    fn tree<'a>(rows: &[Shown<'a>]) -> Vec<(&'a str, usize)> {
         rows.iter().map(|r| (r.work.id.as_str(), r.depth)).collect()
     }
 

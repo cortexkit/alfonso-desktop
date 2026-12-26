@@ -5,57 +5,12 @@ use alfonso_core::wire::details::{Details, Older};
 use alfonso_core::wire::map_states::MapRead;
 use alfonso_core::wire::residence::Residence;
 use alfonso_core::wire::summarizer::Summarizer;
-use alfonso_core::wire::transcript::{
-    Key, NotReadable, ReadError, Readable, Transcript, Transcripts,
-};
+use alfonso_core::wire::transcript::{Key, NotReadable, ReadError, Readable};
 use serde_json::Value;
 use std::time::Duration;
 
 use super::{Data, agent_reads::Page};
-use crate::shown::ShownBy;
-
-#[derive(PartialEq, Eq)]
-struct RunnerWait {
-    run: String,
-    reason: Option<String>,
-    since_ms: i64,
-    attempt: Option<u32>,
-}
-
-impl RunnerWait {
-    fn of(chat: Option<&Transcript>) -> Option<Self> {
-        let run = chat?.last_run.as_ref()?;
-        let wait = run.awaits.as_ref().filter(|wait| wait.party == "runner")?;
-        // A later reply can omit the next retry time once it has passed,
-        // without ending the wait or starting another one.
-        Some(Self {
-            run: run.run_id.clone(),
-            reason: wait.reason.clone(),
-            since_ms: wait.since_ms,
-            attempt: wait.attempt,
-        })
-    }
-
-    fn log_change(key: &Key, before: Option<Self>, after: Option<Self>) {
-        if before == after {
-            return;
-        }
-        let (wait, verb) = match (before, after) {
-            (_, Some(wait)) => (wait, "started"),
-            (Some(wait), None) => (wait, "stopped"),
-            (None, None) => return,
-        };
-        alfonso_core::log_line!(
-            "transcript: {}/{}: run {} {verb} waiting on the runner, reason {:?}, sinceMs {}, attempt {:?}",
-            key.0,
-            key.1,
-            wait.run,
-            wait.reason,
-            wait.since_ms,
-            wait.attempt
-        );
-    }
-}
+use crate::shown::{Shown, ShownBy};
 
 impl Data {
     #[cfg(test)]
@@ -70,7 +25,9 @@ impl Data {
             ("Data::boards", ShownBy::key_ids(&self.boards)),
             ("Data::details", ShownBy::key_ids(&self.details)),
             ("Data::places", ShownBy::key_ids(&self.places)),
-            ("Data::transcripts", ShownBy::key_ids(&self.transcripts)),
+            ("Data::refusals", ShownBy::key_ids(&self.refusals)),
+            ("Data::chat_lists", ShownBy::key_ids(&self.chat_lists)),
+            ("Data::chat_messages", ShownBy::key_ids(&self.chat_messages)),
             ("Data::breakdowns", ShownBy::key_ids(&self.breakdowns)),
             ("Data::metas", ShownBy::key_ids(&self.metas)),
             ("Data::summarizers", ShownBy::key_ids(&self.summarizers)),
@@ -128,12 +85,18 @@ impl Data {
         ShownBy::of(&self.details, agent).older(agent, kind)
     }
 
-    pub(crate) fn transcript(&self, key: &Key) -> Option<&Transcript> {
-        ShownBy::of(&self.transcripts, key).of(key)
-    }
-
-    pub(crate) fn transcript_readable(&self, key: &Key) -> Option<Readable> {
-        ShownBy::of(&self.transcripts, key).readable_of(key)
+    pub(crate) fn chat_readable(&self, key: &Key) -> Option<Readable> {
+        // A read beside the list can be refused before the list hears of it.
+        let is_refused = ShownBy::of(&self.refusals, key).is_refused(key);
+        if is_refused || self.chat_list_is_forbidden(key) {
+            return Some(Readable::NotReadable);
+        }
+        if self.chat_is_read(key) {
+            return Some(Readable::Ready);
+        }
+        let agent = self.chat_agent(key)?;
+        self.chat_list(key)?;
+        Some(self.fonso_readable(agent, key))
     }
 
     pub(crate) fn breakdown(&self, session: &SessionRef) -> Option<&Result<Breakdown, String>> {
@@ -163,7 +126,11 @@ impl Data {
             let changed = match &answer {
                 Ok(Board::Unchanged) => failed.is_some(),
                 Ok(Board::Ready { lanes, .. }) => {
-                    failed.is_some() || held.by_agent.get(&agent) != Some(lanes)
+                    failed.is_some()
+                        || held
+                            .by_agent
+                            .get(&agent)
+                            .is_none_or(|held| **held != *lanes)
                 }
                 Err(reason) => failed != Some(reason),
             };
@@ -191,67 +158,19 @@ impl Data {
         retry
     }
 
-    pub(crate) fn update_transcript<R>(
-        &mut self,
-        key: &Key,
-        update: impl FnOnce(&mut Transcripts) -> R,
-    ) -> R {
-        let mut result = None;
-        let mut refused = false;
-        ShownBy::apply_key(&mut self.transcripts, key, |held| {
-            let wait = RunnerWait::of(held.of(key));
-            let before = (
-                held.is_not_readable(key),
-                held.of(key).map(Transcript::revision),
-            );
-            result = Some(update(held));
-            refused = !before.0 && held.is_not_readable(key);
-            // Compare what the window applied: a notice can arrive from
-            // the old transcript watch after the chat starts a new one.
-            if let Some(chat) = held.of(key) {
-                RunnerWait::log_change(key, wait, RunnerWait::of(Some(chat)));
-            }
-            before
-                != (
-                    held.is_not_readable(key),
-                    held.of(key).map(Transcript::revision),
-                )
-        });
-        if refused {
-            self.drop_chat_reads(key);
-        }
-        result.unwrap()
-    }
-
     pub(crate) fn chat_refused(&self, key: &Key) -> bool {
-        self.transcript_readable(key) == Some(Readable::NotReadable)
-    }
-
-    pub(crate) fn prune_chat_rows(&mut self, key: &Key) {
-        let Some(chat) = self.transcripts.of(key) else {
-            return;
-        };
-        if self.exact_steps.holds(key) {
-            let kept = chat
-                .messages
-                .iter()
-                .map(|row| row.message_id.as_str())
-                .collect();
-            self.exact_steps.retain_messages(key, &kept);
-        }
-        if self.ask_calls.holds(key) {
-            let kept = chat
-                .messages
-                .iter()
-                .flat_map(|row| &row.parts)
-                .filter_map(alfonso_core::wire::ask_calls::recorded_call)
-                .collect();
-            self.ask_calls.retain_calls(key, &kept);
-        }
+        self.chat_readable(key) == Some(Readable::NotReadable)
     }
 
     pub(crate) fn refuse_chat_read(&mut self, key: &Key, refusal: NotReadable) {
-        self.update_transcript(key, |chats| chats.refuse_read(key, refusal));
+        let mut is_news = false;
+        ShownBy::apply_key(&mut self.refusals, key, |held| {
+            is_news = held.refuse(key, refusal);
+            is_news
+        });
+        if is_news {
+            self.drop_chat_reads(key);
+        }
     }
 
     pub(crate) fn apply_chat_read<T, F>(
@@ -260,7 +179,7 @@ impl Data {
         result: Result<T, ReadError<F>>,
         apply: impl FnOnce(&mut Self, Result<T, F>),
     ) {
-        if ShownBy::peek(&self.transcripts).is_not_readable(key) {
+        if self.chat_refused(key) {
             return;
         }
         match result {
@@ -270,10 +189,26 @@ impl Data {
         }
     }
 
+    /// Lets go of what was read beside the list of `key`, once its owner lets no
+    /// app read it.
+    pub(super) fn follow_refusal(&mut self, key: &Key) {
+        if self.chat_list_is_forbidden(key) {
+            self.drop_chat_reads(key);
+        }
+    }
+
+    /// Lets go of what was read beside the list of `key`, now that the app holds
+    /// the list no more.
+    pub(super) fn forget_beside_list(&mut self, key: &Key) {
+        if self.exact_steps.holds(key) {
+            self.exact_steps.forget(key);
+        }
+        self.call_words.forget(key);
+    }
+
     fn drop_chat_reads(&mut self, key: &Key) {
         self.exact_steps.forget(key);
         self.call_cache.forget(key);
-        self.call_live.forget(key);
         self.call_words.forget(key);
         if self
             .commands
@@ -287,12 +222,7 @@ impl Data {
         if self.work_facts.holds(key) {
             self.work_facts.forget(key);
         }
-        if self.attachment_details.holds(key) {
-            self.attachment_details.forget(key);
-        }
-        if self.ask_calls.holds(key) {
-            self.ask_calls.forget_chat(key);
-        }
+        Shown::quiet(&mut self.ask_calls).read_over(key);
         if self
             .call_context
             .as_ref()
@@ -303,8 +233,8 @@ impl Data {
     }
 
     pub(super) fn reset_chat_refusals(&mut self) {
-        for key in ShownBy::quiet(&mut self.transcripts).new_connection() {
-            ShownBy::forget(&mut self.transcripts, &key);
+        for key in ShownBy::quiet(&mut self.refusals).new_connection() {
+            ShownBy::forget(&mut self.refusals, &key);
         }
     }
 }

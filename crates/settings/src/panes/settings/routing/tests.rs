@@ -115,6 +115,13 @@ fn the_provider_is_the_one_running_verified_claimant_never_a_label() {
     let role = Role::of(&lost, "router");
     assert!(!role.page());
     assert!(role.guards_fallback());
+    // The page is drawn as it was until the modules are listed again, however
+    // often that starts over.
+    assert_eq!(Role::drawn(&lost, "router"), PROVIDER);
+    lost.forget_providers();
+    assert_eq!(Role::drawn(&lost, "router"), PROVIDER);
+    let gone = names(json!([module("router", "AI Model Routing", &[])]));
+    assert!(!Role::drawn(&gone, "router").page());
 
     // A stopped claimant beside the running provider still declares it.
     let mut stopped = module("old", "Old routing", &["routing/v1"]);

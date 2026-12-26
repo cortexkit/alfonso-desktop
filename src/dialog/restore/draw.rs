@@ -1,6 +1,8 @@
+use alfonso_core::computer_labels::Called;
 use alfonso_core::{
     model,
     panes::archive::{Facts, Phase, Progress, Suitability},
+    sizes,
     wire::archive::{Kind, Status},
 };
 use rune::{Color, El, TextStyle, Tx, col, row, text, text_input};
@@ -9,6 +11,7 @@ use super::{
     super::{BODY_TAB, Foot, FootAction, Frame, Ground, Head, Weight, foot_action},
     *,
 };
+use crate::icons;
 use crate::panes::{LINE_HEIGHT, fleet::archived::date};
 use crate::source::archive_fleet::{Import, Track};
 use crate::state::InWindow;
@@ -75,7 +78,7 @@ fn frame(
                         .center()
                         .radius(8.)
                         .fill(s.palette.sheet_2)
-                        .child(icon(&crate::icons::FILE, 18., s.palette.ink_2))
+                        .child(icon(&icons::FILE, 18., s.palette.ink_2))
                 },
                 |agent| avatar(s, agent, 32.),
             )
@@ -156,15 +159,18 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
         .map(|label| label.name.as_str())
         .or_else(|| agent.map(|agent| agent.name.as_str()))
         .unwrap_or(rules::FILE);
-    let computer = s
-        .data
-        .this_computer
-        .as_deref()
-        .unwrap_or(rules::THIS_COMPUTER);
-    let origin = restore
+    let computer = s.data.this_label().unwrap_or(rules::THIS_COMPUTER);
+    // The place of a Fonso in the fleet comes with today's names; the file has
+    // only the name its computer had then.
+    let place = agent.and_then(|agent| agent.place.as_ref());
+    let sent = restore
         .origin_name
         .as_deref()
         .or_else(|| label.map(|label| label.computer_name.as_str()));
+    let origin = place
+        .filter(|place| place.archive_id.as_deref() == Some(&restore.file.archive_id))
+        .and_then(|place| place.archived_on_name.clone())
+        .or_else(|| s.data.machines().label("", sent));
     let holder = agent
         .and_then(|agent| agent.place.as_ref())
         .filter(|place| !place.stale)
@@ -172,12 +178,12 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
     let facts = Facts {
         name,
         computer,
-        source_computer: origin,
+        source_computer: origin.as_deref(),
         holder_name: holder,
         modules: &[],
     };
     let when = date(s, restore.file.created_at, false);
-    let size = model::bytes(restore.file.size);
+    let size = sizes::size(restore.file.size);
     if password_needed(restore) {
         let (body, foot) = locked(s, opened, restore, &facts, agent.is_some());
         let title = agent.map_or_else(
@@ -209,7 +215,7 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
         return frame(
             s,
             title,
-            Some(rules::archive_age(Some(&when), origin)),
+            Some(rules::archive_age(Some(&when), origin.as_deref())),
             agent,
             body,
             foot,
@@ -222,7 +228,7 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
         return frame(
             s,
             words.title,
-            Some(rules::archive_age(Some(&when), origin)),
+            Some(rules::archive_age(Some(&when), origin.as_deref())),
             agent,
             body(),
             foot,
@@ -319,13 +325,18 @@ fn confirm(
     let suitability = target(s, restore);
     let incompatible = local_target(s, restore).is_some_and(|target| !target.can_take);
     let runner = agent.map(|agent| model::harness_name(&agent.harness));
-    let computers: Vec<_> = restore
+    let targets: Vec<_> = restore
         .targets
         .as_ref()
         .and_then(|answer| answer.as_ref().ok())
         .into_iter()
         .flat_map(rules::can_come_back_on)
-        .filter_map(|target| target.name.as_deref())
+        .map(|target| (target.box_id.as_str(), target.name.as_deref()))
+        .collect();
+    let called = s.data.machines().list(targets.iter().copied());
+    let computers: Vec<_> = targets
+        .iter()
+        .filter_map(|(id, _)| called.get(*id).map(Called::label))
         .collect();
     let compatible = runner
         .as_ref()
@@ -352,8 +363,7 @@ fn confirm(
                     s,
                     rules::BROUGHT_BACK_TO,
                     s.data
-                        .this_computer
-                        .as_deref()
+                        .this_label()
                         .map_or_else(|| rules::THIS_COMPUTER.into(), rules::this_computer),
                 )
             }))
@@ -446,11 +456,23 @@ fn confirm(
     frame(s, title, Some(subtitle), agent, body, footer)
 }
 
+/// A step of bringing the Fonso back, after the mark that says how it stands:
+/// done, going on or failed.
+fn step(line: El, mark: &'static rune::Icon, mark_ink: Color) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .center_y()
+        .child(icon(mark, 13., mark_ink).a11y_hidden())
+        .child(line.grow(1.))
+}
+
 fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>) -> (String, El, Foot) {
     let words_now = track.progress.words(facts);
     let p = &s.palette;
     let failure = matches!(track.progress.phase(), Phase::Failed { .. });
-    let mut body = body();
+    let mut steps = col().w_full().min_w(0.).gap(S8);
     let mut last = None;
     for stage in &track.earlier {
         let mut earlier = Progress::new(
@@ -468,12 +490,20 @@ fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>) -> (String, El, Foot
             && last.as_ref() != Some(&line)
         {
             last = Some(line.clone());
-            body = body.child(words(line, 13., p.ink_2));
+            steps = steps.child(step(words(line, 13., p.ink), &icons::CHECK, p.ok));
         }
     }
+    let any = last.is_some() || words_now.line.is_some();
     if let Some(line) = words_now.line {
-        body = body.child(words(line, 13., if failure { p.danger } else { p.ink }).role("status"));
+        let (mark, mark_ink, ink) = if failure {
+            (&icons::X, p.danger, p.danger)
+        } else {
+            (&icons::CIRCLE_DASHED, p.ink_2, p.ink)
+        };
+        let line = words(line, 13., ink).role("status");
+        steps = steps.child(step(line, mark, mark_ink));
     }
+    let mut body = body().children(any.then_some(steps));
     if let Some(note) = words_now.note {
         body = body.child(words(note, 13., p.ink_2));
     }
@@ -512,7 +542,7 @@ fn import_frame(s: &App, import: &Import) -> Frame {
     let mut foot = foot(s, rules::CANCEL);
     match &import.state {
         ImportState::Ready { candidate, error } => {
-            body = body.child(fact(s, rules::FILE, model::bytes(candidate.size())));
+            body = body.child(fact(s, rules::FILE, sizes::size(candidate.size())));
             if error.is_some() {
                 body = body.child(words(rules::REFUSED, 13., s.palette.danger));
             }

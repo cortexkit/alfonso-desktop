@@ -392,6 +392,6 @@ pub(super) fn foot_hidden(s: &App, window: WindowId) -> bool {
     sole_restore && budget_edit::reviewing(s).is_some_and(|(reviewer, _)| reviewer == window)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budget_named_tests.rs"]
 mod tests;

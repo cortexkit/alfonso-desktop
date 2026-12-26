@@ -1,9 +1,11 @@
+use occipital_chat_list::{Entry, State};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::{Awaits, optional_awaits};
+use super::{Awaits, VAULT_UNAVAILABLE, optional_awaits};
 
 /// When the hold began and when Occipital gives up, in epoch milliseconds.
+#[cfg_attr(feature = "samples", derive(serde::Serialize))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HoldWindow {
@@ -14,6 +16,7 @@ pub struct HoldWindow {
 /// One of the sends Occipital lists in `queuedSends`: one still waiting, or
 /// one that ended without being delivered. An ended one stays listed for 48
 /// hours, so a send refused when its turn came is never lost without a word.
+#[cfg_attr(feature = "samples", derive(serde::Serialize))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedSend {
@@ -48,7 +51,45 @@ pub struct QueuedSend {
     pub cause: Option<String>,
 }
 
+/// The members of a queued send that the entry of a message in the chat's
+/// list has too, under the same names.
+const ON_AN_ENTRY: [&str; 7] = [
+    "held",
+    "awaits",
+    "reason",
+    "endedAtMs",
+    "runnerCode",
+    "retryAfterMs",
+    "cause",
+];
+
 impl QueuedSend {
+    /// What the entry of a message in the chat's list says of its way to the
+    /// Fonso, in the form this app already has rules for. `None` for one that
+    /// is neither waiting nor ended without being delivered.
+    ///
+    /// The entry's own state counts, never a member. If a member can't be
+    /// read, that the message waits or was refused still holds, so then the
+    /// state is given alone.
+    pub fn of_entry(entry: &Entry) -> Option<Self> {
+        let state = match entry.state {
+            State::Waiting => "queued",
+            State::Refused => "unsent",
+            State::Unknown => "unknown",
+            _ => return None,
+        };
+        let read = |members: &[&str]| {
+            let mut row: Map<String, Value> = members
+                .iter()
+                .filter_map(|name| Some((name.to_string(), entry.content.get(*name)?.clone())))
+                .collect();
+            row.insert("clientMessageId".into(), entry.id.as_str().into());
+            row.insert("state".into(), state.into());
+            serde_json::from_value(Value::Object(row)).ok()
+        };
+        read(&ON_AN_ENTRY).or_else(|| read(&[]))
+    }
+
     pub fn held(&self) -> bool {
         self.state == "queued" && self.held.is_some()
     }
@@ -57,11 +98,21 @@ impl QueuedSend {
         self.state == "queued" && self.held.is_none()
     }
 
-    pub fn waits_for_runner_restart(&self) -> bool {
-        self.runner_queued()
-            && self.awaits.as_ref().is_some_and(|wait| {
-                wait.party == "runner" && wait.reason.as_deref() == Some("runner_restart")
-            })
+    /// What the runner waits for before it begins with the message, where that
+    /// is something else than the turn before it.
+    pub fn wait_words(&self) -> Option<&'static str> {
+        let runners = |wait: &&Awaits| self.runner_queued() && wait.party == "runner";
+        let wait = self.awaits.as_ref().filter(runners)?;
+        match wait.reason.as_deref()? {
+            "runner_restart" => {
+                Some("The runner is restarting. Your message will start when it\u{2019}s ready.")
+            }
+            VAULT_UNAVAILABLE => Some(
+                "The Credential Vault on the Fonso\u{2019}s computer can\u{2019}t be reached \
+                 right now. Your message will start when it\u{2019}s back.",
+            ),
+            _ => None,
+        }
     }
 
     /// Whether the send ended without being delivered.
@@ -74,42 +125,4 @@ impl QueuedSend {
     pub fn unconfirmed(&self) -> bool {
         self.state == "unknown"
     }
-}
-
-/// The sends a `queuedSends` member lists, read one by one: an entry this
-/// app can't read is left out and logged, so the others still show.
-pub(super) fn queued_sends(rows: Option<Vec<Value>>) -> Option<Vec<QueuedSend>> {
-    Some(
-        rows?
-            .into_iter()
-            .filter_map(|row| match serde_json::from_value(row) {
-                Ok(send) => Some(send),
-                Err(error) => {
-                    log_line!("transcript: skipped a queued send this app cannot read, {error}");
-                    None
-                }
-            })
-            .collect(),
-    )
-}
-
-/// The list in a watch notice that carries only `queuedSends`, which
-/// Occipital sends a watch that asked for it (`acceptQueuedSends`) when only
-/// the list changed; `[]` says it emptied. `None` for any other notice,
-/// including an `unchanged` answer, which carries the list among the rest
-/// of the session's facts.
-pub fn queued_notice(body: &[u8]) -> Option<Vec<QueuedSend>> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Bare {
-        queued_sends: Vec<Value>,
-        claim: Option<Value>,
-        #[serde(default)]
-        unchanged: bool,
-    }
-    let bare: Bare = serde_json::from_slice(body).ok()?;
-    if bare.claim.is_some() || bare.unchanged {
-        return None;
-    }
-    queued_sends(Some(bare.queued_sends))
 }

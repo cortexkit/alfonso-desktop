@@ -9,19 +9,20 @@ use alfonso_core::panes::permissions::everywhere::{
     Asks, ConfirmAll, NOT_ALLOWED, RowId, Standing,
 };
 use alfonso_core::panes::permissions::{
-    Card, ComputerLine, INCOMPLETE, Notice, REVOKE_PENDING, answered_line,
+    Card, ComputerLine, INCOMPLETE, Notice, REVOKE_PENDING, Row, answered_line,
 };
+use alfonso_core::spoken;
 use alfonso_core::wire::permissions::Identity;
 use rune::{Color, Cursor, El, Icon, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 
+use super::elsewhere;
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::App;
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::icon;
 use crate::ui::scale::{
-    CODE_SMALL, CONTROL_REGULAR, LABEL, META, RADIUS_CARD, RADIUS_PANEL, S2, S4, S6, S8, S12, S16,
-    TEXT, TITLE,
+    CONTROL_REGULAR, LABEL, META, RADIUS_CARD, RADIUS_PANEL, S2, S4, S6, S8, S12, S16, TEXT, TITLE,
 };
 
 /// The corner of a card and of the last line under it.
@@ -90,7 +91,18 @@ pub(crate) const REVIEW: &str = "Revoke\u{2026}";
 /// that permission and sends nothing. Like the single-target Revoke, it
 /// keeps its place and its spoken label while its face shows only on the
 /// card the arrows reached or the pointer is over.
-pub(super) fn review_control(identity: &Identity, pane: u64, reached: bool, p: &Palette) -> El {
+///
+/// `machine` is the other computer the row comes from, and `off` why
+/// nothing can be revoked there now.
+pub(super) fn review_control(
+    identity: &Identity,
+    machine: Option<&str>,
+    off: Option<&str>,
+    called: &str,
+    pane: u64,
+    reached: bool,
+    p: &Palette,
+) -> El {
     let mut face = row()
         .h(CONTROL_REGULAR)
         .px(S12)
@@ -103,13 +115,19 @@ pub(super) fn review_control(identity: &Identity, pane: u64, reached: bool, p: &
         face = face.group_opacity(0., 1.);
     }
     let opens = identity.clone();
-    el().key(review_key(pane, identity))
+    let button = el()
+        .key(elsewhere::on(review_key(pane, identity), machine))
         .role("button")
-        .label(REVIEW)
+        .label(spoken::on(REVIEW, called));
+    if let Some(why) = off {
+        return super::turned_off(button, REVIEW, why, reached, p);
+    }
+    let machine = machine.map(str::to_owned);
+    button
         .cursor(Cursor::Pointer)
         .child(face)
         .on_press(move |s: &mut App, tx: &mut Tx| {
-            crate::dialog::permission_review::open(s, pane, &opens, tx);
+            crate::dialog::permission_review::open(s, pane, machine.as_deref(), &opens, tx);
         })
 }
 
@@ -124,8 +142,11 @@ pub(crate) fn ask_all_key(pane: u64) -> String {
 }
 
 /// The line on a stopped permission's card that leads to the "no".
-pub(crate) fn stopped_key(pane: u64, identity: &Identity) -> String {
-    format!("permission-stopped-{pane}-{}", identity_key(identity))
+pub(crate) fn stopped_key(pane: u64, row: &RowId) -> String {
+    format!(
+        "permission-stopped-{pane}-{}",
+        framed([row.module.as_str(), &row.id])
+    )
 }
 
 /// The button that opens the dialog `asks` for `rows`. It is always in
@@ -179,14 +200,16 @@ pub(super) fn confirm_all(confirm: &ConfirmAll, pane: u64, p: &Palette) -> El {
 
 /// The line on a card about its standing: that it waits for the person, that
 /// it is a "no", or which "no" stops it, which leads to that row. The line of
-/// one that waits also counts its computers and unfolds them.
+/// one that waits also counts its computers and unfolds them, so it needs the
+/// shared `card`. A permission of this computer alone can be stopped, too.
 pub(super) fn standing_line(
     standing: &Standing,
-    card: &Card,
+    item: &Row,
+    card: Option<&Card>,
     open: bool,
     pane: u64,
     p: &Palette,
-) -> El {
+) -> Option<El> {
     let line = |glyph: &'static Icon, mark: Color, words: &str, style: TextStyle, ink: Color| {
         row()
             .min_w(0.)
@@ -203,26 +226,28 @@ pub(super) fn standing_line(
             )
             .child(styled(words, style, ink).min_w(0.).shrink().wrap_anywhere())
     };
-    match standing {
+    Some(match standing {
         Standing::Waiting {
             line: words,
             computers,
+            ..
         } => {
             let counted = row()
                 .gap(S4)
                 .center_y()
                 .child(styled(&format!("\u{b7} {computers}"), LABEL, p.ink_2).nowrap())
                 .child(chevron(open, p));
-            let spoken = standing.spoken(open).unwrap_or_default();
+            let spoken = item.unfolds(&standing.counted().unwrap_or_default(), open);
             folding(
                 row()
                     .flex_wrap()
                     .gaps(0., S4)
                     .self_start()
                     .center_y()
-                    .child(line(&icons::CLOCK, p.warn, words, LABEL, p.warn).shrink())
+                    .child(line(&icons::CLOCK, p.warn, words, LABEL, p.page_warning).shrink())
                     .child(counted.pt(S2)),
-                card,
+                card?,
+                item.there.as_ref().map(|place| &*place.machine),
                 spoken,
                 open,
                 pane,
@@ -230,33 +255,47 @@ pub(super) fn standing_line(
         }
         Standing::Stopped { line: words, by } => {
             let by = by.clone();
+            let machine = item.there.as_ref().map(|place| place.machine.clone());
             crate::ui::pressable(
                 line(&icons::OCTAGON_X, p.ink_3, words, META, p.ink_2)
-                    .key(stopped_key(pane, &card.identity))
+                    .key(elsewhere::on(
+                        stopped_key(pane, &item.id),
+                        machine.as_deref(),
+                    ))
                     .self_start()
                     .role("button")
-                    .label(words.clone())
+                    .label(item.stopped(words))
                     .focusable(true)
                     .keyboard_focus_only()
                     .cursor(Cursor::Pointer),
-                move |s: &mut App, tx: &mut Tx| super::go_to(s, pane, &by, tx),
+                move |s: &mut App, tx: &mut Tx| super::go_to(s, pane, machine.as_deref(), &by, tx),
             )
         }
+        Standing::NoThere { line: words } => {
+            line(&icons::OCTAGON_X, p.ink_3, words, LABEL, p.ink_2)
+        }
         Standing::No => line(&icons::OCTAGON_X, p.ink_2, NOT_ALLOWED, LABEL, p.ink_2),
-    }
+    })
 }
 
 /// The lines a shared card adds under its own: that it couldn't be read
 /// completely, the disclosure, the note that not every computer could be
 /// checked, and the sentence about the last send for it. While the card
 /// `waits` for the person, its standing line is the disclosure.
-pub(super) fn card_lines(card: &Card, waits: bool, open: bool, pane: u64, p: &Palette) -> Vec<El> {
+pub(super) fn card_lines(
+    item: &Row,
+    card: &Card,
+    waits: bool,
+    open: bool,
+    pane: u64,
+    p: &Palette,
+) -> Vec<El> {
     let mut lines = Vec::new();
     if card.incomplete {
         lines.push(line_words(INCOMPLETE, p.ink_2));
     }
     if !waits {
-        lines.push(disclosure(card, open, pane, p));
+        lines.push(disclosure(item, card, open, pane, p));
     }
     lines.extend(card.note.map(|note| line_words(note, p.ink_2)));
     lines.extend(card.message.map(|message| line_words(message, p.ink_2)));
@@ -274,7 +313,7 @@ fn styled(words: &str, style: TextStyle, ink: Color) -> El {
 
 /// The control that unfolds the computers. It reads the card's summary,
 /// and a screen reader hears whether it is folded after it.
-fn disclosure(card: &Card, open: bool, pane: u64, p: &Palette) -> El {
+fn disclosure(item: &Row, card: &Card, open: bool, pane: u64, p: &Palette) -> El {
     let line = row()
         .shrink()
         .gap(S4)
@@ -286,7 +325,9 @@ fn disclosure(card: &Card, open: bool, pane: u64, p: &Palette) -> El {
                 .shrink()
                 .wrap_anywhere(),
         );
-    folding(line, card, card.spoken(open), open, pane)
+    let machine = item.there.as_ref().map(|place| &*place.machine);
+    let spoken = item.unfolds(&card.summary, open);
+    folding(line, card, machine, spoken, open, pane)
 }
 
 /// The arrow that says whether a card's computers are unfolded.
@@ -301,11 +342,18 @@ fn chevron(open: bool, p: &Palette) -> El {
 
 /// `line` as the control that folds the card's computers, which a screen
 /// reader hears as `spoken`.
-fn folding(line: El, card: &Card, spoken: String, open: bool, pane: u64) -> El {
+fn folding(
+    line: El,
+    card: &Card,
+    machine: Option<&str>,
+    spoken: String,
+    open: bool,
+    pane: u64,
+) -> El {
     let identity = card.identity.clone();
     let keyed = card.identity.clone();
     let starts_unfolded = card.starts_unfolded;
-    line.key(disclosure_key(pane, &card.identity))
+    line.key(elsewhere::on(disclosure_key(pane, &card.identity), machine))
         .role("button")
         .label(spoken)
         .expanded(open)
@@ -337,7 +385,7 @@ fn word_look(word: &str, p: &Palette) -> (&'static Icon, Color) {
     match word {
         "Applied" | "Removed" => (&icons::CIRCLE_CHECK, p.ok),
         "Refused" => (&icons::CIRCLE_X, p.danger),
-        REVOKE_PENDING => (&icons::CLOCK, p.warn),
+        REVOKE_PENDING => (&icons::CLOCK, p.page_warning),
         _ => (&icons::CIRCLE_DASHED, p.ink_3),
     }
 }
@@ -355,13 +403,12 @@ const ANSWERS: f32 = 369. - 1. - S12;
 /// Its answer stands in a column of its own at the card's end, aligned
 /// from one line to the next whether or not a time follows it. Where the
 /// card is too narrow for the name and that column side by side, the
-/// answer moves under the name, and a long name or prefix wraps, so every
-/// name and prefix stays whole.
+/// answer moves under the name, and a long name wraps, so every name and the
+/// id behind it stays whole.
 pub(super) fn computer_line(card: &Card, at: usize, zone: Zone, border: Color, p: &Palette) -> El {
     let computer = &card.computers[at];
     let last = at + 1 == card.computers.len();
-    // The name wraps, and its prefix moves under it, beside the icon.
-    let mut label = row()
+    let label = row()
         .min_w(0.)
         .shrink()
         .flex_wrap()
@@ -373,16 +420,6 @@ pub(super) fn computer_line(card: &Card, at: usize, zone: Zone, border: Color, p
                 .shrink()
                 .wrap_anywhere(),
         );
-    if let Some(prefix) = &computer.prefix {
-        label = label.child(
-            text(prefix.clone())
-                .font(CODE_SMALL)
-                .color(p.ink_3)
-                .min_w(0.)
-                .shrink()
-                .wrap_anywhere(),
-        );
-    }
     let name = row()
         .min_w(0.)
         .shrink()

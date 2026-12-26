@@ -35,12 +35,12 @@ impl LocalPlan {
         self.for_fingerprint(conn.paired_fingerprint())
     }
 
-    /// How long the answer may take: a signature waits for the person.
+    /// How long the answer may take: a signature waits for the person, and so
+    /// does letting this app use a key to approve here.
     pub fn options(&self) -> CallOptions {
-        if self.op == Op::VaultApproverSign {
-            confirmation_options()
-        } else {
-            call_options()
+        match self.op {
+            Op::VaultApproverSign | Op::CallosumLocalApprovalKeyRegister => confirmation_options(),
+            _ => call_options(),
         }
     }
 

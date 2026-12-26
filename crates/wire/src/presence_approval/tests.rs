@@ -245,14 +245,14 @@ impl Drive {
 
     fn availability(&self) -> Option<Availability> {
         self.rules
-            .rows(&self.registration, self.now_ms)
+            .rows(&self.registration, |_| self.now_ms)
             .next()
             .map(|row| row.availability)
     }
 
     fn setup(&self) -> Setup {
         self.rules
-            .rows(&self.registration, self.now_ms)
+            .rows(&self.registration, |_| self.now_ms)
             .next()
             .unwrap()
             .setup
@@ -288,24 +288,36 @@ fn queue_is_unique_by_computer_and_id_and_chooses_oldest_answerable() {
             .unwrap()
             .is_none()
     );
-    let rows = d.rules.rows(&d.registration, d.now_ms).collect::<Vec<_>>();
+    let rows = d
+        .rules
+        .rows(&d.registration, |_| d.now_ms)
+        .collect::<Vec<_>>();
     assert_eq!(
         rows.iter().map(|row| row.computer).collect::<Vec<_>>(),
         [A, B]
     );
     assert_eq!(rows[0].request.expires_at_ms, EXPIRY);
     assert_eq!(
-        d.rules.current(&d.registration, d.now_ms).unwrap().computer,
+        d.rules
+            .current(&d.registration, |_| d.now_ms)
+            .unwrap()
+            .computer,
         A
     );
     d.reconnect(Ok(()));
     assert_eq!(
-        d.rules.current(&d.registration, d.now_ms).unwrap().computer,
+        d.rules
+            .current(&d.registration, |_| d.now_ms)
+            .unwrap()
+            .computer,
         B
     );
     d.event(&sample);
     assert_eq!(
-        d.rules.current(&d.registration, d.now_ms).unwrap().computer,
+        d.rules
+            .current(&d.registration, |_| d.now_ms)
+            .unwrap()
+            .computer,
         A
     );
 }
@@ -384,7 +396,7 @@ fn answered_ended_and_unseen_notices_obey_the_hard_end() {
     d.reconnect(Ok(()));
     d.event(&sample);
     assert_eq!(d.availability(), None);
-    assert!(d.rules.expire(HARD_END).is_empty());
+    assert!(d.rules.expire(|_| HARD_END).is_empty());
     assert!(d.rules.queue.is_empty());
 
     let mut d = Drive::new();
@@ -395,10 +407,10 @@ fn answered_ended_and_unseen_notices_obey_the_hard_end() {
         d.decline(),
         Err(AnswerError::Unavailable(Availability::Expired))
     ));
-    assert!(d.rules.expire(HARD_END - 1).is_empty());
+    assert!(d.rules.expire(|_| HARD_END - 1).is_empty());
     d.now_ms = HARD_END;
     assert_eq!(
-        d.rules.expire(d.now_ms),
+        d.rules.expire(|_| d.now_ms),
         [Exit {
             computer: A.into(),
             request_id: ID.into(),
@@ -473,7 +485,7 @@ fn cached_and_failed_status_are_never_eligible_for_either_answer() {
             let ticket = read_status(&mut reloaded, A);
             assert!(reloaded.status_finished(&ticket, Err(failure)).is_none());
         }
-        let row = d.rules.rows(&reloaded, d.now_ms).next().unwrap();
+        let row = d.rules.rows(&reloaded, |_| d.now_ms).next().unwrap();
         assert_eq!(
             row.setup,
             if reloaded.connected_devices(A) == Some(ConnectedDevices::Unknown) {
@@ -624,7 +636,7 @@ fn gate_names_the_exact_sample_statement_bytes_given_to_the_synthetic_signer() {
 #[test]
 fn recorded_rsa_presence_answer_passes_the_bound_key_check() {
     let vectors: Value =
-        serde_json::from_str(fixture!("callosum-desktop-approver-v2.1/cases.json")).unwrap();
+        serde_json::from_str(fixture!("callosum-desktop-approver-v2.6/cases.json")).unwrap();
     let watch = vectors["presence_watch"]["rsa_opened"].as_str().unwrap();
     let notice: Value = serde_json::from_str(watch).unwrap();
     let value = |group: &str, part: &str| -> Value {
@@ -934,7 +946,7 @@ fn paused_signer_rechecks_expiry_end_watch_pairing_and_registered_key_but_not_va
         } else {
             assert!(matches!(outcome, Err(AnswerError::Stale)), "{change}");
             assert!(
-                d.rules.current(&d.registration, d.now_ms).is_none(),
+                d.rules.current(&d.registration, |_| d.now_ms).is_none(),
                 "{change}"
             );
         }
@@ -1105,7 +1117,7 @@ fn a_refused_answer_keeps_the_recorded_request_open_for_a_separate_decline() {
     );
     let open = device
         .rules
-        .current(&device.registration, device.now_ms)
+        .current(&device.registration, |_| device.now_ms)
         .unwrap();
     assert_eq!(
         open.refusal,
@@ -1218,7 +1230,7 @@ fn answer_refusals_end_or_keep_open_as_typed_reasons() {
                 .answer_finished(&receipt, Ok(encoded(&error)), d.now_ms)
                 .is_none()
         );
-        let row = d.rules.current(&d.registration, d.now_ms).unwrap();
+        let row = d.rules.current(&d.registration, |_| d.now_ms).unwrap();
         assert_eq!(row.refusal, Some(&AnswerRefusal::BadStatement(reason)));
         let (_, new_receipt) = d.decline().unwrap().into_parts();
         assert!(
@@ -1236,7 +1248,7 @@ fn answer_refusals_end_or_keep_open_as_typed_reasons() {
                 )
                 .is_none()
         );
-        let row = d.rules.current(&d.registration, d.now_ms).unwrap();
+        let row = d.rules.current(&d.registration, |_| d.now_ms).unwrap();
         assert_eq!(
             row.refusal,
             Some(&AnswerRefusal::Unknown("new_code".into()))

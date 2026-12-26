@@ -275,6 +275,274 @@ fn join(computer: &str) -> alfonso_core::gate::Operation {
     .operation(THIS_COMPUTER)
 }
 
+// ---- A computer whose backup entry is shared with a copied one ----
+
+const OWN_BACKUP: &str = "button:setup-own-backup";
+
+/// One `copied.json` record's `reply` JSON, as it went over the wire.
+fn copied_reply(name: &str) -> Value {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/engram-backup-join-v1/copied.json"
+    ))
+    .unwrap();
+    all[name]["reply"].clone()
+}
+
+/// A window on the place showing the recorded `copied` overview `sample`,
+/// its gate settled, and the record kept for `sent` and `press`.
+fn copied_page(engram: &Engram, sample: &str) -> Runtime<App> {
+    // `engram.overview` feeds the watch, which carries the value bare.
+    let overview = copied_reply(sample)["result"].clone();
+    engram.overview(overview);
+    let mut rt = window_of((1440., 900.));
+    rt.update(|s, _| {
+        s.pin_sample_time(scenes::NOW);
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        engram.install(s);
+        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+    });
+    until(&mut rt, |rt| boxed(rt, OWN_BACKUP).is_some());
+    settle(&mut rt, 4);
+    crate::gate::take_attempted();
+    crate::gate::take_authorized();
+    rt
+}
+
+/// All non-exiting text drawn inside the local setup card.
+fn card_texts(rt: &Runtime<App>) -> Vec<String> {
+    let elements = rt.elements();
+    let root = elements
+        .iter()
+        .find(|e| e.test_id.as_deref() == Some("backup-setup") && !e.exiting)
+        .unwrap();
+    let prefix = format!("{}/", root.path);
+    elements
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.starts_with(&prefix))
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+fn key_enter(rt: &mut Runtime<App>) {
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(0.);
+    rt.key_up(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(0.);
+}
+
+/// One press of "Give this computer its own backup", by pointer or by
+/// keyboard, passes the input gate once and sends `engram.backup_join` with
+/// `requestKey` alone — never a `computer`.
+#[test]
+fn backup_copied_one_press_by_pointer_or_key_sends_one_join_without_computer() {
+    for by_key in [false, true] {
+        let engram = Engram::default();
+        engram.answer(Ok(
+            serde_json::to_vec(&copied_reply("join_copied_twice")).unwrap()
+        ));
+        let mut rt = copied_page(&engram, "overview_copied");
+        assert_shows(
+            &rt,
+            &[
+                "Paused",
+                "This computer looks like a copy of another one",
+                "Give this computer its own backup",
+                alfonso_core::panes::computer_check::badge(),
+            ],
+        );
+        assert!(!shows(&rt, "Turning on backup"));
+        // The amber dot of "Paused", never the red of an error.
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| { !e.exiting && e.fill == rt.state.palette.warn && e.rect[2] == 8. })
+        );
+
+        rt.update(|s, _| s.gate_clock += 1.);
+        rt.frame(1.);
+        if by_key {
+            for _ in 0..80 {
+                if rt
+                    .elements()
+                    .iter()
+                    .any(|e| e.focused && !e.exiting && e.test_id.as_deref() == Some(OWN_BACKUP))
+                {
+                    break;
+                }
+                rt.key(KeyEvent {
+                    key: Key::Tab,
+                    mods: Mods::default(),
+                });
+                rt.frame(0.);
+            }
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| { e.focused && e.test_id.as_deref() == Some(OWN_BACKUP) }),
+                "Tab reached the own-backup button"
+            );
+            key_enter(&mut rt);
+        } else {
+            let at = boxed(&rt, OWN_BACKUP).unwrap();
+            click(&mut rt, at);
+        }
+        until(&mut rt, |rt| {
+            shows(rt, "Answer the question on this computer.")
+        });
+        settle(&mut rt, 5);
+
+        let sent = sent(&engram);
+        assert_eq!(sent.len(), 1, "by_key={by_key}: exactly one call");
+        assert_eq!(sent[0].0, Op::BackupJoin);
+        let params = sent[0].1.as_object().unwrap();
+        assert_eq!(params.len(), 1, "only requestKey, no computer: {params:?}");
+        assert!(params["requestKey"].as_str().is_some_and(|k| !k.is_empty()));
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Press::Start(Start::Own).operation(THIS_COMPUTER)],
+            "by_key={by_key}"
+        );
+        assert_eq!(crate::gate::take_attempted().len(), 1);
+
+        let texts = card_texts(&rt);
+        assert!(texts.iter().any(|t| t == "Verify it’s you"));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Answer the question on this computer.")
+        );
+        assert!(texts.iter().all(|t| !t.contains("phone")), "{texts:?}");
+        assert!(texts.iter().all(|t| !t.contains("Open until")), "{texts:?}");
+        assert!(shows(&rt, "Paused"));
+        assert!(!shows(&rt, "Turning on backup"));
+    }
+}
+
+/// While the question is open, `already_running` with `detail.setup` shows
+/// that state with no error and owes no overview read. A lost answer reads
+/// the overview once and never sends the join again by itself.
+#[test]
+fn backup_copied_already_running_and_lost_answer_follow_the_setup_rules() {
+    let engram = Engram::default();
+    let other = copied_reply("join_copied_other_key");
+    engram.answer(Err(CallError::Module(subc_protocol::ErrorBody {
+        code: other["code"].as_str().unwrap().into(),
+        message: other["message"].as_str().unwrap().into(),
+        detail: other.get("detail").cloned(),
+    })));
+    let mut rt = copied_page(&engram, "overview_copied");
+    press(&mut rt, OWN_BACKUP);
+    until(&mut rt, |rt| {
+        shows(rt, "Answer the question on this computer.")
+    });
+    assert_eq!(sent(&engram).len(), 1);
+    assert_eq!(engram.sent(Op::BackupOverview), Vec::<Value>::new());
+    assert!(!shows(&rt, "It didn’t work. Try again in a minute."));
+
+    // A lost answer is settled by one read of the overview, not a repeat.
+    let engram = Engram::default();
+    engram.answer(lost());
+    engram.answer(Ok(serde_json::to_vec(&copied_reply(
+        "overview_copied_question",
+    ))
+    .unwrap()));
+    let mut rt = copied_page(&engram, "overview_copied");
+    press(&mut rt, OWN_BACKUP);
+    until(&mut rt, |rt| {
+        shows(rt, "Answer the question on this computer.") && rt.state.data.backup.setup.can_press()
+    });
+    settle(&mut rt, 8);
+    assert_eq!(
+        sent(&engram).len(),
+        1,
+        "nothing goes again after a lost answer"
+    );
+    assert_eq!(
+        engram.sent(Op::BackupOverview).len(),
+        1,
+        "one overview read"
+    );
+}
+
+/// After a "no", the button rests off in its place for 30 seconds on the
+/// monotonic clock and comes back with no movement and no new send.
+#[test]
+fn backup_copied_after_a_no_the_button_rests_30_seconds_and_comes_back_in_place() {
+    let engram = Engram::default();
+    engram.answer(Ok(serde_json::to_vec(&json!({
+        "result": {"setup": copied_reply("overview_copied_declined")["result"]["setup"]},
+    }))
+    .unwrap()));
+    let mut rt = copied_page(&engram, "overview_copied");
+    let card0 = boxed(&rt, "backup-setup").unwrap();
+    let button0 = boxed(&rt, OWN_BACKUP).unwrap();
+    press(&mut rt, OWN_BACKUP);
+    until(&mut rt, |rt| {
+        shows(rt, "You said no. You can try again in a moment.")
+    });
+    settle(&mut rt, 3);
+    let is_disabled = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.test_id.as_deref() == Some(OWN_BACKUP))
+            .unwrap()
+            .disabled
+    };
+    assert!(is_disabled(&rt));
+    assert_eq!(boxed(&rt, "backup-setup").unwrap(), card0);
+    assert_eq!(boxed(&rt, OWN_BACKUP).unwrap(), button0);
+
+    // Still inside the 30 seconds: pressing sends and authorises nothing.
+    rt.frame(20.);
+    rt.frame(0.);
+    assert!(is_disabled(&rt));
+    crate::gate::take_attempted();
+    let at = boxed(&rt, OWN_BACKUP).unwrap();
+    click(&mut rt, at);
+    settle(&mut rt, 3);
+    assert_eq!(sent(&engram).len(), 1);
+    assert!(crate::gate::take_attempted().is_empty());
+    assert_shows(&rt, &["You said no. You can try again in a moment."]);
+
+    // Past 30 seconds from the answer: the button is back and nothing moved.
+    rt.frame(12.);
+    until(&mut rt, |rt| !is_disabled(rt));
+    settle(&mut rt, 3);
+    assert_shows(&rt, &["You said no. Nothing changed."]);
+    assert!(!shows(&rt, "You can try again in a moment."));
+    assert_eq!(boxed(&rt, OWN_BACKUP).unwrap(), button0);
+    assert_eq!(boxed(&rt, "backup-setup").unwrap(), card0);
+    assert_eq!(
+        sent(&engram).len(),
+        1,
+        "coming back sends nothing by itself"
+    );
+}
+
+#[test]
+fn backup_copied_nobody_can_confirm_says_it_once_and_keeps_button_ready() {
+    let engram = Engram::default();
+    let rt = copied_page(&engram, "overview_copied_nobody_can_confirm");
+    assert_shows(
+        &rt,
+        &["This computer can’t ask you to verify it’s you, so nothing was changed."],
+    );
+    let texts = card_texts(&rt);
+    assert!(texts.iter().all(|t| !t.contains("phone")), "{texts:?}");
+    let button = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.test_id.as_deref() == Some(OWN_BACKUP))
+        .unwrap();
+    assert!(!button.disabled);
+}
+
 /// Two computers disagree with this one, one after the other. Each press asks
 /// the one the card names, under a key of its own, and the card says what is
 /// left to do.

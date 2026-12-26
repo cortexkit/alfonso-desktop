@@ -46,7 +46,7 @@ fn a_second_claim_on_a_shown_chat_ends_every_windows_reads_and_writes() {
         } = opened(Runner::ModelRunner, Archive::ChatV2);
         let named = identity(&rig.rt);
         assert!(!named.contains(LAST_KNOWN), "{named}");
-        running(&mut rig, &chat, "run-quick");
+        running(&mut rig, &a, &chat, "run-quick");
         rig.until("Stop offered", |rig| element(&rig.rt, STOP).is_some());
         in_front(&mut rig.rt);
         settle_gate(&mut rig.rt);
@@ -165,13 +165,25 @@ fn only_a_program_known_to_serve_the_pair_is_ever_asked() {
         b.take_captured();
         click_row(&mut rig.rt, A, "qs_a");
         rig.settle();
-        let asked = chat_requests(&a);
-        assert_eq!(!asked.is_empty(), served, "{runner}/{harness}: {asked:?}");
+        let asked = std::cell::RefCell::new(chat_requests(&a));
+        assert_eq!(!asked.borrow().is_empty(), served, "{runner}/{harness}");
+        if served {
+            // The last of its requests, which can still be on its way.
+            rig.until("its watch", |_| {
+                asked.borrow_mut().extend(chat_requests(&a));
+                let asked = asked.borrow();
+                asked.iter().any(|method| method == "session.chat_watch")
+            });
+        }
         assert!(chat_requests(&b).is_empty());
         click_row(&mut rig.rt, B, "qs_b");
         rig.settle();
         assert!(!chat_requests(&b).is_empty(), "the other computer's chat");
-        assert!(chat_requests(&a).is_empty());
+        assert_eq!(
+            chat_requests(&a),
+            Vec::<String>::new(),
+            "{runner}/{harness}"
+        );
     }
 }
 

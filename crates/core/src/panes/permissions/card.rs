@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use crate::wire::permissions::{
-    Computer, Grant, Identity, ListSource, Permissions, Progress, RemovalScope, RemovalWord,
-    Removing, Shared, State,
+    Computer, Effect, Grant, Identity, Inventory, ListSource, Permissions, Progress, RemovalScope,
+    RemovalWord, Removing, Shared, State,
 };
 
 use super::computers::{
@@ -22,6 +22,10 @@ use super::retention::{NOT_CONFIRMED, Removals, machines, same_record};
 /// What a shared row says when it can't be read completely, or lacks both
 /// what it is for and what it covers, in place of anything to act on.
 pub const INCOMPLETE: &str = "This permission couldn\u{2019}t be read completely.";
+
+/// What the disclosure of a "no" on every computer reads while the list
+/// gives none of them.
+pub const COMPUTERS_UNKNOWN: &str = "Its computers aren\u{2019}t known right now";
 
 /// The card's note while the service couldn't read the other computers'
 /// answers.
@@ -82,13 +86,6 @@ pub struct Card {
     pub starts_unfolded: bool,
 }
 
-impl Card {
-    /// What a screen reader hears for the disclosure.
-    pub fn spoken(&self, expanded: bool) -> String {
-        format!("{}, {}", self.summary, fold(expanded))
-    }
-}
-
 /// How a screen reader hears whether a row's computers are unfolded.
 pub(super) fn fold(expanded: bool) -> &'static str {
     if expanded { "expanded" } else { "collapsed" }
@@ -98,14 +95,11 @@ pub(super) fn fold(expanded: bool) -> &'static str {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputerLine {
     pub machine_id: String,
-    /// The computer's own name when the app trusts it, or "Unknown
-    /// computer".
+    /// What it is called on every page, or "Unknown computer" and the start
+    /// of its id.
     pub name: String,
     /// [`THIS_COMPUTER`] on the computer this app runs on, and only there.
     pub this_computer: Option<&'static str>,
-    /// The start of the machine id that tells it apart; none when the name
-    /// already carries it.
-    pub prefix: Option<String>,
     /// Its answer to the grant, or to the removal once one is asked for.
     pub word: &'static str,
     /// The one sentence its recorded reason adds to its answer to the
@@ -314,9 +308,8 @@ fn line(
     (
         ComputerLine {
             machine_id: computer.machine_id.clone(),
-            name: Machines::shown_name(computer).to_owned(),
+            name: machines.label(computer),
             this_computer: computer.this_computer.then_some(THIS_COMPUTER),
-            prefix: machines.row_prefix(computer),
             word,
             reason,
             answered_at: answered_at.filter(|at| *at > 0),
@@ -331,7 +324,7 @@ fn named(shared: &Shared, machines: &Machines, machine: &str) -> String {
         .computers
         .iter()
         .find(|computer| computer.machine_id == machine)
-        .map_or_else(|| machines.unnamed(machine), |c| machines.name(c))
+        .map_or_else(|| machines.unnamed(machine), |c| machines.label(c))
 }
 
 /// What the folded disclosure reads; the first rule that holds wins.
@@ -358,6 +351,7 @@ fn summary(shared: &Shared, facts: &Facts, lines: &[ComputerLine], machines: &Ma
     }
     match shared.computers.as_slice() {
         [one] => machines.label(one),
+        [] => COMPUTERS_UNKNOWN.into(),
         all => match confirmed(facts, lines) {
             Some((applied, n)) => format!("{applied} of {n} computers confirmed"),
             None => format!("{} computers", all.len()),
@@ -394,15 +388,25 @@ pub fn scopes(
     grant: &Grant,
     revoke_all: bool,
 ) -> Option<Scopes> {
+    let inventory = held.inventory.as_ref().filter(|_| held.failed.is_none())?;
+    scopes_in(inventory, removals, grant, revoke_all)
+}
+
+/// [`scopes`] over the list `inventory`, whether or not the latest read
+/// failed: a row that can't be revoked just now still shows what it offers.
+pub(super) fn scopes_in(
+    inventory: &Inventory,
+    removals: &Removals,
+    grant: &Grant,
+    revoke_all: bool,
+) -> Option<Scopes> {
     let shared = grant.shared.as_ref()?;
     let identity = grant.identity()?;
-    let listed = held
-        .inventory
-        .as_ref()
-        .is_some_and(|inventory| inventory.shown().any(|row| row == grant));
+    let listed = inventory.shown().any(|row| row == grant);
+    // A "no" is lifted with a signature, never removed.
     if grant.flagged()
+        || grant.effect != Effect::Allow
         || grant.revoke_pending
-        || held.failed.is_some()
         || !listed
         || incomplete(grant)
     {
@@ -464,7 +468,7 @@ pub fn shared_row(
         if waits {
             notes.push(format!(
                 "{} hasn\u{2019}t confirmed the removal. It may still have access.",
-                machines.name(computer)
+                machines.label(computer)
             ));
         }
         lines.push(line);
@@ -483,10 +487,11 @@ pub fn shared_row(
         confirmed: confirmed(&facts, &lines),
         historical: facts.unresolved
             || facts.complete.is_some()
-            || shared.computers.iter().all(|c| {
-                matches!(c.state, State::Removed | State::Superseded)
-                    || facts.local_removed.as_ref() == Some(&c.machine_id)
-            }),
+            || !shared.computers.is_empty()
+                && shared.computers.iter().all(|c| {
+                    matches!(c.state, State::Removed | State::Superseded)
+                        || facts.local_removed.as_ref() == Some(&c.machine_id)
+                }),
         note: shared.status_unavailable.then_some(STATUS_UNAVAILABLE),
         computers: lines,
         notes,
@@ -531,9 +536,8 @@ fn failed_card(
             };
             ComputerLine {
                 machine_id: computer.machine_id.clone(),
-                name: Machines::shown_name(computer).to_owned(),
+                name: machines.label(computer),
                 this_computer: computer.this_computer.then_some(THIS_COMPUTER),
-                prefix: machines.row_prefix(computer),
                 word,
                 reason,
                 answered_at: answered_at.filter(|at| *at > 0),

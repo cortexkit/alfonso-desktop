@@ -1,6 +1,7 @@
 //! Small parts the window's frame and its panes share: type, a key drawn as
 //! a chip, a count, a creature.
 
+use alfonso_core::input::key_name;
 use alfonso_core::model::Agent;
 use rune::{Color, El, Icon, Key, KeyEvent, Mods, Shadow, TextStyle, Tx, col, el, row, text};
 use rune_kit::Markdown;
@@ -23,6 +24,7 @@ pub(crate) mod fold;
 mod key_fence;
 pub(crate) mod kit;
 pub(crate) mod level;
+pub(crate) mod links;
 #[cfg(test)]
 mod markdown_tests;
 pub(crate) mod open_failure;
@@ -30,12 +32,43 @@ pub(crate) mod picker;
 pub(crate) mod qr;
 pub(crate) mod scale;
 pub(crate) mod secret_words;
+pub(crate) mod setup_offer;
+pub(crate) mod typed;
 pub(crate) mod zoom;
 
 pub const REGULAR: f32 = 400.;
 pub const MEDIUM: f32 = 500.;
 pub const SEMIBOLD: f32 = 600.;
 pub const BOLD: f32 = 700.;
+
+/// A computer's label in a row that may cut it: the name gives way at its end,
+/// and the id behind it, which tells it from another of the same name, stays.
+/// Its help has the whole name where the label shortens it. `words` makes the
+/// text of one part.
+pub(crate) fn computer_name(s: &App, label: &str, words: impl Fn(String) -> El) -> El {
+    let (name, id, after) = alfonso_core::computer_labels::parts(label);
+    let cut = |part: &str| words(part.to_owned()).min_w(0.).shrink().truncate();
+    let shown = if id.is_empty() {
+        cut(name)
+    } else {
+        row()
+            .min_w(0.)
+            .shrink()
+            .child(cut(name))
+            .child(words(id.to_owned()).nowrap())
+            .children((!after.is_empty()).then(|| cut(after)))
+    };
+    match s.data.computer_names().whole(label) {
+        Some(whole) => shown.help(whole),
+        None => shown,
+    }
+}
+
+/// `label` as a screen reader says it: with the computer's whole name.
+pub(crate) fn computer_spoken(s: &App, label: &str) -> String {
+    let whole = s.data.computer_names().whole(label);
+    whole.unwrap_or_else(|| label.to_owned())
+}
 
 /// Keeps Rune's trailing ellipsis in a preview, but reports the full paragraph's height.
 pub(crate) fn measured_paragraph(
@@ -320,22 +353,26 @@ pub(crate) fn markdown_reply(
     body: TextStyle,
     open_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> El {
-    reply_prose(source, open_link)
+    links::linked_alone(s, prose(&source), &source, None, open_link)
         .style(markdown_fonts(markdown_style(s), body))
         .build(&s.kit)
 }
 
 /// The display tag reader can add colour ranges before the Markdown is built.
 pub(crate) fn reply_prose(
+    s: &App,
     source: String,
     open_link: impl Fn(&mut App, &str, &mut Tx) + 'static,
 ) -> Markdown {
-    Markdown::new(source)
+    links::linked(s, prose(&source), &source, None, open_link)
+}
+
+fn prose(source: &str) -> Markdown {
+    Markdown::new(source.to_owned())
         .html_as_text(true)
-        .link_menu(false)
+        .input_transform(links::shown_code())
         .selectable(true)
         .wrap_anywhere(true)
-        .on_link_tx(open_link)
 }
 
 /// Rune lays out a diagram before measuring its card, so each caller supplies
@@ -623,7 +660,8 @@ pub(crate) const KEY_CAP_ID: &str = "key-cap";
 const KEY_CAP_BORDER: f32 = 1.;
 
 /// A shortcut key in its box: the only drawing of a key in the window, so
-/// every place that names a key shows the same box. The box hugs the key's
+/// every place that names a key shows the same box, and calls the Return key
+/// what this system's keyboards call it. The box hugs the key's
 /// name as laid out, so it never depends on an estimate of the text's width.
 pub fn key_cap(key: impl Into<String>, p: &Palette) -> El {
     key_cap_in(key, p.ink_2, p)
@@ -632,6 +670,7 @@ pub fn key_cap(key: impl Into<String>, p: &Palette) -> El {
 /// [`key_cap`] with the key's name in `ink`, for a key that stands quieter
 /// than its neighbours.
 pub fn key_cap_in(key: impl Into<String>, ink: Color, p: &Palette) -> El {
+    let key: String = key.into();
     row()
         .test_id(KEY_CAP_ID)
         .min_w(KEY_CAP)
@@ -648,7 +687,7 @@ pub fn key_cap_in(key: impl Into<String>, ink: Color, p: &Palette) -> El {
             ..Shadow::default()
         })
         .border_layout()
-        .child(text(key.into()).font(KEY_CAP_TEXT).color(ink).nowrap())
+        .child(text(key_name(&key)).font(KEY_CAP_TEXT).color(ink).nowrap())
 }
 
 /// A key's name in the bar at the bottom of the window: as wide and high as
@@ -656,6 +695,7 @@ pub fn key_cap_in(key: impl Into<String>, ink: Color, p: &Palette) -> El {
 /// page, and raised boxes with borders would draw the eye to the line that
 /// matters least.
 pub fn bar_key(key: impl Into<String>, p: &Palette) -> El {
+    let key: String = key.into();
     row()
         .test_id(KEY_CAP_ID)
         .min_w(KEY_CAP)
@@ -664,13 +704,18 @@ pub fn bar_key(key: impl Into<String>, p: &Palette) -> El {
         .center()
         .radius(RADIUS_CHIP)
         .fill(p.ink.alpha(0.05))
-        .child(text(key.into()).font(KEY_CAP_TEXT).color(p.ink_3).nowrap())
+        .child(
+            text(key_name(&key))
+                .font(KEY_CAP_TEXT)
+                .color(p.ink_3)
+                .nowrap(),
+        )
 }
 
 /// How wide [`key_cap`] draws `key`, for a caller that fits keys into a
 /// width before layout: the measured name, its padding and its border.
 pub(crate) fn key_cap_width(key: &str) -> f32 {
-    let (words, _) = rune::text::measure(key, &[], KEY_CAP_TEXT, None);
+    let (words, _) = rune::text::measure(&key_name(key), &[], KEY_CAP_TEXT, None);
     (words.ceil() + 2. * (KEY_CAP_PAD + KEY_CAP_BORDER)).max(KEY_CAP)
 }
 

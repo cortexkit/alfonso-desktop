@@ -44,7 +44,7 @@ impl Asking {
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) {
     look(s);
-    let now = tx.clock();
+    let now = crate::shared_clock::now(s, tx).seconds();
     let asking = &mut quiet(s).asking;
     let again: Vec<String> = asking
         .again

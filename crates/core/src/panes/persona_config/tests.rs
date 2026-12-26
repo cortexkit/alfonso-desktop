@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::wire::agent_configuration::{agent_configuration_reply, configuration};
+use crate::wire::agent_configuration::configuration;
 
 const SAMPLES: &str = include_str!("../../../../../fixtures/agent-configuration-v1.5/samples.json");
 const TEMPLATES: &str = include_str!("../../../../../fixtures/flows-phone-v1/templates.json");
@@ -393,7 +393,7 @@ fn every_refusal_reads_in_words_of_the_apps_own() {
     let all = [
         Refused::WritesUnavailable,
         Refused::Changed(Some(1)),
-        Refused::Moving,
+        Refused::Move(crate::wire::change_move::Refusal::Moving, None),
         Refused::DeliveryNotAllowed,
         Refused::Locked,
         Refused::ServedByUnknown,
@@ -750,7 +750,7 @@ fn each_tab_lists_the_persona_then_the_others() {
         skills[1].about.as_ref().map(|about| about.words.as_str()),
         Some(OTHER_SKILLS_ABOUT)
     );
-    for other in [Tab::Workers, Tab::Plugins, Tab::Abilities, Tab::Memory] {
+    for other in [Tab::Workers, Tab::Abilities] {
         assert!(
             tab(other).is_empty(),
             "{other:?} is drawn from its own read"
@@ -821,28 +821,17 @@ fn a_tab_with_nothing_says_so() {
 fn the_tabs_follow_the_mode_and_the_keys_move_round() {
     assert_eq!(tabs(Mode::Alfonso), Tab::ALL);
     let words: Vec<&str> = Tab::ALL.iter().map(|tab| tab.words()).collect();
-    assert_eq!(
-        words,
-        [
-            "Tools",
-            "Flows",
-            "Skills",
-            "Workers",
-            "Plugins",
-            "Abilities",
-            "Memory"
-        ]
-    );
+    assert_eq!(words, ["Tools", "Flows", "Skills", "Workers", "Abilities"]);
     for mode in [Mode::Hire, Mode::Preview] {
         assert_eq!(tabs(mode), [Tab::Tools, Tab::Flows, Tab::Skills]);
     }
     assert_eq!(Tab::default(), Tab::Tools);
     let all = tabs(Mode::Alfonso);
     assert_eq!(moved(all, Tab::Tools, Move::Next), Tab::Flows);
-    assert_eq!(moved(all, Tab::Memory, Move::Next), Tab::Tools);
-    assert_eq!(moved(all, Tab::Tools, Move::Previous), Tab::Memory);
+    assert_eq!(moved(all, Tab::Abilities, Move::Next), Tab::Tools);
+    assert_eq!(moved(all, Tab::Tools, Move::Previous), Tab::Abilities);
     assert_eq!(moved(all, Tab::Skills, Move::First), Tab::Tools);
-    assert_eq!(moved(all, Tab::Skills, Move::Last), Tab::Memory);
+    assert_eq!(moved(all, Tab::Skills, Move::Last), Tab::Abilities);
     let hire = tabs(Mode::Preview);
     assert_eq!(moved(hire, Tab::Skills, Move::Next), Tab::Tools);
     assert_eq!(moved(hire, Tab::Tools, Move::Last), Tab::Skills);
@@ -914,99 +903,26 @@ fn the_foot_counts_the_changes_or_names_the_defaults() {
     assert!(draft.changes().is_empty());
 }
 
-/// The details row counts what is checked.
+/// The hire form's row counts what is checked.
 #[test]
 fn made_of_counts_what_is_checked() {
     assert_eq!(
-        made_of(&sample("fresh"), true),
-        "13 capabilities, 2 flows, 1 skill, its memory profile"
+        made_of(&sample("fresh")),
+        "13 capabilities, 2 flows, 1 skill"
     );
     assert_eq!(
-        made_of(&sample("after_changes"), false),
+        made_of(&sample("after_changes")),
         "14 capabilities, 3 flows, 2 skills"
     );
 }
 
-/// An existing Alfonso's skills are counted from its skill inventory alone:
-/// those its persona asks for, installed, that it can find now. The rows are
-/// made up for this test; no service has recorded an inventory yet.
 #[test]
-fn made_of_counts_the_skills_of_an_inventory_that_the_persona_asks_for_and_reach_it() {
-    let words = |inventory: Option<Value>| {
-        let mut reply = case("fresh")["reply"].clone();
-        if let Some(inventory) = inventory {
-            reply["result"]["skillInventory"] = inventory;
-        }
-        let read = agent_configuration_reply(Ok(serde_json::to_vec(&reply).unwrap())).unwrap();
-        made_of(&read, true)
-    };
-    let inventory = |rows: &[Value]| {
-        let rows: Vec<Value> = rows
-            .iter()
-            .enumerate()
-            .map(|(at, over)| {
-                let mut row = json!({
-                    "id": format!("synthetic:{at}"), "title": "Synthetic skill",
-                    "source": {"kind": "shared", "label": "Synthetic source"},
-                    "effective": "search", "default": "search", "override": null,
-                    "allowed": ["off", "search", "pinned"], "pinState": "absent",
-                });
-                for (name, value) in over.as_object().unwrap() {
-                    row[name] = value.clone();
-                }
-                row
-            })
-            .collect();
-        Some(json!({"revision": "synthetic-1", "items": rows, "unavailableSources": []}))
-    };
-    let none = "13 capabilities, 2 flows, its memory profile";
-    let one = "13 capabilities, 2 flows, 1 skill, its memory profile";
-    let two = "13 capabilities, 2 flows, 2 skills, its memory profile";
-
-    assert_eq!(words(None), none, "no inventory: the older list isn't used");
-    let recommended = json!({"personaNeed": "recommended"});
-    let required = json!({
-        "personaNeed": "mandatory", "effective": "pinned", "reasonCode": "persona_required",
-    });
-    assert_eq!(words(inventory(std::slice::from_ref(&recommended))), one);
-    assert_eq!(words(inventory(&[recommended.clone(), required])), two);
-    for (why, over) in [
-        ("the persona says nothing of it", json!({})),
-        ("optional", json!({"personaNeed": "optional"})),
-        (
-            "turned off",
-            json!({"personaNeed": "recommended", "effective": "off", "override": "off"}),
-        ),
-        (
-            "not installed",
-            json!({"personaNeed": "recommended", "reasonCode": "not_installed"}),
-        ),
-        (
-            "nothing known of whether it reaches the Alfonso",
-            json!({"personaNeed": "recommended", "effective": null}),
-        ),
-        (
-            "a choice this app doesn't know",
-            json!({"personaNeed": "recommended", "effective": "synthetic_new_word"}),
-        ),
-    ] {
-        assert_eq!(words(inventory(std::slice::from_ref(&over))), none, "{why}");
-        assert_eq!(words(inventory(&[recommended.clone(), over])), one, "{why}");
-    }
-}
-
-#[test]
-fn the_head_names_the_alfonso_and_its_persona() {
+fn before_a_hire_the_head_names_it_and_its_persona() {
     assert_eq!(title("Mae"), "What Mae is made of");
     assert_eq!(
-        persona_line(Some("Engineer"), false).as_deref(),
-        Some("Engineer persona")
+        persona_line("Engineer"),
+        "Engineer persona \u{b7} nothing is made until you hire"
     );
-    assert_eq!(
-        persona_line(Some("Engineer"), true).as_deref(),
-        Some("Engineer persona \u{b7} nothing is made until you hire")
-    );
-    assert_eq!(persona_line(None, false), None);
     assert_eq!(capabilities(14), "14 capabilities");
     assert_eq!(capabilities(1), "1 capability");
 }

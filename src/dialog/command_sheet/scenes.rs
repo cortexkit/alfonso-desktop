@@ -4,11 +4,11 @@ use std::time::Instant;
 
 use alfonso_core::panes::command_sheet as rules;
 use alfonso_core::wire::commands::{self, Arg, ErrorBody, Failure, ListReply, Subject};
-use alfonso_core::wire::summarizer::{Ended, How, State, Summarizer, WaitOn, Wrapup};
-use alfonso_core::wire::transcript::{Key, Readable, Update};
+use alfonso_core::wire::summarizer::{Cause, Ended, How, State, Summarizer, WaitOn, Wrapup};
+use alfonso_core::wire::transcript::{Key, Readable};
 use serde_json::json;
 
-use super::{Dialog, open, opened_mut};
+use super::{Dialog, open, open_with_rest, opened_mut};
 use crate::composer_mentions::{self, BoxAt};
 use crate::state::App;
 
@@ -32,6 +32,8 @@ pub(super) const DONE: &[u8] =
 pub(crate) enum Scene {
     Slash,
     Narrowed,
+    SlashArgument,
+    Prefilled,
     ReadOnly,
     Aft,
     Setting,
@@ -50,10 +52,8 @@ pub(super) fn chat(s: &mut App) -> (String, Key, u64) {
     *s.windows.scene_mut().focus = agent.clone();
     s.show_alone(agent.clone());
     let chat = s.data.chat_of(&agent).expect("the sample session");
-    let _ = s.data.transcripts.acquire(&chat, false);
-    s.data
-        .transcripts
-        .apply_update(&chat, 0, Update::Readable(Readable::Ready));
+    let page = crate::chat::scenes::quote_page();
+    crate::chat::scenes::hold_page(s, &chat, &page);
     let pane = s
         .windows
         .scene()
@@ -110,12 +110,15 @@ pub(super) fn preview(
 
 pub(crate) fn draw(s: &mut App, scene: Scene) {
     s.windows.scene_mut().gate.look_only();
+    if matches!(scene, Scene::SlashArgument | Scene::Prefilled) {
+        *s.data.sample_context_commands = true;
+    }
     let (agent, chat, pane) = self::chat(s);
     let mut list = commands::decode_list(LIST).unwrap();
     let mut module = "magic-context".to_string();
     let id = match scene {
         Scene::ReadOnly | Scene::Aft => "status",
-        Scene::Setting => "wrapup",
+        Scene::Setting | Scene::Prefilled => "wrapup",
         _ => "flush",
     };
     if matches!(scene, Scene::Aft) {
@@ -141,7 +144,11 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
     let subject = listed(s, &chat, list.clone());
     if matches!(
         scene,
-        Scene::Slash | Scene::Narrowed | Scene::Palette | Scene::PaletteTyped
+        Scene::Slash
+            | Scene::Narrowed
+            | Scene::SlashArgument
+            | Scene::Palette
+            | Scene::PaletteTyped
     ) {
         // Opening the palette refreshes what it holds; land the recorded replies after that.
         if matches!(scene, Scene::Palette | Scene::PaletteTyped) {
@@ -150,10 +157,10 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
                 crate::panes::commands::scene_query(s, "context");
             }
         } else {
-            let query = if matches!(scene, Scene::Narrowed) {
-                "/fl"
-            } else {
-                "/"
+            let query = match scene {
+                Scene::Narrowed => "/fl",
+                Scene::SlashArgument => "/ctx-wrapup 2",
+                _ => "/",
             };
             composer_mentions::scene(s, BoxAt::Chat { pane, agent }, Some(query));
         }
@@ -166,15 +173,18 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
         }
         return;
     }
-    assert!(open(
-        s,
-        crate::dialog::one_holder::By::Itself(s.windows.first_id()),
-        &chat,
-        &module,
-        id,
-        &agent,
-        None
-    ));
+    assert!(
+        open_with_rest(
+            s,
+            crate::dialog::one_holder::By::Itself(s.windows.first_id()),
+            &chat,
+            (&module, id),
+            &agent,
+            None,
+            matches!(scene, Scene::Prefilled).then_some("2"),
+        )
+        .is_some()
+    );
     let params = opened_mut(s, s.windows.first_id()).and_then(|opened| opened.params.clone());
     if let Some(params) = &params {
         let body = if matches!(scene, Scene::Unavailable) {
@@ -182,7 +192,15 @@ pub(crate) fn draw(s: &mut App, scene: Scene) {
         } else {
             recorded_preview(&module, id).unwrap()
         };
-        insert_preview(s, params, body);
+        if matches!(scene, Scene::Prefilled) {
+            // Show a preview that keeps two messages, not the recording's default of twenty.
+            let mut preview: serde_json::Value = serde_json::from_slice(body).unwrap();
+            preview["result"]["facts"][0]["value"] = json!(1217);
+            preview["result"]["facts"][2]["value"] = json!(2);
+            insert_preview(s, params, &serde_json::to_vec(&preview).unwrap());
+        } else {
+            insert_preview(s, params, body);
+        }
     }
     if matches!(scene, Scene::Holding) {
         opened_mut(s, s.windows.first_id())
@@ -249,12 +267,18 @@ pub(crate) const SUMMARIZER_SCENES: &[crate::Scene] = &[
     ("pane-context-summarizer-background", |s| {
         pane_story(s, Story::Background)
     }),
+    ("pane-context-summarizer-no-model", |s| {
+        pane_story(s, Story::NoModel)
+    }),
     ("chat-summarizer-running", |s| chat_story(s, Story::Running)),
     ("chat-summarizer-waiting", |s| chat_story(s, Story::Waiting)),
     ("chat-summarizer-failed", |s| chat_story(s, Story::Failed)),
     ("chat-summarizer-paused", |s| chat_story(s, Story::Paused)),
     ("chat-summarizer-background", |s| {
         chat_story(s, Story::Background)
+    }),
+    ("chat-summarizer-no-model", |s| {
+        chat_story(s, Story::NoModel)
     }),
 ];
 
@@ -263,13 +287,14 @@ pub(crate) const SUMMARIZER_SCENES: &[crate::Scene] = &[
 /// and finished after four; and Magic Context summarizing on its own with 212
 /// messages to go, or paused until the chat's next message.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Story {
+pub(super) enum Story {
     Running,
     Waiting,
     Failed,
     Paused,
     Finished,
     Background,
+    NoModel,
 }
 
 /// `hour`:`minute` on the model's day, in the pictures' calendar (UTC).
@@ -320,8 +345,18 @@ fn summarizer_of(s: &App, story: Story) -> Summarizer {
             ),
         ),
         Story::Background => (State::Running, 212, None),
+        Story::NoModel => (
+            State::Paused {
+                until_ms: Some(today_at(s, 11, 8)),
+            },
+            36,
+            None,
+        ),
     };
     Summarizer {
+        cause: (story == Story::NoModel).then(|| Cause::NoModel { message: Some(
+            "The pay-per-use key for \"anthropic\" could take this job, but it is used only when a model is named; this can be allowed in the AI Model Routing settings.".into()
+        ) }),
         state,
         unsummarized_messages: Some(waiting),
         unsummarized_tokens: Some(waiting * 940),
@@ -332,7 +367,10 @@ fn summarizer_of(s: &App, story: Story) -> Summarizer {
 /// Holds `story`'s summarizer as the read of `chat`'s, naming the chat's
 /// runner first, as a live window learns it, so the chat has a Magic
 /// Context reference.
-fn hold_story(s: &mut App, chat: &Key, story: Story) {
+pub(super) fn hold_story(s: &mut App, chat: &Key, story: Story) {
+    if story == Story::NoModel {
+        *s.data.sample_context_commands = true;
+    }
     if s.data.runners.context_ref(chat.clone()).is_none() {
         s.data
             .runners

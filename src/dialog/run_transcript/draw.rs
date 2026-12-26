@@ -51,10 +51,10 @@ fn marked(s: &InWindow, opened: &Opened, execution: Option<&Execution>, anchor: 
     let row = opened
         .paired
         .as_deref()
-        .and_then(|input| s.chat_of(s.id(), PANE, &opened.subject)?.row_for(input))
-        .unwrap_or(anchor);
+        .and_then(|input| s.row_for(s.id(), PANE, &opened.subject, input))
+        .unwrap_or_else(|| anchor.to_owned());
     Marked {
-        row: row.to_owned(),
+        row,
         words: execution.map_or_else(
             || hints::SELECTED_RUN.to_owned(),
             |execution| hints::run_divider(execution, s.zone()),

@@ -613,6 +613,7 @@ fn closed_changed_and_covered_cards_send_nothing_more() {
             woke: None,
             reason: None,
             body: Body::Text(Words::whole("Reader in front")),
+            origin: Default::default(),
         };
         crate::dialog::words::open(s, page.into(), None, tx);
     });

@@ -27,9 +27,13 @@ mod comparison_tests;
 #[cfg(all(test, tests_in = "document"))]
 mod diagram_tests;
 #[cfg(all(test, tests_in = "document"))]
+mod elsewhere_tests;
+#[cfg(all(test, tests_in = "document"))]
 mod find_tests;
 #[cfg(all(test, tests_in = "document"))]
 mod front_matter_tests;
+#[cfg(all(test, tests_in = "document"))]
+mod long_line_tests;
 #[cfg(all(test, tests_in = "document"))]
 mod markdown_link_tests;
 #[cfg(all(test, tests_in = "document"))]
@@ -52,7 +56,9 @@ use alfonso_core::{
     panes::{
         ask_dialog::{Edge, WidthChange},
         document::{self as rules, ReaderLayout},
+        words::LinkOrigin,
     },
+    wire::quick_chat::listed_computer,
 };
 use rune::{Key, KeyEvent, Mods, Tx};
 
@@ -181,11 +187,15 @@ fn draw_width(s: &crate::state::InWindow, width: f32) {
 enum Body {
     Reading,
     Say(String, bool),
+    /// The file is on another computer, as the words say.
+    Elsewhere(String),
     Link(String),
     Markdown(String),
     Source {
         text: String,
         lines: Arc<[String]>,
+        /// How `lines` are drawn.
+        rows: std::rc::Rc<rules::source_rows::SourceRows>,
         note: Option<String>,
         row: Option<u32>,
         syntax: OnceCell<std::rc::Rc<crate::source_syntax::SourceSyntax>>,
@@ -202,11 +212,13 @@ enum Body {
 impl Body {
     fn source(bytes: &[u8], line: Option<u32>) -> Self {
         let (text, note) = rules::source_text(bytes, line);
+        let lines: Arc<[String]> = text
+            .split('\n')
+            .map(|line| line.trim_end_matches('\r').to_string())
+            .collect();
         Self::Source {
-            lines: text
-                .split('\n')
-                .map(|line| line.trim_end_matches('\r').to_string())
-                .collect(),
+            rows: rules::source_rows::SourceRows::new(&lines).into(),
+            lines,
             text,
             note,
             row: rules::source_row(line),
@@ -329,6 +341,10 @@ impl Opened {
         document: Document,
         held_id: Option<String>,
     ) -> Self {
+        // A file that a chat on another computer named is never read here,
+        // whichever way the reader was asked for it.
+        let origin = s.data.document_origin(&document);
+        let document = s.data.readable_here(document, &origin);
         let mut view = Self::with_serial(&mut s.documents, document.clone());
         let address = read::address(&document, &s.model.asks);
         if let Some(id) = held_id.or_else(|| {
@@ -342,6 +358,11 @@ impl Opened {
             && links::explicit_folder(path)
         {
             view.open_folder(path);
+        }
+        if let Document::Elsewhere { path, computer } = &document {
+            view.started = true;
+            view.probe_folder = false;
+            view.set_body(Body::Elsewhere(rules::elsewhere(path, computer.as_deref())));
         }
         if let Document::Held { mime, bytes, .. } = &document {
             view.started = true;
@@ -456,6 +477,12 @@ impl Opened {
         self.title = described.title;
         self.mime = Some(described.mime.clone());
         self.detail = rules::stored_detail(described.mime, described.byte_count);
+    }
+
+    /// Whether the file is on another computer, so that nothing but its path
+    /// is had here.
+    fn is_elsewhere(&self) -> bool {
+        matches!(self.document, Document::Elsewhere { .. })
     }
 
     /// Where Prefrontal finds the page the reader shows, when it shows an
@@ -855,10 +882,13 @@ pub(crate) fn open_changes(
     }
 }
 
+/// Opens the link `href`, which stands in words from `origin`. A caller says
+/// all it knows of whose words they are: a path in them is on the computer
+/// they come from.
 pub(crate) fn open_link(
     s: &mut App,
     href: &str,
-    from: Option<(String, String)>,
+    origin: LinkOrigin,
     folder: Option<&str>,
     tx: &mut Tx,
 ) {
@@ -874,20 +904,11 @@ pub(crate) fn open_link(
             path,
             line,
             last_line,
-        } => open(
-            s,
-            Document::File {
-                path,
-                line,
-                last_line,
-                from,
-            },
-            Some(tx),
-        ),
+        } => open_file(s, path, (line, last_line), origin, tx),
         Target::Artifact(id) => open(s, Document::Artifact { id }, Some(tx)),
         Target::Work(id) => {
             use crate::dialog::work::lookup;
-            let origin = lookup::session_agent(s, from.as_ref()).map(str::to_owned);
+            let origin = lookup::session_agent(s, origin.chat.as_ref()).map(str::to_owned);
             lookup::open(
                 s,
                 origin.as_deref(),
@@ -897,6 +918,41 @@ pub(crate) fn open_link(
             );
         }
         Target::Other => {}
+    }
+}
+
+/// Opens the file at `path`, which words from `origin` name, or says that it
+/// is on another computer.
+pub(crate) fn open_file(
+    s: &mut App,
+    path: String,
+    (line, last_line): (Option<u32>, Option<u32>),
+    origin: LinkOrigin,
+    tx: &mut Tx,
+) {
+    let file = Document::File {
+        path,
+        line,
+        last_line,
+        // A quick session has no Fonso that a note on the file could go to,
+        // and no other module knows it by the name its chat has here.
+        from: origin
+            .chat
+            .clone()
+            .filter(|chat| listed_computer(chat).is_none()),
+    };
+    let document = s.data.readable_here(file, &origin);
+    open(s, document, Some(tx));
+}
+
+/// Whose words the document in the window `tx` runs in is.
+fn shown_origin(s: &App, tx: &Tx) -> LinkOrigin {
+    match &*s.windows.get(tx.window_key()).dialog {
+        Some(Dialog::Ask(asked)) => crate::panes::ask_dialog::origin(s, asked),
+        Some(dialog) => opened_in(dialog).map_or_else(LinkOrigin::default, |view| {
+            s.data.document_origin(&view.document)
+        }),
+        None => LinkOrigin::default(),
     }
 }
 

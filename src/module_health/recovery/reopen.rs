@@ -1,7 +1,9 @@
 //! Open Alfonso again, the page's button where Subconscious can open the
 //! installed copy. A press quits this copy in the ordinary way, and once this
 //! one has let go of what only one copy may hold, Subconscious is asked to
-//! open the other ([`crate::placement::last_step`]).
+//! open the other ([`crate::placement::last_step`]). Before it quits, `ck` is
+//! asked whether a version waits for this copy to close
+//! ([`super::restarted::for_a_press`]).
 //!
 //! A press counts only for what the person saw when they made it: the window
 //! as it stood, and the check whose answer the page showed. A press of the
@@ -41,6 +43,9 @@ const AFTER_START: Duration = Duration::from_secs(2 * 60);
 pub(crate) struct Reopening {
     drawn: Vec<Drawn>,
     presses: Vec<Pressing>,
+    /// Keeps a new check from starting while `ck` is asked for a version that
+    /// waits, after a press that was let through.
+    asking: Option<Hold>,
     admitted: Option<Admitted>,
     /// Until when the press that started CortexKit also stands for one on
     /// the button. None once that press was used or given up.
@@ -237,10 +242,7 @@ fn press(s: &mut App, check: Option<u64>, tx: &mut Tx) {
     // Asked for every press, since it also counts the clicks of a double one.
     let kind = s.press_kind(PRIMARY, tx);
     let meant = still_meant(s, target, tx) && matches!(super::shows(s), Some(Recovery::Installed));
-    if rune::quitting()
-        || reopening(s).admitted.is_some()
-        || s.windows.get(target.window).gate.looks_only()
-    {
+    if rune::quitting() || leaving(s) || s.windows.get(target.window).gate.looks_only() {
         return;
     }
     // A newer check can have started or ended before the window heard of it,
@@ -258,18 +260,28 @@ fn press(s: &mut App, check: Option<u64>, tx: &mut Tx) {
     if !s.allows_press(target.window, PRIMARY, &Operation::open_installed(), kind) {
         return;
     }
-    leave(s, target.window, Some(hold), true, tx);
+    go(s, hold);
 }
 
-/// Quits this copy after the service restarted, to have the installed one
-/// opened the way `next` says.
+/// Has the installed copy opened for a press that was let through: `ck` is
+/// asked for a version that waits, and this copy quits on its answer.
+fn go(s: &mut App, hold: Hold) {
+    let reopening = reopening(s);
+    reopening.presses.clear();
+    reopening.after_start = None;
+    reopening.asking = Some(hold);
+    super::restarted::for_a_press(s);
+}
+
+/// Quits this copy after the service restarted or for a press, to have the
+/// installed one opened the way `next` says.
 pub(super) fn leave_by_itself(s: &mut App, next: service_restart::Next, tx: &mut Tx) {
     // The try that opened the workspace is the last one, since its connection
     // is kept, so there is nothing left to hold off when this gives none.
-    let hold = s
-        .data
-        .link_try
-        .and_then(|check| s.live.as_ref()?.hold_tries(check));
+    let hold = reopening(s).asking.take().or_else(|| {
+        let check = (*s.data.link_try)?;
+        s.live.as_ref()?.hold_tries(check)
+    });
     let window = s.windows.id_of(tx.window_key());
     leave(s, window, hold, next == service_restart::Next::Ask, tx);
 }
@@ -289,8 +301,8 @@ fn leave(s: &mut App, window: WindowId, hold: Option<Hold>, asks: bool, tx: &mut
 }
 
 /// Whether a press that was let through, or this copy itself, is about to quit
-/// the app. The page can
-/// still be drawn for a frame then, and no button on it takes a press.
+/// the app. The page can still be drawn for a frame then, and no button on it
+/// takes a press.
 pub(crate) fn leaving(s: &App) -> bool {
     Shown::peek(&s.window_place).reopening.admitted.is_some()
 }
@@ -320,7 +332,7 @@ pub(crate) fn forget_start(s: &mut App) {
 /// have work in its windows. Neither does one with an open dialog, such as the
 /// doctor, which the person may be reading or answering, or one with a window
 /// that a script drives, which sends nothing.
-pub(crate) fn follow_start(s: &mut App, tx: &mut Tx) {
+pub(crate) fn follow_start(s: &mut App) {
     let Some(until) = Shown::peek(&s.window_place).reopening.after_start else {
         return;
     };
@@ -351,8 +363,7 @@ pub(crate) fn follow_start(s: &mut App, tx: &mut Tx) {
     alfonso_core::log_line!(
         "recovery: the press that started CortexKit also opens the installed copy"
     );
-    let window = s.windows.id_of(tx.window_key());
-    leave(s, window, Some(hold), true, tx);
+    go(s, hold);
 }
 
 /// Forgets a press whose quit didn't happen, so that a later quit opens

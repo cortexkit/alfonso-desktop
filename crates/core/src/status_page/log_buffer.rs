@@ -93,6 +93,9 @@ pub struct LogBuffer<W> {
     loaded: bool,
     older_not_kept: bool,
     tail: Tail,
+    /// While the session starts over ([`Self::restart`]): the live lines
+    /// that came since, to stand after the newest page.
+    rejoining: Option<Vec<LogLine>>,
 }
 
 impl<W: Clone + Eq> LogBuffer<W> {
@@ -110,6 +113,7 @@ impl<W: Clone + Eq> LogBuffer<W> {
             loaded: false,
             older_not_kept: false,
             tail: Tail::Following,
+            rejoining: None,
         }
     }
 
@@ -145,6 +149,20 @@ impl<W: Clone + Eq> LogBuffer<W> {
         self.loaded = false;
         self.older_not_kept = false;
         self.tail = Tail::Following;
+        self.rejoining = None;
+    }
+
+    /// The link that the session's watch and reads went over was replaced:
+    /// the same request starts over. What is held stays in sight, and the
+    /// newest page joins it where it ended.
+    pub fn restart(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        self.generation += 1;
+        session.generation = self.generation;
+        self.in_flight = None;
+        self.rejoining = (self.loaded && self.tail != Tail::Hidden).then(Vec::new);
     }
 
     /// The caller can schedule a single wake for this deadline.
@@ -192,7 +210,8 @@ impl<W: Clone + Eq> LogBuffer<W> {
     /// The caller must attach the session to its watch before asking for the
     /// snapshot, so no event is lost between the read and subscription.
     pub fn request_newest(&mut self, subscribed: &LogSession<W>) -> Option<LogPageRead<W>> {
-        if self.loaded || self.session() != Some(subscribed) {
+        let wanted = !self.loaded || self.rejoining.is_some();
+        if !wanted || self.session() != Some(subscribed) {
             return None;
         }
         self.request_page(None)
@@ -200,6 +219,9 @@ impl<W: Clone + Eq> LogBuffer<W> {
 
     /// Called at the top of the log, not continuously while reading it.
     pub fn request_older(&mut self) -> Option<LogPageRead<W>> {
+        if self.rejoining.is_some() {
+            return None;
+        }
         self.request_page(Some(self.before.clone()?))
     }
 
@@ -239,6 +261,8 @@ impl<W: Clone + Eq> LogBuffer<W> {
         }
         if read.before.is_some() {
             self.prepend_older(page);
+        } else if let Some(since) = self.rejoining.take() {
+            self.join_newest(page, since);
         } else {
             self.install_newest(page);
         }
@@ -262,6 +286,37 @@ impl<W: Clone + Eq> LogBuffer<W> {
         self.loaded = true;
     }
 
+    /// Puts the newest `page` and the lines that came `since` after what is
+    /// held. Lines carry no identity: they join where the last few held ones
+    /// stand in the page. Without such a place more was written meanwhile
+    /// than one page holds, and the page takes the place of all.
+    fn join_newest(&mut self, page: LogPage, since: Vec<LogLine>) {
+        const ALIKE: usize = 5;
+        let held = self.lines.len();
+        let at = (1..=page.lines.len()).rev().find(|&end| {
+            let alike = ALIKE.min(end).min(held);
+            alike > 0
+                && page.lines[end - alike..end]
+                    .iter()
+                    .eq(self.lines.iter().skip(held - alike))
+        });
+        let mut lines = page.lines;
+        match at {
+            Some(end) => drop(lines.drain(..end)),
+            None if held == 0 || !lines.is_empty() => {
+                self.front += held as i64;
+                self.lines.clear();
+                self.before = page.before;
+                self.older_not_kept = false;
+                self.tail = Tail::Following;
+            }
+            None => {}
+        }
+        for line in lines.into_iter().chain(since) {
+            self.append(line);
+        }
+    }
+
     fn prepend_older(&mut self, page: LogPage) {
         if !page.lines.is_empty() && self.tail == Tail::Following {
             self.tail = Tail::PagedBack;
@@ -283,6 +338,17 @@ impl<W: Clone + Eq> LogBuffer<W> {
     /// or if the first omitted live line made the newest end hidden.
     pub fn apply_live(&mut self, session: &LogSession<W>, line: LogLine) -> bool {
         if self.session() != Some(session) || self.newer_hidden() {
+            return false;
+        }
+        if let Some(since) = &mut self.rejoining {
+            since.push(line);
+            return false;
+        }
+        self.append(line)
+    }
+
+    fn append(&mut self, line: LogLine) -> bool {
+        if self.newer_hidden() {
             return false;
         }
         if self.lines.len() == LINE_LIMIT {
@@ -387,6 +453,43 @@ mod tests {
         assert!(right.apply_live(&right_session, line(7)));
         assert!(right.apply_page(&right_older, page(5..6, None)));
         assert_run(&right, 5..8);
+    }
+
+    /// A new link leaves the lines in sight. The newest page joins them where
+    /// they ended, each held line keeps its place, and nothing of the old
+    /// link is taken any more.
+    #[test]
+    fn a_log_over_a_new_link_goes_on_where_it_ended() {
+        let (mut log, old) = opened(1);
+        read_newest(&mut log, &old, page(10..20, Some("older")));
+        let first = log.first_place();
+        let late = log.request_older().unwrap();
+        log.restart();
+        assert_run(&log, 10..20);
+        assert!(!log.apply_page(&late, page(5..10, None)));
+        assert!(!log.apply_live(&old, line(20)));
+        let new = log.session().unwrap().clone();
+        assert!(log.request_older().is_none(), "the newest page comes first");
+        assert!(!log.apply_live(&new, line(22)), "it waits for the page");
+        assert_run(&log, 10..20);
+        read_newest(&mut log, &new, page(15..22, Some("older")));
+        assert_run(&log, 10..23);
+        assert_eq!(log.first_place(), first);
+        assert_eq!(log.request_older().unwrap().before(), Some("older"));
+
+        // The same page again changes nothing.
+        log.restart();
+        let same = log.session().unwrap().clone();
+        read_newest(&mut log, &same, page(15..23, Some("older")));
+        assert_run(&log, 10..23);
+
+        // More was written meanwhile than a page holds.
+        log.restart();
+        let far = log.session().unwrap().clone();
+        read_newest(&mut log, &far, page(90..95, Some("far")));
+        assert_run(&log, 90..95);
+        assert!(log.first_place() > first, "other lines, other places");
+        assert_eq!(log.request_older().unwrap().before(), Some("far"));
     }
 
     #[test]

@@ -18,11 +18,12 @@ use super::{
     other_names, pane_key, sheet,
 };
 use crate::palette::Palette;
+use crate::shared_clock;
 use crate::source::computer_actions as wire;
 use crate::state::{App, InWindow, Which};
 use crate::ui::action::Size;
-use crate::ui::scale::{RADIUS_CONTROL, S2, S4, S8, S12};
-use crate::ui::{REGULAR, SEMIBOLD, key_cap};
+use crate::ui::scale::{CONTROL_SMALL, RADIUS_CONTROL, S2, S4, S8, S12, TEXT};
+use crate::ui::{REGULAR, SEMIBOLD, key_cap, pressable};
 use crate::views::Component;
 
 pub(super) mod add_here;
@@ -80,6 +81,10 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
     let joining = preview
         .map(|preview| preview.joining.clone())
         .or_else(|| joining(s))?;
+    let step = sign_in_step(&joining);
+    if step.is_none() {
+        super::sight::gone(s, s.id(), pane, super::sight::ACCOUNT);
+    }
     // A deletion card stands in for the whole area while the person is in
     // one of its steps; the row offering it, or a waiting deletion, goes
     // under the account line.
@@ -90,12 +95,10 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
         Some(deletion::Drawn::After(drawn)) => Some(drawn),
         None => None,
     };
-    let refusal = preview.and_then(|preview| preview.refusal.as_deref()).or(s
-        .panes
-        .computers
-        .account
-        .refusal
-        .as_deref());
+    let account_refusal = s.panes.computers.account.card_refusal();
+    let refusal = preview
+        .and_then(|preview| preview.refusal.as_deref())
+        .or(account_refusal);
     let (title, mut parts) = rules::steps(
         &joining,
         device_approvals::standing(&s.data.device_approvals, own(&joining)),
@@ -169,6 +172,18 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
                     })),
             )
     });
+    let steps = steps.map(|el| match step {
+        Some(step) => {
+            let drawn = super::sight::Drawn {
+                place: super::sight::ACCOUNT,
+                step: step.to_owned(),
+                key: steps_key(pane),
+                main: None,
+            };
+            super::sight::step(s, s.id(), pane, drawn, el)
+        }
+        None => el,
+    });
     Some(
         col()
             .min_w(0.)
@@ -190,6 +205,20 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
             }))
             .children(deletion),
     )
+}
+
+/// The step of signing in the account card shows, by name; none for what it
+/// shows without a press of the person's.
+fn sign_in_step(joining: &Joining) -> Option<&'static str> {
+    match joining {
+        Joining::Choosing => Some("ways"),
+        Joining::NoKeyStore(_) => Some("key-store"),
+        Joining::EmailAddress => Some("address"),
+        Joining::Browser { .. } => Some("browser"),
+        Joining::TypeCode { .. } => Some("code"),
+        Joining::HasAccount { .. } => Some("has-account"),
+        _ => None,
+    }
 }
 
 /// The key of the account card's sign-in steps.
@@ -273,19 +302,11 @@ fn active_pair<'a>(
 ) -> Option<(&'a str, &'a str, rules::PairState<'a>)> {
     if let Some(preview) = &s.panes.computers.desktop.preview {
         let id = preview.target.as_deref()?;
-        let name = &list.iter().find(|c| c.fingerprint == id)?.name;
-        return Some((
-            id,
-            super::display_name(s, name),
-            preview.pairing(id)?.panel?,
-        ));
+        list.iter().find(|c| c.fingerprint == id)?;
+        return Some((id, super::called(s, id), preview.pairing(id)?.panel?));
     }
     let pair = s.panes.computers.account.pairing.as_ref()?;
-    Some((
-        &pair.target,
-        super::display_name(s, &pair.name),
-        pair_state(s)?,
-    ))
+    Some((&pair.target, super::called(s, &pair.target), pair_state(s)?))
 }
 
 /// How the app's own pairing stands, while there is one.
@@ -340,7 +361,19 @@ fn field(s: &App, pane: u64, asks: Asks) -> El {
     let p = &s.palette;
     let label = asks.label();
     let name = format!("desktop-{pane}-field-{asks:?}");
+    let own = name.clone();
     row()
+        .key(format!("{name}-box"))
+        // The field comes some time after the press that leads to it. Until it
+        // has the keyboard, what the person types are the list's keys, and
+        // digits there turn a computer's switches. It takes the keyboard only
+        // from its own pane, so nothing is taken from somebody who has gone on
+        // elsewhere, or from another window that shows the same step.
+        .on_mount(move |_: &mut App, tx: &mut Tx| {
+            if tx.focus_within(&pane_key(pane)) {
+                crate::ui::focus_when_shown(tx, own.clone());
+            }
+        })
         .w_full()
         .max_w(320.)
         .min_w(0.)
@@ -363,7 +396,6 @@ fn field(s: &App, pane: u64, asks: Asks) -> El {
             .caret(p.ink, p.text_selection)
             .min_w(0.)
             .grow(1.)
-            .autofocus()
             .no_focus_ring()
             .on_edit(|s: &mut App| &mut s.panes.computers.desktop.field)
             .on_input_key(move |s: &mut App, event: &KeyEvent, tx: &mut Tx| {
@@ -392,8 +424,39 @@ fn button_el(pane: u64, shown: Button, target: Option<&str>, p: &Palette, keys: 
         _ => shown.id.into(),
     };
     let target = target.map(str::to_owned);
+    if matches!(shown.look, Look::Quiet) {
+        // Words only, quiet and link-like: no key letter, reached by Tab, and
+        // spoken by its own words.
+        let label = shown.label;
+        let face = row()
+            .h(CONTROL_SMALL)
+            .px(S8)
+            .center_y()
+            .min_w(0.)
+            .shrink()
+            .radius(RADIUS_CONTROL)
+            .role("button")
+            .label(label.clone())
+            .focusable(true)
+            .keyboard_focus_only()
+            .cursor(rune::Cursor::Pointer)
+            .hover_fill(p.sheet_2)
+            .press_fill(p.sheet_3)
+            .child(
+                rune::text(label)
+                    .font(TEXT)
+                    .color(p.quiet_link_ink())
+                    .min_w(0.)
+                    .shrink()
+                    .nowrap(),
+            );
+        return pressable(face, move |s: &mut App, tx: &mut Tx| {
+            act(s, pane, shown.action, target.as_deref(), false, tx);
+        })
+        .key(format!("computers-{pane}-{id}"));
+    }
     let look = match shown.look {
-        Look::Plain => cards::Control::Plain,
+        Look::Plain | Look::Quiet => cards::Control::Plain,
         Look::Primary | Look::Armed => cards::Control::Primary,
         Look::Hold => cards::Control::Hold,
     };
@@ -568,6 +631,10 @@ pub(super) fn on_computer(s: &App, pane: u64, id: &str, name: &str) -> Option<El
     let p = &s.palette;
     let preview = s.panes.computers.desktop.preview.as_ref();
     let account = &s.panes.computers.account;
+    let tells_why = rules::tells_why(s.run().uses_sample_data());
+    if tells_why && let Some(line) = outside_account(s, pane, id, name) {
+        return Some(line);
+    }
     let pairing = if let Some(preview) = preview {
         preview.pairing(id).is_some_and(|pair| pair.panel.is_some())
     } else {
@@ -584,12 +651,7 @@ pub(super) fn on_computer(s: &App, pane: u64, id: &str, name: &str) -> Option<El
     }
     offer_pair(s, id).then(|| {
         group()
-            .child(
-                line(rules::not_paired(name), 12., REGULAR, p.ink_3)
-                    .min_w(0.)
-                    .shrink()
-                    .wrap_anywhere(),
-            )
+            .child(row_words(rules::not_paired(name, tells_why), p))
             .children(
                 account
                     .pairing
@@ -597,6 +659,48 @@ pub(super) fn on_computer(s: &App, pane: u64, id: &str, name: &str) -> Option<El
                     .then(|| button_el(pane, rules::PAIR, Some(id), p, preview.is_none())),
             )
     })
+}
+
+/// What a computer's row says of this app, which gives way to the button
+/// beside it.
+fn row_words(words: String, p: &Palette) -> El {
+    line(words, 12., REGULAR, p.ink_3)
+        .min_w(0.)
+        .shrink()
+        .wrap_anywhere()
+}
+
+/// The line of a paired computer while this app is in no account, with the
+/// account card's own way in: the card then shows the steps.
+fn outside_account(s: &App, pane: u64, id: &str, name: &str) -> Option<El> {
+    let p = &s.palette;
+    let joining = match &s.panes.computers.desktop.preview {
+        Some(preview) => preview.joining.clone(),
+        None => joining(s)?,
+    };
+    let local = local_name(s);
+    let words = rules::outside_account(&joining, local, name)?;
+    let read = s.data.computers.read.as_ref()?.as_ref().ok()?;
+    let list = read.devices.as_slice();
+    list.iter()
+        .find(|c| c.fingerprint == id && c.state == "paired")?;
+    let gain = rules::gain(
+        &joining,
+        local,
+        add_here::in_an_account(s),
+        &other_names(s, list),
+        &[],
+        &[],
+        &s.data.computers,
+    );
+    let label = gain?.action?.label(&s.data.computers);
+    let button = control(label, &cards::Control::Primary, Size::Form, p)
+        .key(format!("computers-{pane}-row-join-{id}"))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            act(s, pane, Action::Choose, None, false, tx);
+            tx.scroll_into_view_in(format!("computers-{pane}"), steps_key(pane));
+        });
+    Some(group().child(row_words(words, p)).child(button))
 }
 
 fn pairing(s: &App, pane: u64, id: &str, name: &str, pair: rules::PairState<'_>) -> El {
@@ -657,6 +761,18 @@ fn here_code(s: &App) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// The keys of the controls that Tab steps through: the quiet second-account
+/// button, which has no letter key.
+pub(super) fn controls(s: &App, pane: u64) -> Vec<String> {
+    let offered = deletion::signing_in(s).is_none()
+        && s.panes.computers.desktop.preview.is_none()
+        && matches!(joining(s), Some(Joining::HasAccount { .. }));
+    offered
+        .then(|| format!("computers-{pane}-{}", rules::SECOND_ACCOUNT_ID))
+        .into_iter()
+        .collect()
 }
 
 /// The account's keys run before the other controls in the Computers pane.
@@ -748,6 +864,7 @@ pub(super) fn act(
         Action::Copy => "desktop-copy-code",
         Action::CopyAndOpen => "desktop-copy-open",
         Action::Open => "desktop-open-again",
+        Action::SecondAccount => rules::SECOND_ACCOUNT_ID,
         _ => action.key().unwrap_or("desktop-action"),
     };
     let press = if key {
@@ -760,8 +877,10 @@ pub(super) fn act(
     }
     match action {
         Action::Choose
-            if matches!(joining, Joining::NotJoined { .. } | Joining::Failed(_))
-                && !s.panes.computers.account.checking_key_store() =>
+            if matches!(
+                joining,
+                Joining::NotJoined { .. } | Joining::Failed(_) | Joining::HasAccount { .. }
+            ) && !s.panes.computers.account.checking_key_store() =>
         {
             s.panes.computers.account.choose();
             crate::ui::focus(tx, pane_key(pane));
@@ -772,6 +891,10 @@ pub(super) fn act(
             let too = s.panes.computers.account.for_computer_too();
             let operation = |stopped: Action| match stopped {
                 Action::Way(way) => rules_too::sign_in(way, too),
+                Action::SecondAccount => {
+                    let tried = s.panes.computers.account.key_store_way();
+                    stopped.operation(tried.map_or("", |way| way.name()))
+                }
                 stopped => operation(stopped),
             };
             if let Some(stopped) = s.panes.computers.account.key_store_press()
@@ -784,8 +907,14 @@ pub(super) fn act(
                 crate::ui::focus(tx, pane_key(pane));
             }
         }
-        Action::Reopen if matches!(joining, Joining::Unavailable { .. }) => {
+        Action::Reopen
+            if matches!(joining, Joining::NotOpened(_) | Joining::Unavailable { .. }) =>
+        {
             s.panes.computers.account.reopen();
+            crate::ui::focus(tx, pane_key(pane));
+        }
+        Action::Collect if matches!(joining, Joining::Unproven(_)) => {
+            s.panes.computers.account.collect();
             crate::ui::focus(tx, pane_key(pane));
         }
         Action::Stop if rules::key("escape", &joining, true, None) == Some(Action::Stop) => {
@@ -795,8 +924,18 @@ pub(super) fn act(
             s.panes.computers.account.stop();
             crate::ui::focus(tx, pane_key(pane));
         }
+        Action::SecondAccount if deleting.is_none() => {
+            if let Joining::HasAccount { tried, .. } = &joining {
+                let operation = action.operation(tried.name()).unwrap();
+                if s.allows_press(tx.window_key(), control, &operation, press) {
+                    s.panes.computers.account.sign_in_second();
+                    crate::ui::focus(tx, pane_key(pane));
+                }
+            }
+        }
         Action::Way(way)
-            if joining == Joining::Choosing && !s.panes.computers.account.checking_key_store() =>
+            if (joining == Joining::Choosing || matches!(joining, Joining::HasAccount { .. }))
+                && !s.panes.computers.account.checking_key_store() =>
         {
             // A sign-in to delete the account adds nothing to it.
             let too = deleting.is_none() && add_here::joins_too(s, &joining);
@@ -828,7 +967,9 @@ pub(super) fn act(
                 crate::ui::focus(tx, pane_key(pane));
             }
         }
-        Action::CancelJoin if matches!(joining, Joining::Approving { .. }) => {
+        Action::CancelJoin
+            if matches!(joining, Joining::Approving { .. } | Joining::Unproven(_)) =>
+        {
             if !s.panes.computers.account.busy
                 && s.allows_press(
                     tx.window_key(),
@@ -854,12 +995,13 @@ pub(super) fn act(
                 Some(PairKeys::Prompt)
             ) =>
         {
+            let clock = shared_clock::now(s, tx);
             let armed = s
                 .panes
                 .computers
                 .desktop
                 .armed
-                .is_some_and(|until| until > tx.clock());
+                .is_some_and(|until| until > clock.seconds());
             let here = s
                 .panes
                 .computers
@@ -874,9 +1016,9 @@ pub(super) fn act(
                     .check_press(press, crate::gate::now(s))
                     .is_ok()
                 {
-                    let until = tx.clock() + actions::ARMED_FOR.as_secs_f64();
+                    let until = clock.seconds() + actions::ARMED_FOR.as_secs_f64();
                     s.panes.computers.desktop.armed = Some(until);
-                    tx.wake_at(until);
+                    tx.wake_at(clock.wake(until));
                 }
                 return;
             }
@@ -1000,7 +1142,7 @@ fn start_pair(s: &mut App, which: impl Which, pane: u64, id: &str, press: Press)
         alfonso_core::log_line!(
             "pairing: nothing started with {name}: this computer can't be asked to confirm, as {why}"
         );
-        let words = rules::cant_ask(local_name(s), super::display_name(s, &name));
+        let words = rules::cant_ask(local_name(s), super::called(s, id));
         s.panes
             .computers
             .account
@@ -1027,7 +1169,6 @@ fn start_pair(s: &mut App, which: impl Which, pane: u64, id: &str, press: Press)
         pane,
         Adding {
             target: id.into(),
-            target_name: name.clone(),
             step: AddStep::Started {
                 device: rules::APP_NAME.into(),
                 class: Class::App,
@@ -1057,8 +1198,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         state.field = TextEdit::new("");
         changed = true;
     }
+    let now = shared_clock::now(s, tx).seconds();
     if let Some(until) = s.panes.computers.desktop.armed
-        && (tx.clock() >= until
+        && (now >= until
             || !matches!(
                 s.panes.computers.account.pair_keys(),
                 Some(PairKeys::Prompt)
@@ -1068,7 +1210,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(until) = s.panes.computers.desktop.copied_until
-        && (tx.clock() >= until || !matches!(joining, Some(Joining::Browser { .. })))
+        && (now >= until || !matches!(joining, Some(Joining::Browser { .. })))
     {
         s.panes.computers.desktop.copied_until = None;
         changed = true;
@@ -1117,9 +1259,10 @@ fn confirming_ended(s: &mut App) -> bool {
         return false;
     }
     let here = remote::this_computer_in_a_command(s.data.computers.inventory.as_ref());
-    let Some(words) =
-        remote::confirming_failed(&s.data.remote_pairing, (&pair.name, here.as_deref()))
-    else {
+    let Some(words) = remote::confirming_failed(
+        &s.data.remote_pairing,
+        (super::called(s, &pair.target), here.as_deref()),
+    ) else {
         return false;
     };
     alfonso_core::log_line!(

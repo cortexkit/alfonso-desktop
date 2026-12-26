@@ -679,7 +679,15 @@ fn a_persons_own_copy_is_set_up_and_never_called_missing() {
         "thalamus-harness-install-v1.5-pretag/opencode-1-only"
     ));
     let page = install_page(OPENCODE, &old, ELSEWHERE).unwrap();
-    assert_eq!(page.title, "Install an OpenCode 2 that works?");
+    assert_eq!(page.title, "Install OpenCode 2?");
+    assert_eq!(
+        page.lines,
+        [
+            "This computer has OpenCode 1, and CortexKit needs OpenCode 2.",
+            "CortexKit downloads a version it has tested, 145 MB, and keeps it for itself. Your \
+             OpenCode 1 and its chats stay as they are.",
+        ]
+    );
     assert_eq!(labels(&page), [NOT_NOW, INSTALL]);
 }
 
@@ -702,4 +710,17 @@ fn a_pi_that_is_missing_or_too_old_is_the_persons_to_install() {
         "Runs in Pi, and the one on this computer doesn’t work with CortexKit. Update it first."
     );
     assert_eq!(old.button, None);
+}
+
+#[test]
+fn a_name_that_ends_in_a_number_doesnt_say_it_twice() {
+    for (name, version, said) in [
+        ("OpenCode 2", "2.5.1", "OpenCode 2.5.1"),
+        ("OpenCode 2", "1.9.0", "OpenCode 2 1.9.0"),
+        ("OpenCode 2", "20.1", "OpenCode 2 20.1"),
+        ("Claude Code", "2.1.358", "Claude Code 2.1.358"),
+        ("Pi", "1.11.0", "Pi 1.11.0"),
+    ] {
+        assert_eq!(with_version(name, version), said);
+    }
 }

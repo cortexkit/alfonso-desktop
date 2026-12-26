@@ -1,6 +1,7 @@
 //! What the Permissions pane shows on this computer, and what its keyboard reaches.
 
 use crate::clock::Zone;
+use crate::computer_labels;
 use crate::gate::Operation;
 use crate::model::{Model, ago_phrase, left_phrase};
 use crate::panes::empty::Empty;
@@ -15,6 +16,7 @@ use crate::wire::permissions::{
 
 mod card;
 mod computers;
+pub mod elsewhere;
 pub mod everywhere;
 pub mod history;
 mod last_read;
@@ -22,6 +24,7 @@ mod mail;
 pub use mail::Connections;
 mod retention;
 mod review;
+mod spoken;
 
 pub use card::{
     Card, ComputerLine, FAILED_ELSEWHERE, INCOMPLETE, STATUS_UNAVAILABLE, Scopes, SharedRow,
@@ -112,10 +115,21 @@ pub fn installed_module_denial(grant: &Grant) -> bool {
 
 /// Who holds a group of permissions, in words.
 fn holder_name(holder: &Holder, model: &Model) -> String {
+    name_holder(holder, model, str::to_owned)
+}
+
+/// [`holder_name`] for the name of a row or a button. An agent the app has no
+/// name for shows as its id, which nobody wants read out.
+fn spoken_holder(holder: &Holder, model: &Model) -> String {
+    name_holder(holder, model, |_| "A Fonso".into())
+}
+
+/// The holder in words, an agent the app has no name for as `unknown` puts it.
+fn name_holder(holder: &Holder, model: &Model, unknown: impl Fn(&str) -> String) -> String {
     let name = |agent: &str| {
         model
             .agent(agent)
-            .map_or_else(|| agent.to_string(), |a| a.name.clone())
+            .map_or_else(|| unknown(agent), |a| a.name.clone())
     };
     match holder {
         Holder::Agent { id, workers: false } => name(id),
@@ -189,8 +203,8 @@ fn ordered<'a>(inventory: &'a Inventory, alfonso: Option<&str>) -> Vec<Group<'a>
 /// `groups` with each agent's group for itself and its workers moved to
 /// sit right before its group for itself alone, at the place of whichever
 /// of the two came first.
-fn paired(groups: Vec<Group<'_>>) -> Vec<Group<'_>> {
-    let mut left: Vec<Option<Group<'_>>> = groups.into_iter().map(Some).collect();
+fn paired<T>(groups: Vec<(Holder, T)>) -> Vec<(Holder, T)> {
+    let mut left: Vec<Option<(Holder, T)>> = groups.into_iter().map(Some).collect();
     let mut paired = Vec::with_capacity(left.len());
     for at in 0..left.len() {
         let Some(group) = left[at].take() else {
@@ -350,6 +364,11 @@ fn scope_words(grant: &Grant, machines: &Machines, shown: &Shown<'_>) -> String 
         return scope_line(&grant.scope);
     };
     let Some(email) = email else {
+        // One that counts on several computers is for an address, not for a
+        // sign-in on this one, so it brings no scope: its words name both.
+        if grant.shared.is_some() {
+            return scope_line(&grant.scope);
+        }
         return "Email permission details are unavailable.".into();
     };
     let (method, account) = match &email.account {
@@ -559,8 +578,25 @@ pub struct List {
     pub stale: Option<&'static str>,
 }
 
+impl List {
+    /// The page before any permission is known.
+    fn empty() -> Self {
+        Self {
+            count: "0".into(),
+            confirm: None,
+            saved: Vec::new(),
+            missing: Vec::new(),
+            given: Vec::new(),
+            workers: None,
+            empty: None,
+            stale: None,
+        }
+    }
+}
+
 /// A holder's heading and the permission cards under it.
 pub struct HolderGroup {
+    pub holder: Holder,
     pub name: String,
     /// The Fonso whose avatar belongs beside the heading, if this is its group.
     pub agent: Option<String>,
@@ -603,6 +639,12 @@ pub struct WorkersSection {
 
 /// One permission card, with the scope and duration stated separately.
 pub struct Row {
+    pub id: everywhere::RowId,
+    /// The holder as the row's name says it, which only the heading shows.
+    pub holder: String,
+    /// Another row of this holder is for the same thing, so only the scope
+    /// tells the two apart.
+    pub alike: bool,
     /// Position among visible permissions, for the keyboard cursor.
     pub index: usize,
     /// The keyboard cursor is on this card.
@@ -610,6 +652,8 @@ pub struct Row {
     /// What the permission is for: the site, the app or the action.
     pub subject: String,
     pub installed_module: Option<String>,
+    /// Why what was allowed doesn't work now, in its module's words.
+    pub problem: Option<String>,
     /// The chip's word on a permission that is marked dangerous.
     pub danger: Option<&'static str>,
     /// The words for a standing refusal, where the card records a "no"
@@ -634,6 +678,12 @@ pub struct Row {
     /// The full name of the plugin for the service `subject` names, as far
     /// as that is known (the same).
     pub service: Option<String>,
+    /// Where the permission counts, once the page lists another computer's
+    /// under the same heading: "only on this computer". It ends the line of
+    /// `detail`.
+    pub only: Option<String>,
+    /// The other computer the row comes from; none for this computer's.
+    pub there: Option<elsewhere::Place>,
 }
 
 /// The button for taking away one standing permission.
@@ -653,6 +703,8 @@ pub struct Shown<'a> {
     pub names: &'a ModuleNames,
     /// Computer names already known to Projects, if the inventory has mail rules.
     pub computers: Option<&'a Labels>,
+    /// What each computer is called, by its machine id.
+    pub called: &'a computer_labels::Machines<'a>,
     pub connections: Connections<'a>,
     /// This computer's name, when the app knows other computers to tell it
     /// from; none when this computer is the only one.
@@ -718,7 +770,7 @@ pub fn view_of(
             saved.push(line);
         }
     }
-    let machines = Machines::of(inventory);
+    let machines = Machines::of(inventory, shown.called);
     type Noticed<'a> = Vec<(&'a Identity, &'a Grant)>;
     let (given_notices, worker_notices): (Noticed, Noticed) = removals
         .notices(inventory)
@@ -731,13 +783,16 @@ pub fn view_of(
         let mut built: Vec<(Holder, HolderGroup)> = groups
             .into_iter()
             .map(|(holder, grants)| {
+                let spoken = spoken_holder(&holder, model);
                 let group = HolderGroup {
+                    holder: holder.clone(),
                     name: holder_name(&holder, model),
                     agent: holder_agent(&holder).map(str::to_owned),
                     installed_module: matches!(holder, Holder::InstalledModule { .. }),
                     everyone: false,
                     rows: grants
-                        .into_iter()
+                        .iter()
+                        .copied()
                         .map(|grant| {
                             let status = revoke_status(held, grant);
                             let shared = shared_row(
@@ -747,11 +802,17 @@ pub fn view_of(
                                 grant,
                                 shown.names.permissions_revoke_all(),
                             );
+                            let subject = subject_text(grant);
+                            let same = grants.iter().filter(|other| subject_text(other) == subject);
                             let row = Row {
+                                id: everywhere::RowId::of_grant(grant),
+                                holder: spoken.clone(),
+                                alike: same.count() > 1,
                                 index,
                                 reached: cursor == Some(index),
-                                subject: subject_text(grant),
+                                subject,
                                 installed_module: installed_module_name(&grant.holder),
+                                problem: grant.problem.clone(),
                                 danger: grant.danger.then_some("Dangerous"),
                                 refusal: refusal(&grant.effect),
                                 scope: scope_words(grant, &machines, &shown),
@@ -767,6 +828,8 @@ pub fn view_of(
                                 shared,
                                 standing: None,
                                 service: None,
+                                only: None,
+                                there: None,
                                 // A shared row is removed per computer,
                                 // never by this single-target button.
                                 revoke: (status.is_none() && grant.ordinary()).then(|| {
@@ -806,6 +869,7 @@ pub fn view_of(
                 None => built.push((
                     row.holder.clone(),
                     HolderGroup {
+                        holder: row.holder.clone(),
                         name: holder_name(&row.holder, model),
                         agent: holder_agent(&row.holder).map(str::to_owned),
                         installed_module: matches!(row.holder, Holder::InstalledModule { .. }),
@@ -823,16 +887,13 @@ pub fn view_of(
     };
     let given = groups(given, given_notices);
     let worker_count: usize = worker_groups.iter().map(|(_, grants)| grants.len()).sum();
-    let workers = (worker_count > 0 || !worker_notices.is_empty()).then(|| WorkersSection {
-        open: workers.open,
-        heading: format!("Given to workers · {worker_count}"),
-        explanation: "Fonsos gave these to their own workers",
-        label: format!("Given to workers, {worker_count}. Fonsos gave these to their own workers."),
-        groups: if workers.open {
+    let workers = (worker_count > 0 || !worker_notices.is_empty()).then(|| {
+        let groups = if workers.open {
             groups(worker_groups, worker_notices)
         } else {
             Vec::new()
-        },
+        };
+        workers_section(workers.open, worker_count, groups)
     });
     // Notices are not permissions: no count includes them.
     let count = given.iter().map(|group| group.rows.len()).sum::<usize>() + worker_count;
@@ -855,18 +916,33 @@ pub fn view_of(
         missing,
         given,
         workers,
-        empty: (bare && inventory.missing.is_empty() && !inventory.incomplete).then(|| {
-            Empty::new(
-                "No standing permissions",
-                "Fonsos ask each time they need one.",
-                "No standing permissions. Fonsos ask each time they need one.",
-            )
-        }),
+        empty: (bare && inventory.missing.is_empty() && !inventory.incomplete).then(no_permissions),
         stale: held
             .failed
             .is_some()
             .then_some("Showing the permissions as last read. The latest read failed."),
     }))
+}
+
+/// What the page says when it lists nothing.
+fn no_permissions() -> Empty {
+    Empty::new(
+        "No standing permissions",
+        "Fonsos ask each time they need one.",
+        "No standing permissions. Fonsos ask each time they need one.",
+    )
+}
+
+/// The heading over the permissions Fonsos gave their workers, `count` of
+/// them, with their `groups` while it is open.
+fn workers_section(open: bool, count: usize, groups: Vec<HolderGroup>) -> WorkersSection {
+    WorkersSection {
+        open,
+        heading: format!("Given to workers · {count}"),
+        explanation: "Fonsos gave these to their own workers",
+        label: format!("Given to workers, {count}. Fonsos gave these to their own workers."),
+        groups,
+    }
 }
 
 /// The review of the shared permission `grant` for `scope`, naming its
@@ -876,6 +952,7 @@ pub fn review_of(
     held: &Permissions,
     removals: &Removals,
     model: &Model,
+    called: &computer_labels::Machines<'_>,
     grant: &Grant,
     scope: RemovalScope,
     revoke_all: bool,
@@ -885,7 +962,7 @@ pub fn review_of(
     review::review(
         held,
         removals,
-        &Machines::of(inventory),
+        &Machines::of(inventory, called),
         grant,
         &holder,
         scope,

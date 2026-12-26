@@ -190,6 +190,8 @@ pub(super) fn local_register(action: Option<LocalAction>) -> (Ticket, Value) {
             let (op, params) = plan.for_test_connection(None).unwrap();
             assert_eq!(op, Op::CallosumLocalApprovalKeyRegister);
             assert!(plan.for_test_connection(Some(HERE)).is_err());
+            // It asks the person first, which may take 290 seconds.
+            assert_eq!(plan.options().timeout.as_secs(), 300);
             (ticket, params.clone())
         }
         _ => panic!("expected one local registration"),

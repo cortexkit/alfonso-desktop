@@ -5,6 +5,7 @@
 use chrono::Datelike as _;
 
 use super::{Grant, REVOKE_PENDING, Revoke, SharedRow, Shown, lists, module_name};
+use crate::phrases::capitalized;
 use crate::wire::permissions::{Inventory, Missing, Permissions};
 
 /// Whether the page lists a row of `module` from its last read, workers'
@@ -56,17 +57,33 @@ pub(super) fn missing_line(
     } else if shown.alfonso.is_none() {
         format!("It had no permissions when it was read {at}.")
     } else if bare {
-        let (first, rest) = at.split_at(1);
-        format!(
-            "{}{rest} it had no permissions for this Fonso.",
-            first.to_uppercase()
-        )
+        format!("{} it had no permissions for this Fonso.", capitalized(&at))
     } else {
         return None;
     };
     Some(format!(
         "{name} can\u{2019}t be reached{on} right now. {held}"
     ))
+}
+
+/// [`missing_line`] for a module on the other computer `name`, which it
+/// always says: this computer has a module of that name, too.
+pub(super) fn missing_there(
+    missing: &Missing,
+    inventory: &Inventory,
+    now: i64,
+    shown: &Shown<'_>,
+    name: &str,
+) -> Option<String> {
+    if inventory.last_read_of(&missing.module).is_some() {
+        return missing_line(missing, inventory, false, now, shown);
+    }
+    let module = module_name(shown.names, &missing.module);
+    let why = match missing.status.as_str() {
+        "unsupported" => "can\u{2019}t list its permissions, so they",
+        _ => "couldn\u{2019}t be read, so its permissions",
+    };
+    Some(format!("{module} on {name} {why} aren\u{2019}t shown."))
 }
 
 /// What the row of `grant` says when it comes from its module's last read,

@@ -8,6 +8,7 @@ use alfonso_core::panes::computers::deletion::{self as rules, Choice, sign_in_op
 use alfonso_core::panes::computers::desktop::{Action, Way};
 use alfonso_fed::RuntimeState;
 use alfonso_fed::deletion::{DeletionError, DeletionRequestReply, DeviceCallError, samples};
+use alfonso_fed::login::SecondAccount;
 use rune::accesskit::Action as A11y;
 use subc_client_rs::AppConfirmOutcome;
 
@@ -39,8 +40,22 @@ fn service(read: &'static str, request: Request) -> impl FnMut(&Call) -> Answer 
             handle: "sample".into(),
             page: (*way == Way::Apple).then(|| "https://example.test/apple".into()),
         })),
-        Call::Poll => Answer::SignedIn(Ok(samples::sign_in("completed-poll"))),
-        Call::Verify(_) => Answer::SignedIn(Ok(samples::sign_in("completed-verify"))),
+        Call::Poll(flag) => {
+            assert_eq!(
+                *flag,
+                SecondAccount::No,
+                "a deletion's poll never asks for a second account"
+            );
+            Answer::SignedIn(Ok(samples::sign_in("completed-poll")))
+        }
+        Call::Verify(_, flag) => {
+            assert_eq!(
+                *flag,
+                SecondAccount::No,
+                "a deletion's verify never asks for a second account"
+            );
+            Answer::SignedIn(Ok(samples::sign_in("completed-verify")))
+        }
         Call::ConfirmComputer => Answer::Confirmed(Ok(AppConfirmOutcome::Confirmed)),
         Call::Request => Answer::Reply(Reply::Requested(request())),
         Call::AttachApple => Answer::Reply(Reply::Attached(samples::request(
@@ -146,8 +161,11 @@ fn hold(rt: &mut Runtime<App>) {
 fn type_code(rt: &mut Runtime<App>) {
     let pane = pane_id(rt);
     let field = format!("desktop-{pane}-field-Code");
-    let at = rect_of(rt, &field).expect("the code field");
-    click(rt, at);
+    // Without it the digits would be the keys of the switches in the list.
+    assert!(
+        super::account::has_keyboard(rt, &field),
+        "the code goes to its field"
+    );
     rt.ime(rune::Ime::Commit(VERIFY_CODE.into()));
     rt.frame(0.);
     press_button(rt, "Sign in");
@@ -169,7 +187,11 @@ fn deleting_goes_from_the_page_to_the_sign_in_to_the_hold() {
     wait_for(&mut rt, HOLD);
     assert_eq!(
         sent(&rt),
-        [Call::Read, Call::Start(Way::GitHub, None), Call::Poll],
+        [
+            Call::Read,
+            Call::Start(Way::GitHub, None),
+            Call::Poll(SecondAccount::No)
+        ],
         "the request waits for the hold"
     );
     assert_eq!(
@@ -197,7 +219,7 @@ fn one_confirmed_hold_sends_exactly_one_request_and_never_again_on_its_own() {
     assert_eq!(requests(&rt), 0, "a click sent the request");
     crate::gate::take_authorized();
     hold(&mut rt);
-    wait_for(&mut rt, "Confirm on this computer to continue.");
+    wait_for(&mut rt, "Verify it\u{2019}s you to continue.");
     assert_eq!(requests(&rt), 0, "the request didn't wait for confirmation");
     assert_eq!(sent(&rt).last(), Some(&Call::ConfirmComputer));
     rt.update(|s, _| {
@@ -262,7 +284,7 @@ fn declined_account_delete_confirmation_sends_nothing() {
     );
     wait_for(
         &mut rt,
-        "You didn’t confirm on this computer. Nothing was deleted.",
+        "Verifying it’s you didn’t complete. Nothing was deleted.",
     );
     assert!(shown(&rt, HOLD), "the person can try another hold");
     assert_eq!(sent(&rt)[3..], [Call::ConfirmComputer]);
@@ -327,7 +349,7 @@ fn the_apple_step_comes_after_the_request_when_its_reply_offers_it() {
             Call::ConfirmComputer,
             Call::Request,
             Call::Start(Way::Apple, None),
-            Call::Verify(VERIFY_CODE.into()),
+            Call::Verify(VERIFY_CODE.into(), SecondAccount::No),
             Call::AttachApple,
         ]
     );
@@ -537,4 +559,100 @@ fn a_window_driven_for_pictures_starts_nothing() {
     press_button(&mut rt, "Delete account\u{2026}");
     assert!(!shown(&rt, "Delete your CortexKit account?"));
     assert_eq!(sent(&rt), [Call::Read]);
+}
+
+#[test]
+fn a_deletion_sign_in_refused_for_an_existing_account_offers_ways_and_no_second_account() {
+    use alfonso_core::panes::computers::desktop::SECOND_ACCOUNT_LABEL;
+
+    let mut refused_once = false;
+    let mut rt = deletion_window(move |call| match call {
+        Call::Read => Answer::Reply(Reply::Read(
+            samples::device_read("device-read-null").map_err(DeviceCallError::Call),
+        )),
+        Call::Start(Way::Email, Some(_)) => Answer::Started(Ok(Started::Browser {
+            handle: "delete-email".into(),
+            page: None,
+        })),
+        Call::Verify(_, flag) => {
+            assert_eq!(
+                *flag,
+                SecondAccount::No,
+                "a deletion never asks for a second account"
+            );
+            if !std::mem::replace(&mut refused_once, true) {
+                Answer::HasAccount(vec![Way::GitHub, Way::Passkey])
+            } else {
+                Answer::Nothing
+            }
+        }
+        Call::Start(way, None) => Answer::Started(Ok(Started::Browser {
+            handle: format!("delete-{}", way.name()),
+            page: (*way == Way::Apple).then(|| "https://example.test/apple".into()),
+        })),
+        _ => Answer::Nothing,
+    });
+
+    wait_for(&mut rt, "Delete account\u{2026}");
+    press_button(&mut rt, "Delete account\u{2026}");
+    wait_for(&mut rt, "Delete your CortexKit account?");
+    press_button(&mut rt, "Continue");
+    wait_for(&mut rt, "GitHub");
+    press_button(&mut rt, "Email");
+
+    let pane = pane_id(&rt);
+    let address_field = format!("desktop-{pane}-field-Address");
+    for _ in 0..10 {
+        if super::account::has_keyboard(&rt, &address_field) {
+            break;
+        }
+        rt.frame(0.);
+    }
+    assert!(super::account::has_keyboard(&rt, &address_field));
+    rt.ime(rune::Ime::Commit("sample@example.test".into()));
+    rt.frame(0.);
+    press_button(&mut rt, "Send code");
+
+    let code_field = format!("desktop-{pane}-field-Code");
+    for _ in 0..10 {
+        if super::account::has_keyboard(&rt, &code_field) {
+            break;
+        }
+        rt.frame(0.);
+    }
+    assert!(super::account::has_keyboard(&rt, &code_field));
+    rt.ime(rune::Ime::Commit(VERIFY_CODE.into()));
+    rt.frame(0.);
+    press_button(&mut rt, "Sign in");
+
+    wait_for(
+        &mut rt,
+        "This address already has a CortexKit account. Sign in with GitHub or a passkey, as you did before.",
+    );
+    assert!(shown(&rt, rules::CONFIRM_TITLE));
+    assert!(shown(&rt, "Passkey"));
+    assert!(shown(&rt, "Cancel"));
+    assert!(
+        !shown(&rt, SECOND_ACCOUNT_LABEL),
+        "a deletion offers no way to open a second account"
+    );
+    assert!(!shown(&rt, HOLD));
+
+    // Pressing a way starts a deletion sign-in with it, gated as a deletion,
+    // without the key-store check joining makes.
+    let asked_before = rt.state.panes.computers.account.key_store_asked()[0];
+    crate::gate::take_authorized();
+    press_button(&mut rt, "GitHub");
+    settle(&mut rt, 3);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [sign_in_operation(Action::Way(Way::GitHub)).unwrap()]
+    );
+    assert_eq!(
+        rt.state.panes.computers.account.key_store_asked()[0],
+        asked_before,
+        "a deletion sign-in asks no key store"
+    );
+    assert!(sent(&rt).contains(&Call::Start(Way::GitHub, None)));
+    assert!(!shown(&rt, SECOND_ACCOUNT_LABEL));
 }

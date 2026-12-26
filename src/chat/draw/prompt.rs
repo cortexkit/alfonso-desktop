@@ -9,6 +9,7 @@
 //! Where a message goes on past its opening, Show full text opens the whole
 //! message in the Step reader by the message's own id.
 
+use alfonso_core::spoken;
 use rune::{Cursor, El, Tx, col, row, text};
 
 use super::{Around, BODY, SMALL, figures, ground, weight};
@@ -119,7 +120,7 @@ fn show_full(prompt: &Prompt, a: &Around) -> El {
     let control = row()
         .key(show_full_key(&prompt.id))
         .role("button")
-        .label(SHOW_FULL)
+        .label(spoken::about_text(SHOW_FULL, &prompt.excerpt))
         .focusable(true)
         .keyboard_focus_only()
         .cursor(Cursor::Pointer)
@@ -163,9 +164,10 @@ pub(crate) fn open(
     else {
         return;
     };
-    let exact = s
-        .chat_reader(window, pane, subject)
-        .is_some_and(|reader| reader.origin_of(item) == Some(message));
+    let reader = s.chat_reader(window, pane, subject);
+    let exact = reader
+        .zip(s.chat_parts(window, pane, subject))
+        .is_some_and(|(reader, parts)| reader.origin_of(item, &parts) == Some(message));
     if exact {
         crate::dialog::step::open(s, pane, chat, message.to_owned(), name.to_owned(), tx);
     }

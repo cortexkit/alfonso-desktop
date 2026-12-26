@@ -293,7 +293,8 @@ pub(super) fn midnight<Tz: TimeZone>(zone: &Tz, day: NaiveDate) -> Option<i64> {
     first_instant(zone, day.and_hms_opt(0, 0, 0)?).map(|at| at.timestamp_millis())
 }
 
-fn first_instant<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> Option<DateTime<Tz>> {
+/// The instant the clock shows `local`, by the same rule as [`midnight`].
+pub(super) fn first_instant<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> Option<DateTime<Tz>> {
     let resolve = |local| zone.from_local_datetime(&local);
     if let result @ (LocalResult::Single(_) | LocalResult::Ambiguous(_, _)) = resolve(local) {
         return result.earliest();

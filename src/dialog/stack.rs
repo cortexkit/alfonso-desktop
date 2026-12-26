@@ -161,7 +161,7 @@ fn covered(s: &InWindow, cx: &mut Cx<App>, at: usize) -> El {
     })
 }
 
-fn level_key(at: usize) -> String {
+pub(super) fn level_key(at: usize) -> String {
     format!("dialog-level-{at}")
 }
 

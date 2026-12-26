@@ -284,12 +284,12 @@ fn a_phones_row_offers_the_card_and_p_opens_one_batch() {
     assert_eq!(seen.params(0), json!({ "device": PHONE }));
     assert_eq!(seen.params(1), json!({ "batch_id": BATCH }));
     // This computer asks; no code to compare shows anywhere.
-    assert!(shows(&rt, "Confirm on mac-garden"));
+    assert!(shows(&rt, "Verify it\u{2019}s you on mac-garden"));
     assert!(shows(
         &rt,
         &format!(
             "mac-garden asks you to {VERIFY_MID} once, for both computers. Nothing is sent to \
-             them before you confirm."
+             them before that."
         )
     ));
     assert!(shows(&rt, "Test VM"));
@@ -297,7 +297,7 @@ fn a_phones_row_offers_the_card_and_p_opens_one_batch() {
     assert!(shows(
         &rt,
         "Each computer gives Ada’s iPhone its standard phone access. Using the vault there \
-         still waits for a confirmation on that computer."
+         still waits until you verify it\u{2019}s you on that computer."
     ));
     // The names are this app's, never the ones Callosum sent.
     assert!(!shows(&rt, "sent by Callosum"));
@@ -416,7 +416,7 @@ fn a_declined_prompt_pairs_nothing_and_offers_the_button_again() {
     assert!(shows(&rt, "Nothing was paired."));
     assert!(shows(
         &rt,
-        "You didn’t confirm on mac-garden, so nothing went to your computers."
+        "Verifying it’s you didn’t complete, so nothing went to your computers."
     ));
     assert!(labelled(&rt, "Pair with your other computers").is_some());
 }

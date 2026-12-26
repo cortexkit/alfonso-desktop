@@ -88,6 +88,10 @@ pub(super) fn seed(s: &mut App, story: &str) {
         if matches!(story, "memories" | "switch" | "edited" | "left") {
             open(held, view, "a:architecture", 1);
         }
+        if let Some(changed) = story.strip_prefix("changed") {
+            open(held, view, "a:architecture", 0);
+            changed_elsewhere(held, view, changed);
+        }
         if matches!(story, "edited" | "left") {
             let draft = view.draft.as_mut().unwrap();
             let words = format!("{} Ask before the list is printed.", draft.says.text);
@@ -103,6 +107,28 @@ pub(super) fn seed(s: &mut App, story: &str) {
             held.dreamer.remove(ATLAS);
         }
     }
+}
+
+/// Somebody else changed the open memory after the person did: its text,
+/// with `-all` the category and the importance too, and with `-long` into a
+/// text longer than its box shows.
+fn changed_elsewhere(held: &mut super::Place, view: &mut MagicView, changed: &str) {
+    let draft = view.draft.as_mut().unwrap();
+    let words = format!("{} Print the number on the badge too.", draft.says.text);
+    draft.says = TextEdit::new(&words);
+    let mut detail = held.details[&draft.id].clone();
+    let memory = &mut detail.memory;
+    memory.content = "The website follows the club's yearly program for the name of a walk, and the printed program follows the website. A walk keeps its number for good, so a photo always finds its walk.".into();
+    match changed {
+        "-all" => {
+            memory.category = "c:constraints".into();
+            memory.importance = Some(80);
+        }
+        "-long" => memory.content = [memory.content.as_str(), LONG, LONG, LONG].join("\n\n"),
+        _ => {}
+    }
+    view.accept_detail(&detail);
+    held.details.insert(detail.memory.id, detail);
 }
 
 fn count_of(active: u64) -> memories::CategoryCount {

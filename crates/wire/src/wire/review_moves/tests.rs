@@ -45,6 +45,7 @@ fn a_fonsos_home_is_named_only_when_it_is_certain() {
     };
     let moving = Place {
         moving: Some(Moving {
+            peer: None,
             side: "source".into(),
             peer_name: None,
         }),

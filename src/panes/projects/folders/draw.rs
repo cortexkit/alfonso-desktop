@@ -68,7 +68,7 @@ fn boxed(s: &App, said: &str, quiet: bool) -> El {
         .border(1., p.control_rule)
         .border_layout()
         .child(
-            words(said, BODY, if quiet { p.ink_4 } else { p.ink })
+            words(said, BODY, if quiet { p.ink_3 } else { p.ink })
                 .min_w(0.)
                 .shrink()
                 .wrap_anywhere(),
@@ -135,7 +135,12 @@ pub(in crate::panes::projects) fn notice(s: &App, note: &Note) -> El {
         .children(
             note.body
                 .as_deref()
-                .map(|said| words(said, NOTICE_TEXT, body).min_w(0.).wrap_anywhere()),
+                // The service's advice quotes a command.
+                .map(|said| {
+                    crate::ui::refusal_text(said, true, |said| words(said, NOTICE_TEXT, body))
+                        .min_w(0.)
+                        .wrap_anywhere()
+                }),
         );
     // A notice stands a little further from the rows around it than they stand from
     // each other.
@@ -371,10 +376,7 @@ impl Github {
         &self,
         s: &'a App,
     ) -> Option<alfonso_core::sign_ins::connect_github::Words<'a>> {
-        self.state.connection_offer(
-            &s.data.github_connection.state,
-            crate::source::connect_github::offered(s),
-        )
+        self.state.connection_offer(&s.data.github_connection.state)
     }
 }
 
@@ -492,8 +494,7 @@ pub(in crate::panes::projects) fn fields(s: &InWindow, pane: u64, form: &Form) -
             }
             // The list held is this computer's, so it says nothing of where
             // a project on another one would go.
-            if crate::source::connect_github::offered(s)
-                && form.picked().is_none()
+            if form.picked().is_none()
                 && let Some(project) = picker
                     .repository()
                     .and_then(|chosen| super::super::project_with(s, chosen))

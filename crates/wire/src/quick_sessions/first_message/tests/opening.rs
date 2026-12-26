@@ -8,7 +8,7 @@ fn sends_exact_folder_and_confirms_each_recorded_open() {
         "open-code-web.json",
         "open-folder.json",
     ] {
-        let capture = recording("quick-sessions-v1.3", file);
+        let capture = recording("quick-sessions-v1.4", file);
         let row = &capture["reply"]["result"]["session"];
         let mut s = Setup::new(row);
         let mut expected = capture["request"]["params"].clone();
@@ -210,7 +210,6 @@ fn an_open_receipt_cannot_replace_known_immutable_evidence() {
     for (field, value) in [
         ("session", json!("different-chat")),
         ("folder", json!("/Other")),
-        ("model", json!({"provider":"example","model":"different"})),
         ("persona_version", json!("2.0.0")),
         ("persona_incarnation", json!("different-install")),
     ] {

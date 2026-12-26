@@ -128,7 +128,7 @@ const STATES: &[Approved] = &[
         &[
             "BACKUP 2",
             "2 unchanged \u{b7} None skipped",
-            "Studio checks each file again before copying. Nothing will be deleted. Confirm on this computer to continue.",
+            "Studio checks each file again before copying. Nothing will be deleted. Verify it\u{2019}s you to continue.",
             "Bring files",
         ],
         &[BACK, SEND],

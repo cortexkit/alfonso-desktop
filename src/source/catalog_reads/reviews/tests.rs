@@ -238,7 +238,45 @@ fn a_review_says_what_the_app_accepts_only_where_the_service_offers_it() {
         let sent = accepting(&s, request.clone());
         assert_eq!(
             sent.params()["accepts"],
-            serde_json::json!(["picks.packages"])
+            serde_json::json!(["picks.packages", "flow.growth_text"])
         );
     }
+    // A service that offers lists with permissions to sign changes nothing
+    // until this app offers them, too.
+    let before: Vec<_> = plain.iter().map(|one| accepting(&s, one.clone())).collect();
+    Shown::quiet(&mut s.data.cloud_catalog).signed_picks = true;
+    for (request, before) in plain.iter().zip(&before) {
+        assert_eq!(accepting(&s, request.clone()).body(), before.body());
+    }
+    let _offered = alfonso_core::permission_sign::offer_for_tests(true);
+    for request in &plain {
+        let sent = accepting(&s, request.clone());
+        assert_eq!(
+            sent.params()["accepts"],
+            serde_json::json!(["picks.packages", "flow.growth_text", "picks.grant"])
+        );
+    }
+}
+
+/// A read that fails says nothing of what is installed there, so the rows of
+/// the one before stand.
+#[test]
+fn a_failed_reread_leaves_a_computers_rows_standing() {
+    let (mut s, _) = paired("desk");
+    poll_paired(&mut s, true);
+    arrive(&mut s);
+    let (number, before) = s.data.cloud_catalog.reviews.paired["desk"].clone();
+    assert!(matches!(&before, Listed::Read(list) if !list.rows.is_empty()));
+    let held = Shown::quiet(&mut s.data.cloud_catalog);
+    held.paired_calls = Some(Arc::new(|_| {
+        Err(CallError::NotSent("the computer didn't answer".into()))
+    }));
+    let changed = Event::Changed("desk".into(), number);
+    held.events.push(CatalogEvent::Review(changed));
+    arrive(&mut s);
+    poll_paired(&mut s, true);
+    let out = &s.data.cloud_catalog.events;
+    assert_eq!(out.len(), 1, "it was read again");
+    arrive(&mut s);
+    assert_eq!(s.data.cloud_catalog.reviews.paired["desk"].1, before);
 }

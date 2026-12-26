@@ -133,9 +133,9 @@ pub fn tags(notice: &Notice) -> Vec<Tag> {
     }
     if notice.rate_limited != "none" {
         let words = if notice.rate_limited == "daily" {
-            "Sent too many today"
+            "Too many notices from this sender today"
         } else {
-            "Too many urgent ones this hour"
+            "Too many urgent notices from this sender this hour"
         };
         tags.push(Tag::Quiet(words));
     }
@@ -296,7 +296,7 @@ pub fn fold_label(open: bool) -> &'static str {
 /// How many mutes are in force, as the panel's foot says it.
 pub fn mute_count(count: usize) -> String {
     match count {
-        0 => "No mutes".into(),
+        0 => "No notices are muted".into(),
         1 => "1 mute in force".into(),
         n => format!("{n} mutes in force"),
     }

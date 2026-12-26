@@ -13,16 +13,16 @@ use alfonso_core::wire::Link;
 use alfonso_core::wire::recognition::{
     Button, CHECK_COMPUTER, COPY_COMMAND, FileIdentity, Page, Recovery, RunningProgram,
 };
-use rune::{Cx, El, Icon, TextStyle, Tx, col, el, row, text};
+use rune::{El, Icon, TextStyle, Tx, el, row, text};
 
-use super::welcome::{REASON_SIZE, centered, drag_bar, tile};
-use crate::dialog::Dialog;
+use super::welcome::tile;
+use super::whole::{self, NOTE_SIZE, Sheet, mark};
 use crate::icons;
 use crate::shown::Shown;
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{RADIUS_CONTROL, S8, S12, S16, S24};
-use crate::ui::{REGULAR, SEMIBOLD, icon, pressable};
+use crate::ui::scale::{RADIUS_CONTROL, S8, S12};
+use crate::ui::{REGULAR, icon, pressable};
 
 pub(crate) mod reopen;
 pub(crate) mod restarted;
@@ -37,12 +37,9 @@ pub(crate) const DOCTOR: &str = "recovery-check-computer";
 pub(crate) const COPY: &str = "recovery-copy";
 /// The box the command stands in.
 pub(crate) const COMMAND: &str = "recovery-command";
+#[cfg(test)]
 const COLUMN: &str = "recovery-column";
 
-const TITLE_SIZE: f32 = 24.;
-const NOTE_SIZE: f32 = 13.;
-/// The most the page's parts take across, their inset included.
-const WIDTH: f32 = 540.;
 const COPY_SIDE: f32 = 34.;
 
 static PROGRAM: OnceLock<Option<RunningProgram>> = OnceLock::new();
@@ -112,28 +109,7 @@ pub(crate) fn shows(s: &App) -> Option<&Recovery> {
     }
 }
 
-/// Whether the page hides the dialog open in the window `tx` runs in, so that
-/// dialog holds no keyboard. The doctor draws over the page. Setup can stand
-/// in front of it as the whole window or be hidden as a sheet, and has the
-/// keyboard only in front.
-pub(crate) fn hides_dialog(s: &App, tx: &Tx) -> bool {
-    shows(s).is_some()
-        && match &*s.windows.get(tx.window_key()).dialog {
-            None | Some(Dialog::Doctor(_)) => false,
-            Some(Dialog::Setup(_)) => tx.focus_within(RECOVERY),
-            Some(_) => true,
-        }
-}
-
-/// The page. Its rows are keyed, so the keyboard stays on a control when a
-/// part above it comes or goes. The doctor is the only dialog drawn over it,
-/// into `layer`: any other belongs to the workspace, and waits with it, also
-/// under the doctor.
-pub(super) fn draw(s: &InWindow, cx: &mut Cx<App>, state: &Recovery, layer: &mut Vec<El>) -> El {
-    let doctor = matches!(&*s.window().dialog, Some(Dialog::Doctor(_)));
-    if doctor {
-        crate::dialog::draw_alone(s, cx, layer);
-    }
+pub(super) fn draw(s: &InWindow, state: &Recovery) -> El {
     let p = &s.palette;
     let page = trust::page(s, state);
     let glyph = match page {
@@ -141,77 +117,29 @@ pub(super) fn draw(s: &InWindow, cx: &mut Cx<App>, state: &Recovery, layer: &mut
         Page::Installed | Page::Restarted => &icons::EXTERNAL_LINK,
         Page::Unchecked { .. } => &icons::TRIANGLE_ALERT,
     };
-    let column = col()
-        .key(COLUMN)
-        .w_full()
-        .max_w(WIDTH)
-        .px(S24)
-        .items_center()
-        .gap(S16)
-        .child(tile(p, glyph))
-        .child(
-            centered(page.heading(), TITLE_SIZE, SEMIBOLD, p.ink)
-                .role("heading")
-                .label(page.heading()),
-        )
-        .child(centered(page.line(), REASON_SIZE, REGULAR, p.ink_2))
-        .children(page.command().map(|words| command(s, words, copy)))
-        .children(
-            page.build()
-                .map(|words| centered(words, NOTE_SIZE, REGULAR, p.ink_3)),
-        )
-        .children(page.button().map(|button| {
-            row()
-                .key("recovery-buttons")
-                .gap(S8)
-                .center_y()
-                .child(primary(s, state, button))
-                .child(pressable(
-                    action::pointer_focus(p, CHECK_COMPUTER, Weight::Plain, Size::Form, None, true)
-                        .key(DOCTOR),
-                    check_computer,
-                ))
-        }));
+    let sheet = Sheet {
+        command: (page.command()).map(|words| (words.to_owned(), command(s, words, copy))),
+        note: page.build().map(|words| words.to_string()),
+        buttons: page.button().map_or_else(Vec::new, |button| {
+            vec![
+                primary(s, state, button),
+                whole::plain(p, CHECK_COMPUTER, DOCTOR, check_computer),
+            ]
+        }),
+        first: page.button().map(|_| PRIMARY),
+        ..Sheet::new(tile(p, glyph), page.heading(), page.line())
+    };
     let said = s.data.trust.changes();
-    col()
-        .key(RECOVERY)
-        .w_full()
-        .h_full()
-        .center()
-        .fill(p.paper)
-        .child(drag_bar("recovery-bar"))
-        // The page is up in this window. The poll that took the answer has
-        // dropped what was pressed before; a press that came in with that
-        // answer reached the workspace after the poll, and one in setup kept
-        // what it allowed for as long as setup stood in front.
-        .child(
-            mark("recovery-workspace".into()).on_mount(|s: &mut App, tx: &mut Tx| {
-                let window = s.windows.id_of(tx.window_key());
-                crate::gate::workspace_hidden(s, window);
-            }),
-        )
-        .children(match state {
-            Recovery::Untrusted { .. } => vec![
-                look_mark(*s.data.link_try),
-                reopen::drawn_mark(*s.data.link_try, said),
-                trust::spoken_mark(s, page.news()),
-            ],
-            Recovery::Installed => vec![reopen::drawn_mark(*s.data.link_try, said)],
-            Recovery::Unchecked { .. } => Vec::new(),
-        })
-        // It leaves while the doctor is open, or while the page has no button,
-        // so it comes back, and the keyboard with it, when that is over.
-        .children((!doctor && page.button().is_some()).then(|| {
-            mark("recovery-keyboard".into()).on_mount(|_: &mut App, tx: &mut Tx| {
-                crate::ui::focus_when_shown(tx, PRIMARY);
-            })
-        }))
-        .child(column)
-}
-
-/// An element that takes no room and is there for what it does as it mounts.
-fn mark(key: String) -> El {
-    el().key(key).absolute(0., 0.).size(0., 0.).a11y_hidden()
+    let marks = match state {
+        Recovery::Untrusted { .. } => vec![
+            look_mark(*s.data.link_try),
+            reopen::drawn_mark(*s.data.link_try, said),
+            trust::spoken_mark(s, page.news()),
+        ],
+        Recovery::Installed => vec![reopen::drawn_mark(*s.data.link_try, said)],
+        Recovery::Unchecked { .. } => Vec::new(),
+    };
+    whole::draw(s, RECOVERY, Some(sheet), marks, false)
 }
 
 /// Looks for the command as the page comes up and after each try. A mount
@@ -275,24 +203,20 @@ fn copy_button(s: &App, glyph: &'static Icon) -> El {
         .child(icon(glyph, 15., p.ink_2).a11y_hidden())
 }
 
-/// The page's first button. While a try is out it takes no press, but it
-/// keeps the keyboard, so Return works on it again once the try has ended.
-/// Rune takes the keyboard off a disabled control, so this one is only said
-/// to be unavailable.
+/// The page's first button, which takes no press while a try is out.
 fn primary(s: &App, state: &Recovery, button: Button) -> El {
-    let ready = !*s.data.trying_link && button != Button::Waiting;
+    if *s.data.trying_link || button == Button::Waiting {
+        return whole::busy(&s.palette, button.label(), PRIMARY);
+    }
     let control = action::pointer_focus(
         &s.palette,
         button.label(),
         Weight::Primary,
         Size::Form,
         None,
-        ready,
+        true,
     )
     .key(PRIMARY);
-    if !ready {
-        return control.disabled(false).focusable(true).aria_disabled(true);
-    }
     match (button, state) {
         (Button::CheckAgain, _) => pressable(control, check_again),
         (Button::OpenAgain, _) => reopen::button(control, *s.data.link_try),
@@ -331,6 +255,6 @@ fn copy(s: &mut App, tx: &mut Tx) {
 /// called from has no words for this page.
 fn check_computer(s: &mut App, tx: &mut Tx) {
     if shows(s).is_some() && !reopen::leaving(s) {
-        s.open_doctor(tx.window_key(), CalledFrom::CommandList, None, None);
+        s.press_doctor(CalledFrom::CommandList, None, None, tx);
     }
 }

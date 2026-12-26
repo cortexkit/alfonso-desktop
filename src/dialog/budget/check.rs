@@ -561,7 +561,7 @@ fn dropdown(
             words_in(
                 words.clone(),
                 BODY,
-                if shown.is_some() { p.ink } else { p.ink_4 },
+                if shown.is_some() { p.ink } else { p.ink_3 },
             )
             .grow(1.)
             .min_w(0.)
@@ -654,7 +654,7 @@ fn shown_check(s: &App, view: &CheckView) -> El {
         )
         .child(col().w_full().min_w(0.).gap(S8).children(rows))
         .children((!view.complete).then(|| {
-            words_in(names::INCOMPLETE, TEXT, p.warn)
+            words_in(names::INCOMPLETE, TEXT, p.page_warning)
                 .role("status")
                 .label(names::INCOMPLETE)
                 .min_w(0.)
@@ -742,7 +742,7 @@ pub(super) fn draw(s: &InWindow, form: &Form) -> Frame {
         ),
         State::Failed(why) => body
             .child(
-                words_in(why, TEXT, p.warn)
+                words_in(why, TEXT, p.page_warning)
                     .role("status")
                     .label(why.clone())
                     .min_w(0.)
@@ -761,7 +761,7 @@ pub(super) fn draw(s: &InWindow, form: &Form) -> Frame {
         // The picker already shows the neutral name; the line says it too,
         // so a screen reader hears why nothing is checked.
         State::Unlisted(words) => body.child(
-            words_in(*words, TEXT, p.warn)
+            words_in(*words, TEXT, p.page_warning)
                 .role("status")
                 .label(*words)
                 .min_w(0.)
@@ -799,6 +799,6 @@ pub(super) fn draw(s: &InWindow, form: &Form) -> Frame {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "check_tests.rs"]
 mod tests;

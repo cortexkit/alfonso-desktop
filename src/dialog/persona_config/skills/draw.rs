@@ -24,6 +24,7 @@ use super::{
     details_label, explained, mode_word, named, notices, pick, reset, reset_label, reset_words,
     resets, row_label, skill_key, walk,
 };
+use crate::dialog::details::window::cards::{TITLE_LINE, marked};
 use crate::dialog::persona_config::ability_draw::quiet;
 use crate::dialog::persona_config::draw::{about_line, card, card_slice, held, words};
 use crate::dialog::persona_config::flows::Place;
@@ -101,7 +102,7 @@ pub(in crate::dialog::persona_config) fn section(
                         .child(icon(&icons::CIRCLE_ALERT, NOTICE_GLYPH, p.warn).a11y_hidden()),
                 )
                 .child(
-                    said(notice, FLOW_SECONDARY, p.warn)
+                    said(notice, FLOW_SECONDARY, p.page_warning)
                         .wrap_anywhere()
                         .grow(1.)
                         .shrink(),
@@ -125,6 +126,7 @@ fn rows(s: &InWindow, opened: &Opened) -> El {
     let draft = Rc::new(opened.draft.clone().expect("rows are drawn over a draft"));
     let ids: Rc<[String]> = draft.skill_rows().map(|row| row.skill.id.clone()).collect();
     let drawn = Drawn {
+        inside: opened.inside(),
         changeable: changeable(s, opened),
         persona: opened.persona.clone(),
         open: opened.opened.clone(),
@@ -160,6 +162,8 @@ fn rows(s: &InWindow, opened: &Opened) -> El {
 
 /// What every row is drawn with besides the skill.
 struct Drawn {
+    /// The list stands on a page of the details' window.
+    inside: bool,
     /// Whether a skill may be changed now.
     changeable: bool,
     /// The persona's title.
@@ -209,6 +213,11 @@ fn skill_row(s: &InWindow, shown: &SkillRow<'_>, drawn: &Drawn, place: Place) ->
                 .filter(|_| open)
                 .map(|reference| reference_box(s, &skill.id, reference)),
         );
+    let inner = if drawn.inside && shown.pending.is_some() {
+        marked(s, inner, TITLE_LINE)
+    } else {
+        inner
+    };
     card_slice(
         s,
         place,

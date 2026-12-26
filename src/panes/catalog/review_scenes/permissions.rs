@@ -42,30 +42,6 @@ pub(crate) const ACTION_ROWS: &str =
 pub(crate) const ACTION_ROWS_KEPT: &str =
     include_str!("../../../../fixtures/plugin-review-v2/update-action-rows-keeps-access.json");
 
-/// Each state of a plugin's permissions that has reference pictures, by the
-/// name those pictures carry (`<state>-<width>.png` and
-/// `<state>-dialog-<width>.png`), with the scene that draws it.
-#[cfg(test)]
-pub(crate) const STATES: [(&str, &str); 8] = [
-    ("first-install", "catalog-plugin-permissions-first-install"),
-    ("widened", "catalog-plugin-permissions-widened"),
-    ("narrowed", "catalog-plugin-permissions-narrowed"),
-    ("dropped", "catalog-plugin-permissions-dropped"),
-    (
-        "connector-dropped",
-        "catalog-plugin-permissions-connector-dropped",
-    ),
-    (
-        "action-removed",
-        "catalog-plugin-permissions-action-removed",
-    ),
-    ("update-action-rows", "catalog-plugin-action-rows"),
-    (
-        "update-action-rows-keeps-access",
-        "catalog-plugin-action-rows-keeps-access",
-    ),
-];
-
 /// The one plugin fact of the published example `sample`.
 pub(crate) fn fact(sample: &str) -> Value {
     let raw: Value = serde_json::from_str(sample).expect("a published example");

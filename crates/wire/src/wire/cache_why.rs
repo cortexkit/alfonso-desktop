@@ -233,6 +233,25 @@ impl CacheWhy {
         }
     }
 
+    /// The reads under way for the sessions `stopped` names were stopped, and
+    /// are asked for again. What was read stays. Returns whether there were any.
+    pub fn drop_unanswered(&mut self, stopped: impl Fn(&SessionRef) -> bool) -> bool {
+        let mut any = false;
+        for (session, held) in &mut self.sessions {
+            if !stopped(session) {
+                continue;
+            }
+            let before = held.versions.len();
+            held.versions
+                .retain(|_, version| *version != Version::InFlight);
+            if held.versions.len() != before {
+                held.revision += 1;
+                any = true;
+            }
+        }
+        any
+    }
+
     /// Reserve only versions returned by [`Self::due`], before starting IO.
     pub fn begin(&mut self, session: &SessionRef, versions: &[u64]) {
         let due = self.due(session, versions);

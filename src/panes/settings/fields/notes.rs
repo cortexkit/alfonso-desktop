@@ -25,7 +25,7 @@ pub(in crate::panes::settings) fn review_key(pane: u64, path: &str) -> String {
 
 /// The notes of the row at `path` in `key`'s page.
 pub(super) fn of(s: &App, key: &DraftKey, path: &str) -> RowNotes {
-    if !rules::on(s.sample()) {
+    if !rules::notes_on(s.sample()) {
         return RowNotes::default();
     }
     Driver::level_reads(&s.data)

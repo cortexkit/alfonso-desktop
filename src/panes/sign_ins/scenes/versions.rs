@@ -153,7 +153,6 @@ fn keys(s: &mut App, look: Look) {
     if look != Look::List {
         assert!(vault.open_versions(DEEPSEEK));
         let names = versions::computer_names(s);
-        let names = |owner: &str| names.get(owner).cloned();
         let pick = |vault: &mut Vault, id: &str| {
             let item = Item {
                 item_id: id.into(),
@@ -191,10 +190,12 @@ fn secrets(s: &mut App, picked: bool) {
         item_id: SECOND.into(),
         version: 1,
     };
-    assert!(s.panes.sign_ins.secrets.book.pick_version(
-        &item,
-        &|owner| names.get(owner).cloned(),
-        zone
-    ));
+    assert!(
+        s.panes
+            .sign_ins
+            .secrets
+            .book
+            .pick_version(&item, &names, zone)
+    );
     versions::open_in_scene(s, Book::Secrets);
 }

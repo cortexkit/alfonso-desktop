@@ -9,6 +9,11 @@
 //! `{"error": {"code", "message"}}`, rather than in an error frame. Both
 //! are read, and a body is read wrapped in `{"result": …}`, as the
 //! management surface sends it, or bare.
+//!
+//! A plugin can also be turned on for all of the person's computers at once:
+//! Service Connections says what to sign ([`prepare`]), the person signs it
+//! here ([`crate::permission_sign::plugins`]), and [`grant_signed`] hands it
+//! back. Pinned by `fixtures/shared-permissions-writing-v1.1-pretag`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,6 +48,29 @@ pub fn grant(agent: &str, package: &str, server_digest: Option<&str>) -> Request
     Request::new(Op::PluginAccessGrant, agent, params)
 }
 
+/// Asks what the person would sign so that `agent` may use the installed
+/// plugin `package` on all of their computers. Service Connections keeps
+/// nothing of it.
+pub fn prepare(agent: &str, package: &str) -> Request {
+    Request::new(
+        Op::PluginAccessPrepare,
+        agent,
+        json!({ "agent_id": agent, "package": package }),
+    )
+}
+
+/// Lets `agent` use the installed plugin `package` by the permission the
+/// person signed, `container` in base64url. Service Connections asks nothing
+/// more, and the same container answers like the first time however often it
+/// comes.
+pub fn grant_signed(agent: &str, package: &str, container: &str) -> Request {
+    Request::new(
+        Op::PluginAccessGrant,
+        agent,
+        json!({ "agent_id": agent, "package": package, "container_b64url": container }),
+    )
+}
+
 /// Asks Service Connections to stop `agent` using the installed plugin `package`.
 pub fn revoke(agent: &str, package: &str) -> Request {
     Request::new(
@@ -75,6 +103,10 @@ pub struct Access {
     /// than claim it is off.
     #[serde(default)]
     pub state: State,
+    /// Whether that access comes from a permission that counts on several of
+    /// the person's computers.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 /// The list's answer. `plugins` has no default: an answer without the list
@@ -87,7 +119,7 @@ struct Listed {
 
 /// The refusal in a reply's body, if it holds one: its code, message and
 /// detail.
-fn body_refusal(value: &Value) -> Option<(&str, &str, Option<&Value>)> {
+pub(crate) fn body_refusal(value: &Value) -> Option<(&str, &str, Option<&Value>)> {
     let error = value.get("error")?;
     let words = |key| error.get(key).and_then(Value::as_str).unwrap_or_default();
     Some((words("code"), words("message"), error.get("detail")))
@@ -172,6 +204,15 @@ pub enum Refusal {
     ServerUnchecked,
     /// Busy for now, and nothing was written.
     Busy,
+    /// What the person would sign couldn't be prepared, or isn't exactly for
+    /// this Alfonso and this plugin.
+    NotPrepared,
+    /// What the person signed doesn't count here any more: the plugin was
+    /// updated since it was prepared.
+    GrantChanged,
+    /// Service Connections can't take the signed permission yet, for a reason
+    /// that goes away by itself.
+    NotYet,
     /// Another refusal, logged with its code.
     Other,
     /// The call never left this computer, in words for the person.
@@ -207,6 +248,50 @@ fn refused_by(code: &str, message: &str, detail: Option<&Value>, field: Option<&
         "operator_authority_required" | "plugin_access_service_required" => Refusal::NotAdmitted,
         _ if transient_refusal(detail) => Refusal::Busy,
         _ => Refusal::Other,
+    }
+}
+
+/// Why nothing could be prepared for a plugin, by the refusal of [`prepare`].
+/// None when Service Connections doesn't know the operation, so that a plugin
+/// is still turned on for this computer alone.
+pub(crate) fn unprepared(code: &str, message: &str, detail: Option<&Value>) -> Option<Refusal> {
+    if super::not_offered(code) {
+        return None;
+    }
+    crate::log_line!("plugin access: preparing a permission was refused: {code}");
+    Some(match refused_by(code, message, detail, None) {
+        Refusal::Other => Refusal::NotPrepared,
+        known => known,
+    })
+}
+
+/// What a [`grant_signed`] came to.
+pub fn signed_reply(reply: Result<Vec<u8>, CallError>) -> Result<State, Refusal> {
+    let refusal = |code: &str, later: bool| match code {
+        "grant_changed" => Some(Refusal::GrantChanged),
+        _ if later => Some(Refusal::NotYet),
+        _ => None,
+    };
+    let own = match &reply {
+        Ok(body) => result_or_bare(body).ok().and_then(|value| {
+            let error = value.get("error")?;
+            refusal(error["code"].as_str()?, error["retryable"] == true)
+        }),
+        Err(CallError::Module(error)) => {
+            let later = error
+                .detail
+                .as_ref()
+                .is_some_and(|it| it["retryable"] == true);
+            refusal(&error.code, later)
+        }
+        Err(_) => None,
+    };
+    match own {
+        Some(refusal) => {
+            crate::log_line!("plugin access: a signed permission wasn't taken: {refusal:?}");
+            Err(refusal)
+        }
+        None => switch_reply(Op::PluginAccessGrant, reply),
     }
 }
 

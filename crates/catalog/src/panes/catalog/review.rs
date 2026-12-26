@@ -35,7 +35,7 @@
 //! computer shows. Once saved, each computer's own installed list says
 //! whether it is ready there ([`computers`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::wire::card_picks;
@@ -63,8 +63,9 @@ pub mod words;
 
 pub use approve_here::Affected;
 pub use assess::{
-    Access, Assessment, Binding, Blocker, Declared, FleetChange, FlowCard, Line, Origin, Outside,
-    Pair, Part, ScriptFault, Together, Verdict, assess, assess_together,
+    Access, AccessLine, Assessment, Binding, Blocker, Declared, FleetChange, FlowCard, Line,
+    NewAccess, Origin, Outside, Pair, Part, ScriptFault, Together, Verdict, assess,
+    assess_together,
 };
 pub use attempt::{
     ApprovalInterruption, Attempt, AttemptOrigin, Attempts, Moved, ReviewKey, Selections,
@@ -88,6 +89,8 @@ pub const NEEDS_CARD: &str = "This choice needs an approval card.";
 /// What an update says when what it changes in access couldn't be checked.
 /// Such an update is never shown as changing nothing.
 pub const ACCESS_UNCHECKED: &str = "We couldn\u{2019}t check what access changes in this version.";
+/// Why a flow that gets more access isn't in an update of several packages.
+pub const MORE_ACCESS: &str = "Needs more access, which you allow in its own review.";
 /// What a review says when a package couldn't be checked in full.
 pub const NOT_CHECKED: &str = "Some packages couldn\u{2019}t be checked.";
 /// What a review says when one of its parts is larger than the app reads.
@@ -295,6 +298,8 @@ pub struct Reviewed {
     invalid: Option<Invalid>,
     /// What the person picked in the review's lists, list by list.
     picked: card_picks::Selections,
+    /// The flows whose new access the person allowed, by package.
+    allowed: BTreeSet<String>,
 }
 
 impl Reviewed {
@@ -312,6 +317,7 @@ impl Reviewed {
             comparisons: HashMap::new(),
             invalid: None,
             picked,
+            allowed: BTreeSet::new(),
         }
     }
 
@@ -346,7 +352,8 @@ impl Reviewed {
 
     /// The approval of this review, when it can be approved now: checked
     /// with nothing blocking it, not ended by a read, with no open
-    /// disclosure holding it, and with enough picked in each of its lists.
+    /// disclosure holding it, with enough picked in each of its lists, and
+    /// with all new access of its flows allowed.
     pub fn approval(&self) -> Option<Approval> {
         // A local approval cannot use the fleet write path: it needs the
         // verified local computer and service for its request and recovery.
@@ -367,7 +374,12 @@ impl Reviewed {
         let picks = &self.assessment.picks;
         let sections = picks::sections(picks);
         let picked = card_picks::meets(&sections, &self.picked);
-        (self.assessment.blockers.is_empty() && self.invalid.is_none() && !self.held() && picked)
+        let allowed = (self.assessment.new_access.iter()).all(|one| self.allows(&one.package));
+        (self.assessment.blockers.is_empty()
+            && self.invalid.is_none()
+            && !self.held()
+            && picked
+            && allowed)
             .then(|| Approval {
                 review_id: self.review.review_id.clone(),
                 review_digest: self.review.review_digest.clone(),
@@ -384,11 +396,47 @@ impl Reviewed {
         &self.picked
     }
 
+    /// The same with every list named, as the approval sends it.
+    pub fn selections(&self) -> card_picks::Selections {
+        card_picks::selections(&picks::sections(&self.assessment.picks), &self.picked)
+    }
+
+    /// Whether the service itself may ask whether it's the person, too, when
+    /// the ticks sign: their signatures stand for its own check only while
+    /// CortexKit certifies every package that comes in.
+    pub fn asks_twice(&self) -> bool {
+        self.assessment.packages.iter().any(|line| {
+            matches!(
+                line.change,
+                Some(assess::FleetChange::Added | assess::FleetChange::Updated { .. })
+            ) && !line.origin.first_party
+        })
+    }
+
     /// Picks or unpicks option `id` of the list `key`, within the list's
     /// counts. Says whether anything changed. Nothing is sent: the picks go
     /// out only with the approval.
     pub fn toggle_pick(&mut self, key: &str, id: &str) -> bool {
         self.invalid.is_none() && picks::toggle(&self.assessment.picks, &mut self.picked, key, id)
+    }
+
+    /// Whether the person allowed the new access of the flow `package`.
+    pub fn allows(&self, package: &str) -> bool {
+        self.allowed.contains(package)
+    }
+
+    /// Allows the new access of the flow `package`, or takes that back. It
+    /// stands for this review alone: another answer starts with none. Says
+    /// whether anything changed.
+    pub fn toggle_access(&mut self, package: &str) -> bool {
+        let asked = (self.assessment.new_access.iter()).any(|one| one.package == package);
+        if self.invalid.is_some() || !asked {
+            return false;
+        }
+        if !self.allowed.remove(package) {
+            self.allowed.insert(package.to_owned());
+        }
+        true
     }
 
     /// Whether an answer from `answered` belongs to this review's opening

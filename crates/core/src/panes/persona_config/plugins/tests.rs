@@ -7,6 +7,7 @@ use super::*;
 use crate::wire::cloud_catalog::Reply;
 
 mod confirmed;
+mod signed;
 
 const NOTION: &str = "@cortexkit/plugin-notion";
 const DRIVE: &str = "@cortexkit/plugin-drive";
@@ -166,7 +167,6 @@ fn rows_take_their_words_from_the_directory_and_the_catalog() {
     );
     assert!(drive.checkable && notion.checkable);
     assert!(drive.opens && notion.opens, "each opens in the Catalog");
-    assert_eq!(shown.heading, ON_THIS_COMPUTER);
     // The package's own title names it, with or without a directory.
     let mut titled = packages.clone();
     titled[0].title = Some("Notion workspace".into());
@@ -257,6 +257,7 @@ fn a_switch_changes_only_the_draft() {
             package: DRIVE.into(),
             on: true,
             server: ServerDigest::None,
+            signed: None,
         }]
     );
     let shown = section(&read(&list), &catalog, &switches);
@@ -266,7 +267,7 @@ fn a_switch_changes_only_the_draft() {
     assert_eq!(drive.check, Check::On);
     assert_eq!(
         drive.confirm.as_deref(),
-        Some("Saving asks this computer to confirm before it can use plugin-drive.")
+        Some("Saving asks you to verify it\u{2019}s you before plugin-drive can be used.")
     );
     assert!(switches.toggle(&list, NOTION), "turning one off");
     let shown = section(&read(&list), &catalog, &switches);
@@ -312,6 +313,7 @@ fn a_partial_grant_is_off_and_only_permissions_can_remove_its_row() {
             package: NOTION.into(),
             on: true,
             server: ServerDigest::None,
+            signed: None,
         }]
     );
 
@@ -372,7 +374,7 @@ fn a_declined_check_leaves_the_plugin_off_and_says_so() {
     assert!(!drive.changed);
     assert_eq!(
         drive.refused.as_deref(),
-        Some("Not confirmed, so plugin-drive stays off.")
+        Some("Verifying it\u{2019}s you didn\u{2019}t complete, so plugin-drive stays off.")
     );
     assert!(switches.changes(Some(&list), Servers::NONE).is_empty());
     assert!(switches.toggle(&list, DRIVE), "switched again");
@@ -407,6 +409,7 @@ fn an_unknown_state_cant_be_switched() {
     let list = vec![Access {
         package: NOTION.into(),
         state: State::Other,
+        shared: false,
     }];
     let directory = Directory::default();
     let catalog = Catalog {
@@ -429,12 +432,12 @@ fn every_refusal_has_its_own_words() {
         (
             Refusal::Declined,
             true,
-            "Not confirmed, so Google Drive stays off.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so Google Drive stays off.",
         ),
         (
             Refusal::CheckUnavailable,
             true,
-            "This computer can\u{2019}t confirm that it is you, so Google Drive stays off.",
+            "This computer can\u{2019}t ask you to verify it\u{2019}s you, so Google Drive stays off.",
         ),
         (
             Refusal::CheckCutOff,
@@ -449,12 +452,27 @@ fn every_refusal_has_its_own_words() {
         (
             Refusal::InstallChanged,
             true,
-            "Google Drive changed while you confirmed, so it stays off. Save again to confirm it as it is now.",
+            "Google Drive changed in the meantime, so it stays off. Save again to use it as it is now.",
         ),
         (
             Refusal::NotWritten,
             false,
             "Service Connections couldn\u{2019}t save the change, so Google Drive stays on.",
+        ),
+        (
+            Refusal::NotPrepared,
+            true,
+            "Couldn\u{2019}t prepare the permissions. Google Drive stays off.",
+        ),
+        (
+            Refusal::GrantChanged,
+            true,
+            "Google Drive changed in the meantime, so it stays off. Save again to use it as it is now.",
+        ),
+        (
+            Refusal::NotYet,
+            true,
+            "Service Connections can\u{2019}t take this yet, so Google Drive stays off for now.",
         ),
         (
             Refusal::Unreached("Service Connections can\u{2019}t be reached right now.".into()),
@@ -481,11 +499,13 @@ fn one_press_authorizes_exactly_the_calls_it_sends() {
             package: DRIVE.into(),
             on: true,
             server: ServerDigest::None,
+            signed: None,
         },
         Switch {
             package: NOTION.into(),
             on: false,
             server: ServerDigest::None,
+            signed: None,
         },
     ];
     let operation = save_operation(AGENT, Some(&configure), &switches).unwrap();
@@ -520,7 +540,7 @@ fn studio(switchable: bool) -> Place<'static> {
 /// A paired computer's rows come from its own list alone: the package's
 /// short name, no description or counts and no way into this computer's
 /// Catalog, even where this computer's catalog and directory know the
-/// package. The heading names that computer.
+/// package.
 #[test]
 fn a_paired_computers_rows_take_nothing_from_this_computers_catalog() {
     let list = listed();
@@ -540,7 +560,6 @@ fn a_paired_computers_rows_take_nothing_from_this_computers_catalog() {
     };
     let mut switches = Switches::default();
     let shown = section(&there, &catalog, &switches);
-    assert_eq!(shown.heading, "Plugins on Studio");
     assert_eq!(shown.count.as_deref(), Some("1 of 2 on"));
     let [drive, notion] = rows(&shown) else {
         panic!("two rows")
@@ -560,7 +579,7 @@ fn a_paired_computers_rows_take_nothing_from_this_computers_catalog() {
     assert!(drive.changed);
     assert_eq!(
         drive.confirm.as_deref(),
-        Some("Saving asks this computer to confirm before it can use plugin-drive."),
+        Some("Saving asks you to verify it\u{2019}s you before plugin-drive can be used."),
         "the check still runs on the device the person uses"
     );
 }
@@ -587,7 +606,6 @@ fn a_list_from_an_earlier_link_holds_every_switch() {
         &switches,
     );
     assert!(rows(&shown).iter().all(|row| !row.checkable));
-    assert_eq!(shown.heading, "Plugins on Studio");
 }
 
 /// No plugin on the paired computer says so by its name, or as another
@@ -610,10 +628,7 @@ fn a_paired_computer_with_none_installed_or_unread_says_so() {
         &catalog,
         &switches,
     );
-    assert_eq!(
-        shown.body,
-        Body::NoneOn("No plugins are installed on Studio.".into())
-    );
+    assert_eq!(shown.body, Body::NoneThere);
     assert_eq!(shown.count, None);
     for name in [None, Some(""), Some("  ")] {
         let unnamed = Place::Paired {
@@ -628,11 +643,7 @@ fn a_paired_computer_with_none_installed_or_unread_says_so() {
             &catalog,
             &switches,
         );
-        assert_eq!(
-            shown.body,
-            Body::NoneOn("No plugins are installed on another computer.".into())
-        );
-        assert_eq!(shown.heading, "Plugins on another computer");
+        assert_eq!(shown.body, Body::NoneThere);
     }
     let failed = Read {
         list: None,
@@ -675,7 +686,7 @@ fn a_paired_refusal_names_the_computer_it_came_from() {
         (
             Some("Studio"),
             Refusal::Declined,
-            "Not confirmed, so plugin-drive stays off.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so plugin-drive stays off.",
         ),
     ] {
         assert_eq!(refusal_words_on(&refusal, title, true, name), words);
@@ -721,6 +732,7 @@ fn off(package: &str) -> Access {
     Access {
         package: package.into(),
         state: State::None,
+        shared: false,
     }
 }
 
@@ -740,6 +752,7 @@ fn a_local_servers_grant_names_the_digest_seen_and_a_remote_one_none() {
         Access {
             package: NOTION.into(),
             state: State::Granted,
+            shared: false,
         },
     ];
     let mut switches = Switches::default();
@@ -869,6 +882,7 @@ fn a_local_server_without_a_digest_seen_is_held_back() {
     let granted = vec![Access {
         package: FILES.into(),
         state: State::Granted,
+        shared: false,
     }];
     let mut switches = Switches::default();
     switches.toggle(&granted, FILES);

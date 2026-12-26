@@ -9,6 +9,8 @@ use std::rc::Rc;
 use alfonso_core::approval_registration::{Action, Failure};
 use alfonso_core::gate::{Gate, Operation, Press};
 use alfonso_core::panes::approval_key::{self as words, System};
+use alfonso_core::presence_approval::Availability;
+use alfonso_core::wire::consent::served_time::Reading;
 use alfonso_core::wire::paired_approval::PairingFacts;
 use alfonso_core::wire::paired_approval::registration::{
     ConfirmRefusal, ConfirmReply, RegisteredFacts, StatusReply, VouchRefusal,
@@ -24,7 +26,7 @@ use crate::state::App;
 
 const VM: &str = "test-vm-fingerprint";
 /// A summary and its digest, as Connected Devices' sample request carries
-/// them (`desktop-approver-v2.1`, `presence_watch.opened`).
+/// them (`desktop-approver-v2.6`, `presence_watch.opened`).
 const SUMMARY: &str = "Confirm this action \u{2713}";
 const SUMMARY_SHA256: &str =
     "sha256:91b87a27a43ca72a9fe473883bbc5360c15918fde268a1eb8b4e7cde3bfb2ddf";
@@ -467,6 +469,82 @@ fn an_expired_request_takes_no_answer_and_leaves_ten_seconds_later() {
     rt.frame(0.);
     assert!(rt.state.data.approval_keys.requests.is_empty());
     assert_eq!(dialog_for(&rt), None);
+}
+
+#[test]
+fn presence_expiry_on_the_filing_computer_controls_words_and_answers() {
+    for skew in [600_000, -600_000] {
+        let (mut rt, watch) = window(true);
+        let here = now(&rt);
+        rt.update(|s, _| {
+            let reading = Reading::for_tests(here + skew, std::time::Instant::now());
+            assert!(s.data.approvals.learn_clock(Some(VM), Some(reading), here));
+        });
+        let clock = rt.state.data.approvals.clock_on(Some(VM));
+        let there = clock.their_time(here);
+        assert!((there - here - skew).abs() < 1_000);
+
+        let arrive = |rt: &mut Runtime<App>, id, expires| {
+            rt.update(|s, _| {
+                s.data
+                    .approval_keys
+                    .test_notice_on(&watch, &notice(id, expires), here, clock);
+            });
+            rt.frame(0.);
+        };
+
+        arrive(&mut rt, "over", there - 1);
+        assert_eq!(dialog_for(&rt).as_deref(), Some("over"));
+        assert!(drawn(&rt, words::EXPIRED));
+        assert_eq!(focusable(&rt, "presence-approve"), Some(false));
+        approve_in_dialog(&mut rt, "over");
+        assert_eq!(planned(&rt, "sign"), 0);
+
+        arrive(&mut rt, "open", there + 119_501);
+        assert_eq!(dialog_for(&rt).as_deref(), Some("open"));
+        assert!(drawn(&rt, "Expires in 2:00."));
+        assert_eq!(focusable(&rt, "presence-approve"), Some(true));
+        let keys = &rt.state.data.approval_keys;
+        assert_eq!(
+            keys.presence
+                .rows(&keys.registration, |_| there as u64)
+                .map(|row| (row.request.request_id.as_str(), row.availability))
+                .collect::<Vec<_>>(),
+            [
+                ("over", Availability::Expired),
+                ("open", Availability::Answerable)
+            ]
+        );
+
+        rt.update(|s, _| s.close_dialog(s.windows.first_id()));
+        rt.frame(0.);
+        assert_eq!(rt.state.data.approval_keys.cells.waiting.len(), 1);
+        let waiting = &rt.state.data.approval_keys.cells.waiting[0];
+        assert_eq!(waiting.request_id, "open");
+        assert_eq!(
+            waiting.clock.our_time(waiting.expires_at_ms),
+            here + 119_501
+        );
+        rt.update(|s, _| {
+            let which = s.windows.first_id();
+            crate::dialog::presence::open(
+                s,
+                crate::dialog::one_holder::By::Itself(which),
+                key("open"),
+            );
+        });
+        rt.frame(0.);
+        approve_in_dialog(&mut rt, "open");
+        assert_eq!(planned(&rt, "sign"), 1);
+
+        // A signature that comes back at the filing computer's exact cutoff
+        // no longer gives permission to send, even between local seconds.
+        let end = here + 119_501;
+        set_now(&mut rt, end);
+        assert!(drawn(&rt, words::EXPIRED));
+        rt.update(|s, _| s.data.approval_keys.test_sign_on(false, end, clock));
+        assert_eq!(planned(&rt, "answer"), 0);
+    }
 }
 
 /// Decline answers no with no signature and no check of the person.
@@ -1013,13 +1091,13 @@ fn hold_across_the_next_confirmation(control: &str, action: &str) {
 
 /// The summary of the typed confirmation in Connected Devices' sample.
 pub(super) const TYPED_SUMMARY: &str =
-    "Let Alfonso Desktop on this computer answer approvals from \"Test VM\"?";
+    "Let Alfonso on this computer answer approvals from \"Test VM\"?";
 
 /// The typed confirmation Connected Devices' sample asks for
-/// (`desktop-approver-v2.1`, `approval_key_confirm.typed.initial`).
+/// (`desktop-approver-v2.6`, `approval_key_confirm.typed.initial`).
 pub(super) fn typed_refusal() -> ConfirmRefusal {
     let sample: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../fixtures/callosum-desktop-approver-v2.1/cases.json"
+        "../../../fixtures/callosum-desktop-approver-v2.6/cases.json"
     ))
     .unwrap();
     let body = sample
@@ -1477,6 +1555,7 @@ fn only_the_pressed_card_waits_for_its_check() {
     assert_eq!(focusable(&rt, "option-1"), Some(false));
     assert!(drawn(&rt, guidance));
     open_card(&mut rt, "vm-b");
+    crate::screen_tests::read_card(&mut rt);
     assert_eq!(option_label(&rt, 0).as_deref(), Some(words::APPROVE));
     assert_eq!(
         focusable(&rt, "option-1"),
@@ -1871,7 +1950,10 @@ mod rows {
         );
         assert!(drawn_whole(&rt, words::READING));
         connect_here(&mut rt);
-        assert_eq!(control(&rt, &setup), Some((words::SET_UP.to_owned(), true)));
+        assert_eq!(
+            control(&rt, &setup),
+            Some(("Set up: Approve permission requests".to_owned(), true))
+        );
         assert!(planned(&rt).is_empty());
     }
 
@@ -1891,7 +1973,7 @@ mod rows {
         let turn_off = button(&rt, VM);
         assert_eq!(
             control(&rt, &turn_off),
-            Some((words::TURN_OFF.to_owned(), true)),
+            Some(("Turn off: Answer approvals that need you".to_owned(), true)),
             "a Ready row's Turn off"
         );
         assert!(drawn_whole(&rt, words::READY));
@@ -1905,7 +1987,7 @@ mod rows {
         assert!(drawn_whole(&rt, words::READY), "the row read as checking");
         assert_eq!(
             control(&rt, &turn_off),
-            Some((words::TURN_OFF.to_owned(), true)),
+            Some(("Turn off: Answer approvals that need you".to_owned(), true)),
             "Turn off went while the read was out"
         );
         let at = centre(&rt, &turn_off);
@@ -1924,12 +2006,12 @@ mod rows {
         assert_eq!(planned(&rt), ["remove"], "Turn off removes once");
     }
 
-    /// Connected Devices' sample typed confirmation (`desktop-approver-v2.1`,
+    /// Connected Devices' sample typed confirmation (`desktop-approver-v2.6`,
     /// `approval_key_confirm.typed.initial`) with its summary replaced by
     /// `summary`: constructed, as no recorded reply carries these summaries.
     fn typed_saying(summary: &str) -> ConfirmRefusal {
         let sample: Value = serde_json::from_str(include_str!(
-            "../../../fixtures/callosum-desktop-approver-v2.1/cases.json"
+            "../../../fixtures/callosum-desktop-approver-v2.6/cases.json"
         ))
         .unwrap();
         let body = sample
@@ -1997,7 +2079,7 @@ mod rows {
         let set_up = button(rt, LOCAL_ROW);
         assert_eq!(
             control(rt, &set_up),
-            Some((words::SET_UP.to_owned(), true)),
+            Some(("Set up: Approve permission requests".to_owned(), true)),
             "this computer's Set up"
         );
         press(rt, &set_up);
@@ -2037,7 +2119,7 @@ mod rows {
         let main = button(rt, LOCAL_ROW);
         assert_eq!(
             control(rt, &main),
-            Some((words::SET_UP.to_owned(), true)),
+            Some(("Set up: Approve permission requests".to_owned(), true)),
             "{case}: the row's control"
         );
         assert!(drawn_whole(rt, words::NOT_CONFIRMED), "{case}: no note");
@@ -2201,4 +2283,72 @@ fn a_key_confirmation_is_unsent_only_with_proof_that_no_attempt_left() {
         super::confirm_result(Err(alfonso_core::wire::no_link())),
         Err(Failure::Unreachable)
     ));
+}
+
+/// The live transport refusal readers (`vault_result` and `status_result`)
+/// read `detail.reason` beside `code` on `CallError::Module`, from both
+/// recorded held refusals, and keep plain `fed_not_exposed` as `NotExposed`.
+#[test]
+fn transport_refusals_with_and_without_the_hold_reason_read_as_their_cases() {
+    use super::{status_result, vault_result};
+    use alfonso_core::approval_registration::Failure;
+    use alfonso_core::wire::paired_approval::registration::{PhoneKeysRefusal, StatusRefusal};
+
+    let v26: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/callosum-desktop-approver-v2.6/cases.json"
+    ))
+    .unwrap();
+    let v21: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/callosum-desktop-approver-v2.1/cases.json"
+    ))
+    .unwrap();
+    let ops_v2: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/remote-pairing-ops-v2/ops.json"
+    ))
+    .unwrap();
+    let ops_v1: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/remote-pairing-ops-v1/ops.json"
+    ))
+    .unwrap();
+    let ops_error = |vectors: &Value| {
+        vectors["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == "vault-hold-dispatch-refused")
+            .unwrap()["outcome"]["error"]
+            .clone()
+    };
+    let inner = |sample: &Value| {
+        serde_json::from_str::<Value>(sample["vault_hold"]["held"]["reply"].as_str().unwrap())
+            .unwrap()
+    };
+
+    let held = [inner(&v26), ops_error(&ops_v2)];
+    for value in held {
+        let vault = vault_result(Err(subc_client_rs::CallError::Module(
+            serde_json::from_value(value.clone()).unwrap(),
+        )));
+        assert_eq!(vault, Err(Failure::Refused(PhoneKeysRefusal::VaultHeld)));
+        let status = status_result(Err(subc_client_rs::CallError::Module(
+            serde_json::from_value(value).unwrap(),
+        )));
+        assert_eq!(status, Err(Failure::Refused(StatusRefusal::VaultHeld)));
+    }
+
+    let plain = [
+        inner(&v21),
+        ops_error(&ops_v1),
+        json!({"code": "fed_not_exposed", "message": "not exposed"}),
+    ];
+    for value in plain {
+        let vault = vault_result(Err(subc_client_rs::CallError::Module(
+            serde_json::from_value(value.clone()).unwrap(),
+        )));
+        assert_eq!(vault, Err(Failure::Refused(PhoneKeysRefusal::NotExposed)));
+        let status = status_result(Err(subc_client_rs::CallError::Module(
+            serde_json::from_value(value).unwrap(),
+        )));
+        assert_eq!(status, Err(Failure::Refused(StatusRefusal::NotExposed)));
+    }
 }

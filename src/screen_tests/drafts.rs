@@ -830,7 +830,6 @@ fn sent_entry(agent: &str) -> String {
 /// serves, with every send recorded instead of going out, and lets a press
 /// through the input gate.
 fn record_chat_sends(rt: &mut Runtime<App>, agent: &str) {
-    use alfonso_core::wire::transcript::{Readable, Update};
     let agent = agent.to_string();
     rt.update(move |s, _| {
         let row = serde_json::from_value(json!({
@@ -840,9 +839,7 @@ fn record_chat_sends(rt: &mut Runtime<App>, agent: &str) {
         .unwrap();
         s.data.residences.rows.insert(agent.clone(), row);
         let key = ("broca".to_string(), "ses_kept".to_string());
-        s.data
-            .transcripts
-            .apply_test(&key, Update::Readable(Readable::Ready));
+        s.data.hold_chat_page(&key, &json!({"messages": []}));
         s.chat_sends = Some(Vec::new());
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
     });
@@ -948,10 +945,23 @@ fn a_chat_message_that_cant_reach_occipital_goes_again_under_its_id_until_taken(
         rt.state.data.outbox.get(&sent.id).map(|sent| sent.state),
         Some(outbox::SendState::Taken)
     );
+    // Its words stay in the file until the chat has it, for a refusal that comes
+    // after a restart.
+    assert!(folder.contents().get(sent_entry(&agent)).is_some());
+    let row = json!({"messageId": "m1", "ordinal": 1, "role": "user", "clientMessageId": sent.id,
+        "parts": [{"type": "text", "text": "Waits for Occipital"}]});
+    rt.update(|s, _| {
+        let chat = s.data.chat_of(&agent).unwrap();
+        let page = crate::chat::served::page(&[row]);
+        crate::chat::scenes::hold_page(s, &chat, &page);
+    });
+    settle(&mut rt, 3);
+    assert!(rt.state.data.outbox.get(&sent.id).is_none());
     assert!(
         folder.contents().get(sent_entry(&agent)).is_none(),
-        "the taken message stayed in the file"
+        "the message that the chat has stayed in the file"
     );
+    assert!(top_of(&rt, "Waits for Occipital").is_some());
 }
 
 /// A message refused for a reason waiting won't change stays in its chat
@@ -1003,30 +1013,4 @@ fn a_script_driven_window_sends_no_waiting_chat_message_and_saves_nothing() {
     assert!(top_of(&rt, "Waits for Occipital").is_some());
     drop(rt);
     assert_eq!(std::fs::read(folder.file()).unwrap(), before);
-}
-
-#[test]
-#[ignore = "writes a PNG and needs an off-screen GPU"]
-fn capture_a_chat_with_a_restored_draft() {
-    use rune::render::write_png;
-
-    let output = PathBuf::from(std::env::var_os("DRAFT_CAPTURE").expect("set DRAFT_CAPTURE"));
-    let folder = Config::new();
-    let mut first = folder.window(true);
-    let agent = agents(&first).remove(0);
-    let ask = show_ask(&mut first);
-    drop(first);
-    let words = "Before we close the observatory review, can you check the calibration notes?";
-    folder.seed(json!({
-        (agent.clone()): words,
-        ROOM: {"text": "Can we continue?", "quotes": [{"before": "Here is the update:", "quote": "Ordinary progress update."}]},
-        (ask_key(&ask, "answer")): "I need more time to decide.",
-    }));
-    let mut rt = folder.window(true);
-    show_chat(&mut rt, &agent);
-    focus(&mut rt, &chat_box());
-    assert_eq!(caret(&rt), [words.len(); 2]);
-    let (width, height) = (1728, 1080);
-    let pixels = super::gpu::Pictures::sized(width, height).capture(&mut rt);
-    write_png(&output, width, height, &pixels).unwrap();
 }

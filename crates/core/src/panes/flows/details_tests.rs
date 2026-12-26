@@ -84,11 +84,11 @@ fn named_mc(model: &mut Model) {
 
 const PAUSED_DESKTOP: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../fixtures/flows-phone-v1.13-pretag/details-paused-desktop.json"
+    "/../../fixtures/flows-phone-v1.13/details-paused-desktop.json"
 ));
 const PAUSED_PHONE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../fixtures/flows-phone-v1.13-pretag/details-paused-phone.json"
+    "/../../fixtures/flows-phone-v1.13/details-paused-phone.json"
 ));
 
 fn show_recorded_row(row: &Value) -> Flows {
@@ -133,12 +133,12 @@ fn flows_recorded_persona_copy_can_only_pause_and_a_switched_off_copy_has_no_act
     let model = Model::sample(0);
     let on: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/flows-phone-v1.13-pretag/overview-managed-by-persona.json"
+        "/../../fixtures/flows-phone-v1.13/overview-managed-by-persona.json"
     )))
     .unwrap();
     let off: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/flows-phone-v1.13-pretag/details-persona-switch-disabled.json"
+        "/../../fixtures/flows-phone-v1.13/details-persona-switch-disabled.json"
     )))
     .unwrap();
     for (row, offered) in [(&on["flows"][0], Some(flows::Toggle::Pause)), (&off, None)] {
@@ -319,12 +319,12 @@ fn flows_a_flow_for_every_alfonso_installed_on_its_own_offers_uninstall_for_ever
     };
     let everyone = shown(json!({"audience":{"kind":"global"}}), json!({}));
     assert_eq!(
-        uninstall(&everyone),
+        uninstall(&everyone).as_deref(),
         Some("It stops for every Fonso on this computer. Its history stays.")
     );
     let one = shown(json!({"audience":{"kind":"agent","id":"Mae"}}), json!({}));
     assert_eq!(
-        uninstall(&one),
+        uninstall(&one).as_deref(),
         Some("It stops running on this computer. Its history stays.")
     );
     let copy = shown(
@@ -342,7 +342,8 @@ fn an_uninstall_readied_elsewhere_shows_at_rest() {
     let readied = Uninstall {
         label: "Press again to uninstall",
         armed: true,
-        hint: "It stops running on this computer. Its history stays.",
+        hint: "It stops running on this computer. Its history stays.".into(),
+        enabled: true,
     }
     .at_rest();
     assert!(!readied.armed);
@@ -350,7 +351,8 @@ fn an_uninstall_readied_elsewhere_shows_at_rest() {
     let leaving = Uninstall {
         label: "Uninstalling…",
         armed: false,
-        hint: "",
+        hint: "".into(),
+        enabled: true,
     }
     .at_rest();
     assert_eq!(leaving.label, "Uninstalling…");

@@ -249,7 +249,7 @@ fn the_slider_stages_its_stop_and_the_number_shown_changes_nothing() {
 fn typing_is_read_again_by_the_level_rules_once_a_new_schema_serves_the_number() {
     // An older shape keeps the ordinary box, which reads digit groups.
     let mut older = served();
-    older["maximum"] = json!(100);
+    older["maximum"] = json!(10_000);
     let (mut state, _, key) = page(
         Scope::User,
         older,
@@ -258,10 +258,10 @@ fn typing_is_read_again_by_the_level_rules_once_a_new_schema_serves_the_number()
         json!({}),
         json!({"autonomy": {"level": 0}}),
     );
-    type_in(&mut state, &key, PATH, "0,5");
+    type_in(&mut state, &key, PATH, "1,000.50");
     assert_eq!(
         draft(&state, &key).held()[0].action,
-        EditAction::Set(json!(5.0))
+        EditAction::Set(json!(1000.5))
     );
     assert!(crate::panes::settings::state::take_schema(
         &mut state,
@@ -269,8 +269,11 @@ fn typing_is_read_again_by_the_level_rules_once_a_new_schema_serves_the_number()
         Ok(schema_with(MODULE, "second", served())),
     ));
     let draft = draft(&state, &key);
-    assert!(draft.held().is_empty(), "\"0,5\" is no number from 0 to 1");
-    assert_eq!(draft.typed_text(PATH), Some("0,5"));
+    assert!(
+        draft.held().is_empty(),
+        "\"1,000.50\" is no number from 0 to 1"
+    );
+    assert_eq!(draft.typed_text(PATH), Some("1,000.50"));
     assert_eq!(draft.issues()[PATH].reason, INVALID);
 }
 
@@ -335,4 +338,65 @@ fn an_inherited_or_default_number_offers_no_reset_and_a_saved_one_is_taken_out()
             "path": PATH, "remove": true
         }])
     );
+}
+
+/// The answer for a Fonso's project already has the levels over it, so one
+/// read says which number holds. The person's own never stands in for a
+/// project whose settings were refused, nor an old answer for a failed read.
+#[test]
+fn a_fonso_that_follows_settings_goes_by_its_projects_answer() {
+    let level = |state: &SettingsState, reads: &Reads, key: &DraftKey| {
+        standing(state, reads, key).map(|level| level.to_string())
+    };
+    assert_eq!(followed(None).level, Scope::User);
+    assert_eq!(followed(Some("")).level, Scope::User);
+    let key = followed(Some("P"));
+    assert_eq!(key.level, Scope::Project("P".into()));
+    assert_eq!(
+        level(&SettingsState::default(), &Reads::default(), &key),
+        None,
+        "nothing was read yet"
+    );
+
+    let (mut state, mut reads, key) = page(
+        Scope::Project("P".into()),
+        served(),
+        json!({"autonomy": {"level": 0.4}}),
+        json!({PATH: "user"}),
+        json!({}),
+        json!({"autonomy": {"level": 0.4}}),
+    );
+    assert_eq!(level(&state, &reads, &key).as_deref(), Some("0.4"));
+
+    let modules = |refused: Value| {
+        let row = |project: Option<&str>, error: Value| {
+            json!({
+                "module_id": MODULE, "project_id": project, "gated": true,
+                "status": "adopted", "file_error": error
+            })
+        };
+        crate::wire::settings::decode_modules(
+            &serde_json::to_vec(&json!({
+                "stamped": false,
+                "modules": [row(None, Value::Null), row(Some("P"), refused)]
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    state.modules = Some(Ok(modules(
+        json!({"code": "invalid", "message": "It can\u{2019}t be read."}),
+    )));
+    assert_eq!(level(&state, &reads, &key), None, "refused in the project");
+    state.modules = Some(Ok(modules(Value::Null)));
+    assert_eq!(level(&state, &reads, &key).as_deref(), Some("0.4"));
+
+    let again = reads.begin(key.clone(), None, &[], 0).unwrap();
+    assert_eq!(
+        level(&state, &reads, &key).as_deref(),
+        Some("0.4"),
+        "the number stands while it is read again"
+    );
+    reads.receive(&mut state, &again, Half::Shown, None);
+    assert_eq!(level(&state, &reads, &key), None, "that read failed");
 }

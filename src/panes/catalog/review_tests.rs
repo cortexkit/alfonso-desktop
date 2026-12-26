@@ -23,14 +23,13 @@ use crate::state::App;
 
 mod after_install;
 mod alignment;
-mod capture;
 mod fonsos;
-mod geometry;
 mod lasting;
 mod linear_update;
 mod permissions;
 mod plugin_access;
 mod rows;
+mod signed;
 mod used_by;
 
 /// A window of 1280 by 800 points, one of the sizes the review was drawn

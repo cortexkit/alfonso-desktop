@@ -225,8 +225,25 @@ fn a_scan_reads_every_page() {
 /// A later Magic Context says it for each harness by itself, in replies of
 /// its own set.
 fn by_harness(name: &str) -> Vec<u8> {
-    let folder = folder().join("../mc-import-scan-v3-pretag");
+    let folder = folder().join("../mc-import-scan-v4");
     std::fs::read(folder.join(name)).unwrap_or_else(|_| panic!("no sample {name}"))
+}
+
+/// The old store can name the projects a chat was in, two where it went from
+/// one to another. A chat without the member has none.
+#[test]
+fn a_chat_names_the_old_projects_it_was_in() {
+    let sample = folder().join("../mc-import-scan-v5/scan.old_projects.reply.json");
+    let (scan, ..) = scan_with(vec![Ok(std::fs::read(sample).unwrap())]);
+    let scan = scan.unwrap();
+    assert_eq!(scan.chats.len(), 7);
+    let named: Vec<(&str, usize)> = scan
+        .chats
+        .iter()
+        .map(|chat| (chat.session.as_str(), chat.old_projects.len()))
+        .filter(|(_, olds)| *olds > 0)
+        .collect();
+    assert_eq!(named, [("mixed", 2), ("pi-a", 1), ("oc-early", 1)]);
 }
 
 /// One that couldn't be listed takes no other harness with it.
@@ -248,12 +265,29 @@ fn each_harness_goes_by_its_own_status_where_there_is_one() {
     let scan = scan.unwrap();
     assert!(scan.listings.answered());
     assert_eq!(scan.chats.len(), 8);
+    // It says which release wrote a chat, where that is known.
+    let mut chats = scan.chats.into_iter();
+    let mut chat = chats.find(|chat| chat.harness == OPENCODE2).unwrap();
+    assert_eq!(chat.writer_version.as_deref(), Some("2.4.5"));
+    assert!(!chat.from_opencode1());
+    chat.writer_version = Some("1.19.6".into());
+    assert!(chat.from_opencode1());
 
     // Only OpenCode 1 was ever here: nothing to pick, and nothing failed.
     let (scan, ..) = scan_with(vec![Ok(by_harness("scan.opencode1_only.reply.json"))]);
     let scan = scan.unwrap();
     assert!(scan.listings.answered() && scan.chats.is_empty());
     assert_eq!(scan.opencode1_chats, Some(2));
+
+    // Once its chats are listed they can be picked like any other, and none
+    // is left that has to be converted first.
+    let (scan, ..) = scan_with(vec![Ok(by_harness("scan.opencode1_listed.reply.json"))]);
+    let scan = scan.unwrap();
+    assert!(scan.listings.answered());
+    assert_eq!(scan.opencode1_chats, Some(0));
+    assert!(scan.chats.iter().all(Chat::from_opencode1));
+    let can: Vec<bool> = scan.chats.iter().map(|chat| chat.importable).collect();
+    assert_eq!(can, [true, true, false]);
     // Today's reply says it of the module alone.
     let older = page(&bytes("scan.reply.json")).unwrap().scan.listings;
     assert_eq!(older.of(PI), Some(&Listing::Ok));

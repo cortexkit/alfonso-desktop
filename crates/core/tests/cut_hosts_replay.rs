@@ -6,7 +6,7 @@
 //! left out. Desktop's reader must hand that text on unchanged and keep a
 //! failed call failed.
 
-use alfonso_core::wire::transcript::{Part, exact_message, page};
+use alfonso_core::wire::transcript::{Part, exact_message, page_messages};
 use serde_json::Value;
 
 const NOTE: &str = "[The runner cut this result: ";
@@ -216,8 +216,7 @@ fn note_ends_on_its_own_line(text: &str, name: &str) {
 
 fn replay(case: &Case) {
     let name = case.name;
-    let rows = page(case.page).unwrap_or_else(|e| panic!("{name}: page: {e}"));
-    assert!(rows.unreadable.is_empty(), "{name}: {:?}", rows.unreadable);
+    let rows = page_messages(case.page);
     let page_request: Value = serde_json::from_slice(case.page_request).unwrap();
     let exact_request: Value = serde_json::from_slice(case.exact_request).unwrap();
     assert_eq!(page_request["method"], "session.transcript_page");
@@ -229,7 +228,6 @@ fn replay(case: &Case) {
 
     // The page names the call, its size and a failure, but not its result.
     let holding: Vec<_> = rows
-        .messages
         .iter()
         .filter(|m| m.parts.iter().any(|p| matches!(p, Part::Tool { .. })))
         .collect();

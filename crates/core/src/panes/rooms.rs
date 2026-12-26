@@ -19,6 +19,8 @@ pub const MEMBERS_TITLE: &str = "Members";
 pub const NEW_ROOM: &str = "New room";
 /// The tooltip for that button, including its key.
 pub const NEW_ROOM_HINT: &str = "New room (n)";
+/// The command list's row that opens the new room dialog.
+pub const NEW_ROOM_COMMAND: &str = "New room…";
 /// The screen-reader label for the button that opens the invitation dialog.
 pub const INVITE_LABEL: &str = "Add a Fonso to this room";
 /// The visible words for that button.
@@ -641,14 +643,6 @@ pub fn members_key(key: &str) -> Option<MembersKey> {
         "x" | "delete" | "backspace" => Some(MembersKey::Remove),
         _ => None,
     }
-}
-
-/// The member the removal shortcut reaches, if it reaches one the app can remove.
-pub fn member_to_remove(feed: Option<&RoomFeed>, cursor: Option<usize>) -> Option<Member> {
-    member_order(feed)
-        .into_iter()
-        .nth(cursor?)
-        .filter(removable)
 }
 
 /// A full Members list, with the controls and rows to draw in that order.

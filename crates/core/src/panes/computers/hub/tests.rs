@@ -27,7 +27,7 @@ const WORKSHOP: &str = "4113d54b0b611294b7f595b691c9db54";
 /// One of Callosum's recorded devices replies, as it names the other hub.
 fn recorded(id: &str) -> Inventory {
     let cases: Value =
-        serde_json::from_str(fixture!("hub-conflicts-vectors-v1.1/cases-v1.1.json")).unwrap();
+        serde_json::from_str(fixture!("hub-conflicts-vectors-v1.2/cases-v1.1.json")).unwrap();
     let bytes = serde_json::to_vec(&cases[id]).unwrap();
     let (held, unreadable) = inventory(&bytes).unwrap();
     assert!(unreadable.is_empty(), "{unreadable:?}");

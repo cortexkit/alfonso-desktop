@@ -107,12 +107,17 @@ struct Landing {
 impl Landing {
     /// Retires or keeps the shared revision first, whether or not the
     /// details are still open, then hands the answer to them.
-    fn land(self, data: &mut Data, request: Request, result: Result<Configured, Refused>) {
+    fn land(self, data: &mut Data, request: Request, mut result: Result<Configured, Refused>) {
+        persona_config::name_move_refusal(data, &self.agent, self.attempt, &mut result);
         let result =
             match persona_config::finish_configure(data, &self.agent, self.attempt, &result) {
                 Some(true) => result,
+                Some(false) if matches!(result, Err(Refused::Move(..))) => result,
                 // The Fonso moved while the change was on its way.
-                Some(false) => Err(Refused::Moving),
+                Some(false) => Err(Refused::Move(
+                    alfonso_core::wire::change_move::Refusal::Moving,
+                    None,
+                )),
                 None => return,
             };
         data.agent_dialogs
@@ -184,6 +189,7 @@ fn there(s: &mut App, at: &PairedAccess, request: Request, land: Landing) {
     let out = live.out.clone();
     live.runtime.spawn(async move {
         let sent = write
+            .with_move_retry()
             .send_configuration_change(&link, &catalog, &request)
             .await;
         let result = wire::configure_reply(sent);

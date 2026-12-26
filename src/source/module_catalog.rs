@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use alfonso_core::panes::computers::add_phone;
 use alfonso_core::panes::persona_editor::Offers;
 use alfonso_core::panes::projects::removal::served::Served;
-use alfonso_core::wire::projects::review::shared_lists_served;
-use alfonso_core::wire::{Op, REOPEN_AFTER, health::ModuleNames, retry_wait};
+use alfonso_core::wire::projects::review::{shared_lists_served, signed_picks_served};
+use alfonso_core::wire::{REOPEN_AFTER, health::ModuleNames, retry_wait};
 use subc_client_rs::{
     CallError, CatalogList, ConnectionState, NotSentCause, RouteTargetPin, SubcConsumer,
 };
@@ -84,12 +84,6 @@ enum Listing {
 
 fn approval_listing(catalog: &CatalogList) -> Listing {
     pinned_listing(catalog, "entorhinal")
-}
-
-/// The listing of the module that saves standing rules (`rules.add`), which
-/// an email rule's save on this computer is pinned to.
-fn rules_listing(catalog: &CatalogList) -> Listing {
-    pinned_listing(catalog, Op::ConnectionRuleAdd.module())
 }
 
 /// What the catalog says of `module`: pinned only when exactly one row
@@ -223,11 +217,12 @@ impl ApprovalCatalog {
 }
 
 pub(super) fn approval_connection_changed(data: &mut Data, epoch: Option<u64>) {
-    Shown::quiet(&mut data.cloud_catalog).shared_lists = false;
+    let held = Shown::quiet(&mut data.cloud_catalog);
+    held.shared_lists = false;
+    held.signed_picks = false;
     Shown::apply(&mut data.cloud_catalog, |held| {
         held.approval_catalog.reset(epoch)
     });
-    data.permission_reads.rules_pin.reset(epoch);
 }
 
 impl Data {
@@ -251,7 +246,9 @@ impl Data {
             held.observe(epoch, Some(catalog))
         });
         // Only the next request depends on it, so nothing is drawn again.
-        Shown::quiet(&mut self.cloud_catalog).shared_lists = shared_lists_served(catalog);
+        let held = Shown::quiet(&mut self.cloud_catalog);
+        held.shared_lists = shared_lists_served(catalog);
+        held.signed_picks = signed_picks_served(catalog);
         Shown::apply(&mut self.cloud_catalog, move |held| {
             held.approval_catalog.publish(epoch, listing, Some(report))
         });
@@ -345,8 +342,8 @@ pub(super) async fn follow(
             apply_app_confirm_advertisement(data, None);
             removal_review::forget_served(data);
             super::quick_sessions::readiness::forget_served(data);
-            // While the list is only read again, the last one stands, so the
-            // button doesn't come and go with every module that restarts.
+            // While the list is only read again, the last one stands, so these
+            // buttons don't come and go with every module that restarts.
             super::phone_code::observe(data, false);
             super::computer_actions::observe_introductions(data, None);
             if active.is_some() {
@@ -470,33 +467,30 @@ fn publish(
     let names = ModuleNames::from_catalog(&catalog);
     let advertised = desktop_account::deletion::confirmation_advertised(&catalog);
     let listing = approval_listing(&catalog);
-    let rules = rules_listing(&catalog);
     let personas = Offers::from_catalog(&catalog);
     let removal = Served::from_catalog(&catalog);
     let phones = add_phone::served(&catalog);
     let introduces = alfonso_core::panes::computers::introductions::served(&catalog);
-    let memories_alone = alfonso_core::panes::import049::memories::offered(&catalog);
-    let memory_counts = alfonso_core::panes::import049::counts::served(&catalog);
+    let second = alfonso_core::panes::lasting::second_key_served(&catalog);
+    let import = super::import049::Offers::of(&catalog);
     let report = Report::advance(reports);
-    let (pinned, delivery) = (report.clone(), report.clone());
+    let delivery = report.clone();
     let published = catalog.clone();
     if !out.change(move |data| {
         data.restored_catalog(epoch, names, advertised);
         super::persona_list::observe_offers(data, personas);
         removal_review::observe_served(data, epoch, removal);
-        super::import049::observe_offer(data, memories_alone, memory_counts);
+        super::import049::observe_offers(data, import);
         super::quick_sessions::readiness::observe_served(data, epoch, &catalog);
         if data
             .sign_ins_transport_epoch
             .is_none_or(|held| held == epoch)
         {
-            // Each module's pin keeps its own revision: a list that
-            // replaces one module leaves the other's pin current.
-            data.permission_reads
-                .rules_pin
-                .publish(epoch, rules, Some(pinned));
             super::phone_code::observe(data, phones);
             super::computer_actions::observe_introductions(data, introduces.then_some(epoch));
+            // While the list is only read again, the last one stands, so a
+            // card's words don't change with every module that restarts.
+            data.approval_keys.second_key_served(epoch, second);
         }
         data.listed(epoch, &catalog, listing, delivery);
     }) {
@@ -516,13 +510,11 @@ fn forget_provider(data: &mut Data) {
     operator_local::clear(data);
     removal_review::forget_served(data);
     super::quick_sessions::readiness::forget_served(data);
-    super::computer_actions::observe_introductions(data, None);
     super::settings_reads::eligibility::catalog_suspended(data);
     Shown::apply(&mut data.module_names, ModuleNames::forget_providers);
     Shown::apply(&mut data.cloud_catalog, |held| {
         held.approval_catalog.suspend()
     });
-    data.permission_reads.rules_pin.suspend();
 }
 
 // Both counters wrap in the daemon. Only compare within one connection.
@@ -705,72 +697,6 @@ pub(super) mod tests {
             held.approval_catalog
                 .publish(epoch, listing(vec![row(spawn)]), None)
         });
-    }
-
-    /// A catalog row for the module that saves standing rules, as `row`
-    /// gives the approval surface's.
-    fn rules_row(spawn: u64) -> serde_json::Value {
-        let mut row = row(spawn);
-        row["module_id"] = Op::ConnectionRuleAdd.module().into();
-        row
-    }
-
-    fn catalog(rows: Vec<serde_json::Value>) -> CatalogList {
-        serde_json::from_value(serde_json::json!({"generation":8, "modules":rows})).unwrap()
-    }
-
-    /// Publishes, on the connection `epoch`, the rules module's pin from a
-    /// catalog list naming it with `spawn`, as following the catalog would.
-    pub(crate) fn publish_rules_pin_for_test(data: &mut Data, epoch: u64, spawn: u64) {
-        let rules = rules_listing(&catalog(vec![row(7), rules_row(spawn)]));
-        data.permission_reads.rules_pin.publish(epoch, rules, None);
-    }
-
-    /// A catalog notice came: the rules module's pin waits for the next list.
-    pub(crate) fn suspend_rules_pin_for_test(data: &mut Data) {
-        forget_provider(data);
-    }
-
-    /// Each module's pin is read from its own row and kept on its own: a
-    /// list that replaces the rules module leaves the approval surface's
-    /// pin current, and one that replaces the approval surface leaves the
-    /// rules module's. A rules row that isn't verified gives no pin.
-    #[test]
-    fn each_pinned_module_keeps_its_own_pin() {
-        let both = |approval: u64, rules: u64| catalog(vec![row(approval), rules_row(rules)]);
-        let mut approvals = ApprovalCatalog::default();
-        let mut rules = ApprovalCatalog::default();
-        let publish = |approvals: &mut ApprovalCatalog, rules: &mut ApprovalCatalog, list| {
-            approvals.publish(3, approval_listing(&list), None);
-            rules.publish(3, rules_listing(&list), None);
-        };
-        publish(&mut approvals, &mut rules, both(7, 11));
-        let (ApprovalPinState::Ready(approval), ApprovalPinState::Ready(rule)) =
-            (approvals.state(), rules.state())
-        else {
-            panic!("both modules are pinned");
-        };
-        assert_eq!(rule.target.spawn, 11);
-        assert_eq!(approval.target.spawn, 7);
-
-        publish(&mut approvals, &mut rules, both(7, 12));
-        assert_eq!(approvals.continuity(&approval), PinContinuity::Current);
-        assert_eq!(rules.continuity(&rule), PinContinuity::Replaced);
-
-        let ApprovalPinState::Ready(rule) = rules.state() else {
-            panic!("the replacement is pinned");
-        };
-        publish(&mut approvals, &mut rules, both(8, 12));
-        assert_eq!(approvals.continuity(&approval), PinContinuity::Replaced);
-        assert_eq!(rules.continuity(&rule), PinContinuity::Current);
-
-        let mut unverified = rules_row(12);
-        unverified["nonce_verified"] = false.into();
-        let list = catalog(vec![row(8), unverified]);
-        assert_eq!(rules_listing(&list), Listing::Unavailable);
-        assert_eq!(rules_listing(&catalog(vec![row(8)])), Listing::Unavailable);
-        let twice = catalog(vec![rules_row(12), rules_row(13)]);
-        assert_eq!(rules_listing(&twice), Listing::Unavailable);
     }
 
     #[test]

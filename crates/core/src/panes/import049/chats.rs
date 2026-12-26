@@ -11,6 +11,7 @@ use crate::wire::mc_import::{Chat, Scan, Subagent};
 
 use super::found::{ATTACHMENT_REASON, EXTERNAL_ATTACHMENT, Off, UNPROVEN, off};
 use super::memories::{Memories, Tick, of_projects};
+use super::places::{Going, Old, waiting_words};
 use super::{
     ChatRef, Known, KnownProject, count, folder_words, harness_words, last_active, thousands,
 };
@@ -158,7 +159,7 @@ impl Picks {
         let on = match group.tick(self) {
             Some(Tick::On) => false,
             Some(Tick::Off) => true,
-            Some(Tick::WithChats) | None => return false,
+            Some(Tick::WithChats | Tick::Waits) | None => return false,
         };
         self.memories.insert(group.key.clone(), on);
         true
@@ -167,7 +168,8 @@ impl Picks {
     /// Select all and Deselect all for the rows of memories and notes. Those
     /// of a project with a chat that can come are left to that chat.
     pub fn set_all_memories(&mut self, groups: &[Group], select: bool) {
-        for group in groups.iter().filter(|group| group.memories.is_some()) {
+        let has_row = |group: &&Group| group.memories.is_some_and(|row| !row.waits);
+        for group in groups.iter().filter(has_row) {
             if !select || group.closed() {
                 self.memories.insert(group.key.clone(), select);
             }
@@ -225,11 +227,18 @@ pub struct Group<'a> {
     /// The group whose row brings this one's memories, and its folder as the
     /// person reads it, where both are folders of one project.
     pub elsewhere: Option<(GroupKey, String)>,
-    /// The folders its chats were in before they were given this one, as the
-    /// person reads them ([`super::gone`]).
-    pub from: Vec<String>,
-    /// Whether every chat of it came from such a folder.
-    pub all_from_elsewhere: bool,
+    /// A quiet line in the place of that row, about memories that go
+    /// elsewhere or can't come ([`super::places`]).
+    pub note: Option<String>,
+    /// The menu of a folder that can't be a project as it stands.
+    pub going: Option<Going>,
+    /// The folder each chat was in that comes from another one, as the person
+    /// reads it.
+    pub from: BTreeMap<ChatRef, String>,
+    /// The old projects whose memories come into this one by their id.
+    pub olds: Vec<Old>,
+    /// Whether what was remembered where such chats come from stays behind.
+    pub left: bool,
 }
 
 /// The group of `folder`, without a chat: its project's, by the folder of the
@@ -260,8 +269,11 @@ pub(super) fn empty_group<'a>(folder: &str, known: &'a Known) -> Group<'a> {
         chats: Vec::new(),
         memories: None,
         elsewhere: None,
-        from: Vec::new(),
-        all_from_elsewhere: false,
+        note: None,
+        going: None,
+        from: BTreeMap::new(),
+        olds: Vec::new(),
+        left: false,
     }
 }
 
@@ -296,6 +308,13 @@ impl Group<'_> {
         self.chats.iter().all(|chat| off(chat).is_some())
     }
 
+    /// Whether none could, also once the person said where they go.
+    pub(super) fn nothing_to_pick(&self) -> bool {
+        self.chats
+            .iter()
+            .all(|chat| off(chat).is_some_and(|off| !waits(&off)))
+    }
+
     /// The group's picked chats, newest first.
     pub fn picked(&self, picks: &Picks) -> Vec<&Chat> {
         self.chats
@@ -304,6 +323,11 @@ impl Group<'_> {
             .filter(|chat| picks.picked(chat))
             .collect()
     }
+}
+
+/// Whether a chat only waits for the person to say where it goes.
+fn waits(off: &Off) -> bool {
+    matches!(off, Off::Unsupported(Some(code)) if waiting_words(code).is_some())
 }
 
 /// "Already a project: ‹name›", for a folder the registry lists.
@@ -334,8 +358,10 @@ pub fn groups<'a>(scan: &'a Scan, known: &'a Known) -> Vec<Group<'a>> {
     }
     groups.sort_by(|a, b| {
         let newest = |group: &Group| group.chats.first().map_or(0, |chat| chat.updated_ms);
-        a.closed()
-            .cmp(&b.closed())
+        // A folder that waits for the person's choice stays where it is once
+        // they made it.
+        a.nothing_to_pick()
+            .cmp(&b.nothing_to_pick())
             .then(newest(b).cmp(&newest(a)))
             .then(a.folder.cmp(&b.folder))
     });
@@ -378,6 +404,12 @@ pub struct Row {
 /// What a chat that can't come shows: its mark and the line under its
 /// title.
 fn off_words(off: &Off, known: &Known) -> (String, String) {
+    if let Off::Unsupported(Some(code)) = off
+        && let Some(words) = waiting_words(code)
+    {
+        // Its heading says what it waits for.
+        return (String::new(), words.into());
+    }
     match off {
         Off::Unsupported(Some(code)) if code == UNPROVEN => (
             CANT_YET.into(),
@@ -424,7 +456,8 @@ pub fn rows(group: &Group, known: &Known, picks: &Picks, now: i64, zone: Zone) -
             let (mark, sub, history, why) = match &off {
                 Some(off) => {
                     let (mark, sub) = off_words(off, known);
-                    (Some(Mark(mark)), sub.clone(), String::new(), Some(sub))
+                    let mark = (!mark.is_empty()).then_some(Mark(mark));
+                    (mark, sub.clone(), String::new(), Some(sub))
                 }
                 None => (
                     (chat.subagent == Subagent::Maybe).then(|| Mark(MAY_BE_SUBAGENT.into())),
@@ -441,7 +474,13 @@ pub fn rows(group: &Group, known: &Known, picks: &Picks, now: i64, zone: Zone) -
                 title: title_line(&chat.title),
                 sub,
                 why,
-                harness: harness_words(&chat.harness),
+                // The person knows it from there, though OpenCode 2 goes on
+                // with it.
+                harness: if chat.from_opencode1() {
+                    super::found::OPENCODE1.into()
+                } else {
+                    harness_words(&chat.harness)
+                },
                 when: last_active(now, chat.updated_ms, zone),
                 history,
                 mark,
@@ -459,7 +498,9 @@ pub fn about(groups: &[Group], picks: &Picks) -> String {
     let alone = groups.iter().filter(|group| group.alone(picks)).count();
     match (chats, alone) {
         (0, 0) => return NONE_PICKED.into(),
-        (0, alone) => return super::sentence(&format!("{} picked", of_projects(alone))),
+        (0, alone) => {
+            return crate::phrases::capitalized(&format!("{} picked", of_projects(alone)));
+        }
         _ => {}
     }
     let projects = picked_groups(groups, picks).len();
@@ -498,6 +539,8 @@ pub fn any_unpicked(groups: &[Group], picks: &Picks) -> bool {
 /// A row the arrow keys reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
+    /// The menu in the heading of a folder that can't stay as it is.
+    Goes(GroupKey),
     /// A project's memories and notes, also while they come with its chats:
     /// a pick then never moves the rows after it.
     Memories(GroupKey),
@@ -505,16 +548,19 @@ pub enum Place {
 }
 
 /// The rows the arrow keys move through, in the order the list shows them:
-/// each project's memories and notes, then its chats that can be picked.
+/// each folder's menu, its project's memories and notes, then its chats that
+/// can be picked.
 pub fn order(groups: &[Group]) -> Vec<Place> {
     groups
         .iter()
         .flat_map(|group| {
             let chats = group.chats.iter().filter(|chat| off(chat).is_none());
+            let row = group.memories.filter(|row| !row.waits);
             group
-                .memories
-                .map(|_| Place::Memories(group.key.clone()))
-                .into_iter()
+                .going
+                .iter()
+                .map(|_| Place::Goes(group.key.clone()))
+                .chain(row.map(|_| Place::Memories(group.key.clone())))
                 .chain(chats.map(|chat| Place::Chat(key(chat))))
         })
         .collect()

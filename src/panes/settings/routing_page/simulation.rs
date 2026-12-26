@@ -129,7 +129,7 @@ fn known(s: &App, window: WindowId) -> Known<'_> {
         current: tried.is_some_and(|tried| tried.current)
             && reply.is_some_and(|(job, _)| shown.as_ref() == Some(job)),
         failed: tried.is_some_and(|tried| tried.failed),
-        asks: tried.map_or(inbox.draft().off().is_none(), |tried| !tried.off),
+        asks: tried.map_or(inbox.draft().drawn_off().is_none(), |tried| !tried.off),
     }
 }
 

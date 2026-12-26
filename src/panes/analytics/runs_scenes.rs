@@ -680,8 +680,7 @@ pub(crate) fn recorded_steps(s: &mut App) {
 /// each with its reply, from the session's start. The worker's first run
 /// begins at the first reply (`m2`), its second at the seventh (`m14`).
 pub(crate) fn hold_worker_session(s: &mut App) {
-    use alfonso_core::wire::transcript::{Message, Update};
-    let mut messages: Vec<Message> = Vec::new();
+    let mut rows = Vec::new();
     for n in 1..=12_u64 {
         for (id, role, words) in [
             (
@@ -695,25 +694,15 @@ pub(crate) fn hold_worker_session(s: &mut App) {
                 format!("Part {n} of the calendar layout is checked: it fits at every width."),
             ),
         ] {
-            let message = json!({
+            rows.push(json!({
                 "messageId": format!("m{id}"), "ordinal": id, "role": role,
                 "parts": [{"type": "text", "text": words}],
-            });
-            messages.extend(serde_json::from_value(message).ok());
+            }));
         }
     }
-    let Ok(mut page) = alfonso_core::wire::transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader/02-page-older.reply.json"
-    )) else {
-        return;
-    };
-    page.messages = messages;
-    page.before = None;
     let key = ("broca".to_owned(), WORKER_SESSION.to_owned());
-    s.data.transcripts.acquire(&key, false);
-    // A disconnected transcript has no running follow and starts at
-    // generation zero.
-    s.data.transcripts.apply_update(&key, 0, Update::Page(page));
+    let page = json!({"messages": rows});
+    crate::panes::step_log::scene::hold(s, &key, &page);
 }
 
 /// The worker's detail with the menu of its two runs open from Open
@@ -1039,33 +1028,10 @@ pub(crate) fn module_session() -> Vec<Value> {
 /// The module's session's newest page, `messages`, as its reader holds
 /// it, with more of the session before it when `earlier`.
 fn hold_module_page(s: &mut App, messages: &[Value], earlier: bool) {
-    use alfonso_core::wire::transcript::{Before, Readable, Update};
-    let reply = json!({"result": {"messages": messages}});
-    let Ok(mut page) = alfonso_core::wire::transcript::page(reply.to_string().as_bytes()) else {
-        return;
-    };
-    let first = page.messages.first().and_then(|message| message.ordinal);
-    page.before = first.filter(|_| earlier).map(Before::Ordinal);
-    let key = module_chat();
-    s.data.transcripts.acquire(&key, false);
-    s.data
-        .transcripts
-        .apply_update(&key, 0, Update::Readable(Readable::Ready));
-    s.data.transcripts.apply_update(&key, 0, Update::Page(page));
-    answer_wakes(s);
-}
-
-/// Answers the lookup of the module session's prompts' wake records,
-/// which holds a page's prompts back until it answers: none has one.
-pub(crate) fn answer_wakes(s: &mut App) {
-    let key = module_chat();
-    // The lookup's own clock: it is answered at once.
-    let now = std::time::Instant::now();
-    while let Some(asked) = s.data.transcripts.begin_wakes(&key, now) {
-        s.data
-            .transcripts
-            .apply_wakes(&key, &asked, Ok(Default::default()), now);
-    }
+    let first = messages.first().and_then(|first| first["ordinal"].as_u64());
+    let before = first.filter(|_| earlier);
+    let page = json!({"messages": messages, "nextBeforeOrdinal": before});
+    crate::panes::step_log::scene::hold(s, &module_chat(), &page);
 }
 
 /// A run's detail inside the dates shown: its duration and its models,

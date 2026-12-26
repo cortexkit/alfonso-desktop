@@ -35,11 +35,46 @@ fn reason(code: &str, partial: bool) -> &'static str {
     }
 }
 
+/// What kept a check from finding anything out, and what helps. The words are
+/// those that `ck` says for the same code when somebody asks it for an update.
+/// The reason's own message is the technical cause, so it isn't shown. None
+/// for a code that says nothing a person can use.
+fn failure(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "offline" => {
+            "The list of updates couldn’t be downloaded. Check the network connection, then check again."
+        }
+        "index_stale" => "The list of updates is out of date. Check again later.",
+        "signature_invalid" | "index_invalid" | "key_list_refresh_failed" => {
+            "The list of updates couldn’t be verified. Nothing was changed. Check again later."
+        }
+        "release_incomplete" => {
+            "An update hasn’t been published for this system yet. Check again later."
+        }
+        "unsupported_platform" => "Updates aren’t available for this system.",
+        "macos_too_old" => "This Mac’s macOS is older than CortexKit’s updates need.",
+        "busy" => "Another update or setup is changing this computer. Check again when it’s done.",
+        "check_timeout" => "The check for updates took too long. Check again.",
+        "ck_missing" => {
+            "CortexKit’s ck program is missing on this computer, so nothing can be updated. Set up CortexKit again."
+        }
+        "discovery_failed" => "The records of this computer’s installation couldn’t be read.",
+        "check_refused" => {
+            "No safe update could be planned for this installation. Run ck upgrade in a terminal to see why."
+        }
+        _ => return None,
+    })
+}
+
 impl From<Reading<'_>> for Section<Computer> {
     fn from(reading: Reading<'_>) -> Self {
         let report = match reading {
             Reading::Checking => return Self::Checking,
             Reading::Unavailable => return Self::Unavailable,
+            Reading::Failed(reason) => {
+                return failure(&reason.code).map_or(Self::Unavailable, Self::Failed);
+            }
+            Reading::CutOff(helps) => return Self::CutOff(helps.into()),
             Reading::Checked(report) => report,
         };
         // The two members say the same thing. A report where they disagree
@@ -128,6 +163,7 @@ pub fn section(status: &UpdatesStatus) -> Section<Computer> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::updates::{Action, CUT_OFF, FINISH_UPDATE, Updates};
     use super::*;
     use serde_json::json;
     use subc_control::{UpgradeCheckReport, UpgradeCheckStagedApp};
@@ -265,6 +301,43 @@ mod tests {
         assert!(
             matches!(&row.action, Some((_, Action::ReleaseNotes { id, from: None, to, notes })) if id == "claustrum" && to == "2.0.0" && notes.url() == link)
         );
+    }
+
+    /// The recorded failures: the page says why, and a later failure for
+    /// another reason takes the place of the first. What a good check found
+    /// stays through both.
+    #[test]
+    fn a_check_that_failed_says_why() {
+        let page = |bytes: &[u8]| {
+            let report = serde_json::from_slice(bytes).unwrap();
+            section(&UpdatesStatus::new(Some(report), false))
+        };
+        let stale = page(fixture_bytes!("updates-v1/ck-index-stale.json"));
+        let refused = page(fixture_bytes!("updates-v1/ck-ownership-refused.json"));
+        let words = |computer: &Section<Computer>| {
+            Updates {
+                checked_at: None,
+                computer: computer.clone(),
+                catalog: Section::Unavailable,
+            }
+            .computer()
+            .rows[0]
+                .detail
+                .clone()
+        };
+        assert_eq!(
+            words(&stale),
+            "The list of updates is out of date. Check again later."
+        );
+        assert!(words(&refused).ends_with("Run ck upgrade in a terminal to see why."));
+        let mut held = Section::Unavailable;
+        assert!(held.take(stale.clone()) && held.take(refused.clone()));
+        assert_eq!(held, refused);
+        assert!(!held.take(Section::Unavailable));
+        let mut known = page(fixture_bytes!("updates-v1/ck-mixed.json"));
+        assert!(!known.take(stale));
+        // The service's own attempt can fail in ways that say nothing useful.
+        assert_eq!(failure("check_unreadable"), None);
     }
 
     fn staged(version: &str) -> Option<UpgradeCheckStagedApp> {
@@ -567,10 +640,10 @@ mod tests {
             fixture_bytes!("updates-v1/ck-ownership-refused.json").as_slice(),
         ] {
             let status = UpdatesStatus::new(Some(serde_json::from_slice(bytes).unwrap()), false);
-            assert_eq!(
+            assert!(matches!(
                 Section::<Computer>::from(Reading::from(&status)),
-                Section::Unavailable
-            );
+                Section::Failed(_)
+            ));
         }
         assert_eq!(
             Section::<Computer>::from(Reading::Checking),
@@ -578,5 +651,42 @@ mod tests {
         );
         let report = serde_json::from_slice(fixture_bytes!("updates-v1/ck-current.json")).unwrap();
         assert_eq!(read(report), Computer::default());
+    }
+
+    /// A computer whose update was cut off says so and offers to finish it,
+    /// also after it showed updates and while a later check can't be read.
+    #[test]
+    fn a_cut_off_update_says_so_and_offers_to_finish() {
+        let status = UpdatesStatus::new(
+            Some(
+                serde_json::from_slice(fixture_bytes!(
+                    "ck-upgrade-run-v1/check-recovery-needed.json"
+                ))
+                .unwrap(),
+            ),
+            false,
+        );
+        let mut computer = Section::Known(Computer::default());
+        assert!(computer.take(Section::from(Reading::from(&status))));
+        assert!(!computer.take(Section::Unavailable));
+        let mut page = Updates {
+            checked_at: None,
+            computer,
+            catalog: Section::Known(Vec::new()),
+        };
+        let shown = page.computer_report(true);
+        assert_eq!(shown.rows.len(), 1);
+        assert_eq!(shown.rows[0].title.as_deref(), Some(CUT_OFF));
+        assert_eq!(
+            shown.rows[0].detail,
+            "The last update was cut off before it was finished. Start it again to finish it."
+        );
+        assert_eq!(
+            shown.foot,
+            Some((FINISH_UPDATE, Action::UpdateThisComputer))
+        );
+        assert!(page.title_entry());
+        assert!(page.computer.take(Section::Known(Computer::default())));
+        assert!(!page.title_entry());
     }
 }

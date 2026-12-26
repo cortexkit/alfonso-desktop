@@ -516,7 +516,7 @@ impl Lost {
         assert!(
             operations.iter().all(|op| matches!(
                 op.as_str(),
-                LOCAL | ANSWER | GET | "route.open" | "server.describe" | DEVICES
+                LOCAL | ANSWER | GET | "route.open" | "server.describe" | DEVICES | COMPUTERS
             )),
             "unexpected local operations: {operations:?}"
         );

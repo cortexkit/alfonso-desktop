@@ -12,8 +12,6 @@ use super::platform;
 pub struct Adding {
     /// The fingerprint of the computer receiving the device.
     pub target: String,
-    /// The name of the computer receiving the device.
-    pub target_name: String,
     /// The device chooser or the attempt that followed it.
     pub step: AddStep,
 }
@@ -36,10 +34,9 @@ pub enum AddStep {
 
 impl Adding {
     /// Opens the chooser at the first device.
-    pub fn choose(target: &str, name: &str) -> Self {
+    pub fn choose(target: &str) -> Self {
         Self {
             target: target.into(),
-            target_name: name.into(),
             step: AddStep::Picking { at: 0 },
         }
     }
@@ -168,7 +165,11 @@ pub fn chooser<'a>(target: &str, at: usize, state: &'a RemotePairing) -> (String
 }
 
 /// The keyboard instructions shown beneath a nonempty chooser.
-pub const CHOOSER_KEYS: &str = "↑↓ choose, Enter adds, Esc cancels.";
+pub const CHOOSER_KEYS: &str = if cfg!(target_os = "macos") {
+    "↑↓ choose, Return adds, Esc cancels."
+} else {
+    "↑↓ choose, Enter adds, Esc cancels."
+};
 
 /// A remote pairing request and the exact change its press authorizes.
 pub struct AttemptWrite {
@@ -632,7 +633,7 @@ pub(crate) fn refusal_words(failure: &Failure, widening: bool) -> String {
     match failure {
         Failure::Refused(Refusal::Unconfirmed(sentence)) => sentence.clone(),
         Failure::Refused(Refusal::ConfirmationRefused) if widening => {
-            "Not changed: the confirmation was cancelled.".into()
+            "Not changed: verifying it\u{2019}s you didn\u{2019}t complete.".into()
         }
         Failure::Refused(Refusal::ConfirmationBackoff { retry_after_ms }) => match retry_after_ms {
             Some(ms) => format!(
@@ -813,7 +814,7 @@ mod tests {
         let refused = |refusal, widening| refusal_words(&Failure::Refused(refusal), widening);
         assert_eq!(
             refused(Refusal::ConfirmationRefused, true),
-            "Not changed: the confirmation was cancelled."
+            "Not changed: verifying it\u{2019}s you didn\u{2019}t complete."
         );
         assert_eq!(
             refused(Refusal::ConfirmationRefused, false),

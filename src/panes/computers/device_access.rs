@@ -11,7 +11,7 @@ use alfonso_core::{
 };
 use rune::{Cursor, El, GrowthSpec, TextStyle, Tx, col, el, row, text};
 
-use crate::state::{InWindow, Which};
+use crate::state::{InWindow, Which, WindowId};
 use crate::ui::action::Size;
 use crate::ui::scale::{S4, S6, S8, S10, S12};
 use crate::{
@@ -34,33 +34,41 @@ pub(super) enum VisiblePart {
 /// Where an open row's body begins: under the name.
 const BODY_INSET: f32 = 41.;
 
-type VisibleRows = HashSet<(u64, String, VisiblePart)>;
+/// The open rows in sight: the window and pane each is in, its device, and
+/// which part of it is in sight. The pages are shared, so the same pane can
+/// show the same phone in two windows, and one can close its row while the
+/// other's stays open.
+type VisibleRows = HashSet<(WindowId, u64, String, VisiblePart)>;
 pub(super) type Visibility = Rc<RefCell<VisibleRows>>;
 pub(crate) mod scenes;
 #[cfg(all(test, tests_in = "computers"))]
 mod tests;
 
-pub(super) fn poll(s: &mut App, which: impl Which, panes: &[(u64, Component)]) {
+/// Follows the devices whose rows are open and in sight in any window. Every
+/// window's poll asks for the same ones: a device that only another window
+/// shows would lose its watch otherwise, and with it the answer to what its
+/// switches would change.
+pub(super) fn poll(s: &mut App) {
     if s.model.source != Source::Live {
         return;
     }
-    let wanted = visible_devices(s, which, panes);
+    let wanted = visible_devices(s);
     if let Some(live) = Shown::quiet(&mut s.live).as_mut() {
         live.follow_device_access(&mut s.data, &wanted);
     }
 }
 
-fn visible_devices(s: &App, which: impl Which, panes: &[(u64, Component)]) -> HashSet<String> {
-    s.panes
-        .computers
-        .access_visible
-        .borrow()
+fn visible_devices(s: &App) -> HashSet<String> {
+    let mut visible = s.panes.computers.access_visible.borrow_mut();
+    visible.retain(|(window, ..)| s.windows.has(*window));
+    visible
         .iter()
-        .filter_map(|(pane, id, _)| {
-            (panes.contains(&(*pane, Component::Computers))
-                && super::visible_open(s, which, *pane) == Some(id.as_str()))
-            .then_some(id.clone())
+        .filter(|(window, pane, id, _)| {
+            s.shown_panes(*window)
+                .contains(&(*pane, Component::Computers))
+                && super::visible_open(s, *window, *pane) == Some(id.as_str())
         })
+        .map(|(_, _, id, _)| id.clone())
         .collect()
 }
 
@@ -85,6 +93,10 @@ pub(super) fn devices(s: &InWindow, pane: u64, devices: Vec<DeviceRow>) -> El {
         }))
 }
 
+fn summary_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-device-summary-{id}")
+}
+
 fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
     let p = &s.palette;
     let id = &device.fingerprint;
@@ -97,6 +109,8 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
     // A one-step pairing card past its first step stands in for the body.
     // Nothing else on the row can be pressed while the phone is being removed
     // from the account.
+    // The version rides only on the resting summary, at its end, so line-end
+    // truncation cuts the version away before the connection state.
     let off = super::removal::on_way(s, id);
     let summary = match open
         .then(|| super::one_step::device_view(s, &device))
@@ -109,7 +123,7 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
         }
         Some(view) => super::one_step::summary(&view, &device.summary),
         None if open && has_uses => rules::caption(computer),
-        None => device.summary.clone(),
+        None => super::rules::summary_with_version(&device.summary, device.version.as_deref()),
     };
     let click = id.clone();
     let focused = crate::panes::shows_ring(s, pane);
@@ -140,7 +154,11 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
             icon(&MONITOR, 14., p.ink_3).a11y_hidden()
         })
         .child(truncated(device.name.clone(), 13., SEMIBOLD, p.ink))
-        .child(truncated(summary, 12., REGULAR, p.ink_3).grow(1.))
+        .child(
+            truncated(summary, 12., REGULAR, p.ink_3)
+                .grow(1.)
+                .key(summary_key(pane, id)),
+        )
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if super::cursor(s, tx.window_key(), pane) != Some(click.as_str()) {
                 let own = &mut s.windows.get_mut(tx.window_key()).panes.computers;
@@ -170,7 +188,7 @@ fn device_row(s: &InWindow, pane: u64, device: DeviceRow) -> El {
         .as_ref()
         .filter(|_| !off)
         .filter(|unproven| !unproven.silent || crate::dialog::add_phone::offered(s))
-        .map(|unproven| super::unproven(s, pane, &device.fingerprint, unproven));
+        .map(|unproven| super::unproven(s, pane, &device.fingerprint, &device.name, unproven));
     col()
         .w_full()
         .min_w(0.)
@@ -230,7 +248,7 @@ fn body(
     let id = &device.fingerprint;
     let visible = s.panes.computers.access_visible.clone();
     let wake = s.poll_waker();
-    let mark = (pane, id.clone(), VisiblePart::Body);
+    let mark = (s.id(), pane, id.clone(), VisiblePart::Body);
     let body = col()
         .w_full()
         .min_w(0.)
@@ -251,6 +269,15 @@ fn body(
             tx.live_only();
         });
     let off = super::removal::on_way(s, id);
+    // The version stands as one fact line at the top of the row's details,
+    // as Connection stands at the top of a computer's open row, and is there
+    // also while the access list is still loading.
+    let body = body.children(
+        device
+            .version
+            .as_ref()
+            .map(|version| super::list::fact(super::rules::VERSION, version.clone(), false, p)),
+    );
     let card = super::one_step::device_view(s, device).filter(|_| !off);
     let alone = card.as_ref().is_some_and(super::one_step::View::alone);
     let body = body.children(card.map(|view| super::one_step::draw(s, pane, &view, true)));
@@ -290,7 +317,7 @@ fn body(
     let rows = Rc::new(rows);
     let keys = Rc::clone(&rows);
     let fingerprint = id.clone();
-    let visible_uses = (pane, id.clone(), VisiblePart::Uses);
+    let visible_uses = (s.id(), pane, id.clone(), VisiblePart::Uses);
     let busy = editor.busy() || off;
     let focused = crate::panes::shows_ring(s, pane);
     body.child(

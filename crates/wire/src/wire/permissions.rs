@@ -68,8 +68,6 @@ pub fn revocable(held: &Permissions, grant: &Grant) -> bool {
 
 #[cfg(test)]
 mod change_tests;
-#[cfg(test)]
-mod coverage_tests;
 mod email;
 mod last_read;
 #[cfg(test)]
@@ -83,15 +81,11 @@ mod secret_fleet;
 mod shared;
 
 pub use email::{EmailAccount, EmailRecipients, EmailScope};
-// A saved email rule's reply is checked with the same scope reader and the
-// same shared-row test as the inventory's rows.
-pub(in crate::wire) use email::read as read_email_scope;
 pub use last_read::LastRead;
 pub use removal::{OtherRecord, Progress, RemovalWord};
 pub use scoped::{
     Scoped, ScopedRefusal, scoped_revoke_outcome, scoped_revoke_params, send_scoped_revoke,
 };
-pub(in crate::wire) use shared::is_shared as is_shared_row;
 pub use shared::{
     Computer, Flaw, Identity, Record, Removal, RemovalScope, Removing, Shared, State,
 };
@@ -99,6 +93,10 @@ pub use shared::{
 /// The shortest time between two reads the pane asks for; a revoke reads
 /// the list again at once.
 pub const REREAD: Duration = Duration::from_secs(10);
+
+/// The same for the list of a paired computer, which is read over that
+/// computer's link and can take it seconds to gather.
+pub const REREAD_THERE: Duration = Duration::from_secs(30);
 
 /// What a revoke reports when the app has no connection to send it through.
 pub const NO_LINK: &str = super::reconnect::THERE_IS_NO_LINK;
@@ -212,6 +210,9 @@ pub struct Grant {
     pub scope: String,
     /// What will change after removal, in the provider's plain words.
     pub removal_note: Option<String>,
+    /// Why what was allowed doesn't work now though its module runs, in the
+    /// provider's plain words. Shown as they are.
+    pub problem: Option<String>,
     /// `None` when the provider did not send a scope token.
     pub scope_kind: Option<ScopeKind>,
     /// The originating approval card, when the provider names one.
@@ -231,6 +232,15 @@ pub struct Grant {
     /// What the list says of a row shared across computers; none for an
     /// ordinary row.
     pub shared: Option<Shared>,
+    /// It doesn't count on this computer until the person confirms it here.
+    /// Only a shared row waits.
+    pub waiting: bool,
+    /// The id of the same module's row whose "no" stops this permission
+    /// completely, as the list says.
+    pub stopped_by: Option<String>,
+    /// The row's sentence, for a line on another row that leads here; none
+    /// while the list gives none.
+    pub line: Option<String>,
     /// The provider and id also name another row. Covers collisions involving
     /// a shared row, or an ordinary Plexus email grant and a skipped row.
     pub aliased: bool,
@@ -388,6 +398,12 @@ impl Holder {
         }
     }
 
+    /// Whether it stands for every Fonso and its workers, now and later, as
+    /// only a "no" can be for.
+    pub fn is_every_fonso(&self) -> bool {
+        matches!(self, Holder::Other { kind, .. } if kind == "every_agent")
+    }
+
     /// The name the permissions module gave the holder, when it gave one.
     pub fn label(&self) -> Option<&str> {
         match self {
@@ -435,6 +451,9 @@ fn row(value: &Value, id: String, module: String) -> Grant {
         subject: text(value, "subject_label").unwrap_or_default(),
         scope: text(value, "scope_label").unwrap_or_default(),
         removal_note: removal_note(value),
+        problem: value
+            .get("problem")
+            .and_then(|problem| plain_line(problem, "text", 600)),
         scope_kind,
         card_ref: value
             .get("card_ref")
@@ -469,6 +488,9 @@ fn row(value: &Value, id: String, module: String) -> Grant {
         // member is an object (`{requested_at_ms}`) when present.
         revoke_pending: value.get("revoke_pending").is_some_and(Value::is_object),
         shared: None,
+        waiting: false,
+        stopped_by: text(value, "stopped_by"),
+        line: plain_line(value, "line", 400),
         aliased: false,
         danger: value.get("group").and_then(Value::as_str) == Some("danger"),
         methods: value
@@ -579,38 +601,13 @@ pub enum InventoryRead {
     Unchanged(String),
 }
 
-/// A list reply with the provider coverage the read schedule needs, separate
-/// from the grants the pane can show.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListReply {
-    pub read: InventoryRead,
-    pub diagnostics: Vec<String>,
-    /// True only when a Full reply has exactly one Plexus entry, with status
-    /// `ok` and an array of grants. An empty array still proves coverage.
-    pub plexus_covered: bool,
-}
-
-impl ListReply {
-    fn without_coverage(self) -> (InventoryRead, Vec<String>) {
-        (self.read, self.diagnostics)
-    }
-}
-
 /// A `permissions.list_all` reply: the inventory, or that nothing changed
 /// since the version it names, and a line for each grant this app could
 /// not read or can't act on.
 pub fn inventory(value: &Value) -> Result<(InventoryRead, Vec<String>), String> {
-    inventory_reply(value).map(ListReply::without_coverage)
-}
-
-fn inventory_reply(value: &Value) -> Result<ListReply, String> {
     let version = text(value, "version").ok_or("a list without its version")?;
     if value.get("unchanged").and_then(Value::as_bool) == Some(true) {
-        return Ok(ListReply {
-            read: InventoryRead::Unchanged(version),
-            diagnostics: Vec::new(),
-            plexus_covered: false,
-        });
+        return Ok((InventoryRead::Unchanged(version), Vec::new()));
     }
     let mut held = Inventory {
         version,
@@ -619,8 +616,6 @@ fn inventory_reply(value: &Value) -> Result<ListReply, String> {
     let mut unreadable = Vec::new();
     let mut rows = Rows::default();
     let mut named: HashMap<String, usize> = HashMap::new();
-    let mut saw_plexus = false;
-    let mut plexus_covered = false;
     for module in value
         .get("modules")
         .and_then(Value::as_array)
@@ -629,10 +624,6 @@ fn inventory_reply(value: &Value) -> Result<ListReply, String> {
         let name = text(module, "module").unwrap_or_default();
         let status = text(module, "status");
         let grants = module.get("grants").and_then(Value::as_array);
-        if name == "plexus" {
-            plexus_covered = !saw_plexus && status.as_deref() == Some("ok") && grants.is_some();
-            saw_plexus = true;
-        }
         *named.entry(name.clone()).or_default() += 1;
         held.incomplete |= [
             module.get("incomplete"),
@@ -668,11 +659,7 @@ fn inventory_reply(value: &Value) -> Result<ListReply, String> {
     // only what it gave now counts.
     held.last_read
         .retain(|kept| named.get(&kept.module) == Some(&1));
-    Ok(ListReply {
-        read: InventoryRead::Full(held),
-        diagnostics: unreadable,
-        plexus_covered,
-    })
+    Ok((InventoryRead::Full(held), unreadable))
 }
 
 /* ----------------------------------------------------------------- read */
@@ -777,7 +764,13 @@ impl Permissions {
     /// Whether the list may be read now: no read is on its way, and none was
     /// asked for within [`REREAD`].
     pub fn due(&self) -> bool {
-        !self.reading && !self.asked.is_some_and(|at| at.elapsed() < REREAD)
+        self.due_after(REREAD)
+    }
+
+    /// [`Self::due`] for a list that is read less often: none was asked for
+    /// within `wait`.
+    pub fn due_after(&self, wait: Duration) -> bool {
+        !self.reading && !self.asked.is_some_and(|at| at.elapsed() < wait)
     }
 
     /// Records a read as under way, and returns the inventory version held,
@@ -932,6 +925,22 @@ impl Permissions {
 
     pub fn has_gmail(&self) -> bool {
         self.gmail
+    }
+
+    /// Drops every revoke whose answer was lost, once a whole list read after
+    /// the loss has answered: a permission it still lists wasn't revoked, and
+    /// its row offers the revoke again. Says whether there was one.
+    pub fn settle_lost(&mut self) -> bool {
+        let mut settled = false;
+        self.revoking.retain(|_, outcomes| {
+            outcomes.retain(|_, outcome| {
+                let lost = *outcome == Revoke::Unknown;
+                settled |= lost;
+                !lost
+            });
+            !outcomes.is_empty()
+        });
+        settled
     }
 
     /// Keeps why the last read failed; reports whether that changed.
@@ -1104,20 +1113,25 @@ pub fn list_params_with_features(since: Option<String>) -> Value {
     params
 }
 
+/// [`list_params_with_features`], asking as well for what the person can
+/// confirm or lift on this computer ([`crate::permission_sign`]). An older
+/// Approvals leaves all of that out.
+pub fn list_params_to_sign(since: Option<String>) -> Value {
+    let mut params = list_params_with_features(since);
+    if let Some(features) = params["clientFeatures"].as_array_mut() {
+        features.push(crate::permission_sign::FEATURE.into());
+    }
+    params
+}
+
 /// Reads the inventory reply, including a reply that says nothing changed.
 pub fn list_outcome(
     reply: Result<Vec<u8>, CallError>,
 ) -> Result<(InventoryRead, Vec<String>), String> {
-    list_outcome_with_coverage(reply).map(ListReply::without_coverage)
-}
-
-/// Reads the list reply with its Plexus coverage. The schedule still checks
-/// that the request asked for the whole list and began after the write ended.
-pub fn list_outcome_with_coverage(reply: Result<Vec<u8>, CallError>) -> Result<ListReply, String> {
     let bytes = reply.map_err(|e| describe(&e))?;
     let value: Value = super::decode(&bytes)
         .map_err(|error| format!("permissions this app cannot read: {error}"))?;
-    inventory_reply(&value)
+    inventory(&value)
 }
 
 /* --------------------------------------------------------------- revoke */

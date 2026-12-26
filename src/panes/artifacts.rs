@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use alfonso_core::artifacts_list::{
     self, Card, Facts, FilterChip, Joined, ListRow, More, PlaceFilter, compatible,
@@ -17,7 +18,8 @@ use alfonso_core::artifacts_list::{
 use alfonso_core::panes::empty::Quiet;
 use alfonso_core::panes::rail::Choice;
 use alfonso_core::wire::artifacts::{self, Artifacts, Listing, Picked};
-use rune::{Anim, Cursor, El, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, Spring, TextStyle, Tx};
+use rune::{Anim, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, Spring};
+use rune::{TextStyle, Tx};
 use rune::{col, el, row, text};
 
 use super::{Drawn, GUTTER, HEAD, LINE_HEIGHT, note, notice, room};
@@ -38,6 +40,10 @@ pub(super) mod tile;
 // changes; there is no short form that hides the header or detail line.
 const END: f32 = 14.;
 const FADE: f32 = 18.;
+/// Heights a row is estimated at until it is built: a card whose title takes
+/// one line, and a caption under other cards.
+const CARD_HEIGHT: f32 = 63.;
+const CAPTION_HEIGHT: f32 = 25.;
 
 /// Requests for the place lists' next pages, shared by every window. The
 /// row picked in each list, and what the place is narrowed to, are each
@@ -106,7 +112,11 @@ pub(crate) fn place_key_for(s: &App, which: impl Which, filter: &PlaceFilter) ->
 /// stand: the fleet, and the Projects registry's last list.
 pub(crate) fn facts(s: &App) -> Facts<'_> {
     let projects = &s.data.projects;
-    Facts::new(&s.model, projects.registry.as_ref(), projects.failed)
+    Facts::new(
+        s.placed_model(),
+        projects.registry.as_ref(),
+        projects.failed,
+    )
 }
 
 /// The key of each list the place's list `key` reads; none for one
@@ -279,7 +289,7 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
         &s.data.seen_reviews,
         views.held(key),
         views.filter(),
-        (&s.model, s.zone()),
+        s.placed_model(),
     ) {
         Ok(shown) => shown,
         // Keep the recessed sheet visible under notices too.
@@ -324,16 +334,8 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
         Some(Quiet::Line(words)) => cards = cards.child(note(words, p)),
         None => {}
     }
-    for (i, item) in shown.rows.into_iter().enumerate() {
-        if let Some(title) = &item.caption {
-            cards = cards.child(
-                words(title.to_uppercase(), 10.5, SEMIBOLD, p.ink_3)
-                    .min_w(0.)
-                    .truncate()
-                    .mt(if i == 0 { 2. } else { 8. }),
-            );
-        }
-        cards = cards.child(card(pane, key, item, p));
+    if !shown.rows.is_empty() {
+        cards = cards.child(rows(pane, key, shown.rows));
     }
     if let Some(more) = shown.more {
         cards = cards.child(more_control(pane, key, more, p));
@@ -358,6 +360,70 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
         bare: false,
         trailing: None,
     })
+}
+
+/// The cards and the captions between them. Only those near sight are built,
+/// and the text on a card is made as the card is built.
+fn rows(pane: u64, key: &str, rows: Vec<ListRow>) -> El {
+    // Each row by its place in the list, a caption above its card.
+    let entries: Rc<[(usize, bool)]> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(at, row)| {
+            let caption = row.caption.is_some().then_some((at, true));
+            caption.into_iter().chain([(at, false)])
+        })
+        .collect();
+    let rows = Rc::new(rows);
+    let order: Vec<_> = entries
+        .iter()
+        .map(|&(at, caption)| (rows[at].id(), caption))
+        .collect();
+    let (keyed, named, heights) = (rows.clone(), entries.clone(), entries.clone());
+    let (built, list) = (rows.clone(), key.to_owned());
+    col()
+        .key(format!("artifacts-{pane}-rows"))
+        .w_full()
+        .gap(S8)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            order.len(),
+            CARD_HEIGHT,
+            move |_: &App, i| {
+                let (at, caption) = named[i];
+                let id = keyed[at].id();
+                if caption {
+                    format!("artifacts-{pane}-caption-{id}").into()
+                } else {
+                    card_key(pane, id).into()
+                }
+            },
+            move |s: &App, i| {
+                let (at, caption) = entries[i];
+                let p = &s.palette;
+                let row = &built[at];
+                match &row.caption {
+                    Some(title) if caption => words(title.to_uppercase(), 10.5, SEMIBOLD, p.ink_3)
+                        .min_w(0.)
+                        .truncate()
+                        .pt(if i == 0 { S2 } else { S8 }),
+                    _ => {
+                        let now = s.fleet_model().now;
+                        card(pane, &list, row.id(), row.card(&list, now, s.zone()), p)
+                    }
+                }
+            },
+        )
+        .virtual_rows_version(&order)
+        .virtual_row_estimates(move |_: &App, i| {
+            if heights[i].1 {
+                CAPTION_HEIGHT
+            } else {
+                CARD_HEIGHT
+            }
+        })
+        .virtual_row_estimates_version(&order)
+        .virtual_overscan(0.5, 0.25)
 }
 
 fn words(words: impl Into<String>, size: f32, weight: f32, colour: rune::Color) -> El {
@@ -531,7 +597,7 @@ fn show_in_place(s: &mut App, key: &str, id: &str, tx: &mut Tx) {
     }
 }
 
-fn card(pane: u64, key: &str, item: ListRow<'_>, p: &Palette) -> El {
+fn card(pane: u64, key: &str, id: &str, card: Card<'_>, p: &Palette) -> El {
     let Card {
         icon,
         title,
@@ -539,8 +605,8 @@ fn card(pane: u64, key: &str, item: ListRow<'_>, p: &Palette) -> El {
         detail,
         picked,
         new_replies,
-    } = item.card;
-    let (key, id) = (key.to_owned(), item.id.to_owned());
+    } = card;
+    let (key, id) = (key.to_owned(), id.to_owned());
     let (open_key, open_id) = (key.clone(), id.clone());
     let (list, pressed) = (key.clone(), id.clone());
     // The picked card stands out by a soft grey fill under its usual

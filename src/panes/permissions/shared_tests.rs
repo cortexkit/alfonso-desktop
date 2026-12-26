@@ -30,7 +30,7 @@ fn press(rt: &mut Runtime<App>, key: Key) {
 /// Computer", this one, hasn't confirmed it, and Juniper applied it.
 fn applied() -> Value {
     serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap()
 }
@@ -86,6 +86,18 @@ fn sent(s: &mut App, outcome: Scoped) {
         .answer(&identity, outcome, sequence);
 }
 
+/// The control's words, then which permission it is about, then its state.
+fn says(control: &ElementInfo, words: &str, state: &str) {
+    let label = control.label.as_deref().unwrap_or_default();
+    let about = label
+        .strip_prefix(words)
+        .and_then(|label| label.strip_suffix(state));
+    assert!(
+        about.is_some_and(|about| about.contains(" for ")),
+        "{label:?}"
+    );
+}
+
 #[test]
 fn a_shared_row_unfolds_its_computers_by_enter_space_or_pointer_and_says_so() {
     let fixture = applied();
@@ -96,10 +108,7 @@ fn a_shared_row_unfolds_its_computers_by_enter_space_or_pointer_and_says_so() {
     assert_eq!(folded.role, "button");
     assert!(folded.focusable, "a key reaches it");
     assert_eq!(folded.expanded, Some(false));
-    assert_eq!(
-        folded.label.as_deref(),
-        Some("1 of 2 computers confirmed, collapsed")
-    );
+    says(&folded, "1 of 2 computers confirmed, ", ", collapsed");
     assert!(
         !rt.elements().iter().any(|e| e
             .key
@@ -117,10 +126,7 @@ fn a_shared_row_unfolds_its_computers_by_enter_space_or_pointer_and_says_so() {
     press(&mut rt, Key::Enter);
     let open = element(&rt, &disclosure).unwrap();
     assert_eq!(open.expanded, Some(true));
-    assert_eq!(
-        open.label.as_deref(),
-        Some("1 of 2 computers confirmed, expanded")
-    );
+    says(&open, "1 of 2 computers confirmed, ", ", expanded");
     let line = element(&rt, &juniper).expect("each computer is a row of the list");
     assert_eq!(line.role, "listitem");
     for words in [
@@ -257,10 +263,10 @@ fn a_removal_whose_row_left_stays_as_a_notice_in_its_group() {
 fn a_shared_removals_own_words_are_a_notice_until_it_is_complete() {
     let list = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
     let unfinished = list(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-kept-pending-local-desktop.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-kept-pending-local-desktop.json"
     ));
     let complete = list(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-kept-complete-local-desktop.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-kept-complete-local-desktop.json"
     ));
     let answer = |list: &Value| {
         let reply = json!({ "result": list["reply"] });

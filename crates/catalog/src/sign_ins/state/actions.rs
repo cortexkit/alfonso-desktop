@@ -281,6 +281,14 @@ impl Actions {
             && self.picker.is_none()
             && self.pending.is_empty()
     }
+
+    /// Whether a change of the row `id` is on its way that the vault may
+    /// ask the person about.
+    pub(super) fn waits_for_person(&self, id: &str) -> bool {
+        self.pending
+            .values()
+            .any(|write| write.row.id() == id && (write.removing || write.marking))
+    }
 }
 
 pub(super) struct PendingWrite {
@@ -551,7 +559,9 @@ impl State {
         })
     }
 
-    pub(super) fn drop_confirmations(&mut self) {
+    /// Forgets what a first press or a hold had readied, so no other press
+    /// carries it out.
+    pub fn drop_confirmations(&mut self) {
         self.actions.armed = None;
         self.actions.picker = None;
         self.release_hold();
@@ -692,6 +702,8 @@ impl State {
             id,
             kind: if removing {
                 WriteKind::Remove
+            } else if marking {
+                WriteKind::Mark
             } else {
                 WriteKind::Operator
             },
@@ -713,9 +725,10 @@ impl State {
         // The row's name as the list shows it, for a refusal that names
         // what changed; None once the row has left the list.
         let name = row.map(|row| self.names.name(row));
+        // A change the vault made shows once the list is read again: it is
+        // read at once rather than when its watch next reports, which a
+        // vault that is starting again does not.
         let (sentence, reread) = match body {
-            // A change the vault made shows once the list is read again: it
-            // is read at once rather than when its watch next reports.
             Ok(body) if marking => match marking_answer(body, provider, name) {
                 Some(answer) => answer,
                 None => return Some(self.reread_list()),
@@ -736,7 +749,7 @@ impl State {
                     " yet. Look at the list before trying again."
                 )
                 .into(),
-                false,
+                true,
             ),
             Err(error) => (out_of_reach("The vault", error).into(), false),
             Ok(body) => {
@@ -746,7 +759,7 @@ impl State {
                     connectors::decode_ack(body).map_err(RemoveError::Reply)
                 };
                 match result {
-                    Ok(()) => return None,
+                    Ok(()) => return Some(self.reread_list()),
                     Err(RemoveError::Reply(error)) => refusal(error, provider, name),
                     Err(RemoveError::Confirmation(reason)) => {
                         reason.log(crate::wire::Op::VaultOperator);

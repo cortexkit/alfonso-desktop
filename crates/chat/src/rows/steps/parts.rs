@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::slice;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::changes::rising;
 use super::same;
@@ -84,10 +85,17 @@ pub struct Part {
     /// runs. A part that changes without having been open costs its whole
     /// stretch once more, and nothing else.
     pub open: bool,
+    /// The person stopped the Fonso at these words, and no model gets them. A
+    /// row draws them grey, and they can only be copied. They go when the chat goes
+    /// on, so nothing of them is kept, quoted or searched.
+    pub stopped: bool,
     pub hand_off: Option<HandOff>,
     /// The id of the message it comes from, where who handed it in says so.
     /// No row draws it, so another message for the same thing changes none.
     pub origin: Option<Arc<str>>,
+    /// The name of the entry it comes from, in a chat that is a list of
+    /// entries ([`crate::list`]). No row draws it either.
+    pub entry: Option<Arc<str>>,
     pub(super) counted: Counted,
 }
 
@@ -101,8 +109,18 @@ pub struct Parts {
     /// its chat and by the pin of its view.
     calls: HashMap<String, BTreeSet<Order>>,
     pins: HashMap<String, BTreeSet<Order>>,
-    /// Goes up with every change, so that a view knows when it missed one.
+    /// Another number after every change, so that a view knows when it missed
+    /// one ([`next_revision`]). None yet is 0, and there is nothing then.
     revision: u64,
+}
+
+/// A number that no change of any chat's parts has had. It is only there to
+/// tell changes apart, and says nothing else: a view that is given other parts
+/// than before sees that it knows none of their changes, and makes its rows
+/// again.
+fn next_revision() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Which parts a change touched: the places of the ones that are new, changed
@@ -131,10 +149,22 @@ impl Touched {
         self.from == self.to
     }
 
+    /// Whether it is the change made right after the one with this number
+    /// ([`Parts::revision`]).
+    pub(crate) fn follows(&self, revision: u64) -> bool {
+        self.from == revision
+    }
+
     /// How many places it names.
     #[cfg(any(test, feature = "test-support"))]
     pub fn parts(&self) -> usize {
         self.places.len()
+    }
+
+    /// All that it says but its numbers, which no two chats have in common.
+    #[cfg(test)]
+    pub(crate) fn says(&self) -> String {
+        format!("{:?} {} {:?}", self.places, self.all, self.redrawn)
     }
 
     /// This change and the `later` one, which was made right after it.
@@ -153,18 +183,20 @@ impl Touched {
 }
 
 /// An item or entry as the chat gives it, before it is known to be new.
-pub(in crate::rows) struct Laid<'a> {
+pub(crate) struct Laid<'a> {
     pub what: LaidThing<'a>,
     /// Whether it begins a block of work. None for an entry that goes on in
     /// the block of the part before it, whichever that is, or else begins
     /// one.
     pub begins_work: Option<bool>,
     pub open: bool,
+    pub stopped: bool,
     pub hand_off: Option<HandOff>,
     pub origin: Option<Arc<str>>,
+    pub entry: Option<Arc<str>>,
 }
 
-pub(in crate::rows) enum LaidThing<'a> {
+pub(crate) enum LaidThing<'a> {
     Item(&'a Item),
     Entry(&'a Entry),
     /// One that is kept elsewhere, too. The same pointer is the same thing,
@@ -208,7 +240,7 @@ impl LaidThing<'_> {
 /// stands there now. The two are named by their keys, and None is the chat's
 /// start or its end.
 #[derive(Default)]
-pub(in crate::rows) struct Gap<'a> {
+pub(crate) struct Gap<'a> {
     pub above: Option<Arc<str>>,
     pub below: Option<Arc<str>>,
     pub laid: Vec<Laid<'a>>,
@@ -225,8 +257,10 @@ fn lay_out<'a>(
         open: open(what.id()),
         what,
         begins_work: Some(begins_work),
+        stopped: false,
         hand_off,
         origin: None,
+        entry: None,
     };
     for item in items {
         match item {
@@ -299,7 +333,7 @@ impl Parts {
     /// A part whose key was in the same gap before keeps its place there as
     /// far as the order allows. A call that didn't change keeps its words,
     /// as in [`Self::take`]. Also gives the keys the parts of each gap have.
-    pub(in crate::rows) fn fit(
+    pub(crate) fn fit(
         &mut self,
         gaps: &[Gap],
         facts: &dyn CallFacts,
@@ -348,11 +382,13 @@ impl Parts {
                 if let Some(held) = self.list.get_mut(&at)
                     && laid.what.is(&held.what)
                     && begins_work == held.begins_work
+                    && laid.stopped == held.stopped
                     && laid.hand_off == held.hand_off
                 {
                     // Nothing drawn depends on these, so they touch nothing.
                     held.open = laid.open;
                     held.origin.clone_from(&laid.origin);
+                    held.entry.clone_from(&laid.entry);
                     continue;
                 }
                 let what = laid.what.thing();
@@ -367,8 +403,10 @@ impl Parts {
                     what,
                     begins_work,
                     open: laid.open,
+                    stopped: laid.stopped,
                     hand_off: laid.hand_off,
                     origin: laid.origin.clone(),
+                    entry: laid.entry.clone(),
                 });
                 places.insert(at);
             }
@@ -448,6 +486,19 @@ impl Parts {
         self.reword(places, facts)
     }
 
+    /// The rows of these parts draw something beside them that changed,
+    /// though the parts themselves are what they were.
+    pub(crate) fn redraw(&mut self, keys: impl IntoIterator<Item = Arc<str>>) -> Touched {
+        let keys = keys.into_iter();
+        let redrawn: BTreeSet<Arc<str>> =
+            keys.filter(|key| self.places.contains_key(key)).collect();
+        let places = redrawn
+            .iter()
+            .filter_map(|key| self.places.get(key).copied())
+            .collect();
+        self.touched(places, false, redrawn)
+    }
+
     /// The part with this key.
     pub fn get(&self, key: &str) -> Option<&Part> {
         self.list.get(self.places.get(key)?)
@@ -467,7 +518,16 @@ impl Parts {
             .map(|(_, part)| part)
     }
 
-    pub(super) fn revision(&self) -> u64 {
+    /// The parts in these places, in their order.
+    pub(super) fn within(
+        &self,
+        places: (Bound<Order>, Bound<Order>),
+    ) -> impl DoubleEndedIterator<Item = &Part> {
+        self.list.range(places).map(|(_, part)| part)
+    }
+
+    /// The number of the last change.
+    pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
@@ -563,7 +623,7 @@ impl Parts {
     ) -> Touched {
         let from = self.revision;
         if all || !places.is_empty() {
-            self.revision += 1;
+            self.revision = next_revision();
         }
         Touched {
             from,
@@ -588,7 +648,7 @@ fn goes_on(part: &Part) -> bool {
 /// A place for everything between the places `above` and `below`: the one it
 /// keeps, or a new one between its neighbors'. None when somewhere no room is
 /// left.
-pub(in crate::rows) fn numbered(
+pub(super) fn numbered(
     above: Option<Order>,
     kept: &[Option<Order>],
     below: Option<Order>,

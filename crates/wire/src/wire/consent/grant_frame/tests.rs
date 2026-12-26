@@ -207,7 +207,7 @@ fn an_unreadable_grant_can_only_decline_with_the_entire_checked_envelope() {
         ("result", json!({})),
         ("state", json!("answered")),
         ("round", json!(1)),
-        ("requesterLabel", json!("reserved:plexus")),
+        ("requesterLabel", json!("reserved:cerebellum")),
         ("default", json!("approve")),
         ("onExpiry", json!("allow")),
         ("expiresAtMs", Value::Null),
@@ -441,7 +441,7 @@ fn readable_grants_outside_the_bot_repository_scope_have_no_answer_path() {
     let another_requester = read(&raw);
     assert!(another_requester.grant_review().is_some());
     assert_no_answer(&another_requester);
-    raw["requesterLabel"] = json!(ANSWER_REQUESTER);
+    raw["requesterLabel"] = json!("reserved:claustrum");
     assert_eq!(
         GrantReview::decode(&raw),
         Err(ReviewError::RequesterMismatch)

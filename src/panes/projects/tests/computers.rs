@@ -1122,8 +1122,8 @@ fn one_label_per_computer_on_folders_and_heads_and_same_names_get_their_ids() {
         },
     );
     // Two computers go by the same name: each is told by its id.
-    let workshop_label = "Workshop · bbbbbbbb";
-    let shed_label = "workshop · cccccccc";
+    let workshop_label = "Workshop · workshop";
+    let shed_label = "workshop · shed-fin";
     // The workspace's page needs every paired computer: the shed, which the
     // directory doesn't list, is read too.
     w.show(Pick::Workspace("wk-studio".into()));

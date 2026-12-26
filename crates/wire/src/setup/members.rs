@@ -71,3 +71,39 @@ pub(super) fn points<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Point>, D::E
         })
         .collect())
 }
+
+/// Whether settings protection is on at the end of a setup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Protection {
+    On,
+    /// Why it stays off, in sentences for the person, if `ck` said why.
+    Off(Option<String>),
+}
+
+/// A state the app doesn't know reads as none.
+pub(super) fn protection<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Protection>, D::Error> {
+    Value::deserialize(d).map(|value| match value["state"].as_str() {
+        Some("on") => Some(Protection::On),
+        Some("off") => Some(Protection::Off(
+            value["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty())
+                .map(str::to_owned),
+        )),
+        _ => None,
+    })
+}
+
+/// Places in a list, without the entries that aren't one.
+pub(super) fn places<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<usize>>, D::Error> {
+    Value::deserialize(d).map(|value| {
+        let places = value.as_array()?;
+        Some(
+            places
+                .iter()
+                .filter_map(|place| usize::try_from(place.as_u64()?).ok())
+                .collect(),
+        )
+    })
+}

@@ -59,7 +59,8 @@ const VERSIONS_CHANGED: &str =
     "The saved versions changed. Close this window and review the current key.";
 const NOT_SAVED: &str = "The vault couldn\u{2019}t save this cost setting.";
 const DECLINED: &str = "The change was declined. Nothing changed.";
-const UNCONFIRMABLE: &str = "This computer couldn\u{2019}t confirm the change. Nothing changed.";
+const UNCONFIRMABLE: &str =
+    "This computer couldn\u{2019}t ask you to verify it\u{2019}s you. Nothing changed.";
 
 /// What the question about a key that was just saved is about.
 pub fn asked(company: &str) -> String {

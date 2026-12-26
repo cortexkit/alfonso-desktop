@@ -1,39 +1,32 @@
-//! The chat's items as `alfonso-chat` makes them from what the data layer
-//! holds, with the two parts that need more than a chat: a message still in
-//! the outbox, and chat pages saved in a folder.
+//! The two rows' worth of a chat that need more than its list: a message still in
+//! the outbox, and chat pages saved in a folder. The words that rows and the
+//! dialogs opened from them share are `alfonso-chat`'s, passed on here.
 
 use alfonso_core::model::written_at;
 use alfonso_core::wire::outbox;
-use alfonso_core::wire::transcript::{Key, Message, Transcript};
+#[cfg(any(test, feature = "tooling"))]
+use serde_json::Value;
 
-pub use alfonso_chat::rows::live::{
-    Held, History, Identity, KeptPrefix, Marks, Origins, Writing, bytes, ended_note, ending_line,
-    items_with_origins, live_notice_row, ordered_row, quoting, recorded_items, run_ending,
-    stored_failed, stored_items,
-};
-#[cfg(test)]
-pub(crate) use alfonso_chat::rows::live::{
-    checked::{items, stored_items_with_facts},
-    take_stored_visits,
-};
+pub use alfonso_chat::rows::ending::{ended_note, ending_line, run_ending, stored_failed};
+use alfonso_chat::words::quoting;
 
 use super::items::{Action, Does, FilePicture, Item, MessageFile, Sending, SendingKind, User};
 
-/// A message the person sent that its chat doesn't hold yet, as the chat
-/// shows it at its end: their words, how the message stands, and what they
-/// can do about it. The data layer supplies its status and actions. `chat`
-/// is the destination chat if held, `name` its Alfonso's, and `computers` the
-/// names of the computers the words can give. `now` is when the
-/// person reads it, in epoch milliseconds: a time on another day (when a
-/// chat that is ending is deleted) is given with its day.
+/// A message the person sent, as the chat shows it at its end until its list has
+/// it: their words, how the message stands, and what they can do about it.
+/// `behind` is the turn the message waits for, and whether its runner has to come
+/// back first. `name` is who it goes to, and `computers` the names of the
+/// computers the words can give. `now` is when the person reads it, in epoch
+/// milliseconds: a time on another day (when a chat that is ending is deleted) is
+/// given with its day.
 ///
 /// The item's id is the message's own, which a press on a choice names.
-/// With `away`, the Alfonso is held on another computer, read from there or
+/// With `away`, the Fonso is held on another computer, read from there or
 /// waiting for that computer's link: the choices that would send to this
 /// computer (Send now, Send again) are left out.
 pub fn outgoing(
     sent: &outbox::Sent,
-    chat: Option<(&Key, &Transcript)>,
+    behind: (Option<&outbox::Behind>, Option<&'static str>),
     name: &str,
     computers: outbox::Computers<'_, Option<&str>>,
     away: bool,
@@ -41,9 +34,9 @@ pub fn outgoing(
     display: &crate::scene_clock::Clock,
 ) -> Item {
     let zone = display.zone();
-    let standing = outbox::standing_in_chat(
+    let standing = outbox::standing_behind(
         sent,
-        chat,
+        behind,
         name,
         outbox::Computers {
             moved_to: || computers.moved_to,
@@ -53,6 +46,17 @@ pub fn outgoing(
         (now, || display.now()),
         zone,
     );
+    bubble(sent, standing, away, now, zone)
+}
+
+/// The person's bubble of a message that stands like this.
+fn bubble(
+    sent: &outbox::Sent,
+    standing: outbox::Standing,
+    away: bool,
+    now: i64,
+    zone: alfonso_core::clock::Zone,
+) -> Item {
     let kind = match standing.tone {
         outbox::Tone::Quiet => SendingKind::Floating,
         outbox::Tone::Warn => SendingKind::Unconfirmed,
@@ -86,15 +90,20 @@ pub fn outgoing(
         id: sent.id.clone(),
         text,
         quote,
+        changed_by: Vec::new(),
         about: None,
         photos: 0,
         files: sent
             .files
             .iter()
-            .map(|file| MessageFile {
+            .enumerate()
+            .map(|(at, file)| MessageFile {
                 name: file.name.clone(),
                 mime: Some(file.mime.clone()),
-                bytes: Some(file.bytes.len() as u64),
+                bytes: sent
+                    .missing(at)
+                    .is_none()
+                    .then_some(file.bytes.len() as u64),
                 picture: alfonso_core::panes::chat_files::is_picture(&file.mime)
                     .then(|| FilePicture::Held(super::files::picture_key(file))),
                 width: None,
@@ -115,9 +124,10 @@ pub fn outgoing(
     })
 }
 
-/// The messages of the chat pages saved in `folder`, oldest first. Each
+/// The messages of the chat pages saved in `folder` as one page, oldest first. Each
 /// file is one reply to a read of a chat's page, as Occipital sent it.
-pub fn recorded(folder: &std::path::Path) -> Result<Vec<Message>, String> {
+#[cfg(any(test, feature = "tooling"))]
+pub fn recorded(folder: &std::path::Path) -> Result<Value, String> {
     let said = |what: &dyn std::fmt::Display| format!("{}: {what}", folder.display());
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .map_err(|e| said(&e))?
@@ -128,25 +138,27 @@ pub fn recorded(folder: &std::path::Path) -> Result<Vec<Message>, String> {
     let mut messages = Vec::new();
     for file in files {
         let bytes = std::fs::read(&file).map_err(|e| said(&e))?;
-        let page = alfonso_core::wire::transcript::page(&bytes)
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-        messages.extend(page.messages);
+        let mut page: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        if let Some(result) = page.get_mut("result") {
+            page = result.take();
+        }
+        let rows = page.get_mut("messages").and_then(Value::as_array_mut);
+        messages.append(rows.ok_or_else(|| format!("{}: no messages", file.display()))?);
     }
     // The pages may be saved newest first. A message's ordinal is its
     // place in the chat. A chat with any message that has none is left in
     // the order its pages were saved in.
-    if messages.iter().all(|message| message.ordinal.is_some()) {
-        messages.sort_by_key(|message| message.ordinal);
+    let ordinal = |message: &Value| message["ordinal"].as_u64();
+    if messages.iter().all(|message| ordinal(message).is_some()) {
+        messages.sort_by_key(ordinal);
     }
-    messages.dedup_by(|a, b| a.message_id == b.message_id);
+    messages.dedup_by(|a, b| a["messageId"] == b["messageId"]);
     if messages.is_empty() {
         return Err(said(&"no saved chat pages"));
     }
-    Ok(messages)
+    Ok(serde_json::json!({"messages": messages}))
 }
-
-#[cfg(test)]
-mod subject_tests;
 
 #[cfg(test)]
 mod tests {
@@ -159,7 +171,7 @@ mod tests {
         let sent = outbox::Sent::for_test("Is the release ready?", state);
         let Item::User(user) = outgoing(
             &sent,
-            None,
+            (None, None),
             "Mira",
             outbox::Computers {
                 moved_to: None,
@@ -190,7 +202,7 @@ mod tests {
         let line = |away| {
             let Item::User(user) = outgoing(
                 &sent,
-                None,
+                (None, None),
                 "Mira",
                 outbox::Computers {
                     moved_to: None,

@@ -140,15 +140,16 @@ fn pick_versions(s: &App, which: WindowId) -> [u64; 9] {
     ]
 }
 
-/// The versions of the data a round's computer and link are worked out
-/// from: the lists of artifacts, reviews and questions each computer holds,
-/// and the links to the paired ones.
-fn route_versions(data: &Data) -> [u64; 4] {
+/// A batch of review notes kept for retry can change destinations before the
+/// lists update. A confirmation in progress must still name the same computer.
+fn route_versions(data: &Data) -> [u64; 6] {
     [
         Shown::version(&data.artifacts),
         Shown::version(&data.remote_artifacts),
         Shown::version(&data.asks),
         Shown::version(&data.computer_bindings),
+        Shown::version(&data.review_moves),
+        ShownBy::version(&data.bindings),
     ]
 }
 
@@ -245,7 +246,7 @@ struct Pressed {
     /// The versions [`route_versions`] gave when the round's place was last
     /// found as pressed, and [`pick_versions`] gave when the reader's pick
     /// was.
-    route_seen: Cell<Option<[u64; 4]>>,
+    route_seen: Cell<Option<[u64; 6]>>,
     pick_seen: Cell<Option<[u64; 9]>>,
 }
 

@@ -167,6 +167,11 @@ fn each_answer_reads_as_its_state() {
         ),
         (State::CheckedWhenUsed, "Checked when used", Tone::Neutral),
         (State::NotKnown, "Not known", Tone::Neutral),
+        (
+            State::CantBeChecked,
+            "Can\u{2019}t be checked",
+            Tone::Neutral,
+        ),
         (State::CantBeSetUp, "Can\u{2019}t be set up", Tone::Danger),
         (State::Checking, "Checking\u{2026}", Tone::Neutral),
     ];
@@ -175,17 +180,48 @@ fn each_answer_reads_as_its_state() {
     }
 }
 
+/// A program built on this Mac isn't one that Subconscious can verify, and
+/// macOS can allow it all the same. Then nothing is left to set up.
+#[test]
+fn what_macos_allows_shows_for_a_program_that_is_not_verified_too() {
+    let row = |answer| only(&[("computer-use", "accessibility", false, answer)]);
+    let allowed = row(state("granted"));
+    assert_eq!((allowed.words.as_str(), allowed.needs), ("Allowed", false));
+    assert_eq!(allowed.lines[0].state, State::Allowed);
+    assert_eq!(
+        (&allowed.lines[0].press, &allowed.lines[0].note),
+        (&None, &None)
+    );
+    for answer in ["denied", "not_requested", "unavailable"] {
+        let row = row(state(answer));
+        assert_eq!(row.lines[0].state, State::CantBeSetUp, "{answer}");
+        assert_eq!(row.lines[0].press, None, "{answer}");
+    }
+    // The module doesn't look at this permission until a Fonso uses it.
+    for answer in [state("unknown"), None] {
+        let unknown = only(&[("mail", "full-disk-access", false, answer)]);
+        assert_eq!(unknown.lines[0].state, State::CantBeChecked);
+        assert_eq!((unknown.needs, unknown.tone), (false, Tone::Neutral));
+        assert_eq!(
+            unknown.lines[0].note.as_deref(),
+            Some(
+                "CortexKit couldn\u{2019}t verify ck-cerebellum-fda on this Mac. That\u{2019}s normal for a development build."
+            )
+        );
+    }
+}
+
 /// The program macOS lists is the file the person looks for in that list.
 #[test]
 fn a_program_that_is_not_verified_offers_nothing_to_press() {
-    let row = only(&[("mail", "full-disk-access", false, None)]);
+    let row = only(&[("computer-use", "accessibility", false, state("denied"))]);
     let line = &row.lines[0];
     assert_eq!(line.state, State::CantBeSetUp);
     assert_eq!((&line.press, &line.finder), (&None, &None));
     assert_eq!(
         line.note.as_deref(),
         Some(
-            "CortexKit couldn\u{2019}t verify ck-cerebellum-fda on this Mac. Run the check on the CortexKit page."
+            "CortexKit couldn\u{2019}t verify ck-cerebellum on this Mac. Run the check on the CortexKit page."
         )
     );
     assert!(row.needs);
@@ -252,11 +288,7 @@ fn before_a_check_answers_no_state_is_claimed() {
     let said: Vec<_> = rows.iter().map(|row| row.words.as_str()).collect();
     assert_eq!(
         said,
-        [
-            "Checking\u{2026}",
-            "Checking\u{2026}",
-            "Can\u{2019}t be set up"
-        ]
+        ["Checking\u{2026}", "Checking\u{2026}", "Checking\u{2026}"]
     );
     assert!(rows.iter().all(|row| row.lines[0].press.is_none()));
 }

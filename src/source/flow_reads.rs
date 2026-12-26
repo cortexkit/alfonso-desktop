@@ -17,6 +17,9 @@
 //! overview read before the connection was lost or made again changes
 //! nothing once it lands, and a flow's row that stands for an attempt to
 //! install it, with no flow stored, is never read in full.
+//!
+//! The flows of the paired computers are read beside these, each over its own
+//! link and into its own store (`there.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{
@@ -32,6 +35,7 @@ use alfonso_core::wire::{Op, SnapshotEvent};
 use rune::Tx;
 
 use super::{Data, Live};
+use crate::shared_clock::Now;
 use crate::state::{App, Which};
 use crate::views::Component;
 
@@ -46,6 +50,9 @@ mod link;
 mod made_of_tests;
 #[cfg(test)]
 mod replay;
+mod there;
+use there::Wanted;
+pub(crate) use there::{Homes, Roster, Stores, scene_there};
 
 /// Which overview and detail requests a poll may make.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -70,9 +77,18 @@ pub(crate) struct Demand {
     /// The scopes whose removed flows a list in sight shows open, each with
     /// whether the end of that list is in sight, so its next page is read.
     removed: BTreeMap<Scope, bool>,
+    /// What the same pages need from each paired computer, by fingerprint.
+    there: BTreeMap<String, Wanted>,
 }
 
 impl Demand {
+    /// Whether a page needs `scope`'s overview from the paired `computer`.
+    fn wants(&self, computer: &str, scope: &Scope) -> bool {
+        self.there
+            .get(computer)
+            .is_some_and(|wanted| wanted.overviews.contains(scope))
+    }
+
     /// What the flow panes and pages of every open window want, each from
     /// its own selection. The overviews, persona lists and removed flows
     /// are every window's together. The flow whose details are read, which
@@ -89,6 +105,9 @@ impl Demand {
                 union.marked.extend(next.marked);
                 for (scope, near) in next.removed {
                     *union.removed.entry(scope).or_default() |= near;
+                }
+                for (computer, wanted) in next.there {
+                    union.there.entry(computer).or_default().join(wanted);
                 }
                 Self {
                     detail: union.detail.or(next.detail),
@@ -115,6 +134,15 @@ impl Demand {
                 demand.marked.insert(agent.to_owned());
             }
         }
+        // A Fonso of a paired computer: its flows are that computer's.
+        if let Some((computer, agent)) = made_of_flows_there(s, which) {
+            let wanted = Wanted {
+                overviews: BTreeSet::from([Some(agent.to_owned())]),
+                templates: true,
+                ..Wanted::default()
+            };
+            demand.there.entry(computer).or_default().join(wanted);
+        }
         demand
     }
 
@@ -138,34 +166,45 @@ impl Demand {
                     // The place's list shows no flows on its Templates tab;
                     // a pane in a group has no such tab.
                     let lists = group.is_some() || !templates_tab;
-                    if lists
+                    let removed = (lists
                         && held.show_removed
-                        && crate::panes::flows::offers_removed(s, which, pane, group)
-                    {
-                        let near = crate::panes::flows::removed_near(s, which, &scope);
-                        *demand.removed.entry(scope.clone()).or_default() |= near;
+                        && crate::panes::flows::offers_removed(s, which, pane, group))
+                    .then(|| crate::panes::flows::removed_near(s, which, &scope));
+                    if !lists {
+                        // The templates are this computer's alone.
+                        list = true;
+                        demand.overviews.insert(scope);
+                        continue;
                     }
-                    list = true;
-                    demand.overviews.insert(scope);
+                    list |= demand.add_list(s, &scope, removed);
                 }
                 Component::FlowDetails => {
                     details = true;
-                    demand.overviews.insert(place.clone());
+                    demand.add_overviews(s, &place);
                 }
                 _ => {}
             }
         }
-        if !rules::wants_overview(list, details) {
+        if !rules::wants_overview(list || !demand.there.is_empty(), details) {
             return Self::default();
         }
         let selected = if details && !templates_tab {
-            rules::picked(held, &s.model, selection)
+            crate::panes::flows::picked(s, which)
         } else {
             None
         };
         // A row that stands for an attempt alone has nothing more to read:
         // Basal stores no flow for it, and nothing in its details can be
         // turned off.
+        let there = selected.and_then(|(source, flow)| Some((source.computer?, flow)));
+        if let Some((computer, flow)) = there {
+            let wanted = demand.there.entry(computer.to_owned()).or_default();
+            wanted.detail = flow.stored().then(|| flow.id.clone());
+            wanted.templates |= rules::group_key(flow).is_some();
+        }
+        let selected = selected
+            .filter(|(source, _)| source.computer.is_none())
+            .map(|(_, flow)| flow);
         let stored = selected.filter(|flow| flow.stored());
         Self {
             detail: stored.map(|flow| flow.id.clone()),
@@ -177,6 +216,48 @@ impl Demand {
                 .collect(),
             ..demand
         }
+    }
+
+    /// Adds the overviews a list or details read for `scope` draws from, on
+    /// each computer they are read from. Says whether this one is among them.
+    fn add_overviews(&mut self, s: &App, scope: &Scope) -> bool {
+        let computers = match s.data.flow_homes(s.sample(), scope) {
+            Homes::Here => {
+                self.overviews.insert(scope.clone());
+                return true;
+            }
+            Homes::There(computer) => vec![computer],
+            Homes::All => {
+                self.overviews.insert(scope.clone());
+                s.data.links.paired_computers().into_iter().collect()
+            }
+        };
+        let here = self.overviews.contains(scope);
+        for computer in computers {
+            let wanted = self.there.entry(computer).or_default();
+            wanted.overviews.insert(scope.clone());
+        }
+        here
+    }
+
+    /// [`Self::add_overviews`] for a list, which also reads the templates'
+    /// names and, with `removed`, the removed flows it shows open: `removed`
+    /// says whether the end of those is in sight.
+    fn add_list(&mut self, s: &App, scope: &Scope, removed: Option<bool>) -> bool {
+        let here = self.add_overviews(s, scope);
+        if let Some(near) = removed.filter(|_| here) {
+            *self.removed.entry(scope.clone()).or_default() |= near;
+        }
+        for wanted in self.there.values_mut() {
+            if !wanted.overviews.contains(scope) {
+                continue;
+            }
+            wanted.templates = true;
+            if let Some(near) = removed {
+                *wanted.removed.entry(scope.clone()).or_default() |= near;
+            }
+        }
+        here
     }
 
     /// Records a read of the first overview in demand that is due as under
@@ -216,6 +297,17 @@ fn made_of_flows(s: &App, which: impl Which) -> Option<&str> {
         && s.data.binding_number(agent).is_some()
         && !s.data.elsewhere(agent);
     here.then_some(agent)
+}
+
+/// The same for an Alfonso that lives on a paired computer, with that
+/// computer: its flows are read there, once the page may show them.
+fn made_of_flows_there(s: &App, which: impl Which) -> Option<(String, &str)> {
+    let agent = crate::dialog::persona_config::flows_shown(s, which)?;
+    s.agent(agent)?;
+    match s.data.flow_homes(s.sample(), &Some(agent.to_owned())) {
+        Homes::There(computer) => Some((computer, agent)),
+        Homes::Here | Homes::All => None,
+    }
 }
 
 /// What `agent`'s persona flow list is read for now: the binding it is
@@ -278,6 +370,7 @@ pub(super) struct Driver {
     /// The Alfonsos whose persona flow list came into demand since its
     /// last read began, so a read of it is to start.
     personas_due: BTreeSet<String>,
+    there: there::Drivers,
     #[cfg(test)]
     replay: Option<Arc<replay::Replay>>,
 }
@@ -295,6 +388,10 @@ impl Live {
                 }
             }
             driver.renew_at = None;
+        }
+        if current.there != shown.there {
+            driver.there.let_go(shown);
+            driver.there.renew_now();
         }
         if current.templates != shown.templates {
             driver.templates_due = shown.templates;
@@ -314,7 +411,7 @@ impl Live {
         }
     }
 
-    pub(crate) fn read_flows(&mut self, data: &mut Data, shown: Demand, tx: &mut Tx) {
+    pub(crate) fn read_flows(&mut self, data: &mut Data, shown: Demand, now: Now, tx: &mut Tx) {
         self.set_flow_demand(&shown);
         self.follow_list_scopes(data, &shown);
         let consumer = self.consumer.get().cloned();
@@ -329,7 +426,7 @@ impl Live {
             self.follow_overview(data, scope, &call);
         }
         let driver = &mut self.flow_reads;
-        let now = tx.clock();
+        let now = now.seconds();
         let renew = driver.renew_at.is_none_or(|at| at <= now);
         if renew {
             driver.renew_at = Some(now + REREAD.as_secs_f64());
@@ -505,7 +602,39 @@ fn follow_link(data: &mut Data, call: &link::Link) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen_tests::window_draws::{in_window, two_windows};
     use crate::screen_tests::{settle, window_of};
+
+    /// The oldest window usually sets when the watches are renewed next.
+    /// Once it has closed, a window opened later renews them just as soon,
+    /// though its own clock is far behind.
+    #[test]
+    fn a_window_opened_later_renews_the_watches_in_time() {
+        let (mut rt, b) = two_windows();
+        let mut live = Live::for_avatar_benchmark(Arc::new(|| {}));
+        live.flow_reads.replay = Some(replay::Replay::new(|_, _| None));
+        let place = || Demand {
+            overviews: BTreeSet::from([None]),
+            ..Demand::default()
+        };
+        // The time a test's window draws counts from its first frame.
+        rt.with_window(&b, |window| window.frame(0.))
+            .expect("the second window is open");
+        rt.frame(30.);
+        rt.update(|s, tx| {
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, place(), now, tx);
+        });
+        let first = live.flow_reads.renew_at.expect("the first renewal");
+        rt.with_window(&b, |window| window.frame(REREAD.as_secs_f64() + 1.))
+            .expect("the second window is open");
+        in_window(&mut rt, &b, |s, tx| {
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, place(), now, tx);
+        });
+        let next = live.flow_reads.renew_at.expect("the next renewal");
+        assert!(next > first, "it still waits for the first window's time");
+    }
 
     #[test]
     fn flows_opening_reads_one_overview_when_the_watch_delivers() {
@@ -531,14 +660,16 @@ mod tests {
             s.model.source = Source::Live;
             s.show_view_keyed("Flows");
             let demand = Demand::visible(s, tx.window_key());
-            live.read_flows(&mut s.data, demand, tx);
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, demand, now, tx);
         });
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while crate::screen_tests::top_of(&rt, "watch-synthetic-copy").is_none() {
             rt.update(|s, tx| {
                 live.take(&mut s.data, &mut s.chat_files);
                 let demand = Demand::visible(s, tx.window_key());
-                live.read_flows(&mut s.data, demand, tx);
+                let now = crate::shared_clock::now(s, tx);
+                live.read_flows(&mut s.data, demand, now, tx);
             });
             rt.frame(0.);
             assert!(
@@ -610,7 +741,8 @@ mod tests {
         rt.update(|s, tx| {
             place_beside_group(s);
             let demand = Demand::visible(s, tx.window_key());
-            live.read_flows(&mut s.data, demand, tx);
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, demand, now, tx);
         });
         let until = Instant::now() + Duration::from_secs(10);
         while watches(&replay).len() < 2 {
@@ -642,7 +774,8 @@ mod tests {
             s.set_shown_root(alfonso_core::views::Node::pane(2, Component::Flows));
             let demand = Demand::visible(s, tx.window_key());
             assert_eq!(demand.overviews, BTreeSet::from([None]));
-            live.read_flows(&mut s.data, demand, tx);
+            let now = crate::shared_clock::now(s, tx);
+            live.read_flows(&mut s.data, demand, now, tx);
         });
         assert_eq!(wanted(&live, &mc), 0, "Mae's watch is let go");
         assert!(wanted(&live, &None) > 0, "the place's watch stays wanted");

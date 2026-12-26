@@ -1,3 +1,4 @@
+use crate::phrases::{and_list, or_list};
 use crate::wire::agent_details::WorkKind;
 pub use crate::wire::archive::SAVE_COPY;
 use crate::wire::archive::{Error, LockReason, Protection, Refusal};
@@ -85,7 +86,7 @@ pub const NOT_IN_BACKUP: &str = "It is not in your nightly backup.";
 /// the account's backup keys.
 pub fn remote_account_keys(holder: &str) -> String {
     format!(
-        "The file will be saved on {holder}, protected with your account’s backup keys. Confirm on this computer."
+        "The file will be saved on {holder}, protected with your account’s backup keys. This computer asks you to verify it\u{2019}s you."
     )
 }
 
@@ -243,16 +244,8 @@ impl Facts<'_> {
     }
 }
 
-fn join(names: &[&str], pair: &str) -> String {
-    match names.split_last() {
-        None => String::new(),
-        Some((last, [])) => (*last).into(),
-        Some((last, rest)) => format!("{}{pair}{last}", rest.join(", ")),
-    }
-}
-
 pub fn compatible_computers(computers: &[&str], runner: &str) -> Option<String> {
-    let names = join(computers, " and ");
+    let names = and_list(computers);
     match computers.len() {
         0 => None,
         1 => Some(names),
@@ -291,7 +284,7 @@ pub fn target_words(
         _ => return None,
     };
     if !computers.is_empty() {
-        line.push_str(&format!(" Bring it back on {}.", join(computers, " or ")));
+        line.push_str(&format!(" Bring it back on {}.", or_list(computers)));
     }
     Some(line)
 }
@@ -349,7 +342,7 @@ pub fn refusal_words(refusal: &Refusal, facts: &Facts<'_>) -> String {
             let names = missing.filter(|row| row.get("optional").and_then(|flag| flag.as_bool()) == Some(false))
                 .filter_map(|row| Some(facts.module(row.get("module")?.as_str()?))).collect::<Vec<_>>();
             if names.is_empty() { REFUSED.into() } else {
-                format!("{computer} lacks {}, which {name} needs. Nothing was changed.", join(&names, " and "))
+                format!("{computer} lacks {}, which {name} needs. Nothing was changed.", and_list(&names))
             }
         }
         "diverged" => format!("{name} has changed on {computer} since this file was made, so the file can’t replace it. Nothing was changed."),
@@ -380,8 +373,8 @@ pub fn refusal_words(refusal: &Refusal, facts: &Facts<'_>) -> String {
         "move_cap" => "Four moves or archives are already running. Try again when one ends.".into(),
         "caller_forbidden" | "flow_scope_not_admitted" => "Archiving and bringing back work only in the app on the computer itself.".into(),
         "operator_declined" => "You declined, so nothing was changed.".into(),
-        "operator_presence_unavailable" => "This computer couldn’t ask you to confirm, so nothing was changed.".into(),
-        "operator_approval_stale" => "Something changed while you confirmed, so nothing was changed. Try again.".into(),
+        "operator_presence_unavailable" => "This computer couldn’t ask you to verify it’s you, so nothing was changed.".into(),
+        "operator_approval_stale" => "Something changed in the meantime, so nothing was changed. Try again.".into(),
         _ => REFUSED.into(),
     }
 }

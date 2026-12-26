@@ -4,5 +4,11 @@
     "category": "host",
     "sha256": "4a418cb00484c1b65fda7bd7c988de56c09b1d6f0700d8575a43a009aa9fdf14",
     "reason": "Compiled pictures: the bytes only look like a site's name."
+  },
+  {
+    "path": "assets/icon/windows/colors/Alfonso-dawn.ico",
+    "category": "host",
+    "sha256": "27129a4738e146df55bd00c4ebe24e20ce263337865a5b83e12ccfb20e78fce7",
+    "reason": "Compressed pictures: the bytes only look like a site's name."
   }
 ]

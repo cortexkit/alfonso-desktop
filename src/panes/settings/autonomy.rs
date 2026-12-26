@@ -14,9 +14,9 @@ use crate::source::settings_reads::Driver;
 use crate::state::{App, WindowId};
 use crate::ui::level::{self, Edit};
 
-/// A pointer holding the slider's knob in one window, at the stop nearest
-/// it, on the control drawn as `target`. The row's box and slider show that
-/// stop, but nothing is staged until the pointer lets go there.
+/// A pointer holding the slider's knob in one window, on the control drawn as
+/// `target`. The row's box and slider show where it is held, but nothing is
+/// staged until the pointer lets go there.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Drag {
     target: editing::Target,
@@ -34,7 +34,7 @@ pub(super) fn drawn(key: &DraftKey, field: &Field, path: &str) -> bool {
     field.pointer == path && rules::eligible(&key.module_id, field)
 }
 
-/// The stop a pointer holds the knob at in `window`, on the control drawn
+/// Where a pointer holds the knob in `window`, on the control drawn
 /// as `target`.
 pub(super) fn held(s: &App, window: WindowId, target: &editing::Target) -> Option<Level> {
     super::views(s, window)
@@ -69,6 +69,7 @@ pub(super) fn slider(
         &key,
         title,
         at,
+        None,
         NOT_SET,
         enabled,
         0,
@@ -107,7 +108,7 @@ pub(super) fn changed(s: &mut App, window: WindowId, target: &editing::Target, e
             }
         }
         Edit::Limit(at) | Edit::Set(at) => stage(s, window, target, at),
-        Edit::Step { up } => {
+        Edit::Step { up, far } => {
             super::act(s, window, target, |forms| {
                 // From the exact number the row shows now, typed or saved.
                 let from = forms
@@ -115,8 +116,8 @@ pub(super) fn changed(s: &mut App, window: WindowId, target: &editing::Target, e
                     .as_ref()
                     .and_then(rules::level_of);
                 let to = match from {
-                    Some(from) => from.next_stop(up),
-                    None if up => Level::MIN.next_stop(true),
+                    Some(from) => from.step(up, far),
+                    None if up => Level::MIN.step(true, far),
                     None => return false,
                 };
                 forms.stage_level(&target.path, to)

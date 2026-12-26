@@ -48,10 +48,20 @@ impl SourceSyntax {
     }
 
     pub(crate) fn spans(&self, theme: &SyntaxTheme, line: usize, len: usize) -> Vec<Span> {
+        self.spans_in(theme, line, 0..len)
+    }
+
+    /// The spans of `bytes` of `line`, counted from where those bytes start.
+    pub(crate) fn spans_in(
+        &self,
+        theme: &SyntaxTheme,
+        line: usize,
+        bytes: Range<usize>,
+    ) -> Vec<Span> {
         let Some(&start) = self.line_offsets.get(line) else {
             return Vec::new();
         };
-        self.spans_at(theme, start..start + len)
+        self.spans_at(theme, start + bytes.start..start + bytes.end)
     }
 
     /// Clip to the visible bytes and rebase the spans to the drawn text.
@@ -118,29 +128,5 @@ mod tests {
             assert!(source.spans(&theme, 0, line.len()).is_empty(), "{name}");
             assert!(source.line_offsets.is_empty(), "scanned {name} as code");
         }
-    }
-
-    #[test]
-    #[ignore = "timing probe, not a test-suite assertion"]
-    fn document_source_timing_probe() {
-        use std::time::Instant;
-
-        let mut elapsed = Vec::new();
-        let mut lines = vec!["let n=13;"; 5_000];
-        for last in [
-            "let n=10;",
-            "let n=11;",
-            "let n=12;",
-            "let n=14;",
-            "let n=15;",
-        ] {
-            // Distinct text each time avoids measuring the kit's cached lookup.
-            lines[4_999] = last;
-            let start = Instant::now();
-            let source = SourceSyntax::new("probe.rs", lines.iter().copied());
-            elapsed.push(start.elapsed().as_secs_f64() * 1_000.);
-            assert!(!source.tokens.is_empty());
-        }
-        println!("5,000 source lines / 49,999 bytes, first preparations (ms): {elapsed:.3?}");
     }
 }

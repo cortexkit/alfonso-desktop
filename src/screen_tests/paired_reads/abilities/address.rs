@@ -28,6 +28,10 @@ fn a_typed_address_goes_once_to_the_workshop_whose_refusal_names_it() {
     workshop.replace_reply_when(GRANT, json!({}), &made_up("items.address_taken"));
     space(&mut w, MAIL_ADDRESS);
     let field = row_key(&w, MAIL_ADDRESS, &format!("typed-{ADDRESS}"));
+    w.until("the way to its field", |rt| {
+        shows(rt, MAIL_ADDRESS, "reads")
+    });
+    key_on(&mut w, MAIL_ADDRESS, "reads", Key::Enter);
     w.until("the keyboard in the field", |rt| {
         rt.elements()
             .iter()
@@ -52,14 +56,13 @@ fn a_typed_address_goes_once_to_the_workshop_whose_refusal_names_it() {
 }
 
 #[test]
-fn a_closed_mail_on_the_workshop_is_said_under_the_saved_address() {
+fn a_closed_mail_on_the_workshop_is_said_under_the_ability() {
     let (mut w, _workshop) = workshop_with("list.granted", "choices.not_running");
-    w.until("the saved address", |rt| {
-        drawn(rt, "Reads: billing@example.com")
-            && drawn(
-                rt,
-                "Mail isn\u{2019}t open on Workshop. New mail arrives once it is.",
-            )
+    w.until("why no mail arrives", |rt| {
+        drawn(
+            rt,
+            "Mail isn\u{2019}t open on Workshop. New mail arrives once it is.",
+        )
     });
     nothing_here(&w);
 }

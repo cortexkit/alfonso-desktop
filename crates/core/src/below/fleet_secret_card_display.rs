@@ -1,5 +1,6 @@
 //! Tests of `crate::fleet_secret_card` that need a page: its words, rows or controls.
 
+use crate::computer_labels::Machines;
 use crate::fleet_secret_card::samples::card;
 use crate::fleet_secret_card::samples::changed;
 use crate::fleet_secret_card::samples::record;
@@ -94,7 +95,7 @@ fn model_ask(card: Card, paired: Option<(&str, Option<&str>)>) -> Ask {
             approvals: &approvals,
             module_names: &Default::default(),
             details: &Default::default(),
-            computers: None,
+            machines: &Machines::default(),
             this_computer: Some("Reviewing Mac"),
             paired_names: &paired_names,
             holder: &|_| None,

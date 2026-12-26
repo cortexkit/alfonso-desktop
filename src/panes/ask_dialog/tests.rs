@@ -308,6 +308,7 @@ fn the_ask_tabs_through_the_body_then_dismiss_send_and_close() {
 #[test]
 fn the_ask_foot_note_keeps_its_write_failure_ink_and_the_narrow_foot_fits() {
     let mut rt = scene((900., 700.), AskScene::Form);
+    crate::screen_tests::read_form(&mut rt);
     let failure = "The answer was not accepted.";
     rt.update(move |s, _| {
         let Some(Dialog::Ask(ask)) = &mut *s.windows.first_mut().dialog else {
@@ -479,7 +480,7 @@ fn a_closed_ask_takes_its_whole_read_once_while_open() {
     assert!(top_of(&rt, rules::READING_REST).is_some());
 
     let (id, landed) = (row.id.clone(), read.clone());
-    rt.update(move |s, _| *s.data.closed_ask = Some((id, landed)));
+    rt.update(move |s, _| s.data.closed_ask_reads.push((id, landed)));
     settle(&mut rt, 2);
     assert!(top_of(&rt, rules::READING_REST).is_none());
     assert!(

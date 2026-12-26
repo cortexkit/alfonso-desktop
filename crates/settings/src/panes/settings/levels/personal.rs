@@ -57,11 +57,26 @@ pub(super) struct Live {
     membership_revision: u64,
     read_before_connection: u64,
     labels: BTreeMap<String, (String, u64)>,
+    /// The labels as they were when both the registry and the watch were
+    /// last live. They only keep rows in sight while either is read again,
+    /// and never allow a change.
+    drawn_labels: BTreeMap<String, String>,
     clashes: BTreeSet<(String, String)>,
     clash_revisions: BTreeMap<(String, String), u64>,
     schema_revisions: BTreeMap<String, u64>,
     generations: BTreeMap<(String, Option<String>), (u64, u64)>,
     document_revisions: BTreeMap<String, u64>,
+}
+
+impl Live {
+    fn keep_labels(&mut self) {
+        if self.registry_live && self.watch_live {
+            let labels = self.labels.iter();
+            self.drawn_labels = labels
+                .map(|(id, (label, _))| (id.clone(), label.clone()))
+                .collect();
+        }
+    }
 }
 
 fn schema_disagrees(state: &SettingsState, module: &str, digest: Option<&str>) -> bool {
@@ -201,6 +216,12 @@ impl Reads {
     /// Only the driver's current successful reply counts. Keep ordinary
     /// reviews' frozen membership separate from personal proof.
     pub fn personal_registry(&mut self, listing: Option<&Listing>) -> bool {
+        let changed = self.take_personal_registry(listing);
+        self.personal.keep_labels();
+        changed
+    }
+
+    fn take_personal_registry(&mut self, listing: Option<&Listing>) -> bool {
         let live = &mut self.personal;
         let changed = live.registry_live != listing.is_some()
             || live.membership_revision != self.membership.registry_read;
@@ -243,6 +264,7 @@ impl Reads {
     pub fn personal_watch(&mut self, live: bool) -> bool {
         let changed = self.personal.watch_live != live;
         self.personal.watch_live = live;
+        self.personal.keep_labels();
         if !live {
             changed | self.personal_registry(None)
         } else {
@@ -298,14 +320,17 @@ impl Reads {
         changed
     }
 
-    pub fn personal_proof(&self, state: &SettingsState, key: &DraftKey) -> Option<PersonalProof> {
+    /// The project of `key`'s draft and its workspace, unless something known
+    /// speaks against showing the person's own settings for it.
+    fn personal_member<'a>(
+        &self,
+        state: &SettingsState,
+        key: &'a DraftKey,
+    ) -> Option<(&'a String, Option<String>)> {
         let DraftPart::PersonalProject(id) = &key.part else {
             return None;
         };
-        let live = &self.personal;
         if key.level != Level::User
-            || !live.registry_live
-            || !live.watch_live
             || admission::announced(state, &key.module_id)
                 .is_some_and(|(_, digest)| schema_disagrees(state, &key.module_id, digest))
             || admission::personal_contradicted(
@@ -318,7 +343,6 @@ impl Reads {
             return None;
         }
         let workspace = self.membership.projects.get(id)?.clone();
-        let (label, label_revision) = live.labels.get(id)?;
         if state
             .drafts
             .get(key)
@@ -327,6 +351,30 @@ impl Reads {
         {
             return None;
         }
+        Some((id, workspace))
+    }
+
+    /// The label the project of `key`'s draft is drawn under: the proven one,
+    /// or the last proven one while the registry is read again or the watch
+    /// opens again. It is no proof, so a control drawn then does nothing.
+    pub fn personal_drawn(&self, state: &SettingsState, key: &DraftKey) -> Option<&str> {
+        let (id, _) = self.personal_member(state, key)?;
+        let live = &self.personal;
+        match live.registry_live {
+            // Before the first proof there is nothing to keep.
+            true if live.drawn_labels.is_empty() => None,
+            true => live.labels.get(id).map(|(label, _)| label.as_str()),
+            false => live.drawn_labels.get(id).map(String::as_str),
+        }
+    }
+
+    pub fn personal_proof(&self, state: &SettingsState, key: &DraftKey) -> Option<PersonalProof> {
+        let live = &self.personal;
+        if !live.registry_live || !live.watch_live {
+            return None;
+        }
+        let (id, workspace) = self.personal_member(state, key)?;
+        let (label, label_revision) = live.labels.get(id)?;
         Some(PersonalProof {
             key: key.clone(),
             binding: PersonalBinding {

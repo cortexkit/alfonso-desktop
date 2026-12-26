@@ -14,7 +14,7 @@ use futures_util::Stream;
 pub use super::dev::link::catalog::{CatalogKind, CatalogOp, CatalogView, CatalogWatch};
 pub use super::dev::link::{PresenceReplyRoute, PresenceWatchMode};
 
-/// Why a read or a watch on a paired computer did not give its answer.
+/// Why a read, a watch or a change on a paired computer did not give its answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkError {
     /// The computer's module refused, with its own code and message. `detail`
@@ -26,6 +26,10 @@ pub enum LinkError {
     },
     /// The deadline passed before an answer came.
     TimedOut,
+    /// The change ran on the other computer, and only its answer is missing:
+    /// its body was left out, or the store here doesn't keep it. Never a
+    /// reason to send the change again.
+    AnswerGone,
     /// The computer can't be reached now, or its answer could not be read.
     CannotBeReached,
     /// The catalog doesn't offer this read, so nothing was sent.
@@ -50,6 +54,9 @@ impl fmt::Display for LinkError {
             Self::Refused { message, .. } => write!(f, "The other computer refused: {message}"),
             Self::TimedOut | Self::NotSent { timed_out: true } => {
                 f.write_str("The other computer didn't answer in time.")
+            }
+            Self::AnswerGone => {
+                f.write_str("The change ran on the other computer, but its answer is missing.")
             }
             Self::CannotBeReached | Self::NotSent { timed_out: false } => {
                 f.write_str("The other computer can't be reached.")

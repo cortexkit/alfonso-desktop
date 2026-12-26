@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use alfonso_chat::list::shared::View;
 use alfonso_core::wire::transcript::Key;
 use alfonso_core::wire::{Link, residence};
 use cortexkit_agent_identity::{AgentFleetIdentityReply, Presence};
@@ -19,22 +20,42 @@ use crate::source::reach::fake::Recorder;
 use crate::state::App;
 use crate::views::NodeView as _;
 
+#[cfg(tests_in = "paired_reads")]
 mod abilities;
+#[cfg(tests_in = "paired_reads")]
 mod approval_cards;
+#[cfg(tests_in = "paired_reads")]
 mod approvals;
+#[cfg(tests_in = "paired_reads")]
 mod context_moves;
+#[cfg(tests_in = "paired_reads")]
 mod controls;
+#[cfg(tests_in = "paired_reads")]
 mod details;
+#[cfg(tests_in = "paired_reads")]
 mod details_edits;
+#[cfg(tests_in = "paired_reads")]
 mod details_memory;
+#[cfg(tests_in = "paired_reads")]
+mod file_links;
+#[cfg(tests_in = "paired_reads")]
+mod memories;
+#[cfg(tests_in = "paired_reads")]
 mod moved_reviews;
+#[cfg(tests_in = "paired_reads")]
 mod plans;
+#[cfg(tests_in = "paired_reads")]
 mod plugins;
+#[cfg(tests_in = "paired_reads")]
 mod rebinding;
+#[cfg(tests_in = "paired_reads")]
 mod remote_lists;
-mod remote_panes;
+pub(super) mod remote_panes;
+#[cfg(tests_in = "paired_reads")]
 mod shared_actions;
+#[cfg(tests_in = "paired_reads")]
 mod summarizer;
+#[cfg(tests_in = "paired_reads")]
 mod writes;
 
 pub(super) const WORKSHOP: &str = "workshop-fingerprint";
@@ -109,11 +130,15 @@ pub(super) fn computer_with_home(agents: &[&str], name: &str) -> Arc<Recorder> {
         "../../fixtures/agent-sessions-v1/session-for-harness.json"
     ))[0]["reply"]
         .clone();
-    recorder
-        .reply(
+    // It has only the chats of the Fonsos that live there.
+    for agent in agents {
+        recorder.reply_when(
             "session.transcript_page",
+            json!({"session": home_on(agent, name).1}),
             include_str!("../../fixtures/phone-reader-broca-renumber-v1/02-after-newest-page.json"),
-        )
+        );
+    }
+    recorder
         .reply("board.state", bytes(&board))
         .reply("agent.details", bytes(&details))
         .reply_when(
@@ -127,10 +152,7 @@ pub(super) fn computer_with_home(agents: &[&str], name: &str) -> Arc<Recorder> {
             bytes(&breakdown),
         )
         .reply("agent.session_for_harness", bytes(&runner))
-        .events("context.watch", Vec::new())
-        .events("session.transcript_watch", Vec::new())
-        .events("session.display_watch", Vec::new())
-        .events("session.notices_watch", Vec::new());
+        .events("context.watch", Vec::new());
     recorder
 }
 
@@ -332,9 +354,8 @@ pub(super) fn drawn(rt: &Runtime<App>, words: &str) -> bool {
 pub(super) fn read_from_paired(rt: &Runtime<App>, agent: &str) -> bool {
     let data = &rt.state.data;
     let home = remote_home(agent);
-    data.transcripts
-        .of(&home)
-        .is_some_and(|chat| !chat.messages.is_empty())
+    data.held_chat_list(&home)
+        .is_some_and(|chat| chat.held().resume(View::Simple).is_some())
         && data.boards.by_agent.contains_key(agent)
         && data.details.by_agent.contains_key(agent)
         && data
@@ -372,7 +393,7 @@ fn an_alfonso_on_a_paired_computer_shows_what_that_computer_says_and_nothing_is_
         .collect();
     for method in [
         "agent.sessions_watch",
-        "session.transcript_page",
+        "session.chat_watch",
         "board.state",
         "agent.details",
         "session_data.read",

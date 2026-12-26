@@ -33,9 +33,10 @@ macro_rules! fixture_bytes {
 use alfonso_analytics::analytics;
 #[allow(unused_imports)]
 use alfonso_wire::{
-    appearance, approval_registration, chat_levels, clock, computer_permissions, context_parts,
-    gate, input, log_line, model, module_names, money, settings_card_approval, setup, spend_pause,
-    times, vault_card_approval, versions, visible_text, wire,
+    appearance, approval_registration, chat_levels, clock, computer_labels, computer_permissions,
+    context_parts, gate, input, log_line, model, module_names, money, phrases,
+    settings_card_approval, setup, spend_pause, stack, times, typed_number, vault_card_approval,
+    versions, visible_text, wire,
 };
 
 pub mod app_update;

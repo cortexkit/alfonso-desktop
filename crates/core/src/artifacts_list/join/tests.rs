@@ -290,7 +290,6 @@ fn the_unrestricted_list_adds_only_rows_of_alfonsos_known_placed_nowhere() {
 #[test]
 fn a_plan_that_reads_nothing_waits_on_placement_or_says_it_failed() {
     use super::super::{SeenReviews, list};
-    use crate::clock::Zone;
 
     let model = fleet();
     let here = Artifacts::default();
@@ -302,15 +301,8 @@ fn a_plan_that_reads_nothing_waits_on_placement_or_says_it_failed() {
         assert!(plan.members.is_empty());
         let joined = join(&plan, &here, &[], facts);
         let state = (joined.read, joined.pending, joined.partial, joined.whole);
-        let drawn = list(
-            &key,
-            Some(&joined),
-            &seen,
-            None,
-            &retired,
-            (&model, Zone::Local),
-        )
-        .map(|list| (list.failed.is_some(), list.empty.is_some()));
+        let drawn = list(&key, Some(&joined), &seen, None, &retired, &model)
+            .map(|list| (list.failed.is_some(), list.empty.is_some()));
         (state, drawn)
     };
     assert_eq!(

@@ -1,15 +1,16 @@
-//! Unpairing a computer that added phones and apps here for the person: a
-//! question in the computer's open row, in place of Unpair, about which of
-//! them go with it. What it names and says is core's
-//! (`alfonso_core::panes::computers::unpair`). One press sends one unpair for
-//! the computer and then one for each ticked device, and passes the input
-//! gate as a single operation that names them all. The app never sends any of
-//! them again by itself.
+//! Unpairing a computer that added phones and apps here for the person, or
+//! that other computers were paired through: a question in the computer's open
+//! row, in place of Unpair, about which of them go with it. What it names and
+//! says is core's (`alfonso_core::panes::computers::unpair`). One press sends
+//! one unpair for the computer and then one for each ticked device, and passes
+//! the input gate as a single operation that names them all. The app never
+//! sends any of them again by itself.
 
 use alfonso_core::gate::{Operation, Press};
 use alfonso_core::panes::computers::{
     DeviceRow,
-    actions::ComputerChanges,
+    actions::{ComputerChanges, computer_changes},
+    picked_device,
     unpair::{self as rules, Question},
 };
 use rune::{Cursor, El, Tx, col, row};
@@ -136,34 +137,21 @@ pub(super) fn put_away(s: &mut App, pane: u64, tx: &Tx) {
     }
 }
 
-/// Tab while the question is open in `pane`, backwards when `back`: steps
-/// through its ticks, Cancel and Unpair. False when none is left that way,
-/// so Tab goes on to the next pane.
-pub(super) fn tab(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
-    let Some(question) = question(s, tx.window_key(), pane) else {
-        return false;
+/// The keys of the controls that Tab steps through while the question is open
+/// in `pane`: its ticks, Cancel and Unpair.
+pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<String> {
+    let Some(question) = question(s, which, pane) else {
+        return Vec::new();
     };
+    let waits = computer_changes(&s.data.computers, &question.computer).unpair_waits;
     let ticks = question.rows.iter();
     let instead = removal::offered(s).then(|| removal::from_unpair_key(pane));
-    let controls: Vec<_> = instead
+    instead
         .into_iter()
         .chain(ticks.map(|(device, _)| tick_key(pane, &device.fingerprint)))
-        .chain([cancel_key(pane), send_key(pane)])
-        .collect();
-    let at = controls
-        .iter()
-        .position(|key| tx.focused() == Some(key.as_str()));
-    let next = match at {
-        Some(at) if back => at.checked_sub(1),
-        Some(at) => Some(at + 1),
-        None => (!back && tx.focused() == Some(pane_key(pane).as_str())).then_some(0),
-    };
-    let Some(key) = next.and_then(|next| controls.get(next)) else {
-        return false;
-    };
-    crate::ui::focus(tx, key.clone());
-    tx.scroll_into_view_in(format!("computers-{pane}"), key.clone());
-    true
+        .chain([cancel_key(pane)])
+        .chain((!waits).then(|| send_key(pane)))
+        .collect()
 }
 
 fn cancel(s: &mut App, pane: u64, tx: &mut Tx) {
@@ -239,8 +227,12 @@ pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &mut Tx) -> bool {
     if key != rules::KEY {
         return false;
     }
+    // A computer has its own Unpair, which readies itself or asks first.
     let Some(id) = super::cursor(s, tx.window_key(), pane)
-        .filter(|id| rules::device_failure(&s.data.computers, id).is_some())
+        .filter(|id| {
+            rules::device_failure(&s.data.computers, id).is_some()
+                && picked_device(&s.data.computers, Some(id)).is_some()
+        })
         .map(str::to_owned)
     else {
         return false;
@@ -327,12 +319,15 @@ pub(super) fn block(
             .key(cancel_key(pane)),
         move |s, tx| cancel(s, pane, tx),
     );
-    let unpair = pressable(
-        action::button(p, &label, Weight::Primary, Size::Form, true)
-            .focus_on_press()
-            .key(send_key(pane)),
-        move |s, tx| send(s, pane, &question, tx),
-    );
+    let enabled = !changes.unpair_waits;
+    let unpair = action::button(p, &label, Weight::Primary, Size::Form, enabled)
+        .focus_on_press()
+        .key(send_key(pane));
+    let unpair = if enabled {
+        pressable(unpair, move |s, tx| send(s, pane, &question, tx))
+    } else {
+        unpair
+    };
     pairing::strip_sheet(p)
         .key(block_key(pane))
         .role("group")
@@ -342,7 +337,7 @@ pub(super) fn block(
                 .min_w(0.)
                 .gap(S4)
                 .child(pairing::strip_title(title, p))
-                .child(pairing::strip_words(words.to_owned(), p.ink_2))
+                .child(pairing::strip_words(words, p.ink_2))
                 .children(instead),
         )
         .child(col().min_w(0.).gap(S8).children(ticks))
@@ -426,12 +421,15 @@ pub(super) fn device_failure(s: &InWindow, pane: u64, device: &DeviceRow) -> Opt
     let p = &s.palette;
     let id = device.fingerprint.clone();
     let reason = rules::device_failure(&s.data.computers, &id)?;
-    let again = pressable(
-        action::button(p, rules::UNPAIR, Weight::Plain, Size::Compact, true)
-            .label(format!("Unpair {}", device.name))
-            .key(format!("computers-{pane}-unpair-device-{id}")),
-        move |s, tx| send_device(s, pane, &id, tx),
-    );
+    let enabled = !s.data.computers.unpair_under_way();
+    let again = action::button(p, rules::UNPAIR, Weight::Plain, Size::Compact, enabled)
+        .label(format!("Unpair {}", device.name))
+        .key(format!("computers-{pane}-unpair-device-{id}"));
+    let again = if enabled {
+        pressable(again, move |s, tx| send_device(s, pane, &id, tx))
+    } else {
+        again
+    };
     Some(
         col()
             .min_w(0.)

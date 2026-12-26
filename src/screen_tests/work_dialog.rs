@@ -1,14 +1,12 @@
 use std::time::Instant;
 
+use alfonso_chat::list::sample::Sample;
 use alfonso_core::{
     context_parts::Row,
     history::Shown,
     model::Work,
     panes::work_side::SideTab,
-    wire::{
-        session_facts::{RUNNING_EVERY, SessionFacts, SessionUsage},
-        transcript::{Before, Readable, State as ChatState, Transcript},
-    },
+    wire::session_facts::{RUNNING_EVERY, SessionFacts, SessionUsage},
 };
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
@@ -58,6 +56,11 @@ fn hit(rt: &mut Runtime<App>, key: &str) {
     settle(rt, 3);
 }
 
+fn hit_row(rt: &mut Runtime<App>, at: usize) {
+    let key = crate::panes::work::row_key_at(&rt.state, 2, at);
+    hit(rt, &key);
+}
+
 fn drawn_words(rt: &Runtime<App>, expected: &str) {
     let phrases: Vec<_> = rt
         .elements()
@@ -96,7 +99,7 @@ fn chat_addresses_worker_arrivals_to_mason_without_a_creature() {
     let mut rt = window_of((1400., 1000.));
     rt.update(|s, _| scene::addressee(s));
     settle(&mut rt, 4);
-    for row in ["message-carried:0", "message-woken:wake:0"] {
+    for row in ["message-carried:arrival", "message-woken:arrival:0"] {
         addressed_to(&rt, row, "Mason", Some(28.));
     }
 
@@ -107,7 +110,7 @@ fn chat_addresses_worker_arrivals_to_mason_without_a_creature() {
         s.work_side.set_open(true);
     });
     settle(&mut narrow, 4);
-    addressed_to(&narrow, "message-carried:0", "Mason", Some(16.));
+    addressed_to(&narrow, "message-carried:arrival", "Mason", Some(16.));
 
     // Show the very same received words as Alma's own chat instead.
     rt.update(|s, _| {
@@ -138,10 +141,9 @@ fn chat_addresses_worker_arrivals_to_mason_without_a_creature() {
             &agent,
             crate::chat::levels::Level::Everything,
         );
-        s.project_recorded_chat();
     });
     settle(&mut rt, 4);
-    for row in ["message-carried:0", "message-woken:wake:0"] {
+    for row in ["message-carried:arrival", "message-woken:arrival:0"] {
         addressed_to(&rt, row, "Alma", None);
     }
 }
@@ -167,7 +169,11 @@ fn addressed_to(rt: &Runtime<App>, row: &str, recipient: &str, sign_size: Option
     let card = elements
         .iter()
         .find(|e| e.key.as_deref() == Some(row))
-        .unwrap();
+        .unwrap_or_else(|| {
+            let rows = elements.iter().filter(|e| e.path.contains("/rows-"));
+            let rows: Vec<_> = rows.filter_map(|e| e.key.as_deref()).collect();
+            panic!("{row} isn't among {rows:?}")
+        });
     let path = format!("{}/", card.path);
     let shown = |e: &&rune::ElementInfo| {
         e.path.starts_with(&path) && !e.exiting && e.visible[2] > 0. && e.visible[3] > 0.
@@ -247,7 +253,7 @@ fn i_and_t_keep_the_side_and_tab_as_left_in_the_next_dialog() {
             .is_some_and(|k| k.starts_with("step-log-row-"))
     }));
     key(&mut rt, Key::Escape);
-    hit(&mut rt, "work-2-1");
+    hit_row(&mut rt, 1);
     assert_eq!(rt.state.work_side.tab, SideTab::Steps);
     assert!(rect_of(&rt, "work-side-details-body").is_none());
     hit(&mut rt, "work-details");
@@ -264,10 +270,12 @@ fn a_refused_sidekick_keeps_the_work_record_but_not_stale_session_counts() {
     let mut rt = window_of((1280., 820.));
     rt.update(|s, _| {
         let agent = scene::seed(s, false);
-        let mut item = s.model.work[&agent][1].clone();
+        // The row in the list, which the open dialog goes by.
+        let item = &mut s.model.work.get_mut(&agent).unwrap()[1];
         assert_eq!(item.kind, "Sidekick");
         item.model = Some("sample/recorded-model".into());
         item.variant = Some("high".into());
+        let item = item.clone();
         assert!(work::open(s, crate::state::FIRST, &agent, &item));
         s.data.work_facts.apply(
             &first(),
@@ -529,7 +537,7 @@ fn a_closed_side_reads_nothing_and_an_open_side_reads_once_then_only_while_runni
 
     // Leave a successful read whose chat has advanced since the last request.
     let old_read = |s: &mut App| {
-        let revision = s.data.transcripts.of(&first()).unwrap().revision();
+        let revision = s.data.chat_list_revision(&first());
         s.data.work_facts.begin(
             &first(),
             revision.wrapping_add(1),
@@ -556,7 +564,7 @@ fn a_closed_side_reads_nothing_and_an_open_side_reads_once_then_only_while_runni
 #[test]
 fn sidekick_tasks_stand_above_the_transcript_and_pick_their_own_sessions() {
     let mut rt = window((1728., 1080.), false);
-    hit(&mut rt, "work-2-1");
+    hit_row(&mut rt, 1);
     assert!(top_of(&rt, "Reading the plan first.").is_some());
     let [_, row_y, _, row_h] = rect_of(&rt, "work-tasks").expect("task choices");
     let [_, head_y, _, head_h] = rect_of(&rt, dialog::HEAD).unwrap();
@@ -614,7 +622,7 @@ fn released_sidekick_task_shows_a_notice_without_reading_its_session() {
             .here
             .asked()
             .iter()
-            .any(|asked| { asked.method == "session.transcript_page" && asked.names(KEPT) })
+            .any(|asked| { asked.method == "session.chat_watch" && asked.names(KEPT) })
     );
     hit(&mut window.rt, "work-task-0");
     window.until("the released task's notice again", |rt| {
@@ -701,18 +709,14 @@ fn at_1000_by_700_long_names_give_way_to_the_side_and_close_button() {
 }
 
 #[test]
-fn steps_in_sight_ask_for_one_older_page_through_poll_in_the_pane_and_the_dialog() {
+fn steps_in_sight_have_older_ones_read_through_poll_in_the_pane_and_the_dialog() {
     for is_dialog in [false, true] {
         let mut rt = window((1000., 700.), false);
         rt.update(|s, _| {
             let key = first();
-            let mut chat = Transcript::default();
-            chat.state = ChatState::Live;
-            chat.readable = Readable::Ready;
-            chat.older = Some(Before::Ordinal(10));
-            chat.messages = vec![serde_json::from_value(json!({ "messageId":"m10", "ordinal":10, "role":"user", "parts":[{"type":"text", "text":"One visible step."}] })).unwrap()];
-            s.data.transcripts.hold_for_test(key.clone(), chat);
-            s.data.step_pages = Some(Vec::new());
+            let page = json!({"nextBeforeOrdinal": 10, "messages": [{"messageId": "m10", "ordinal": 10,
+                "role": "user", "parts": [{"type": "text", "text": "One visible step."}]}]});
+            s.data.hold_chat_list(&key, &Sample::of_page(&page));
             let agent = s.windows.first().focus.clone();
             if is_dialog {
                 s.work_side.tab = SideTab::Steps;
@@ -723,13 +727,11 @@ fn steps_in_sight_ask_for_one_older_page_through_poll_in_the_pane_and_the_dialog
                 s.show_pane_alone(agent, Component::StepLog);
             }
         });
-        assert!(rt.state.data.step_pages.as_ref().unwrap().is_empty());
         settle(&mut rt, 6);
-        assert_eq!(
-            rt.state.data.step_pages.as_ref().unwrap().as_slice(),
-            [first()],
-            "dialog: {is_dialog}"
-        );
+        rt.update(|s, _| {
+            let said = s.chat_screens.said.clone();
+            assert!(s.data.asks_above(&first(), &said), "dialog: {is_dialog}");
+        });
     }
 }
 
@@ -795,7 +797,7 @@ fn a_press_off_every_control_leaves_the_masons_dialog_open() {
 #[test]
 fn a_press_beside_a_sidekicks_tasks_leaves_its_dialog_open() {
     let mut rt = window((1728., 1080.), false);
-    hit(&mut rt, "work-2-1");
+    hit_row(&mut rt, 1);
     let [x, y, w, h] = rect_of(&rt, "work-tasks").expect("task choices");
     press_off_controls(
         &mut rt,
@@ -835,7 +837,9 @@ fn a_call_over_a_workers_transcript_keeps_it_shown_as_the_workers() {
         message: "a1".into(),
         part: 1,
     };
-    rt.update(|s, tx| assert!(crate::dialog::call::reopen(s, &session, &call, tx)));
+    rt.update(|s, tx| {
+        assert!(crate::dialog::call::reopen_stored(s, &session, &call, tx));
+    });
     settle(&mut rt, 3);
     let Some(dialog::Dialog::Call(opened)) = &*rt.state.windows.first().dialog else {
         panic!("the call opened over the worker's transcript")

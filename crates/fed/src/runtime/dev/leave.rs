@@ -82,6 +82,7 @@ impl Task {
             if let Some(state) = state {
                 shared.publish(state);
                 shared.set_too_old(None);
+                shared.set_proxy_fault(None);
                 admission.stopping = false;
                 admission.withdraw_uncertain = false;
                 admission.stopped_start = false;

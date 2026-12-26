@@ -37,6 +37,7 @@ use alfonso_core::panes::ask_dialog::{
 };
 use alfonso_core::panes::lasting::{OnCard, Switched};
 use alfonso_core::panes::newest::Conversation;
+use alfonso_core::panes::words::LinkOrigin;
 use alfonso_core::wire::asks::{self, PhotoSend};
 use alfonso_core::wire::consent::{AnswerRequests, served_time::Clock};
 use alfonso_core::wire::outbox::Upload;
@@ -45,9 +46,11 @@ use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, el, row};
 
 use super::newest::{self, AtEnd};
 use crate::dialog::one_holder::{AskKey, By, Handed, Held, Landed};
-use crate::dialog::{Dialog, Drawing, Foot, Frame, Ground, Head, SURFACE};
+use crate::dialog::{Dialog, Drawing, Foot, FootAction, Frame, Ground, Head, SURFACE};
 use crate::drafts::DraftsFile;
 use crate::fonts::SERIF;
+use crate::shared_clock::Now;
+use crate::source::ClosedRead;
 use crate::source::reach::WritePlace;
 use crate::state::{App, InWindow, Which};
 use crate::ui::{accent, avatar};
@@ -83,7 +86,12 @@ mod keep;
 pub(crate) mod keep_scenes;
 #[cfg(all(test, tests_in = "ask_dialog"))]
 mod keep_tests;
+mod lasting;
+#[cfg(all(test, tests_in = "ask_dialog"))]
+mod lasting_press_tests;
 pub(crate) mod lasting_scenes;
+#[cfg(all(test, tests_in = "ask_dialog"))]
+mod lasting_sign_tests;
 #[cfg(all(test, tests_in = "ask_dialog"))]
 mod lasting_tests;
 #[cfg(all(test, tests_in = "ask_dialog"))]
@@ -117,6 +125,7 @@ pub(crate) mod fleet_scenes;
 pub(crate) mod paired_fleet_scenes;
 mod question_box;
 mod recovered;
+mod relink;
 mod replaced;
 #[cfg(all(test, tests_in = "ask_dialog"))]
 mod sandbox_always_tests;
@@ -127,6 +136,7 @@ pub(crate) mod scenes;
 #[cfg(all(test, tests_in = "ask_dialog"))]
 mod seen_tests;
 mod send;
+mod sender;
 pub(crate) mod settings_card;
 pub(crate) use settings_card::{first_allow_ended, start_carried};
 pub(crate) mod settings_card_scenes;
@@ -135,9 +145,15 @@ pub(crate) use send::{
     test_paired_allow_drawn, test_paired_allow_review, test_press_paired_allow, test_press_set_up,
     test_set_up_drawn,
 };
+pub(crate) mod form_sight;
+#[cfg(all(test, tests_in = "ask_dialog"))]
+mod form_sight_tests;
 pub(crate) mod send_scenes;
 #[cfg(all(test, tests_in = "ask_dialog"))]
 mod send_stable_tests;
+pub(crate) mod sight;
+#[cfg(all(test, tests_in = "ask_dialog"))]
+mod sight_tests;
 mod sizing;
 mod strip;
 #[cfg(all(test, tests_in = "ask_dialog"))]
@@ -473,6 +489,9 @@ pub struct State {
     /// before them, and how the last such try stands, whether or not a
     /// dialog shows it.
     with_notes: send::with_notes::Chains,
+    /// The answers on their way without notes, and why one wasn't taken,
+    /// for a question that is closed meanwhile and opened again.
+    after_closing: send::after_closing::Answers,
     next_photo_batch: u64,
     /// The first request sent for each approval round and choice.
     approval_requests: AnswerRequests,
@@ -544,6 +563,9 @@ pub struct State {
     /// How a test stands in for Approvals' `consent.preview_open`.
     #[cfg(test)]
     pub(crate) preview_wire: Option<preview::OpenWire>,
+    /// How a test stands in for Approvals' `consent.picked_grants`.
+    #[cfg(test)]
+    pub(crate) picked_wire: Option<Box<dyn FnMut(crate::source::approval_key::lasting::Asked)>>,
     /// A number for each ask and field ([`ANSWER`] or [`ASKED`]), taken
     /// afresh whenever what goes with the field's words changes: a photo
     /// starts being prepared or is removed, a form's pick changes, or a
@@ -600,6 +622,14 @@ pub(crate) struct Kept {
 }
 
 impl State {
+    #[cfg(all(test, tests_in = "source"))]
+    pub(crate) fn set_test_vault_home_read(
+        &mut self,
+        read: impl FnMut(u64) -> Option<crate::source::VaultHomeReply> + 'static,
+    ) {
+        self.vault_home_read = Some(Box::new(read));
+    }
+
     /// Holds the paired fleet filing `key` for an Allow `owner` pressed, as
     /// another window's press would, for a test.
     #[cfg(test)]
@@ -671,6 +701,7 @@ impl State {
     /// editors, uploads or retry state. Its local text and quotes in the
     /// drafts file outlive all three.
     fn release(&mut self, ask: &str) {
+        self.after_closing.forget(ask);
         self.drafts.retain(|(held, _), _| held != ask);
         self.sent_questions.remove(ask);
         self.kept.retain(|(held, _), _| held != ask);
@@ -804,6 +835,12 @@ pub struct Opened {
     )>,
     flow_keys: Option<alfonso_core::panes::ask_dialog::approval::flow_keys::CheckedFlowKeys>,
     approval_revision: Cell<u64>,
+    /// How far the person has come with reading the card in this window.
+    pub(crate) sight: sight::Sight,
+    /// Which questions of its form were in sight.
+    form_sight: form_sight::FormSight,
+    /// The first painted position of this approval at the current window size.
+    approval_top: RefCell<Option<ApprovalTop>>,
     armed_revision: u64,
     sandbox_may_answer: bool,
     /// Whether the box under a command card's "Always allow these programs
@@ -853,6 +890,12 @@ pub struct Opened {
     card_picks: approval::picks::Chosen,
     /// The card's lasting permissions that count on several computers.
     lasting: Switched<OnCard>,
+    /// What its ticks as they stand would sign, once Approvals prepared it.
+    lasting_picked: Option<Vec<alfonso_core::permission_sign::permission::Permission>>,
+    /// What each answer last drawn as one a press can act on would sign, at
+    /// its row's index. A press signs only this, and only while it is still
+    /// so.
+    lasting_drawn: RefCell<Vec<(usize, alfonso_core::permission_sign::answer::Answer)>>,
     explanation_height: Option<f32>,
     /// The natural height of an ordinary card's dry run, as last laid out,
     /// which says whether it is long enough to fold.
@@ -930,24 +973,55 @@ struct Closed {
     read: Read,
 }
 
-/// How far the whole read of a closed ask has come. Its answer lands in
-/// [`crate::source::Data::closed_ask`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How far the whole read of a closed ask has come. The dialog that asked
+/// for it keeps the answer, so another closed ask, open in another window,
+/// has its own.
 enum Read {
     /// Not asked for yet: the app's next poll asks, if there is a link.
     Due,
-    /// Asked for; the answer is on its way or has landed. With it is the
-    /// number of the connection to the ask's computer it was asked over: once
-    /// that is replaced, a read still under way is never answered.
+    /// Asked for; the answer is on its way. With it is the number of the
+    /// connection to the ask's computer it was asked over: once that is
+    /// replaced, a read still under way is never answered.
     Asked(Option<u64>),
     /// There was no link to read it through.
     NoLink,
+    /// What it answered.
+    Landed(Box<ClosedRead>),
 }
 
 const HEADER: &str = "ask-header";
 const BODY_PADDING: f32 = 16.;
 
+struct ApprovalTop {
+    window: [f32; 2],
+    rect: rune::Live<[f32; 4]>,
+}
+
 impl Opened {
+    /// Centre the first painted frame, then keep the top of the sheet as
+    /// answers and notes arrive. The spacer may give way at the bottom edge.
+    pub(crate) fn keep_approval_top(
+        &self,
+        window: [f32; 2],
+        margin: f32,
+        panel: El,
+    ) -> (Option<f32>, El) {
+        let mut held = self.approval_top.borrow_mut();
+        if held.as_ref().is_some_and(|top| top.window != window) {
+            *held = None;
+        }
+        let held = held.get_or_insert_with(|| ApprovalTop {
+            window,
+            rect: rune::Live::new([0.; 4]),
+        });
+        let [_, top, _, high] = held.rect.get();
+        if high > 0. {
+            (Some((top - margin).max(0.)), panel.shrink_by(0.))
+        } else {
+            (None, panel.drawn_rect_into(&held.rect))
+        }
+    }
+
     /// Stands in for what the card's last press came back with, as a write
     /// failure: a window test's way to give a card a line of its own.
     #[cfg(test)]
@@ -1009,6 +1083,9 @@ impl Opened {
             flow_filing: None,
             flow_keys: None,
             approval_revision: Cell::new(0),
+            sight: Default::default(),
+            form_sight: Default::default(),
+            approval_top: RefCell::default(),
             armed_revision: 0,
             sandbox_may_answer: true,
             sandbox_worktrees: false,
@@ -1024,6 +1101,8 @@ impl Opened {
             approval_folds: Default::default(),
             card_picks: Default::default(),
             lasting: Switched::default(),
+            lasting_picked: None,
+            lasting_drawn: RefCell::default(),
             explanation_height: None,
             dry_run_height: None,
             approval_sending: None,
@@ -1085,11 +1164,12 @@ impl Opened {
         photo_slot(field).map(|at| &mut self.photo_waits[at])
     }
 
-    /// What a first press readied, while it still waits for the second at
-    /// `clock` on the window's clock.
-    fn readied(&self, clock: f64) -> Option<Armed> {
+    /// What a first press readied, while it still waits for the second. Its
+    /// time is on the clock all windows share: the dialog takes it along
+    /// when it moves to another window.
+    fn readied(&self, clock: Now) -> Option<Armed> {
         self.current_arm()
-            .filter(|(_, until)| clock < *until)
+            .filter(|(_, until)| clock.seconds() < *until)
             .map(|(what, _)| what)
     }
 
@@ -1279,7 +1359,8 @@ impl Opened {
 
     fn vault_stop<'a>(&'a self, state: &'a State) -> Option<&'a Stopped> {
         if self.drawn_fleet() {
-            return None;
+            let card = self.approval_card.borrow();
+            return Some(state.fleet_attempts.stopped(card.as_ref()?)?.1);
         }
         self.approval_round
             .and_then(|round| state.vault_answers.stopped(&self.id, round))
@@ -1292,6 +1373,31 @@ impl Opened {
                 .approval_round
                 .is_none_or(|round| state.vault_answers.check_ready(&self.id, round, now_ms))
     }
+}
+
+impl State {
+    /// Keeps every vault grant that isn't answered yet in `under_way`, and
+    /// brings back the ones from before the start ([`take_back`]).
+    pub(crate) fn keep_grants_in(
+        &mut self,
+        under_way: alfonso_core::approvals_under_way::UnderWay,
+    ) {
+        self.vault_answers.keep_in(under_way.clone());
+        self.fleet_attempts.keep_in(under_way);
+    }
+}
+
+/// Brings back each vault card's and each fleet card's grant from before the
+/// start whose card is listed again. Returns whether any came back.
+pub(crate) fn take_back(s: &mut App) -> bool {
+    let approvals = &s.data.approvals;
+    let mut back = false;
+    crate::shown::Shown::apply(&mut s.panes.ask_dialog, |state| {
+        back = state.vault_answers.take_back(approvals);
+        back |= state.fleet_attempts.take_back(approvals);
+        back
+    });
+    back
 }
 
 fn keep_reading_position(s: &App, which: impl Which, ask: &str) {
@@ -1447,6 +1553,27 @@ pub(super) fn paired_reader_stale(
     })
 }
 
+/// Whose words the ask's are, for the links and the files in it: the Fonso
+/// that asked, on the computer that listed the ask.
+pub(super) fn origin(s: &App, opened: &Opened) -> LinkOrigin {
+    let listed = s.data.asks.computer_of(&opened.id).flatten();
+    let written = opened.write_at.as_ref().and_then(|at| at.place.computer());
+    LinkOrigin {
+        chat: None,
+        agent: Some(opened.held.borrow().agent.clone()),
+        computer: listed.or(written).map(str::to_owned),
+    }
+}
+
+/// Opens the link `href` of the ask on top of the window `tx` runs in.
+fn open_link(s: &mut App, href: &str, tx: &mut Tx) {
+    let origin = match &*s.windows.get(tx.window_key()).dialog {
+        Some(Dialog::Ask(opened)) => origin(s, opened),
+        _ => LinkOrigin::default(),
+    };
+    super::document::open_link(s, href, origin, None, tx);
+}
+
 fn press_attachment(s: &mut App, at: usize, tx: &mut Tx) {
     let Some(Dialog::Ask(opened)) = &*s.windows.get(tx.window_key()).dialog else {
         return;
@@ -1463,7 +1590,7 @@ fn press_attachment(s: &mut App, at: usize, tx: &mut Tx) {
     drop(held);
     if let Some(href) = destination {
         thread::remember(s, tx);
-        super::document::open_link(s, &href, None, None, tx);
+        open_link(s, &href, tx);
     } else {
         set_reading(s, at, Some(tx));
     }
@@ -1568,6 +1695,7 @@ fn open_landed(s: &mut App, by: By<'_>, id: &str) -> Option<Landed> {
         }
     };
     s.place_dialog(here, dialog);
+    crate::source::approval_key::retry_key_for_review(s, here);
     Some(landed)
 }
 
@@ -1623,8 +1751,10 @@ fn waiting_dialog(s: &mut App, id: &str, key: Option<AskKey>, observe: bool) -> 
             ask = frozen;
             proposal.capture_caption(s);
         }
-        if observe || proposal::guarded(s, key) {
+        if observe {
             proposal.read_only();
+        } else if proposal::guarded(s, key) {
+            proposal.wait_for_kept();
         }
     }
     let mut opened = Opened::new(id, ask.clone(), None, seen);
@@ -1675,6 +1805,7 @@ fn waiting_dialog(s: &mut App, id: &str, key: Option<AskKey>, observe: bool) -> 
     }
     make_fields(&mut s.panes.ask_dialog, &s.drafts, &ask, &mut opened.picks);
     send::with_notes::resume(s, &mut opened);
+    send::after_closing::resume(s, &mut opened);
     if let Some(question) = s.panes.ask_dialog.sent_questions.get(id) {
         opened.show_question(question, &s.chat_files);
         if question.state.trying_on_a_press() {
@@ -1724,16 +1855,15 @@ fn close_replaced_permissions(s: &mut App) -> bool {
 }
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let replaced = close_replaced_permissions(s);
+    let replaced = close_replaced_permissions(s) | land_closed_reads(s);
     if let Some(Dialog::Ask(opened)) = &*s.windows.get(tx.window_key()).dialog
         && let Some((page, card)) = &opened.words_if_unreadable
         && let Some(closed) = &opened.closed
-        && (s
-            .data
-            .closed_ask
-            .as_ref()
-            .is_some_and(|(id, read)| id == &opened.id && !matches!(read, Ok(Some(_))))
-            || (closed.read == Read::NoLink && !s.sample()))
+        && match &closed.read {
+            Read::Landed(read) => !matches!(**read, Ok(Some(_))),
+            Read::NoLink => !s.sample(),
+            Read::Due | Read::Asked(_) => false,
+        }
     {
         let (page, card) = (page.clone(), card.clone());
         s.close_dialog(tx.window_key());
@@ -1749,15 +1879,20 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             |id| s.model.asks.iter().any(|ask| ask.id == id),
         );
     let sent = send::poll(s, tx);
+    // The poll above takes a question its agent changed into the dialog.
+    // Only then does what the dialog shows compare with what is listed.
+    let relinked = relink::poll(s);
     // A reply to a recheck can itself replace the card before this frame draws.
     let refreshed = sent && close_replaced_permissions(s);
     let changed = replaced
         | seen
         | sent
+        | relinked
         | refreshed
         | vault_home::poll(s, tx.window_key())
         | flow_keys::poll(s, tx.window_key())
         | preview::poll(s, s.windows.id_of(tx.window_key()))
+        | sight::poll(s, tx.window_key())
         | closed_draft::mark(s);
     // A refusal can arrive in the send's own frame. Land it before asking
     // the viewport to show a question that may never reach the thread.
@@ -1834,7 +1969,6 @@ pub(crate) fn picture_approval_folds(
             dry_run: source,
             source,
             explanation,
-            preview: false,
             dry_run_all: false,
             exact_settings: Default::default(),
         };
@@ -1892,8 +2026,6 @@ fn closed_dialog(s: &mut App, agent: &str, row: &ClosedAsk) -> Dialog {
         row: row.clone(),
         read: Read::Due,
     };
-    // Each opening reads the ask afresh; an earlier opening's read is old.
-    *s.data.closed_ask = None;
     closed_draft::restore(s, &row.id);
     let mut opened = Opened::new(&row.id, ask, Some(closed), None);
     opened.issuer_key = Some(closed_key(s, agent, &row.id));
@@ -2023,21 +2155,68 @@ pub(crate) fn read_due(s: &App, which: impl Which) -> Option<(String, String)> {
     let closed = opened.closed.as_ref()?;
     let due = match closed.read {
         Read::Due => true,
-        Read::Asked(Some(over)) => {
-            let answered = s
-                .data
-                .closed_ask
-                .as_ref()
-                .is_some_and(|(id, _)| *id == closed.row.id);
-            // Without a connection it waits for the next one.
-            !answered
-                && s.data
-                    .binding_number(&closed.agent)
-                    .is_some_and(|now| now != over)
-        }
-        Read::Asked(None) | Read::NoLink => false,
+        // Without a connection it waits for the next one.
+        Read::Asked(Some(over)) => s
+            .data
+            .binding_number(&closed.agent)
+            .is_some_and(|now| now != over),
+        Read::Asked(None) | Read::NoLink | Read::Landed(_) => false,
     };
     due.then(|| (closed.row.id.clone(), closed.agent.clone()))
+}
+
+/// Hands each whole read of a closed ask that arrived to its dialog.
+fn land_closed_reads(s: &mut App) -> bool {
+    if crate::shown::Shown::peek(&s.data.closed_ask_reads).is_empty() {
+        return false;
+    }
+    let mut landed = false;
+    for (id, read) in std::mem::take(&mut *s.data.closed_ask_reads) {
+        landed |= land_closed(s, &id, read);
+    }
+    landed
+}
+
+/// Gives what the whole read of the closed ask `id` answered to the dialog
+/// that shows it, in whichever window, also under another dialog. Once that
+/// dialog is gone nothing keeps it. Returns whether one took it.
+pub(crate) fn land_closed(s: &mut App, id: &str, read: ClosedRead) -> bool {
+    let shows = |dialog: &Dialog| match dialog {
+        Dialog::Ask(opened) => opened.id == id && opened.closed.is_some(),
+        _ => false,
+    };
+    for window in s.windows.iter_mut() {
+        let dialog = if window.dialog.as_ref().is_some_and(shows) {
+            window.dialog.as_mut()
+        } else if window.covered_dialogs.iter().any(|(under, _)| shows(under)) {
+            window
+                .covered_dialogs
+                .iter_mut()
+                .map(|(under, _)| under)
+                .find(|under| shows(under))
+        } else {
+            continue;
+        };
+        if let Some(Dialog::Ask(opened)) = dialog
+            && let Some(closed) = &mut opened.closed
+        {
+            closed.read = Read::Landed(Box::new(read));
+            return true;
+        }
+    }
+    false
+}
+
+/// What the whole read of the closed ask in the window `which` answered.
+#[cfg(test)]
+pub(crate) fn landed_read(s: &App, which: impl Which) -> Option<&ClosedRead> {
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        return None;
+    };
+    match &opened.closed.as_ref()?.read {
+        Read::Landed(read) => Some(read),
+        _ => None,
+    }
 }
 
 /// Records that the whole read of the closed ask open in the dialog was
@@ -2077,12 +2256,23 @@ fn asks_anew(s: &App, was: &Ask, now: &Ask) -> bool {
             && alfonso_core::fleet_secret_card::naming::only_renamed(was, now))
 }
 
-/// What the dialog says once ask `id` left every list: that the person gave
-/// the access an approval asked for, where its card said so, or that it was
-/// answered or ended.
-fn left_words(s: &App, id: &str) -> &'static str {
-    if s.data.approvals.access_added(id) {
+/// What the dialog says once the ask `opened` left every list: that the
+/// person allowed it here, that they gave the access an approval asked for,
+/// or that a request for settings ended without an answer, where its card
+/// said so; or that it was answered or ended.
+fn left_words(s: &App, opened: &Opened) -> &'static str {
+    let id = opened.id.as_str();
+    let allowed_here = opened
+        .approval_round
+        .is_some_and(|round| s.panes.ask_dialog.fleet_attempts.allowed(id, round));
+    if allowed_here {
+        alfonso_core::wire::consent::ALLOWED_HERE
+    } else if s.data.moved_question_gone(id) {
+        asks::NO_LONGER_OPEN
+    } else if s.data.approvals.access_added(id) {
         alfonso_core::wire::consent::ACCESS_ADDED
+    } else if s.data.approvals.ended_unanswered(id) {
+        alfonso_core::settings_card_approval::ENDED_UNANSWERED
     } else {
         rules::NO_LONGER_WAITING
     }
@@ -2094,13 +2284,11 @@ fn left_words(s: &App, id: &str) -> &'static str {
 fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, bool) {
     if let Some(closed) = &opened.closed {
         let (listed, closing) = asks::listed_closed(&closed.agent, &closed.row);
-        let read = s
-            .data
-            .closed_ask
-            .as_ref()
-            .filter(|(id, _)| *id == closed.row.id)
-            .map(|(_, read)| read);
-        return match (read, closed.read) {
+        let read = match &closed.read {
+            Read::Landed(read) => Some(&**read),
+            _ => None,
+        };
+        return match (read, &closed.read) {
             (Some(Ok(Some((ask, closing)))), _) => {
                 // Prefrontal names the session that asked; the list it was
                 // opened from already placed it on its Alfonso.
@@ -2134,7 +2322,7 @@ fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, boo
                 Some(rules::unread_without_link()),
                 false,
             ),
-            (None, Read::Due) => (listed, Some(closing), None, false),
+            (None, Read::Due | Read::Landed(_)) => (listed, Some(closing), None, false),
         };
     }
     let Some(now) = s.model.asks.iter().find(|ask| ask.id == opened.id) else {
@@ -2142,7 +2330,13 @@ fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, boo
         // it asked stays on screen. A card withdrawn a moment ago says
         // nothing yet: a newer one may take its place.
         let held = opened.held.borrow().clone();
-        let note = (!opened.change.waits()).then(|| left_words(s, &opened.id).into());
+        if s.data.question_move_pending(&opened.id)
+            || opened.exchange.sending
+            || opened.keep.sending
+        {
+            return (held, None, None, false);
+        }
+        let note = (!opened.change.waits()).then(|| left_words(s, opened).into());
         return (held, None, note, true);
     };
     let mut held = opened.held.borrow_mut();
@@ -2183,10 +2377,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     let name = rules::asker_name(&q, agent);
     let exchange = &opened.exchange;
     let over = gone || exchange.over.is_some();
-    let destination_ready = opened
-        .write_at
-        .as_ref()
-        .is_none_or(|shown| s.data.ask_ready(&opened.id, shown));
+    // While the question's computer has no link, the ways to answer stand
+    // where they were, dimmed, and take up again over its next one.
+    let reach = opened.reach(s);
+    let between = opened.between(s);
+    let destination_ready = reach != relink::Reach::Moved;
     let looks_live = destination_ready
         && rules::looks_live(over, closed, exchange.sending, exchange.sending_question);
     let armed = opened.armed.filter(|_| !over).map(|(what, _)| what);
@@ -2203,6 +2398,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     let mut head = Head::new(s, rules::asker_line(&name, closed)).key_title(HEADER);
     head.tile = agent.map(|agent| avatar(s, agent, 32.).key("ask-creature").a11y_hidden());
     head.close_last = true;
+    form_sight::follow(opened);
     let mut foot = key_foot(
         s,
         s.id(),
@@ -2211,6 +2407,13 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         closed || over || !destination_ready,
         looks_live,
     );
+    if form_sight::left(s, s.id()).is_some() {
+        for (_, words) in &mut foot.hints {
+            if *words == rules::SEND_ANSWERS {
+                *words = rules::NEXT_QUESTIONS;
+            }
+        }
+    }
     // A paired computer too old to check the revision shown gets no Dismiss.
     let withheld = rules::offers_dismiss(&q, looks_live)
         .then(|| send::dismiss_withheld(s, opened))
@@ -2238,6 +2441,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     if destination_ready && !over && rules::offers_send_answers(&q, closed) {
         foot.actions.push(parts::send_answers(s, answering, notes));
     }
+    if between {
+        let dim = |action: FootAction| action.bind(|control| control.opacity(0.5));
+        foot.actions = foot.actions.into_iter().map(dim).collect();
+    }
     let option_sending = answering && q.form.is_none();
     if let Some((words, ink)) = exchange
         .over
@@ -2258,7 +2465,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         })
         .or_else(|| {
             exchange.failure.clone().map(|words| {
-                let ink = p.write_failure(&words);
+                let ink = p.write_failure(answer::reason(&words));
                 (words, ink)
             })
         })
@@ -2418,7 +2625,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                         answer_width,
                     )
                 }));
-            answer.push(if looks_live {
+            answer.push(if looks_live && !between {
                 options
             } else {
                 options.opacity(0.5)
@@ -2627,15 +2834,15 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         // the line under its box, in place of what the box is for, until
         // they are ready.
         let wait = alfonso_core::panes::ask_dialog::photos::WAIT_FOR_PHOTOS;
-        let waits = s.panes.ask_dialog.sent_questions.get(&q.id);
-        let waits = waits.is_some_and(|question| question.state.waits_above());
+        let sent = s.panes.ask_dialog.sent_questions.get(&q.id);
+        let above = sent.and_then(|question| question.state.above());
         let (note, ink) = if opened
             .photo_wait(ASKED)
             .shows(photos::preparing(s, &q.id, ASKED))
         {
             (wait, p.write_failure(wait))
-        } else if waits {
-            (rules::unsent::NOT_SENT_ABOVE, p.ink_3)
+        } else if let Some(above) = above {
+            (above, p.ink_3)
         } else {
             (rules::QUESTION_NOTE, p.ink_3)
         };
@@ -2759,8 +2966,13 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                     }
                 }
             });
-        if has_thread || pending.is_some() {
+        let scroller = if has_thread || pending.is_some() {
             opened.thread_end[usize::from(two)].watch(scroller)
+        } else {
+            scroller
+        };
+        if shared_scroll {
+            opened.form_sight.watch(key, scroller)
         } else {
             scroller
         }
@@ -2793,7 +3005,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
             },
         ))
     };
-    let answer_pane = |key: &str, answers, height| {
+    let answer_pane = |key: &'static str, answers, height| {
         let unplaced = opened.opening.clone();
         let answer_column = parts::scrolling(key, answers, Some(height));
         let answer_column = if q.answer_attachments.is_empty() {
@@ -2801,11 +3013,12 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         } else {
             answer_column.scroll_anchor()
         };
-        answer_column.on_scroll_offset(move |at| {
+        let answer_column = answer_column.on_scroll_offset(move |at| {
             if at.source == rune::ScrollSource::Direct {
                 unplaced.set(false);
             }
-        })
+        });
+        opened.form_sight.watch(key, answer_column)
     };
     let body = if two {
         let answer_column = answer_pane("ask-sections", answers, height);
@@ -2830,17 +3043,19 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     } else if let Some(reader) = reader {
         let mut answers = answers;
         answers.push(reader);
+        let sections = "ask-sections";
+        let watched = |column| opened.form_sight.watch(sections, column);
         match parking {
             // The note stays in sight under the scrolling column, as the
             // question box does when no document is open.
             Some(note) => parts::with_composer(
-                parts::scrolling("ask-sections", answers, None),
+                watched(parts::scrolling(sections, answers, None)),
                 note.into(),
                 None,
                 None,
                 height,
             ),
-            None => parts::scrolling("ask-sections", answers, Some(height)),
+            None => watched(parts::scrolling(sections, answers, Some(height))),
         }
     } else if stacked {
         parts::stacked(
@@ -3004,7 +3219,7 @@ fn key_foot(
     let (hints, escape) = rules::foot_keys(rules::FootKeys {
         ask,
         closed,
-        can_answer: send::can_act(s, which),
+        can_answer: send::can_act(s, which) || opened.between(s),
         looks_live,
         armed: opened.armed.map(|(what, _)| what),
         can_go_back: s.can_go(which, false),

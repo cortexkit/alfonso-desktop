@@ -4,6 +4,8 @@ use serde_json::json;
 
 use super::paired_reads::{self, Paired, REMOTE_WORDS, drawn};
 use crate::chat::levels::Level;
+use crate::shown::ShownBy;
+use crate::source::reach::fake::refusal;
 use crate::state::App;
 use crate::views::{self, Component, Node};
 
@@ -49,10 +51,8 @@ fn reads(window: &Paired, key: &Key) -> usize {
         .filter(|asked| {
             asked.names(&key.1)
                 && (asked.method.starts_with("session.transcript_")
-                    || matches!(
-                        asked.method.as_str(),
-                        "session.details" | "session.display_watch"
-                    ))
+                    || asked.method.starts_with("session.chat_")
+                    || asked.method == "session.details")
         })
         .count()
 }
@@ -115,7 +115,6 @@ fn chat_not_readable_notice_replaces_chat_at_every_level_and_leaves_the_other_ch
         |rt| rt.state.data.chat_refused(&key) && drawn(rt, REMOTE_WORDS),
     );
     assert!(reads(&window, &key) > 0);
-    assert!(window.rt.state.data.transcript(&key).is_none());
     let agent = window.agent.clone();
     for level in Level::ALL {
         window
@@ -133,11 +132,12 @@ fn chat_not_readable_notice_replaces_chat_at_every_level_and_leaves_the_other_ch
 fn chat_not_readable_notice_replaces_the_step_log() {
     let mut window = paired_reads::window_with_recorder(|s, agent, here| {
         s.show_pane_alone(agent.to_owned(), Component::StepLog);
-        here.refuse_when("session.transcript_page", json!({"session": agent}), PAGE);
+        here.events("session.chat_watch", Vec::new());
+        here.end_watch("session.chat_watch", Err(refusal(PAGE)));
     });
     let key = ("broca".into(), window.agent.clone());
-    window.until("the step log's refused page", |rt| {
-        rt.state.data.chat_refused(&key)
+    window.until("the step log's refused list", |rt| {
+        rt.state.data.chat_list_is_forbidden(&key)
     });
     assert_notice(&window.rt, "/pane-2/");
     assert!(reads(&window, &key) > 0);
@@ -158,7 +158,6 @@ fn archived_chat_names_the_alfonso_and_stops_reading() {
     let name = &window.rt.state.model.agent(&window.agent).unwrap().name;
     let words = format!("{name} is archived.");
     window.until("the named archive refusal", |rt| drawn(rt, &words));
-    assert!(window.rt.state.data.chat_refused(&key));
     window.idle();
     let before = reads(&window, &key);
     assert!(before > 0);
@@ -177,6 +176,8 @@ fn chat_not_readable_notice_replaces_the_workers_transcript() {
     let key = ("broca".into(), crate::dialog::work::scene::FIRST.into());
     let mut window = paired_reads::window_with_recorder(|s, _, here| {
         crate::dialog::work::scene::show(s, "details");
+        // The scene holds the chat, which is read from the start here.
+        ShownBy::quiet(&mut s.data.chat_lists).forget_all();
         here.refuse_when("session.transcript_page", json!({"session": key.1}), PAGE);
     });
     window.until("the worker's refused page", |rt| {
@@ -184,7 +185,6 @@ fn chat_not_readable_notice_replaces_the_workers_transcript() {
     });
     assert_notice(&window.rt, "work-dialog-body");
     assert!(!drawn(&window.rt, "Reading the plan first."));
-    assert!(window.rt.state.data.transcript(&key).is_none());
     assert!(reads(&window, &key) > 0);
     ten_minutes_later(&mut window, &key, "work-dialog-body");
     assert!(drawn(
@@ -255,4 +255,127 @@ fn chat_not_readable_keeps_local_outbox_status_and_delete() {
             .state,
         SendState::Taken
     );
+}
+
+const ARCHIVED: &[u8] =
+    include_bytes!("../../fixtures/phone-reader-archived-v1/01-page-archived.json");
+const CHAT: &[u8] =
+    include_bytes!("../../fixtures/phone-reader-broca-renumber-v1/02-after-newest-page.json");
+
+/// The focused Fonso's chat on screen, refused with `refusal`, once it says
+/// `words`. From now on it could be read.
+fn refused(refusal: &'static [u8], words: impl Fn(&str) -> String) -> (Paired, Key, String) {
+    let mut window = paired_reads::window_with_recorder(|s, agent, here| {
+        s.show_pane_alone(agent.to_owned(), Component::Chat);
+        s.chats.remove(agent);
+        here.refuse_when(
+            "session.transcript_page",
+            json!({"session": agent}),
+            refusal,
+        );
+    });
+    let key: Key = ("broca".into(), window.agent.clone());
+    let words = words(&window.rt.state.model.agent(&window.agent).unwrap().name);
+    window.until("the refusal", |rt| drawn(rt, &words));
+    let pattern = json!({"session": window.agent});
+    window
+        .here
+        .replace_reply_when("session.transcript_page", pattern, CHAT);
+    window.idle();
+    assert!(drawn(&window.rt, &words), "nobody asks by themselves");
+    (window, key, words)
+}
+
+fn is_back(window: &mut Paired, words: &str) {
+    window.until("the chat", |rt| {
+        drawn(rt, REMOTE_WORDS) && !drawn(rt, words)
+    });
+    let agent = window.agent.clone();
+    assert!(
+        !window.rt.state.data.chat_refused(&("broca".into(), agent)),
+        "what is read beside the list goes by the refusal still"
+    );
+}
+
+/// Where the Fonso lives, as the fleet says it.
+fn lives(window: &mut Paired, archive: Option<&str>) {
+    let agent = window.agent.clone();
+    let mut place = crate::source::reach::tests::elsewhere(&agent, "", "");
+    (place.holder_name, place.holder_box) = (None, None);
+    place.status = archive.map_or("held_here", |_| "archived").into();
+    place.archive_id = archive.map(str::to_owned);
+    assert_eq!(place.is_archived(), archive.is_some());
+    window.rt.update(|s, _| {
+        s.data.places.by_agent.insert(agent, place);
+    });
+    window.idle();
+}
+
+/// The restore was made in this app, which follows it to its end.
+#[test]
+fn an_archived_chat_on_screen_is_read_again_once_its_restore_has_ended() {
+    use crate::source::archive_fleet::{Restore, RestoreStart, Track, frame};
+    use alfonso_core::wire::archive::{Listing, Stage, Status, body};
+
+    let (mut window, key, words) = refused(ARCHIVED, |name| format!("{name} is archived."));
+    // A read beside the list has been refused, too.
+    let file = "11112222333344445555666677778888";
+    let agent = window.agent.clone();
+    window.rt.update(|s, _| {
+        s.data.refuse_chat_read(
+            &key,
+            alfonso_core::wire::transcript::NotReadable {
+                op: "session.details",
+                message: "this chat's agent is archived".into(),
+                archive: Some(file.into()),
+            },
+        );
+        let list = include_str!("../../fixtures/engram-archive-v1/list-account-archives.json");
+        let list: serde_json::Value = serde_json::from_str(list).unwrap();
+        let mut list: Listing = body(list["reply"].to_string().as_bytes()).unwrap();
+        let mut restore = Restore::new(list.archives.remove(0), None);
+        restore.start = RestoreStart::Tracking(Box::new(Track::new("cut".into(), agent.clone())));
+        s.data.archive_fleet.restores.insert(file.into(), restore);
+        let state = Stage::Done;
+        let done = Status {
+            cut_id: "cut".into(),
+            agent_id: agent.clone(),
+            state,
+        };
+        frame(&mut s.data, file, done);
+    });
+    is_back(&mut window, &words);
+}
+
+/// The restore was made on another device, and this one hears of it only by where
+/// the Fonso lives.
+#[test]
+fn an_archived_chat_on_screen_is_read_again_once_its_fonso_lives_somewhere() {
+    let (mut window, _, words) = refused(ARCHIVED, |name| format!("{name} is archived."));
+    lives(&mut window, Some("11112222333344445555666677778888"));
+    assert!(drawn(&window.rt, &words), "it is archived still");
+    lives(&mut window, None);
+    is_back(&mut window, &words);
+}
+
+/// Another Chat Views can answer behind a new link, as after an update.
+#[test]
+fn a_refused_chat_on_screen_is_asked_for_over_a_new_connection() {
+    use subc_client_rs::ConnectionState;
+
+    let (mut window, _, words) = refused(PAGE, |_| WORDS.into());
+    let says = |window: &mut Paired, states: Vec<ConnectionState>| {
+        window.rt.update(|s, _| {
+            for state in states {
+                crate::source::connection::connection_changed(&mut s.data, state);
+            }
+        });
+    };
+    // The number of the connection that the chat was refused over.
+    says(&mut window, vec![ConnectionState::Restored { epoch: 1 }]);
+    window.idle();
+    assert!(drawn(&window.rt, &words), "it is the same connection");
+    let again = ConnectionState::Restored { epoch: 2 };
+    says(&mut window, vec![ConnectionState::Dropped, again]);
+    is_back(&mut window, &words);
 }

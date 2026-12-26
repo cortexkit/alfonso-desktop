@@ -253,6 +253,7 @@ fn notification_accepts_only_a_post_from_this_run() {
     let click = |run: &str, key| Click {
         key,
         run: run.into(),
+        token: None,
     };
     assert_eq!(policy.clicked(click("prior-run", item.key())), None);
     assert_eq!(
@@ -603,7 +604,7 @@ fn a_notification_click_opens_in_the_window_used_last() {
     // The person last used B; A's frame hears the click.
     rt.update(move |s, _| {
         s.window_place.focused(number);
-        open::clicked(s, opens);
+        open::clicked(s, opens.into());
     });
     crate::screen_tests::settle(&mut rt, 2);
     assert!(

@@ -29,6 +29,17 @@ pub enum RefusalCode {
     RequestKeyReused,
     InvalidParams,
     SessionDeliveryUnsupported,
+    /// The computer has no such session.
+    SessionUnknown,
+    /// It couldn't read or write its sessions, so what the request did isn't
+    /// known.
+    SessionStoreUnavailable,
+    /// The computer goes on with a delete by itself, also after a restart, as
+    /// soon as the program that runs the chat answers. Its watch says when the
+    /// session is gone.
+    SessionDeleteWaiting,
+    /// The service lets only a trusted copy of the app ask for this.
+    OperatorCarrierRequired,
     Other(String),
 }
 
@@ -49,6 +60,10 @@ impl From<&str> for RefusalCode {
             "request_key_reused" => Self::RequestKeyReused,
             "invalid_params" => Self::InvalidParams,
             "session_delivery_unsupported" => Self::SessionDeliveryUnsupported,
+            "session_unknown" => Self::SessionUnknown,
+            "session_store_unavailable" => Self::SessionStoreUnavailable,
+            "session_delete_waiting" => Self::SessionDeleteWaiting,
+            "operator_carrier_required" => Self::OperatorCarrierRequired,
             other => Self::Other(other.to_owned()),
         }
     }

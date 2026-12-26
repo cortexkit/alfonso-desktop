@@ -315,7 +315,7 @@ fn project_folders_failures_and_the_foot_have_their_words() {
     assert_eq!(
         foot(&clone, "Workshop", true),
         (
-            "Confirm here to clone the repository on Workshop.".into(),
+            "Verify it\u{2019}s you here to clone the repository on Workshop.".into(),
             "Add project\u{2026}"
         )
     );

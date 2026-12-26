@@ -320,6 +320,7 @@ impl Shared {
             device_name: "Test computer".into(),
             features: features.into_iter().map(str::to_owned).collect(),
             connection_attempt_id: None,
+            quantum_safe_link: true,
         };
         (params, options)
     }

@@ -6,15 +6,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use alfonso_chat::chat_levels::{Kind, KindView, Level, Stretches};
+use alfonso_chat::list::sample::Sample;
 use alfonso_chat::rows::call_facts::HeldFacts;
 use alfonso_chat::rows::items::{Entry, Item};
-use alfonso_chat::rows::live::recorded_items;
+use alfonso_chat::rows::steps::Thing;
 use alfonso_chat::rows::{What, rows_with};
 
-use crate::clock::Zone;
 use crate::panes::call_dialog::cache::Cache;
 use crate::wire::tool_display::{self, PinView, Read, ViewAnswer};
-use crate::wire::transcript::page;
 
 fn key(entry: &Entry) -> String {
     let Entry::Call(call) = entry else {
@@ -53,16 +52,13 @@ fn calls() -> (Vec<Entry>, HeldFacts) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/phone-reader-aft-read-side-v2");
     let read = |file: &str| std::fs::read(path.join(file)).unwrap();
-    let messages = page(&read("01-page.json")).unwrap();
-    assert!(messages.unreadable.is_empty());
-    let (items, _) = recorded_items(&messages.messages, "Alma", 0, Zone::Utc);
-    let entries: Vec<_> = items
-        .into_iter()
-        .flat_map(|item| match item {
-            Item::Work { entries, .. } => entries,
-            _ => vec![],
+    let page = serde_json::from_slice(&read("01-page.json")).unwrap();
+    let things = Sample::of_page(&page).things().into_iter();
+    let entries: Vec<_> = things
+        .filter_map(|thing| match thing {
+            Thing::Entry(entry) if matches!(*entry, Entry::Call(_)) => Some((*entry).clone()),
+            _ => None,
         })
-        .filter(|e| matches!(e, Entry::Call(_)))
         .collect();
     assert_eq!(entries.len(), 32);
     let views = tool_display::views(&read("02-views.json")).unwrap();

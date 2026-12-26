@@ -32,6 +32,7 @@ fn access(package: &str, state: State) -> Access {
     Access {
         package: package.into(),
         state,
+        shared: false,
     }
 }
 
@@ -333,4 +334,61 @@ fn a_local_servers_grant_is_sent_and_answered_as_recorded() {
         switched(Op::PluginAccessGrant, &serde_json::to_vec(&other).unwrap()),
         Err(Refusal::Other)
     );
+}
+
+/// Service Connections' recorded answers to a signed permission: taken,
+/// outdated, and not yet, in a body as recorded and in an error frame.
+#[test]
+fn a_signed_permission_is_sent_and_answered_as_recorded() {
+    use crate::permission_sign::samples::plugins::recorded;
+    for (case, expected) in [
+        ("grant", Ok(State::Granted)),
+        ("changed", Err(Refusal::GrantChanged)),
+        ("signer-unknown", Err(Refusal::NotYet)),
+    ] {
+        let exchange = recorded(case);
+        let params = &exchange["request"]["params"];
+        let of = |member: &str| params[member].as_str().unwrap();
+        let request = grant_signed(of("agent_id"), of("package"), of("container_b64url"));
+        let sent: Value = serde_json::from_slice(&request.body()).unwrap();
+        assert_eq!(sent, exchange["request"], "{case}");
+        let reply = serde_json::to_vec(&exchange["reply"]).unwrap();
+        assert_eq!(signed_reply(Ok(reply)), expected, "{case}");
+        // The grant this computer's check decides knows none of it.
+        let error = &exchange["reply"]["error"];
+        if error.is_object() {
+            let frame = json!({
+                "code": error["code"], "message": error["message"],
+                "detail": {"retryable": error["retryable"]},
+            });
+            let frame = CallError::Module(serde_json::from_value(frame).unwrap());
+            assert_eq!(signed_reply(Err(frame)), expected, "{case}");
+        }
+    }
+    for code in ["resync_pending", "state_full"] {
+        let reply = json!({"error": {"code": code, "message": "later", "retryable": true}});
+        assert_eq!(
+            signed_reply(Ok(reply.to_string().into_bytes())),
+            Err(Refusal::NotYet)
+        );
+    }
+    // One that can't go away by itself reads as it always did.
+    let reply = json!({"error": {"code": "plugin_not_installed", "message": "gone"}});
+    assert_eq!(
+        signed_reply(Ok(reply.to_string().into_bytes())),
+        Err(Refusal::NotInstalled)
+    );
+    let lost = CallError::OutcomeUnknown("lost".into());
+    assert!(matches!(signed_reply(Err(lost)), Err(Refusal::Unknown(_))));
+}
+
+#[test]
+fn the_list_says_which_access_is_shared() {
+    let exchange = crate::permission_sign::samples::plugins::recorded("list");
+    let rows = listed(&serde_json::to_vec(&exchange["reply"]).unwrap()).unwrap();
+    let shared = Access {
+        shared: true,
+        ..access("@example/plugin-notes", State::Granted)
+    };
+    assert_eq!(rows, [shared]);
 }

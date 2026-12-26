@@ -37,6 +37,6 @@ fn a_saved_grants_reader_of_another_version_is_named_here() {
         sent(&calls, Op::AbilityAccessChoices),
         [json!({"ability": CALENDAR, "agent_id": id})]
     );
-    assert!(!text(&rt, "Reads: Work \u{b7} 1"));
+    assert!(!text(&rt, "Work \u{b7} 1"));
     assert!(note(&rt).is_none(), "nothing to save");
 }

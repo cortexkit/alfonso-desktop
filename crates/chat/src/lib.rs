@@ -1,7 +1,6 @@
-//! The rules of a Fonso's chat, with no connection, no files and no UI: what a
-//! reply of the chat's reader means, what to ask it and when to ask again, how
-//! live words become stored messages, which older messages are let go again,
-//! how fast words appear, and which rows the chat's list has ([`rows`]).
+//! The rules of a chat, with no connection, no files and no UI: how its one list
+//! is followed, read further up and let go again ([`list`]), how fast words appear
+//! in it, and which rows it has ([`rows`]).
 //!
 //! `alfonso-wire` sends the requests and holds the watches over the daemon
 //! connection, and passes these modules on under its own paths. An app draws
@@ -38,11 +37,12 @@ macro_rules! fixture_bytes {
 pub mod log;
 pub mod activity;
 pub mod ask_calls;
+pub mod call_record;
 pub mod chat_levels;
 pub mod clock;
 pub mod context;
 pub mod files;
-pub mod follow;
+pub mod list;
 pub mod map_states;
 pub mod media;
 pub mod model_names;
@@ -50,19 +50,25 @@ pub mod module_names;
 pub mod money;
 pub mod notices;
 pub mod opens;
-pub mod partial_json;
+pub mod paths;
+pub mod phrases;
 pub mod quick_chat;
+pub mod refusal;
+pub mod refusals;
 pub mod reply_text;
 pub mod resumed;
-pub mod reveal;
 pub mod rows;
 pub mod sign;
+pub mod sizes;
 pub mod spend_pause;
+pub mod spoken;
 pub mod summed;
 pub mod tool_display;
 pub mod tool_label;
 pub mod transcript;
+pub mod typed_number;
 pub mod wake;
+pub mod watches;
 pub mod words;
 
 /// A management surface's success body, `{"result": <reply>}`. Published test

@@ -265,7 +265,7 @@ fn check_failures_distinguish_missing_operation_denial_and_malformed_replies() {
                 "unknown_operation",
                 "unknown_op",
                 "method_not_found",
-                "not_implemented",
+                "unsupported_method",
             ][..],
             CheckReply::NotOffered,
         ),

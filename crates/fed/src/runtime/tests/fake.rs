@@ -35,6 +35,8 @@ pub(super) type Control = WebSocketStream<BufReader<TcpStream>>;
 
 pub(super) struct Request {
     pub(super) body: Value,
+    /// It asks for the certificate of the account's signing key.
+    pub(super) asks_for_certificate: bool,
     method: String,
     path: String,
     reply: oneshot::Sender<Reply>,
@@ -142,6 +144,7 @@ async fn handle(
     let path = start.next().unwrap().to_owned();
     let mut length = 0;
     let (mut websocket_key, mut websocket_protocol) = (None, None);
+    let mut asks_for_certificate = false;
     loop {
         line.clear();
         assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
@@ -151,6 +154,10 @@ async fn handle(
         let (name, value) = line.split_once(':').unwrap();
         if name.eq_ignore_ascii_case("content-length") {
             length = value.trim().parse().unwrap();
+        }
+        if name.eq_ignore_ascii_case("ck-account-key") {
+            assert_eq!(value.trim(), "1");
+            asks_for_certificate = true;
         }
         if name.eq_ignore_ascii_case("sec-websocket-key") {
             websocket_key = Some(derive_accept_key(value.trim().as_bytes()));
@@ -188,6 +195,7 @@ async fn handle(
             method,
             path,
             body,
+            asks_for_certificate,
             reply,
         })
         .is_err()

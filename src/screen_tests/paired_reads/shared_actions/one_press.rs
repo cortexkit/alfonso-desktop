@@ -16,7 +16,7 @@ use crate::dialog::Dialog;
 use crate::source::approval_key::presence_ui::{self, Phase};
 
 /// A summary and its digest, as Connected Devices' sample request carries
-/// them (`desktop-approver-v2.1`, `presence_watch.opened`).
+/// them (`desktop-approver-v2.6`, `presence_watch.opened`).
 const SUMMARY: &str = "Confirm this action \u{2713}";
 const SUMMARY_SHA256: &str =
     "sha256:91b87a27a43ca72a9fe473883bbc5360c15918fde268a1eb8b4e7cde3bfb2ddf";

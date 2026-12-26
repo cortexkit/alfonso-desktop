@@ -1,5 +1,5 @@
 //! How the folder picker looks: the shared folder browser's crumbs, list
-//! and open folder path, under the picker's own head; what to do on the
+//! and open folder path; what to do on the
 //! holder's first page and why an Add was refused under them; and Cancel
 //! and Add in the foot. Every size is named here or comes from the scale.
 
@@ -12,42 +12,33 @@ use rune::{El, col, el, row};
 
 use super::super::Opened;
 use super::super::draw::{button, wrap};
+use super::super::window::Content;
 use super::{
     ADD, AGAIN, CANCEL, InDetails, add, add_control, can_retry, close, registry, retry, seen_of,
     standing,
 };
 use crate::dialog::folder_browser::{self as shared, DETAIL_SIZE, HINTS, NAME_SIZE, Status};
-use crate::dialog::{Foot, Frame, Ground, Head, Weight};
-use crate::icons;
+use crate::dialog::{Foot, Weight};
 use crate::state::{App, InWindow};
-use crate::ui::icon;
 use crate::ui::scale::{S12, S16};
 
 /// How far the picker's content stands in from the dialog's sides, as the
 /// details' rows do.
 const INSET: f32 = 20.;
-/// The side of the computer in the head.
-const TILE_ICON: f32 = 23.;
 
 /// The picker as a page of the details.
-pub(in crate::dialog::details) fn frame(
+pub(in crate::dialog::details) fn content(
     s: &InWindow,
     opened: &Opened,
     picker: &Picker,
     agent: &Agent,
-) -> Frame {
-    let p = &s.palette;
+) -> Content {
     let computer = picker.origin.computer.as_str();
     let project = registry(opened)
         .and_then(|registry| registry.project(&picker.origin.project))
         .map(|project| project.name.as_str())
         .filter(|name| !name.is_empty())
         .unwrap_or(agent.project.as_str());
-    let title = rules::title(computer);
-    let mut head = Head::new(s, title.clone());
-    head.tile = Some(icon(&icons::MONITOR, TILE_ICON, p.ink_2).a11y_hidden());
-    head.subtitle = Some(rules::subtitle(&agent.name, project));
-    head.close_last = true;
     let mut foot = Foot::new(HINTS);
     foot.escape_action(details_rules::CANCEL);
     foot.actions.push(button(
@@ -112,13 +103,9 @@ pub(in crate::dialog::details) fn frame(
         ))
         .child(rule(s))
         .children(under(s, opened, picker, &status, project, &again));
-    Frame {
-        width: details_rules::WIDTH,
-        label: title,
-        ground: Ground::Flat(p.sheet),
-        focus_surface: true,
-        scroll: true,
-        head,
+    Content {
+        title: rules::title(computer),
+        subtitle: None,
         body,
         foot,
     }

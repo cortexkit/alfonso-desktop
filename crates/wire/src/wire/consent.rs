@@ -25,12 +25,11 @@
 //! by opening the text (see [`transient_preview`]).
 //!
 //! This app's connection, which the daemon marks as coming from the
-//! person's own desktop app, also sees secret-use cards, flow installs that
-//! carry secrets and bot-binding cards, because the list and the watch
-//! declare their features. Their answers declare only the card's feature
-//! (see [`vault_answer_params`]); Allow goes to the vault first
-//! (`super::vault_answer`). Broker-action and config-plan cards stay on the
-//! phone. The contract is Approvals'
+//! person's own desktop app, also sees secret-use cards and flow installs that
+//! carry secrets, because the list and the watch declare their features. Their
+//! answers declare only the card's feature (see [`vault_answer_params`]); Allow
+//! goes to the vault first (`super::vault_answer`). Config-plan cards stay on
+//! the phone. The contract is Approvals'
 //! [consent-phone-v1.md](https://github.com/cortexkit/cingulate) and
 //! `consent-phone-v2.md`, pinned by its `consent-phone-v1`,
 //! `consent-watch-pending-v1`, `cerebellum-agent-permission-v1`,
@@ -48,6 +47,7 @@ pub use subc_client_rs::{CallError, SubcConsumer, SubscribeOptions};
 
 use crate::fleet_secret_card::paired;
 use crate::grant_review::{CarrierEvidence, GrantReview};
+use crate::permission_sign::answer::{self, OnCard, Unreadable};
 
 use super::{
     Op, call_options,
@@ -79,9 +79,35 @@ use served_time::Reading;
 /// The features every call declares: this app shows danger options apart.
 pub const FEATURES: [&str; 1] = ["option-group"];
 
+/// Every card kind Approvals 0.85.0 accepts when a module files a consent
+/// request, plus the two permission asks it files through its access requests,
+/// all of which Approvals serves to apps over `consent`. A card of any other
+/// kind — such as one an older Approvals filed for a kind retired since — is
+/// shown with its own words, but only its Decline can be given from here.
+pub const CARD_KINDS: [&str; 12] = [
+    "consent",
+    "flow_install",
+    "flow_decision",
+    "package",
+    "secret_use",
+    "sandbox_escape",
+    "vault_access",
+    "vault_recovery_passkey",
+    "config_plan",
+    "grant",
+    "tool_permission",
+    "macos_permission",
+];
+
+/// Every option effect Approvals 0.85.0 serves on a card: `grant` allows,
+/// `decline` refuses, and `choose` picks one of several answers on cards
+/// offering several choices. An option with any other effect leaves its card
+/// to Decline alone.
+const OPTION_EFFECTS: [&str; 3] = ["grant", "decline", "choose"];
+
 /// The feature Cingulate needs before it offers a choice that asks for the
 /// person's check by itself ([`Choice::check`]), or takes one as an answer.
-const OPTION_CHECK_FEATURE: &str = "option-presence";
+pub(crate) const OPTION_CHECK_FEATURE: &str = "option-presence";
 
 /// The features a fleet card's answer declares, Allow and Decline alike,
 /// on either route: the secret-use card's own and the envelope's.
@@ -191,10 +217,9 @@ pub const ON_YOUR_PHONE: &str = "Answer this on your phone.";
 /// for a secret whose permissions count on all computers are last, and a read
 /// declares them only while this app answers such cards, so a read takes its
 /// features from [`list_features`].
-pub(crate) const LIST_FEATURES: [&str; 21] = [
+pub(crate) const LIST_FEATURES: [&str; 20] = [
     "option-group",
     "secret-use-approval",
-    "manifest-binding-approval",
     sandbox_escape::FEATURE,
     super::vault_cards::ACCESS_FEATURE,
     sandbox_escape::ALWAYS_FEATURE,
@@ -229,6 +254,17 @@ pub fn list_features() -> &'static [&'static str] {
     }
 }
 
+/// What a read of cards declares beside [`list_features`] while this app
+/// offers to sign the permissions an ordinary card can carry: then such a
+/// card comes with them ([`crate::permission_sign::answer`]).
+fn signing_features() -> &'static [&'static str] {
+    if crate::permission_sign::offered() {
+        &[crate::permission_sign::answer::FEATURE]
+    } else {
+        &[]
+    }
+}
+
 /// [`list_features`] for one list: with `settings`, settings cards are asked
 /// for too. Only this computer's own list ever asks, and only while its
 /// Approvals takes an approval signed here, since a settings card on any
@@ -237,16 +273,22 @@ fn features_on(settings: bool) -> Vec<&'static str> {
     let settings = settings.then(crate::settings_card_approval::features);
     list_features()
         .iter()
+        .chain(signing_features())
         .chain(settings.into_iter().flatten())
         .copied()
         .collect()
+}
+
+/// What a read of this computer's list, without its settings cards, declares.
+#[cfg(any(test, feature = "test-support"))]
+pub fn asked_features_for_tests() -> Vec<&'static str> {
+    features_on(false)
 }
 
 /// The features an answer to a vault card must declare, allow and decline
 /// alike: Cingulate refuses either without them.
 fn vault_features(card: &Card) -> Option<&'static [&'static str]> {
     card.vault.as_ref().map(|_| match card.kind.as_str() {
-        "manifest_binding" => &["manifest-binding-approval"][..],
         crate::vault_access_view::KIND => &[super::vault_cards::ACCESS_FEATURE],
         _ => card.flow_features.unwrap_or(&["secret-use-approval"]),
     })
@@ -397,6 +439,10 @@ pub struct Card {
     /// A permission card that offers a choice of records, as it was served.
     /// The card then reads as a fleet secret-use card in every other member.
     choices: Option<Arc<GrantFrame>>,
+    /// The permissions its answers and ticks would have the person sign. None
+    /// on a card without any, and while this app doesn't offer to sign them.
+    /// A card on which they can't be read can only be declined.
+    pub lasting: Option<Result<Arc<OnCard>, Unreadable>>,
 }
 
 /// A media request identifies the requesting agent even when it exceeds no spending limit.
@@ -492,18 +538,33 @@ impl Card {
                 && option.id == crate::settings_card_approval::APPROVE)
     }
 
-    /// Whether this app understands all the inputs needed by a grant. This
-    /// does not mean text has been entered; the answer builder checks that.
+    /// Whether `card`'s kind and every option's effect are ones Approvals
+    /// files and this app knows. A card outside that (an older card of a kind
+    /// retired since, or an option effect added after this app) is shown with
+    /// its own words but can only be declined here.
+    pub fn known_kind_and_effects(&self) -> bool {
+        CARD_KINDS.contains(&self.kind.as_str())
+            && self
+                .options
+                .iter()
+                .all(|option| OPTION_EFFECTS.contains(&option.effect.as_str()))
+    }
+
+    /// Whether `card` is of a kind and has only option effects this app knows,
+    /// and this app understands all the inputs needed by a grant. This does
+    /// not mean text has been entered; the answer builder checks that.
     pub fn can_grant(&self) -> bool {
         // A bot permission needs its own review of the record and a signed
         // answer. A generic choice cannot express that approval, and a
         // fleet card's Allow has its own checked route.
         !self.is_grant()
+            && self.known_kind_and_effects()
             && self.fleet.is_none()
             && !self.unreadable_spend()
             && !matches!(self.vault, Some(Err(_)))
             && !matches!(self.transient_preview, Some(Err(_)))
             && !matches!(self.picks, Some(Err(_)))
+            && !matches!(self.lasting, Some(Err(_)))
             && self
                 .sandbox_escape
                 .as_ref()
@@ -779,10 +840,12 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
         .and_then(Value::as_array)
         .ok_or(format!("card {id}: no options"))?;
     let transient_preview = transient_preview::marker(value, raw_options);
-    let special_decline_only = kind != "consent" && matches!(transient_preview, Some(Err(_)));
+    let lasting = crate::permission_sign::answer::read(value);
+    let special_decline_only =
+        kind != "consent" && (matches!(transient_preview, Some(Err(_))) || lasting.is_some());
     // An answer only names the id, not its effect. Find collisions in the raw
     // options so a row without a label cannot leave an ambiguous id usable.
-    let ambiguous_ids = if transient_preview.is_some() {
+    let ambiguous_ids = if transient_preview.is_some() || lasting.is_some() {
         let mut seen = BTreeSet::new();
         raw_options
             .iter()
@@ -951,6 +1014,7 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
         flow_key_review: None,
         automation: None,
         choices: None,
+        lasting,
         flow_features: (kind == "flow_install")
             .then(|| flow_install_features(value))
             .flatten(),
@@ -1259,6 +1323,7 @@ impl GrantIdentity {
             automation: None,
             flow_features: None,
             choices: None,
+            lasting: None,
             plan: None,
         }
     }
@@ -1601,6 +1666,9 @@ pub struct Approvals {
     /// The cards that left their list because the person gave the access they
     /// asked for, so a dialog still open on one can say so.
     access_added: BTreeSet<String>,
+    /// The settings cards without an end that left their list although nobody
+    /// answered them, so a dialog still open on one can say what comes next.
+    ended_unanswered: BTreeSet<String>,
     /// The cards last held that their requester withdrew.
     withdrawn: replaced::Withdrawn,
 }
@@ -1741,6 +1809,12 @@ impl Approvals {
     /// asked for.
     pub fn access_added(&self, id: &str) -> bool {
         self.access_added.contains(id)
+    }
+
+    /// Whether card `id` is a settings card that ended without an answer
+    /// while its changes go on waiting.
+    pub fn ended_unanswered(&self, id: &str) -> bool {
+        self.ended_unanswered.contains(id)
     }
 
     /// Whether the computer that filed card `id` takes one signature for all
@@ -1898,6 +1972,7 @@ impl Approvals {
                     return false;
                 }
                 self.access_added.remove(&card.id);
+                self.ended_unanswered.remove(&card.id);
                 self.cards.insert(card.id.clone(), *card);
                 true
             }
@@ -1909,6 +1984,8 @@ impl Approvals {
                     self.forget_display(&card.id);
                     if card.access_added {
                         self.access_added.insert(card.id);
+                    } else if ended_unanswered(&card) {
+                        self.ended_unanswered.insert(card.id);
                     } else if card.state == "withdrawn" {
                         self.withdrawn.add(card.id, computer);
                     }
@@ -2179,20 +2256,32 @@ async fn watch_inner(
         .map_or_else(|| "approvals".to_owned(), |at| format!("approvals on {at}"));
     log_line!("{label}: asking for {}", features_on(settings).join(", "));
     let mut cursor: Option<Value> = None;
-    // The fleet cards the watch last showed pending. Losing the watch while
-    // any is listed takes their standing ([`Approvals::apply_watch_delivery_at`]),
-    // and a cursor replay would never serve them again unless they changed:
-    // only a fresh subscription's first full read can.
+    // The fleet and permission cards the watch last showed pending. Losing the
+    // watch takes what proves them ([`Approvals::apply_watch_delivery_at`]),
+    // and without that they can't be answered. A cursor replay would never
+    // serve them again unless they changed: only a fresh subscription's first
+    // full read can. A failure told of the list itself takes the proof of
+    // every permission card still to come, too, so the cursor goes with it
+    // whatever is pending.
     let mut marked = BTreeSet::new();
     let mut backoff = Duration::from_secs(1);
     // A watch reopened from a cursor sends nothing until a card changes, so
     // without this the log would show the failure and never the recovery.
     let mut failing = false;
+    // The connection the last watch was opened over.
+    let mut opened_over = None;
     loop {
         let epoch = match &conn {
             Conn::Here(consumer) => Some(consumer.current_epoch()),
             Conn::Paired { .. } => None,
         };
+        // A list read over an earlier connection proves nothing over this one.
+        if opened_over
+            .replace(epoch)
+            .is_some_and(|before| before != epoch)
+        {
+            cursor = None;
+        }
         let mut send = |event, received, clock| {
             deliver(WatchDelivery {
                 event,
@@ -2215,14 +2304,12 @@ async fn watch_inner(
                 if !send(WatchEvent::Retire(None), order.mark(), None) {
                     return;
                 }
-                if !super::watch_route_dead("cingulate", &error)
-                    && !send(
-                        WatchEvent::Failed(describe(&error, true)),
-                        order.mark(),
-                        None,
-                    )
-                {
-                    return;
+                if !super::watch_route_dead("cingulate", &error) {
+                    cursor = None;
+                    let failed = WatchEvent::Failed(describe(&error, true));
+                    if !send(failed, order.mark(), None) {
+                        return;
+                    }
                 }
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -2232,8 +2319,8 @@ async fn watch_inner(
                 if std::mem::take(&mut failing) {
                     log_line!("{label}: following again");
                 }
+                let mut unread = false;
                 while let Some(bytes) = stream.next().await {
-                    backoff = Duration::from_secs(1);
                     // Marked as it arrives, and so before a full list is
                     // asked for: the list tells what the computer held when
                     // it was asked, not when it lands.
@@ -2246,7 +2333,10 @@ async fn watch_inner(
                                 clock = list.clock;
                                 WatchEvent::All(list)
                             }
-                            Err(reason) => WatchEvent::Failed(reason),
+                            Err(reason) => {
+                                unread = true;
+                                WatchEvent::Failed(reason)
+                            }
                         },
                         Ok(item) => {
                             clock = Reading::new(item.served_at(), arrived);
@@ -2264,6 +2354,23 @@ async fn watch_inner(
                     if !send(update, received, clock) {
                         return;
                     }
+                    if unread {
+                        break;
+                    }
+                    backoff = Duration::from_secs(1);
+                }
+                // The watch asks for a full read once. When that failed, as
+                // while Approvals starts, only a new watch asks again.
+                if unread {
+                    drop(stream);
+                    failing = true;
+                    cursor = None;
+                    if !send(WatchEvent::Retire(None), order.mark(), None) {
+                        return;
+                    }
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                    continue;
                 }
                 // Retire grant evidence before awaiting the terminal result so
                 // an earlier list cannot confirm a grant after the watch ends.
@@ -2285,14 +2392,12 @@ async fn watch_inner(
                 };
                 if let Err(error) = ended.await {
                     failing = true;
-                    if !super::watch_route_dead("cingulate", &error)
-                        && !send(
-                            WatchEvent::Failed(describe(&error, true)),
-                            order.mark(),
-                            None,
-                        )
-                    {
-                        return;
+                    if !super::watch_route_dead("cingulate", &error) {
+                        cursor = None;
+                        let failed = WatchEvent::Failed(describe(&error, true));
+                        if !send(failed, order.mark(), None) {
+                            return;
+                        }
                     }
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -2307,10 +2412,10 @@ async fn watch_inner(
 
 /* --------------------------------------------------------------- answer */
 
-/// Keeps `marked`, the fleet cards a watch last showed pending, up to date
-/// with what it delivers.
+/// Keeps `marked`, the fleet and permission cards a watch last showed
+/// pending, up to date with what it delivers.
 fn note_marked(marked: &mut BTreeSet<String>, event: &WatchEvent) {
-    let waits = |card: &Card| card.state == "pending" && card.fleet.is_some();
+    let waits = |card: &Card| card.state == "pending" && (card.fleet.is_some() || card.is_framed());
     match event {
         WatchEvent::All(list) => {
             *marked = list
@@ -2368,9 +2473,9 @@ fn settings_answer_params(card: &Card, choice: &str) -> Value {
     })
 }
 
-/// The answer to a secret-use, secret-bearing flow-install or bot-binding
-/// card, Allow and Decline alike: the card, the choice and the card's own
-/// features, nothing else. Cingulate refuses any other member on these
+/// The answer to a secret-use or secret-bearing flow-install card, Allow and
+/// Decline alike: the card, the choice and the card's own features, nothing
+/// else. Cingulate refuses any other member on these
 /// answers (no envelope, no round, no other feature), because the grant is
 /// the vault's, made before an Allow is sent. `None` for any other card.
 pub(super) fn vault_answer_params(card: &Card, choice: &str) -> Option<Value> {
@@ -2410,6 +2515,9 @@ pub struct AnswerRequest {
     /// On a signed approval of a settings card, the one press it came from.
     /// Such an answer goes once and is never kept to go again.
     settings: Option<Arc<()>>,
+    /// It signs the permissions of its card, or gives ticks that need none.
+    /// Such an answer goes once and is never kept to go again.
+    lasting: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -2469,6 +2577,87 @@ impl AnswerRequest {
         picked: Option<&Selections>,
         opened: Option<&transient_preview::Opened>,
     ) -> Result<Self, String> {
+        let none = Selections::new();
+        let signs = |lasting: &Arc<OnCard>| lasting.signs(choice, picked.unwrap_or(&none));
+        let allows = card
+            .options
+            .iter()
+            .any(|option| option.id == choice && option.effect == "grant");
+        if allows && matches!(&card.lasting, Some(Ok(lasting)) if signs(lasting)) {
+            // It counts on several computers, so it never goes unsigned.
+            return Err(GRANT_ANSWER.into());
+        }
+        let (mut request, params) = Self::drafted(card, choice, inputs, picked, opened)?;
+        (_, _, request.body) = crate::wire::request(Op::ConsentAnswer, &params);
+        Ok(request)
+    }
+
+    /// An answer that signs the permissions its choice gives, as it is at the
+    /// press, before anything is signed: with what the person typed, sealed
+    /// now, what they ticked, and the text of theirs shown in full.
+    pub fn draft(
+        card: &Card,
+        choice: &str,
+        inputs: Vec<SealedInput>,
+        picked: Option<&Selections>,
+        opened: Option<&transient_preview::Opened>,
+    ) -> Result<Draft, String> {
+        let option = card.answer_option(choice).ok_or(NO_CHOICE)?;
+        if option.effect != "grant" || !matches!(card.lasting, Some(Ok(_))) {
+            return Err(NO_CHOICE.into());
+        }
+        let (mut request, mut params) = Self::drafted(card, choice, inputs, picked, opened)?;
+        let mut features = answer::ANSWER_FEATURES.to_vec();
+        if card.transient_preview.is_some() {
+            features.extend(transient_preview::answer_features(card, option));
+            features = features.into_iter().fold(Vec::new(), |mut each, one| {
+                if !each.contains(&one) {
+                    each.push(one);
+                }
+                each
+            });
+        }
+        params["clientFeatures"] = features.into();
+        // The signature stands for the check of the person, which this app
+        // asked for itself, so nothing asks again.
+        request.presence = false;
+        request.lasting = true;
+        Ok(Draft { request, params })
+    }
+
+    /// An answer without its body, and what goes into it.
+    fn drafted(
+        card: &Card,
+        choice: &str,
+        inputs: Vec<SealedInput>,
+        picked: Option<&Selections>,
+        opened: Option<&transient_preview::Opened>,
+    ) -> Result<(Self, Value), String> {
+        if !card.known_kind_and_effects() {
+            // An unknown kind or option effect is only ever declined here, as
+            // an ordinary answer with the ordinary features and nothing else:
+            // no grant, no signature and no feature for the unknown part.
+            let option = card.answer_option(choice).ok_or(NO_CHOICE)?;
+            if option.effect != "decline" {
+                return Err(NO_CHOICE.into());
+            }
+            let params = answer_params(&card.id, choice);
+            let request = Self {
+                id: card.id.clone(),
+                round: card.round,
+                choice: choice.to_string(),
+                body: Vec::new(),
+                reviewed_command: None,
+                picks: None,
+                presence: false,
+                include_worktrees: None,
+                preview_challenge: None,
+                preview_card: None,
+                settings: None,
+                lasting: false,
+            };
+            return Ok((request, params));
+        }
         if card.answers_by_review() {
             return Err(GRANT_ANSWER.into());
         }
@@ -2482,13 +2671,16 @@ impl AnswerRequest {
             if !crate::fleet_secret_card::declines_with(card, choice) {
                 return Err(NO_CHOICE.into());
             }
-            return Ok(Self::fleet_choice(
+            let declines = Self::fleet_choice(
                 &card.id,
                 card.round,
                 (filing, super::vault_approval::Duration::Once),
                 crate::fleet_secret_card::Action::Decline,
                 false,
-            ));
+            );
+            let params = serde_json::from_slice::<Value>(&declines.body);
+            let params = params.map_err(|_| NO_CHOICE)?["params"].take();
+            return Ok((declines, params));
         }
         let option = card.answer_option(choice).ok_or(
             if matches!(card.transient_preview, Some(Err(_))) {
@@ -2585,12 +2777,11 @@ impl AnswerRequest {
             sent_picks = Some((picks.digest.clone(), selections));
         }
         // Non-grants never send even an accidentally retained sealed input.
-        let (_, _, body) = request(Op::ConsentAnswer, &params);
-        Ok(Self {
+        let drafted = Self {
             id: card.id.clone(),
             round: card.round,
             choice: choice.to_string(),
-            body,
+            body: Vec::new(),
             reviewed_command: None,
             picks: sent_picks,
             presence: card.runs_check(option),
@@ -2598,7 +2789,9 @@ impl AnswerRequest {
             preview_challenge,
             preview_card: ReviewedPreview::for_choice(card, option),
             settings: None,
-        })
+            lasting: false,
+        };
+        Ok((drafted, params))
     }
 
     /// The answer to a command card. `worktrees` is whether the box for the
@@ -2669,6 +2862,7 @@ impl AnswerRequest {
             preview_challenge: None,
             preview_card,
             settings: None,
+            lasting: false,
         }))
     }
 
@@ -2761,6 +2955,7 @@ impl AnswerRequest {
             preview_challenge: None,
             preview_card: None,
             settings: Some(attempt),
+            lasting: false,
         }
     }
 
@@ -2780,6 +2975,11 @@ impl AnswerRequest {
     /// Whether this is a signed approval of a settings card.
     pub fn is_signed_settings(&self) -> bool {
         self.settings.is_some()
+    }
+
+    /// Whether this answers a card for the permissions it carries.
+    pub fn is_lasting(&self) -> bool {
+        self.lasting
     }
 
     /// The one choice of a fleet card, `action`, on either route: the
@@ -2822,7 +3022,46 @@ impl AnswerRequest {
             preview_challenge: None,
             preview_card: None,
             settings: None,
+            lasting: false,
         }
+    }
+}
+
+/// An answer that waits for the signature over the permissions it gives. It
+/// can't be sent, and becomes an answer only through
+/// [`crate::permission_sign::answer`].
+pub struct Draft {
+    request: AnswerRequest,
+    params: Value,
+}
+
+impl Draft {
+    /// Whether it answers `card`, at its round, with `choice` and exactly the
+    /// `picks` given by their lists' digest.
+    pub(crate) fn answers(
+        &self,
+        card: &Card,
+        choice: &str,
+        picks: Option<(&String, &Selections)>,
+    ) -> bool {
+        let own = self.request.picks.as_ref();
+        self.request.id == card.id
+            && self.request.round == card.round
+            && self.request.choice == choice
+            && own.map(|(digest, selections)| (digest, selections)) == picks
+    }
+
+    /// The answer, with the member that carries its signature.
+    pub(crate) fn sent(self, signed: Option<(&'static str, Value)>) -> AnswerRequest {
+        let Self {
+            mut request,
+            mut params,
+        } = self;
+        if let Some((member, signature)) = signed {
+            params[member] = signature;
+        }
+        (_, _, request.body) = crate::wire::request(Op::ConsentAnswer, &params);
+        request
     }
 }
 
@@ -2921,7 +3160,7 @@ impl AnswerRequests {
         if card.answers_by_review() {
             return Err(GRANT_ANSWER.into());
         }
-        if !kept_for(card) || request.is_signed_settings() {
+        if !kept_for(card) || request.is_signed_settings() || request.lasting {
             return Err(NO_CHOICE.into());
         }
         if card.id != request.id
@@ -3069,6 +3308,7 @@ pub fn answered(body: &[u8]) -> Result<(Answered, Option<Card>), String> {
         (Some("elicitation_card_changed"), _) => PICKS_CHANGED.to_string(),
         (Some("elicitation_pick_invalid"), _) => PICKS_REFUSED.to_string(),
         (Some("conflict"), Some(card)) => match card.state.as_str() {
+            _ if ended_unanswered(card) => crate::settings_card_approval::ENDED_UNANSWERED.into(),
             "expired" => EXPIRED_FIRST.into(),
             "withdrawn" if card.access_added => ACCESS_ADDED.into(),
             "withdrawn" => WITHDRAWN_FIRST.into(),
@@ -3085,6 +3325,12 @@ pub fn answered(body: &[u8]) -> Result<(Answered, Option<Card>), String> {
     Ok((Answered::Closed(reason), card))
 }
 
+/// Whether `card` asked for changes of settings without an end and is over
+/// although nobody answered it. That is no "no": the changes still wait.
+fn ended_unanswered(card: &Card) -> bool {
+    card.state == "expired" && crate::settings_card_approval::waits_for_an_answer(card)
+}
+
 /// Why an answer wasn't taken: its card had expired first.
 pub(crate) const EXPIRED_FIRST: &str = "This approval expired before the answer.";
 /// Why an answer wasn't taken: the Fonso had withdrawn its card first.
@@ -3092,6 +3338,10 @@ pub const WITHDRAWN_FIRST: &str = "The Fonso withdrew this approval.";
 
 /// What a card says once the person gave the access it asked for.
 pub const ACCESS_ADDED: &str = "Access added";
+
+/// What a card says that left its list after the person allowed it here, when
+/// the answer's own reply never came.
+pub const ALLOWED_HERE: &str = "You allowed this.";
 
 /// Why an answer wasn't taken: its card had been answered first, with the
 /// choice whose words are `chosen`, or another one when they can't be told.
@@ -3335,6 +3585,8 @@ mod recovery_passkey_tests;
 mod session_tests;
 #[cfg(test)]
 mod spend_tests;
+#[cfg(test)]
+mod unknown_kind_tests;
 
 #[cfg(test)]
 mod elsewhere_tests;
@@ -3396,7 +3648,6 @@ pub mod tests {
                 serde_json::json!([
                     "option-group",
                     "secret-use-approval",
-                    "manifest-binding-approval",
                     "sandbox-escape-approval",
                     "vault-access-approval",
                     "sandbox-escape-always",
@@ -3420,7 +3671,6 @@ pub mod tests {
                 serde_json::json!([
                     "option-group",
                     "secret-use-approval",
-                    "manifest-binding-approval",
                     "sandbox-escape-approval",
                     "vault-access-approval",
                     "sandbox-escape-always",
@@ -3487,7 +3737,6 @@ pub mod tests {
                 serde_json::json!([
                     "option-group",
                     "secret-use-approval",
-                    "manifest-binding-approval",
                     "sandbox-escape-approval",
                     "vault-access-approval",
                     "sandbox-escape-always",
@@ -3511,7 +3760,6 @@ pub mod tests {
                 serde_json::json!([
                     "option-group",
                     "secret-use-approval",
-                    "manifest-binding-approval",
                     "sandbox-escape-approval",
                     "vault-access-approval",
                     "sandbox-escape-always",
@@ -4294,15 +4542,18 @@ pub mod tests {
     fn flow_decision_request_words_survive_card_decoding() {
         for (request, prompt, silence) in [
             (
-                fixture!("flow-decision-phone-v1.3/decision-reconcile-request.json"),
+                fixture!("flow-decision-phone-v1.4/decision-reconcile-request.json"),
                 concat!(
                     "host-flow sent a call to Mock Service (post) at 2026-05-01 00:00 UTC, ",
                     "and then the connection closed before a reply came. Automations can't tell whether it took effect."
                 ),
-                None,
+                Some(concat!(
+                    "If you don't answer within a day, this run ends and the automation goes on with its next one. ",
+                    "The interrupted step isn't repeated."
+                )),
             ),
             (
-                fixture!("flow-decision-phone-v1.3/decision-reenable-request.json"),
+                fixture!("flow-decision-phone-v1.4/decision-reenable-request.json"),
                 concat!(
                     "Automations stopped host-flow at 2026-05-01 00:00 UTC ",
                     "because it reached its limit of 1 call per minute."
@@ -4310,7 +4561,7 @@ pub mod tests {
                 None,
             ),
             (
-                fixture!("flow-decision-phone-v1.3/decision-grant-lost-request.json"),
+                fixture!("flow-decision-phone-v1.4/decision-grant-lost-request.json"),
                 concat!(
                     "host-flow stopped because Service Connections refused one of its permissions at ",
                     "2026-05-01 00:00 UTC. Check now tries the permission again. Keep disabled stops checking."

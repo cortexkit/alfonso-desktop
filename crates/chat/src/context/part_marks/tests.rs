@@ -20,11 +20,16 @@ fn message(recording: &[u8], id: &str) -> MessageState {
     messages.into_iter().find(|m| m.message_id == id).unwrap()
 }
 
+/// A call that the chat knows only by its place.
+fn place(part: Option<&str>) -> CallName<'_> {
+    CallName { part, id: None }
+}
+
 #[test]
 fn a_stamped_call_keeps_its_stage_and_uses_only_the_current_count() {
     let m = message(BARE, "m3");
     assert_eq!(
-        m.call_mark(Some("prt_3a")),
+        m.call_mark(place(Some("prt_3a"))),
         Some(CallMark {
             dropped: false,
             stamp: Some("queued"),
@@ -39,7 +44,7 @@ fn a_dropped_call_is_marked_even_when_its_message_is_raw() {
     let m = message(BARE, "m3");
     assert_eq!(m.state, State::Raw);
     assert_eq!(
-        m.call_mark(Some("prt_3b")),
+        m.call_mark(place(Some("prt_3b"))),
         Some(CallMark {
             dropped: true,
             stamp: None,
@@ -54,7 +59,7 @@ fn a_message_dropped_whole_marks_even_unnamed_or_unkeyed_parts() {
     let m = message(WRAPPED, "m3");
     for key in [Some("unnamed"), None] {
         assert_eq!(
-            m.call_mark(key),
+            m.call_mark(place(key)),
             Some(CallMark {
                 dropped: true,
                 stamp: None,
@@ -65,7 +70,7 @@ fn a_message_dropped_whole_marks_even_unnamed_or_unkeyed_parts() {
         assert_eq!(m.dropped_reasoning(key), Some(DroppedReasoning::Unknown));
     }
     assert_eq!(
-        m.call_mark(Some("p")).unwrap().tokens,
+        m.call_mark(place(Some("p"))).unwrap().tokens,
         Some(TokenCount {
             tokens: 0,
             estimated: false
@@ -76,7 +81,7 @@ fn a_message_dropped_whole_marks_even_unnamed_or_unkeyed_parts() {
 #[test]
 fn a_provider_figure_and_an_estimate_keep_their_source_distinction() {
     let mut m = message(WRAPPED, "m2");
-    let figure = |m: &MessageState| m.call_mark(Some("tool")).unwrap().tokens;
+    let figure = |m: &MessageState| m.call_mark(place(Some("tool"))).unwrap().tokens;
     assert_eq!(
         figure(&m),
         Some(TokenCount {
@@ -107,7 +112,7 @@ fn a_part_magic_context_does_not_name_has_no_mark() {
     let mut m = message(WRAPPED, "m2");
     m.items.as_mut().unwrap()[0].part_ref = PartRef::ContentKey("opaque".into());
     for key in [Some("unnamed"), Some("opaque"), None] {
-        assert_eq!(m.call_mark(key), None);
+        assert_eq!(m.call_mark(place(key)), None);
         assert_eq!(m.dropped_reasoning(key), None);
     }
     assert_eq!(m.dropped_reasoning(Some("reasoning-a")), None);
@@ -164,7 +169,7 @@ const CUT_REPLY: &[u8] = br#"{"response":{"result":{"as_of_ms":1,"compartments":
 #[test]
 fn a_call_the_model_never_saw_is_marked_and_one_without_the_member_is_not() {
     let m = message(CUT_REPLY, "cut");
-    let never_ran = m.call_mark(Some("never-ran")).unwrap();
+    let never_ran = m.call_mark(place(Some("never-ran"))).unwrap();
     assert!(never_ran.not_sent);
     assert!(!never_ran.dropped);
     assert_eq!(
@@ -174,5 +179,80 @@ fn a_call_the_model_never_saw_is_marked_and_one_without_the_member_is_not() {
             estimated: false
         })
     );
-    assert!(!m.call_mark(Some("ran")).unwrap().not_sent);
+    assert!(!m.call_mark(place(Some("ran"))).unwrap().not_sent);
+}
+
+const MODEL_RUNNER: &[u8] = include_bytes!(
+    "../../../../../fixtures/mc-context-states-calls-v1/states-calls-model-runner.json"
+);
+const CLAUDE_CODE: &[u8] = include_bytes!(
+    "../../../../../fixtures/mc-context-states-calls-v1/states-calls-claude-code.json"
+);
+
+/// The chat knows a call by its place and its id. Magic Context says one of the
+/// two, on Claude Code the id.
+#[test]
+fn a_call_has_its_mark_whichever_way_its_runner_names_it() {
+    let figure = |tokens| {
+        Some(TokenCount {
+            tokens,
+            estimated: false,
+        })
+    };
+    for (sample, ids) in [
+        (MODEL_RUNNER, ["call_a", "call_b", "call_c"]),
+        (CLAUDE_CODE, ["toolu_01A", "toolu_01B", "toolu_01C"]),
+    ] {
+        let m = message(sample, "calls");
+        let mark = |at: usize| {
+            let part = (at + 1).to_string();
+            let mark = m.call_mark(CallName {
+                part: Some(&part),
+                id: Some(ids[at]),
+            });
+            mark.map(|mark| (mark.stamp.map(str::to_owned), mark.dropped, mark.tokens))
+        };
+        assert_eq!(mark(0), Some((None, false, figure(1_500))));
+        assert_eq!(
+            mark(1),
+            Some((Some("queued".into()), false, figure(900))),
+            "the stamped one: {}",
+            ids[1]
+        );
+        assert_eq!(mark(2), Some((None, false, figure(200))));
+    }
+}
+
+/// An id can look like another part's place. Then the place counts.
+#[test]
+fn a_place_counts_before_an_id() {
+    let at = PartRef::PartKey("2".into());
+    let call = |part: &'static str, id: &'static str| CallName {
+        part: Some(part),
+        id: Some(id),
+    };
+    let calls = [call("1", "2"), call("2", "x")];
+    let found = find_call(calls.iter(), |call| (&at, **call));
+    assert_eq!(found, Some(&calls[1]));
+    let found = find_call(calls[..1].iter(), |call| (&at, **call));
+    assert_eq!(found, Some(&calls[0]));
+}
+
+/// The recorded files are those that their `SHA256SUMS` lists.
+#[test]
+fn the_recorded_calls_are_the_producers_bytes() {
+    use sha2::{Digest, Sha256};
+    let sums = include_str!("../../../../../fixtures/mc-context-states-calls-v1/SHA256SUMS");
+    let files = [
+        ("states-calls-claude-code.json", CLAUDE_CODE),
+        ("states-calls-model-runner.json", MODEL_RUNNER),
+    ];
+    assert_eq!(sums.lines().count(), files.len());
+    for (name, bytes) in files {
+        let digest: String = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(sums.contains(&format!("{digest}  {name}")), "{name}");
+    }
 }

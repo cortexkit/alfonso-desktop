@@ -66,6 +66,7 @@ fn keeping(record: &Value) -> (Window, Arc<Recorder>, Prompt) {
     let (mut w, a, _) = review_of(AT, &list_of(record));
     reads(&a, record);
     w.until("both answers", both);
+    read(&mut w);
     w.rt.frame(0.);
     let prompt = prompt(&mut w);
     let _ = crate::gate::take_authorized();
@@ -391,6 +392,7 @@ fn each_state_of_a_card_with_several_records_is_drawn() {
         }
 
         let prompt = prompt(&mut w);
+        read(&mut w);
         press(&mut w, "permission-answer-1");
         asked(&mut w, &prompt, 1);
         idle(&mut w);

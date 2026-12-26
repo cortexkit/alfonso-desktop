@@ -19,16 +19,43 @@ const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const DEFAULT_ACTION: &str = "default";
 
-type Posted = HashMap<(String, u32), Click>;
+/// What the app asks of the desktop's notification service.
+pub(super) enum Request {
+    Post(Post),
+    /// Takes the notifications with this key away again.
+    Remove(String),
+}
+
+/// The notifications still in the desktop's list. Each is named by the program
+/// that ran the service and the number it gave, because a service that was
+/// started again may give the same number to another app's notification.
+#[derive(Default)]
+struct Posted(HashMap<(Option<String>, u32), Shown>);
+
+struct Shown {
+    key: String,
+    run: String,
+    /// The desktop's permission to bring a window forward, which comes just
+    /// before the press it belongs to.
+    token: Option<String>,
+}
 
 pub(super) fn start(
     live: &Live,
     click: impl Fn(Click) + Send + Sync + 'static,
-) -> UnboundedSender<Post> {
-    let (send, mut posts) = mpsc::unbounded_channel();
+) -> UnboundedSender<Request> {
+    let (send, mut requests) = mpsc::unbounded_channel();
     live.launch(async move {
-        while let Some(first) = posts.recv().await {
-            if let Err(error) = listen(first, &mut posts, &click).await {
+        while let Some(first) = requests.recv().await {
+            // With no connection nothing is known that could be taken away.
+            if matches!(first, Request::Remove(_)) {
+                continue;
+            }
+            let ended = match Connection::session().await {
+                Ok(bus) => serve(&bus, first, &mut requests, &click).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = ended {
                 alfonso_core::log_line!(
                     "notifications: the desktop notification service could not be reached: {error}"
                 );
@@ -38,12 +65,14 @@ pub(super) fn start(
     send
 }
 
-async fn listen(
-    first: Post,
-    posts: &mut UnboundedReceiver<Post>,
+/// Carries out `first` and every request after it on `bus`, and hands each
+/// press on one of the notifications to `click`.
+async fn serve(
+    bus: &Connection,
+    first: Request,
+    requests: &mut UnboundedReceiver<Request>,
     click: &impl Fn(Click),
 ) -> zbus::Result<()> {
-    let bus = Connection::session().await?;
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface(SERVICE)?
@@ -51,22 +80,34 @@ async fn listen(
         .build();
     // Listen before the first post. A click racing the reply then waits in
     // the stream until we know the id the server assigned.
-    let mut signals = MessageStream::for_match_rule(rule, &bus, None).await?;
-    let mut posted = Posted::new();
-    post(&bus, first, &mut posted).await;
+    let mut signals = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut posted = Posted::default();
+    carry_out(bus, first, &mut posted).await;
     loop {
         tokio::select! {
             message = poll_fn(|cx| std::pin::Pin::new(&mut signals).poll_next(cx)) => {
                 let Some(message) = message else { return Ok(()) };
-                if let Some(response) = clicked(&message?, &mut posted) {
+                if let Some(response) = posted.clicked(&message?) {
                     click(response);
                 }
             }
-            next = posts.recv() => {
+            next = requests.recv() => {
                 let Some(next) = next else { return Ok(()) };
-                post(&bus, next, &mut posted).await;
+                carry_out(bus, next, &mut posted).await;
             }
         }
+    }
+}
+
+async fn carry_out(bus: &Connection, request: Request, posted: &mut Posted) {
+    match request {
+        Request::Post(next) => {
+            // A second one about the same item takes the place of the first,
+            // whose press would open nothing anymore.
+            close(bus, &next.key, posted).await;
+            post(bus, next, posted).await;
+        }
+        Request::Remove(key) => close(bus, &key, posted).await,
     }
 }
 
@@ -98,16 +139,14 @@ async fn post(bus: &Connection, post: Post, posted: &mut Posted) {
     .await;
     match result {
         Ok(reply) => {
-            // Bind each id to the owner that issued it. A restarted service
-            // may reuse the same number for another app's notification.
-            if let (Some(owner), Ok(id)) =
-                (reply.header().sender(), reply.body().deserialize::<u32>())
-            {
-                posted.insert(
-                    (owner.to_string(), id),
-                    Click {
+            if let Ok(id) = reply.body().deserialize::<u32>() {
+                let owner = reply.header().sender().map(ToString::to_string);
+                posted.0.insert(
+                    (owner, id),
+                    Shown {
                         key: post.key,
                         run: post.run,
+                        token: None,
                     },
                 );
             }
@@ -118,22 +157,60 @@ async fn post(bus: &Connection, post: Post, posted: &mut Posted) {
     }
 }
 
-fn clicked(message: &Message, posted: &mut Posted) -> Option<Click> {
-    let header = message.header();
-    let owner = header.sender()?.to_string();
-    match header.member()?.as_str() {
-        "ActionInvoked" => {
-            let body = message.body();
-            let (id, action) = body.deserialize::<(u32, &str)>().ok()?;
-            (action == DEFAULT_ACTION)
-                .then(|| posted.remove(&(owner, id)))
-                .flatten()
-        }
-        "NotificationClosed" => {
-            let (id, _) = message.body().deserialize::<(u32, u32)>().ok()?;
-            posted.remove(&(owner, id));
-            None
-        }
-        _ => None,
+/// Takes every notification with this key out of the desktop's list. A service
+/// that has gone took its own along, so its refusal needs no word.
+async fn close(bus: &Connection, key: &str, posted: &mut Posted) {
+    let gone: Vec<_> = posted
+        .0
+        .extract_if(|_, shown| shown.key == key)
+        .map(|(name, _)| name)
+        .collect();
+    for (owner, id) in gone {
+        let _ = bus
+            .call_method(
+                owner.as_deref(),
+                PATH,
+                Some(SERVICE),
+                "CloseNotification",
+                &(id,),
+            )
+            .await;
     }
 }
+
+impl Posted {
+    /// The press `message` tells of, if it is one on a notification of ours.
+    fn clicked(&mut self, message: &Message) -> Option<Click> {
+        let header = message.header();
+        let owner = header.sender().map(ToString::to_string);
+        let body = message.body();
+        match header.member()?.as_str() {
+            "ActivationToken" => {
+                let (id, token) = body.deserialize::<(u32, String)>().ok()?;
+                self.0.get_mut(&(owner, id))?.token = Some(token);
+                None
+            }
+            "ActionInvoked" => {
+                let (id, action) = body.deserialize::<(u32, &str)>().ok()?;
+                let shown = (action == DEFAULT_ACTION)
+                    .then(|| self.0.remove(&(owner, id)))
+                    .flatten()?;
+                Some(Click {
+                    key: shown.key,
+                    run: shown.run,
+                    token: shown.token,
+                })
+            }
+            "NotificationClosed" => {
+                let (id, _) = body.deserialize::<(u32, u32)>().ok()?;
+                self.0.remove(&(owner, id));
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "linux_tests.rs"]
+mod tests;

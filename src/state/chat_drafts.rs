@@ -79,14 +79,22 @@ impl App {
         agent: &str,
         key: Option<&alfonso_core::wire::transcript::Key>,
     ) -> bool {
-        use alfonso_core::wire::transcript::{Readable, State};
-        if self.held_chat(agent).is_some_and(|chat| chat.has_items()) {
+        use alfonso_core::wire::transcript::Readable;
+        let Some(key) = key else {
+            return !self.held_chat(agent).is_some_and(|chat| chat.has_items());
+        };
+        if self
+            .data
+            .chat_drawn
+            .things(&alfonso_chat::list::screens::Reading::own(key))
+            .next()
+            .is_some()
+        {
             return false;
         }
-        let Some(chat) = key.and_then(|key| self.data.transcripts.of(key)) else {
-            return true;
-        };
-        chat.readable != Readable::Ready || matches!(chat.state, State::Unlocking(_))
+        self.data.held_chat_list(key).is_none()
+            || self.data.fonso_readable(agent, key) != Readable::Ready
+            || self.data.chat_is_unlocking(key)
     }
 
     /// Both the button the window drew and the current runner must allow
@@ -94,6 +102,7 @@ impl App {
     pub(super) fn can_send_draft(&self, agent: &str, shown: &crate::source::reach::ChatAt) -> bool {
         !self.chat_look(agent).is_some_and(|look| look.draft_only)
             && !self.first_message_waits(agent, shown.key.as_ref())
+            && self.data.moved_away(agent).is_none()
     }
 
     /// What the person has written to `agent` and not sent, as the window

@@ -431,9 +431,11 @@ fn command(state: &str, zone: alfonso_core::clock::Zone) -> Opened {
         raw: &raw,
         record: record.as_ref(),
         detail: detail.as_ref(),
+        runs: super::runs(&opened.part),
         now: NOW,
         zone,
         reading_whole: false,
+        counted: false,
         page_reading: false,
         name_of: &|_| None,
     };
@@ -529,7 +531,7 @@ pub(super) fn search_hits(long: bool) -> Part {
     )
 }
 
-// The sample station.png is 4.7 KB. Its thumbnail is a separate image.
+// The sample station.png is 5 KB. Its thumbnail is a separate image.
 pub(super) const STATION_PNG: (&str, u64) = (
     "5e9f2a63a82f40d8b37be1d12688d8a1a4b7a39b94fbb67f31f3a4642ca70e18",
     4800,
@@ -554,7 +556,7 @@ fn referenced_picture_scene(
         ),
         vec![Part::Picture(StoredFile {
             name: "station.png".into(),
-            detail: Some(format!("PNG · {width} × {height} · 4.7 KB")),
+            detail: Some(format!("PNG · {width} × {height} · 5 KB")),
             bytes: None,
             sha256: Some(digest.into()),
             width: Some(width),

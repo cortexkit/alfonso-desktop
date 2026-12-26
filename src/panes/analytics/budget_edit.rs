@@ -966,10 +966,10 @@ pub(crate) fn changes(s: &App) -> Vec<words::Change> {
     words::changes(&s.data.settings, editors(s))
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budget_edit_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budget_chain_tests.rs"]
 mod chain_tests;

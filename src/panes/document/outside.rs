@@ -38,6 +38,10 @@ fn outside(s: &mut App, action: Action, tx: &mut Tx) {
         return;
     }
     match action {
+        // Any other kind of address could start a program.
+        Action::Web(url) if !alfonso_core::link_text::goes_out(&url) => {
+            alfonso_core::log_line!("links: an address of another kind was not opened");
+        }
         Action::Web(url) => {
             let _ = tx.open_url(&url);
         }
@@ -145,7 +149,10 @@ pub(crate) fn finish_recording_copies() -> Vec<String> {
 }
 
 pub(crate) fn file(s: &mut App, command: FileCommand, app: Option<native::App>, tx: &mut Tx) {
-    if active(s, tx.window_key()).is_some_and(super::Opened::is_paired_persona) {
+    let view = active(s, tx.window_key());
+    if view.is_some_and(|view| {
+        view.is_paired_persona() || (view.is_elsewhere() && !command.copies_path())
+    }) {
         return;
     }
     if command == FileCommand::OpenIn {
@@ -258,6 +265,7 @@ pub(crate) fn path_text(command: FileCommand, path: &Path) -> Result<String, Str
 fn disabled(label: String) -> menu::Item {
     menu::Item {
         label,
+        whole: None,
         destructive: false,
         disabled: true,
         pick: Box::new(|_, _| {}),

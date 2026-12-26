@@ -8,7 +8,7 @@ use alfonso_core::wire::{avatars::StoredGenome, projects};
 use rune::Tx;
 use serde_json::{Value, json};
 
-use super::{Page, Reading, opened_mut, rules, wire};
+use super::{Page, Part, Reading, opened_mut, rules, wire};
 use crate::Scene;
 use crate::dialog::agent_scenes;
 use crate::state::App;
@@ -36,9 +36,9 @@ pub(super) const CHAT_BUILT_IN: &str =
 pub(super) const CHAT_UNRESOLVED: &str =
     include_str!("../../../fixtures/mc-app-read-samples-v26/meta-memory-pack-unresolved.json");
 
-mod browse;
+pub(super) mod browse;
 pub(crate) mod computer;
-mod elsewhere;
+pub(super) mod elsewhere;
 pub(crate) mod harness;
 pub(in crate::dialog::details) mod remote;
 
@@ -75,14 +75,11 @@ const SCENES: &[Scene] = &[
     ("details-prompt-busy", busy),
     ("details-long", long),
     ("details-long-persona", long_persona),
-    ("details-narrow", narrow),
     ("details-memory-missing", memory_missing),
     ("details-memory-blocked", memory_blocked),
     ("details-memory-built-in", memory_built_in),
     ("details-memory-unresolved", memory_unresolved),
     ("details-memory-chosen-long", memory_chosen_long),
-    ("details-archive-row", rest),
-    ("details-archive-instead", retire),
     ("details-archive-blocked", archive_blocked),
     ("details-archive-ready", archive_ready),
     ("details-archive-password", archive_password),
@@ -135,7 +132,7 @@ pub(crate) fn with_base(base: impl IntoIterator<Item = &'static [Scene]>) -> &'s
     static ALL: OnceLock<Vec<Scene>> = OnceLock::new();
     ALL.get_or_init(|| {
         base.into_iter()
-            .chain([SCENES])
+            .chain([SCENES, super::window::scenes::SCENES])
             .flatten()
             .copied()
             .collect()
@@ -269,7 +266,6 @@ fn hired(s: &mut App) {
         held.purpose = details.purpose;
         held.supervisor = details.supervisor;
     }
-    refresh_subtitle(s);
 }
 
 /// A workspace's CTO: its fleet row names its seat, and it reports to no
@@ -295,7 +291,6 @@ fn cto(s: &mut App) {
         held.seat = details.seat;
         held.workspace = details.workspace;
     }
-    refresh_subtitle(s);
 }
 
 /// A workspace head's details with its Place row, from the samples' shape of
@@ -303,7 +298,7 @@ fn cto(s: &mut App) {
 /// two projects under it. `which` gives it a workspace head under it with a
 /// report of its own ("more"), puts it at the top under the person ("top"),
 /// or gives every name and place its longest form ("long").
-fn heads(s: &mut App, which: &str) {
+pub(super) fn heads(s: &mut App, which: &str) {
     use crate::panes::projects::{SampleHead, place_heads};
     let long = which == "long";
     start(s, false, long);
@@ -341,7 +336,6 @@ fn heads(s: &mut App, which: &str) {
         ]);
     }
     place_heads(s, ("bakehouse", workspace), &heads);
-    refresh_subtitle(s);
     // A change to the person, sent and waiting on this computer's check, or
     // declined there, as Prefrontal's sample answers.
     if matches!(which, "confirming" | "declined")
@@ -354,22 +348,6 @@ fn heads(s: &mut App, which: &str) {
                 alfonso_core::wire::agent_details::Failure::Refused("operator_declined".into());
             opened.supervisor.finish(&request, Err(declined));
         }
-    }
-}
-
-/// The dialog names its Alfonso's seat under its title as it opens; a
-/// picture that sets the seat afterwards names it again.
-fn refresh_subtitle(s: &mut App) {
-    let Some(id) = super::opened(s, s.windows.first_id()).map(|opened| opened.agent().to_owned())
-    else {
-        return;
-    };
-    let Some(agent) = s.agent(&id).cloned() else {
-        return;
-    };
-    let subtitle = super::draw::subtitle(s, &agent);
-    if let Some(opened) = opened_mut(s, s.windows.first_id()) {
-        opened.subtitle = subtitle;
     }
 }
 
@@ -400,6 +378,7 @@ fn folders_story(s: &mut App, roots: &[&str], project_name: &str) -> String {
     opened.pack = Reading::Read(projects::pack(&serde_json::to_vec(&memory).unwrap()).unwrap());
     // With no pack recorded, the Memory row says what Magic Context uses.
     chat_meta(s, &id, CHAT_BUILT_IN, |_| {});
+    super::window::show(s, Part::Folders, &mut Tx::default());
     project
 }
 
@@ -498,7 +477,7 @@ fn avatar_rest(s: &mut App) {
     show_avatar(s, false, true, false, |_, _| {});
 }
 
-fn avatar_type(s: &mut App) {
+pub(super) fn avatar_type(s: &mut App) {
     show_avatar(s, false, true, false, |_, picker| {
         picker.pick(5);
     });
@@ -549,10 +528,12 @@ fn avatar_older_kind(s: &mut App) {
 
 fn memory_missing(s: &mut App) {
     with_pack(s, false, false, MISSING_PACK);
+    super::window::show(s, Part::Memory, &mut Tx::default());
 }
 
 fn memory_blocked(s: &mut App) {
     with_pack(s, false, false, BLOCKED_PACK);
+    super::window::show(s, Part::Memory, &mut Tx::default());
 }
 
 fn memory_built_in(s: &mut App) {
@@ -581,6 +562,7 @@ fn memory_from_chat(s: &mut App, sample: &str, edit: impl FnOnce(&mut Value)) {
         .agent()
         .to_owned();
     chat_meta(s, &id, sample, edit);
+    super::window::show(s, Part::Memory, &mut Tx::default());
 }
 
 /// Gives the Alfonso `id` a home chat whose meta row Magic Context answered
@@ -615,10 +597,27 @@ pub(super) fn chat_meta(s: &mut App, id: &str, sample: &str, edit: impl FnOnce(&
     );
 }
 
-fn rename(s: &mut App) {
+pub(super) fn rename(s: &mut App) {
     start(s, false, false);
     super::open_name(s, &mut Tx::default());
     opened_mut(s, s.windows.first_id()).unwrap().edit = rune::TextEdit::new("DESK");
+}
+
+/// The Rename page of Details with `typed_name` typed and refused because
+/// this computer's check is not set up. Built through the real rename
+/// decoder from an `operator_prompt_setup_required` refusal.
+#[cfg(any(feature = "tooling", test))]
+pub(in crate::dialog) fn rename_cannot_ask(s: &mut App, typed_name: &str) {
+    start(s, false, false);
+    rename_answer(
+        s,
+        typed_name,
+        json!({
+            "code": "operator_presence_unavailable",
+            "message": "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`",
+            "detail": { "reason": "operator_prompt_setup_required" }
+        }),
+    );
 }
 
 fn rename_answer(s: &mut App, name: &str, answer: Value) {
@@ -664,7 +663,7 @@ fn long_persona(s: &mut App) {
     persona(s, true);
 }
 
-fn persona_catalog(s: &mut App, long: bool, refused: bool) {
+pub(super) fn persona_catalog(s: &mut App, long: bool, refused: bool) {
     use wire::PersonaSource;
 
     start(s, false, long);
@@ -717,7 +716,7 @@ fn retiring(s: &mut App, clear: bool, long: bool) {
     retire.work = Reading::Read(work);
 }
 
-fn retire(s: &mut App) {
+pub(super) fn retire(s: &mut App) {
     retiring(s, false, false);
 }
 fn retire_clear(s: &mut App) {
@@ -726,11 +725,8 @@ fn retire_clear(s: &mut App) {
 fn long(s: &mut App) {
     retiring(s, false, true);
 }
-fn narrow(s: &mut App) {
-    persona(s, true);
-}
 
-fn retired(s: &mut App) {
+pub(super) fn retired(s: &mut App) {
     retiring(s, false, false);
     let now = crate::gate::now(s);
     let opened = opened_mut(s, s.windows.first_id()).unwrap();
@@ -816,7 +812,7 @@ fn archive_form(s: &mut App, blocked: bool, password: bool, long: bool) {
 fn archive_blocked(s: &mut App) {
     archive_form(s, true, false, false);
 }
-fn archive_ready(s: &mut App) {
+pub(super) fn archive_ready(s: &mut App) {
     archive_form(s, false, false, false);
 }
 fn archive_password(s: &mut App) {
@@ -900,7 +896,7 @@ fn archive_failed(s: &mut App) {
         false,
     );
 }
-fn archive_done(s: &mut App) {
+pub(super) fn archive_done(s: &mut App) {
     archive_progress(s, roundtrip(), false);
 }
 fn archive_copy(s: &mut App) {

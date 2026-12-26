@@ -20,6 +20,20 @@ pub(crate) const SCENES: &[Scene] = &[
     ("newalf-workspace-typed", workspace_typed),
     ("newalf-project", project),
     ("newalf-hire", hire),
+    ("newalf-hire-no-login-fits", |s| {
+        hire(s);
+        crate::dialog::hire::scenes::empty_models(
+            s,
+            alfonso_core::wire::head_model::EmptyReason::NoLoginFits,
+        );
+    }),
+    ("newalf-hire-switched-off", |s| {
+        hire(s);
+        crate::dialog::hire::scenes::empty_models(
+            s,
+            alfonso_core::wire::head_model::EmptyReason::SwitchedOff,
+        );
+    }),
     ("newalf-hire-new", hire_new),
     ("newalf-project-long", project_long),
     ("newalf-hire-long", hire_long),
@@ -27,6 +41,10 @@ pub(crate) const SCENES: &[Scene] = &[
     ("newalf-first-project", first_project),
     ("newalf-first-project-typed", first_project_typed),
     ("newalf-hire-nofolder", hire_no_folder),
+    ("newalf-which-workspace", which_workspace),
+    ("newalf-which-workspace-long", which_workspace_long),
+    ("newalf-hire-moved", hire_moved),
+    ("newalf-hire-moved-new", hire_moved_new),
 ];
 
 const BASE: &str = "~/Work/Projects";
@@ -345,6 +363,70 @@ fn hire_long(s: &mut App) {
             name,
         },
         "",
+    );
+    form(s, flow);
+}
+
+/// A registry with two workspaces and the project `name` in none, as a
+/// project added in the terminal is.
+fn unplaced(s: &mut App, name: &str) -> rules::Flow {
+    sample(s, "Beehives", "Juniper");
+    let project = |id: &str, name: &str, workspace: Option<&str>| {
+        let folder = format!("{BASE}/{id}");
+        json!({"projectId": id, "name": name, "workspaceId": workspace, "roots": [folder],
+            "rootRecords": [{"root": folder, "approval": {"state": "approved"}}]})
+    };
+    let list = json!({
+        "workspaces": [
+            {"workspaceId": "community", "name": "Community garden", "root": null},
+            {"workspaceId": "tools", "name": "Garden tools", "root": null},
+        ],
+        "projects": [
+            project("plant-swap", "plant-swap", Some("community")),
+            project("watering", "watering", Some("community")),
+            project("tool-shed", "tool-shed", Some("tools")),
+            project("meadow", name, None),
+        ],
+    });
+    s.data.projects.registry =
+        Some(serde_json::from_value(list).expect("the registry with meadow in no workspace"));
+    rules::Flow::asking_workspace("meadow", name)
+}
+
+/// Which workspace meadow goes into, with a word typed that two workspaces
+/// hold and none is called.
+fn which_workspace(s: &mut App) {
+    let flow = unplaced(s, "meadow");
+    scene_list(s, Flow::standing(flow), "Garden");
+}
+
+/// The same question for a project whose name runs long.
+fn which_workspace_long(s: &mut App) {
+    let flow = unplaced(s, &long("meadow"));
+    scene_list(s, Flow::standing(flow), &long("Garden"));
+}
+
+/// meadow's form, once a listed workspace was picked for it.
+fn hire_moved(s: &mut App) {
+    let mut flow = unplaced(s, "meadow");
+    flow.enter_hire_into(
+        Space::Listed {
+            id: "community".into(),
+            name: "Community garden".into(),
+        },
+        "",
+    );
+    form(s, flow);
+}
+
+/// meadow's form, once a workspace to make was named for it.
+fn hire_moved_new(s: &mut App) {
+    let mut flow = unplaced(s, "meadow");
+    flow.enter_hire_into(
+        Space::New {
+            name: "Garden".into(),
+        },
+        "Garden",
     );
     form(s, flow);
 }

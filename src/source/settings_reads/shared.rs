@@ -405,6 +405,7 @@ fn registration_note(rules: &Rules) -> &'static str {
         Some(LocalState::TurningOff) => words::TURNING_OFF_APPROVALS,
         Some(LocalState::Off) => NOT_SET_UP,
         Some(LocalState::DifferentKey) => words::DIFFERENT_KEY,
+        Some(LocalState::KeyGone) => words::KEY_GONE,
         Some(LocalState::KeyUnavailable) => words::KEY_UNAVAILABLE,
         Some(LocalState::CheckUnavailable) => words::CANT_CONFIRM_NOW,
         Some(LocalState::NotServed) => words::CHECK_UNAVAILABLE,
@@ -445,8 +446,12 @@ fn rejection(cause: &Cause, verified_stale: bool) -> (Frame, Option<Action>) {
         Cause::CheckFailed => {
             Frame::Offline("Alfonso couldn’t check the current shared budget.", true)
         }
-        Cause::SignerCancelled => Frame::Offline("Confirmation was cancelled.", true),
-        Cause::SignerFailed => Frame::Offline("This computer couldn’t confirm the change.", true),
+        Cause::SignerCancelled => {
+            Frame::Offline("Verifying it\u{2019}s you didn\u{2019}t complete.", true)
+        }
+        Cause::SignerFailed => {
+            Frame::Offline("This computer couldn’t ask you to verify it’s you.", true)
+        }
         Cause::Ineligible => Frame::Offline(READY_UNKNOWN, true),
         Cause::OperatorRequired => {
             Frame::Offline("This copy of Alfonso can’t approve the change.", false)

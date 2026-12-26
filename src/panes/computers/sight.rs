@@ -59,10 +59,19 @@ struct Due {
 
 /// The place of the strip in the open row.
 pub(super) const ROW: &str = "row";
+/// The place of the account card's steps while the person signs in. The card
+/// stands below every computer and phone.
+pub(super) const ACCOUNT: &str = "account";
+
+/// Whether the steps at `place` come only because the person pressed for
+/// them. Any other card comes and changes by itself.
+fn asked_for(place: &str) -> bool {
+    matches!(place, ROW | ACCOUNT)
+}
 
 /// One step as it is drawn.
 pub(super) struct Drawn<'a> {
-    /// [`ROW`], or the fingerprint a card is about.
+    /// [`ROW`], [`ACCOUNT`], or the fingerprint a card is about.
     pub(super) place: &'a str,
     /// Names the step: what it is and which buttons it has.
     pub(super) step: String,
@@ -98,12 +107,12 @@ pub(super) fn step(s: &App, window: WindowId, pane: u64, drawn: Drawn<'_>, el: E
     }
     // A card that comes up while the person looks at something further down
     // doesn't take them away from it.
-    if drawn.place != ROW && was.is_none() && sight.pane.offset.get() > 0. {
+    if !asked_for(drawn.place) && was.is_none() && sight.pane.offset.get() > 0. {
         return el;
     }
     // The row the person opened goes before a card that changed with it.
     let mut due = sight.due.borrow_mut();
-    if drawn.place != ROW && due.is_some() {
+    if !asked_for(drawn.place) && due.is_some() {
         return el;
     }
     let rect = Live::new([0.; 4]);
@@ -117,6 +126,14 @@ pub(super) fn step(s: &App, window: WindowId, pane: u64, drawn: Drawn<'_>, el: E
     });
     s.wake_for_poll();
     el
+}
+
+/// Nothing stands at `place` any more: what comes there next is new to the
+/// eye.
+pub(super) fn gone(s: &App, window: WindowId, pane: u64, place: &str) {
+    if let Some(pick) = s.windows.get(window).panes.computers.panes.get(&pane) {
+        pick.sight.gone(place);
+    }
 }
 
 /// The place's scroller, which notes how far it is and who moved it.
@@ -145,6 +162,11 @@ impl Sight {
         self.steps.borrow_mut().remove(ROW);
         *self.due.borrow_mut() = None;
     }
+
+    fn gone(&self, place: &str) {
+        self.steps.borrow_mut().remove(place);
+        self.due.borrow_mut().take_if(|due| due.place == place);
+    }
 }
 
 /// Scrolls the panes `panes` of the window to the steps that changed.
@@ -162,7 +184,9 @@ pub(super) fn poll(s: &App, window: WindowId, panes: &[u64], tx: &mut Tx) {
         let Some(due) = waiting.as_ref() else {
             continue;
         };
-        if tx.text_focused() {
+        // Except in a field of the step itself, which takes the keyboard as
+        // it comes.
+        if tx.text_focused() && !tx.focus_within(&due.whole) {
             *waiting = None;
             continue;
         }

@@ -6,6 +6,7 @@ use alfonso_core::panes::archive::{self as rules, Suitability};
 use alfonso_core::wire::archive::{self as wire, Error, LockReason};
 use rune::{TextEdit, Tx};
 
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::source::archive_fleet::{self as source, ImportState, Restore, RestoreStart};
 use crate::state::{App, Which};
@@ -136,8 +137,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Input::File(file) => file.clone(),
         Input::Import(_) => String::new(),
     });
-    let due = source::poll(s, id.as_deref(), tx.clock());
-    tx.wake_at_key(WAKE, due.unwrap_or(f64::INFINITY));
+    let now = shared_clock::now(s, tx);
+    let due = source::poll(s, id.as_deref(), now.seconds());
+    tx.wake_at_key(WAKE, now.wake(due.unwrap_or(f64::INFINITY)));
     let changed = Shown::version(&s.data.archive_fleet) != before;
     let Some(opened) = opened(s, tx.window_key()) else {
         return changed;

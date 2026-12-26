@@ -151,6 +151,11 @@ fn what_another_place_holds_disables_the_button_and_the_submit() {
                 rig.press(&continues);
             } else {
                 assert_eq!(rig.buttons(), [(label.clone(), false)], "{what}");
+                assert_eq!(
+                    rig.shows(alfonso_core::sign_ins::words::ANOTHER_OPEN),
+                    signs_in,
+                    "{what}"
+                );
                 let button = rig.button(0);
                 rig.click(button);
             }

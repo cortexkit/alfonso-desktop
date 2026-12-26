@@ -35,7 +35,9 @@ pub(crate) const COMPUTER: &str = "hire-computer";
 
 /// Whether the form may show the row at all: a new hire into a project that
 /// is already made. A proposal's form stays on the computer that filed it,
-/// and what New Alfonso makes with the same press is made here.
+/// and what New Alfonso makes with the same press is made here. So is the
+/// move of a project into a workspace: another computer may learn of it only
+/// later, and could refuse a hire that reaches it first.
 fn may_choose(opened: &Opened) -> bool {
     opened.changed.is_none()
         && opened.form.proposal().is_none()
@@ -73,17 +75,6 @@ fn reach(s: &App, fingerprint: &str) -> Reach {
     reach_for(&s.data, rules::NEEDED, fingerprint)
 }
 
-/// This computer's own name, as its list of computers gives it.
-fn own_name(s: &App) -> Option<&str> {
-    s.data
-        .computers
-        .inventory
-        .as_ref()
-        .and_then(|list| list.name.as_deref())
-        .map(|name| s.data.display_computer_name(name))
-        .or(s.data.this_computer.as_deref())
-}
-
 /// The computers for the hire of `opened`, by what the app holds now; none
 /// where the form has no such row.
 pub(super) fn computers(s: &App, opened: &Opened) -> Option<Computers> {
@@ -96,12 +87,7 @@ pub(super) fn computers(s: &App, opened: &Opened) -> Option<Computers> {
     let entries = s.data.links.paired_entries();
     let finding = !entries.is_empty() && held.finding();
     let known = Known::new(held.this_computer(), entries);
-    let labels = Labels::new(
-        &known,
-        own_name(s),
-        |fingerprint| s.data.display_paired_name(fingerprint),
-        held.directory(),
-    );
+    let labels = Labels::new(&known, s.data.computer_names(), held.directory());
     let paired: Vec<Paired<'_>> = known
         .candidates()
         .iter()
@@ -160,7 +146,7 @@ pub(super) fn row(s: &App, opened: &Opened) -> Option<rules::Row> {
         &at(opened),
         there.and_then(|there| there.name.as_deref()),
         reach,
-        own_name(s),
+        s.data.this_label(),
     )
 }
 
@@ -294,7 +280,7 @@ pub(super) fn open_menu(s: &mut App, tx: &mut Tx) {
         .choices()
         .iter()
         .position(|choice| choice.at == At::Here)
-        .zip(own_name(s))
+        .zip(s.data.this_label())
         .map(|(row, name)| (row, name.to_owned()));
     let items = computers
         .choices()
@@ -304,6 +290,7 @@ pub(super) fn open_menu(s: &mut App, tx: &mut Tx) {
             crate::menu::Item::action(choice.name.clone(), move |s: &mut App, tx: &mut Tx| {
                 pick(s, &opening, &to, tx);
             })
+            .named(crate::ui::computer_spoken(s, &choice.name))
         })
         .collect();
     crate::menu::Opened::new(COMPUTER.into(), rules::COMPUTER, items)
@@ -350,6 +337,7 @@ fn next(s: &App, opened: &Opened) -> Option<Next> {
 /// that can take the hire, and follows that computer's connection. True
 /// when a form changed.
 pub(super) fn maintain(s: &mut App, which: WindowId) -> bool {
+    let renamed = follow_names(s, which);
     let updates: Vec<(String, Next)> = forms(s, which)
         .filter_map(|opened| Some((opened.opening().to_owned(), next(s, opened)?)))
         .collect();
@@ -381,7 +369,32 @@ pub(super) fn maintain(s: &mut App, which: WindowId) -> bool {
             }
         }
     }
-    changed
+    changed | renamed
+}
+
+/// Gives each form of the window the name its paired computer has now. True
+/// when one changed.
+fn follow_names(s: &mut App, which: WindowId) -> bool {
+    let renamed: Vec<(String, String)> = forms(s, which)
+        .filter_map(|opened| {
+            let name = opened.listed_computer(s)?;
+            let known = opened.computer_name()?;
+            (known != name).then(|| (opened.opening().to_owned(), name.to_owned()))
+        })
+        .collect();
+    for (opening, name) in &renamed {
+        let Some(held) = held_opening_mut(s, which, opening) else {
+            continue;
+        };
+        held.form.rename_paired_computer(name);
+        if let Page::Making(making) = &mut held.page {
+            making.rename_computer(name);
+        }
+        if let Some(there) = &mut held.there {
+            there.name = Some(name.clone());
+        }
+    }
+    !renamed.is_empty()
 }
 
 /// The form's computer is connected again. A hire already sent keeps its
@@ -431,5 +444,10 @@ pub(super) fn pick_for_picture(s: &mut App, fingerprint: &str, name: &str) {
     let Some(opening) = opened(s, window).map(|opened| opened.opening().to_owned()) else {
         return;
     };
-    put(s, window, &opening, &At::There(fingerprint.into()), name);
+    let label = s
+        .data
+        .computer_label(fingerprint)
+        .unwrap_or(name)
+        .to_owned();
+    put(s, window, &opening, &At::There(fingerprint.into()), &label);
 }

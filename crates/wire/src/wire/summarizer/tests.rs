@@ -28,6 +28,7 @@ fn every_sample_reads_with_its_state_counts_and_run() {
         idle,
         Summarizer {
             state: State::Idle,
+            cause: None,
             unsummarized_messages: Some(30),
             unsummarized_tokens: Some(3200),
             wrapup: None,
@@ -133,6 +134,91 @@ fn every_sample_reads_with_its_state_counts_and_run() {
             at_ms: 1_799_999_990_000
         })
     );
+}
+
+/// Magic Context's own recordings of a chat whose summaries no model may
+/// write: paused after its run, waiting to ask again, and with a model again.
+/// When only the reason changed, the watch names the chat as for any change.
+#[test]
+fn the_recorded_reason_reads_beside_a_pause_and_a_wait_and_goes_with_them() {
+    let paused = read(fixture!(
+        "mc-app-read-summarizer-cause-v1/paused.session-data.reply.json"
+    ));
+    let waiting = read(fixture!(
+        "mc-app-read-summarizer-cause-v1/waiting.session-data.reply.json"
+    ));
+    assert!(matches!(paused.state, State::Paused { until_ms: Some(_) }));
+    assert!(matches!(
+        waiting.state,
+        State::Waiting {
+            on: WaitOn::Capacity,
+            until_ms: Some(_)
+        }
+    ));
+    for summarizer in [&paused, &waiting] {
+        let Some(Cause::NoModel {
+            message: Some(message),
+        }) = &summarizer.cause
+        else {
+            panic!("a reason with its sentence: {summarizer:?}")
+        };
+        assert!(message.starts_with("The pay-per-use key for"), "{message}");
+    }
+    let cleared = read(fixture!(
+        "mc-app-read-summarizer-cause-v1/cleared.session-data.reply.json"
+    ));
+    assert_eq!((cleared.state, cleared.cause), (State::Idle, None));
+
+    let sample: Value = serde_json::from_str(fixture!(
+        "mc-app-read-summarizer-cause-v1/changed.watch.update.json"
+    ))
+    .unwrap();
+    let notice = serde_json::to_vec(&sample["response"]).unwrap();
+    let WatchChange::Changes(watched) = watch_notice(&notice).unwrap().change else {
+        panic!("a change of one chat")
+    };
+    assert_eq!(watched.sessions.len(), 1);
+}
+
+#[test]
+fn summarizer_cause_is_optional_and_never_takes_the_row_with_it() {
+    let decode = |cause| {
+        let body = serde_json::json!({"row":{"summarizer":{
+            "state":"paused", "until_ms":1_798_197_480_000_i64,
+            "unsummarized_messages":36, "cause":cause
+        }}});
+        let read = summarizer(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(
+            read.state,
+            State::Paused {
+                until_ms: Some(1_798_197_480_000)
+            }
+        );
+        assert_eq!(read.unsummarized_messages, Some(36));
+        read.cause
+    };
+    use serde_json::json;
+    assert_eq!(
+        decode(json!({"code":"no_model", "message":"Choose a model."})),
+        Some(Cause::NoModel {
+            message: Some("Choose a model.".into())
+        })
+    );
+    for cause in [
+        json!({"code":"no_model"}),
+        json!({"code":"no_model", "message":"a\nb"}),
+        json!({"code":"no_model", "message":"é".repeat(301)}),
+    ] {
+        assert_eq!(decode(cause), Some(Cause::NoModel { message: None }));
+    }
+    for cause in [
+        json!({"code":"unknown"}),
+        json!({"code":"no_model", "message":7}),
+        json!(["no_model"]),
+        json!(null),
+    ] {
+        assert_eq!(decode(cause), None);
+    }
 }
 
 /// The samples v33 adds: waits kept while a run's retry timer is stopped, a

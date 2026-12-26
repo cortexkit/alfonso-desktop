@@ -253,13 +253,12 @@ fn code(s: &InWindow, key: &'static str, code: &str) -> El {
 fn markdown(s: &InWindow, words: &str, seek: Option<std::ops::Range<usize>>) -> El {
     let window = s.id();
     use rune_kit::markdown::Highlight;
-    rune_kit::markdown::Markdown::new(words.to_owned())
+    let markdown = rune_kit::markdown::Markdown::new(words.to_owned())
         .html_as_text(true)
         .style(
             crate::ui::markdown_fonts(crate::ui::markdown_style(s), face(13., REGULAR))
                 .table_fade(0.),
         )
-        .link_menu(false)
         .tasks_read_only()
         .scroll_wide(true)
         // Rune locates a rendered source range with a highlight key; its
@@ -273,10 +272,15 @@ fn markdown(s: &InWindow, words: &str, seek: Option<std::ops::Range<usize>>) -> 
             )
         }))
         .wrap_anywhere(true)
-        .selectable(!s.windows.get(window).gate.looks_only())
-        .on_link_tx(move |s: &mut App, href, tx| {
-            crate::panes::document::open_link(s, href, None, None, tx)
-        })
+        .selectable(!s.windows.get(window).gate.looks_only());
+    let open = |s: &mut App, href: &str, tx: &mut rune::Tx| {
+        let origin = match &*s.windows.get(tx.window_key()).dialog {
+            Some(Dialog::Words(opened)) => opened.page.origin.clone(),
+            _ => Default::default(),
+        };
+        crate::panes::document::open_link(s, href, origin, None, tx)
+    };
+    crate::ui::links::linked_alone(s, markdown, words, None, open)
         .build(&s.kit)
         .w_full()
         .min_w(0.)

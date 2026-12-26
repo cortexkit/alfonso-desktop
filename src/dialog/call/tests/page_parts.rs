@@ -97,9 +97,17 @@ fn message(tool: &str, input: Value, media: Value) -> Message {
     .unwrap()
 }
 
-/// Opens the pinned call and answers its whole-message read.
+/// Opens the pinned call, which has a record and a detail, and answers its
+/// whole-message read.
 fn open(size: (f32, f32), message: Message) -> Runtime<App> {
+    open_with(size, message, json!({"detail": true, "record": {}}))
+}
+
+/// Opens the pinned call with these members on its entry, and answers its
+/// whole-message read.
+fn open_with(size: (f32, f32), message: Message, recorded: Value) -> Runtime<App> {
     let mut rt = window_with_message(size, message.clone());
+    record(&mut rt, KEY, recorded);
     list_action_destinations(&mut rt);
     hit(&mut rt, FIRST);
     land_whole(
@@ -170,16 +178,6 @@ fn template_read(rt: &mut Runtime<App>, document: Value, digest: String) {
     );
 }
 
-fn records(rt: &mut Runtime<App>, record: Value) {
-    answer(
-        rt,
-        |read| matches!(read, Read::Records(_, calls) if calls == &[KEY]),
-        Ok(
-            json!({"result":{"calls":{KEY:{"detail":true,"record":record}},"loadingWindowMs":5000}}),
-        ),
-    );
-}
-
 fn detail(rt: &mut Runtime<App>, detail: Result<Value, String>) {
     answer(
         rt,
@@ -203,7 +201,6 @@ fn land(rt: &mut Runtime<App>, source: &str, value: Value) {
     let (document, digest) = template(source);
     views(rt, &digest);
     template_read(rt, document, digest);
-    records(rt, json!({}));
     detail(rt, Ok(value));
     reached(rt, |rt| !opened(rt).reads.reading_page() && page_drawn(rt));
 }
@@ -242,7 +239,7 @@ fn copied(clipboard: &rune::clipboard::MemoryClipboard) -> String {
 }
 
 fn scroller(rt: &Runtime<App>) -> String {
-    format!("call-scroll-{:?}-View", opened(rt).id)
+    format!("call-scroll-{:?}-View", opened(rt).call)
 }
 
 #[test]
@@ -631,8 +628,7 @@ fn answer_since(rt: &mut Runtime<App>, from: usize, source: &str, value: &Value)
                 "provider":"aft","recordSchema":{},"reads":[],"templateRevision":1,"page":digest
             }}}}),
             Read::Template(_) => json!({"result":{"template":document}}),
-            Read::Records(..) => json!({"result":{"calls":{KEY:{"detail":true,"record":{}}},
-                                        "loadingWindowMs":5000}}),
+            Read::Records(..) => panic!("the entry has the call's records"),
             Read::Detail(..) => json!({"result":{"detail":value}}),
         };
         sender
@@ -666,7 +662,7 @@ fn the_same_call_in_two_windows_keeps_each_windows_folds_and_controls() {
     let b = rt.shared_window_keys()[0].to_owned();
     let (chat, id) = (opened(&rt).chat.clone().unwrap(), opened(&rt).id.clone());
     in_window(&mut rt, &b, move |s, tx| {
-        assert!(super::super::reopen(s, &chat, &id, tx));
+        assert!(super::super::reopen_stored(s, &chat, &id, tx));
     });
     let row = "call-page-[0]-0-row-0";
     let fold = "call-page-[1]-0-show";

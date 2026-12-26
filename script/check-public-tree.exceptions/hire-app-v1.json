@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/hire-app-v1/samples.json",
+    "category": "execution-id",
+    "sha256": "db203da86f78f581530c3d960db24538dfd264762eabe71f1eb76a4ee718fc7f",
+    "reason": "Ids made by the test program that recorded the sample"
+  }
+]

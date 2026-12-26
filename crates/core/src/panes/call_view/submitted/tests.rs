@@ -29,6 +29,8 @@ fn report(input: Value, receipt: Option<&str>) -> View {
             now: 0,
             zone: crate::clock::Zone::Local,
             reading_whole: false,
+            runs: !crate::panes::call_dialog::has_ended(&part),
+            counted: false,
             page_reading: false,
             name_of: &|_| None,
         },

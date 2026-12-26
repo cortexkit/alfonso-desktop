@@ -29,21 +29,10 @@ use super::review::change_label;
 use super::{forms, text_of};
 
 mod notes;
-pub use notes::{RowNote, RowNotes, Use, row_notes, use_label};
-
-/// Whether the page, the lock's way to it, the notice that offers the
-/// protection and what an update brought to a setting show. Switched off: not
-/// offered yet. While it is off, the lock keeps its explanation, whatever the
-/// service says.
-const SHOWN: bool = false;
-
-/// [`SHOWN`], and always in tests and in a scene, a window drawn for a
-/// picture.
-pub fn on(scene: bool) -> bool {
-    SHOWN || scene || cfg!(any(test, feature = "test-support"))
-}
+pub use notes::{RowNote, RowNotes, Use, notes_on, row_notes, use_label};
 
 pub const TITLE: &str = "Settings protection";
+const TOO_OLD: &str = "Turning it on here needs a newer version of CortexKit.";
 const ON: &str = "On";
 const OFF: &str = "Off";
 pub const OFF_ABOUT: &str = "Any program on this computer, and any command of a Fonso, can \
@@ -158,6 +147,9 @@ pub struct Read {
     /// Whether this computer can ask "Verify it's you". None when the service
     /// doesn't say: the press itself then tells.
     pub prompt: Option<OperatorPrompt>,
+    /// Whether turning the protection on does no harm with this service
+    /// (`lifecycle::SETTINGS_PROTECTION`).
+    pub can_turn_on: bool,
 }
 
 /// The calls the page makes.
@@ -279,6 +271,7 @@ pub struct Approval {
     served: bool,
     status: Option<Result<ApprovalStatus, String>>,
     prompt: Option<OperatorPrompt>,
+    can_turn_on: bool,
     due: bool,
     reading: Option<u64>,
     serial: u64,
@@ -312,6 +305,7 @@ impl Approval {
     pub fn invites(&self) -> bool {
         self.undecided()
             && self.listed()
+            && self.can_turn_on
             && self.standing() == Standing::Off
             && self
                 .prompt
@@ -401,6 +395,7 @@ impl Approval {
         }
         self.status = Some(read.status);
         self.prompt = read.prompt;
+        self.can_turn_on = read.can_turn_on;
         let standing = self.standing();
         if standing == Standing::NotKnown {
             // A lost answer stays unsettled: only the person's Try again
@@ -429,6 +424,12 @@ impl Approval {
         true
     }
 
+    /// What the page says in the place of its button where the service is too
+    /// old to turn the protection on without harm.
+    pub fn too_old_says(&self) -> Option<&'static str> {
+        (self.standing() == Standing::Off && !self.can_turn_on).then_some(TOO_OLD)
+    }
+
     /// Why this computer can't ask "Verify it's you", in the service's
     /// sentence, which names the remedy. A state this app doesn't know shows
     /// its sentence too.
@@ -453,10 +454,11 @@ impl Approval {
     }
 
     /// Which way the page's button turns approval, and whether it takes a
-    /// press now. None while it isn't known how approval stands.
+    /// press now. None while it isn't known how approval stands, and where the
+    /// service is too old to turn it on.
     pub fn offer(&self) -> Option<(Turn, bool)> {
         match self.standing() {
-            Standing::Off => Some((Turn::On, !self.cant_ask())),
+            Standing::Off => self.can_turn_on.then(|| (Turn::On, !self.cant_ask())),
             Standing::On => Some((Turn::Off, true)),
             Standing::NotKnown => None,
         }
@@ -508,18 +510,22 @@ impl Approval {
         }
     }
 
-    /// Reads the open review's list again, after it couldn't be read, or
-    /// how approval stands after a lost answer.
-    pub fn again(&mut self) -> Option<Request> {
+    /// Reads the open review's list again, after it couldn't be read or came
+    /// with refusals, or how approval stands after a lost answer. A plan that
+    /// a refusal keeps from being applied is given back first.
+    pub fn again(&mut self) -> Vec<Request> {
         if self.standing() == Standing::NotKnown {
             self.recheck();
-            return None;
+            return Vec::new();
         }
-        let review = self.review.as_ref()?;
-        if !matches!(review.shows, Shows::Unreadable(_) | Shows::Failed(_)) {
-            return None;
-        }
-        self.plan_again(None)
+        let refused = match self.review.as_ref().map(|review| &review.shows) {
+            Some(Shows::Unreadable(_) | Shows::Failed(_)) => None,
+            Some(Shows::Plan(plan)) if !plan.can_apply() => {
+                Some(Request::Discard(plan.digest.clone()))
+            }
+            _ => return Vec::new(),
+        };
+        refused.into_iter().chain(self.plan_again(None)).collect()
     }
 
     fn plan_again(&mut self, notice: Option<&'static str>) -> Option<Request> {
@@ -552,8 +558,13 @@ impl Approval {
         };
         review.shows = match answer {
             // Never another plan under these words: its digest is what the
-            // press approves.
-            Planned::Plan(plan) if !turns(&plan, review.turn) => {
+            // press approves. A capture that leaves out parts that don't run
+            // is no plan to turn protection on or off either.
+            Planned::Plan(plan)
+                if !turns(&plan, review.turn)
+                    || plan.nothing_to_approve
+                    || !plan.waiting_modules.is_empty() =>
+            {
                 crate::log_line!("settings: a plan that doesn't turn approval on or off");
                 Shows::Failed(crate::wire::settings::lifecycle::UNREADABLE.into())
             }
@@ -571,7 +582,12 @@ impl Approval {
         let Shows::Plan(plan) = &review.shows else {
             return None;
         };
-        if self.sent.is_some() || !plan.can_apply() || self.offer() != Some((review.turn, true)) {
+        if self.sent.is_some()
+            || !plan.can_apply()
+            || plan.nothing_to_approve
+            || !plan.waiting_modules.is_empty()
+            || self.offer() != Some((review.turn, true))
+        {
             return None;
         }
         Some(Operation {
@@ -697,7 +713,12 @@ impl Approval {
                 modules.push(module.clone());
             }
         }
-        let changed = (!modules.is_empty()).then(|| {
+        // Only a plan with changes to review offers its settings row: when
+        // only parts that don't run have changes, there is nothing to approve.
+        let nothing_to_approve = files
+            .change()
+            .is_some_and(|change| change.plan.nothing_to_approve);
+        let changed = (!nothing_to_approve && !modules.is_empty()).then(|| {
             let named: Vec<String> = modules
                 .iter()
                 .map(|module| file_change::module_name(state, names, module))
@@ -746,6 +767,30 @@ impl Approval {
             .collect();
         programs.sort_by_cached_key(|row| row.title.to_lowercase());
         changed.into_iter().chain(programs).collect()
+    }
+
+    /// The service's sentences for the parts that don't run whose changed
+    /// settings the waiting plan leaves out (`waiting_modules`). Shown under
+    /// the changes that can be approved; they wait for those parts to run
+    /// again and are never part of an approval made here.
+    pub fn waiting_parts<'a>(&self, files: &'a Waiting) -> Vec<&'a str> {
+        let Some(Ok(status)) = &self.status else {
+            return Vec::new();
+        };
+        if status.on != Some(true) {
+            return Vec::new();
+        }
+        files
+            .change()
+            .map(|change| {
+                change
+                    .plan
+                    .waiting_modules
+                    .iter()
+                    .map(|part| part.message.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The open review's words and buttons.

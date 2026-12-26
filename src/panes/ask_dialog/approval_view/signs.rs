@@ -76,6 +76,7 @@ pub(in crate::panes) fn draw(
             let mark = match said {
                 Line::Permission { who, .. } => who.as_ref().and_then(|who| faces(s, who)),
                 Line::Computers(_) => Some(sign(&icons::MONITOR)),
+                Line::Note(_) => Some(sign(&icons::INFO)),
             };
             line(
                 mark.unwrap_or_else(|| sign(&icons::SHIELD_CHECK)),
@@ -85,6 +86,10 @@ pub(in crate::panes) fn draw(
         Block::Preparing => {
             shell().child(lines(true).child(line(sign(&icons::SHIELD_CHECK), PREPARING)))
         }
+        Block::Refused(why) => shell()
+            .center_y()
+            .child(icon(&icons::CIRCLE_ALERT, SIGN, p.warn).a11y_hidden())
+            .child(words(s, why, BODY, p.ink).grow(1.).shrink()),
         Block::Failed => shell()
             .center_y()
             .child(icon(&icons::CIRCLE_ALERT, SIGN, p.warn).a11y_hidden())

@@ -2,17 +2,26 @@
 //! session's. Core chooses the boxes, their words and the cursor's order;
 //! the pane draws and handles input.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use alfonso_core::panes::context_map::{self as map, Readings, Room, Shown};
+use alfonso_chat::list::messages::Messages;
+use alfonso_core::panes::context_map::{self as map, Content, Readings, Room};
 use alfonso_core::wire::context::SessionRef;
 use alfonso_core::wire::quick_chat::QuickChatKey;
+use alfonso_core::wire::transcript::Key as ChatKey;
 use rune::{Key, KeyEvent, Mods, Tx, el};
 
 use super::{About, Drawn, GUTTER, HEAD};
+use crate::chat::going::{self, Request, Ring, Stand, Target};
+use crate::chat::subject::Subject;
 use crate::holder::pane_key;
+use crate::shown::ShownBy;
+use crate::source::quick_sessions::area;
 use crate::source::quick_sessions::readers::Reading;
+use crate::state::chat_screens::{Spot, SpotPlace};
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::views::{Component, NodeView};
 
@@ -20,20 +29,12 @@ mod draw;
 #[cfg(test)]
 mod tests;
 
-/// Each pane keeps its switches when it goes to another session, but the
-/// pointed-at and picked boxes do not stand for anything in the new session.
+/// What the maps of one window's panes show. Each pane keeps its switches when
+/// it goes to another session, but the pointed-at and picked boxes do not
+/// stand for anything in the new session.
+#[derive(Default)]
 pub struct State {
     panes: HashMap<u64, Selection>,
-    scale: f32,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            panes: HashMap::new(),
-            scale: 1.,
-        }
-    }
 }
 
 /// Whose messages a map's boxes are: an Alfonso's session as Magic Context
@@ -48,6 +49,19 @@ enum Mapped {
 struct Selection {
     session: Option<Mapped>,
     map: map::State,
+    /// The boxes with their names, until something they are made from changes.
+    kept: RefCell<Option<(MadeFrom, Made)>>,
+}
+
+type Made = Rc<Result<Content, String>>;
+
+/// What tells the readings a map's boxes were made from from later ones.
+#[derive(PartialEq)]
+struct MadeFrom {
+    session: Mapped,
+    messages: Option<u64>,
+    /// The versions of the stores that hold what Magic Context said.
+    said: [u64; 3],
 }
 
 impl State {
@@ -74,16 +88,17 @@ impl State {
             edit(&mut selection.map);
         }
     }
+}
 
-    /// Whether `scale` is the scale already kept, so `scale` would change
-    /// nothing.
-    pub(crate) fn keeps_scale(&self, scale: f32) -> bool {
-        self.scale == scale
-    }
+/// The maps of the window `which`.
+fn maps(s: &mut App, which: impl Which) -> &mut State {
+    &mut s.windows.get_mut(which).panes.context_map
+}
 
-    pub(crate) fn scale(&mut self, scale: f32) -> bool {
-        std::mem::replace(&mut self.scale, scale) != scale
-    }
+/// What pane `pane` of the window `which` has picked and switched.
+fn picks(s: &App, which: impl Which, pane: u64) -> Option<&map::State> {
+    let held = s.windows.get(which).panes.context_map.panes.get(&pane)?;
+    Some(&held.map)
 }
 
 fn reading<'a>(
@@ -103,7 +118,7 @@ fn reading<'a>(
             Some(Mapped::Session(name)) => Readings::Session(map::Session {
                 breakdown: s.data.breakdown(name),
                 meta: s.data.meta(name),
-                transcript: s.data.transcript(&home),
+                messages: messages(s, &home),
                 states: s.data.map_state(name),
             }),
             _ => Readings::AwaitingRunner,
@@ -128,9 +143,123 @@ fn quick_reading<'a>(s: &'a App, which: WindowId, chat: &QuickChatKey) -> Readin
     Readings::Session(map::Session {
         breakdown,
         meta: reading.and_then(Reading::meta),
-        transcript: host.transcript(chat),
+        messages: messages(s, &chat.listed()),
         states: reading.and_then(|reading| reading.states(chat)),
     })
+}
+
+/// The messages of the chat's end, back to where the maps asked for them. None
+/// of a chat that no app may read.
+fn messages<'a>(s: &'a App, chat: &ChatKey) -> Option<&'a Messages> {
+    if s.data.chat_list_is_forbidden(chat) {
+        return None;
+    }
+    s.data.messages(chat, None)
+}
+
+/// What the map in `pane` shows, made anew only when what it is made from
+/// changed.
+fn content(s: &App, which: WindowId, pane: u64, about: &About, session: Option<&Mapped>) -> Made {
+    let readings = reading(s, which, about, session);
+    let made_from = match (&readings, session) {
+        (Readings::Session(read), Some(session)) => Some(MadeFrom {
+            session: session.clone(),
+            messages: read.messages.map(Messages::version),
+            said: match session {
+                Mapped::Session(_) => [
+                    ShownBy::version(&s.data.breakdowns),
+                    ShownBy::version(&s.data.metas),
+                    ShownBy::version(&s.data.map_states),
+                ],
+                Mapped::Quick(_) => [s.data.quick_sessions.readers.version(), 0, 0],
+            },
+        }),
+        _ => None,
+    };
+    let selection = s.windows.get(which).panes.context_map.panes.get(&pane);
+    let (Some(made_from), Some(selection)) = (made_from, selection) else {
+        return Rc::new(map::content(readings));
+    };
+    let mut kept = selection.kept.borrow_mut();
+    if let Some((from, made)) = &*kept
+        && *from == made_from
+    {
+        return made.clone();
+    }
+    let made = Rc::new(map::content(readings));
+    *kept = Some((made_from, made.clone()));
+    made
+}
+
+/// Says what every map in sight reads: its chat's end, and from there back as
+/// far as the messages are still in the context.
+pub(crate) fn say_reads(s: &mut App) {
+    let mut maps: Vec<(Spot, Mapped, ChatKey)> = Vec::new();
+    for window in s.windows.ids() {
+        let root = &s.view_of(window).root;
+        let page = s
+            .panes_in_sight(window)
+            .into_iter()
+            .filter_map(|(pane, component)| {
+                let (_, agent) = root.pane_subject(pane)?;
+                Some((pane, component, About::Agent(agent.to_owned())))
+            });
+        let visit = area::visit(s, window);
+        let quick = visit.into_iter().flat_map(|visit| {
+            let panes = visit.tree().panes().into_iter();
+            panes.map(|(pane, component)| {
+                let about = About::Quick(visit.shown.chat.clone(), visit.at());
+                (pane, component, about)
+            })
+        });
+        for (pane, component, about) in page.chain(quick) {
+            if component != Component::ContextMap {
+                continue;
+            }
+            let chat = match &about {
+                About::Agent(agent) => s.data.chat_of(agent),
+                About::Quick(chat, _) => Some(chat.listed()),
+            };
+            if let (Some(mapped), Some(chat)) = (session(s, &about), chat) {
+                let place = SpotPlace::Reader(pane);
+                maps.push((Spot { window, place }, mapped, chat));
+            }
+        }
+    }
+    let tops = &mut s.chat_screens.map_tops;
+    tops.retain(|chat, _| maps.iter().any(|(_, _, shown)| shown == chat));
+    for (spot, mapped, chat) in maps {
+        let between = back_to(s, &mapped, &chat);
+        if let Mapped::Quick(quick) = &mapped {
+            let link = crate::source::reach::quick_chat_link(s, quick);
+            s.chat_screens.quick(quick, link);
+        }
+        // Once it needs a part of the chat, that has to stay.
+        s.chat_screens.reads(spot, chat, None, between, false);
+    }
+}
+
+/// The first and the last entry a map needs. The chat's list then reads what
+/// comes next above the first. It stays where it is until every message below
+/// it is known to be in the context, and none of them summarized.
+fn back_to(s: &mut App, mapped: &Mapped, chat: &ChatKey) -> Option<(String, String)> {
+    let messages = ShownBy::peek(&s.data.chat_messages).of(chat, None)?;
+    let needs = match mapped {
+        Mapped::Session(session) => {
+            ShownBy::quiet(&mut s.data.map_states).needs_older(session, messages)
+        }
+        Mapped::Quick(quick) => {
+            let readers = &mut s.data.quick_sessions.readers;
+            readers.map_wants_older(quick, messages)
+        }
+    };
+    let tops = &mut s.chat_screens.map_tops;
+    if needs && let Some(first) = messages.all().first() {
+        tops.insert(chat.clone(), first.message_id.clone());
+    }
+    let (top, _) = messages.entries_of(tops.get(chat)?)?;
+    let (_, end) = messages.entries_of(&messages.all().last()?.message_id)?;
+    Some((top.to_owned(), end.to_owned()))
 }
 
 fn session(s: &App, about: &About) -> Option<Mapped> {
@@ -151,7 +280,7 @@ pub(super) fn scroll_key(pane: u64) -> String {
 
 pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Option<Drawn> {
     let session = session(s, about);
-    let prior = s.panes.context_map.panes.get(&pane);
+    let prior = s.window().panes.context_map.panes.get(&pane);
     let mut state = prior
         .map(|selection| selection.map.clone())
         .unwrap_or_default();
@@ -160,21 +289,15 @@ pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Opti
         state.clear_box();
     }
     let mut drawn = match super::room(pane) {
-        Some(size) => match map::show(
-            &state,
-            reading(s, s.id(), about, session.as_ref()),
-            Room {
-                size,
-                head: HEAD,
-                gutter: GUTTER,
-            },
-            s.fleet_model().now,
-            s.zone(),
-        ) {
-            Shown::Notice(line) => {
-                super::notice_headed(s, pane, Component::ContextMap, &line, headed)
-            }
-            Shown::Map(mut map) => {
+        Some(size) => match &*content(s, s.id(), pane, about, session.as_ref()) {
+            Err(line) => super::notice_headed(s, pane, Component::ContextMap, line, headed),
+            Ok(content) => {
+                let room = Room {
+                    size,
+                    head: HEAD,
+                    gutter: GUTTER,
+                };
+                let mut map = map::show(&state, content, room, s.fleet_model().now, s.zone());
                 // The picked block keeps its pick, and shows its ring only
                 // while the pane holds the keyboard.
                 for tile in &mut map.boxes {
@@ -186,12 +309,11 @@ pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Opti
                     recessed: false,
                     column: None,
                     body: draw::map(
-                        *map,
+                        map,
                         &draw::Around {
                             pane,
                             about: Arc::new(about.clone()),
                             session: Arc::new(session.clone().expect("a map has a named session")),
-                            scale: s.panes.context_map.scale,
                             legend: &|rows| {
                                 super::noting_scroll(rows, s, pane, Component::ContextMap, about)
                             },
@@ -214,8 +336,12 @@ pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Opti
         },
     };
     if retarget {
+        let window = s.id();
         drawn.body = drawn.body.on_layout_tx(move |s: &mut App, _, _| {
-            s.panes.context_map.retarget(pane, session.clone());
+            // The last frame of a window that has just closed is laid out too.
+            if let Some(own) = s.windows.live_mut(window) {
+                own.panes.context_map.retarget(pane, session.clone());
+            }
         });
     }
     Some(drawn)
@@ -227,24 +353,20 @@ pub(super) fn key(s: &mut App, pane: u64, about: &About, ev: &KeyEvent, tx: &mut
     }
     let which = s.windows.id_of(tx.window_key());
     let session = session(s, about);
-    let state = s.panes.context_map.retarget(pane, session.clone());
+    let state = maps(s, which).retarget(pane, session.clone());
     let by = match &ev.key {
         Key::Enter => {
             let agent = match about {
                 About::Agent(agent) => agent,
                 About::Quick(_, at) => {
                     let picked = navigation(s, which, pane, about, session.as_ref())
-                        .and_then(|map| s.panes.context_map.panes[&pane].map.picked(&map));
+                        .and_then(|map| picks(s, which, pane)?.picked(&map));
                     return picked.is_some_and(|map::MessageTarget(message)| {
                         crate::chat::quick::reveal(s, *at, pane, &message, tx)
                     });
                 }
             };
-            if !open_picked(s, tx.window_key(), pane, agent) {
-                return false;
-            }
-            crate::chat::pane::show_requested(s, tx);
-            return true;
+            return open_picked(s, which, pane, agent, Some(tx));
         }
         Key::Left | Key::Up => -1,
         Key::Right | Key::Down => 1,
@@ -277,10 +399,7 @@ fn step(
     by: isize,
 ) -> bool {
     if let Some(navigation) = navigation(s, which, pane, about, session.as_ref()) {
-        s.panes
-            .context_map
-            .retarget(pane, session)
-            .step(&navigation, by);
+        maps(s, which).retarget(pane, session).step(&navigation, by);
         return true;
     }
     false
@@ -293,7 +412,7 @@ fn navigation(
     about: &About,
     session: Option<&Mapped>,
 ) -> Option<map::Navigation> {
-    let picks = &s.panes.context_map.panes.get(&pane)?.map;
+    let picks = picks(s, which, pane)?;
     // Cursor order covers even the boxes too small to paint. It does not
     // depend on the pane's measured size, which is only available in a draw.
     let room = Room {
@@ -301,37 +420,79 @@ fn navigation(
         head: HEAD,
         gutter: GUTTER,
     };
-    match map::show(
-        picks,
-        reading(s, which, about, session),
-        room,
-        s.fleet_model().now,
-        s.zone(),
-    ) {
-        Shown::Map(map) => Some(map.navigation),
-        Shown::Notice(_) => None,
-    }
+    let content = content(s, which, pane, about, session);
+    let content = content.as_ref().as_ref().ok()?;
+    Some(map::show(picks, content, room, s.fleet_model().now, s.zone()).navigation)
 }
 
-pub(crate) fn open_picked(s: &mut App, which: impl Which, pane: u64, agent: &str) -> bool {
-    let which = s.windows.id_of(which);
+/// Shows the message the picked box of map `pane` stands for in the chat of
+/// `agent`: in the pane itself where the chat is another of its tabs, else in
+/// the first pane of the window that shows that chat. A press gives its `tx`
+/// and is there in the frame it is drawn in; a picture has none, and its chat
+/// goes there with the next poll. Returns whether a box was picked.
+pub(crate) fn open_picked(
+    s: &mut App,
+    which: impl Which,
+    pane: u64,
+    agent: &str,
+    tx: Option<&mut Tx>,
+) -> bool {
+    let window = s.windows.id_of(which);
     let about = About::Agent(agent.to_owned());
     let session = session(s, &about);
-    let Some(navigation) = navigation(s, which, pane, &about, session.as_ref()) else {
+    let Some(navigation) = navigation(s, window, pane, &about, session.as_ref()) else {
         return false;
     };
-    let Some(map::MessageTarget(id)) = s.panes.context_map.panes[&pane].map.picked(&navigation)
+    let Some(map::MessageTarget(id)) =
+        picks(s, which, pane).and_then(|picks| picks.picked(&navigation))
     else {
         return false;
     };
-    s.windows
-        .get_mut(which)
-        .chat_reveals
-        .insert(agent.to_string(), id);
-    if s.show_tab(None, pane, Component::Chat) {
-        s.sync_chat_panes(which);
+    if s.show_tab(window, pane, Component::Chat) {
+        s.sync_chat_panes(window);
+    }
+    let shows_chat = |(shown, component): &(u64, Component)| *shown == pane && component.is_chat();
+    let chat = if s.shown_panes(window).iter().any(shows_chat) {
+        Some(pane)
+    } else {
+        going::chat_pane(s, window, agent)
+    };
+    let Some(pane) = chat else {
+        return true;
+    };
+    let request = Request {
+        window,
+        pane,
+        subject: Subject::Alfonso(agent.to_owned()),
+        target: Target::Message(id),
+        stand: Stand::Top,
+        ring: Ring::Stays,
+    };
+    match tx {
+        Some(tx) => {
+            going::go(s, request, tx);
+        }
+        None => going::ask(s, request),
     }
     true
+}
+
+/// Picks box `index` of the map in `pane`, by what it stands for.
+fn pick(
+    s: &mut App,
+    which: WindowId,
+    pane: u64,
+    about: &About,
+    session: Option<Mapped>,
+    index: usize,
+) {
+    // The state goes to the session first: a pane that has not been drawn
+    // for it yet has none.
+    maps(s, which).retarget(pane, session.clone());
+    if let Some(navigation) = navigation(s, which, pane, about, session.as_ref()) {
+        let state = maps(s, which).retarget(pane, session);
+        state.pick(index, &navigation);
+    }
 }
 
 /// A press on a box of a quick session's map, drawn in `about`'s visit for
@@ -354,7 +515,7 @@ fn press_quick_box(
         return;
     }
     let session = session(s, about);
-    s.panes.context_map.retarget(pane, session).pick(index);
+    pick(s, which, pane, about, session, index);
     if let Some(message) = message {
         crate::chat::quick::reveal(s, *at, pane, message, tx);
     }
@@ -366,12 +527,12 @@ fn press_box(s: &mut App, pane: u64, index: usize, expected: &Mapped, tx: &mut T
         return;
     };
     let agent = agent.to_string();
-    let session = session(s, &About::Agent(agent.clone()));
+    let about = About::Agent(agent.clone());
+    let session = session(s, &about);
     if session.as_ref() == Some(expected) {
-        s.panes.context_map.retarget(pane, session).pick(index);
-        if open_picked(s, tx.window_key(), pane, &agent) {
-            crate::chat::pane::show_requested(s, tx);
-        }
+        let which = s.windows.id_of(tx.window_key());
+        pick(s, which, pane, &about, session, index);
+        open_picked(s, which, pane, &agent, Some(tx));
     }
 }
 
@@ -386,7 +547,8 @@ pub(crate) fn stage(
 ) {
     let about = About::Agent(agent.to_owned());
     let session = session(s, &about);
-    let state = s.panes.context_map.retarget(pane, session.clone());
+    let first = s.windows.first_id();
+    let state = maps(s, first).retarget(pane, session.clone());
     if kind {
         state.toggle_grouping();
     }
@@ -394,14 +556,20 @@ pub(crate) fn stage(
         state.toggle_conversation();
     }
     if picked {
-        step(s, s.windows.first_id(), pane, &about, session, 1);
+        step(s, first, pane, &about, session, 1);
     }
 }
 
-/// Picks box `index` of the quick session's map in `pane`, as the arrow keys
-/// reach it.
+/// Picks box `index` of the map in `pane` of the window `which`, as the arrow
+/// keys do. `about` says whose map the pane shows.
 #[cfg(test)]
-pub(crate) fn pick_for_test(s: &mut App, pane: u64, index: usize) {
-    let selection = s.panes.context_map.panes.get_mut(&pane);
-    selection.expect("the map is drawn").map.pick(index);
+pub(crate) fn pick_for_test(
+    s: &mut App,
+    which: impl Which,
+    pane: u64,
+    about: &About,
+    index: usize,
+) {
+    let session = session(s, about);
+    pick(s, s.windows.id_of(which), pane, about, session, index);
 }

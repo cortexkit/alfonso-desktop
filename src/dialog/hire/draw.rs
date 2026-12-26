@@ -238,7 +238,7 @@ fn form(s: &InWindow, opened: &Opened) -> El {
     let changed = edit.clone();
     let purpose = field(s, &opened.purpose, PURPOSE, rules::IN_CHARGE_OF)
         .read_only(stale)
-        .placeholder(placeholder, p.ink_4)
+        .placeholder(placeholder, p.ink_3)
         .min_h(64.)
         .py(S8)
         .autofocus()
@@ -722,7 +722,7 @@ fn made_of(s: &App, opened: &Opened) -> El {
             .gap(S12)
             .center_y()
             .child(
-                words(made_of_rules::made_of(read, false), 13., REGULAR, p.ink)
+                words(made_of_rules::made_of(read), 13., REGULAR, p.ink)
                     .grow(1.)
                     .shrink(),
             )
@@ -749,21 +749,21 @@ fn made_of(s: &App, opened: &Opened) -> El {
 /// name stands as plain words.
 fn computer(s: &InWindow, opened: &Opened, shown: rules::computers::Row) -> El {
     let p = &s.palette;
+    let whole = |label: &str| crate::ui::computer_spoken(s, label);
     let spoken = shown.own_name.as_ref().map_or_else(
-        || shown.name.clone(),
-        |own| format!("{}, {own}", shown.name),
+        || whole(&shown.name),
+        |own| format!("{}, {}", shown.name, whole(own)),
     );
     let name = row()
         .min_w(0.)
         .shrink()
         .grow(1.)
         .gap(S6)
-        .child(words(&shown.name, VALUE_SIZE, MEDIUM, p.ink).truncate())
+        .child(crate::ui::computer_name(s, &shown.name, |part| {
+            words(part, VALUE_SIZE, MEDIUM, p.ink)
+        }))
         .children(shown.own_name.as_ref().map(|own| {
-            words(own, VALUE_SIZE, REGULAR, p.ink_3)
-                .min_w(0.)
-                .shrink()
-                .truncate()
+            crate::ui::computer_name(s, own, |part| words(part, VALUE_SIZE, REGULAR, p.ink_3))
         }));
     let value = if shown.picks {
         let open = std::rc::Rc::new(for_form(opened, super::elsewhere::open_menu));
@@ -964,30 +964,52 @@ fn runs_on(s: &InWindow, opened: &Opened) -> El {
         name: alfonso_core::model::harness_name(form.harness()),
         detail: None,
     };
-    let model = match form.models_notice() {
-        Some((notice, failed)) => words(
-            notice,
-            12.,
-            REGULAR,
-            if failed { p.danger } else { p.ink_3 },
-        )
-        .grow(1.)
-        .min_w(0.),
-        // A paired computer can offer models without offering the one in
-        // the proposal. Leave the field on without picking for the person.
-        None => choose_model::opener(choice(
-            s,
-            MODEL,
-            rules::MODEL_MENU,
-            &form
-                .model_label(&s.data.model_names)
-                .unwrap_or_else(|| Label {
-                    name: "Choose a model…".into(),
-                    detail: None,
-                }),
-            for_form(opened, open_models),
-        ))
-        .grow(1.),
+    let model = if let Some(notice) = opened.empty_models(s) {
+        let action = notice.open.filter(|_| opened.model_settings());
+        col()
+            .grow(1.)
+            .min_w(0.)
+            .gap(S6)
+            .child(crate::dialog::empty_models::words(s, notice))
+            .children(action.map(|page| {
+                button(
+                    s,
+                    "hire-empty-models-open",
+                    page.label(),
+                    Weight::Plain,
+                    true,
+                    for_form(opened, move |s, tx| super::open_model_settings(s, page, tx)),
+                )
+                .into_control()
+            }))
+    } else if opened.program_before_models(s) {
+        el().grow(1.)
+    } else {
+        match form.models_notice() {
+            Some((notice, failed)) => words(
+                notice,
+                12.,
+                REGULAR,
+                if failed { p.danger } else { p.ink_3 },
+            )
+            .grow(1.)
+            .min_w(0.),
+            // A paired computer can offer models without offering the one in
+            // the proposal. Leave the field on without picking for the person.
+            None => choose_model::opener(choice(
+                s,
+                MODEL,
+                rules::MODEL_MENU,
+                &form
+                    .model_label(&s.data.model_names)
+                    .unwrap_or_else(|| Label {
+                        name: "Choose a model…".into(),
+                        detail: None,
+                    }),
+                for_form(opened, open_models),
+            ))
+            .grow(1.),
+        }
     };
     col()
         .w_full()
@@ -1304,7 +1326,11 @@ fn steps(s: &InWindow, opened: &Opened, making: &Making) -> El {
                             REGULAR,
                             if open { p.ink_3 } else { p.ink },
                         ))
-                        .children(step.note.map(|note| words(note, 12., REGULAR, p.danger))),
+                        .children(step.note.map(|note| words(note, 12., REGULAR, p.danger)))
+                        .children(
+                            step.detail
+                                .map(|detail| words(detail, NOTE_SIZE, REGULAR, p.ink_3)),
+                        ),
                 )
         }))
         .children(making.summary().map(|summary| {

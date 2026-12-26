@@ -164,6 +164,12 @@ impl<K: Eq + Hash> CpuRows<K> {
         self.0.get(key).map(|(_, cpu)| cpu.shown())
     }
 
+    fn start_over(&mut self) {
+        for (_, cpu) in self.0.values_mut() {
+            cpu.start_over();
+        }
+    }
+
     fn observe(
         &mut self,
         received: Instant,
@@ -277,43 +283,45 @@ impl<W: Clone + Eq + Hash> Driver<W> {
         self.set_windows(vec![(id, sight)], Instant::now());
     }
 
-    fn reconnect(&mut self, now: Instant, epoch: Option<u64>) {
+    /// The link is gone, or another took its place: every read and watch over
+    /// the old one ends, and what the page shows stands until the new one
+    /// answers.
+    fn reconnect(&mut self, epoch: Option<u64>) {
         self.epoch = epoch;
         self.planner.reconnect();
         self.watches.clear();
         self.reads.clear();
         self.wake = None;
-        Shown::apply(&mut self.module_cpu, |held| held.observe(now, []));
-        Shown::apply(&mut self.daemon_cpu, |held| held.observe(now, None, false));
-        Shown::apply(&mut self.total_cpu, |held| held.observe(now, None, false));
-        self.total_members.clear();
-        ShownBy::apply(&mut self.windows, |windows| {
-            let mut changed = Vec::new();
-            for (id, window) in windows {
-                window.last_probe = Revisit::default();
-                window.last_details = Revisit::default();
-                if window.module().is_some() || window.focus.is_some() {
-                    window.clear_details(now);
-                    window.focus = None;
-                    window.probe = LastGood::default();
-                    changed.push(id.clone());
-                }
+        Shown::quiet(&mut self.module_cpu).start_over();
+        Shown::quiet(&mut self.daemon_cpu).start_over();
+        Shown::quiet(&mut self.total_cpu).start_over();
+        for window in ShownBy::quiet(&mut self.windows).values_mut() {
+            window.last_probe = Revisit::default();
+            window.last_details = Revisit::default();
+            Shown::quiet(&mut window.process_cpu).start_over();
+            window.log.restart();
+            if let Some(visit) = &mut window.visit {
+                self.visit_serial += 1;
+                visit.generation = self.visit_serial;
             }
-            crate::shown::Change::Keys(changed)
-        });
+        }
     }
 
-    fn set_windows(&mut self, windows: Vec<(W, Option<Sight>)>, now: Instant) -> Vec<Action<W>> {
-        let held = ShownBy::peek(&self.windows);
-        let closed: Vec<_> = held
+    /// Forgets the windows that closed, given those that are `open`.
+    fn drop_closed(&mut self, open: impl Fn(&W) -> bool) {
+        let closed: Vec<_> = ShownBy::peek(&self.windows)
             .keys()
-            .filter(|id| !windows.iter().any(|(open, _)| open == *id))
+            .filter(|id| !open(id))
             .cloned()
             .collect();
         for id in closed {
             ShownBy::quiet(&mut self.windows).remove(&id);
             ShownBy::forget(&mut self.windows, &id);
         }
+    }
+
+    fn set_windows(&mut self, windows: Vec<(W, Option<Sight>)>, now: Instant) -> Vec<Action<W>> {
+        self.drop_closed(|id| windows.iter().any(|(open, _)| open == id));
 
         let mut demand = Vec::new();
         let mut older = Vec::new();
@@ -818,10 +826,10 @@ pub(crate) fn poll(
         .as_ref()
         .map(|_| data.sign_ins_transport_epoch.unwrap_or(0));
     if driver.epoch != epoch {
-        driver.reconnect(now, epoch);
+        driver.reconnect(epoch);
     }
     let Some((live, consumer)) = transport else {
-        driver.set_windows(windows.into_iter().map(|(id, _)| (id, None)).collect(), now);
+        driver.drop_closed(|id| windows.iter().any(|(open, _)| open == id));
         driver.inbox.clear();
         return crate::shown::write_stamp() != before;
     };
@@ -1450,6 +1458,78 @@ mod tests {
         app.reply(list, &reply);
         assert_eq!(Shown::version(&app.driver.module_cpu), cpu_version);
         assert_eq!(Shown::version(&app.driver.daemon_cpu), daemon_version);
+    }
+
+    /// A link that is gone for a moment leaves the whole page as it stood: the
+    /// open module's terminals, processes and log, its health and every CPU
+    /// figure. The new link's first answers change only what is new.
+    #[test]
+    fn a_new_link_leaves_the_page_standing_until_it_answers() {
+        let mut app = Recording::new();
+        let module = "reed-cgroup";
+        let open = || [(1, Some(sight(module, 1)))];
+        let (attempt, _) = app.show(open()).remove(0);
+        app.update(attempt, WatchUpdate::Subscribed);
+        let mut list = sample("list");
+        list["modules"][0]["tree"]["bound"] = Value::Null;
+        let terminals = sample("terminals_clean");
+        let answer = |app: &mut Recording, list: &Value| {
+            for read in app.reads() {
+                match &read.request {
+                    ReadRequest::List => app.reply(read, list),
+                    ReadRequest::Terminals(_) => {
+                        let mut body = terminals.clone();
+                        body["module_id"] = json!(module);
+                        app.reply(read, &body);
+                    }
+                    ReadRequest::Logs { .. } => app.reply(read, &newest(module)),
+                    _ => {}
+                }
+            }
+        };
+        answer(&mut app, &list);
+        app.now += Duration::from_secs(2);
+        list["modules"][0]["tree"]["cpu_ms"] = json!(900);
+        list["daemon"]["resources"]["cpu_user_ms"] = json!(200);
+        answer(&mut app, &list);
+        let shown = |app: &Recording| {
+            let window = app.driver.window(&1).unwrap();
+            (
+                app.driver
+                    .module_cpu
+                    .figure(module)
+                    .unwrap()
+                    .text()
+                    .to_owned(),
+                app.driver.daemon_cpu.shown().text().to_owned(),
+                window.terminals.value.is_some(),
+                window.module().map(str::to_owned),
+                app.log(1)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let before = shown(&app);
+        assert_eq!(before.0, "10%");
+        assert!(before.2 && !before.4.is_empty());
+
+        app.driver.reconnect(None);
+        assert_eq!(shown(&app), before, "the link is gone");
+        app.driver.reconnect(Some(2));
+        let (attempt, _) = app.show(open()).remove(0);
+        assert_eq!(shown(&app), before, "the link is back");
+        app.update(attempt, WatchUpdate::Subscribed);
+        app.now += Duration::from_secs(2);
+        // A service that started again counts from nothing.
+        list["modules"][0]["tree"]["cpu_ms"] = json!(100);
+        list["daemon"]["resources"]["cpu_user_ms"] = json!(10);
+        answer(&mut app, &list);
+        assert_eq!(shown(&app), before, "its first answers");
+        app.now += Duration::from_secs(2);
+        list["modules"][0]["tree"]["cpu_ms"] = json!(500);
+        answer(&mut app, &list);
+        assert_eq!(shown(&app).0, "20%", "the next figure");
     }
 
     #[test]

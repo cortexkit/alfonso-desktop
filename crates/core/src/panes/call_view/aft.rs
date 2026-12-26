@@ -7,7 +7,7 @@ use super::{
     Tone, View, line_count, output,
 };
 use crate::{
-    panes::call_dialog::{RawValue, duration, outcome},
+    panes::call_dialog::{RawValue, duration, limit, outcome},
     wire::{notices::NoticeRecord, shells, transcript},
 };
 
@@ -92,6 +92,8 @@ struct Command<'a> {
     launch_note: Option<&'a str>,
     watch: Option<&'a str>,
     live: bool,
+    /// [`Call::counted`].
+    counted: bool,
 }
 
 /// A bare bash name is what older transcripts store for AFT's shell tool.
@@ -305,13 +307,14 @@ pub(super) fn command_with_shell(call: &Call<'_>, shell: Option<ShellRow<'_>>) -
         let transcript_phase = status
             .as_deref()
             .and_then(Phase::from_status)
+            .filter(|phase| *phase != Phase::Running)
             .or_else(|| unanswered.as_deref().and_then(Phase::from_status));
         let phase = recorded_phase
             .or(transcript_phase.filter(|s| *s == Phase::Refused))
             .or_else(|| known.refusal.map(|_| Phase::Refused))
             .or(transcript_phase)
             .or_else(|| {
-                outcome(call.part).and_then(|s| match s.label.as_ref() {
+                outcome(call.part, call.runs).and_then(|s| match s.label.as_ref() {
                     "Done" => Some(Phase::Done),
                     "Failed" => Some(Phase::Failed),
                     "Running" => Some(Phase::Running),
@@ -419,6 +422,7 @@ pub(super) fn command_with_shell(call: &Call<'_>, shell: Option<ShellRow<'_>>) -
         launch_note,
         watch: None,
         live: shell.is_some(),
+        counted: call.counted,
     }
     .view();
     if phase != Some(Phase::Running)
@@ -778,7 +782,7 @@ impl Command<'_> {
 
     fn push_output(&self, parts: &mut Vec<Part>) {
         let running = self.phase == Some(Phase::Running);
-        let elapsed = self.elapsed.map(duration);
+        let elapsed = self.elapsed.filter(|_| !self.counted).map(duration);
         let exit = self.exit.map(|code| format!("Exit {code}"));
         if running && self.live {
             let mut facts = self
@@ -840,7 +844,7 @@ impl Command<'_> {
 }
 
 fn time_limit(timeout: u64, running: bool) -> String {
-    let limit = duration(timeout);
+    let limit = limit(timeout);
     if running {
         format!("Stops after {limit} at most")
     } else {

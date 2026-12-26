@@ -1,0 +1,5 @@
+*.json -text
+*.jsonl -text
+*.exit -text
+SHA256SUMS -text
+README.md -text

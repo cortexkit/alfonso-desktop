@@ -11,6 +11,7 @@
 //! pressed. The presses that only change which part of the review shows
 //! ([`Press`]) read and send nothing.
 
+use alfonso_core::computer_labels::Called;
 use std::rc::Rc;
 
 use crate::ui::action::{self, Size};
@@ -786,9 +787,12 @@ impl Cx<'_> {
     fn confirm(&self) -> String {
         let destination = &self.choice().destination.machine;
         if self.here() == Some(destination.as_str()) {
-            "Confirm on this computer to continue.".into()
+            "Verify it\u{2019}s you to continue.".into()
         } else {
-            format!("Confirm on {} to continue.", self.name(destination))
+            format!(
+                "Verify it\u{2019}s you on {} to continue.",
+                self.name(destination)
+            )
         }
     }
 
@@ -1656,7 +1660,7 @@ impl Cx<'_> {
                     format!("Set up approvals for {destination} in Computers.")
                 }
                 Class::NotRun if copy => format!(
-                    "Nothing was copied: the confirmation on {destination} wasn\u{2019}t given."
+                    "Nothing was copied: verifying it\u{2019}s you didn\u{2019}t complete on {destination}."
                 ),
                 Class::NotRun => format!("Nothing was backed up on {source}."),
                 Class::NotBackedUp if copy => {
@@ -2139,14 +2143,9 @@ fn names(s: &InWindow, key: &str, entries: &[Entry], keep: &str, add: &str) -> E
 fn computer_name(s: &App, known: &Known<'_>, machine: &str) -> String {
     if actions::known(s).this_computer() == Some(machine) {
         s.data
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| inventory.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(|name| s.data.display_computer_name(name))
-            .unwrap_or("this computer")
+            .computer_names()
+            .here()
+            .map_or("this computer", Called::label)
             .to_owned()
     } else {
         known

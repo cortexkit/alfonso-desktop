@@ -162,6 +162,4 @@ fn api_key() -> Account {
 }
 
 #[cfg(all(test, tests_in = "settings"))]
-mod picture_tests;
-#[cfg(all(test, tests_in = "settings"))]
 mod tests;

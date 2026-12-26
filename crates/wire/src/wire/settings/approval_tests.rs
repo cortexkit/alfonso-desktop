@@ -142,30 +142,6 @@ fn a_status_names_the_programs_that_wait() {
     assert_eq!(status.unreadable[0].error.message, "/limit isn't a number");
 }
 
-#[test]
-fn every_recorded_program_check_reads() {
-    let reply = |name: &str| {
-        decode_program_check(&bytes(
-            &read("config-program-check-v1", &format!("{name}.json"))["reply"],
-        ))
-    };
-    let plain = reply("approval-on").unwrap();
-    assert!(plain.stamped && plain.modules.is_empty());
-    let off = reply("approval-off").unwrap();
-    assert!(!off.stamped && off.modules[0].admitted);
-    assert!(reply("admitted").unwrap().modules[0].admitted);
-    for (name, code) in [
-        ("needs-approval", NEEDS_APPROVAL),
-        ("withdrawn-version", "withdrawn_version"),
-    ] {
-        let check = reply(name).unwrap();
-        assert!(!check.modules[0].admitted, "{name}");
-        assert_eq!(check.modules[0].stopped.as_ref().unwrap().code, code);
-    }
-    // Another user's connection is refused, which is no answer to read.
-    assert!(reply("other-user").is_err());
-}
-
 fn plan(name: &str) -> PlanView {
     decode_plan(&bytes(&read("config-stamp-v1", name)["reply"])).unwrap()
 }
@@ -257,4 +233,20 @@ fn a_plans_programs_say_where_they_come_from_and_none_is_left_out() {
             ("d".to_owned(), None, Origin::Other),
         ]
     );
+}
+
+/// Turning settings protection off, or going back to earlier settings, is the
+/// person's alone. The service says so in a whole sentence, which stands as it
+/// came.
+#[test]
+fn a_change_only_a_person_may_make_is_refused_in_the_services_words() {
+    let sample = read(
+        "config-settings-v1-0.25.37-pretag",
+        "unstamp-person-only.json",
+    );
+    let message = sample["reply"]["message"].as_str().unwrap();
+    assert_eq!(sample["reply"]["code"], "person_only");
+    let refused =
+        subc_client_rs::CallError::Module(subc_protocol::ErrorBody::new("person_only", message));
+    assert_eq!(crate::wire::settings::said(&refused), message);
 }

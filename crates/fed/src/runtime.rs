@@ -10,7 +10,7 @@ pub use fed_core::identity::PublicKey;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
-use crate::{FedStore, login::SignIn};
+use crate::{FedStore, KeyListCall, login::SignIn, signing_keys::SigningKeys};
 
 pub use cortexkit_fed_client::{OlderSide, remote_pairing::PairingTarget};
 pub use link::{
@@ -199,6 +199,10 @@ pub enum RuntimeError {
     /// The service no longer takes requests from an app this old. Nothing
     /// saved was removed.
     AppTooOld,
+    /// This computer couldn't check that an enrollment answer came from
+    /// CortexKit. Nothing of the reply was saved; trying again from another
+    /// network is the way to go on.
+    AccountKeyUnproven,
     /// The service couldn't be reached, or its answer was lost. Trying again
     /// helps.
     ServiceUnreachable,
@@ -273,6 +277,7 @@ impl fmt::Display for RuntimeError {
             Self::EnrolledElsewhere => "This computer still belongs to another account.",
             Self::AccountFull => "The account has no room for another device.",
             Self::AppTooOld => "This app is too old for the account service.",
+            Self::AccountKeyUnproven => ACCOUNT_KEY_UNPROVEN_WORDS,
             Self::ServiceUnreachable => "The account service can’t be reached right now.",
             Self::PairingTargetUnavailable => "That computer is no longer available to pair.",
             Self::NotPaired => "This computer isn't paired with that one.",
@@ -289,6 +294,25 @@ impl fmt::Display for RuntimeError {
 }
 
 impl std::error::Error for RuntimeError {}
+
+/// The sentence for [`RuntimeError::AccountKeyUnproven`], also shown on the
+/// account card.
+pub(crate) const ACCOUNT_KEY_UNPROVEN_WORDS: &str = "This computer couldn’t check that the answer came from CortexKit, so nothing was saved. Try again from another network.";
+
+/// Why the proxy set on this computer kept this app's connection to the
+/// account from opening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountProxyFault {
+    /// The proxy didn't answer, or its connection couldn't be trusted.
+    Unreachable,
+    /// The proxy answered, but wouldn't connect to the account service.
+    Refused,
+    /// The proxy wants a sign-in it wasn't given, or can't take.
+    WantsSignIn,
+    /// The proxy's setting itself can't be used, or its answer isn't one a
+    /// proxy gives (an address that can't be understood, an unsupported kind).
+    Unusable,
+}
 
 /// This app's side of a batch that pairs it with several computers at once.
 /// Dropping it stops the run; a pin already being saved may still land.
@@ -330,10 +354,11 @@ pub struct FedRuntime {
 
 impl FedRuntime {
     /// Open the saved account state on the Tokio runtime that will run the
-    /// connection tasks.
-    pub fn new(control_url: String, store: Arc<FedStore>) -> Self {
+    /// connection tasks. A join asks `key_list` before each request whose
+    /// answer can bring the account's signing key.
+    pub fn new(control_url: String, store: Arc<FedStore>, key_list: KeyListCall) -> Self {
         Self {
-            dev: dev::Runtime::new(control_url, store),
+            dev: dev::Runtime::new(control_url, store, SigningKeys::shipped(key_list)),
         }
     }
 
@@ -341,10 +366,11 @@ impl FedRuntime {
     fn with_custody(
         control_url: String,
         store: Arc<FedStore>,
+        keys: Option<Arc<SigningKeys>>,
         factory: impl FnOnce() -> crate::store::Result<crate::secrets::CustodyItems>,
     ) -> Self {
         Self {
-            dev: dev::Runtime::with_custody(control_url, store, factory),
+            dev: dev::Runtime::with_custody(control_url, store, keys, factory),
         }
     }
 
@@ -366,11 +392,31 @@ impl FedRuntime {
         self.dev.deletion_notices()
     }
 
+    /// Whether an approved request waits because this computer couldn't check
+    /// that the account's signing key comes from CortexKit
+    /// ([`RuntimeError::AccountKeyUnproven`]). The request stays saved and is
+    /// tried again by itself; [`Self::collect`] has that done at once.
+    pub fn key_unproven(&self) -> watch::Receiver<bool> {
+        self.dev.key_unproven()
+    }
+
+    /// Try now to finish a request that waits as [`Self::key_unproven`] says.
+    pub fn collect(&self) {
+        self.dev.collect();
+    }
+
     /// Who has to be updated while the account service and this app share no
     /// version of their protocol. The app stays joined, or goes on waiting to
     /// be let in, and connects again once that is done.
     pub fn too_old(&self) -> watch::Receiver<Option<OlderSide>> {
         self.dev.too_old()
+    }
+
+    /// Which way the proxy set on this computer is blocking the account's
+    /// connection, once more than one attempt in a row has failed on it; `None`
+    /// once an attempt ends another way.
+    pub fn proxy_fault(&self) -> watch::Receiver<Option<AccountProxyFault>> {
+        self.dev.proxy_fault()
     }
 
     /// Read the account's waiting or recently cancelled deletion with this

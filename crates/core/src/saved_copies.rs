@@ -409,6 +409,31 @@ pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> 
     result
 }
 
+/// Writes `bytes` as `path`, a place the person picked. They are written
+/// beside it under a name of their own and renamed into its place, so a full
+/// disk leaves an earlier file there as it was, and no half of the new one.
+/// Unlike [`write_private`] it makes no folder: one that is gone may have been
+/// on a drive that was pulled out.
+pub fn write_picked(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no folder to write into"))?;
+    let making = folder.join(format!(
+        ".alfonso-{}.partial",
+        crate::wire::outbox::new_id()
+    ));
+    let mut out = create_private(&making)?;
+    let written = out.write_all(bytes).and_then(|()| out.sync_all());
+    drop(out);
+    let written = written.and_then(|()| fs::rename(&making, path));
+    match &written {
+        // Not every disk can flush a folder, and the file itself is flushed.
+        Ok(()) => drop(sync_folder(folder)),
+        Err(_) => drop(fs::remove_file(&making)),
+    }
+    written
+}
+
 #[cfg(test)]
 #[path = "saved_copies_tests.rs"]
 mod tests;

@@ -10,7 +10,14 @@
 //! the app can't read completely is kept and flagged, never dropped, so it
 //! still counts when two rows of one module share an id: then no removal
 //! can name either row alone. The served list and removal examples are in
-//! `fixtures/permissions-fleet-v1.6`.
+//! `fixtures/permissions-fleet-v1.7`.
+//!
+//! A "no" shared across computers (`effect: "deny"`) is such a row too, with
+//! a `deny_id` in the place of the `grant_id`. Only a signature lifts it, so
+//! no removal ever names one ([`crate::permission_sign`]). So is a permission
+//! that waits for this computer's check (`waiting`), which doesn't count here
+//! until the person confirms it. Those lists are in
+//! `fixtures/permissions-sign-v1.5`.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -21,19 +28,23 @@ use super::{Effect, Grant, text};
 /// What the list says about a shared row, beside the fields every row has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shared {
-    /// The approved grant's id, as `fleet` names it. Empty where the row
-    /// doesn't say: a flagged row keeps whatever it could read, so it still
-    /// has a key of its own.
+    /// The approved grant's id, or a "no"'s own, as `fleet` names it. Empty
+    /// where the row doesn't say: a flagged row keeps whatever it could read,
+    /// so it still has a key of its own.
     pub grant_id: String,
-    /// The SHA-256 digest of the approved grant's signed record, in hex.
+    /// The SHA-256 digest of the signed record, in hex.
     pub record_digest: String,
     /// The provider row's key within the approved grant.
     pub row_key: String,
     /// The serving list says this row accepts a removal on all computers.
     pub revoke_all: bool,
     /// The computers the grant was sent to and how each answered it, in the
-    /// order listed; empty when `fleet` couldn't be read.
+    /// order listed; empty when `fleet` couldn't be read. For a "no" on
+    /// every computer, those whose answers the list gives, which can be none.
     pub computers: Vec<Computer>,
+    /// The record names every computer of the person's rather than a list
+    /// of them, as only a "no" can.
+    pub every_computer: bool,
     /// The removal asked for, as the scoped `revoke` member reads it back;
     /// none when there is none, when it couldn't be read, or when the
     /// legacy marker beside it contradicts it.
@@ -166,8 +177,9 @@ pub enum Flaw {
     Contradictory,
     /// The row names a module other than the one that listed it.
     OtherModule,
-    /// A denial, or an answer this app doesn't know: removing a refusal is
-    /// not removing access.
+    /// A denial without an id of its own (`fleet.deny_id`), or an answer this
+    /// app doesn't know: removing a refusal is not removing access, and
+    /// nothing names what would lift it.
     NotAllow,
     /// A scoped `revoke` without a `fleet` to name its target.
     RemovalWithoutFleet,
@@ -236,6 +248,12 @@ impl Grant {
                 .shared
                 .as_ref()
                 .is_some_and(|shared| shared.flaw.is_some())
+    }
+
+    /// Whether the row is a "no" on several computers, which only the
+    /// person's signature lifts; none that couldn't be read completely is.
+    pub fn is_shared_no(&self) -> bool {
+        self.effect == Effect::Deny && self.shared.is_some() && !self.flagged()
     }
 
     /// Whether the list says a removal of this row isn't finished: by the
@@ -374,15 +392,53 @@ fn read_computers(value: &Value, key: &str) -> Read<Vec<Computer>> {
     }
 }
 
-/// `fleet`'s computers, once its names for the grant are all there.
-fn read_fleet(value: &Value) -> Read<Vec<Computer>> {
+/// `fleet`'s computers, once its names for the record are all there, and
+/// whether the record names every computer. The record of a permission has a
+/// `grant_id` and that of a "no" (`no`) a `deny_id`: either beside the other
+/// says two things at once.
+fn read_fleet(value: &Value, no: bool) -> Read<(Vec<Computer>, bool)> {
     if !value.is_object() {
         return Err(Damaged);
     }
-    for key in ["grant_id", "record_digest", "row_key"] {
+    let (own, other) = if no {
+        ("deny_id", "grant_id")
+    } else {
+        ("grant_id", "deny_id")
+    };
+    for key in [own, "record_digest", "row_key"] {
         required(value, key)?;
     }
-    read_computers(value, "computers")
+    if value.get(other).is_some() {
+        return Err(Damaged);
+    }
+    if !no {
+        return Ok((read_computers(value, "computers")?, false));
+    }
+    if !crate::wire::setting_status::lower_hex(&required(value, "record_digest")?, 64) {
+        return Err(Damaged);
+    }
+    match value.get("computers").and_then(Value::as_str) {
+        Some("fleet") => Ok((read_computers(value, "states")?, true)),
+        Some(_) => Err(Damaged),
+        None => Ok((read_computers(value, "computers")?, false)),
+    }
+}
+
+/// Whether the row waits for this computer's check. A wait for anything else
+/// is damaged: the row doesn't count, and nothing here ends the wait.
+fn read_waiting(value: &Value) -> Read<bool> {
+    let Some(waiting) = value.get("waiting") else {
+        return Ok(false);
+    };
+    let digest = value
+        .pointer("/fleet/record_digest")
+        .and_then(Value::as_str)
+        .is_some_and(|digest| crate::wire::setting_status::lower_hex(digest, 64));
+    if digest && waiting.get("reason").and_then(Value::as_str) == Some("needs_check") {
+        Ok(true)
+    } else {
+        Err(Damaged)
+    }
 }
 
 /// `revoke`, or none for a removal scope this app doesn't know.
@@ -455,10 +511,14 @@ fn read_failed(value: &Value) -> Read<bool> {
     Ok(true)
 }
 
-/// Whether a row is shared: its `fleet` or scoped `revoke` member is
-/// present, whatever its value, even `null`.
+/// Whether a row is shared: its `fleet`, scoped `revoke` or `waiting` member
+/// is present, whatever its value, even `null`. Only a shared permission can
+/// wait, so a row that waits without the rest is a damaged one, never an
+/// ordinary permission in force.
 pub(in crate::wire) fn is_shared(value: &Value) -> bool {
-    value.get("fleet").is_some() || value.get("revoke").is_some()
+    ["fleet", "revoke", "waiting"]
+        .iter()
+        .any(|member| value.get(member).is_some())
 }
 
 /// Whether two of the computers share a machine id.
@@ -476,6 +536,12 @@ fn many_local(computers: &[Computer]) -> bool {
 pub(super) fn shared_row(value: &Value, enclosing: &str) -> Grant {
     let id = text(value, "id");
     let mut grant = super::row(value, id.clone().unwrap_or_default(), enclosing.into());
+    // A "no" is known by its own id: one that only names a grant is from a
+    // service that lists no way to lift it.
+    let no = grant.effect == Effect::Deny
+        && value
+            .get("fleet")
+            .is_some_and(|fleet| fleet.get("deny_id").is_some());
     let named = |key| {
         value
             .get("fleet")
@@ -490,12 +556,16 @@ pub(super) fn shared_row(value: &Value, enclosing: &str) -> Grant {
         || member(value, "revoke_pending").is_some_and(|marker| !marker.is_object())
         || member(value, "fleet_status_unavailable").is_some_and(|flag| !flag.is_boolean());
     let fleet = value.get("fleet");
-    let computers = fleet
-        .map_or(Ok(Vec::new()), read_fleet)
+    let (computers, every_computer) = fleet
+        .map_or(Ok(Default::default()), |fleet| read_fleet(fleet, no))
         .unwrap_or_else(|Damaged| {
             damaged = true;
-            Vec::new()
+            Default::default()
         });
+    grant.waiting = read_waiting(value).unwrap_or_else(|Damaged| {
+        damaged = true;
+        true
+    });
     let (removal, unknown_scope) = match value.get("revoke").map(read_removal) {
         None => (None, false),
         Some(Ok(Some(removal))) => (Some(removal), false),
@@ -518,13 +588,16 @@ pub(super) fn shared_row(value: &Value, enclosing: &str) -> Grant {
         Some(Flaw::Contradictory)
     } else if inner.as_deref() != Some(enclosing) {
         Some(Flaw::OtherModule)
-    } else if grant.effect != Effect::Allow {
+    } else if grant.effect != Effect::Allow && !no {
         Some(Flaw::NotAllow)
+    } else if no && (grant.waiting || value.get("revoke").is_some()) {
+        // Neither waits for a check nor is removed.
+        Some(Flaw::Damaged)
     } else if fleet.is_none() {
         Some(Flaw::RemovalWithoutFleet)
     } else if unknown_scope {
         Some(Flaw::UnknownRemovalScope)
-    } else if computers.is_empty() {
+    } else if computers.is_empty() && !every_computer {
         Some(Flaw::NoComputers)
     } else if repeats(&computers) || removal.as_ref().is_some_and(|r| repeats(&r.computers)) {
         Some(Flaw::DuplicateComputer)
@@ -540,7 +613,7 @@ pub(super) fn shared_row(value: &Value, enclosing: &str) -> Grant {
         None
     };
     grant.shared = Some(Shared {
-        grant_id: named("grant_id"),
+        grant_id: named(if no { "deny_id" } else { "grant_id" }),
         record_digest: named("record_digest"),
         row_key: named("row_key"),
         revoke_all: fleet
@@ -552,6 +625,7 @@ pub(super) fn shared_row(value: &Value, enclosing: &str) -> Grant {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         computers,
+        every_computer,
         removal,
         flaw,
         occurrence: 0,

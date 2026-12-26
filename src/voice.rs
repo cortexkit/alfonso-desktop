@@ -480,17 +480,22 @@ fn focus_strip(s: &App, at: &VoiceBox, tx: &mut Tx) {
     }
 }
 
-/// [`focus_strip`] when the poll runs in the window the recording was made
-/// in; another window's keyboard stays where it is.
+/// [`focus_strip`] for what the poll heard of a recording, where the person
+/// still waits for it.
 fn focus_strip_here(s: &App, at: &VoiceBox, tx: &mut Tx) {
-    let here = s.windows.id_of(tx.window_key());
-    if Shown::peek(&s.voice)
-        .held
-        .get(at)
-        .is_some_and(|held| held.window == here)
-    {
+    if waited_for(s, at, tx) {
         focus_strip(s, at, tx);
     }
+}
+
+/// Whether the poll runs in the window the recording at `at` was made in, and
+/// the keyboard is still in its strip. What comes of a recording can take a
+/// while. By then the person may write in another box, and what they type must
+/// not land in this one.
+fn waited_for(s: &App, at: &VoiceBox, tx: &Tx) -> bool {
+    let here = s.windows.id_of(tx.window_key());
+    let held = Shown::peek(&s.voice).held.get(at);
+    held.is_some_and(|held| held.window == here && tx.focus_within(&held.spot.strip_key()))
 }
 
 /// The keyboard goes back to the box's field, once the strip is gone.
@@ -607,6 +612,18 @@ fn take_audio(s: &mut App, at: &VoiceBox) {
     let samples = recorder.finish();
     if let Some(held) = s.voice.held.get_mut(at) {
         held.wav = Some(voice::wav(&samples, voice::SAMPLE_RATE).into());
+    }
+}
+
+/// The message box of `agent`'s chat is gone, because the Fonso lives where
+/// nothing can be sent. A recording has no place to show in then, and must
+/// not go on unseen.
+pub(crate) fn box_gone(s: &mut App, agent: &str) {
+    let at = VoiceBox::Chat {
+        agent: agent.to_owned(),
+    };
+    if Shown::peek(&s.voice).held.contains_key(&at) {
+        discard(s, &at);
     }
 }
 
@@ -758,6 +775,7 @@ fn apply(s: &mut App, arrival: Arrival, tx: &mut Tx) -> bool {
             let Some(at) = box_of(s, recording) else {
                 return false;
             };
+            let waited_for = waited_for(s, &at, tx);
             let Some(held) = s.voice.held.get_mut(&at) else {
                 return false;
             };
@@ -774,7 +792,7 @@ fn apply(s: &mut App, arrival: Arrival, tx: &mut Tx) -> bool {
                 s.windows.first_id()
             };
             insert(s, window, &at, &words);
-            if s.windows.id_of(tx.window_key()) == window {
+            if waited_for {
                 focus_field(held.spot.field, tx);
             }
             true

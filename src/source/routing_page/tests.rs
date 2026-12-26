@@ -191,8 +191,17 @@ fn sent(s: &mut App) -> Vec<Request> {
 }
 
 fn later(s: &mut App, seconds: u64) {
+    pass(s, Duration::from_secs(seconds));
+}
+
+fn pass(s: &mut App, time: Duration) {
     let now = &mut Shown::quiet(&mut s.data.routing_page).now;
-    *now.as_mut().unwrap() += Duration::from_secs(seconds);
+    *now.as_mut().unwrap() += time;
+}
+
+/// The values a window shows have stood still long enough to be asked about.
+pub(crate) fn rested(s: &mut App) {
+    pass(s, super::jobs::REST);
 }
 
 fn body(query: &impl serde::Serialize) -> Value {

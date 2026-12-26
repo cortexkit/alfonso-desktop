@@ -107,7 +107,9 @@ pub struct Row {
     pub place: Option<String>,
     pub holder_note: Option<&'static str>,
     pub automation: Vec<Fact>,
-    pub resource: Fact,
+    /// What the permission is limited to. None for a plugin, whose actions say
+    /// whether it is the whole plugin or one of its tools.
+    pub resource: Option<Fact>,
     pub action_groups: Option<Fact>,
     pub actions: Vec<Fact>,
     pub applies_on: Option<Arc<Fact>>,
@@ -135,7 +137,7 @@ impl Row {
         self.automation
             .iter()
             .map(|fact| (fact, false))
-            .chain(std::iter::once((&self.resource, true)))
+            .chain(self.resource.iter().map(|fact| (fact, true)))
             .chain(
                 self.action_groups
                     .iter()
@@ -202,7 +204,7 @@ pub fn project<'a>(
                 "Until {}",
                 local_date(ms, zone).ok_or(UNREVIEWABLE)?
             )),
-            None if one => Cow::Borrowed("Until you revoke it"),
+            None if one => Cow::Borrowed(UNTIL_REVOKED),
             None => Cow::Borrowed("Until you revoke them"),
         })
     };
@@ -319,27 +321,29 @@ pub fn project<'a>(
                 };
                 (
                     heading,
-                    Fact {
+                    Some(Fact {
                         label: "Access",
                         value: Cow::Owned(if facts.holder_kind == HolderKind::Flow {
                             destination.to_owned()
                         } else {
                             format!("{} · {destination}", row.subject.name)
                         }),
-                    },
+                    }),
                 )
             } else {
                 (
                     format!("{} · {}", row.holder.name, row.subject.name),
-                    Fact {
-                        label: resource_kind_label(facts.resource_kind),
-                        value: row
-                            .resource
-                            .as_ref()
-                            .map_or(Cow::Borrowed("Whole subject"), |resource| {
-                                Cow::Owned(resource.label.clone())
-                            }),
-                    },
+                    (row.resource.is_some() || facts.subject_kind != SubjectKind::Package).then(
+                        || Fact {
+                            label: resource_kind_label(facts.resource_kind),
+                            value: row
+                                .resource
+                                .as_ref()
+                                .map_or(Cow::Borrowed("Whole subject"), |resource| {
+                                    Cow::Owned(resource.label.clone())
+                                }),
+                        },
+                    ),
                 )
             };
             Ok(Row {
@@ -657,7 +661,10 @@ fn resource_kind_label(kind: Option<ResourceKind>) -> &'static str {
     }
 }
 
-fn local_date(ms: i64, zone: &impl TimeZone) -> Option<String> {
+/// How long a permission without an end lasts.
+pub const UNTIL_REVOKED: &str = "Until you revoke it";
+
+pub(crate) fn local_date(ms: i64, zone: &impl TimeZone) -> Option<String> {
     let utc = DateTime::from_timestamp_millis(ms)?.naive_utc();
     let seconds = zone.offset_from_utc_datetime(&utc).fix().local_minus_utc();
     let local = utc.checked_add_signed(TimeDelta::seconds(i64::from(seconds)))?;

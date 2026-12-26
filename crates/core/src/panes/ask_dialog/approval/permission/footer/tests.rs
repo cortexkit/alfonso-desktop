@@ -120,12 +120,8 @@ fn a_status_read_is_a_neutral_note_and_a_failed_one_a_warning_with_only_check_ag
             "Couldn\u{2019}t check approval setup.".to_owned(),
         ),
         (
-            Status::Here(LocalState::DifferentKey),
-            "This computer has a different approval key.".to_owned(),
-        ),
-        (
             Status::Here(LocalState::CheckUnavailable),
-            "This computer can\u{2019}t confirm approvals right now.".to_owned(),
+            "This computer can\u{2019}t ask you to verify it\u{2019}s you right now.".to_owned(),
         ),
         (
             Status::Paired(Permission::CheckFailed),
@@ -151,18 +147,43 @@ fn a_status_read_is_a_neutral_note_and_a_failed_one_a_warning_with_only_check_ag
         assert_eq!(recheck.note, warning(&words), "{status:?}");
         assert!(!recheck.cancel && recheck.challenge.is_none());
     }
-    let elsewhere = setup(
-        State::Explained(Status::Paired(Permission::RegisteredElsewhere)),
-        Filed::On(PORTABLE),
-        "Allow",
-    );
-    assert_eq!(
-        elsewhere,
-        Setup {
-            note: warning("Needs setting up again: Portable holds another key for this computer."),
-            ..Setup::default()
-        }
-    );
+    // A key that is gone, here or as a paired computer names it, is set up
+    // again in Computers, which the note says.
+    for (status, filed, words) in [
+        (
+            Status::Here(LocalState::KeyGone),
+            Filed::Here,
+            "Needs setting up again: this computer\u{2019}s saved key is gone. Set up again in \
+             Computers.",
+        ),
+        (
+            Status::Here(LocalState::DifferentKey),
+            Filed::Here,
+            "Needs setting up again: this computer has a different approval key. Set up again in \
+             Computers.",
+        ),
+        (
+            Status::PairedKey { gone: true },
+            Filed::On(PORTABLE),
+            "Needs setting up again: this computer\u{2019}s saved key is gone. Set up again in \
+             Computers.",
+        ),
+        (
+            Status::PairedKey { gone: false },
+            Filed::On(PORTABLE),
+            "Needs setting up again: this computer has a different approval key. Set up again in \
+             Computers.",
+        ),
+    ] {
+        assert_eq!(
+            setup(State::Explained(status), filed, "Allow"),
+            Setup {
+                note: warning(words),
+                ..Setup::default()
+            },
+            "{status:?}"
+        );
+    }
 }
 
 #[test]
@@ -178,7 +199,7 @@ fn an_unavailable_key_or_an_oversized_request_offers_nothing_to_set_up() {
         setup(State::CannotFit, Filed::On(PORTABLE), "Keep"),
         Setup {
             note: warning(
-                "This computer can\u{2019}t confirm the whole request. Use another device to approve it."
+                "This computer can\u{2019}t show the whole request when you verify it\u{2019}s you. Use another device to approve it."
             ),
             ..Setup::default()
         }
@@ -301,6 +322,8 @@ fn a_computer_that_can_keep_no_key_says_so_and_offers_the_phone() {
     assert_eq!(footer.first, Some(First::CheckAgain));
     assert_eq!(
         footer.note.map(|note| note.words).as_deref(),
-        Some("This computer can\u{2019}t confirm approvals here yet. Answer this on your phone.")
+        Some(
+            "This computer can\u{2019}t ask you to verify it\u{2019}s you yet. Answer this on your phone."
+        )
     );
 }

@@ -41,16 +41,16 @@ fn replies(calls: &Calls, lost: bool, op: Op, params: Value) -> Result<Vec<u8>, 
             ],
         }}),
         Op::CoreAgentConfiguration => {
-            if params["personaId"]
-                .as_str()
-                .is_some_and(|id| id.starts_with('@'))
-            {
+            // The proposed persona isn't installed; the listed ones are.
+            if params["personaId"] == "@cortexkit/hire-persona" {
                 let refusal =
                     super::tests::configuration_sample("catalog_persona_not_found")["reply"]
                         .clone();
                 return Err(CallError::Module(serde_json::from_value(refusal).unwrap()));
             }
-            super::tests::configuration_sample("persona_defaults")["reply"].clone()
+            let mut reply = super::tests::configuration_sample("persona_defaults")["reply"].clone();
+            reply["result"]["persona"]["id"] = params["personaId"].clone();
+            reply
         }
         Op::CoreAskAnswer if lost => {
             return Err(CallError::OutcomeUnknown(
@@ -323,7 +323,7 @@ fn change_first_on_a_catalog_persona_holds_hire_until_another_is_picked() {
     press(&mut rt, PERSONA);
     assert!(rect_of(&rt, PROPOSAL_PERSONA).is_some());
     press(&mut rt, &persona_key(0));
-    until(&mut rt, "the built-in persona picked", |s| {
+    until(&mut rt, "the listed persona picked", |s| {
         opened(s, crate::state::FIRST).is_some_and(|opened| {
             matches!(opened.page, Page::Form) && opened.form.persona().is_some()
         })
@@ -332,7 +332,10 @@ fn change_first_on_a_catalog_persona_holds_hire_until_another_is_picked() {
     press(&mut rt, HIRE);
     let hires = sent(&calls, Op::CoreAgentHire);
     assert_eq!(hires.len(), 1);
-    assert_eq!(hires[0]["persona"], "swe-head");
+    assert_eq!(
+        hires[0]["persona"],
+        json!({"package": "@cortexkit/persona-swe-head"})
+    );
     assert_eq!(hires[0]["proposal"], json!(id));
     assert!(hires[0].get("configuration").is_none());
     assert!(hires[0].get("persona_digest").is_none());
@@ -384,10 +387,7 @@ fn the_hire_forms_made_of_row_reads_once_and_see_shows_it_to_read() {
             .is_some_and(|opened| matches!(opened.form.made_of(), MadeOf::Read(_)))
     });
     let reads = sent(&calls, Op::CoreAgentConfiguration);
-    assert_eq!(
-        reads,
-        [super::tests::configuration_sample("persona_defaults")["request"]["params"].clone()]
-    );
+    assert_eq!(reads, [json!({"personaId": "@cortexkit/persona-swe-head"})]);
     for _ in 0..40 {
         rt.frame(0.05);
     }

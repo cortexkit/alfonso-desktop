@@ -2,21 +2,22 @@
 //! `summary`, replayed with Chat Views' recording of Automations' calls
 //! (`fixtures/phone-reader-basal-tool-views-v2`): the chat as its page
 //! serves it, the views as `display.views` serves them and the records as
-//! `session.tool_records` serves them, each through the app's own readers.
+//! Chat Views served them, each through the app's own readers.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::clock::Zone;
 use crate::tool_display::{self, PinView, ViewAnswer};
-use crate::transcript::{NoFacts, page};
+use crate::transcript::NoFacts;
 use serde_json::{Value, json};
+
+use crate::list::sample::Sample;
+use crate::rows::steps::Thing;
 
 use super::*;
 use crate::chat_levels::{KindView, Level};
 use crate::rows::call_facts::HeldFacts;
 use crate::rows::items::{Call, Pinned};
-use crate::rows::live::recorded_items;
 use crate::rows::{What, rows_with};
 
 mod aft;
@@ -86,18 +87,22 @@ fn running() -> HeldFacts {
     }
 }
 
+/// What a recorded page's chat draws, from the top.
+fn things(page: &[u8]) -> Vec<Thing> {
+    Sample::of_page(&serde_json::from_slice(page).unwrap()).things()
+}
+
+fn calls_of(page: &[u8]) -> Vec<Entry> {
+    let calls = things(page).into_iter().filter_map(|thing| match thing {
+        Thing::Entry(entry) => Some((*entry).clone()),
+        _ => None,
+    });
+    calls.filter(|e| matches!(e, Entry::Call(_))).collect()
+}
+
 /// The chat's calls, as a saved page of it makes them.
 fn calls() -> Vec<Entry> {
-    let page = page(basal!("01-page.json")).unwrap();
-    let (items, _) = recorded_items(&page.messages, "Alma", 0, Zone::Utc);
-    let calls: Vec<Entry> = items
-        .into_iter()
-        .flat_map(|item| match item {
-            Item::Work { entries, .. } => entries,
-            _ => Vec::new(),
-        })
-        .filter(|entry| matches!(entry, Entry::Call(_)))
-        .collect();
+    let calls = calls_of(basal!("01-page.json"));
     let keys: Vec<String> = calls.iter().map(key).collect();
     assert_eq!(keys, KEYS);
     calls
@@ -147,11 +152,12 @@ fn every_kind_folded() -> View {
 }
 
 fn chat(entries: Vec<Entry>) -> Vec<Item> {
-    let page = page(basal!("01-page.json")).unwrap();
-    let (items, _) = recorded_items(&page.messages[..1], "Alma", 0, Zone::Utc);
-    assert!(matches!(items[..], [Item::User(_)]));
-    items
-        .into_iter()
+    let first = things(basal!("01-page.json")).into_iter().next();
+    let Some(Thing::Item(first)) = first else {
+        panic!("the chat begins with the person's message")
+    };
+    assert!(matches!(*first, Item::User(_)));
+    std::iter::once((*first).clone())
         .chain([Item::Work {
             id: "work".into(),
             entries,

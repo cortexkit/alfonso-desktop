@@ -8,7 +8,9 @@ use std::rc::Rc;
 use alfonso_core::panes::permissions::history::{
     self as rules, Answers, Content, Face, Fact, Opened, Query, Row,
 };
-use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Cursor, El, GrowthSpec, Key, KeyEvent, LiveRegion, Mods, TextStyle, Tx, col, el, row, text,
+};
 
 use super::{Component, Drawn, END, GUTTER, allowed_now, group_alfonso, room, scroll, step_key};
 use crate::icons;
@@ -58,7 +60,9 @@ struct Pick {
     fonso: Option<String>,
     open: Option<rules::Key>,
     reached: Option<rules::Key>,
-    allowed_fonso: Option<String>,
+    /// The Fonso whose permissions alone the other tab shows, once an answer
+    /// led there.
+    allowed_fonso: Option<rules::Whose>,
 }
 
 fn state(s: &App, window: WindowId) -> &State {
@@ -135,10 +139,16 @@ pub(super) fn active(s: &App, window: WindowId, pane: u64) -> bool {
 }
 
 pub(super) fn allowed_fonso(s: &App, window: WindowId, pane: u64) -> Option<&str> {
-    if !offered(s) {
+    Some(&only(s, window, pane)?.id)
+}
+
+/// The Fonso whose permissions alone pane `pane` shows because an answer led
+/// there. A pane in a Fonso's group shows that Fonso's anyway.
+pub(super) fn only(s: &App, window: WindowId, pane: u64) -> Option<&rules::Whose> {
+    if !offered(s) || group_alfonso(&s.view_of(window).root, pane).is_some() {
         return None;
     }
-    state(s, window).panes.get(&pane)?.allowed_fonso.as_deref()
+    state(s, window).panes.get(&pane)?.allowed_fonso.as_ref()
 }
 
 fn part(pane: u64, name: &str) -> String {
@@ -167,7 +177,9 @@ fn disclosure_key(pane: u64, key: &rules::Key) -> String {
 
 fn select(s: &mut App, pane: u64, history: bool, tx: &mut Tx) {
     let pick = picks(s, pane, tx);
-    if pick.history != history {
+    // The tab in use, pressed while it shows one Fonso's permissions, shows
+    // everybody's again.
+    if pick.history != history || pick.allowed_fonso.is_some() {
         pick.history = history;
         pick.allowed_fonso = None;
     }
@@ -305,8 +317,39 @@ fn bar(s: &InWindow, pane: u64, pick: &Pick, group: Option<&str>) -> El {
             controls = controls.child(fonso_menu(s, pane, pick.fonso.as_deref()));
         }
         bar = bar.child(controls);
+    } else if let Some(whose) = only(s, s.id(), pane) {
+        bar = bar.child(only_line(whose, pane, &s.palette));
     }
     bar
+}
+
+/// Whose permissions the list shows, with the button that shows all again.
+fn only_line(whose: &rules::Whose, pane: u64, p: &Palette) -> El {
+    row()
+        .min_w(0.)
+        .shrink()
+        .center_y()
+        .gap(S8)
+        .child(
+            text(whose.only())
+                .key(part(pane, "only"))
+                .font(TEXT)
+                .color(p.ink_2)
+                .role("status")
+                .live_region(LiveRegion::Polite)
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        )
+        .child(ui::pressable(
+            action::button(p, "Show all", Weight::Plain, Size::Compact, true)
+                .key(part(pane, "show-all")),
+            move |s, tx| {
+                select(s, pane, false, tx);
+                // The button is gone with the line.
+                ui::focus(tx, crate::holder::pane_key(pane));
+            },
+        ))
 }
 
 fn fonso_menu(s: &InWindow, pane: u64, pick: Option<&str>) -> El {
@@ -566,6 +609,7 @@ fn list(s: &InWindow, pane: u64, rows: Vec<Row>, reached: Option<&rules::Key>) -
                     .w_full()
                     .min_w(0.)
                     .role("listitem")
+                    .label(spoken(entry))
                     .a11y_selected(selected.as_ref() == Some(&entry.key));
                 if let Some(day) = &entry.day {
                     item = item.child(
@@ -669,30 +713,46 @@ fn face(s: &InWindow, face: &Face) -> El {
     }
 }
 
+/// An answer as its row and its button name it.
+fn spoken(entry: &Row) -> String {
+    let subject = subject(entry);
+    let words: Vec<&str> = parts(entry, &subject)
+        .into_iter()
+        .filter(|words| !words.is_empty())
+        .collect();
+    let spoken = format!("{}, {}, {}", entry.summary, entry.time, words.join(" · "));
+    if entry.about.is_empty() {
+        spoken
+    } else {
+        format!("{spoken}, about {}", entry.about.join(", "))
+    }
+}
+
+/// Whom the answer is about, with the job it was given for.
+fn subject(entry: &Row) -> String {
+    match &entry.job {
+        Some(job) => format!("{} · {job}", entry.subject),
+        None => entry.subject.clone(),
+    }
+}
+
+/// The words of an answer's second line. An empty one is a part it doesn't have.
+fn parts<'a>(entry: &'a Row, subject: &'a str) -> [&'a str; 4] {
+    [
+        subject,
+        &entry.answer,
+        &entry.who,
+        entry.computer.as_deref().unwrap_or_default(),
+    ]
+}
+
 fn answer_row(s: &InWindow, pane: u64, entry: &Row, last: bool, ring: bool) -> El {
     let p = &s.palette;
     let first = entry.day.is_some();
     let top = if first { RADIUS } else { 0. };
     let bottom = if last { RADIUS } else { 0. };
     let open = entry.opened.is_some();
-    let subject = entry.job.as_ref().map_or_else(
-        || entry.subject.clone(),
-        |job| format!("{} · {job}", entry.subject),
-    );
-    // Only the parts this answer has.
-    let words: Vec<&str> = [
-        subject.as_str(),
-        &entry.answer,
-        &entry.who,
-        entry.computer.as_deref().unwrap_or_default(),
-    ]
-    .into_iter()
-    .filter(|words| !words.is_empty())
-    .collect();
-    let mut spoken = format!("{}, {}, {}", entry.summary, entry.time, words.join(" · "));
-    if !entry.about.is_empty() {
-        spoken = format!("{spoken}, about {}", entry.about.join(", "));
-    }
+    let subject = subject(entry);
     let quiet = |words: &str| text(words).font(META).color(p.ink_3).truncate();
     // Long names give way before the answer and the computer. A choice
     // supplied by a newer service can still be cut short if its own wording
@@ -737,7 +797,7 @@ fn answer_row(s: &InWindow, pane: u64, entry: &Row, last: bool, ring: bool) -> E
         ])
         .key(disclosure_key(pane, &entry.key))
         .role("button")
-        .label(spoken)
+        .label(spoken(entry))
         .expanded(open)
         .focusable(true)
         .tab_index(-1)
@@ -859,11 +919,11 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
                 .shortened
                 .then(|| detail_text("Shortened when it was saved.", style, p.ink_3)),
         );
-    if let Some((fonso, button)) = &opened.permissions {
-        let fonso = fonso.clone();
+    if let Some(whose) = &opened.permissions {
+        let fonso = whose.clone();
         body = body.child(
             row().child(ui::pressable(
-                action::button(p, button, Weight::Plain, Size::Compact, true)
+                action::button(p, &whose.button(), Weight::Plain, Size::Compact, true)
                     .key(part(pane, "allowed")),
                 move |s, tx| {
                     let pick = picks(s, pane, tx);
@@ -877,5 +937,5 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
     body
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "panes"))]
 mod tests;

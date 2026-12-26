@@ -276,7 +276,7 @@ fn the_status_bar_names_return_open_in_an_alfonsos_list_and_the_places() {
     let names = |rt: &Runtime<App>| {
         status_words(rt)
             .windows(2)
-            .any(|pair| pair == ["Return", "Open"])
+            .any(|pair| pair == [alfonso_core::input::RETURN, "Open"])
     };
     let mut rt = crate::screen_tests::window_of((1400., 900.));
     rt.update(|s, tx| {

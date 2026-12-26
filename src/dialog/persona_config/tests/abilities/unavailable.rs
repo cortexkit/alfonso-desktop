@@ -40,6 +40,16 @@ pub(super) fn shows(rt: &Runtime<App>, key: &str) -> bool {
     element(rt, |e| e.key.as_deref() == Some(key)).is_some()
 }
 
+/// Whether `option` is picked in the lists `ability` shows now.
+pub(super) fn picked(rt: &Runtime<App>, ability: &str, option: &str) -> bool {
+    row(rt, ability)
+        .lists
+        .iter()
+        .flatten()
+        .flat_map(|list| &list.options)
+        .any(|held| held.id == option && held.picked)
+}
+
 pub(super) fn pick_of(ability: &str, option: &str) -> String {
     ability_key(ability, &format!("pick-calendar-{option}"))
 }
@@ -117,6 +127,10 @@ fn a_kept_grant_that_cant_run_stays_checked_and_save_sends_one_revoke() {
     let (mut rt, id, calls) = window("list.unavailable", "choices.granted", "revoke");
     open_page(&mut rt);
     assert!(text(&rt, "1 of 7 on"));
+    // What the person can do stands in the opened row, under why it can't run.
+    for ability in [REVOKED, UNLISTED] {
+        key_on(&mut rt, ability_key(ability, "more"), Key::Enter);
+    }
     for words in [
         "The publisher withdrew this version.",
         "Remove it, or install a fixed version from the Catalog page.",
@@ -179,7 +193,7 @@ fn a_kept_grant_that_cant_run_stays_checked_and_save_sends_one_revoke() {
     });
     press(&mut rt, SAVE);
     wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+        super::super::page_done(rt)
     });
     let revoke = json!({"ability": REVOKED, "agent_id": id});
     assert_eq!(
@@ -209,12 +223,13 @@ fn staged_grants_are_dropped_when_abilities_stop_running_and_dont_return() {
     relist(&listing, &[REMINDERS], granted);
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     // Contacts first: once Calendar's list opens it pushes Contacts' row
     // further down the panel, possibly out of sight, where a click would
     // miss it.
     press(&mut rt, &ability_key(CONTACTS, "check"));
+    open_row(&mut rt, CONTACTS);
     wait_for(&mut rt, "Contacts' list", |rt| {
         shows(rt, &ability_key(CONTACTS, "lists"))
     });
@@ -237,10 +252,7 @@ fn staged_grants_are_dropped_when_abilities_stop_running_and_dont_return() {
         note(rt).as_deref() == Some("1 change")
     });
     for ability in all {
-        assert!(
-            shows(&rt, &ability_key(ability, "unavailable")),
-            "{ability}"
-        );
+        assert!(row(&rt, ability).unusable.is_some(), "{ability}");
         assert!(!shows(&rt, &ability_key(ability, "lists")), "{ability}");
     }
     assert!(!shows(&rt, &ability_key(CALENDAR, "reads")));
@@ -254,19 +266,19 @@ fn staged_grants_are_dropped_when_abilities_stop_running_and_dont_return() {
     relist(&listing, &all, runs);
     refresh(&mut rt, &calls, &id);
     wait_for(&mut rt, "what Calendar reads, read afresh", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     settle(&mut rt, 10);
     assert_eq!(reads_of(&calls, all), [2, 1, 2], "once they run again");
     assert_eq!(note(&rt).as_deref(), Some("1 change"));
-    assert!(!shows(&rt, &ability_key(CALENDAR, "lists")));
+    assert!(!picked(&rt, CALENDAR, WORK_2), "the staged pick is gone");
     assert_eq!(row(&rt, CONTACTS).check, Check::Off);
     assert_eq!(row(&rt, REMINDERS).check, Check::Off);
 
     let _ = crate::gate::take_authorized();
     press(&mut rt, SAVE);
     wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+        super::super::page_done(rt)
     });
     assert_eq!(
         sent(&calls, Op::AbilityAccessRevoke),
@@ -287,7 +299,7 @@ fn presses_on_their_way_and_opening_again_change_nothing_that_cant_run() {
     relist(&listing, &[REMINDERS], granted);
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     // Reminders first, by pointer, while no list above it has opened, so
     // its row is still in sight for the click.
@@ -298,6 +310,7 @@ fn presses_on_their_way_and_opening_again_change_nothing_that_cant_run() {
     });
     space(&mut rt, pick_of(CALENDAR, WORK_2));
     space(&mut rt, ability_key(CONTACTS, "check"));
+    open_row(&mut rt, CONTACTS);
     wait_for(&mut rt, "Contacts' list", |rt| {
         shows(rt, &ability_key(CONTACTS, "lists"))
     });
@@ -319,12 +332,11 @@ fn presses_on_their_way_and_opening_again_change_nothing_that_cant_run() {
             true
         });
         pick_ability(s, CALENDAR, ("calendar", WORK_1), &AccessAt::Here, tx);
-        open_ability(s, CALENDAR, &AccessAt::Here, tx);
         toggle_ability(s, CONTACTS, &AccessAt::Here, tx);
         save(s, tx);
     });
     wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+        super::super::page_done(rt)
     });
     let revoke = json!({"ability": REMINDERS, "agent_id": id});
     assert_eq!(
@@ -365,9 +377,10 @@ fn a_row_that_goes_and_comes_back_starts_afresh_and_only_a_grant_reads_again() {
     let (mut rt, id, calls, listing) = window_listing("list.granted", "choices.granted", "revoke");
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     space(&mut rt, ability_key(CONTACTS, "check"));
+    open_row(&mut rt, CONTACTS);
     wait_for(&mut rt, "Contacts' list", |rt| {
         shows(rt, &ability_key(CONTACTS, "lists"))
     });
@@ -390,7 +403,7 @@ fn a_row_that_goes_and_comes_back_starts_afresh_and_only_a_grant_reads_again() {
     *listing.borrow_mut() = full;
     refresh(&mut rt, &calls, &id);
     wait_for(&mut rt, "what Calendar reads, read afresh", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     settle(&mut rt, 10);
     assert_eq!(reads_of(&calls, both), [2, 1], "once they are back");

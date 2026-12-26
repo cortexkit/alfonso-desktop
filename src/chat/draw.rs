@@ -14,9 +14,13 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
+use alfonso_chat::list::thing::entry_of;
 use alfonso_core::model::Agent;
 use alfonso_core::panes::runs::Lead;
-use rune::{Beat, Color, Easing, El, Icon, Sequence, Span, TextStyle, col, el, rich, row, text};
+use alfonso_core::spoken;
+use rune::{
+    Beat, Color, Easing, El, Icon, LiveText, Sequence, Span, TextStyle, col, el, rich, row, text,
+};
 use rune_kit::{Loader, Markdown};
 
 use super::chat_ref::ChatRef;
@@ -33,7 +37,7 @@ use super::subject::Subject;
 use crate::fonts::SERIF;
 use crate::icons;
 use crate::palette::Palette;
-use crate::shown::{Shown, ShownBy};
+use crate::shown::Shown;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{
     self, CLEAR, CONTROL_REGULAR, CONTROL_SMALL, GROUP_BELOW, RADIUS_CARD, RADIUS_CONTROL,
@@ -42,6 +46,7 @@ use crate::ui::scale::{
 use crate::ui::{MEDIUM, SEMIBOLD, avatar, icon};
 use alfonso_core::model::written_at;
 
+pub(crate) mod call_card;
 pub(crate) mod prompt;
 mod reply;
 
@@ -87,6 +92,8 @@ pub struct Tones {
     pub ask_line_quiet: Color,
     pub danger: Color,
     pub warn: Color,
+    /// A warning's words, which `warn` is too light for.
+    pub warn_ink: Color,
     pub ok: Color,
     /// The mark of what is to be dropped.
     pub seal: Color,
@@ -115,6 +122,7 @@ impl Tones {
             ask_line_quiet: p.ask_rule_quiet,
             danger: p.danger,
             warn: p.warn,
+            warn_ink: p.page_warning,
             ok: p.ok,
             // The seal's red is distinct from the window's palette roles.
             seal: p.chat_seal,
@@ -126,7 +134,7 @@ impl Tones {
             Tone::Muted => self.ink_3,
             Tone::Plain => self.ink_2,
             Tone::Danger => self.danger,
-            Tone::Warning => self.warn,
+            Tone::Warning => self.warn_ink,
             Tone::Success => self.ok,
         }
     }
@@ -166,6 +174,18 @@ pub struct Around<'a> {
 }
 
 impl Around<'_> {
+    /// Whose chat a press under a message of the person's acts in: a Fonso's, or a
+    /// quick session's while this window may write to it.
+    fn sender(&self) -> Option<&str> {
+        match self.chat()? {
+            ChatRef::Agent(agent) => Some(agent),
+            ChatRef::Quick(chat) => {
+                let writes = crate::source::quick_sessions::chats::writes_in;
+                writes(self.s, self.s.id(), chat).then_some(self.key)
+            }
+        }
+    }
+
     /// The chat the pane's own message box writes to, an Alfonso's or a
     /// quick session's; none for a read-only transcript.
     fn chat(&self) -> Option<ChatRef<'_>> {
@@ -219,7 +239,7 @@ fn ground(c: &Tones) -> El {
 /// A short label: a state, a count, a kind.
 fn chip(words: &str, tone: Option<Tone>, c: &Tones) -> El {
     let (fill, ink) = match tone {
-        Some(Tone::Warning) => (c.warn.alpha(0.1), c.warn),
+        Some(Tone::Warning) => (c.warn.alpha(0.1), c.warn_ink),
         Some(Tone::Danger) => (c.danger.alpha(0.1), c.danger),
         _ => (c.hover, c.ink_2),
     };
@@ -256,7 +276,14 @@ fn button(words: &str, lead: Option<&'static Icon>, c: &Tones) -> El {
 
 /// A call still running: the kit's ring with one part of it turning.
 fn spinner(a: &Around) -> El {
-    Loader::new().size(12.).color(a.c.ink_2).build(&a.s.kit)
+    working_ring(a.s, 12.)
+}
+
+pub(crate) fn working_ring(s: &InWindow, size: f32) -> El {
+    Loader::new()
+        .size(size)
+        .color(s.palette.ink_2)
+        .build(&s.kit)
 }
 
 /// Dropped is grey stripes across the whole row or the whole piece of
@@ -355,6 +382,9 @@ static SEAL: LazyLock<Icon> = LazyLock::new(|| {
     }
 });
 
+/// How strongly the words are drawn that the person stopped the Fonso at.
+const STOPPED: f32 = 0.55;
+
 /// The row at `at` of the chat's list, with `above` points of room above it:
 /// its own room, or none where something else already gave that.
 pub fn chat_row(rows: &List, at: usize, above: f32, a: &Around, pane: u64) -> El {
@@ -373,6 +403,12 @@ pub fn chat_row(rows: &List, at: usize, above: f32, a: &Around, pane: u64) -> El
             el()
         }
     };
+    let stopped = one.row.stopped;
+    let inside = if stopped {
+        inside.opacity(STOPPED)
+    } else {
+        inside
+    };
     let row = col().w_full().pt(above).child(inside);
     let What::Item(item) = &one.row.what else {
         return row;
@@ -381,7 +417,9 @@ pub fn chat_row(rows: &List, at: usize, above: f32, a: &Around, pane: u64) -> El
         return row;
     };
     let key = a.key.to_owned();
-    let own_chat = a.chat().map(ChatRef::owned);
+    // No model has the words that the person stopped the Fonso at, and they go
+    // when the chat goes on. So they can be copied, but not answered.
+    let own_chat = a.chat().filter(|_| !stopped).map(ChatRef::owned);
     let row = if let Some(chat) = own_chat.clone() {
         row.on_middle_press(move |s: &mut App, tx: &mut rune::Tx| {
             if let Some(selected) = crate::menu::selection(tx) {
@@ -398,7 +436,7 @@ pub fn chat_row(rows: &List, at: usize, above: f32, a: &Around, pane: u64) -> El
         let writes = own_chat
             .as_ref()
             .is_some_and(|chat| super::composer::takes_words(s, chat.as_ref()))
-            && s.chats.get(&key).is_some_and(|chat| !chat.recorded);
+            && !s.chat_is_recorded(&key);
         let whole = words.for_menu();
         let rows = menus::text(TextTarget::Message, selected.is_some(), writes);
         Opened::show_at(s, tx, point, "Message commands", rows, |action| {
@@ -478,6 +516,7 @@ fn message_words(item: &Item, a: &Around) -> Option<MenuText> {
                 .map_or_else(|| words.to_string(), |more| format!("{words}\n\n> {more}"))
         }
         Item::AskReply(_)
+        | Item::CallCard(_)
         | Item::Caption { .. }
         | Item::Changes(_)
         | Item::Media { .. }
@@ -503,6 +542,7 @@ fn item_el(item: &Item, a: &Around, pane: u64, show_standing: bool) -> El {
         }
         Item::Ask(ask) => ask_card(ask, a),
         Item::AskReply(reply) => ask_reply_card(reply, a),
+        Item::CallCard(call) => call_card::draw(call, a),
         Item::Changes(changes) => el().w_full().px(S4).child(changes_card(changes, a, pane)),
         Item::Media { id, items } => el().w_full().px(S4).child(media(id, items, a)),
         Item::Line(line) => run_line(line, a),
@@ -518,15 +558,14 @@ fn item_el(item: &Item, a: &Around, pane: u64, show_standing: bool) -> El {
 
 /* ------------------------------------------------------------- work */
 
+/// How far below a row its ground goes on, under the row after it in the same
+/// block: further than the keyboard's ring reaches past what it stands on.
+const GROUND_PAST: f32 = S6;
+
 /// One entry of the Alfonso's work between its words: a call, thinking
 /// between two of them, or what came with a call's result, which is `came`
 /// for a call. Each is a row of its own, and draws its part of the ground
-/// they stand on together: the first one the ground's upper edge and corners
-/// and the room inside them, the last one the lower ones.
-///
-/// Rune puts the edges of what it draws on whole pixels of the screen, and
-/// two rows that meet get the same edge. So the parts leave no line between
-/// them where a row's height is no whole number of pixels.
+/// they stand on together ([`part_of_ground`]).
 fn block_entry<'a>(
     entry: &Entry,
     held: &Held,
@@ -552,22 +591,50 @@ fn block_entry<'a>(
         Entry::Notice(_) if begins && first && last => el(),
         Entry::Notice(_) => return el(),
     };
+    let line = a.view.lines && beside.under_a_call;
+    let line = line.then(|| el().ml(37.).h(1.).fill(c.line).a11y_hidden());
+    if first && last {
+        return ground(c).padding(S4).children(line).child(body);
+    }
     let edge = |is: bool, size: f32| if is { size } else { 0. };
-    let (upper, lower) = (edge(first, RADIUS_PANEL), edge(last, RADIUS_PANEL));
-    col()
+    let entry = col()
         .w_full()
-        .corners([upper, upper, lower, lower])
-        .fill(c.sunken)
-        .border_sides([edge(first, 1.), 1., edge(last, 1.), 1.], c.line)
+        // The ground's lines take their room here and are drawn below. Rune
+        // centres what stands in a box on whole pixels only where the box is
+        // drawn, so it has a fill, too faint to be seen.
+        .fill(c.sunken.alpha(0.0001))
+        .border_sides([edge(first, 1.), 1., edge(last, 1.), 1.], c.line.alpha(0.))
         .border_layout()
         .px(S4)
         .pt(edge(first, S4))
         .pb(edge(last, S4))
-        .children(
-            (a.view.lines && beside.under_a_call)
-                .then(|| el().ml(37.).h(1.).fill(c.line).a11y_hidden()),
-        )
-        .child(body)
+        .children(line)
+        .child(body);
+    col()
+        .w_full()
+        .child(part_of_ground(first, last, c))
+        .child(entry)
+}
+
+/// What a row draws of the ground that several rows stand on together: a
+/// whole ground that goes on past the row where another one of the block
+/// follows, cut off there. So the corners and lines are those of a ground in
+/// one piece.
+///
+/// It is cut off [`GROUND_PAST`] below the row's own end. The next row's part
+/// begins a little above that, and no higher: a later row is drawn over an
+/// earlier one, and would otherwise cover the ring round the earlier one's
+/// entry. The two overlap by a point, because while the list moves Rune puts
+/// edges between two pixels, and where two of them only met, the page would
+/// show through as a thin line.
+fn part_of_ground(first: bool, last: bool, c: &Tones) -> El {
+    let past = |is_end: bool| Some(if is_end { 0. } else { -2. * RADIUS_PANEL });
+    let above = if first { 0. } else { GROUND_PAST - 1. };
+    let below = if last { 0. } else { -GROUND_PAST };
+    el().pin(Some(0.), Some(above), Some(0.), Some(below))
+        .clip_rounded(0.)
+        .a11y_hidden()
+        .child(ground(c).pin(Some(0.), past(first), Some(0.), past(last)))
 }
 
 /// The least width of a call's row that has room for the details' columns.
@@ -587,8 +654,8 @@ enum End {
     Column,
     /// What it takes, with the time so far of a call still running.
     Natural,
-    /// In a row too narrow for the columns: what it takes, up to this, and
-    /// no time.
+    /// In a row too narrow for the columns: what it takes, up to this. Only a
+    /// call that still runs says its time there.
     AtMost(f32),
 }
 
@@ -640,10 +707,20 @@ fn trailing(call: &Call, room: End, a: &Around) -> El {
                     .color(c.danger)
                     .nowrap(),
             ),
-        // With the details' columns shown, the time so far is in the first.
-        Some(Trailing::Running { elapsed: so_far }) => end
-            .child(spinner(a))
-            .children(elapsed(so_far).filter(|_| matches!(room, End::Natural))),
+        // With the times' column shown, the time so far is in it.
+        Some(Trailing::Running { elapsed: so_far }) => {
+            let in_column = matches!(room, End::Column) && a.view.time;
+            let time = running_time(call, a).filter(|_| !in_column);
+            let time = time.map(|time| {
+                let time = counting(&time, SMALL, c);
+                match room {
+                    End::AtMost(_) => time.min_w(0.).shrink().truncate(),
+                    _ => time,
+                }
+            });
+            let so_far = elapsed(so_far).filter(|_| matches!(room, End::Natural));
+            end.child(spinner(a)).children(time.or(so_far))
+        }
         Some(Trailing::Background { elapsed: so_far }) => end
             .children(elapsed(so_far).filter(|_| !matches!(room, End::AtMost(_))))
             .child(chip("In background", None, c)),
@@ -655,6 +732,23 @@ fn trailing(call: &Call, room: End, a: &Around) -> El {
             })
         }
     }
+}
+
+/// How long a call that runs has done so, as a text that counts by itself. None
+/// for one that has ended.
+fn running_time(call: &Call, a: &Around) -> Option<LiveText> {
+    a.s.running_time(call.running_since()?, "")
+}
+
+/// Such a time where it stands in a row. It isn't read out: every second would
+/// be.
+fn counting(time: &LiveText, style: TextStyle, c: &Tones) -> El {
+    text("")
+        .font(figures(style))
+        .color(c.ink_3)
+        .nowrap()
+        .live_text_reflow(time)
+        .a11y_hidden()
 }
 
 fn note_el(note: &Note, style: TextStyle, c: &Tones) -> El {
@@ -745,14 +839,15 @@ fn call_row(call: &Call, came: &[&Notice], a: &Around) -> El {
     );
     head = head.child(names).child(el().w(8.));
     if details {
+        let place = |width: f32| row().w(width).justify_end();
         let column = |words: String, width: f32| {
-            row()
-                .w(width)
-                .justify_end()
-                .child(text(words).font(figures(MICRO)).color(c.ink_3).nowrap())
+            place(width).child(text(words).font(figures(MICRO)).color(c.ink_3).nowrap())
         };
         if view.time {
-            head = head.child(column(call.took.clone(), 50.));
+            head = head.child(match running_time(call, a) {
+                Some(time) => place(50.).child(counting(&time, MICRO, c)),
+                None => column(call.took.clone(), 50.),
+            });
         }
         // On a narrow pane only the time stays, so the title keeps its room.
         if view.tokens && !a.narrow {
@@ -783,7 +878,11 @@ fn call_row(call: &Call, came: &[&Notice], a: &Around) -> El {
     let mut whole = col()
         .key(format!("row-{}", call.id))
         .role("button")
-        .label(named.clone())
+        .label(if call.subtitle.is_empty() {
+            named.clone()
+        } else {
+            format!("{named}, {}", spoken::beside(&call.subtitle))
+        })
         .w_full()
         .radius(RADIUS_CARD)
         .px(S12)
@@ -816,7 +915,8 @@ fn call_row(call: &Call, came: &[&Notice], a: &Around) -> El {
     let id = format!("row-{}", call.id);
     a.ring(whole, id)
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
-            crate::dialog::call::open_row(s, &chat, &author, &call, tx);
+            let entry = super::ring::call_ref(&call);
+            crate::dialog::call::open_row(s, &chat, &author, entry, &call, tx);
         })
 }
 
@@ -897,11 +997,7 @@ fn reasoning(piece: &Reasoning, a: &Around) -> El {
     let c = a.c;
     let short = a.view.kind(Kind::Thinking).collapse;
     let whole = a.unfolded.contains(&piece.id);
-    let ink = if piece.dropped.is_some() {
-        c.ink_4
-    } else {
-        c.ink_3
-    };
+    let ink = c.ink_3;
     let words = if short && !whole {
         text(plain_lines(&piece.text))
             .font(SMALL.lh(18.))
@@ -911,19 +1007,21 @@ fn reasoning(piece: &Reasoning, a: &Around) -> El {
             .grow(1.)
             .shrink()
     } else {
-        let from = a.agent.and_then(|agent| a.s.data.chat_of(&agent.id));
+        let chat = a.key.to_owned();
         let style =
             crate::ui::markdown_fonts(crate::ui::markdown_style(a.s), SMALL.lh(18.)).text(ink);
         let words = Markdown::new(piece.text.clone())
             .html_as_text(true)
-            .link_menu(false)
+            .input_transform(crate::ui::links::shown_code())
             .style(style)
             // Where a press folds the piece again, its words are the face
             // of that control: selectable text would take the press.
-            .selectable(!short)
-            .on_link_tx(move |s: &mut App, href, tx| {
-                crate::panes::document::open_link(s, href, from.clone(), None, tx)
-            })
+            .selectable(!short);
+        let open = move |s: &mut App, href: &str, tx: &mut rune::Tx| {
+            let origin = super::origin::of_chat(s, &chat, tx);
+            crate::panes::document::open_link(s, href, origin, None, tx)
+        };
+        let words = crate::ui::links::linked(a.s, words, &piece.text, None, open)
             .build(&a.s.kit)
             .w_full();
         el().grow(1.).shrink().min_w(0.).child(words)
@@ -943,7 +1041,7 @@ fn reasoning(piece: &Reasoning, a: &Around) -> El {
         let said = match cost {
             DroppedReasoning::Tokens(tokens) => format!("dropped \u{b7} {} tok", thousands(tokens)),
             DroppedReasoning::Bytes(bytes) => {
-                format!("dropped \u{b7} {}", super::live::bytes(bytes))
+                format!("dropped \u{b7} {}", alfonso_core::sizes::size(bytes))
             }
             DroppedReasoning::Unknown => "dropped".to_string(),
         };
@@ -1006,11 +1104,19 @@ fn notice_line(notice: &Notice, a: &Around) -> El {
                 .grow(1.)
                 .shrink(),
         );
-    let open = notice_press(notice);
-    super::arrival::pressable(a.ring(line, key), "Read the notice".into(), open)
+    let open = notice_press(notice, a.key);
+    let said = format!("{}. {}", notice.from, notice.text);
+    let spoken = spoken::about_text("Read the notice", &said);
+    super::arrival::pressable(a.ring(line, key), spoken, open)
 }
 
-pub(super) fn notice_press(notice: &Notice) -> impl Fn(&mut App, &mut rune::Tx) + 'static {
+/// What a press on the notice does in the chat `chat`, the key of its
+/// subject.
+pub(super) fn notice_press(
+    notice: &Notice,
+    chat: &str,
+) -> impl Fn(&mut App, &mut rune::Tx) + use<> {
+    let chat = chat.to_owned();
     let page = std::sync::Arc::new(alfonso_core::panes::words::Page {
         mark: Mark::Notice,
         title: notice.from.clone(),
@@ -1020,9 +1126,12 @@ pub(super) fn notice_press(notice: &Notice) -> impl Fn(&mut App, &mut rune::Tx) 
         body: alfonso_core::panes::words::Body::Text(alfonso_core::panes::words::Words::whole(
             notice.whole.clone(),
         )),
+        origin: Default::default(),
     });
     move |s, tx| {
-        crate::dialog::words::open(s, page.clone(), tx.focused().map(str::to_owned), tx);
+        let mut page = page.clone();
+        std::sync::Arc::make_mut(&mut page).origin = super::origin::of_chat(s, &chat, tx);
+        crate::dialog::words::open(s, page, tx.focused().map(str::to_owned), tx);
     }
 }
 
@@ -1413,7 +1522,7 @@ fn arrivals_block(id: &str, rows: &[Arrival], delivery: Option<&Delivery>, a: &A
         let line = super::arrival::card(
             a.ring(line, key),
             arrival,
-            a.agent.map(|agent| agent.id.as_str()),
+            (a.key, a.agent.map(|agent| agent.id.as_str())),
             a.s,
         );
         whole = whole.child(if short {
@@ -1453,7 +1562,7 @@ fn ask_card(ask: &AskCard, a: &Around) -> El {
             .child(
                 text("answered further down")
                     .font(MICRO)
-                    .color(c.ink_4)
+                    .color(c.ink_3)
                     .nowrap(),
             );
     }
@@ -1529,7 +1638,8 @@ fn ask_card(ask: &AskCard, a: &Around) -> El {
     };
     match open {
         Some(open) if ask.wake_words.is_some() => {
-            super::arrival::pressable(whole, "Open the ask".into(), open)
+            let label = spoken::about_text("Open the ask", &ask.question);
+            super::arrival::pressable(whole, label, open)
         }
         Some(open) => whole
             .role("button")
@@ -1560,11 +1670,13 @@ pub(super) fn ask_press(
         if let Some(page) = &wake_words
             && let Some(landed) = landed
         {
+            let mut page = page.clone();
+            std::sync::Arc::make_mut(&mut page).origin = s.data.fonso_words(&agent);
             crate::panes::ask_dialog::fallback_to_words(
                 s,
                 landed.window(),
                 &opens.ask,
-                page.clone(),
+                page,
                 focus,
             );
         }
@@ -1743,7 +1855,7 @@ fn changes_card(changes: &Changes, a: &Around, pane: u64) -> El {
                         .truncate()
                         .shrink(),
                 )
-                .child(text("\u{b7}").font(BODY).color(c.ink_4))
+                .child(text("\u{b7}").font(BODY).color(c.ink_3))
                 .child(
                     text(changes.change.clone())
                         .font(weight(BODY, MEDIUM))
@@ -2046,9 +2158,7 @@ fn run_line_words<'a>(line: &'a Line, a: &Around<'a>) -> Cow<'a, str> {
             // The words are a cell of their own. The chat around them is
             // read so that Rune doesn't record it, or every change of the
             // chat would build this row again.
-            ShownBy::peek(&a.s.chats)
-                .get(a.key)
-                .map_or("", |chat| chat.countdown_words.as_str()),
+            a.s.chat_countdown(a.key),
         )
     } else if let Some(models) = &line.models {
         // Read here, not when the chat is made: a name that arrives later
@@ -2090,12 +2200,18 @@ fn run_line(line: &Line, a: &Around) -> El {
     if let Some(more) = &line.more {
         words = words.child(sentence(more));
     }
+    // A name that changed with a countdown would be read out again and again.
+    let about = if line.countdown { "" } else { &*line_words };
     let first = row()
         .gap(S8)
         .items_start()
         .child(el().pt(S2).child(icon(sign, 15., sign_ink)))
         .child(words)
-        .children(line.actions.iter().map(|label| button(label, None, c)));
+        .children(
+            line.actions
+                .iter()
+                .map(|label| button(label, None, c).label(spoken::about_text(label, about))),
+        );
     let mut whole = col()
         .key(format!("line-{}", line.id))
         .w_full()
@@ -2109,6 +2225,7 @@ fn run_line(line: &Line, a: &Around) -> El {
             if open { "Hide" } else { "Show" },
             said.from
         );
+        let spoken = spoken::about_text(&title, about);
         let mut toggle = row()
             .key(format!("what-said-{}", line.id))
             .ml(23.)
@@ -2135,11 +2252,15 @@ fn run_line(line: &Line, a: &Around) -> El {
         if own_chat {
             let (chat, id) = (a.key.to_owned(), line.id.clone());
             let pane = a.pane;
-            toggle = toggle.role("button").label(title).focusable(true).on_press(
-                move |s: &mut App, tx: &mut rune::Tx| {
-                    s.edit_chat_reader(tx.window_key(), pane, &chat, |chat| chat.toggle_said(&id));
-                },
-            );
+            toggle = toggle
+                .role("button")
+                .label(spoken)
+                .focusable(true)
+                .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                    s.edit_chat_reader(tx.window_key(), pane, &chat, |chat, parts| {
+                        chat.toggle_said(&id, parts)
+                    });
+                });
         }
         whole = whole.child(if own_chat {
             a.ring(toggle, format!("what-said-{}", line.id))
@@ -2415,20 +2536,9 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
             SendingKind::Floating | SendingKind::Unconfirmed
         )
     });
-    let mut bubble = col()
-        .key("message-bubble")
-        .max_w(a.width * 0.78)
-        .gap(S6)
-        .radius(18.)
-        .px(14.)
-        .py(S8)
-        .fill(if floats { c.surface } else { c.bubble });
+    let mut bubble = own_bubble(a.width).fill(if floats { c.surface } else { c.bubble });
     if !floats {
-        bubble = bubble.shadow(
-            BUBBLE_SHADOW.0,
-            BUBBLE_SHADOW.1,
-            c.ink.alpha(BUBBLE_SHADOW.2),
-        );
+        bubble = lifted(bubble, c);
     }
     if floats {
         // The raised edge is out of flow: the same words must use the
@@ -2498,28 +2608,32 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
         tip,
     }) = &user.sending
     {
+        // A window that may not write says how the message stands, and offers
+        // nothing.
+        let shut = matches!(a.chat(), Some(ChatRef::Quick(_))) && a.sender().is_none();
+        let actions: &[Action] = if shut { &[] } else { actions };
         let ink = match kind {
             SendingKind::Floating | SendingKind::Unsent => c.ink_3,
-            SendingKind::Unconfirmed | SendingKind::TemporaryRefusal => c.warn,
+            SendingKind::Unconfirmed | SendingKind::TemporaryRefusal => c.warn_ink,
             SendingKind::Failed => c.danger,
         };
         if show_standing {
             let width = (a.width - 16.).max(0.);
             let measure = |words, font| rune::text::measure(words, &[], font, None).0;
             let words = text(says.clone())
-                .key(format!("sent-state-{}", user.id))
+                .key(format!("sent-state-{}", entry_of(&user.id)))
                 .font(MICRO)
                 .color(ink)
                 .a11y_hidden();
             // Where the message offers Try now or Send again, the line
             // itself does it too, as the phone's mark does. The button
             // beside it is what the keyboard and a screen reader reach.
-            let words = match (press, a.agent) {
+            let words = match (press, a.sender()) {
                 (Some(does), Some(agent)) => {
                     let control = super::ring::status_id(&user.id, *does);
-                    let wake_shown = a.s.person_sleeping(&agent.id);
-                    let shown = a.s.data.chat_at(&agent.id);
-                    let (agent, id, does) = (agent.id.clone(), user.id.clone(), *does);
+                    let wake_shown = a.s.person_sleeping(agent);
+                    let shown = a.s.data.chat_at(agent);
+                    let (agent, id, does) = (agent.to_owned(), user.id.clone(), *does);
                     let pane = a.pane;
                     words
                         .help(tip.clone().unwrap_or_default())
@@ -2585,7 +2699,7 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
         if let Some(why) = reason {
             whole = whole.child(
                 text(why.clone())
-                    .key(format!("sent-reason-{}", user.id))
+                    .key(format!("sent-reason-{}", entry_of(&user.id)))
                     .font(MICRO)
                     .color(c.ink_2)
                     .max_w(a.width)
@@ -2596,6 +2710,9 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
             );
         }
     }
+    if SAYS_CHANGED_BY {
+        whole = whole.children(changed_by(user, a));
+    }
     if user.text.is_empty() && user.quote.is_none() && !user.files.is_empty() {
         a.ring(whole, format!("user-{}", user.id))
     } else {
@@ -2603,10 +2720,41 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
     }
 }
 
+/// Whether a message says that modules changed it. Off until its look is
+/// approved, but for tests.
+const SAYS_CHANGED_BY: bool = cfg!(test);
+
+/// Which modules changed the message, under it at the right.
+fn changed_by(user: &User, a: &Around) -> Option<El> {
+    let name = |id: &String| {
+        let own = alfonso_core::module_names::plain(id);
+        own.or_else(|| a.s.data.module_names.display_name(id))
+            .map_or_else(|| alfonso_core::module_names::made_of_id(id), str::to_owned)
+    };
+    let names: Vec<_> = user.changed_by.iter().map(name).collect();
+    let says = alfonso_core::panes::words::changed_by(&names)?;
+    Some(
+        text(says)
+            .key(format!("changed-by-{}", entry_of(&user.id)))
+            .font(MICRO)
+            .color(a.c.ink_3)
+            .max_w(a.width)
+            .min_w(0.)
+            .wrap_anywhere()
+            .align(rune::Align::End)
+            .px(S8),
+    )
+}
+
 /// One of the choices under a message that is not delivered. A press calls
 /// `App::sent_act`, which does what the choice says. The choices that send
 /// something pass the input gate there first.
 fn choice(action: &Action, user: &User, a: &Around) -> El {
+    // A message that carries only files goes by the first one's name.
+    let words = match user.files.first() {
+        Some(file) if user.text.is_empty() => &file.name,
+        _ => &user.text,
+    };
     let label = text(action.label.clone())
         .font(weight(MICRO, MEDIUM))
         .color(if action.does.is_some() {
@@ -2617,19 +2765,19 @@ fn choice(action: &Action, user: &User, a: &Around) -> El {
         .wrap_anywhere()
         .min_w(0.)
         .shrink();
-    let (Some(does), Some(agent)) = (action.does, a.agent) else {
+    let (Some(does), Some(agent)) = (action.does, a.sender()) else {
         return label;
     };
     let control = super::ring::status_id(&user.id, does);
-    let wake_shown = a.s.person_sleeping(&agent.id);
-    let shown = a.s.data.chat_at(&agent.id);
-    let (agent, id, pressed) = (agent.id.clone(), user.id.clone(), control.clone());
+    let wake_shown = a.s.person_sleeping(agent);
+    let shown = a.s.data.chat_at(agent);
+    let (agent, id, pressed) = (agent.to_owned(), user.id.clone(), control.clone());
     let pane = a.pane;
     a.ring(
         row()
             .key(control.clone())
             .role("button")
-            .label(action.label.clone())
+            .label(spoken::about_text(&action.label, words))
             .focusable(true)
             .min_w(0.)
             .shrink()
@@ -2652,9 +2800,47 @@ fn choice(action: &Action, user: &User, a: &Around) -> El {
 /// raised look instead.
 const BUBBLE_SHADOW: (f32, f32, f32) = (1., 1., 0.07);
 
+fn lifted(bubble: El, c: &Tones) -> El {
+    bubble.shadow(
+        BUBBLE_SHADOW.0,
+        BUBBLE_SHADOW.1,
+        c.ink.alpha(BUBBLE_SHADOW.2),
+    )
+}
+
+/// The bubble of the person's words in a column `width` wide, without its
+/// ground.
+fn own_bubble(width: f32) -> El {
+    col()
+        .key("message-bubble")
+        .max_w(width * 0.78)
+        .gap(S6)
+        .radius(18.)
+        .px(14.)
+        .py(S8)
+}
+
+/// The room beside a reply's words in its bubble.
+const REPLY_INSET: f32 = 15.;
+
+/// The bubble of a reply. Its ground is the speaker's own colour, very pale,
+/// and it has no outline, as the person's bubble has none: the two sides of a
+/// chat are two grounds, and each chat is in the colour of its agent.
+fn reply_bubble(agent: Option<&Agent>, inset: f32, s: &App) -> El {
+    let p = &s.palette;
+    col()
+        .key("message-bubble")
+        .w_full()
+        .gap(S6)
+        .radius(18.)
+        .fill(p.reply_bubble(crate::ui::accent(agent, p)))
+        .px(inset)
+        .py(9.)
+}
+
 fn said_message(said: &Said, bubbles: bool, a: &Around) -> El {
     let c = a.c;
-    let inset = if bubbles { 15. } else { S4 };
+    let inset = if bubbles { REPLY_INSET } else { S4 };
     let words = reply::draw(said, a, BODY.lh(20.), a.width - 2. * inset).key("words");
     let quoted = said
         .quote
@@ -2676,25 +2862,7 @@ fn said_message(said: &Said, bubbles: bool, a: &Around) -> El {
             format!("said-{}", said.id),
         );
     }
-    // The bubble's ground is the speaker's own colour, very pale, and it
-    // has no outline, as the person's bubble has none: the two sides of a
-    // chat are two grounds, and each chat is in the colour of its agent.
-    let bubble = col()
-        .key("message-bubble")
-        .w_full()
-        .gap(S6)
-        .radius(18.)
-        .fill(
-            a.s.palette
-                .reply_bubble(crate::ui::accent(a.agent, &a.s.palette)),
-        )
-        .px(inset)
-        .py(9.)
-        .shadow(
-            BUBBLE_SHADOW.0,
-            BUBBLE_SHADOW.1,
-            c.ink.alpha(BUBBLE_SHADOW.2),
-        )
+    let bubble = lifted(reply_bubble(a.agent, inset, a.s), c)
         .children(quoted)
         .child(words);
     whole
@@ -2720,16 +2888,18 @@ fn commentary(words: &str, a: &Around) -> El {
             .color(a.c.ink)
             .truncate()
     } else {
-        let from = a.agent.and_then(|agent| a.s.data.chat_of(&agent.id));
+        let chat = a.key.to_owned();
         let style = crate::ui::markdown_fonts(crate::ui::markdown_style(a.s), BODY.lh(20.));
-        Markdown::new(words.to_string())
+        let markdown = Markdown::new(words.to_string())
             .html_as_text(true)
-            .link_menu(false)
+            .input_transform(crate::ui::links::shown_code())
             .style(style)
-            .selectable(true)
-            .on_link_tx(move |s: &mut App, href, tx| {
-                crate::panes::document::open_link(s, href, from.clone(), None, tx)
-            })
+            .selectable(true);
+        let open = move |s: &mut App, href: &str, tx: &mut rune::Tx| {
+            let origin = super::origin::of_chat(s, &chat, tx);
+            crate::panes::document::open_link(s, href, origin, None, tx)
+        };
+        crate::ui::links::linked(a.s, markdown, words, None, open)
             .build(&a.s.kit)
             .w_full()
     };

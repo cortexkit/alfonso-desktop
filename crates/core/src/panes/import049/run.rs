@@ -15,11 +15,11 @@
 use std::collections::BTreeMap;
 
 use crate::wire::import_run::{
-    Brought, RetryFailure, Role, Row, RowKind, RowState, Run, RunState, Stopped,
+    Brought, Converting, RetryFailure, Role, Row, RowKind, RowState, Run, RunState, Stopped,
 };
 
 use super::found::{ATTACHMENT_REASON, EXTERNAL_ATTACHMENT};
-use super::{ChatRef, TRY_AGAIN, count};
+use super::{ChatRef, TRY_AGAIN, count, thousands};
 
 pub const KNOWLEDGE: &str = "Knowledge";
 pub const STARTING: &str = "Starting the import\u{2026}";
@@ -49,6 +49,21 @@ const INVALID_TAG: &str = "invalid_tag";
 /// was retired before the hire was made. The stop is final: the chat has to
 /// be imported again.
 const SUPERVISOR_GONE: &str = "import_supervisor_gone";
+/// The code Prefrontal stops a row with when its persona's package couldn't
+/// be installed. Its `detail.reason` says what stopped the install and its
+/// `detail.package` names the package, with no version (the Catalog offers
+/// its newest).
+const PERSONA_INSTALL_FAILED: &str = "persona_install_failed";
+/// The `persona_install_failed` reasons the Catalog can resolve: the person
+/// gives trust to the publisher or picks or reviews the package there, then
+/// comes back to Try again.
+const CATALOG_REASONS: [&str; 5] = [
+    "publisher_trust_required",
+    "publisher_not_trusted",
+    "hire_catalog_pick_required",
+    "pick_invalid",
+    "review_too_large",
+];
 
 /// A step as the row says it while it runs, and as its failure names it.
 pub fn step_words(step: &str) -> (String, String) {
@@ -153,6 +168,26 @@ fn offers_again(row: &Row) -> bool {
         })
 }
 
+/// The persona package a failed row's "Open the Catalog" opens, when its
+/// persona's install stopped for one of the reasons the Catalog resolves and
+/// the stop names the package. Carried apart from `button` so Return and the
+/// foot's hint keep meaning Try again.
+fn catalog_package(row: &Row) -> Option<String> {
+    if row.state != RowState::Failed {
+        return None;
+    }
+    let stop = row.stopped.as_ref()?;
+    if stop.code != PERSONA_INSTALL_FAILED {
+        return None;
+    }
+    let detail = stop.detail.as_ref()?;
+    let reason = detail.reason.as_deref()?;
+    if !CATALOG_REASONS.contains(&reason) {
+        return None;
+    }
+    named(detail.package.as_deref()).map(str::to_owned)
+}
+
 /// A stopped import can outlive the window that started it. Use the same
 /// eligibility as the row buttons, including retries of project knowledge.
 pub fn resumable(run: &Run) -> bool {
@@ -248,6 +283,9 @@ pub struct Line {
     /// One dot per reported chat step; none for a project's knowledge.
     pub dots: Option<Vec<Dot>>,
     pub button: Option<Button>,
+    /// The persona package the row's "Open the Catalog" button opens, when it
+    /// has that second button beside `button`.
+    pub catalog_package: Option<String>,
     pub retry_edits: RetryEdits,
 }
 
@@ -302,8 +340,8 @@ pub(super) fn without_chats(row: &Row, rows: &[Row]) -> bool {
             .any(|one| one.kind != RowKind::Project && one.project_id == row.project_id)
 }
 
-/// What a project holds once its knowledge is in: "812 memories and 14 notes
-/// are here.", of the counts Prefrontal gives, or [`HERE`] without any.
+/// What a project holds once its knowledge is in, also from before: "812
+/// memories and 14 notes are here now.", of the counts Prefrontal gives, or [`HERE`] without any.
 fn here(brought: Option<Brought>) -> String {
     let Brought { memories, notes } = brought.unwrap_or_default();
     if memories == Some(0) && notes == Some(0) {
@@ -322,7 +360,7 @@ fn here(brought: Option<Brought>) -> String {
             .collect();
             let one = memories.unwrap_or(0) + notes.unwrap_or(0) == 1;
             format!(
-                "{} {} here.",
+                "{} {} here now.",
                 counted.join(" and "),
                 if one { "is" } else { "are" }
             )
@@ -390,9 +428,28 @@ fn says(row: &Row, rows: &[Row], ended: bool, names: Supervisors) -> String {
             None => WAITS.into(),
         },
         RowState::Running if row.installing => INSTALLING_PERSONA.into(),
+        RowState::Running if row.converting.is_some() => converts(row.converting),
         RowState::Running | RowState::Other(_) => row
             .current()
             .map_or_else(String::new, |step| step_words(step).0),
+    }
+}
+
+/// What a row says while its chat is converted: "Preparing the chat · 12,400
+/// of 88,000 messages". Without counts, or for a chat with no messages, the
+/// step alone.
+fn converts(converting: Option<Converting>) -> String {
+    let step = step_words("prepare").0;
+    match converting.unwrap_or_default() {
+        Converting {
+            done: Some(done),
+            all: Some(all @ 1..),
+        } => format!(
+            "{step} \u{b7} {} of {}",
+            thousands(done.min(all)),
+            count(all as usize, "message", "messages")
+        ),
+        _ => step,
     }
 }
 
@@ -569,6 +626,7 @@ pub fn view(run: &Run, projects: &BTreeMap<String, String>, names: Supervisors) 
                         why: why(row),
                         dots: (row.kind != RowKind::Project).then(|| dots(row)),
                         button,
+                        catalog_package: catalog_package(row),
                         retry_edits: retry_edits(row),
                     }
                 })

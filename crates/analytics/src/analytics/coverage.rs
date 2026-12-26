@@ -3,21 +3,48 @@
 
 use std::collections::BTreeMap;
 
+use crate::computer_labels::Machines;
+use crate::phrases::and_list;
 use crate::wire::analytics::computers::{Coverage, Reason, Status};
 
 pub const LIST_FAILED: &str = "Couldn’t read the list of computers.";
+/// Said over this computer's figures when they stand in for everyone's.
+const ONLY_THIS: &str = "Only this computer: the list of your computers couldn’t be read.";
+
+/// Whether a read of every computer failed because they couldn't be listed.
+/// This computer's own figures can still be read then.
+pub(super) fn unlisted(failure: &crate::wire::analytics::Failure) -> bool {
+    matches!(
+        failure,
+        crate::wire::analytics::Failure::Refused { code, .. } if code == "fleet_unavailable"
+    )
+}
+
+/// The line over this computer's figures when all were asked for.
+pub fn only_this() -> Line {
+    Line {
+        words: ONLY_THIS.into(),
+        warning: true,
+    }
+}
+
+/// [`unlisted`] for the reads of runs, which have refusals of their own.
+pub(super) fn runs_unlisted(reason: &crate::wire::runs::v2::Failure) -> bool {
+    use crate::wire::runs::v2::{Failure, Refusal};
+    matches!(
+        reason,
+        Failure::Refused { code: Refusal::Other(code), .. } if code == "fleet_unavailable"
+    )
+}
 
 pub fn runs_failure(
     reason: &crate::wire::runs::v2::Failure,
     fallback: &'static str,
 ) -> &'static str {
-    use crate::wire::runs::v2::{Failure, Refusal};
-    match reason {
-        Failure::Refused {
-            code: Refusal::Other(code),
-            ..
-        } if code == "fleet_unavailable" => LIST_FAILED,
-        _ => fallback,
+    if runs_unlisted(reason) {
+        LIST_FAILED
+    } else {
+        fallback
     }
 }
 
@@ -27,31 +54,31 @@ pub struct Line {
     pub warning: bool,
 }
 
-/// Use only names from this reply, including for a computer that's now
-/// offline. Never look up a row's owner by the order of the computers.
-pub fn names<D>(coverage: &Coverage<D>) -> BTreeMap<String, String> {
-    let here = coverage.responder();
-    let name = here
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let others = coverage.entries()[1..]
-        .iter()
-        .map(|e| (e.computer.as_str(), e.name.as_deref()));
-    let mut names = crate::computer_labels::peers(Some(&here.computer), name, others);
-    names.insert(
-        here.computer.clone(),
-        name.unwrap_or("This computer").into(),
-    );
-    names
+/// What each computer of this reply is called, by its machine id. The name the
+/// reply gives counts only for one Connected Devices doesn't know. Never look
+/// up a row's owner by the order of the computers.
+pub fn names<D>(coverage: &Coverage<D>, computers: &Machines<'_>) -> BTreeMap<String, String> {
+    let ids = || coverage.entries().iter().map(|e| e.computer.as_str());
+    let sent = coverage.entries().iter().map(|e| e.name.as_deref());
+    let called = computers.list(ids().zip(sent));
+    let here = coverage.responder().computer.as_str();
+    ids()
+        .map(|id| {
+            let label = match called.get(id) {
+                Some(called) => called.label().to_owned(),
+                None if id == here => "This computer".into(),
+                None => computers.unnamed(id, ids()),
+            };
+            (id.to_owned(), label)
+        })
+        .collect()
 }
 
-pub fn line<D>(coverage: &Coverage<D>) -> Option<Line> {
+pub fn line<D>(coverage: &Coverage<D>, computers: &Machines<'_>) -> Option<Line> {
     if coverage.entries().len() == 1 {
         return None;
     }
-    let names = names(coverage);
+    let names = names(coverage, computers);
     let warning = coverage.partial();
     let words = if warning {
         let reasons = coverage
@@ -76,16 +103,12 @@ pub fn line<D>(coverage: &Coverage<D>) -> Option<Line> {
             .collect::<Vec<_>>();
         format!("Not included: {}", reasons.join(" "))
     } else {
-        let (last, rest) = coverage.entries().split_last()?;
-        let first = rest
+        let included: Vec<&str> = coverage
+            .entries()
             .iter()
             .map(|entry| names[&entry.computer].as_str())
-            .collect::<Vec<_>>();
-        format!(
-            "Includes {} and {}.",
-            first.join(", "),
-            names[&last.computer]
-        )
+            .collect();
+        format!("Includes {}.", and_list(&included))
     };
     Some(Line { words, warning })
 }
@@ -126,13 +149,16 @@ mod tests {
 
     #[test]
     fn one_computer_needs_no_line_and_two_real_names_are_shown_in_report_order() {
-        assert_eq!(line(&read(json!([included(HERE, None)]))), None);
+        assert_eq!(
+            line(&read(json!([included(HERE, None)])), &Machines::default()),
+            None
+        );
         let both = read(json!([
             included(B, Some("Studio")),
             included(A, Some("Workshop"))
         ]));
         assert_eq!(
-            line(&both),
+            line(&both, &Machines::default()),
             Some(Line {
                 words: "Includes Studio and Workshop.".into(),
                 warning: false
@@ -143,8 +169,8 @@ mod tests {
             included(A, Some("studio")),
             included(B, None)
         ]));
-        let labels = names(&ambiguous);
-        assert_eq!(labels[HERE], "Studio");
+        let labels = names(&ambiguous, &Machines::default());
+        assert_eq!(labels[HERE], "Studio · 00000000");
         assert_eq!(labels[A], "studio · aaaaaaaa1");
         assert_eq!(labels[B], "Another computer · aaaaaaaa2");
     }
@@ -164,9 +190,9 @@ mod tests {
                 {"computer": A,"name":"Shed","included":false,"reason":reason},
                 {"computer": B,"name":"Workshop","included":false,"reason":"busy"}
             ]));
-            assert_eq!(names(&report)[HERE], "This computer");
+            assert_eq!(names(&report, &Machines::default())[HERE], "This computer");
             assert_eq!(
-                line(&report),
+                line(&report, &Machines::default()),
                 Some(Line {
                     words: format!("Not included: {words} Workshop is busy."),
                     warning: true

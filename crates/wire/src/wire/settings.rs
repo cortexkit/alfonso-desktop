@@ -975,6 +975,12 @@ pub fn show_of(reply: ConfigShowResponse) -> Result<Show, serde_json::Error> {
 }
 
 /// The review of a plan from `config.plan` or `config.plan_get`.
+///
+/// `subc-control` `ConfigPlanView` before 0.52.23 has neither `waiting_modules`
+/// nor `nothing_to_approve`, so re-encoding it leaves both out and they read
+/// here as empty and `false`. Once `ConfigPlanView` serializes them (0.52.23),
+/// this re-encoding passes both on to [`decode_plan`] with nothing to change
+/// here.
 pub fn plan_of(view: ConfigPlanView) -> Result<PlanView, serde_json::Error> {
     decode_plan(&reencoded(&ConfigControlResponse::Plan { view }))
 }
@@ -1032,6 +1038,34 @@ pub fn plan_request(edits: &[Edit], base_generations: BTreeMap<String, u64>) -> 
     .expect("a plan request encodes")
 }
 
+/// A part (module) that doesn't run, whose changed settings files a plan
+/// leaves out (`waiting_modules` in the plan's view). For display only: what
+/// an approval covers is the plan its digest names.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct WaitingModule {
+    /// The module's id. Never read for a decision, so a row that leaves it
+    /// out still shows its sentence.
+    #[serde(default)]
+    pub module_id: String,
+    /// Why it doesn't run: `off`, `stopped`, `failed`, `starting`,
+    /// `not_running`, or a word a newer service adds. Kept as text and
+    /// read leniently, so no state makes a row or the plan unreadable.
+    #[serde(default, deserialize_with = "state_word")]
+    pub state: String,
+    /// The service's finished sentence for the person, shown as it is. No
+    /// default: a row without it has nothing to show, and failing the plan
+    /// beats dropping the row, which would leave `waiting_modules` empty
+    /// for a settings writer checking that no part was left out.
+    pub message: String,
+}
+
+fn state_word<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(deserializer)?
+        .as_str()
+        .unwrap_or("")
+        .to_owned())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanView {
     pub digest: String,
@@ -1053,7 +1087,46 @@ pub struct PlanView {
     /// otherwise, and older daemons never send it, so absent reads as a
     /// change that asks.
     pub tightening_only: bool,
+    /// Parts that don't run whose changed settings files this plan leaves
+    /// out, each in the service's words (`waiting_modules`). Absent reads as
+    /// empty: an older service never sends it, a plan that leaves no part out
+    /// doesn't either, and neither does `ConfigPlanView` before
+    /// `subc-control` 0.52.23. Display only, outside the digest. A boxed
+    /// slice keeps `PlanView` small enough for enums that hold it unboxed.
+    pub waiting_modules: Box<[WaitingModule]>,
+    /// Whether nothing outside `waiting_modules` changed, so the service
+    /// keeps no plan to apply (`nothing_to_approve`). Absent reads as
+    /// `false`: an older service never sends it, and neither does
+    /// `ConfigPlanView` before `subc-control` 0.52.23.
+    pub nothing_to_approve: bool,
     pub raw: Value,
+}
+
+impl PlanView {
+    /// Whether applying this from the app may open "Verify it's you". It
+    /// doesn't without Settings protection, nor for a change that only
+    /// tightens protections or is ordinary, in the module's own word for a
+    /// setting that can't let anything do more. The level Locked asks for those
+    /// too, which the plan doesn't say; the service decides at the apply.
+    pub fn asks(&self) -> bool {
+        !self.unstamped && !self.tightening_only && !self.only_harmless()
+    }
+
+    /// Whether the service gave a direction for every change, and none of them
+    /// loosens anything or can't be told.
+    fn only_harmless(&self) -> bool {
+        let rows = |value: Option<&Value>| value.and_then(Value::as_array).map(Vec::len);
+        let fields = rows(self.raw.pointer("/plan/changeset/fields"));
+        let directions = self.raw.get("field_directions").and_then(Value::as_array);
+        directions.is_some_and(|directions| {
+            !directions.is_empty()
+                && Some(directions.len()) == fields
+                && directions.iter().all(|row| {
+                    let direction = row.get("direction").and_then(Value::as_str);
+                    matches!(direction, Some("tightens" | "ordinary"))
+                })
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1087,6 +1160,10 @@ pub struct Transition {
 }
 
 impl PlanView {
+    /// Whether the module refused nothing in this plan. A plan with
+    /// `nothing_to_approve` can still have no refusals, so what offers an
+    /// approval checks `nothing_to_approve` too, and a writer of its own
+    /// edits treats such a plan as not making its change.
     pub fn can_apply(&self) -> bool {
         self.refusals.is_empty()
     }
@@ -1157,6 +1234,11 @@ pub fn decode_plan(body: &[u8]) -> Result<PlanView, serde_json::Error> {
             }
         }
     }
+    // Absent from an older service, and from `ConfigPlanView` before
+    // `subc-control` 0.52.23, so neither member is sent by every reply.
+    let waiting_modules: Vec<WaitingModule> =
+        optional(&raw, "waiting_modules")?.unwrap_or_default();
+    let nothing_to_approve = optional(&raw, "nothing_to_approve")?.unwrap_or(false);
     Ok(PlanView {
         digest,
         short_digest,
@@ -1166,6 +1248,8 @@ pub fn decode_plan(body: &[u8]) -> Result<PlanView, serde_json::Error> {
         transitions,
         unstamped: member(&raw, "unstamped")?,
         tightening_only: optional(&raw, "tightening_only")?.unwrap_or(false),
+        waiting_modules: waiting_modules.into_boxed_slice(),
+        nothing_to_approve,
         raw,
     })
 }
@@ -1224,11 +1308,21 @@ pub fn refusal_sentence(code: &str) -> Option<&'static str> {
     })
 }
 
+/// The code of a change that only a person may make: turning settings
+/// protection on or off, or going back to earlier settings.
+const PERSON_ONLY: &str = "person_only";
+
 /// Why a settings plan or apply got no answer, in words for the person: a known
 /// refusal in this app's words, another refusal in Subconscious's own, and a
 /// call that never reached it as any unanswered call reads.
 pub fn said(error: &subc_client_rs::CallError) -> String {
     match error {
+        // The service's sentence names who may do it and where, in full.
+        subc_client_rs::CallError::Module(refusal)
+            if refusal.code == PERSON_ONLY && !refusal.message.trim().is_empty() =>
+        {
+            refusal.message.clone()
+        }
         subc_client_rs::CallError::Module(refusal) => refusal_sentence(&refusal.code).map_or_else(
             || format!("CortexKit refused: {}", refusal.message),
             str::to_string,
@@ -1256,6 +1350,34 @@ fn read_failure(error: &subc_client_rs::CallError, what: &str, retries: bool) ->
     }
 }
 
+/// What [`schema_failure`] says where CortexKit's service has no description
+/// of a module's settings. Without settings protection the service knows it
+/// only while the module is connected, so this stands for a module that isn't
+/// running as well as for one that has no settings at all.
+pub const NO_DESCRIPTION: &str = "This module has no settings.";
+
+/// Why the description of `module`'s settings (`config.schema`) couldn't be
+/// read, in words for the person that name the module where the refusal is
+/// about it.
+pub fn schema_failure(module: &str, error: &subc_client_rs::CallError) -> String {
+    let subc_client_rs::CallError::Module(refusal) = error else {
+        return super::out_of_reach(module, error);
+    };
+    match refusal.code.as_str() {
+        "module_ungated" => NO_DESCRIPTION.into(),
+        "unknown_module" => {
+            let who = crate::module_names::label(module);
+            format!("{who} isn\u{2019}t set up on this computer.")
+        }
+        code => refusal_sentence(code).map_or_else(
+            || super::read_refusal(module, "its settings", code, &refusal.message, false, None),
+            str::to_owned,
+        ),
+    }
+}
+
+/// What `config.apply` did with a change.
+pub mod apply;
 /// Whether settings and program files need approval before they are used,
 /// and what an update brought meanwhile.
 pub mod approval;
@@ -1366,6 +1488,31 @@ pub struct ShowPair {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    /// A page whose settings couldn't be read says why by the module's name.
+    #[test]
+    fn a_failed_description_says_why_for_the_module_it_is_about() {
+        use subc_client_rs::CallError;
+        let refused = |code: &str| {
+            let body = subc_protocol::ErrorBody::new(code, "a technical cause");
+            schema_failure("magic-context", &CallError::Module(body))
+        };
+        let who = crate::module_names::label("magic-context");
+        assert_eq!(
+            refused("busy"),
+            format!("{who} couldn\u{2019}t give its settings.")
+        );
+        assert_eq!(refused("module_ungated"), NO_DESCRIPTION);
+        assert_eq!(
+            refused("unknown_module"),
+            format!("{who} isn\u{2019}t set up on this computer.")
+        );
+        let late = CallError::OutcomeUnknown("read timed out after 20 s".into());
+        assert_eq!(
+            schema_failure("magic-context", &late),
+            format!("{who} didn\u{2019}t answer in time.")
+        );
+    }
 
     /// A watch that asks for projects lists a module once, with its projects'
     /// rows apart. A project's refused file is said on that project alone,
@@ -2020,6 +2167,56 @@ mod tests {
             check_setting_status(&file("status"), day, 10, status);
             check_setting_status(&file("status"), month, 10, "applied");
         }
+    }
+
+    /// What CortexKit service 0.25.37 says of the modules and their settings
+    /// reads through the same decoders, and brings one more marked setting.
+    #[test]
+    fn the_0_25_37_samples_read_as_the_older_ones() {
+        let newer = |name: &str| {
+            let folder = root().with_file_name("config-settings-v1-0.25.37-pretag");
+            fs::read(folder.join(name)).unwrap()
+        };
+        for name in [
+            "modules.reply.json",
+            "modules.declaration-error.reply.json",
+            "modules.view-problems.reply.json",
+            "pending-both-modules.reply.json",
+            "pending-capture-modules.reply.json",
+            "pending-edit-modules.reply.json",
+        ] {
+            let mut rows = decode_modules(&newer(name)).unwrap();
+            let mut older = decode_modules(&bytes(&sample(name))).unwrap();
+            for row in rows.modules.iter_mut().chain(&mut older.modules) {
+                row.schema_digest = None;
+            }
+            assert_eq!(rows, older, "{name}");
+        }
+        for name in [
+            "project-watch.drop.resync.json",
+            "project-watch.resync.json",
+            "watch.declaration-error.resync.json",
+        ] {
+            assert!(
+                matches!(
+                    decode_watch(&newer(name)).unwrap(),
+                    Some(WatchEvent::Resync(_))
+                ),
+                "{name}"
+            );
+        }
+        let schema = decode_schema(&newer("schema-safety-marks.reply.json")).unwrap();
+        let older = decode_schema(&bytes(&sample("schema-safety-marks.reply.json"))).unwrap();
+        assert_eq!(schema.fields.len(), older.fields.len() + 1);
+        // Plans of the new kinds are plans, also with words for each change.
+        for name in ["plan-edit-ordinary.json", "plan-field-texts.json"] {
+            let plan: Value = serde_json::from_slice(&newer(name)).unwrap();
+            assert!(decode_plan(&bytes(&plan["reply"])).is_ok(), "{name}");
+        }
+        // A project whose file has lines this version doesn't use still shows.
+        let shown: Value = serde_json::from_slice(&newer("project-show-left-out.json")).unwrap();
+        let shown = decode_show(&bytes(&shown["reply"])).unwrap();
+        assert!(!shown.notes.is_empty());
     }
 
     #[test]
@@ -3334,6 +3531,82 @@ mod tests {
         assert!(decode_plan(&bytes(&plan)).is_err());
         assert!(decode_modules(&bytes(&json!({"result": sample("modules.reply.json")}))).is_err());
         assert!(decode_show(&bytes(&json!({"result": sample("show.reply.json")}))).is_err());
+    }
+
+    fn sample_025_40(name: &str) -> Value {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/core-0.25.40-pretag/config-settings-v1");
+        serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_025_40_samples_read_waiting_parts_and_nothing_to_approve() {
+        let sentence = "Chat Views is off, so its changed settings wait until it runs again.";
+        let waiting: PlanView =
+            decode_plan(&bytes(&sample_025_40("plan-waiting-module.json")["reply"])).unwrap();
+        assert_eq!(
+            &waiting.waiting_modules[..],
+            [WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: sentence.into(),
+            }]
+        );
+        assert!(!waiting.nothing_to_approve);
+        assert!(waiting.can_apply());
+        assert_eq!(waiting.fields.len(), 1);
+        assert_eq!(waiting.fields[0].module_id, "demo");
+        assert_eq!(waiting.fields[0].path, "/limit");
+        assert_eq!(
+            waiting.raw["waiting_modules"][0]["message"],
+            json!(sentence)
+        );
+
+        let none: PlanView = decode_plan(&bytes(
+            &sample_025_40("plan-nothing-to-approve.json")["reply"],
+        ))
+        .unwrap();
+        assert!(none.nothing_to_approve);
+        assert!(none.fields.is_empty());
+        assert_eq!(none.waiting_modules, waiting.waiting_modules);
+
+        // An older service sends neither member.
+        let older = decode_plan(&bytes(&sample("plan-edit.json")["reply"])).unwrap();
+        assert!(older.waiting_modules.is_empty());
+        assert!(!older.nothing_to_approve);
+    }
+
+    #[test]
+    fn no_state_of_a_waiting_module_makes_the_plan_or_row_unreadable() {
+        let sentence = "Chat Views is off, so its changed settings wait until it runs again.";
+        for state in [
+            json!("off"),
+            json!("stopped"),
+            json!("failed"),
+            json!("starting"),
+            json!("not_running"),
+            json!("restarting_after_crash"),
+            Value::Null,
+            json!(7),
+        ] {
+            let mut reply = sample_025_40("plan-waiting-module.json")["reply"].clone();
+            reply["view"]["waiting_modules"][0]["state"] = state.clone();
+            let plan = decode_plan(&bytes(&reply)).unwrap();
+            assert_eq!(plan.waiting_modules.len(), 1);
+            assert_eq!(plan.waiting_modules[0].message, sentence);
+            assert_eq!(plan.waiting_modules[0].module_id, "occipital");
+            if state == json!("restarting_after_crash") {
+                assert_eq!(plan.waiting_modules[0].state, "restarting_after_crash");
+            }
+        }
+        let mut missing = sample_025_40("plan-waiting-module.json")["reply"].clone();
+        missing["view"]["waiting_modules"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("state");
+        let plan = decode_plan(&bytes(&missing)).unwrap();
+        assert_eq!(plan.waiting_modules[0].state, "");
+        assert_eq!(plan.waiting_modules[0].message, sentence);
     }
 
     #[test]

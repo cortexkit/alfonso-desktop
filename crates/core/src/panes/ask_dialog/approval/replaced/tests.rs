@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 const STUDIO: &str = "studio";
 
 fn sample() -> Value {
-    serde_json::from_str(fixture!("config-plan-waiting-v1-pretag/replaced-card.json")).unwrap()
+    serde_json::from_str(fixture!("config-plan-waiting-v1/replaced-card.json")).unwrap()
 }
 
 /// What the watch sent, one item at a time, as the app reads it.

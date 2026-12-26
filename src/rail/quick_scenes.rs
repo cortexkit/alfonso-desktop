@@ -16,7 +16,7 @@ use crate::state::App;
 use alfonso_core::panes::quick_sessions::{OpenDraftId, OwnerKey};
 use alfonso_core::wire::computers::{Device, Inventory};
 use alfonso_core::wire::folder_browse;
-use alfonso_core::wire::quick_sessions::described;
+use alfonso_core::wire::quick_sessions::{ModelWords, described};
 
 pub(crate) const SCENES: &[Scene] = &[
     ("quick-form-no-project", |s| {
@@ -31,10 +31,30 @@ pub(crate) const SCENES: &[Scene] = &[
     ("quick-form-folder-broad", |s| refused(s, 1)),
     ("quick-form-folder-silent", |s| refused(s, 2)),
     ("quick-form-project", project),
+    ("quick-form-no-login-fits", |s| {
+        empty_models(s, "no_login_fits")
+    }),
+    ("quick-form-switched-off", |s| {
+        empty_models(s, "switched_off")
+    }),
     ("quick-form-computers", computers),
     ("quick-rail", rail),
     ("quick-rail-folders", rail_folders),
+    ("quick-rail-activity", |s| rail_activity(s, false, false)),
+    ("quick-rail-activity-folders", |s| {
+        rail_activity(s, true, false)
+    }),
+    ("quick-rail-activity-offline", |s| {
+        rail_activity(s, false, true)
+    }),
     ("quick-session", session),
+    ("quick-session-model", |s| {
+        session_model(s);
+    }),
+    ("quick-session-model-picker", |s| {
+        session_picker(s);
+    }),
+    ("quick-session-model-refused", session_refused),
     ("quick-delete-own-folder", delete),
     ("quick-delete-elsewhere", delete_elsewhere),
     ("quick-delete-picked-folder", delete_picked),
@@ -82,6 +102,10 @@ const PEERS: [(Peer, &str); 4] = [
 /// Whether the picture may be drawn: a window that isn't the sample's reads
 /// the person's own fleet, which nothing is made up in.
 fn sample(s: &mut App) -> bool {
+    fleet(s, None)
+}
+
+fn fleet(s: &mut App, offline: Option<&str>) -> bool {
     if !(s.run().uses_sample_data() && s.sample() && s.live.is_none()) {
         return false;
     }
@@ -113,6 +137,7 @@ fn sample(s: &mut App) -> bool {
                 title: Some("Why did the Windows check fail?"),
                 folder: scene::Place::Project(r"D:\Work\bakery-orders"),
                 minutes_old: 3,
+                run: Some(("idle", 2)),
             },
             Session {
                 id: "flour",
@@ -120,6 +145,7 @@ fn sample(s: &mut App) -> bool {
                 title: Some("Which flour for a soft white loaf?"),
                 folder: scene::Place::Own,
                 minutes_old: 18,
+                run: None,
             },
             Session {
                 id: "bread",
@@ -127,6 +153,7 @@ fn sample(s: &mut App) -> bool {
                 title: Some("Sort my bread recipes"),
                 folder: scene::Place::Picked,
                 minutes_old: 31,
+                run: None,
             },
             Session {
                 id: "notes",
@@ -134,6 +161,7 @@ fn sample(s: &mut App) -> bool {
                 title: Some("Check the release notes"),
                 folder: scene::Place::Project("/Users/ada/Work/trail-club"),
                 minutes_old: 47,
+                run: Some(("working", 1)),
             },
             Session {
                 id: "walk",
@@ -141,6 +169,7 @@ fn sample(s: &mut App) -> bool {
                 title: Some("Plan a walk for a rainy Sunday with two children and a dog"),
                 folder: scene::Place::Own,
                 minutes_old: 160,
+                run: Some(("working", 0)),
             },
             Session {
                 id: "garden",
@@ -148,8 +177,10 @@ fn sample(s: &mut App) -> bool {
                 title: None,
                 folder: scene::Place::Project("/Users/ada/garden"),
                 minutes_old: 400,
+                run: None,
             },
         ],
+        offline,
     );
     true
 }
@@ -157,6 +188,12 @@ fn sample(s: &mut App) -> bool {
 /// A new form as it opens, with a message typed.
 fn form(s: &mut App) -> Option<OpenDraftId> {
     sample(s).then(|| scene::form(s, WORDS)).flatten()
+}
+
+fn empty_models(s: &mut App, reason: &str) {
+    if sample(s) {
+        scene::form_with_models(s, WORDS, Some(reason));
+    }
 }
 
 const WORDS: &str = "How long does a sourdough starter keep in the fridge?";
@@ -271,10 +308,83 @@ fn rail_folders(s: &mut App) {
     }
 }
 
+fn rail_activity(s: &mut App, folders: bool, offline: bool) {
+    if fleet(s, offline.then_some(WORKSHOP)) {
+        let window = s.windows.scene_mut();
+        // Move the divider far enough to show all six sessions and their
+        // headings without scrolling, even when grouped by folder.
+        window.rail_split.rows = Some(5);
+        if folders {
+            window.quick_sessions.sort = crate::source::quick_sessions::Sort::Folder;
+        }
+    }
+}
+
 /// A session without a project, open.
 fn session(s: &mut App) {
     if sample(s) {
         scene::open(s, STUDIO, "flour");
+    }
+}
+
+/// A session on a computer that changes the model of one that runs: the model
+/// under the message box is a button. The box holds words. Whether it is
+/// drawn.
+fn session_model(s: &mut App) -> bool {
+    if !sample(s) {
+        return false;
+    }
+    let efforts = json!(["low", "medium", "high", "xhigh"]);
+    let model = |provider: &str, model: &str, fast: bool| {
+        let tiers = if fast {
+            json!(["standard", "fast"])
+        } else {
+            json!(["standard"])
+        };
+        json!({"provider": provider, "model": model, "variants": efforts,
+            "default_variant": "high", "service_tiers": tiers, "billing": "subscription"})
+    };
+    let models = json!({"result": {"catalog_version": "41", "runner_module": "broca", "models": [
+        model("anthropic", "claude-opus-4-7", true),
+        model("anthropic", "claude-sonnet-5-5", false),
+        model("anthropic", "claude-haiku-4-5", false),
+        model("openai", "gpt-5.5", true),
+        model("openai", "gpt-5.4-mini", false),
+    ]}});
+    scene::changes_models(s, STUDIO, &models);
+    scene::open(s, STUDIO, "flour");
+    let window = s.windows.first_id();
+    let number = s.windows.number(window);
+    if let Some(chat) = area::visit(s, window).map(|visit| visit.shown.chat.clone()) {
+        let draft = s.data.quick_sessions.chats.draft_mut(number, &chat);
+        draft.words.after = rune::TextEdit::new("And how long should it rise in a cold kitchen?");
+    }
+    true
+}
+
+/// The model picker over the session of [`session_model`], as a press on its
+/// model opens it. Whether it is drawn.
+fn session_picker(s: &mut App) -> bool {
+    if !session_model(s) {
+        return false;
+    }
+    let asked = asked(s);
+    if let Some(asked) = &asked {
+        let from = crate::dialog::SURFACE.to_owned();
+        crate::dialog::choose_model::open_session(s, asked, from, &mut Tx::default());
+    }
+    asked.is_some()
+}
+
+/// The picker of [`session_picker`] after a change that nobody could tell the
+/// end of, and that turned out not to have gone through.
+fn session_refused(s: &mut App) {
+    if session_picker(s) {
+        let words = ModelWords {
+            first: "This computer",
+            inside: "this computer",
+        };
+        crate::dialog::choose_model::scene_note(s, words.still_old());
     }
 }
 
@@ -300,12 +410,15 @@ fn ask(s: &mut App, owner: &str, id: &str) {
         return;
     }
     scene::open(s, owner, id);
-    let window = s.windows.first_id();
-    let asked = area::visit(s, window).map(|visit| Asked {
-        shown: visit.shown.clone(),
-        at: visit.at(),
-    });
-    if let Some(asked) = asked {
+    if let Some(asked) = asked(s) {
         quick_delete::open(s, &asked, &mut Tx::default());
     }
+}
+
+/// The session the picture's window shows, and its visit.
+fn asked(s: &App) -> Option<Asked> {
+    area::visit(s, s.windows.first_id()).map(|visit| Asked {
+        shown: visit.shown.clone(),
+        at: visit.at(),
+    })
 }

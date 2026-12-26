@@ -19,12 +19,12 @@ use serde_json::{Value, json};
 /// The local Desktop's recorded read of a removal everywhere that ended as
 /// failed: Cedar, this computer, and Juniper, which applied the grant.
 const FAILED: &str = include_str!(
-    "../../../fixtures/permissions-fleet-v1.6/served-list-kept-failed-local-desktop.json"
+    "../../../fixtures/permissions-fleet-v1.7/served-list-kept-failed-local-desktop.json"
 );
 
 /// The same failure over five computers whose answers to the grant differ.
 const MIXED: &str = include_str!(
-    "../../../fixtures/permissions-fleet-v1.6/served-list-kept-failed-mixed-local-desktop.json"
+    "../../../fixtures/permissions-fleet-v1.7/served-list-kept-failed-mixed-local-desktop.json"
 );
 
 /// What the folded and unfolded disclosure reads over this computer's list.
@@ -165,10 +165,12 @@ fn a_failed_removal_names_this_computer_and_shows_every_computer_from_the_start(
             Some(true),
             "{what}: it starts unfolded"
         );
-        assert_eq!(
-            disclosure.label.as_deref(),
-            Some("Removed on this computer., expanded"),
-            "{what}"
+        assert!(
+            disclosure.label.as_deref().is_some_and(|label| {
+                label.starts_with("Removed on this computer, ") && label.ends_with(", expanded")
+            }),
+            "{what}: {:?}",
+            disclosure.label
         );
         // The first sentence is the summary, the rest the card's message,
         // each drawn once and whole.
@@ -227,7 +229,10 @@ fn a_failed_removal_names_this_computer_and_shows_every_computer_from_the_start(
         }
         assert!(
             !rt.elements().iter().any(|e| !e.exiting
-                && (e.label.as_deref() == Some("Revoke\u{2026}")
+                && (e
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Revoke"))
                     || e.key
                         .as_deref()
                         .is_some_and(|key| key.starts_with("permission-revoke-")))),
@@ -282,9 +287,10 @@ fn the_failed_card_folds_and_unfolds_by_key_pointer_and_its_own_focus() {
     press(&mut rt, Key::Enter);
     assert_eq!(expanded(&rt), Some(false));
     assert!(computer_lines(&rt).is_empty());
-    assert_eq!(
-        element(&rt, &disclosure).unwrap().label.as_deref(),
-        Some("Removed on this computer., collapsed")
+    let label = element(&rt, &disclosure).unwrap().label.unwrap();
+    assert!(
+        label.starts_with("Removed on this computer, ") && label.ends_with(", collapsed"),
+        "{label:?}"
     );
     press(&mut rt, Key::Text(" ".into()));
     assert_eq!(expanded(&rt), Some(true));
@@ -344,42 +350,8 @@ fn an_ordinary_permission_beside_a_failure_keeps_its_revoke() {
         "only the ordinary permission offers Revoke"
     );
     assert_eq!(revoke[0].role, "button");
-    assert_eq!(revoke[0].label.as_deref(), Some("Revoke"));
+    let label = revoke[0].label.as_deref().unwrap();
+    assert!(label.starts_with("Revoke Notes for "), "{label:?}");
     assert!(!mentions(&rt, "Revoke\u{2026}"));
     assert_nothing_done(&rt, "beside an ordinary permission");
-}
-
-/// Writes the failed card as this computer's list shows it, at the usual
-/// width and a narrow one, at twice as many pixels as points, into the
-/// folder `PERMISSION_CAPTURE` names, as `failed-<width>.png`. Nothing is
-/// pressed.
-#[test]
-#[ignore = "writes PNGs and needs an off-screen GPU"]
-fn capture_the_failed_card() {
-    use rune::render::write_png;
-
-    const SCALE: f32 = 2.;
-    let folder = std::path::PathBuf::from(
-        std::env::var_os("PERMISSION_CAPTURE").expect("set PERMISSION_CAPTURE"),
-    );
-    std::fs::create_dir_all(&folder).unwrap();
-    let fixture = recording(FAILED);
-    for (width, height) in SIZES {
-        let mut rt = failed_pane(&fixture, fixture["reply"].clone(), (width, height), SCALE);
-        rt.pointer_leave();
-        settle(&mut rt, 4);
-        let (pixels_w, pixels_h) = (
-            (width * SCALE).round() as u32,
-            (height * SCALE).round() as u32,
-        );
-        let pixels = crate::screen_tests::gpu::Pictures::sized(pixels_w, pixels_h).capture(&mut rt);
-        write_png(
-            &folder.join(format!("failed-{}.png", width.round() as u32)),
-            pixels_w,
-            pixels_h,
-            &pixels,
-        )
-        .unwrap();
-        assert_nothing_done(&rt, "while capturing");
-    }
 }

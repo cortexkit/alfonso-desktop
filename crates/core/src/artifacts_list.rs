@@ -1,8 +1,10 @@
 //! The rows, captions and controls of an artifacts list, without a window.
 
 use crate::clock::Zone;
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::model::{Agent, Model, last_activity};
 use crate::panes::empty::{Empty, Quiet};
@@ -175,14 +177,14 @@ fn is_new(row: &Row, seen: &SeenReviews) -> bool {
 /// Reviews with new replies first, then the rest, preserving the read's
 /// newest-first order in each. In a list of the place's, the rest are kept
 /// together by project, with projects in the order of their newest row.
-pub fn rows<'a>(key: &str, read: &'a [Row], seen: &SeenReviews) -> Vec<&'a Row> {
-    let (new, rest): (Vec<_>, Vec<_>) = read.iter().partition(|row| is_new(row, seen));
+pub fn rows<'a, R: Borrow<Row>>(key: &str, read: &'a [R], seen: &SeenReviews) -> Vec<&'a R> {
+    let (new, rest): (Vec<_>, Vec<_>) = read.iter().partition(|&row| is_new(row.borrow(), seen));
     if !is_place(key) {
         return new.into_iter().chain(rest).collect();
     }
-    let mut projects: Vec<(Option<&str>, Vec<&Row>)> = Vec::new();
+    let mut projects: Vec<(Option<&str>, Vec<&R>)> = Vec::new();
     for row in rest {
-        let project = project_of(row);
+        let project = project_of(row.borrow());
         match projects.iter_mut().find(|(p, _)| *p == project) {
             Some((_, rows)) => rows.push(row),
             None => projects.push((project, vec![row])),
@@ -194,8 +196,8 @@ pub fn rows<'a>(key: &str, read: &'a [Row], seen: &SeenReviews) -> Vec<&'a Row> 
 }
 
 /// The held row while it is still listed, else the first row.
-pub fn picked<'a>(rows: &[&'a Row], held: Option<&str>) -> Option<&'a Row> {
-    held.and_then(|id| rows.iter().copied().find(|r| r.id == id))
+pub fn picked<'a, R: Borrow<Row>>(rows: &[&'a R], held: Option<&str>) -> Option<&'a R> {
+    held.and_then(|id| rows.iter().copied().find(|&r| r.borrow().id == id))
         .or_else(|| rows.first().copied())
 }
 
@@ -206,9 +208,10 @@ pub fn pick(held: &mut Picked, key: &str, id: &str) {
 
 /// The row `by` places from the picked one, or the first or last for
 /// `isize::MIN` and `isize::MAX`. An empty list has no row to pick.
-pub fn step<'a>(rows: &[&'a Row], held: Option<&str>, by: isize) -> Option<&'a Row> {
-    let current = picked(rows, held)?;
-    let at = rows.iter().position(|r| r.id == current.id).unwrap_or(0);
+pub fn step<'a, R: Borrow<Row>>(rows: &[&'a R], held: Option<&str>, by: isize) -> Option<&'a R> {
+    let current = &picked(rows, held)?.borrow().id;
+    let at = rows.iter().position(|&r| r.borrow().id == *current);
+    let at = at.unwrap_or(0);
     let last = rows.len() as isize - 1;
     let next = match by {
         isize::MIN => 0,
@@ -269,10 +272,10 @@ impl Steps<'_> {
 /// The steps around row `shown` of `rows`, the list as [`rows`] orders it.
 /// Absent when the list no longer holds the row, or holds no other row the
 /// dialog can show.
-pub fn steps<'a>(rows: &[&'a Row], shown: &str) -> Option<Steps<'a>> {
+pub fn steps<'a, R: Borrow<Row>>(rows: &[&'a R], shown: &str) -> Option<Steps<'a>> {
     let readable: Vec<&Row> = rows
         .iter()
-        .copied()
+        .map(|&row| row.borrow())
         .filter(|row| reading(row).is_some())
         .collect();
     let at = readable.iter().position(|row| row.id == shown)?;
@@ -297,19 +300,34 @@ pub struct More {
 }
 
 /// What an answered list shows, even if a later read failed.
-pub struct List<'a> {
+pub struct List {
     pub filter: Option<FilterChip>,
-    pub rows: Vec<ListRow<'a>>,
+    pub rows: Vec<ListRow>,
     pub empty: Option<Quiet>,
     pub more: Option<More>,
     pub failed: Option<&'static str>,
 }
 
-/// One row to draw, with the caption that stands immediately before it.
-pub struct ListRow<'a> {
-    pub id: &'a str,
+/// One row to draw, with the caption that stands immediately before it. The
+/// text on its card is made only when [`Self::card`] is called, since only
+/// the rows near sight are drawn.
+pub struct ListRow {
+    row: Arc<Row>,
     pub caption: Option<String>,
-    pub card: Card<'a>,
+    picked: bool,
+    new_replies: bool,
+}
+
+impl ListRow {
+    pub fn id(&self) -> &str {
+        &self.row.id
+    }
+
+    /// The card in the list `key`, with its age as of `now`.
+    pub fn card(&self, key: &str, now: i64, zone: Zone) -> Card<'_> {
+        let (picked, new_replies) = (self.picked, self.new_replies);
+        card(&self.row, picked, new_replies, is_place(key), now, zone)
+    }
 }
 
 /// A card's icon kind, words and highlights. The kind is already known
@@ -326,14 +344,14 @@ pub struct Card<'a> {
 /// The ready-to-draw list, or what to say until it has rows to show. A list
 /// of the place's offers its next pages while a list behind it continues,
 /// and says it is empty only once everything behind it answered in full.
-pub fn list<'a>(
+pub fn list(
     key: &str,
-    joined: Option<&'a Joined<'_>>,
+    joined: Option<&Joined<'_>>,
     seen: &SeenReviews,
     held: Option<&str>,
     filter: &PlaceFilter,
-    (model, zone): (&Model, Zone),
-) -> Result<List<'a>, String> {
+    model: &Model,
+) -> Result<List, String> {
     const READING: &str = "Reading artifacts\u{2026}";
     let Some(joined) = joined.filter(|joined| joined.read) else {
         return Err(joined
@@ -353,16 +371,10 @@ pub fn list<'a>(
         .iter()
         .enumerate()
         .map(|(i, &row)| ListRow {
-            id: &row.id,
+            row: row.clone(),
             caption: heading(&rows, i, fresh, scoped, model),
-            card: card(
-                row,
-                picked == Some(row.id.as_str()),
-                i < fresh,
-                scoped,
-                model.now,
-                zone,
-            ),
+            picked: picked == Some(row.id.as_str()),
+            new_replies: i < fresh,
         })
         .collect();
     Ok(List {
@@ -402,7 +414,13 @@ fn no_artifacts(key: &str, scoped: bool, filter: &PlaceFilter, model: &Model) ->
     ))
 }
 
-fn heading(rows: &[&Row], i: usize, fresh: usize, scoped: bool, model: &Model) -> Option<String> {
+fn heading(
+    rows: &[&Arc<Row>],
+    i: usize,
+    fresh: usize,
+    scoped: bool,
+    model: &Model,
+) -> Option<String> {
     if i == 0 && fresh > 0 {
         // In one Alfonso's list captions separate new replies from recent
         // rows, as on the phone. A scope's list names each project instead.
@@ -758,7 +776,7 @@ mod tests {
         let mut filled = Listing::default();
         filled.read = true;
         filled.failed.clone_from(&refused.failed);
-        filled.rows = vec![
+        let filled_rows = [
             Row {
                 kind: Kind::Link,
                 detail: "example.org".into(),
@@ -772,6 +790,7 @@ mod tests {
             },
             reviewed("review", Some(100)),
         ];
+        filled.rows = filled_rows.map(Arc::new).into();
         let seen = SeenReviews::default();
         let model = Model::sample(600_000);
         let filter = PlaceFilter::Everything;
@@ -782,16 +801,7 @@ mod tests {
             ..Joined::one(listing)
         };
         let (refused, empty, filled) = (joined(&refused), joined(&empty), joined(&filled));
-        let show = |key, joined| {
-            list(
-                key,
-                joined,
-                &seen,
-                Some("link"),
-                &filter,
-                (&model, Zone::Local),
-            )
-        };
+        let show = |key, joined| list(key, joined, &seen, Some("link"), &filter, &model);
         assert_eq!(
             show(&key, None).err().as_deref(),
             Some("Reading artifacts…")
@@ -830,7 +840,7 @@ mod tests {
             &seen,
             None,
             &narrowed,
-            (&model, Zone::Local),
+            &model,
         );
         assert_eq!(
             narrowed.unwrap().empty,
@@ -852,20 +862,22 @@ mod tests {
             panic!("expected two cards");
         };
         assert_eq!(new.caption.as_deref(), Some("New replies"));
-        assert!(new.card.new_replies);
+        assert!(new.card(&key, model.now, Zone::Local).new_replies);
         assert_eq!(link.caption.as_deref(), Some("widgets"));
-        assert_eq!(link.card.icon, Kind::Link);
-        assert_eq!(link.card.title, "link");
-        assert_eq!(link.card.label, "link");
-        assert_eq!(link.card.detail, "A · example.org · 10 min ago");
-        assert!(link.card.picked);
+        let card = link.card(&key, model.now, Zone::Local);
+        assert_eq!(card.icon, Kind::Link);
+        assert_eq!(card.title, "link");
+        assert_eq!(card.label, "link");
+        assert_eq!(card.detail, "A · example.org · 10 min ago");
+        assert!(card.picked);
         assert_eq!(scoped.empty, None);
 
         let alfonso = show("alf", Some(&filled)).unwrap();
         assert!(alfonso.filter.is_none());
         assert!(alfonso.more.is_none());
         assert_eq!(alfonso.rows[1].caption.as_deref(), Some("Recent"));
-        assert_eq!(alfonso.rows[1].card.detail, "example.org · 10 min ago");
+        let recent = alfonso.rows[1].card("alf", model.now, Zone::Local);
+        assert_eq!(recent.detail, "example.org · 10 min ago");
     }
 
     /// A file attached to two questions is one row; its detail line ends
@@ -888,17 +900,13 @@ mod tests {
         let filter = PlaceFilter::Everything;
         let key = view_key(&[], &filter);
         let joined = Joined::one(&listing);
-        let shown = list(
-            &key,
-            Some(&joined),
-            &seen,
-            None,
-            &filter,
-            (&model, Zone::Local),
-        )
-        .unwrap();
-        let details: Vec<&str> = shown.rows.iter().map(|r| r.card.detail.as_str()).collect();
-        assert_eq!(shown.rows[0].id, "art_00000000000000a3");
+        let shown = list(&key, Some(&joined), &seen, None, &filter, &model).unwrap();
+        let details: Vec<String> = shown
+            .rows
+            .iter()
+            .map(|row| row.card(&key, model.now, Zone::Local).detail)
+            .collect();
+        assert_eq!(shown.rows[0].id(), "art_00000000000000a3");
         assert!(
             details[0].starts_with("Caller · HTML page · 10 B · ")
                 && details[0].ends_with(" · On 2 questions"),
@@ -907,7 +915,7 @@ mod tests {
         assert!(!details[1].contains("question"), "{details:?}");
 
         // Two copies on the same question are still one question.
-        let mut once = listing.rows[0].clone();
+        let mut once = Row::clone(&listing.rows[0]);
         let record = once.artifact.as_mut().unwrap();
         record.copies[1].ask = record.copies[0].ask.clone();
         assert_eq!(record.questions(), 1);

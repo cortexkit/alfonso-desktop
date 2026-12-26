@@ -89,7 +89,7 @@ async fn either_lost_decision_gets_one_automatic_read_then_only_a_manual_check()
             busy(&mut rules, &fixture, &reopened, choice);
         }
 
-        // The person's own check on the same connection can still free it.
+        // The person's own check can still free it.
         let manual = begin(&mut rules, &mut fixture);
         queue(&link, &fixture.record());
         assert!(finish(&mut rules, &mut fixture, manual.run().await).is_some());
@@ -193,14 +193,55 @@ async fn no_automatic_read_unless_the_answer_was_lost() {
     }
 }
 
+/// An answer is mostly lost because its connection broke. The read by itself,
+/// and Check again, go over the connection there is afterwards, and what they
+/// find is worth as much as over the first.
 #[tokio::test]
-async fn the_automatic_read_goes_only_to_the_original_route_and_pairing() {
-    for case in [
-        "new link",
-        "pairing changed and restored",
-        "here route",
-        "changed while reading",
-    ] {
+async fn a_lost_answer_is_read_over_the_link_the_computer_came_back_on() {
+    for by_itself in [true, false] {
+        let (mut fixture, first, reply) = recording(0, false);
+        let mut rules = Rules::default();
+        let opening = fixture.open(&mut rules, OWNER);
+        lose(
+            write(&mut rules, &fixture, &opening, Decision::Decline).await,
+            reply,
+        )
+        .await;
+        let (second, routes) = recorded(None);
+        fixture.routes = routes;
+        let read = if by_itself {
+            automatic(&mut rules, &mut fixture).unwrap()
+        } else {
+            fail_next_status(&second);
+            let failed = automatic(&mut rules, &mut fixture).unwrap().run().await;
+            assert!(finish(&mut rules, &mut fixture, failed).is_some());
+            assert_eq!(lost(&rules, &fixture), Some(LostAnswer::Unconfirmed));
+            begin(&mut rules, &mut fixture)
+        };
+        queue(&second, &fixture.record());
+        assert!(finish(&mut rules, &mut fixture, read.run().await).is_some());
+        assert_eq!(lost(&rules, &fixture), None);
+
+        // The card is still waiting there, so a fresh press can answer it.
+        fixture.relist();
+        let reopened = fixture.open(&mut rules, OWNER);
+        assert!(
+            start(&mut rules, &fixture.current(), &reopened, Decision::Decline)
+                .unwrap()
+                .is_reserved()
+        );
+        assert!(first.reads.lock().unwrap().is_empty());
+        assert_eq!(first.calls.lock().unwrap().len(), 1);
+        assert!(
+            second.calls.lock().unwrap().is_empty(),
+            "never sent again by itself"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_automatic_read_waits_for_the_computer_and_goes_only_under_the_same_pairing() {
+    for case in ["not connected", "paired anew", "changed while reading"] {
         let (mut fixture, link, reply) = recording(0, false);
         let mut rules = Rules::default();
         let opening = fixture.open(&mut rules, OWNER);
@@ -209,31 +250,29 @@ async fn the_automatic_read_goes_only_to_the_original_route_and_pairing() {
             reply,
         )
         .await;
+        let id = fixture.id.clone();
         match case {
-            "new link" => {
-                let original = std::mem::take(&mut fixture.routes);
-                assert!(automatic(&mut rules, &mut fixture).is_none());
-                fixture.routes = original;
-            }
-            "pairing changed and restored" => {
-                fixture.registration.pair(pairing(2));
-                fixture.registration.pair(pairing(1));
-                assert!(automatic(&mut rules, &mut fixture).is_none());
-            }
-            "here route" => {
+            "not connected" => {
                 let here = HereOnly(Arc::default());
-                let id = fixture.id.clone();
                 let mut context = StatusContext {
                     approvals: &mut fixture.approvals,
                     registration: &fixture.registration,
                     routes: &here,
                     zone: &Utc,
                 };
-                assert!(
-                    rules
-                        .begin_automatic_status(&mut context, NOW, COMPUTER, &id)
-                        .is_none()
-                );
+                let begun = rules.begin_automatic_status(&mut context, NOW, COMPUTER, &id);
+                assert!(begun.is_none());
+                assert!(!rules.status_reaches(&context, COMPUTER, &id));
+                // Nothing went, so the read is still due once it's back.
+                assert_eq!(lost(&rules, &fixture), Some(LostAnswer::Checking));
+                let read = automatic(&mut rules, &mut fixture).unwrap();
+                fail_next_status(&link);
+                assert!(finish(&mut rules, &mut fixture, read.run().await).is_some());
+            }
+            "paired anew" => {
+                fixture.registration.pair(pairing(2));
+                fixture.registration.pair(pairing(1));
+                assert!(automatic(&mut rules, &mut fixture).is_none());
             }
             "changed while reading" => {
                 let read = automatic(&mut rules, &mut fixture).unwrap();
@@ -245,20 +284,20 @@ async fn the_automatic_read_goes_only_to_the_original_route_and_pairing() {
             }
             _ => unreachable!(),
         }
-        // The read was used up whether or not anything was sent.
         assert_eq!(
             lost(&rules, &fixture),
             Some(LostAnswer::Unconfirmed),
             "{case}"
         );
         assert!(automatic(&mut rules, &mut fixture).is_none(), "{case}");
-        let sent = usize::from(case == "changed while reading");
+        let sent = usize::from(case != "paired anew");
         assert_eq!(link.reads.lock().unwrap().len(), sent, "{case}");
 
-        let id = fixture.id.clone();
+        let reaches = rules.status_reaches(&status_context(&mut fixture), COMPUTER, &id);
         let manual = rules.begin_status(&mut status_context(&mut fixture), NOW, COMPUTER, &id);
-        if case == "pairing changed and restored" {
-            assert!(manual.is_none(), "a new pairing is not the same connection");
+        assert_eq!(reaches, manual.is_some(), "{case}");
+        if case == "paired anew" {
+            assert!(manual.is_none(), "another pairing says nothing of it");
             continue;
         }
         queue(&link, &fixture.record());

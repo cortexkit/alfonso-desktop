@@ -11,7 +11,7 @@
 //!
 //! The older Add, which stages a blank first and leaves the person to fill
 //! it in on the page, stays only for picking a model as a map's key
-//! (`DraftForms::add_key` and `add_table_key`).
+//! (`DraftForms::add_key`).
 
 use std::collections::BTreeMap;
 

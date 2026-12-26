@@ -2,12 +2,15 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use alfonso_core::live::{board_change, details_change};
-use alfonso_core::wire::{board, details};
+use alfonso_core::wire::{
+    board,
+    details::{self, List},
+};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{Data, Live};
-use crate::shown::ShownBy;
+use crate::shown::{Shown, ShownBy};
 
 /// The independent cursors that a details list can follow.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +23,13 @@ impl Page {
     pub(crate) fn agent(&self) -> &str {
         match self {
             Self::Work(agent, _) | Self::ClosedAsks(agent) => agent,
+        }
+    }
+
+    fn list(&self) -> List {
+        match self {
+            Self::Work(..) => List::Work,
+            Self::ClosedAsks(_) => List::ClosedAsks,
         }
     }
 
@@ -60,9 +70,15 @@ impl Page {
     }
 }
 
+/// How long the older pages of a list stay once nothing draws from it: long
+/// enough to look at something else and come back.
+const KEPT_UNSHOWN: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub(crate) struct Pages {
     retry: HashMap<Page, Instant>,
+    /// Since when nothing has drawn from each list that holds older pages.
+    unshown: HashMap<(String, List), Instant>,
     #[cfg(test)]
     pub(crate) at: Option<Instant>,
     #[cfg(test)]
@@ -77,6 +93,47 @@ impl Pages {
         }
         Instant::now()
     }
+}
+
+/// Lets go of the older pages of each list nothing has drawn from for
+/// [`KEPT_UNSHOWN`], where `shown` names those some window draws from now. It
+/// sets no wake: a window that shows live data polls once a minute anyway.
+/// Returns whether any list changed.
+pub(crate) fn let_go_unshown(data: &mut Data, shown: &HashSet<(String, List)>) -> bool {
+    let held: HashSet<(String, List)> = ShownBy::peek(&data.details)
+        .older_lists()
+        .map(|(agent, list)| (agent.to_owned(), list))
+        .collect();
+    // No draw reads how long a list has been out of sight.
+    let pages = Shown::quiet(&mut data.detail_pages);
+    let now = pages.now();
+    pages
+        .unshown
+        .retain(|list, _| held.contains(list) && !shown.contains(list));
+    let mut over = Vec::new();
+    for list in held.into_iter().filter(|list| !shown.contains(list)) {
+        let since = *pages.unshown.entry(list.clone()).or_insert(now);
+        if now.saturating_duration_since(since) >= KEPT_UNSHOWN {
+            over.push(list);
+        }
+    }
+    let mut changed = false;
+    for (agent, list) in over {
+        let mut let_go = false;
+        ShownBy::apply_key(&mut data.details, agent.as_str(), |held| {
+            let_go = held.let_go_older(&agent, list);
+            let_go
+        });
+        if let_go {
+            let pages = Shown::quiet(&mut data.detail_pages);
+            pages.unshown.remove(&(agent.clone(), list));
+            pages
+                .retry
+                .retain(|page, _| page.agent() != agent || page.list() != list);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Start only the page whose cursor was drawn near the bottom. A reply can

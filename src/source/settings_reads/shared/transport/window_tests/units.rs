@@ -201,7 +201,7 @@ fn shared_budget_units_first_set_uses_not_set_only_for_proven_absence() {
             "Not set",
             "New",
             "$20.00",
-            "Confirm on this computer to save the shared limit.",
+            "Verify it\u{2019}s you to save the shared limit.",
             "Computers that are offline can apply it when they reconnect.",
         ],
     );
@@ -307,7 +307,7 @@ fn shared_budget_units_default_alfonso_monthly_removal_has_exact_copy_and_handof
             "Monthly limit",
             "All computers · Each Fonso by default",
             "Remove shared limit",
-            "Confirm on this computer to remove the shared limit.",
+            "Verify it\u{2019}s you to remove the shared limit.",
             "Computers that are offline can apply this change when they reconnect.",
             "This computer keeps its own monthly limit of $35.00.",
         ],

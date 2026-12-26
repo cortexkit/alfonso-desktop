@@ -819,7 +819,7 @@ fn every_result_says_its_own_line_once_the_list_after_it_answers() {
         (
             How::TurnOn,
             |_, _| refusal("operator_confirmation_unavailable"),
-            Some("This computer couldn\u{2019}t confirm the change."),
+            Some("This computer couldn\u{2019}t ask you to verify it\u{2019}s you."),
         ),
         (
             How::Approve,

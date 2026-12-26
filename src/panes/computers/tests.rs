@@ -2,12 +2,15 @@ use alfonso_core::{model::Source, wire::computers::Candidates};
 use rune::Runtime;
 
 use super::*;
-use crate::screen_tests::{click, labelled, recessed, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{
+    click, labelled, offered, offers, recessed, rect_of, settle, top_of, window_of,
+};
 
 mod account;
 mod commands;
 mod deletion;
 mod hub;
+mod introductions;
 mod local_network;
 mod main_computer;
 mod online;

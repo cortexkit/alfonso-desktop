@@ -44,9 +44,7 @@ fn key() -> Key {
 }
 
 fn calls() -> Vec<Call> {
-    crate::wire::transcript::page(&sample("01-page-with-call-keys"))
-        .unwrap()
-        .messages
+    crate::wire::transcript::page_messages(&sample("01-page-with-call-keys"))
         .iter()
         .flat_map(|m| m.parts.iter().filter_map(Call::of))
         .collect()
@@ -54,12 +52,8 @@ fn calls() -> Vec<Call> {
 
 fn state() -> ToolDisplay {
     let mut state = ToolDisplay::default();
-    state.shown(&key(), calls());
-    let request = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Views(..)))
-        .unwrap();
+    let pins = calls().into_iter().map(|call| call.pin).collect();
+    let request = Read::Views(pins, Default::default());
     assert!(state.landed(&request, Ok(sample("02-views"))).is_empty());
     state
 }

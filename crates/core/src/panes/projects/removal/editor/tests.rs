@@ -448,7 +448,7 @@ fn equal_names_are_told_apart_and_others_follow_this_computer_by_label() {
     assert_eq!(
         labels,
         [
-            (A, "Studio · This computer", true),
+            (A, "Studio · aaaaaaaa · This computer", true),
             (D, "Attic", false),
             (E, "studio · eeeeeeee", false),
             (B, "Workshop · bbbbbbbb", false),

@@ -11,6 +11,7 @@ use alfonso_core::panes::details_dialog::harness::{
     self as rules, Action, Chooser, DestinationLists, Mark, ModelRow, Shown, StepLine, TargetsRead,
     Tone,
 };
+use alfonso_core::panes::details_dialog::window;
 use alfonso_core::panes::paid_fold::{Heading, Line};
 use alfonso_core::wire::agent_details::{Failure, Request};
 use alfonso_core::wire::harness_switch::{self as wire, ModelRef, StartFailure, Started, Switch};
@@ -18,14 +19,15 @@ use alfonso_core::wire::head_model::Choices;
 use rune::{Color, Cursor, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::Loader;
 
-use super::draw::{base_row, button, caption, line, wrap};
+use super::draw::{button, line, wrap};
+use super::window::cards::{fact, glyph, harness_mark, under};
 use super::{Opened, opened, opened_mut, send};
-use crate::dialog::{BODY_TAB, Weight, words};
+use crate::dialog::{BODY_TAB, FootAction, Weight, words};
 use crate::icons;
 use crate::source::agent_dialogs::details::Call;
 use crate::source::agent_dialogs::switch::{self, Moves};
 use crate::state::{App, Which, WindowId};
-use crate::ui::scale::{RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::scale::{DETAILS_CARD_PAD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, icon};
 
 pub(crate) const MOVE: &str = "details-harness-move";
@@ -37,7 +39,6 @@ pub(crate) const READ_AGAIN: &str = "details-harness-read-again";
 const ROW: &str = "details-harness-row";
 pub(super) const TILES: &str = "details-harness-tiles";
 const MODELS: &str = "details-harness-models";
-const BUTTONS: &str = "details-harness-buttons";
 pub(super) const TO_READ: &str = "details-harness-to-read";
 
 pub(crate) fn tile_key(at: usize) -> String {
@@ -288,15 +289,40 @@ fn read_again(s: &mut App, tx: &mut Tx) {
     }
 }
 
-pub(super) fn listed(opened: &mut Opened, harness: &str, result: Result<Choices, String>) -> bool {
+pub(super) fn listed(
+    opened: &mut Opened,
+    harness: &str,
+    result: Result<Choices, String>,
+    now: std::time::Instant,
+    tx: &mut Tx,
+) -> bool {
+    use alfonso_core::panes::empty_models::RETRY;
+    use alfonso_core::wire::head_model::EmptyReason;
     if let Err(reason) = &result {
         alfonso_core::log_line!("harness move: routing's models for {harness}: {reason}");
+    }
+    if result
+        .as_ref()
+        .is_ok_and(|choices| choices.empty_reason == Some(EmptyReason::ListPending))
+    {
+        opened
+            .destinations
+            .retry_pending(harness, Some(now + RETRY));
+        tx.wake_after(RETRY);
     }
     let changed = opened.destinations.finish_read(harness, result);
     if changed && let Page::Harness(chooser) = &mut opened.page {
         chooser.list_changed(harness, &opened.destinations);
     }
     changed
+}
+
+pub(super) fn pending_retry(opened: &Opened, now: std::time::Instant) -> Option<String> {
+    let Page::Harness(chooser) = &opened.page else {
+        return None;
+    };
+    let harness = &chooser.tile()?.harness;
+    (opened.destinations.pending_at(harness)? <= now).then(|| harness.clone())
 }
 
 fn start(s: &mut App, tx: &mut Tx) {
@@ -390,7 +416,7 @@ pub(super) fn moved(
             opened.presses = rules::Presses::default();
             if matches!(opened.page, Page::Harness(_)) {
                 opened.change_page(Page::Rows);
-                crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
+                super::rest_focus(opened, tx);
             }
         }
     } else if opened.presses.sending {
@@ -441,9 +467,6 @@ pub(super) fn status(
 /* ------------------------------------------------------------- drawing */
 
 pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
-    if let Page::Harness(chooser) = &opened.page {
-        return choosing(s, opened, chooser, &agent.name);
-    }
     let p = &s.palette;
     let model = current(s, opened.agent());
     let shown = row_rules(s, opened, agent, &model).shown();
@@ -452,27 +475,29 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
         && !opened.presses.sending
         && super::elsewhere::can_press(s, opened, Change::Harness);
     let again = |s: &App| {
-        button(s, MOVE, rules::MOVE, Weight::Plain, movable, open)
+        button(s, MOVE, window::SWITCH, Weight::Plain, movable, open)
             .control
+            .label(rules::MOVE)
             .tab_index(tab)
     };
     match shown {
-        Shown::Rest { harness, model } => base_row(
-            s,
-            ROW,
-            rules::HARNESS,
-            col()
-                .min_w(0.)
-                .child(line(harness, 13., p.ink))
-                .children(model.map(|model| line(model, 12., p.ink_3)))
-                .children(
-                    targets
-                        .blocked(&agent.harness, &agent.name)
-                        .map(|why| wrap(why, 12., p.ink_3).key("details-harness-blocked")),
-                ),
-            Some(again(s)),
-        )
-        .min_h(58.),
+        // The row also says what an Alfonso with nowhere to move to runs on.
+        Shown::Rest { harness, model } => {
+            let blocked = targets
+                .blocked(&agent.harness, &agent.name)
+                .map(|why| wrap(why, 12., p.ink_3).key("details-harness-blocked"));
+            fact(
+                s,
+                ROW,
+                glyph(s, harness_mark(&agent.harness)),
+                harness,
+                model
+                    .map(|model| under(s, model))
+                    .into_iter()
+                    .chain(blocked),
+                shows(s, opened, agent).then(|| again(s)),
+            )
+        }
         Shown::Moving {
             title,
             alert,
@@ -480,8 +505,6 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
             action,
             note,
         } => framed(
-            s,
-            rules::HARNESS,
             ROW,
             col()
                 .w_full()
@@ -499,8 +522,6 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
                 .children(action.map(|action| controls(s, opened, action, tab))),
         ),
         Shown::Done { title, banner } => framed(
-            s,
-            rules::HARNESS,
             ROW,
             col()
                 .w_full()
@@ -514,8 +535,6 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
             first,
             second,
         } => framed(
-            s,
-            rules::HARNESS,
             ROW,
             col()
                 .w_full()
@@ -534,18 +553,16 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
     }
 }
 
-/// The caption beside a block that takes the row's whole width: a move's
-/// steps, or how it ended. The Computer row draws its move in the same.
-pub(super) fn framed(s: &App, caption_words: &str, key: &'static str, body: El) -> El {
-    row()
+/// A block that takes the row's whole width: a move's steps, or how it
+/// ended. The Computer row draws its move in the same.
+pub(super) fn framed(key: &'static str, body: El) -> El {
+    col()
         .key(key)
         .w_full()
         .min_w(0.)
-        .px(20.)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, caption_words).pt(1.))
-        .child(body.grow(1.).min_w(0.).shrink())
+        .px(S16)
+        .py(DETAILS_CARD_PAD)
+        .child(body)
 }
 
 /// The green box that says where the Alfonso arrived.
@@ -626,7 +643,7 @@ pub(super) fn stuck(s: &App, key: &'static str, alert: String) -> El {
 fn tone_ink(s: &App, tone: Tone) -> Color {
     match tone {
         Tone::Quiet => s.palette.ink_3,
-        Tone::Waiting => s.palette.warn,
+        Tone::Waiting => s.palette.page_warning,
         Tone::Failed => s.palette.danger,
     }
 }
@@ -726,22 +743,17 @@ pub(super) fn control_row(control: El) -> El {
     row().w_full().justify_end().pt(S4).child(control)
 }
 
-/// A mark that takes no room and brings the choice's buttons into sight when
-/// it first appears: as the choice opens, and once more when the models have
-/// been read and pushed the buttons down. It stays while the person looks
-/// around, so it never moves the page under them.
-fn in_sight(models_shown: bool) -> El {
-    el().key(format!("details-harness-in-sight-{models_shown}"))
-        .absolute(0., 0.)
-        .size(0., 0.)
-        .on_mount(|_: &mut App, tx| {
-            // It changes nothing the view draws.
-            tx.live_only();
-            tx.scroll_into_view_in("dialog-content", BUTTONS);
-        })
-}
-
-fn choosing(s: &App, opened: &Opened, chooser: &Chooser, name: &str) -> El {
+/// Where the Alfonso may move and on which model; what the person has to have
+/// read before they start it, and why the last start was refused; and the
+/// buttons that go back or start it. The list of models scrolls once it is
+/// `tallest`.
+pub(super) fn choice(
+    s: &App,
+    opened: &Opened,
+    chooser: &Chooser,
+    name: &str,
+    tallest: f32,
+) -> (El, Vec<El>, Vec<FootAction>) {
     let p = &s.palette;
     let names = &s.data.model_names;
     let targets = opened.targets.targets();
@@ -801,31 +813,46 @@ fn choosing(s: &App, opened: &Opened, chooser: &Chooser, name: &str) -> El {
     };
     // The models show for a harness that is picked; none is while every
     // tile is dimmed or none is known yet.
-    let list = chooser.tile().map(|_| match chooser.notice() {
-        Some((notice, failed)) => wrap(
-            notice.to_owned(),
-            12.,
-            if failed { p.danger } else { p.ink_3 },
-        )
-        .key("details-harness-models-notice")
-        .px(S4),
-        None => col()
-            .key(MODELS)
-            .role("radiogroup")
-            .label(rules::MODEL)
-            .w_full()
-            .min_w(0.)
-            .max_h(220.)
-            .shrink()
-            .padding(S4)
-            .gap(S2)
-            .radius(8.)
-            .fill(p.sheet_2)
-            .scroll(rune::ScrollSpec::default())
-            .children(chooser.rows(names).into_iter().map(|line| match line {
-                Line::Model(model) => model_row(s, model),
-                Line::Heading(heading) => paid_heading(s, heading),
-            })),
+    let computer = match s.data.shown_source(opened.agent()) {
+        alfonso_core::panes::details_dialog::shown_source::ShownSource::Local => None,
+        alfonso_core::panes::details_dialog::shown_source::ShownSource::Paired(holder) => {
+            Some(holder.name.unwrap_or_else(|| "the paired computer".into()))
+        }
+        _ => Some("the paired computer".into()),
+    };
+    let list = chooser.tile().map(|_| {
+        if let Some(notice) = chooser.empty_models(computer.as_deref()) {
+            wrap(notice.words, 12., p.ink_3)
+                .key("details-harness-models-notice")
+                .px(S4)
+        } else {
+            match chooser.notice() {
+                Some((notice, failed)) => wrap(
+                    notice.to_owned(),
+                    12.,
+                    if failed { p.danger } else { p.ink_3 },
+                )
+                .key("details-harness-models-notice")
+                .px(S4),
+                None => col()
+                    .key(MODELS)
+                    .role("radiogroup")
+                    .label(rules::MODEL)
+                    .w_full()
+                    .min_w(0.)
+                    .max_h(tallest)
+                    .shrink()
+                    .padding(S4)
+                    .gap(S2)
+                    .radius(8.)
+                    .fill(p.sheet_2)
+                    .scroll(rune::ScrollSpec::default())
+                    .children(chooser.rows(names).into_iter().map(|line| match line {
+                        Line::Model(model) => model_row(s, model),
+                        Line::Heading(heading) => paid_heading(s, heading),
+                    })),
+            }
+        }
     });
     let note = chooser.note(name, names);
     let read_again_offered = *targets == rules::Targets::Failed && chooser.tiles().is_empty();
@@ -846,83 +873,60 @@ fn choosing(s: &App, opened: &Opened, chooser: &Chooser, name: &str) -> El {
             chooser
                 .sentence(name, names)
                 .map(|sentence| wrap(sentence, 12.5, p.ink_2).key("details-harness-sentence")),
-        )
-        .children(
-            chooser
-                .to_read()
-                .map(|notice| wrap(notice.to_owned(), 12.5, p.ink_2).key(TO_READ)),
-        )
-        .children(note.map(|note| wrap(note, 12.5, p.danger).key("details-harness-notice")))
-        .child(
-            row()
-                .key(BUTTONS)
-                .w_full()
-                .min_w(0.)
-                .gap(S8)
-                .justify_end()
-                .child(in_sight(chooser.notice().is_none()))
-                .child(
-                    button(
-                        s,
-                        CANCEL,
-                        super::rules::CANCEL,
-                        Weight::Plain,
-                        true,
-                        |s, tx| {
-                            super::back(s, tx);
-                        },
-                    )
-                    .control,
-                )
-                .children(read_again_offered.then(|| {
-                    button(
-                        s,
-                        READ_AGAIN,
-                        rules::READ_AGAIN,
-                        Weight::Primary,
-                        true,
-                        read_again,
-                    )
-                    .control
-                }))
-                .children(chooser.button().map(|label| {
-                    button(
-                        s,
-                        START,
-                        &label,
-                        Weight::Primary,
-                        chooser.can_start(),
-                        start,
-                    )
-                    .control
-                })),
         );
-    // The caption stands level with the tiles' names, or with the one line
-    // in their place.
-    let caption_top = if chooser.tiles().is_empty() { 1. } else { S12 };
-    row()
-        .key(ROW)
-        .w_full()
-        .min_w(0.)
-        .px(20.)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, rules::HARNESS).pt(caption_top))
-        .child(body.grow(1.).min_w(0.).shrink())
+    let said = chooser
+        .to_read()
+        .map(|notice| wrap(notice.to_owned(), 12.5, p.ink_2).key(TO_READ))
+        .into_iter()
+        .chain(note.map(|note| wrap(note, 12.5, p.danger).key("details-harness-notice")))
+        .collect();
+    let mut actions = vec![button(
+        s,
+        CANCEL,
+        super::rules::CANCEL,
+        Weight::Plain,
+        true,
+        |s, tx| {
+            super::back(s, tx);
+        },
+    )];
+    actions.extend(read_again_offered.then(|| {
+        button(
+            s,
+            READ_AGAIN,
+            rules::READ_AGAIN,
+            Weight::Primary,
+            true,
+            read_again,
+        )
+    }));
+    actions.extend(chooser.button().map(|label| {
+        button(
+            s,
+            START,
+            &label,
+            Weight::Primary,
+            chooser.can_start(),
+            start,
+        )
+    }));
+    (body, said, actions)
 }
 
 /// One tile of a move's choice: where it goes, a line under its name, and
 /// an outline while picked. A greyed tile can't be picked; its line says
 /// why. Equal tiles: each starts from no width and takes an equal share of
 /// the row. A harness this app doesn't know has no line.
-pub(super) fn choice_tile(
+/// The tile of a computer, whose name gives way before the id behind it.
+pub(super) fn computer_tile(
     s: &App,
     key: String,
-    words: (String, Option<String>),
+    (name, under): (String, String),
     picked: bool,
     enabled: bool,
 ) -> El {
-    tile_with(s, key, words, picked, enabled, false)
+    let spoken = format!("{}, {under}", crate::ui::computer_spoken(s, &name));
+    tile_with(s, key, (name, Some(under)), picked, enabled, false).label(spoken)
 }
 
 /// A tile whose line may wrap: a harness's reason it can't be picked is a
@@ -974,16 +978,18 @@ fn tile_with(
             p.ink_3,
         )
     } else {
-        (tile.disabled(true), p.ink_4, p.ink_4)
+        (tile.disabled(true), p.faint_words(), p.ink_3)
     };
-    tile.child(line(name, 13., name_ink))
-        .children(line_words.map(|under| {
-            if wraps {
-                wrap(under, 12., line_ink)
-            } else {
-                line(under, 12., line_ink)
-            }
-        }))
+    tile.child(crate::ui::computer_name(s, &name, |part| {
+        line(part, 13., name_ink)
+    }))
+    .children(line_words.map(|under| {
+        if wraps {
+            wrap(under, 12., line_ink)
+        } else {
+            line(under, 12., line_ink)
+        }
+    }))
 }
 
 /// One model of the chosen harness's list, checked while it is picked.

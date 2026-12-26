@@ -377,7 +377,8 @@ fn a_press_held_while_a_new_offer_is_painted_does_not_review_the_replacement() {
 /// after the service offered 1.0.2 instead, one drawn for 1.0.2 after the
 /// offer went and came back with the same version from a later read, and
 /// one drawn before the watch of what's installed was interrupted each
-/// open nothing and send nothing. A click on the button drawn for the
+/// open nothing and send nothing, and neither does one on the offer that
+/// stands while it is read again. A click on the button drawn for the
 /// current offer, delivered the same way, opens its review.
 #[test]
 fn a_click_drawn_for_an_older_read_of_the_offer_opens_nothing() {
@@ -415,9 +416,15 @@ fn a_click_drawn_for_an_older_read_of_the_offer_opens_nothing() {
         !super::super::reviewing(&rt),
         "a press drawn before the watch was interrupted"
     );
-    until(&mut rt, "no update after the interruption", |rt| {
-        !offers_update(rt) && !says_an_update(rt)
-    });
+    // The offer stands while it is read again: nothing says it is gone.
+    settle(&mut rt, 3);
+    assert!(offers_update(&rt) && shows(&rt, "1.0.2 is out."));
+    let at = update_at(&mut rt);
+    click_as_drawn(&mut rt, at, |_| {});
+    assert!(
+        !super::super::reviewing(&rt),
+        "a press while the offers are read again"
+    );
     assert_eq!(here.count(Op::CatalogReviewPrepare), 0);
 
     serve(&mut rt, Some(project(&second, 4, Freshness::Current)));

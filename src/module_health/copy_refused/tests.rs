@@ -1,11 +1,10 @@
-use alfonso_core::views::STATUS_PAGE_PLACE;
 use alfonso_core::wire::recognition::Recovery;
 use rune::clipboard;
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
 use crate::dialog::Dialog;
-use crate::screen_tests::{click, keyboard_at, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, keyboard_at, rect_of, settle, window_of};
 
 fn scene(name: &str) -> Runtime<App> {
     let (_, show) = SCENES.iter().find(|(scene, _)| *scene == name).unwrap();
@@ -30,7 +29,7 @@ fn press(rt: &mut Runtime<App>, key: Key) {
     settle(rt, 3);
 }
 
-/// Where Tab takes the keyboard, from the notice's first control on.
+/// Where Tab takes the keyboard, from the page's first control on.
 fn tab_stops(rt: &mut Runtime<App>, first: &str, count: usize) -> Vec<String> {
     for _ in 0..100 {
         press(rt, Key::Tab);
@@ -47,13 +46,13 @@ fn tab_stops(rt: &mut Runtime<App>, first: &str, count: usize) -> Vec<String> {
 }
 
 #[test]
-fn the_notice_stands_for_the_panes_with_its_command_and_two_buttons() {
+fn the_page_stands_for_the_window_with_its_command_and_two_buttons() {
     let mut rt = scene("copy-refused");
     let pane = crate::holder::pane_key(rt.state.view_of(crate::state::FIRST).root.panes()[0].0);
     let line = "It is older than version 0.2.0, or it was changed after it was signed. Install \
                 Alfonso again with:";
     assert_eq!(
-        keyed(&rt, "no-link").label.as_deref(),
+        keyed(&rt, REFUSED).label.as_deref(),
         Some(
             format!(
                 "CortexKit doesn't accept this copy of Alfonso. {line} ck setup alfonso-desktop"
@@ -61,10 +60,13 @@ fn the_notice_stands_for_the_panes_with_its_command_and_two_buttons() {
             .as_str()
         )
     );
-    assert_eq!(keyed(&rt, "no-link-reason").text.as_deref(), Some(line));
+    assert_eq!(
+        keyed(&rt, "copy-refused-reason").text.as_deref(),
+        Some(line)
+    );
     assert!(rect_of(&rt, &pane).is_none(), "a pane is drawn behind it");
     for edge in ["title-bar", "rail", "status"] {
-        assert!(rect_of(&rt, edge).is_some(), "the notice replaced {edge}");
+        assert!(rect_of(&rt, edge).is_none(), "{edge} stands around it");
     }
     assert_eq!(keyed(&rt, PRIMARY).label.as_deref(), Some("Check again"));
     assert_eq!(
@@ -81,7 +83,7 @@ fn the_notice_stands_for_the_panes_with_its_command_and_two_buttons() {
 
     rt.update(|s, _| *s.data.copy_refused = None);
     settle(&mut rt, 3);
-    assert!(rect_of(&rt, "no-link").is_none());
+    assert!(rect_of(&rt, REFUSED).is_none());
     assert!(rect_of(&rt, &pane).is_some(), "the panes came back");
 }
 
@@ -106,7 +108,7 @@ fn the_keyboard_alone_reaches_every_control_and_comes_back_from_the_doctor() {
 fn without_a_message_it_says_to_install_again() {
     let rt = scene("copy-refused-no-message");
     assert_eq!(
-        keyed(&rt, "no-link-reason").text.as_deref(),
+        keyed(&rt, "copy-refused-reason").text.as_deref(),
         Some("Install Alfonso again, then open it.")
     );
     assert!(rect_of(&rt, recovery::COMMAND).is_none());
@@ -116,7 +118,7 @@ fn without_a_message_it_says_to_install_again() {
 fn a_version_that_waits_is_offered_first_and_opens_the_restarts_question() {
     let mut rt = scene("copy-refused-newer-waits");
     assert_eq!(
-        keyed(&rt, "no-link-reason").text.as_deref(),
+        keyed(&rt, "copy-refused-reason").text.as_deref(),
         Some("A newer version is ready. Restart Alfonso to use it.")
     );
     assert!(rect_of(&rt, recovery::COMMAND).is_none());
@@ -142,8 +144,11 @@ fn the_message_is_drawn_as_it_is() {
     let message = "See **this** [page](https://example.com) or https://example.com.";
     rt.update(|s, _| *s.data.copy_refused = Some(Refusal::read(message)));
     settle(&mut rt, 3);
-    let notice = keyed(&rt, "no-link").rect;
-    assert_eq!(keyed(&rt, "no-link-reason").text.as_deref(), Some(message));
+    let notice = keyed(&rt, REFUSED).rect;
+    assert_eq!(
+        keyed(&rt, "copy-refused-reason").text.as_deref(),
+        Some(message)
+    );
     assert!(
         rt.elements().iter().all(|e| e.role != "link"
             || e.rect[0] < notice[0]
@@ -151,14 +156,14 @@ fn the_message_is_drawn_as_it_is() {
     );
 }
 
+/// Settings can be drawn without the modules, but while CortexKit refuses this
+/// copy of Alfonso nothing the person presses there reaches it.
 #[test]
-fn a_page_that_works_alone_stays_and_the_status_bar_says_it_there() {
-    let mut rt = scene("copy-refused-settings");
-    assert!(rect_of(&rt, "no-link").is_none());
-    assert!(top_of(&rt, rules::TITLE).is_some(), "on the status bar");
-    rt.update(|s, _| s.show_view(STATUS_PAGE_PLACE));
-    settle(&mut rt, 3);
-    assert!(rect_of(&rt, "no-link").is_some());
+fn settings_gives_way_to_the_page_too() {
+    let rt = scene("copy-refused-settings");
+    assert!(rect_of(&rt, REFUSED).is_some());
+    assert!(rect_of(&rt, "status").is_none() && rect_of(&rt, "rail").is_none());
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(PRIMARY));
 }
 
 #[test]
@@ -168,7 +173,7 @@ fn a_copy_the_recovery_page_stands_for_never_gets_the_notice() {
         rt.update(|s, _| *s.data.link = Link::Recovery(state.clone()));
         settle(&mut rt, 3);
         assert!(rect_of(&rt, recovery::RECOVERY).is_some(), "{state:?}");
-        assert!(rect_of(&rt, "no-link").is_none(), "{state:?}");
+        assert!(rect_of(&rt, REFUSED).is_none(), "{state:?}");
         assert!(rect_of(&rt, PRIMARY).is_none(), "{state:?}");
     }
 }
@@ -180,5 +185,5 @@ fn check_again_does_nothing_without_a_connection() {
     tab_stops(&mut rt, PRIMARY, 1);
     press(&mut rt, Key::Enter);
     assert!(!*rt.state.data.trying_link);
-    assert!(rect_of(&rt, "no-link").is_some());
+    assert!(rect_of(&rt, REFUSED).is_some());
 }

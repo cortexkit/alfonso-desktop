@@ -85,7 +85,7 @@ fn every_step_says_and_offers_what_it_should() {
                 "The page must show these words:",
                 "large: K7QF-2MXD-R9TW",
                 "If it shows others, close it and press Cancel.",
-                "Nothing is removed before you confirm there. Good until 15:05.",
+                "Nothing is removed before you verify it\u{2019}s you there. Good until 15:05.",
             ],
             &["Cancel", "Start over"],
         );
@@ -368,10 +368,16 @@ fn the_way_used_last_stands_first_among_those_the_account_has() {
 /// This computer, a paired laptop, an office that isn't paired, an old
 /// computer the account has removed, a paired phone, one that was unpaired
 /// and a desktop app.
+/// The name of the device with this id: a name that only repeats the id
+/// would count as none.
+fn named(id: &str) -> String {
+    format!("My {id}")
+}
+
 fn held() -> Computers {
     let device = |id: &str, class: &str, trust: &str| {
         json!({
-            "fingerprint": id, "device_class": class, "name": id,
+            "fingerprint": id, "device_class": class, "name": named(id),
             "platform": "ios", "trust": trust, "tunnel": "established",
         })
     };
@@ -388,7 +394,7 @@ fn held() -> Computers {
     held.apply_devices(DeviceEvent::Snapshot(
         inventory(&serde_json::to_vec(&reply).unwrap()).unwrap().0,
     ));
-    let row = |id: &str, state: &str| json!({ "fingerprint": id, "name": id, "platform": "macos", "state": state });
+    let row = |id: &str, state: &str| json!({ "fingerprint": id, "name": named(id), "platform": "macos", "state": state });
     let list = json!({ "registry": "synced", "devices": [
         row("laptop", "paired"), row("office", "available"), row("old", "unavailable"),
     ]});
@@ -399,7 +405,7 @@ fn held() -> Computers {
 #[test]
 fn only_other_computers_and_paired_phones_can_be_removed() {
     let held = held();
-    let ThisComputer { fingerprint, .. } = this_computer(held.inventory.as_ref().unwrap()).unwrap();
+    let ThisComputer { fingerprint, .. } = this_computer(&held).unwrap();
     for id in [
         LOCAL_ROW,
         &fingerprint,
@@ -416,7 +422,7 @@ fn only_other_computers_and_paired_phones_can_be_removed() {
         ("phone", Kind::Phone),
     ] {
         let found = device(&held, id).unwrap();
-        assert_eq!((found.name.as_str(), found.kind), (id, kind));
+        assert_eq!((found.name, found.kind), (named(id), kind));
     }
 }
 
@@ -450,8 +456,8 @@ fn the_button_stands_last_on_every_row_but_this_computers_and_a_removed_ones() {
     assert_eq!(
         buttons,
         [
-            button("Add a phone or app to laptop", "a", true),
-            button("Unpair laptop", "u", true),
+            button("Add a phone or app to My laptop", "a", true),
+            button("Unpair My laptop", "u", true),
             button("Remove from your account…", "t", true),
         ]
     );

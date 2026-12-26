@@ -10,6 +10,7 @@ use alfonso_core::panes::harness_install::{self as rules, Opens};
 use alfonso_core::sign_ins::state::Finished;
 use alfonso_core::sign_ins::uses::Listing;
 use alfonso_core::sign_ins::words;
+use alfonso_core::spoken;
 use alfonso_core::wire::connectors::Connector;
 use alfonso_core::wire::harness_programs::Write;
 use rune::{El, Tx, row, text};
@@ -186,6 +187,10 @@ pub(super) fn under_row(
             },
         )
         .key(key.clone())
+        .label(spoken::about(
+            &label,
+            &super::list::called(s, connector, at),
+        ))
     });
     Some(
         row()

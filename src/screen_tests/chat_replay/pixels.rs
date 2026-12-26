@@ -50,8 +50,7 @@ struct Seen {
     words: String,
 }
 
-#[derive(serde::Deserialize, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Anchor {
     Text(String),
     /// Single-line prose arriving in word-sized chunks. The first pixel of
@@ -119,7 +118,7 @@ impl Check {
             let rows: Vec<_> = match anchor {
                 Anchor::Text(_) | Anchor::Growing(_) => vec![],
                 Anchor::Call { message, id, .. } => {
-                    let key = format!("row-{}", crate::chat::call_row::id(message, id));
+                    let key = format!("row-{}", crate::chat::served::call(message, id));
                     elements
                         .iter()
                         .filter(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
@@ -314,14 +313,8 @@ impl Check {
 /// must not reduce to comparing the labels and their bounding boxes.
 #[test]
 fn one_changed_channel_in_one_frame_is_reported() {
-    crate::chat::pane::Opens::all_at_once();
     let mut tape = super::sample(true);
-    let mut replay = super::Replay::new(
-        &tape.harness,
-        &tape.runner,
-        &tape.session,
-        &serde_json::to_vec(&tape.page).unwrap(),
-    );
+    let mut replay = tape.opened();
     tape.anchors.truncate(1);
     let mut check = Check::new(tape.anchors, None);
     let pixels = replay.pictures.capture(&mut replay.rt);

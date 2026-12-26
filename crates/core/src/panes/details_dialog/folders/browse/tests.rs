@@ -643,7 +643,7 @@ fn a_refused_add_names_the_owner_from_the_holders_registry() {
     );
     assert_eq!(
         words(&add_failure("operator_declined", None)),
-        "Not confirmed, so nothing was changed."
+        "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed."
     );
 }
 

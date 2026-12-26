@@ -38,4 +38,4 @@ pub use saved::*;
 pub use templates::*;
 pub use tree::*;
 pub use window_pages::*;
-pub use window_rules::{apply_window_identity_update, group_candidates};
+pub use window_rules::group_candidates;

@@ -45,7 +45,7 @@ use crate::source::agent_dialogs::details::change::{Change, Changed, Destination
 use crate::state::{App, WindowId};
 
 mod draw;
-pub(super) use draw::frame;
+pub(super) use draw::content;
 
 /// The holder's Add folder… on the Folders row, which opens the picker.
 pub(super) const OPEN: &str = "details-folder-add-there";

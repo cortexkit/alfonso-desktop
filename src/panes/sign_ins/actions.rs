@@ -5,7 +5,7 @@ use alfonso_core::sign_ins::state::{Close, Effect, Input, RowKey, RowWrite};
 use alfonso_core::sign_ins::uses::{self, Listing, Section};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 
-use super::{State, TITLE, add, row_key, session, viewport_key};
+use super::{State, TITLE, add, away, row_key, session, viewport_key};
 use crate::{holder::pane_key, shown::Shown, state::App};
 
 pub(super) struct Hold {
@@ -304,6 +304,8 @@ pub(super) fn action(
                 crate::ui::focus(tx, pane_key(pane));
             }
         }
+        // Another one stands above the list, or in a row the search hides.
+        RowAction::SignInAgain | RowAction::ReplaceKey if away::lead(s, key, tx) => {}
         _ => {
             let before = s.panes.sign_ins.vault.panel().map(|panel| panel.id());
             let press = pressed(s, key, tx);
@@ -364,32 +366,51 @@ pub(super) fn mark(
 /// shows Sign-ins & keys on that row, where the sign-in's steps are drawn
 /// (the browser page's progress, a code to copy or paste, a failure). A
 /// press the gate refuses starts nothing and leaves the window where it is.
+/// While another sign-in is open, the press shows that one instead.
 pub(crate) fn sign_in_again(s: &mut App, id: &str, control: &str, tx: &mut Tx) {
+    if away::lead(s, control, tx) {
+        return;
+    }
     let Some(row) = s.panes.sign_ins.vault.row_key(id) else {
         return;
     };
-    sign_in_again_row(s, &row, control, tx);
+    start_and_show(s, &row, control, tx, |state, row, input| {
+        state.vault.start_row(row, RowAction::SignInAgain, input)
+    });
 }
 
 /// [`sign_in_again`] for the vault's row exactly as another page drew its
 /// control for it, `row`: nothing starts unless the row is still the same,
-/// a generic MCP server's address included.
+/// a generic MCP server's address included. A sign-in that works can be made
+/// again too, as in its own row once that is open.
 pub(crate) fn sign_in_again_row(s: &mut App, row: &RowKey, control: &str, tx: &mut Tx) {
-    let id = row.id().to_owned();
-    let idle = s.panes.sign_ins.vault.panel().is_none();
-    let press = pressed(s, control, tx);
-    with_input(s, press, tx, |state, input| {
-        state.vault.start_row(row, RowAction::SignInAgain, input)
+    if away::lead(s, control, tx) {
+        return;
+    }
+    start_and_show(s, row, control, tx, |state, row, input| {
+        state.vault.start_row_from_afar(row, input)
     });
-    let started = idle
-        && s.panes
-            .sign_ins
-            .vault
-            .panel()
-            .and_then(|panel| panel.row_id())
-            == Some(id.as_str());
+}
+
+/// Starts the sign-in of `row` with `start`, and shows the row once it has.
+fn start_and_show(
+    s: &mut App,
+    row: &RowKey,
+    control: &str,
+    tx: &mut Tx,
+    start: impl FnOnce(&mut State, &RowKey, Input<'_>) -> Option<Effect>,
+) {
+    let before = s.panes.sign_ins.vault.panel().map(|panel| panel.id());
+    let press = pressed(s, control, tx);
+    with_input(s, press, tx, |state, input| start(state, row, input));
+    let started = s
+        .panes
+        .sign_ins
+        .vault
+        .panel()
+        .is_some_and(|panel| Some(panel.id()) != before && panel.row_id() == Some(row.id()));
     if started {
-        open_on(s, &id, tx);
+        open_on(s, row.id(), tx);
     }
 }
 
@@ -655,17 +676,21 @@ pub(crate) fn key(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool
     if tx.focused() == Some(super::search::FIELD) {
         return false;
     }
-    if event.mods != Mods::default() {
+    if event.mods != Mods::default() && crate::ui::typed::sign(event) != Some("/") {
         return false;
     }
     let view = &s.panes.sign_ins;
     let vault = &view.vault;
     // The sign-in Add started, and Add's list and forms, are the Add
     // dialog's, which takes its own keys; the page under it takes none of
-    // them, here or in another window showing the place.
+    // them, here or in another window showing the place. While that dialog is
+    // closed its sign-in stands above the list, and takes the keys it shows.
     let row_panel = vault.panel().is_some_and(|panel| !add::is_add(panel));
     if row_panel {
         return session::key(s, pane, event, tx);
+    }
+    if away::boxed(s).is_some() && session::key(s, pane, event, tx) {
+        return true;
     }
     if super::search::slash(s, event, tx) {
         return true;

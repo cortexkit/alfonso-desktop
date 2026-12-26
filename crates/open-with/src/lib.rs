@@ -6,6 +6,10 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod programs;
+
+use programs::System;
+
 /// Why a file that can run as a program is not opened in another app.
 pub const PROGRAM_REFUSAL: &str =
     "This file runs as a program, so Alfonso doesn't open it. Show it in its folder instead.";
@@ -51,9 +55,20 @@ impl Default for Opener {
 }
 
 impl Opener {
-    /// Opens a non-program file in `app`, or in the default app if absent.
+    /// Opens a non-program file in `app`, or in the default app if absent. A
+    /// script opens in a text editor, and only in the one named by `app`.
     pub fn open(&self, path: &Path, app: Option<&App>) -> Result<(), Error> {
-        check_can_open(path)?;
+        let shown = match what(path)? {
+            What::Document => true,
+            What::Script => match app {
+                Some(app) => platform::editors()?.iter().any(|own| own.id == app.id),
+                None => false,
+            },
+            What::Program => false,
+        };
+        if !shown {
+            return Err(Error::Other(PROGRAM_REFUSAL.into()));
+        }
         (self.0)(path, app)
     }
 
@@ -66,11 +81,28 @@ impl Opener {
     }
 }
 
-fn check_can_open(path: &Path) -> Result<(), Error> {
-    if platform::is_program(path).map_err(Error::Other)? {
-        return Err(Error::Other(PROGRAM_REFUSAL.into()));
+/// What a double click on a file would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum What {
+    /// It opens in an app.
+    Document,
+    /// It runs, and it is text, which an editor can show instead.
+    Script,
+    /// It runs, or something on the computer runs or installs it.
+    Program,
+}
+
+fn what(path: &Path) -> Result<What, Error> {
+    if !programs::runs_by_ending(System::HERE, path)
+        && !platform::is_program(path).map_err(Error::Other)?
+    {
+        return Ok(What::Document);
     }
-    Ok(())
+    let mut sample = [0; 4096];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read(&mut file, &mut sample))
+        .is_ok_and(|count| programs::reads_as_text(&sample[..count]));
+    Ok(if read { What::Script } else { What::Program })
 }
 
 /// An app the computer can use to open a file.
@@ -116,15 +148,23 @@ pub fn menu(apps: &[App]) -> Vec<Entry> {
     entries
 }
 
-/// Finds the apps the computer can use to open a non-program file.
+/// The apps found so far, by what a file is and its ending.
+type Found = HashMap<(What, std::ffi::OsString), Vec<App>>;
+
+/// Finds the apps the computer can use to open a non-program file. For a
+/// script those are the text editors alone, none of them its default.
 pub fn apps(path: &Path) -> Result<Vec<App>, Error> {
-    check_can_open(path)?;
-    static CACHE: OnceLock<Mutex<HashMap<std::ffi::OsString, Vec<App>>>> = OnceLock::new();
-    let key = path
+    let what = what(path)?;
+    if what == What::Program {
+        return Err(Error::Other(PROGRAM_REFUSAL.into()));
+    }
+    static CACHE: OnceLock<Mutex<Found>> = OnceLock::new();
+    let ending = path
         .extension()
         .unwrap_or_default()
         .to_os_string()
         .to_ascii_lowercase();
+    let key = (what, ending);
     let cache = CACHE.get_or_init(Default::default);
     if let Some(apps) = cache
         .lock()
@@ -133,7 +173,15 @@ pub fn apps(path: &Path) -> Result<Vec<App>, Error> {
     {
         return Ok(apps.clone());
     }
-    let apps = platform::apps(path)?;
+    let apps = if what == What::Script {
+        let editors = platform::editors()?;
+        if editors.is_empty() {
+            return Err(Error::Other(PROGRAM_REFUSAL.into()));
+        }
+        editors
+    } else {
+        platform::apps(path)?
+    };
     cache
         .lock()
         .map_err(|e| Error::Other(e.to_string()))?
@@ -155,6 +203,11 @@ pub fn open_folder(path: &Path) -> Result<(), Error> {
     {
         return Err(Error::Other("The path is no longer a folder".into()));
     }
+    // macOS keeps its apps, installers and workflows in folders that the
+    // Finder starts instead of showing.
+    if System::HERE == System::MacOs && programs::runs_by_ending(System::MacOs, path) {
+        return Err(Error::Other(PROGRAM_REFUSAL.into()));
+    }
     platform::open_folder(path)
 }
 
@@ -167,6 +220,29 @@ pub fn open_folder(path: &Path) -> Result<(), Error> {
 #[cfg(target_os = "macos")]
 pub fn open_app(bundle: &Path) -> std::sync::mpsc::Receiver<Result<(), String>> {
     platform::open_app(bundle)
+}
+
+/// A path as Windows' shell reads one, in its own units and with the zero that
+/// ends them. A Fonso's paths and links come with `/`, and the shell refuses a
+/// path that has one, though every other part of Windows takes it. It refuses
+/// the `\\?\` in front of a full path as well, which `canonicalize` writes.
+#[cfg(any(windows, test))]
+fn shell_path(units: impl Iterator<Item = u16>) -> Vec<u16> {
+    const SEPARATOR: u16 = b'\\' as u16;
+    let mut path: Vec<_> = units
+        .map(|unit| if unit == b'/' as u16 { SEPARATOR } else { unit })
+        .collect();
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let share = units(r"\\?\UNC\");
+    if path.len() > share.len()
+        && String::from_utf16_lossy(&path[..share.len()]).eq_ignore_ascii_case(r"\\?\UNC\")
+    {
+        path.splice(..share.len(), units(r"\\"));
+    } else if path.starts_with(&units(r"\\?\")) && path.get(5) == Some(&(b':' as u16)) {
+        path.drain(..4);
+    }
+    path.push(0);
+    path
 }
 
 #[cfg(target_os = "linux")]
@@ -190,7 +266,18 @@ mod platform {
             .and_then(|mut file| file.read(&mut sample))
             .map_err(|e| e.to_string())?;
         let kind = gio::content_type_guess(Some(path), &sample[..count]).0;
-        if gio::content_type_is_a(&kind, "application/x-desktop") {
+        // The app opens the file by its name's type; its bytes can say more.
+        let named = content_type(path);
+        if RUN
+            .iter()
+            .any(|run| gio::content_type_is_a(&kind, run) || gio::content_type_is_a(&named, run))
+        {
+            return Ok(true);
+        }
+        // The same goes for whatever a runtime is set up to run here, such as
+        // a web archive where Java opens it.
+        let default = gio::AppInfo::default_for_type(&named, false);
+        if default.is_some_and(|app| runs_its_file(&app)) {
             return Ok(true);
         }
         // GLib's gio/tests/contenttype.c explicitly counts text/plain as potentially executable.
@@ -198,6 +285,34 @@ mod platform {
         let text = gio::content_type_is_a(&kind, "text/plain");
         Ok(gio::content_type_can_be_executable(&kind)
             && (!text || metadata.permissions().mode() & 0o111 != 0))
+    }
+
+    /// Files that run, install or start something, whatever their mode says:
+    /// launchers, Java's archives, packages and Windows' programs.
+    const RUN: &[&str] = &[
+        "application/x-desktop",
+        "application/java-archive",
+        "application/x-java-archive",
+        "application/x-java-jnlp-file",
+        "application/vnd.appimage",
+        "application/x-iso9660-appimage",
+        "application/vnd.debian.binary-package",
+        "application/x-deb",
+        "application/x-rpm",
+        "application/x-redhat-package-manager",
+        "application/vnd.snap",
+        "application/vnd.flatpak",
+        "application/vnd.flatpak.ref",
+        "application/vnd.flatpak.repo",
+        "application/x-ms-dos-executable",
+        "application/vnd.microsoft.portable-executable",
+        "application/x-msi",
+        "application/x-ms-shortcut",
+    ];
+
+    fn runs_its_file(app: &gio::AppInfo) -> bool {
+        app.commandline()
+            .is_some_and(|command| programs::runs_its_file(&command.to_string_lossy()))
     }
 
     fn content_type(path: &Path) -> String {
@@ -213,11 +328,27 @@ mod platform {
         })
     }
 
+    /// The apps that show plain text.
+    pub(super) fn editors() -> Result<Vec<App>, Error> {
+        Ok(gio::AppInfo::all_for_type(PLAIN_TEXT)
+            .into_iter()
+            .filter(|app| !runs_its_file(app))
+            .map(|app| App {
+                id: app_id(&app),
+                name: app.display_name().to_string(),
+                is_default: false,
+            })
+            .collect())
+    }
+
+    const PLAIN_TEXT: &str = "text/plain";
+
     pub(super) fn apps(path: &Path) -> Result<Vec<App>, Error> {
         let kind = content_type(path);
         let default = gio::AppInfo::default_for_type(&kind, false);
         Ok(gio::AppInfo::all_for_type(&kind)
             .into_iter()
+            .filter(|app| !runs_its_file(app))
             .map(|app| App {
                 id: app_id(&app),
                 name: app.display_name().to_string(),
@@ -231,6 +362,7 @@ mod platform {
         let app = match choice {
             Some(choice) => gio::AppInfo::all_for_type(&kind)
                 .into_iter()
+                .chain(gio::AppInfo::all_for_type(PLAIN_TEXT))
                 .find(|app| app_id(app) == choice.id),
             None => gio::AppInfo::default_for_type(&kind, false),
         };
@@ -284,19 +416,80 @@ mod platform {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_path_for_the_windows_shell_has_backslashes_and_no_verbatim_prefix() {
+        for (given, shell) in [
+            (r"C:\Work\shop\src/main.rs", r"C:\Work\shop\src\main.rs"),
+            ("C:/Work/shop/report.md", r"C:\Work\shop\report.md"),
+            (r"C:\Work\shop", r"C:\Work\shop"),
+            (r"\\?\C:\Work\shop\a.md", r"C:\Work\shop\a.md"),
+            (r"\\?\UNC\office\plans\a/b.md", r"\\office\plans\a\b.md"),
+            ("//office/plans/b.md", r"\\office\plans\b.md"),
+            // A disk without a letter has no other name.
+            (r"\\?\Volume{1}\a.md", r"\\?\Volume{1}\a.md"),
+        ] {
+            let units = shell_path(given.encode_utf16());
+            let (end, units) = units.split_last().unwrap();
+            assert_eq!(*end, 0, "{given}");
+            assert_eq!(String::from_utf16(units).unwrap(), shell, "{given}");
+        }
+    }
+
+    /// The shell itself has to take these paths, the way a Fonso writes them.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_shell_finds_a_file_whose_path_has_slashes() {
+        let folder = std::env::temp_dir().join(format!("alfonso-slashes-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("a")).unwrap();
+        let file = folder.join("a").join("b.txt");
+        std::fs::write(&file, b"sample").unwrap();
+        let verbatim = std::fs::canonicalize(&file).unwrap();
+        assert!(verbatim.to_str().unwrap().starts_with(r"\\?\"));
+        for path in [
+            file.clone(),
+            folder.join("a/b.txt"),
+            file.to_str().unwrap().replace('\\', "/").into(),
+            verbatim,
+        ] {
+            assert_eq!(
+                platform::found_by_the_shell(&path),
+                Ok("b.txt".to_owned()),
+                "{}",
+                path.display()
+            );
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Explorer opens the folder that was asked for, not the one above it.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn opening_a_folder_explores_the_folder_itself() {
+        let (verb, folder) = platform::explored(Path::new(r"C:\Work/shop"));
+        assert_eq!(
+            (verb.as_str(), folder.as_str()),
+            ("explore", r"C:\Work\shop")
+        );
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn reader_file_program_guard() {
         let folder = program_test_folder();
-        for extension in ["bat", "js", "exe"] {
+        for extension in ["bat", "js", "reg", "url"] {
             let path = folder.join(format!("program.{extension}"));
             std::fs::write(&path, b"sample").unwrap();
             assert_program_refused(&path);
         }
+        for extension in ["exe", "jar", "MSI"] {
+            let path = folder.join(format!("program.{extension}"));
+            std::fs::write(&path, ARCHIVE).unwrap();
+            assert_never_opened(&path);
+        }
         for extension in ["md", "png", "pdf"] {
             let path = folder.join(format!("document.{extension}"));
             std::fs::write(&path, b"sample").unwrap();
-            assert_eq!(check_can_open(&path), Ok(()));
+            assert_eq!(what(&path), Ok(What::Document));
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -311,15 +504,26 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_program_refused(&script);
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(check_can_open(&script), Ok(()));
+        assert_eq!(what(&script), Ok(What::Document));
         let desktop = folder.join("launcher.desktop");
         std::fs::write(&desktop, b"[Desktop Entry]\nType=Application\nExec=false\n").unwrap();
         std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_program_refused(&desktop);
+        // Java runs an archive like this one, which has no execute bit.
+        for name in ["invoice.jar", "invoice.JAR", "tool.deb", "tool.AppImage"] {
+            let program = folder.join(name);
+            std::fs::write(&program, ARCHIVE).unwrap();
+            assert_never_opened(&program);
+        }
+        for name in ["app.js", "main.py"] {
+            let source = folder.join(name);
+            std::fs::write(&source, b"print('sample')\n").unwrap();
+            assert_eq!(what(&source), Ok(What::Document), "{name}");
+        }
         let markdown = folder.join("notes.md");
         std::fs::write(&markdown, b"# Notes\n").unwrap();
         std::fs::set_permissions(&markdown, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(check_can_open(&markdown), Ok(()));
+        assert_eq!(what(&markdown), Ok(What::Document));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -332,16 +536,37 @@ mod tests {
         std::fs::write(&script, b"#!/bin/sh\necho sample\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_program_refused(&script);
-        for extension in ["command", "tool", "terminal"] {
+        for extension in ["command", "tool", "terminal", "webloc", "applescript"] {
             let path = folder.join(format!("program.{extension}"));
             std::fs::write(&path, b"sample").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert_program_refused(&path);
         }
+        for extension in ["jar", "PKG", "scpt"] {
+            let path = folder.join(format!("program.{extension}"));
+            std::fs::write(&path, ARCHIVE).unwrap();
+            assert_never_opened(&path);
+        }
+        // The Finder starts a folder like this one.
+        let bundle = folder.join("Sample.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        assert_never_opened(&bundle);
+        assert_eq!(open_folder(&bundle), Err(refused()));
+        // No execute bit, so an editor opens them.
+        for name in ["app.js", "main.rs"] {
+            let source = folder.join(name);
+            std::fs::write(&source, b"print('sample')\n").unwrap();
+            assert_eq!(what(&source), Ok(What::Document), "{name}");
+        }
+        // Python's own installer has its launcher open these, which runs them.
+        // An editor can show the file on such a Mac all the same.
+        let python = folder.join("main.py");
+        std::fs::write(&python, b"print('sample')\n").unwrap();
+        assert_ne!(what(&python), Ok(What::Program));
         let markdown = folder.join("notes.md");
         std::fs::write(&markdown, b"# Notes\n").unwrap();
         std::fs::set_permissions(&markdown, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(check_can_open(&markdown), Ok(()));
+        assert_eq!(what(&markdown), Ok(What::Document));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -352,12 +577,25 @@ mod tests {
         folder
     }
 
+    /// How an archive starts: no text, and no program by its bytes.
+    const ARCHIVE: &[u8] = b"PK\x03\x04\x14\0\x08\0\x08\0";
+
+    fn refused() -> Error {
+        Error::Other(PROGRAM_REFUSAL.into())
+    }
+
+    /// A program that is no text: nothing opens it, and no app is offered.
+    fn assert_never_opened(path: &Path) {
+        assert_eq!(what(path), Ok(What::Program), "{path:?}");
+        assert_eq!(apps(path), Err(refused()), "{path:?}");
+        assert_program_refused(path);
+    }
+
+    /// Whether by its default or in an app that is no text editor, a program
+    /// doesn't open. A script opens in an editor the person picks.
     fn assert_program_refused(path: &Path) {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        assert_eq!(
-            check_can_open(path).unwrap_err(),
-            Error::Other(PROGRAM_REFUSAL.into())
-        );
+        assert_ne!(what(path), Ok(What::Document), "{path:?}");
         let calls = Arc::new(AtomicUsize::new(0));
         let invoked = calls.clone();
         let opener = Opener::with_native(move |_, _| {
@@ -369,19 +607,25 @@ mod tests {
             name: "Unused".into(),
             is_default: false,
         };
-        assert_eq!(
-            opener.open(path, None).unwrap_err(),
-            Error::Other(PROGRAM_REFUSAL.into())
-        );
-        assert_eq!(
-            opener.open(path, Some(&app)).unwrap_err(),
-            Error::Other(PROGRAM_REFUSAL.into())
-        );
-        assert_eq!(
-            apps(path).unwrap_err(),
-            Error::Other(PROGRAM_REFUSAL.into())
-        );
+        assert_eq!(opener.open(path, None).unwrap_err(), refused());
+        assert_eq!(opener.open(path, Some(&app)).unwrap_err(), refused());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+        if what(path) != Ok(What::Script) {
+            return;
+        }
+        // The menu offers the editors alone, and none as its default.
+        let editors = platform::editors().unwrap();
+        match apps(path) {
+            Ok(offered) => {
+                assert_eq!(offered, editors, "{path:?}");
+                assert!(offered.iter().all(|app| !app.is_default));
+            }
+            Err(error) => assert_eq!((error, editors.len()), (refused(), 0)),
+        }
+        for editor in &editors {
+            assert_eq!(opener.open(path, Some(editor)), Ok(()), "{editor:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), editors.len());
     }
 
     #[cfg(target_os = "linux")]
@@ -474,9 +718,9 @@ mod platform {
             System::Com::{
                 COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
             },
-            UI::Shell::*,
+            UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
         },
-        core::{PCWSTR, PWSTR},
+        core::{PCWSTR, PWSTR, w},
     };
 
     struct Apartment;
@@ -521,7 +765,13 @@ mod platform {
             .chain(extension.encode_wide())
             .chain(Some(0))
             .collect();
-        Ok(unsafe { AssocIsDangerous(PCWSTR(extension.as_ptr())).as_bool() })
+        if unsafe { AssocIsDangerous(PCWSTR(extension.as_ptr())).as_bool() } {
+            return Ok(true);
+        }
+        // So does whatever a runtime is set up to run here, such as a Python
+        // file, or a web archive where Java opens it.
+        Ok(associated(&extension, ASSOCSTR_COMMAND)
+            .is_some_and(|command| programs::runs_its_file(&command)))
     }
 
     unsafe fn take_string(value: PWSTR) -> String {
@@ -537,7 +787,12 @@ mod platform {
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()))
             .unwrap_or_default();
-        let extension = wide(std::ffi::OsStr::new(&extension));
+        handlers_of(&extension)
+    }
+
+    /// The apps for files that end with `extension`, dot included.
+    fn handlers_of(extension: &str) -> Result<Vec<IAssocHandler>, Error> {
+        let extension = wide(std::ffi::OsStr::new(extension));
         unsafe {
             let enumeration =
                 SHAssocEnumHandlers(PCWSTR(extension.as_ptr()), ASSOC_FILTER_RECOMMENDED)
@@ -565,11 +820,18 @@ mod platform {
             ".{}",
             path.extension()?.to_string_lossy()
         )));
+        associated(&extension, ASSOCSTR_FRIENDLYAPPNAME)
+    }
+
+    /// What Windows knows of the files that end with `extension`, which has
+    /// its dot and ends in a zero.
+    fn associated(extension: &[u16], asked: ASSOCSTR) -> Option<String> {
+        // SAFETY: `extension` ends in a zero, and `text` has the room asked.
         unsafe {
             let mut len = 0;
             let _ = AssocQueryStringW(
                 ASSOCF_NONE,
-                ASSOCSTR_FRIENDLYAPPNAME,
+                asked,
                 PCWSTR(extension.as_ptr()),
                 PCWSTR::null(),
                 None,
@@ -581,7 +843,7 @@ mod platform {
             let mut text = vec![0; len as usize];
             AssocQueryStringW(
                 ASSOCF_NONE,
-                ASSOCSTR_FRIENDLYAPPNAME,
+                asked,
                 PCWSTR(extension.as_ptr()),
                 PCWSTR::null(),
                 Some(PWSTR(text.as_mut_ptr())),
@@ -600,25 +862,54 @@ mod platform {
         sta(move || apps_in(&path))
     }
 
+    /// The apps that show plain text, leaving out a runtime that would run
+    /// what it is given.
+    pub(super) fn editors() -> Result<Vec<App>, Error> {
+        sta(|| {
+            let mut apps = Vec::new();
+            for handler in handlers_of(TEXT)? {
+                let app = app_of(&handler)?;
+                if !runs(&app) {
+                    apps.push(app);
+                }
+            }
+            Ok(apps)
+        })
+    }
+
+    /// Whether `app` is a runtime, which runs what it is given.
+    fn runs(app: &App) -> bool {
+        programs::runs_its_file(&format!("\"{}\" \"%1\"", app.id))
+    }
+
+    /// The ending of plain text.
+    const TEXT: &str = ".txt";
+
+    fn app_of(handler: &IAssocHandler) -> Result<App, Error> {
+        // SAFETY: the handler is alive, and `take_string` frees its names.
+        unsafe {
+            Ok(App {
+                id: take_string(handler.GetName().map_err(|e| Error::Other(e.to_string()))?),
+                name: take_string(
+                    handler
+                        .GetUIName()
+                        .map_err(|e| Error::Other(e.to_string()))?,
+                ),
+                is_default: false,
+            })
+        }
+    }
+
     fn apps_in(path: &Path) -> Result<Vec<App>, Error> {
         let default = default_name(path);
         let mut apps = Vec::new();
         let mut recommended = None;
         for handler in handlers(path)? {
-            unsafe {
-                if recommended.is_none() && handler.IsRecommended().0 == 0 {
-                    recommended = Some(apps.len());
-                }
-                apps.push(App {
-                    id: take_string(handler.GetName().map_err(|e| Error::Other(e.to_string()))?),
-                    name: take_string(
-                        handler
-                            .GetUIName()
-                            .map_err(|e| Error::Other(e.to_string()))?,
-                    ),
-                    is_default: false,
-                });
+            // SAFETY: the handler is alive.
+            if recommended.is_none() && unsafe { handler.IsRecommended() }.0 == 0 {
+                recommended = Some(apps.len());
             }
+            apps.push(app_of(&handler)?);
         }
         let index = default
             .and_then(|name| apps.iter().position(|app| app.name == name))
@@ -626,7 +917,31 @@ mod platform {
         if let Some(index) = index {
             apps[index].is_default = true;
         }
+        apps.retain(|app| !runs(app));
         Ok(apps)
+    }
+
+    /// What the shell has at `path`.
+    fn item_at(path: &Path) -> Result<IShellItem, Error> {
+        let path = shell_path(path.as_os_str().encode_wide());
+        // SAFETY: the path ends in a zero and lives until the call returns.
+        unsafe { SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None) }
+            .map_err(|e| Error::Other(e.to_string()))
+    }
+
+    /// The name of the file the shell finds at `path`.
+    #[cfg(test)]
+    pub(super) fn found_by_the_shell(path: &Path) -> Result<String, Error> {
+        let path = path.to_owned();
+        sta(move || {
+            let item = item_at(&path)?;
+            // SAFETY: the item is alive, and `take_string` frees its name.
+            unsafe {
+                item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)
+                    .map(|name| take_string(name))
+                    .map_err(|e| Error::Other(e.to_string()))
+            }
+        })
     }
 
     pub(super) fn open(path: &Path, choice: Option<&App>) -> Result<(), Error> {
@@ -646,6 +961,7 @@ mod platform {
         unsafe {
             let handler = handlers(path)?
                 .into_iter()
+                .chain(handlers_of(TEXT)?)
                 .find(|handler| {
                     handler
                         .GetName()
@@ -655,10 +971,7 @@ mod platform {
                 .ok_or_else(|| {
                     Error::Other("The selected application is no longer available".into())
                 })?;
-            let path = wide(path.as_os_str());
-            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)
-                .map_err(|e| Error::Other(e.to_string()))?;
-            let data = item
+            let data = item_at(path)?
                 .BindToHandler::<_, windows::Win32::System::Com::IDataObject>(
                     None,
                     &BHID_DataObject,
@@ -676,10 +989,8 @@ mod platform {
     }
 
     fn reveal_in(path: &Path) -> Result<(), Error> {
-        let path = wide(path.as_os_str());
         unsafe {
-            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)
-                .map_err(|e| Error::Other(e.to_string()))?;
+            let item = item_at(path)?;
             let id = SHGetIDListFromObject(&item).map_err(|e| Error::Other(e.to_string()))?;
             let result =
                 SHOpenFolderAndSelectItems(id, None, 0).map_err(|e| Error::Other(e.to_string()));
@@ -688,9 +999,44 @@ mod platform {
         }
     }
 
+    /// What Explorer is asked for to show the inside of the folder whose shell
+    /// path is `folder`. `reveal` can't: it opens the folder above, with this
+    /// one marked. Only folders have the verb `explore`, so a program that has
+    /// taken the folder's place is never run.
+    fn exploring(folder: &[u16]) -> SHELLEXECUTEINFOW {
+        SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            // The thread ends right after the call, and the app itself tells
+            // the person when nothing opened.
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: w!("explore"),
+            lpFile: PCWSTR(folder.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        }
+    }
+
+    /// The verb and the folder [`open_folder`] gives Windows for `path`.
+    #[cfg(test)]
+    pub(super) fn explored(path: &Path) -> (String, String) {
+        let folder = shell_path(path.as_os_str().encode_wide());
+        let asked = exploring(&folder);
+        // SAFETY: both texts end in a zero and are alive.
+        unsafe {
+            (
+                asked.lpVerb.to_string().unwrap(),
+                asked.lpFile.to_string().unwrap(),
+            )
+        }
+    }
+
     pub(super) fn open_folder(path: &Path) -> Result<(), Error> {
-        // With no selection, Explorer opens the supplied folder itself.
-        reveal(path)
+        let folder = shell_path(path.as_os_str().encode_wide());
+        sta(move || {
+            let mut asked = exploring(&folder);
+            // SAFETY: the texts it points to live until the call returns.
+            unsafe { ShellExecuteExW(&mut asked) }.map_err(|e| Error::Other(e.to_string()))
+        })
     }
 }
 
@@ -716,36 +1062,34 @@ mod platform {
         if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
             return Ok(true);
         }
-        // Checked with UniformTypeIdentifiers' UTType(filenameExtension:): .command/.tool
-        // are com.apple.terminal.shell-script; .terminal is com.apple.terminal.settings.
-        // None conforms to public.executable or com.apple.application, but Terminal runs them.
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "command" | "tool" | "terminal"
-                )
-            })
-        {
-            return Ok(true);
-        }
+        // .command, .tool and .terminal conform to neither of the types below,
+        // though Terminal runs them, as it does with other endings the list in
+        // `programs` has.
         #[link(name = "UniformTypeIdentifiers", kind = "framework")]
         unsafe extern "C" {
             static UTTypeExecutable: *const objc2::runtime::AnyObject;
             static UTTypeApplication: *const objc2::runtime::AnyObject;
+            static UTTypeSourceCode: *const objc2::runtime::AnyObject;
+            static UTTypeScript: *const objc2::runtime::AnyObject;
         }
         objc2::rc::autoreleasepool(|_| unsafe {
             let mut kind = None;
-            url(path)?
-                .getResourceValue_forKey_error(&mut kind, objc2_foundation::NSURLContentTypeKey)
+            let file = url(path)?;
+            file.getResourceValue_forKey_error(&mut kind, objc2_foundation::NSURLContentTypeKey)
                 .map_err(|e| e.localizedDescription().to_string())?;
             let kind = kind.ok_or("The file type could not be determined")?;
-            // NSURLContentTypeKey returns a UTType, as are the framework's two constants.
+            // NSURLContentTypeKey returns a UTType, as are the framework's constants.
             let executable: bool = objc2::msg_send![&*kind, conformsToType: &*UTTypeExecutable];
             let application: bool = objc2::msg_send![&*kind, conformsToType: &*UTTypeApplication];
-            Ok(executable || application)
+            let source: bool = objc2::msg_send![&*kind, conformsToType: &*UTTypeSourceCode];
+            let script: bool = objc2::msg_send![&*kind, conformsToType: &*UTTypeScript];
+            // macOS calls every script executable, JavaScript and Python too.
+            // Without the execute bit such a file only runs where the app that
+            // opens it runs it, and is a text for an editor everywhere else.
+            if application || executable && !(source || script) {
+                return Ok(true);
+            }
+            Ok(default_app(&file).is_some_and(|app| programs::runs_as_app(Path::new(&app))))
         })
     }
 
@@ -756,29 +1100,62 @@ mod platform {
         Ok(NSURL::fileURLWithPath(&NSString::from_str(path)))
     }
 
+    /// The path of the app a double click on `file` opens it in.
+    fn default_app(file: &NSURL) -> Option<String> {
+        let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(file)?;
+        Some(app.path()?.to_string())
+    }
+
+    /// The apps that show plain text.
+    pub(super) fn editors() -> Result<Vec<App>, Error> {
+        #[link(name = "UniformTypeIdentifiers", kind = "framework")]
+        unsafe extern "C" {
+            static UTTypePlainText: *const objc2::runtime::AnyObject;
+        }
+        objc2::rc::autoreleasepool(|_| {
+            let workspace = NSWorkspace::sharedWorkspace();
+            // SAFETY: macOS 12 and later have the method, which takes a UTType,
+            // as the framework's constant is one, and gives an array of URLs.
+            let found: Retained<NSArray<NSURL>> = unsafe {
+                objc2::msg_send![
+                    &*workspace,
+                    URLsForApplicationsToOpenContentType: &*UTTypePlainText
+                ]
+            };
+            Ok(listed(&found, None))
+        })
+    }
+
     pub(super) fn apps(path: &Path) -> Result<Vec<App>, Error> {
         objc2::rc::autoreleasepool(|_| {
             let workspace = NSWorkspace::sharedWorkspace();
             let file = url(path)?;
-            let default = workspace
-                .URLForApplicationToOpenURL(&file)
-                .and_then(|app| app.path())
-                .map(|path| path.to_string());
-            let manager = NSFileManager::defaultManager();
-            Ok(workspace
-                .URLsForApplicationsToOpenURL(&file)
-                .iter()
-                .filter_map(|app| {
-                    let path = app.path()?;
-                    let id = path.to_string();
-                    Some(App {
-                        is_default: default.as_ref() == Some(&id),
-                        name: manager.displayNameAtPath(&path).to_string(),
-                        id,
-                    })
-                })
-                .collect())
+            Ok(listed(
+                &workspace.URLsForApplicationsToOpenURL(&file),
+                default_app(&file).as_deref(),
+            ))
         })
+    }
+
+    /// The apps at `bundles`, one of them, at the path `default`, the default,
+    /// leaving out those that would run the file.
+    fn listed(bundles: &NSArray<NSURL>, default: Option<&str>) -> Vec<App> {
+        let manager = NSFileManager::defaultManager();
+        bundles
+            .iter()
+            .filter_map(|app| {
+                let path = app.path()?;
+                let id = path.to_string();
+                if programs::runs_as_app(Path::new(&id)) {
+                    return None;
+                }
+                Some(App {
+                    is_default: default == Some(id.as_str()),
+                    name: manager.displayNameAtPath(&path).to_string(),
+                    id,
+                })
+            })
+            .collect()
     }
 
     type Completion = block2::RcBlock<dyn Fn(*mut NSRunningApplication, *mut NSError)>;

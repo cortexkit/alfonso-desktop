@@ -25,7 +25,7 @@ pub enum ModelList {
     /// it yet.
     Unchecked,
     /// The list was replaced by a trusted one, so a new message works at
-    /// once. Only a stopped reply says so.
+    /// once. A stopped reply says so, and a message that waited meanwhile.
     Replaced,
 }
 
@@ -65,8 +65,8 @@ impl ModelList {
     }
 
     /// Why a message waits, when `computer` serves its chat. How long the
-    /// app keeps trying follows it. None where only a stopped reply can say
-    /// this.
+    /// app keeps trying follows it. None for a list that was replaced, which
+    /// keeps nothing waiting.
     pub fn waiting(self, computer: &str) -> Option<String> {
         match self {
             Self::Withdrawn => Some("CortexKit no longer trusts its list of AI models.".into()),
@@ -78,14 +78,11 @@ impl ModelList {
     }
 
     /// Why a message was given back unsent, when `computer` serves its chat.
-    /// None where only a stopped reply can say this.
-    pub fn given_back(self, computer: &str) -> Option<String> {
+    pub fn given_back(self, computer: &str) -> String {
         match self {
-            Self::Withdrawn => Some("CortexKit no longer trusts its list of AI models.".into()),
-            Self::Unchecked => Some(format!(
-                "{computer} couldn\u{2019}t check the list of AI models."
-            )),
-            Self::Replaced => None,
+            Self::Withdrawn => "CortexKit no longer trusts its list of AI models.".into(),
+            Self::Unchecked => format!("{computer} couldn\u{2019}t check the list of AI models."),
+            Self::Replaced => "The list of AI models changed before this message was sent.".into(),
         }
     }
 
@@ -122,7 +119,6 @@ impl QueuedSend {
         self.model_list_withdrawn()
             .then(|| ModelList::of(self.cause.as_deref()))
             .flatten()
-            .filter(|list| *list != ModelList::Replaced)
     }
 }
 

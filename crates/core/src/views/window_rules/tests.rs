@@ -5,6 +5,7 @@ use super::*;
 use crate::model::{Agent, Workspace};
 use crate::placement::WindowRecord;
 use crate::views::{Axis, ClosePage};
+use crate::wire::fleet::IdentityUpdate;
 
 const FOCUS: &str = "Focus";
 const X: &str = "agent_0000000000000040";
@@ -36,6 +37,21 @@ fn missing_y() -> IdentityUpdate {
             .filter(|agent| agent.agent_id != Y)
             .collect(),
     )
+}
+
+/// A fleet read's outcome arrives, and every window and the closed pages follow
+/// the list held then, as the app has them do.
+fn apply_identities<'a>(
+    fleet: &mut Fleet,
+    update: IdentityUpdate,
+    pages: &mut Pages,
+    windows: impl IntoIterator<Item = &'a mut WindowPages>,
+) {
+    fleet.apply(update);
+    pages.drop_unlisted_picks(fleet);
+    for window in windows {
+        window.drop_unlisted_picks(fleet);
+    }
 }
 
 fn group(pages: &Pages) -> u64 {
@@ -94,7 +110,7 @@ fn identity_list_before_restore_discards_a_pick_that_cannot_come_back() {
     fleet.apply(missing_y());
     let mut a = window(saved_pick(first).restore(&pages, &fleet));
     assert!(a.choices.is_empty());
-    apply_window_identity_update(
+    apply_identities(
         &mut fleet,
         IdentityUpdate::Listed(identities()),
         &mut pages,
@@ -119,19 +135,19 @@ fn restore_before_identity_list_keeps_a_hidden_pick_until_a_list_removes_it() {
         serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
     assert_eq!(between.choices.get(FOCUS).unwrap().picks[&first], Y);
 
-    apply_window_identity_update(
+    apply_identities(
         &mut fleet,
         IdentityUpdate::Listed(identities()),
         &mut pages,
         [&mut a],
     );
     assert_eq!(effective(&pages, &a.choices, &fleet, first), Y);
-    apply_window_identity_update(&mut fleet, missing_y(), &mut pages, [&mut a]);
+    apply_identities(&mut fleet, missing_y(), &mut pages, [&mut a]);
     assert!(
         a.choices.is_empty(),
         "a complete list without Y must remove its pick"
     );
-    apply_window_identity_update(
+    apply_identities(
         &mut fleet,
         IdentityUpdate::Listed(identities()),
         &mut pages,
@@ -152,23 +168,23 @@ fn unchanged_failed_and_disconnected_identity_reads_do_not_remove_picks() {
         IdentityUpdate::Failed("read refused".into()),
         IdentityUpdate::Failed("daemon disconnected".into()),
     ] {
-        apply_window_identity_update(&mut fleet, update, &mut pages, [&mut a]);
+        apply_identities(&mut fleet, update, &mut pages, [&mut a]);
         assert_eq!(a.choices, record.choices);
         assert!(!fleet.read);
     }
-    apply_window_identity_update(
+    apply_identities(
         &mut fleet,
         IdentityUpdate::Listed(identities()),
         &mut pages,
         [&mut a],
     );
-    apply_window_identity_update(
+    apply_identities(
         &mut fleet,
         IdentityUpdate::Failed("daemon disconnected".into()),
         &mut pages,
         [&mut a],
     );
-    apply_window_identity_update(&mut fleet, IdentityUpdate::Unchanged, &mut pages, [&mut a]);
+    apply_identities(&mut fleet, IdentityUpdate::Unchanged, &mut pages, [&mut a]);
     assert_eq!(effective(&pages, &a.choices, &fleet, first), Y);
 }
 
@@ -241,8 +257,8 @@ fn identity_removal_reaches_closed_pages_and_reset_undo() {
     assert!(pages.reset(FOCUS, 1, visible, &[], [(1, &mut a)]));
     assert!(a.layouts[FOCUS].can_take(false));
 
-    apply_window_identity_update(&mut fleet, missing_y(), &mut pages, [&mut a]);
-    apply_window_identity_update(
+    apply_identities(&mut fleet, missing_y(), &mut pages, [&mut a]);
+    apply_identities(
         &mut fleet,
         IdentityUpdate::Listed(identities()),
         &mut pages,

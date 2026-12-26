@@ -886,18 +886,26 @@ fn budgets_an_alfonso_with_no_limit_of_its_own_writes_only_what_is_typed() {
 #[test]
 fn budgets_punctuation_and_misgrouped_amounts_are_refused_not_guessed() {
     let mut rt = ready(SpendingPicture::Set);
-    let error = alfonso_core::panes::spending::not_amount(
+    let unreadable = alfonso_core::panes::spending::not_amount(
         alfonso_core::panes::spending::money::NotAmount::Unreadable,
     );
     let day = open_row(&mut rt, &Scope::Overall);
     // The overall day has a limit saved; none of these removes or changes it.
-    for typo in [",", "$", "12,50", "1,0000"] {
+    // A comma that could stand for a point says how to write the amount.
+    for (typo, error) in [
+        (",", unreadable.as_str()),
+        ("12,50", "Write it with a point: 12.50"),
+        ("$", unreadable.as_str()),
+        ("1,0000", "Write it with a point: 1.0000"),
+    ] {
         type_over(&mut rt, &day, typo);
-        wait_for(&mut rt, |rt| shows(rt, &error));
+        wait_for(&mut rt, |rt| shows(rt, error));
         assert_eq!(held_at(&rt, OVERALL), None, "{typo:?}");
     }
     type_over(&mut rt, &day, "$1,000.50");
-    wait_for(&mut rt, |rt| !shows(rt, &error));
+    wait_for(&mut rt, |rt| {
+        !shows(rt, &unreadable) && !shows(rt, "Write it with a point: 1.0000")
+    });
     assert_eq!(
         held_at(&rt, OVERALL),
         Some(EditAction::Set(json!({"day_usd": 1000.5, "month_usd": 30})))
@@ -1193,7 +1201,7 @@ fn budgets_the_plan_decides_the_check_and_an_unconfirmed_one_keeps_the_draft() {
     wait_for(&mut rt, |rt| enabled(rt, review_dialog::APPLY));
     assert!(shows(
         &rt,
-        "Raising the limit requires confirmation on this computer."
+        "Raising the limit asks you to verify it\u{2019}s you on this computer."
     ));
     enter(&mut rt, review_dialog::APPLY);
     let sent = applies(&rt);

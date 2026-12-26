@@ -31,6 +31,8 @@ pub(crate) const LINE_HEIGHT: f32 = 1.618_034;
 pub(crate) const CAPTION: TextStyle = TextStyle::new(10.5, SEMIBOLD).lh(10.5 * LINE_HEIGHT);
 /// Times, counts, and the secondary line under a title.
 pub(crate) const META: TextStyle = TextStyle::new(11.5, REGULAR).lh(11.5 * LINE_HEIGHT);
+/// The time of a call that runs, on its card in a step: as the quiet words beside it.
+pub(crate) const STEP_TIME: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
 /// Rows, notes, and most of the app's words.
 pub(crate) const TEXT: TextStyle = TextStyle::new(12., REGULAR).lh(16.);
 /// Buttons, chips, field labels and tabs.
@@ -273,6 +275,10 @@ pub(crate) const FLOW_SECONDARY: TextStyle = TextStyle::new(12., REGULAR).lh(17.
 pub(crate) const FLOW_TRIGGER: TextStyle = TextStyle::new(12.5, REGULAR).lh(18.);
 /// A chip's words.
 pub(crate) const FLOW_CHIP: TextStyle = TextStyle::new(11.5, MEDIUM).lh(15.);
+/// Where a flow runs, in its details, and what its computer can't do now.
+pub(crate) const FLOW_THERE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
+/// The computer all flows of a group run on, under its purpose.
+pub(crate) const FLOW_GROUP_PLACE: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
 /// The column that says when a copy runs and how often.
 pub(crate) const FLOW_WHEN_WIDTH: f32 = 252.;
 /// A kind's name column inside its group.
@@ -441,6 +447,33 @@ pub(crate) const PACKAGE_ICON: f32 = 15.;
 pub(crate) const PACKAGE_POINT_ICON: f32 = 18.;
 pub(crate) const PACKAGE_META_ICON: f32 = 13.;
 pub(crate) const PACKAGE_STATUS_ICON: f32 = 14.;
+
+/// An Alfonso's details as a window with pages: its name and its purpose over
+/// the list of pages, the title of the shown page, a page in the list, the
+/// shown one there, and the title of a row on a card.
+pub(crate) const DETAILS_NAME: TextStyle = TextStyle::new(24., SEMIBOLD).lh(30.);
+pub(crate) const DETAILS_PURPOSE: TextStyle = TextStyle::new(13., REGULAR).lh(20.);
+pub(crate) const DETAILS_PAGE: TextStyle = TextStyle::new(18., SEMIBOLD).lh(24.);
+pub(crate) const DETAILS_LISTED: TextStyle = TextStyle::new(13.5, REGULAR).lh(20.);
+pub(crate) const DETAILS_SHOWN: TextStyle = TextStyle::new(13.5, MEDIUM).lh(20.);
+pub(crate) const DETAILS_ROW: TextStyle = TextStyle::new(13.5, MEDIUM).lh(20.);
+/// The room above and below a row on a card, and between its picture and its
+/// words; and the room above and below what fills a card by itself.
+pub(crate) const DETAILS_ROW_PAD: f32 = 13.;
+pub(crate) const DETAILS_ROW_GAP: f32 = 14.;
+pub(crate) const DETAILS_CARD_PAD: f32 = 14.;
+/// The height of a row of the details' list of abilities while it is closed:
+/// its picture with the room of every row around it. It has the same with one
+/// line under its name, with none, and with any of the lines that take turns
+/// there, so nothing moves when a switch or an answer changes them.
+pub(crate) const DETAILS_LIST_ROW: f32 = 62.;
+/// The room a switch takes at a row's end, whatever the system's own is wide.
+pub(crate) const DETAILS_SWITCH: f32 = 44.;
+/// The column at the left in a narrow window, and the room beside a picture
+/// in it.
+pub(crate) const DETAILS_NARROW: f32 = 60.;
+/// The room under the last row of a page that scrolls.
+pub(crate) const DETAILS_PAGE_END: f32 = 20.;
 
 // The compact dialog fits inside the regular one, and both inside the
 // smallest reference window less its margins; the narrow breakpoint falls

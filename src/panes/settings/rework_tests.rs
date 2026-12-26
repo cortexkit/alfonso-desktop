@@ -48,103 +48,6 @@ fn inside(outer: [f32; 4], inner: [f32; 4]) -> bool {
         && inner[1] + inner[3] <= outer[1] + outer[3] + 0.5
 }
 
-/// A rectangle as `x,y wxh` relative to `origin`.
-fn at(rect: Option<[f32; 4]>, origin: (f32, f32)) -> String {
-    rect.map_or_else(
-        || "-".to_owned(),
-        |[x, y, w, h]| format!("{:.1},{:.1} {:.1}x{:.1}", x - origin.0, y - origin.1, w, h),
-    )
-}
-
-/// Every box this file compares, as one line per part, relative to the
-/// pane's top left.
-fn measure(rt: &Runtime<App>) -> Vec<String> {
-    let pane = pane_id(&rt.state);
-    let all = shown(rt);
-    let pane_rect = keyed(&all, &crate::holder::pane_key(pane)).expect("the Settings pane");
-    let origin = (pane_rect[0], pane_rect[1]);
-    let get = |key: &str| keyed(&all, key);
-    let mut lines = vec![
-        format!("pane {}", at(Some(pane_rect), (0., 0.))),
-        format!("bar {}", at(get(&format!("settings-bar-{pane}")), origin)),
-        format!("pages {}", at(get(&toolbar::pages_key(pane)), origin)),
-        format!("search {}", at(get(&toolbar::search_box_key(pane)), origin)),
-    ];
-    for depth in [Depth::Simple, Depth::Advanced, Depth::Expert] {
-        lines.push(format!(
-            "depth {depth:?} {}",
-            at(get(&toolbar::depth_key(pane, depth)), origin)
-        ));
-    }
-    lines.push(format!("lock {}", at(get(&protection::key(pane)), origin)));
-    lines.push(format!("nav {}", at(get(&scroll(pane, "nav")), origin)));
-    let head = get(&format!("settings-head-{pane}"));
-    lines.push(format!("head {}", at(head, origin)));
-    lines.push(format!(
-        "crumb {}",
-        at(get(&format!("settings-crumb-{pane}-0")), origin)
-    ));
-    if let Some(head) = head {
-        let title = all
-            .iter()
-            .find(|e| e.role == "heading" && inside(head, e.rect))
-            .map(|e| e.rect);
-        lines.push(format!("title {}", at(title, origin)));
-    }
-    lines.push(format!(
-        "scope {}",
-        at(get(&scope_picker::key(pane)), origin)
-    ));
-    lines.push(format!("rows {}", at(get(&scroll(pane, "page")), origin)));
-    let prefix = format!("settings-field-{pane}-");
-    let mut rows: Vec<&ElementInfo> = all
-        .iter()
-        .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with(&prefix)))
-        .collect();
-    rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
-    for row in rows.iter().take(3) {
-        let words = all
-            .iter()
-            .filter(|e| e.text.is_some() && inside(row.rect, e.rect))
-            .map(|e| e.rect)
-            .min_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
-        lines.push(format!(
-            "row {} words {}",
-            at(Some(row.rect), origin),
-            at(words, (row.rect[0], row.rect[1]))
-        ));
-    }
-    lines.push(format!("foot {}", at(get("settings-edits"), origin)));
-    lines.push(format!("discard {}", at(get(review::DISCARD), origin)));
-    lines.push(format!("review {}", at(get(review::REVIEW), origin)));
-    let dialog = get(crate::dialog::SURFACE);
-    lines.push(format!("dialog {}", at(dialog, origin)));
-    if let Some(dialog) = dialog {
-        let corner = (dialog[0], dialog[1]);
-        for part in [crate::dialog::HEAD, "dialog-content", crate::dialog::FOOT] {
-            lines.push(format!("dialog {part} {}", at(get(part), corner)));
-        }
-    }
-    lines.push(format!(
-        "popover {}",
-        at(get(crate::ui::picker::PANEL), origin)
-    ));
-    lines
-}
-
-/// Prints every box of every picture, for comparing with reference
-/// pictures.
-#[test]
-#[ignore = "a survey of the pictures' boxes, run by hand"]
-fn survey_the_rework_pictures() {
-    for picture in rework_pictures() {
-        let rt = drawn(&picture.scene, picture.size);
-        for line in measure(&rt) {
-            println!("{}\t{line}", picture.file);
-        }
-    }
-}
-
 /// How far a box may be from its reference position.
 const SLACK: f32 = 1.;
 
@@ -183,8 +86,6 @@ impl Drawn {
         let room = if folded { 16. } else { 24. };
         let page = main.min(SETTINGS_COLUMN_WIDTH);
         let page_x = list + (main - page) / 2.;
-        let foot = (main - 2. * room).min(SETTINGS_COLUMN_WIDTH);
-        let foot_x = list + (main - foot) / 2.;
         Self {
             folded,
             list,
@@ -196,7 +97,7 @@ impl Drawn {
             },
             bar_gap: if folded { 10. } else { 12. },
             content: (page_x + room, page_x + page - room),
-            foot: (foot_x, foot_x + foot),
+            foot: (page_x + room, page_x + page - room),
             head_top: SETTINGS_BAR_HEIGHT + if folded { 12. } else { 16. },
             trail_gap: if folded { 8. } else { 12. },
             row_pad: if folded { (12., 10.) } else { (16., 12.) },

@@ -88,7 +88,7 @@ fn open_on(computers: &[(&str, &str, Option<&Arc<Recorder>>)]) -> Paired {
     });
     w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     w.rt.update(|s, tx| details::open(s, &agent, tx));
-    w.until("the details", |rt| drawn(rt, "lives on Workshop"));
+    w.until("the details", |rt| drawn(rt, "on Workshop"));
     w
 }
 
@@ -426,7 +426,7 @@ fn an_edit_held_through_a_move_sends_nothing_and_a_fresh_one_goes_to_the_new_hol
     press_and_hold(&mut w.rt, save);
     w.hold_elsewhere(&agent, &computers, (SHED_BOX, "Shed"));
     w.until("the editor back at the rows, read from the shed", |rt| {
-        drawn(rt, "lives on Shed") && rect_of(rt, details::PURPOSE_FIELD).is_none()
+        drawn(rt, "on Shed") && rect_of(rt, details::PURPOSE_FIELD).is_none()
     });
     let_go(&mut w.rt, save);
     w.idle();
@@ -502,7 +502,7 @@ fn a_persona_answer_from_the_computer_it_left_changes_nothing() {
     });
     w.hold_elsewhere(&agent, &computers, (SHED_BOX, "Shed"));
     w.until("the shed's details", |rt| {
-        drawn(rt, "lives on Shed")
+        drawn(rt, "on Shed")
             && rect_of(rt, details::SEARCH).is_none()
             && rt.state.data.details.by_agent.contains_key(&agent)
     });

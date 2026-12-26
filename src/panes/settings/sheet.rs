@@ -1539,7 +1539,7 @@ fn cancel(s: &App, opened: &Opened) -> FootAction {
                 .focusable(true)
                 .tab_index(BODY_TAB)
                 .press_on_return()
-                .on_press(crate::dialog::close),
+                .on_press(crate::dialog::close_pressed),
         )
     })
 }
@@ -1604,7 +1604,7 @@ fn text_box(s: &InWindow, opened: &Opened, typing: Typing, edit: &TextEdit, how:
         .key(key)
         .label(how.label)
         .single_line()
-        .placeholder(how.hint, p.ink_4)
+        .placeholder(how.hint, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .align(if end { Align::End } else { Align::Start })

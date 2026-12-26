@@ -127,8 +127,7 @@ fn back_reaches_a_deleted_session_only_for_words_kept_there() {
 }
 
 /// An older page of the list, read before the deletion and answered after
-/// it, never brings the session back, nor its saved copy, and a late answer
-/// to a read of its chat doesn't either.
+/// it, never brings the session back, nor its saved copy.
 #[test]
 fn a_late_page_never_brings_a_deleted_session_back() {
     let Chat { mut rig, a, chat } = showing_chat();
@@ -143,16 +142,6 @@ fn a_late_page_never_brings_a_deleted_session_back() {
     late.send(()).unwrap();
     rig.settle();
     assert!(!is_listed(&rig), "an older page brought the session back");
-    rig.rt.update({
-        let chat = chat.clone();
-        move |s, _| {
-            let transcripts = &mut s.data.quick_sessions.chats.transcripts;
-            assert!(
-                transcripts.update(&chat, |_, _| ()).is_none(),
-                "a late read changed a chat that is gone"
-            );
-        }
-    });
     nothing_stored(&mut rig, &chat);
     keeps_the_page(&mut rig, &chat, false);
 }

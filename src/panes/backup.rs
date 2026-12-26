@@ -16,13 +16,14 @@ use std::rc::Rc;
 
 use alfonso_core::panes::backup::{
     self as rules,
-    jobs::{self, Action, Button as JobButton},
+    jobs::{self, Action},
 };
 use alfonso_core::wire::backup::{self as wire, Child, Entry, Place, RestorePoint};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx, WakeKey};
 
 use super::Drawn;
 use crate::dialog::Dialog;
+use crate::shared_clock;
 use crate::source::backup::{self as source, Wanted};
 use crate::state::{App, InWindow, Which};
 use crate::views::Component;
@@ -31,9 +32,11 @@ pub(crate) mod boxes;
 pub(crate) mod dialog;
 mod draw;
 mod recovery;
+mod removal;
 pub(crate) mod scenes;
 pub(crate) mod setup;
-#[cfg(test)]
+pub(crate) mod stops;
+#[cfg(all(test, tests_in = "panes"))]
 mod tests;
 
 /// Each window's one wake for the next read that failed and goes again. Any
@@ -47,6 +50,9 @@ const WAKE: WakeKey = WakeKey::new(0x4241_434B_5550_5245);
 pub(crate) struct State {
     pub pick: Option<(String, u64)>,
     pub open: Option<Place>,
+    /// The restore point opened, as the list gave it. The list starts over
+    /// after a backup, and then an older point isn't on its first page.
+    opened: Option<RestorePoint>,
     pub row: usize,
     /// The box open in the left card: deleting or exporting the restore
     /// point opened, or deleting a computer's older restore points.
@@ -94,6 +100,7 @@ pub(crate) fn shows_setup(s: &App, which: impl Which) -> bool {
 pub(crate) const PAUSE: &str = "backup-pause";
 pub(crate) const CANCEL: &str = "backup-cancel";
 pub(crate) const MOVE: &str = "backup-recovery-move";
+pub(crate) const FINISH_REMOVAL: &str = "backup-finish-removal";
 
 /// The rows of a place inside a restore point.
 pub(crate) enum Rows<'a> {
@@ -130,14 +137,26 @@ pub(crate) fn ordered(s: &App) -> Vec<&RestorePoint> {
     rules::order(&groups)
 }
 
-/// The restore point `place` is inside.
-pub(crate) fn point_of<'a>(s: &'a App, place: &Place) -> Option<&'a RestorePoint> {
-    s.data
-        .backup
-        .points
-        .iter()
-        .flatten()
-        .find(|point| point.computer == place.computer && point.generation == place.generation)
+/// The restore point `place` is inside: from the list, or, while the list
+/// goes on past what was read of it, as window `which` opened it.
+pub(crate) fn point_of<'a>(
+    s: &'a App,
+    which: impl Which,
+    place: &Place,
+) -> Option<&'a RestorePoint> {
+    let held = &s.data.backup;
+    let inside = |point: &&RestorePoint| {
+        point.computer == place.computer && point.generation == place.generation
+    };
+    let opened = own(s, which).opened.as_ref();
+    (held.points.iter().flatten().find(inside))
+        .or_else(|| opened.filter(|_| !held.points_whole).filter(inside))
+}
+
+/// The account's computers, each under the label every page has for it.
+fn computers(s: &App) -> Option<Vec<wire::Computer>> {
+    let listed = s.data.backup.computers.as_deref()?;
+    Some(rules::named(listed, &s.data.machines()))
 }
 
 /// A module's plain name, as the catalog of modules gives it.
@@ -169,13 +188,41 @@ fn wanted(s: &App) -> Wanted {
     wanted
 }
 
-/// Starts the reads the windows want and applies what arrived.
+/// Starts the reads the windows want and applies what arrived. It wakes this
+/// window when a read that failed goes again, and when the 30-second pause
+/// after a "no" ends.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let wanted = wanted(s);
     let visible = wanted.visible;
-    let (changed, due) = source::poll(s, wanted, tx.clock());
-    tx.wake_at_key(WAKE, due.unwrap_or(f64::INFINITY));
-    changed | boxes::follow(s, visible)
+    let now = shared_clock::now(s, tx);
+    let (changed, due) = source::poll(s, wanted, now.seconds());
+    tx.wake_at_key(WAKE, now.wake(due.unwrap_or(f64::INFINITY)));
+    let changed = changed | leave_deleted(s) | boxes::follow(s, visible);
+    source::decline_pause_poll(s, tx) | changed
+}
+
+/// Goes back to the list in each window whose opened restore point was
+/// deleted while the list doesn't reach it. True when one did.
+fn leave_deleted(s: &mut App) -> bool {
+    let mut left = false;
+    for window in s.windows.ids() {
+        let held = &s.data.backup;
+        let deleted = own(s, window).opened.as_ref().is_some_and(|opened| {
+            let listed = held.points.iter().flatten().any(|point| {
+                point.computer == opened.computer && point.generation == opened.generation
+            });
+            !listed && (held.delete.as_ref()).is_some_and(|deleting| deleting.took(opened))
+        });
+        if deleted {
+            let state = &mut s.windows.get_mut(window).panes.backup;
+            state.open = None;
+            state.opened = None;
+            state.row = 0;
+            state.boxed = None;
+            left = true;
+        }
+    }
+    left
 }
 
 pub(crate) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
@@ -247,10 +294,12 @@ pub(crate) fn open_point(s: &mut App, which: impl Which, computer: &str, generat
     else {
         return;
     };
-    let place = Place::of(point);
+    let (place, point) = (Place::of(point), point.clone());
+    source::opens(s, &place);
     let state = &mut s.windows.get_mut(which).panes.backup;
     state.pick = Some((computer.to_owned(), generation));
     state.open = Some(place);
+    state.opened = Some(point);
     state.row = 0;
     state.boxed = None;
     s.wake_for_poll();
@@ -271,10 +320,14 @@ pub(crate) fn open_row(s: &mut App, which: impl Which, at: usize) {
             .filter(|child| rules::child_opens(child.kind))
             .map(|child| child.name.clone()),
     };
+    let inside = name.map(|name| place.down(&name));
+    if let Some(inside) = &inside {
+        source::opens(s, inside);
+    }
     let state = &mut s.windows.get_mut(which).panes.backup;
     state.row = at;
-    if let Some(name) = name {
-        state.open = Some(place.down(&name));
+    if inside.is_some() {
+        state.open = inside;
         state.row = 0;
         // A restore point's boxes stand at its top only.
         state.boxed = None;
@@ -290,6 +343,9 @@ pub(crate) fn back(s: &mut App, which: impl Which) -> bool {
     };
     let state = &mut s.windows.get_mut(which).panes.backup;
     state.open = place.up();
+    if state.open.is_none() {
+        state.opened = None;
+    }
     state.row = 0;
     state.boxed = None;
     true
@@ -353,68 +409,6 @@ pub(crate) fn show_folder(s: &mut App, tx: &mut Tx) {
     );
 }
 
-/// Tab on the job card while it has more than its buttons, which is Copy for
-/// an unopened folder or Show details for damaged files, steps through all of
-/// them in reading order. False past either end or from elsewhere on the page,
-/// so Tab goes on to the next pane as it does.
-pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
-    let window = s.windows.id_of(tx.window_key());
-    let Some(job) = s.data.backup.job.as_ref() else {
-        return false;
-    };
-    let home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());
-    let line = jobs::line(job, home.as_deref());
-    let failure_shown = line.buttons.contains(&JobButton::Show)
-        && own(s, window)
-            .open_failure
-            .failure()
-            .is_some_and(|failure| job.folder.as_deref() == Some(failure.path()));
-    let details = line.damaged.iter().any(|file| file.detail.is_some());
-    if !failure_shown && !details {
-        return false;
-    }
-    let mut stops: Vec<String> = line
-        .buttons
-        .iter()
-        .map(|button| {
-            let id = match button {
-                JobButton::Cancel => "button:cancel",
-                JobButton::Show => "button:show",
-                JobButton::Done | JobButton::Close => "button:dismiss",
-            };
-            format!("backup-{pane}-job-{id}")
-        })
-        .collect();
-    if details {
-        stops.push(draw::details_key(pane));
-    }
-    if failure_shown {
-        stops.push("backup-open-failure-copy".into());
-    }
-    let at = tx
-        .focused()
-        .and_then(|focused| stops.iter().position(|stop| stop == focused));
-    let next = match at {
-        Some(at) if back => at.checked_sub(1).and_then(|at| stops.get(at)),
-        Some(at) => stops.get(at + 1),
-        // From the pane itself, Tab enters the card: a restore can end with
-        // damaged files while nothing on the card was pressed yet.
-        None if details
-            && !back
-            && tx.focused() == Some(crate::holder::pane_key(pane).as_str()) =>
-        {
-            stops.first()
-        }
-        None => None,
-    };
-    let Some(next) = next else {
-        return false;
-    };
-    crate::ui::focus(tx, next.clone());
-    tx.scroll_into_view(next.clone());
-    true
-}
-
 pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() {
         return false;
@@ -426,8 +420,16 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     let open = own(s, window).open.is_some();
     match ev.key {
-        Key::Up => step(s, window, -1),
-        Key::Down => step(s, window, 1),
+        Key::Up | Key::Down => {
+            let moved = step(s, window, if ev.key == Key::Up { -1 } else { 1 });
+            // From a button the arrows take the keyboard back to the rows, so
+            // that Return then opens the row and doesn't press the button.
+            let rows = crate::holder::pane_key(pane);
+            if moved && !tx.text_focused() && tx.focused() != Some(rows.as_str()) {
+                crate::ui::focus(tx, rows);
+            }
+            moved
+        }
         Key::Enter if !tx.key_repeat() => {
             if open {
                 let row = own(s, window).row;

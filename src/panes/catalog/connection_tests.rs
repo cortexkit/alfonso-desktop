@@ -13,6 +13,8 @@ use crate::panes::sign_ins::scenes::outside::{hold_rows, key};
 use crate::screen_tests::{click, rect_of, window_of};
 use crate::state::App;
 
+mod ask_for_access;
+
 thread_local! {
     /// The vault's writes the window started, by kind.
     static WRITES: RefCell<Vec<WriteKind>> = const { RefCell::new(Vec::new()) };
@@ -563,4 +565,100 @@ fn a_missing_permission_of_an_unlisted_sign_in_opens_sign_ins() {
         showing(rt) == crate::panes::sign_ins::TITLE
     });
     assert!(writes().is_empty());
+}
+
+/// While Service Connections can't be read, a saved server's Sign in again
+/// can't be pressed, and the page says why instead of taking a press that does
+/// nothing.
+#[test]
+fn a_servers_sign_in_again_rests_while_service_connections_is_away() {
+    use alfonso_core::panes::catalog::CONNECTIONS_OFFLINE;
+    use alfonso_core::wire::connections::overview_and_targets;
+
+    let (mut rt, pane) = window("server-added", |s| {
+        let mut body: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/connections-app-v1.17/overview.json"
+        ))
+        .unwrap();
+        // The recorded server is signed out.
+        let server: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/connections-app-v1.17/mcp-overview-row.json"
+        ))
+        .unwrap();
+        body["connections"] = serde_json::json!([server]);
+        let reply = serde_json::to_vec(&body).unwrap();
+        let (overview, targets) = overview_and_targets(Ok(reply)).unwrap();
+        s.data.connections.overview = Some(overview);
+        s.data.connections.targets = targets;
+    });
+    let control = format!("catalog-{pane}-sign-in-again");
+    let disabled = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(&control))
+            .expect("Sign in again is shown")
+            .disabled
+    };
+    wait(&mut rt, "Sign in again is shown", |rt| {
+        rect_of(rt, &control).is_some()
+    });
+    assert!(!disabled(&rt));
+    assert!(!shows(&rt, CONNECTIONS_OFFLINE));
+
+    rt.update(|s, _| s.data.connections.failed = true);
+    wait(&mut rt, "the page says why", |rt| {
+        shows(rt, CONNECTIONS_OFFLINE)
+    });
+    assert!(disabled(&rt));
+    let before = showing(&rt);
+    press_sign_in(&mut rt, pane);
+    assert_eq!((writes(), showing(&rt)), (Vec::new(), before));
+
+    rt.update(|s, _| s.data.connections.failed = false);
+    wait(&mut rt, "it can be pressed again", |rt| !disabled(rt));
+    assert!(!shows(&rt, CONNECTIONS_OFFLINE));
+}
+
+/// While another sign-in is open, Sign in again and Add permission show that
+/// one in Sign-ins & keys and start nothing. One that failed gives way at
+/// once.
+#[test]
+fn a_press_shows_the_open_sign_in_and_replaces_a_failed_one() {
+    use crate::panes::sign_ins::scenes::goes_on;
+
+    /// A scene, what is changed in it first, and the press.
+    type Place = (&'static str, fn(&mut App), fn(&mut Runtime<App>, u64));
+
+    let unnamed: fn(&mut App) = |s| unbound(s, Some(TEAM_A));
+    let places: [Place; 3] = [
+        ("catalog-signin", |_| {}, press_sign_in),
+        ("catalog-signin", unnamed, press_sign_in),
+        ("catalog-permission", |_| {}, press_add_permission),
+    ];
+    for (at, (scene, change, press)) in places.into_iter().enumerate() {
+        let (mut rt, pane) = window(scene, change);
+        rt.update(|s, _| {
+            goes_on::another(s);
+        });
+        let open = |rt: &Runtime<App>| {
+            let panel = rt.state.panes.sign_ins.vault.panel();
+            panel.map(|panel| panel.id())
+        };
+        let id = open(&rt);
+        press(&mut rt, pane);
+        wait(&mut rt, "the window shows Sign-ins & keys", |rt| {
+            showing(rt) == crate::panes::sign_ins::TITLE
+        });
+        assert!(writes().is_empty(), "place {at}");
+        assert_eq!(open(&rt), id);
+        assert!(shows(&rt, alfonso_core::sign_ins::words::CANCEL));
+
+        let (mut rt, pane) = window(scene, change);
+        rt.update(|s, _| {
+            let watch = goes_on::another(s);
+            goes_on::expires(s, &watch);
+        });
+        press(&mut rt, pane);
+        assert_eq!(writes(), [WriteKind::Start], "place {at}");
+    }
 }

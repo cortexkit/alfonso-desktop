@@ -270,7 +270,9 @@ fn refusals_have_plain_sentences_and_not_ready_has_none() {
     assert_eq!(refused_words(&refusal("memories-fit-stale-cursor")), None);
     assert_eq!(
         refused_words(&refusal("memories-fit-unknown-project")),
-        Some("This project hasn\u{2019}t had a chat yet, so it has no memories to choose from.")
+        Some(
+            "Magic Context has no chat in this project here yet, so it can\u{2019}t choose from its memories."
+        )
     );
     assert_eq!(
         refused_words(&refusal("memories-fit-invalid-budget")),

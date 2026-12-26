@@ -22,6 +22,8 @@ pub(super) enum Fold {
     /// The vault refused, for the reason in these words, so nothing went to
     /// Approvals.
     VaultRefused(&'static str),
+    /// The vault's computer holds the vault back from this app.
+    VaultHeld,
     /// The vault may have granted, or has, and the answer didn't go.
     Unfinished,
 }
@@ -34,6 +36,7 @@ impl Fold {
             Self::Unknown => AnswerOutcome::Unknown,
             Self::Settled(outcome) => *outcome,
             Self::VaultRefused(why) => AnswerOutcome::VaultRefused(why),
+            Self::VaultHeld => AnswerOutcome::VaultHeld,
             Self::Unfinished => AnswerOutcome::Unknown,
         }
     }

@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/rules-prepare-v1.1-pretag/add-email-again.json",
+    "category": "account-id",
+    "sha256": "f3248f3f67de0e8564103767e3a822fe32196b3b4ced858ac4f0e4be6834e0b2",
+    "reason": "Accounts that the test program made up"
+  },
+  {
+    "path": "fixtures/rules-prepare-v1.1-pretag/add-email.json",
+    "category": "account-id",
+    "sha256": "f3248f3f67de0e8564103767e3a822fe32196b3b4ced858ac4f0e4be6834e0b2",
+    "reason": "Accounts that the test program made up"
+  },
+  {
+    "path": "fixtures/rules-prepare-v1.1-pretag/prepare-email-two-accounts.json",
+    "category": "account-id",
+    "sha256": "986ac9a9845c9609da8743c81d9e92c2d700f099534228494316e4df6f09e6ec",
+    "reason": "Accounts that the test program made up"
+  },
+  {
+    "path": "fixtures/rules-prepare-v1.1-pretag/prepare-email.json",
+    "category": "account-id",
+    "sha256": "3619747a17a050b690a947177deb55cd3070a00f8f91abe4bd332c804c2f89f6",
+    "reason": "Accounts that the test program made up"
+  }
+]

@@ -21,11 +21,10 @@ fn built(rt: &Runtime<App>) -> bool {
 
 /// Answers the page reads with a template of `source`, and waits until
 /// none is due.
-fn land_reads(rt: &mut Runtime<App>, source: &str, record: Value, value: Value) {
+fn land_reads(rt: &mut Runtime<App>, source: &str, value: Value) {
     let (document, digest) = template(source);
     views(rt, &digest);
     template_read(rt, document, digest);
-    records(rt, record);
     detail(rt, Ok(value));
     reached(rt, |rt| !opened(rt).reads.reading_page());
     settle(rt, 3);
@@ -54,7 +53,7 @@ fn a_page_with_a_newer_part_is_drawn_over_a_built_in_view_and_an_older_one_is_no
         ),
     ] {
         let mut rt = open((1180., 900.), message(tool, glob_input(), json!([])));
-        land_reads(&mut rt, source, json!({}), json!({}));
+        land_reads(&mut rt, source, json!({}));
         assert_eq!(page_drawn(&rt), page, "{tool}: {source}");
         assert_eq!(built(&rt), !page, "{tool}: {source}");
         assert_eq!(has_text(&rt, "Twelve files"), page, "{tool}: {source}");
@@ -115,7 +114,6 @@ fn a_page_whose_every_block_is_left_out_says_so_with_nothing_to_copy() {
     let (document, digest) = template(mixed);
     views(&mut rt, &digest);
     template_read(&mut rt, document, digest);
-    records(&mut rt, json!({}));
     detail(&mut rt, Ok(json!({})));
     reached(&mut rt, |rt| has_exact(rt, "Swept the station."));
     // The left-out block takes no room and leaves no card or line.
@@ -201,8 +199,9 @@ fn a_ready_slot_on_a_page_holds_its_whole_content_and_its_last_control_works() {
 
 #[test]
 fn a_waiting_slot_still_keeps_its_fixed_line() {
-    let mut rt = open((900., 600.), message("fieldwork", json!({}), json!([])));
-    land_reads(&mut rt, SLOTS, Value::Null, slot_detail());
+    let call = message("fieldwork", json!({}), json!([]));
+    let mut rt = open_with((900., 600.), call, json!({"detail": true}));
+    land_reads(&mut rt, SLOTS, slot_detail());
     for at in 0..3 {
         let slot = rect_of(&rt, &format!("call-slot-[{at}]")).expect("a waiting slot");
         assert_eq!(slot[3], 18., "slot {at}");

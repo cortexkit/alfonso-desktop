@@ -82,7 +82,7 @@ pub(crate) fn review(s: &mut App) {
         .get_mut(&key)
         .and_then(|listing| listing.rows.iter_mut().find(|row| row.id == REVIEW))
     {
-        row.title = REVIEW_TITLE.into();
+        std::sync::Arc::make_mut(row).title = REVIEW_TITLE.into();
     }
     let agent = s
         .model

@@ -30,6 +30,7 @@ use serde_json::Value;
 use subc_client_rs::{CallError, SubscribeOptions};
 use tokio::sync::mpsc;
 
+use super::map_states::{Holds, Revision};
 use super::{Op, call_options, conn::Conn};
 
 mod moves;
@@ -397,6 +398,36 @@ impl<T> SessionRead<T> {
         }
     }
 
+    /// Gives `session` what was read of it under another runner's name, until
+    /// a read under this name answers. Returns whether anything was.
+    pub fn carry(&mut self, session: &SessionRef) -> bool {
+        if self.of(session).is_some() {
+            return false;
+        }
+        let same =
+            |held: &SessionRef| held.harness == session.harness && held.session == session.session;
+        let held = self.by.iter_mut().find_map(|(name, section)| {
+            let good = same(name) && matches!(section.read, Some(Ok(_)));
+            good.then(|| section.read.take()).flatten()
+        });
+        let read = match held {
+            Some(read) => read,
+            None => match self.parked.take_if(|(name, _)| same(name)) {
+                Some((_, read)) => read,
+                None => return false,
+            },
+        };
+        self.by
+            .entry(session.clone())
+            .or_insert(Section {
+                asked_at: None,
+                read: None,
+                failure: None,
+            })
+            .read = Some(read);
+        true
+    }
+
     /// Marks `session`'s section to be read again, keeping what was read
     /// until the new answer comes. A session not held is left unheld.
     pub fn read_again(&mut self, session: &SessionRef) {
@@ -722,7 +753,7 @@ impl Follow {
         follow(
             conn,
             self,
-            Some(&moves),
+            &moves,
             |notice| match notice.change {
                 WatchChange::Resync(watched) | WatchChange::Changes(watched) => tx
                     .send(
@@ -741,18 +772,6 @@ impl Follow {
         )
         .await
     }
-
-    /// Sends the changed scope so owner readers can reload only that scope.
-    pub async fn run_scopes(self, conn: Conn, tx: mpsc::UnboundedSender<WatchNotice>) {
-        follow(
-            conn,
-            self,
-            None,
-            move |notice| tx.send(notice).is_ok(),
-            |_| {},
-        )
-        .await
-    }
 }
 
 /// How a watch ended.
@@ -767,15 +786,8 @@ enum End {
     Failed(String),
 }
 
-async fn end_watch(
-    error: &CallError,
-    conn: &Conn,
-    moves: Option<&SessionMoves>,
-    params: &Value,
-) -> End {
-    if let Some(moves) = moves
-        && let Some(moved) = moves.watch_refused(conn, params, error).await
-    {
+async fn end_watch(error: &CallError, conn: &Conn, moves: &SessionMoves, params: &Value) -> End {
+    if let Some(moved) = moves.watch_refused(conn, params, error).await {
         return if moved { End::Moved } else { End::FailedMove };
     }
     end_of(error)
@@ -801,7 +813,7 @@ fn end_of(error: &CallError) -> End {
 async fn follow(
     conn: Conn,
     watch: Follow,
-    moves: Option<&SessionMoves>,
+    moves: &SessionMoves,
     emit: impl Fn(WatchNotice) -> bool,
     moved: impl Fn(&[SessionRef]),
 ) {
@@ -966,30 +978,30 @@ impl Overlays {
     /// an unchanged answer costs no rows. `None` when there are none, or the
     /// last read was for the same ids and the watch has not said the session
     /// changed since.
-    pub fn states_request(
+    pub fn states_request<'a>(
         &mut self,
         session: &SessionRef,
-        held: &super::transcript::Transcript,
+        held: impl Into<Holds<'a>>,
     ) -> Option<StatesRequest> {
-        let revision = held.content_revision();
+        let held = held.into();
+        let revision = held.revision;
         let mut overlay = self.by.get_mut(session);
-        if held.messages.is_empty()
+        if held.names.is_empty()
             || overlay
                 .as_ref()
                 .is_some_and(|o| o.checked_revision == Some(revision))
         {
             return None;
         }
-        let newest = &held.messages[held.messages.len().saturating_sub(MAX_IDS)..];
+        let above = held.names.len().saturating_sub(MAX_IDS);
+        let newest = || held.names.iter().skip(above);
         if let Some(o) = overlay.as_deref_mut()
-            && o.asked
-                .as_ref()
-                .is_some_and(|ids| newest.iter().map(|m| &m.message_id).eq(ids))
+            && o.asked.as_ref().is_some_and(|ids| newest().eq(ids))
         {
             o.checked_revision = Some(revision);
             return None;
         }
-        let ids: Vec<_> = newest.iter().map(|m| m.message_id.clone()).collect();
+        let ids: Vec<String> = newest().cloned().collect();
         let if_version = overlay
             .and_then(|o| o.version.as_ref())
             .filter(|(held, _)| *held == ids)
@@ -1053,7 +1065,7 @@ impl Overlays {
 #[derive(Clone)]
 pub struct StatesRequest {
     session: SessionRef,
-    revision: u64,
+    revision: Revision,
     ids: Vec<String>,
     params: Value,
 }
@@ -1080,8 +1092,8 @@ pub struct Overlay {
     /// The message ids last asked about. The same ids are asked about again
     /// only when the watch says the session changed, which clears this.
     asked: Option<Vec<String>>,
-    /// The last transcript revision whose newest ids match `asked`.
-    checked_revision: Option<u64>,
+    /// The last revision of the messages whose newest ids match `asked`.
+    checked_revision: Option<Revision>,
     /// The version the last full answer named, for those ids: a re-check
     /// that sends it back costs no rows when nothing changed.
     version: Option<(Vec<String>, String)>,
@@ -1126,9 +1138,9 @@ mod tests {
             describe(&CallError::Module(refusal))
         };
         for recorded in [
-            fixture!("mc-app-read-waiting-v1-pretag/meta-waits.json"),
-            fixture!("mc-app-read-waiting-v1-pretag/token-breakdown-waits.json"),
-            fixture!("mc-app-read-waiting-v1-pretag/cache-why-waits.json"),
+            fixture!("mc-app-read-waiting-v1/meta-waits.json"),
+            fixture!("mc-app-read-waiting-v1/token-breakdown-waits.json"),
+            fixture!("mc-app-read-waiting-v1/cache-why-waits.json"),
         ] {
             let mut recorded: Value = serde_json::from_str(recorded).unwrap();
             let refusal = serde_json::from_value(recorded["response"]["error"].take()).unwrap();
@@ -1185,6 +1197,39 @@ mod tests {
         assert_eq!(read.of(&b), Some(&Ok(17)));
         read.keep_for_revisit(|_| false);
         assert_eq!(read.of(&b), None, "there is only one hidden answer");
+    }
+
+    #[test]
+    fn a_section_goes_along_when_another_runner_serves_the_session() {
+        let old = s();
+        let new = SessionRef {
+            runner: "thalamus-harness".into(),
+            ..s()
+        };
+        let mut read = SessionRead::default();
+        assert!(!read.carry(&new));
+        read.set_asked(&old);
+        read.apply(&old, Ok(42));
+        assert!(read.carry(&new));
+        assert!(!read.carry(&new));
+        assert_eq!(read.of(&new), Some(&Ok(42)));
+        assert!(!read.asked(&new), "it is still to be read under this name");
+        read.set_asked(&new);
+        assert!(!read.apply(&new, Err("offline".into())));
+        assert_eq!(read.of(&new), Some(&Ok(42)));
+        // One that is out of sight goes along as well, and a failure doesn't.
+        read.keep_for_revisit(|_| false);
+        assert!(read.carry(&old));
+        assert_eq!(read.of(&old), Some(&Ok(42)));
+        let mut read = SessionRead::<u32>::default();
+        read.set_asked(&old);
+        read.apply(&old, Err("offline".into()));
+        assert!(!read.carry(&new));
+        let other = SessionRef {
+            session: "other".into(),
+            ..s()
+        };
+        assert!(!read.carry(&other));
     }
 
     #[test]

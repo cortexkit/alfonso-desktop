@@ -28,13 +28,19 @@ pub const MODULES_COMMAND: &str = STATUS_PAGE_PLACE;
 pub struct ModuleNames {
     marks: HashMap<String, ModuleMark>,
     routing: Option<String>,
+    /// The provider of routing before the modules were listed again.
+    routing_before: Option<String>,
     routing_page: bool,
     command_card_presence: bool,
     permissions_revoke_all: bool,
     answer_history: bool,
     local_token_keys: bool,
+    vault_signs_lifts: bool,
+    rules_prepare: bool,
     settings_approval: Option<bool>,
     media_providers: Option<BTreeSet<String>>,
+    /// The modules that run and take calls. None before the first list.
+    running: Option<BTreeSet<String>>,
     relisting: bool,
 }
 
@@ -75,6 +81,12 @@ impl ModuleNames {
                 .is_ok_and(|id| id == super::Op::RoutingSettingsPage.module()),
             local_token_keys: super::provider_of(catalog, "token-key-local-create/v1")
                 .is_ok_and(|id| id == super::Op::VaultKeyCreate.module()),
+            vault_signs_lifts: super::provider_of(
+                catalog,
+                super::paired_approval::vault_kept::SIGNS_LIFTS,
+            )
+            .is_ok_and(|id| id == super::Op::VaultApproverSign.module()),
+            rules_prepare: super::served::serves(catalog, super::Op::ConnectionRulePrepare),
             settings_approval: Some(
                 super::provider_of(catalog, crate::settings_card_approval::CAPABILITY)
                     .is_ok_and(|id| id == super::Op::ConsentAnswer.module()),
@@ -86,7 +98,16 @@ impl ModuleNames {
                 .is_ok_and(|id| id == super::Op::PermissionsList.module()),
             answer_history: super::provider_of(catalog, super::answer_history::CAPABILITY)
                 .is_ok_and(|id| id == super::Op::ConsentHistory.module()),
+            running: Some(
+                catalog
+                    .modules
+                    .iter()
+                    .filter(|row| row.is_running() && row.ready)
+                    .map(|row| row.module_id.clone())
+                    .collect(),
+            ),
             relisting: false,
+            routing_before: None,
             marks: catalog
                 .modules
                 .iter()
@@ -113,6 +134,14 @@ impl ModuleNames {
     /// display name. No provider is selected while the answer is ambiguous.
     pub fn routing(&self) -> Option<&str> {
         self.routing.as_deref()
+    }
+
+    /// The module to draw as the provider of routing: the last one known
+    /// while the modules are listed again, which happens each time one of
+    /// them starts or stops. It permits nothing; [`Self::routing`] does.
+    pub fn routing_drawn(&self) -> Option<&str> {
+        let before = self.routing_before.as_deref();
+        self.routing().or(before.filter(|_| self.relisting))
     }
 
     /// Whether AI Model Routing's own settings page can be asked for: the
@@ -163,10 +192,32 @@ impl ModuleNames {
         self.local_token_keys
     }
 
+    /// Whether the vault that keeps this computer's approval key can sign the
+    /// lifting of a "no".
+    pub fn vault_signs_lifts(&self) -> bool {
+        self.vault_signs_lifts
+    }
+
+    /// Whether Service Connections on this computer says what the person may
+    /// sign for a rule that allows. While the modules are listed again this
+    /// still says what the last list did, so that what a form shows doesn't
+    /// come and go with every module that restarts.
+    pub fn rules_prepare(&self) -> bool {
+        self.rules_prepare
+    }
+
     /// `None` means the provider list is unavailable. An empty set means
     /// Voice and Media advertised no remote engines on this computer.
     pub fn media_providers(&self) -> Option<&BTreeSet<String>> {
         self.media_providers.as_ref()
+    }
+
+    /// Whether `module` runs and takes calls, as the modules were listed last.
+    /// They are listed again each time one starts or stops, and until that
+    /// list comes the last one stands, so this decides what is said and when
+    /// to ask, never what is permitted. None before the first list.
+    pub fn runs(&self, module: &str) -> Option<bool> {
+        Some(self.running.as_ref()?.contains(module))
     }
 
     /// Keep labels for the last good data, but not live declarations after
@@ -175,18 +226,15 @@ impl ModuleNames {
         let presence = std::mem::take(&mut self.command_card_presence);
         let revoke_all = std::mem::take(&mut self.permissions_revoke_all);
         let local = std::mem::take(&mut self.local_token_keys);
+        let lifts = std::mem::take(&mut self.vault_signs_lifts);
         let page = std::mem::take(&mut self.routing_page);
         let media = self.media_providers.take().is_some();
         let settings = self.settings_approval.take().is_some();
         let listed = !std::mem::replace(&mut self.relisting, true);
-        self.routing.take().is_some()
-            || presence
-            || revoke_all
-            || media
-            || local
-            || settings
-            || page
-            || listed
+        let routing = self.routing.take();
+        let provided = routing.is_some();
+        self.routing_before = routing.or(self.routing_before.take());
+        provided || presence || revoke_all || media || local || lifts || settings || page || listed
     }
 
     /// Whether the providers were forgotten and the modules haven't been
@@ -860,7 +908,12 @@ mod tests {
             module("other", "stopped", true, &[ROUTING, PAGE]),
         ]);
         assert!(names.routing_page());
+        let runs = |names: &ModuleNames| ["striatum", "other", "none"].map(|id| names.runs(id));
+        let listed = [Some(true), Some(false), Some(false)];
+        assert_eq!(runs(&names), listed);
         assert!(names.forget_providers());
+        assert_eq!(runs(&names), listed, "the last list stands meanwhile");
+        assert_eq!(runs(&ModuleNames::default()), [None; 3]);
         assert!(!names.routing_page());
         assert!(!names.forget_providers());
         // The page's declaration alone is also one to forget.

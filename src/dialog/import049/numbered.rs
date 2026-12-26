@@ -8,15 +8,12 @@ use alfonso_core::panes::import049::Stage;
 use alfonso_core::panes::import049::chats::{self, Place};
 use rune::Tx;
 
-use super::{BACK, chat_key, go, groups, known, opened, opened_mut, programs};
+use super::{BACK, chat_key, go, groups, known, opened, opened_mut, places, programs};
 use crate::state::{App, WindowId};
 
 /// The rows of the chats' page, in the arrows' order.
 fn rows(s: &App, which: WindowId) -> Option<Vec<Place>> {
-    let sheet = opened(s, which)?;
-    let scan = programs::scan(s, sheet)?;
-    let known = known(s);
-    Some(chats::order(&groups(s, sheet, &scan, &known)))
+    places::order(s, opened(s, which)?)
 }
 
 /// The row of the chats' page that holds the keyboard, while an answer waits
@@ -49,6 +46,10 @@ pub(super) fn follow(s: &mut App, which: WindowId, held: Option<Place>, tx: &mut
     };
     let known = known(s);
     let groups = groups(s, sheet, &scan, &known);
+    let Some(marked) = places::scan(s, sheet).map(Cow::into_owned) else {
+        return false;
+    };
+    let folders = places::folders(s, sheet, &marked, &known).groups;
     let gone = matches!(sheet.stage, Stage::Project(_) | Stage::Review)
         && sheet
             .setup
@@ -59,7 +60,7 @@ pub(super) fn follow(s: &mut App, which: WindowId, held: Option<Place>, tx: &mut
     // of its folders now.
     let to = held.map(|held| match held {
         Place::Memories(key) => {
-            let home = groups
+            let home = folders
                 .iter()
                 .find(|group| group.key == key)
                 .and_then(|group| group.elsewhere.as_ref());
@@ -67,10 +68,10 @@ pub(super) fn follow(s: &mut App, which: WindowId, held: Option<Place>, tx: &mut
         }
         chat => chat,
     });
-    let order = chats::order(&groups);
+    let order = chats::order(&folders);
     let sheet = opened_mut(s, which).expect("the sheet whose numbers came");
     sheet.numbered = version;
-    sheet.picks.moved(&groups);
+    sheet.picks.moved(&folders);
     if gone {
         // A project without a chat that has nothing left to bring has no page.
         go(s, Stage::Chats, BACK, tx);

@@ -232,16 +232,11 @@ fn an_unseen_reply_in_a_closed_ask_is_not_marked_new() {
             &row,
         );
         read_asked(s, crate::state::FIRST, true);
-        *s.data.closed_ask = Some((
-            row.id,
-            Ok(Some((
-                ask,
-                Closing::Dismissed {
-                    at: row.closed_at,
-                    note: None,
-                },
-            ))),
-        ));
+        let closing = Closing::Dismissed {
+            at: row.closed_at,
+            note: None,
+        };
+        land_closed(s, &row.id, Ok(Some((ask, closing))));
     });
     settle(&mut rt, 3);
     assert!(

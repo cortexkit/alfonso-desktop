@@ -19,6 +19,7 @@ use crate::panes::persona_authoring::{
 use crate::panes::persona_editor::draft::BUILDS_ON;
 use crate::panes::persona_editor::lists::{Served, ServedLists, delivery_words, need_words, widen};
 use crate::panes::persona_editor::renewals::base_at;
+use crate::phrases::{and_list, capitalized};
 use crate::wire::persona_authoring::private::{EditDraft, LoadedBase, PersonaList, UsedBy, Write};
 use crate::wire::persona_authoring::{
     Base, Capability, Delivery, Flow, Need, OptionDef, Refusal, Skill, SlotReference,
@@ -87,24 +88,6 @@ pub fn in_use_title(title: &str) -> String {
 /// The computer as a sentence names it: its name, or "this computer".
 fn computer_words(computer: Option<&str>) -> &str {
     named(computer).unwrap_or("this computer")
-}
-
-/// `names` joined as a sentence lists them: "A", "A and B", "A, B and C".
-fn listed(names: &[String]) -> String {
-    match names.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.clone(),
-        Some((last, others)) => format!("{} and {last}", others.join(", ")),
-    }
-}
-
-/// `words` with its first letter made a capital, to start a sentence.
-fn capitalized(words: &str) -> String {
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 // --- What changed in the instructions --------------------------------------------
@@ -282,18 +265,18 @@ fn list_changed(
     }
     let mut said = Vec::new();
     if !added.is_empty() {
-        said.push(format!("Added {}.", listed(&added)));
+        said.push(format!("Added {}.", and_list(&added)));
     }
     if !changed.is_empty() {
-        said.push(format!("Made {}.", listed(&changed)));
+        said.push(format!("Made {}.", and_list(&changed)));
     }
     if !moved.is_empty() {
-        said.push(format!("Moved {}.", listed(&moved)));
+        said.push(format!("Moved {}.", and_list(&moved)));
     }
     if removed.is_empty() {
         said.push(format!("No {things} were removed."));
     } else {
-        said.push(format!("Removed {}.", listed(&removed)));
+        said.push(format!("Removed {}.", and_list(&removed)));
         if added.is_empty() {
             said.push(format!("No {things} were added."));
         }
@@ -330,7 +313,7 @@ fn options_changed(before: &[OptionDef], after: &[OptionDef]) -> Option<String> 
     let said: Vec<String> = [("Added", added), ("Changed", changed), ("Removed", removed)]
         .into_iter()
         .filter(|(_, titles)| !titles.is_empty())
-        .map(|(verb, titles)| format!("{verb} {}.", listed(&titles)))
+        .map(|(verb, titles)| format!("{verb} {}.", and_list(&titles)))
         .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
@@ -363,7 +346,7 @@ pub fn who_changes(used_by: Option<&UsedBy>, version: u64, title: &str) -> Strin
     if !fonsos.is_empty() {
         said.push(format!(
             "{} will use this version with the next plan.",
-            listed(&fonsos)
+            and_list(&fonsos)
         ));
     }
     if slots {
@@ -586,7 +569,7 @@ pub fn in_use(fonsos: &[Option<String>], slots: usize, title: &str) -> InUse {
     let headline = if users.is_empty() {
         format!("Something still uses {title}.")
     } else {
-        let who = listed(&users);
+        let who = and_list(&users);
         let one = users.len() == 1 && unnamed + slots <= 1;
         let verb = if one { "uses" } else { "use" };
         format!("{} still {verb} {title}.", capitalized(&who))
@@ -597,7 +580,7 @@ pub fn in_use(fonsos: &[Option<String>], slots: usize, title: &str) -> InUse {
         ([one], 0) => steps.push(format!("Change {one}\u{2019}s persona")),
         (many, 0) => {
             let owners: Vec<String> = many.iter().map(|name| format!("{name}\u{2019}s")).collect();
-            steps.push(format!("Change {} personas", listed(&owners)));
+            steps.push(format!("Change {} personas", and_list(&owners)));
         }
         _ => steps.push("Change the persona of each Fonso that uses it".into()),
     }

@@ -1,17 +1,20 @@
 //! The title bar's Notices panel, drawn over the panes and under dialogs.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use alfonso_core::model::day;
 use alfonso_core::panes::empty::Quiet;
 use alfonso_core::panes::notices_panel::{self as rules, AttachmentGlyph, Input, SenderMark, Tag};
 use alfonso_core::wire::user_notices::{Attachment, Mute, Notice};
-use rune::{Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Color, Cursor, Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text,
+};
 use rune_kit::Markdown;
 
 use crate::icons;
 use crate::palette::Palette;
-use crate::state::{App, InWindow, Which};
+use crate::state::{App, InWindow, Which, WindowId};
 use crate::title_panel::{self, Focus};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
@@ -37,6 +40,13 @@ const BODY_LINE: f32 = 17.;
 const BODY_TOP: f32 = 2.;
 const BODY_LINES: usize = 2;
 const TITLE_LINE: f32 = 18.;
+/// A list with more notices than this is always taller than the panel, and
+/// builds only those near sight.
+const BUILT_WHOLE: usize = 40;
+/// Heights a row is estimated at until it is built: the least a closed notice
+/// takes, less its title and body, and a day's heading.
+const ROW_LEAST: f32 = 71.;
+const HEADING_HEIGHT: f32 = 37.;
 /// Lines a said message shows before its fold: it fills the title's place as
 /// well as the body's.
 const ONCE_LINES: usize = 3;
@@ -142,6 +152,21 @@ pub(crate) fn reveal(s: &mut App, id: u64, tx: &mut Tx) {
     tx.scroll_into_view_in(LIST, row_key(id));
 }
 
+/// Lets go of the older notices while no window shows the panel, which alone
+/// lists them. Returns whether any were held.
+pub(crate) fn let_go_unshown(s: &mut App) -> bool {
+    let held = crate::shown::Shown::peek(&s.data.notices).holds_older();
+    if !held
+        || s.windows
+            .iter()
+            .any(|window| window.notices_panel.is_open())
+    {
+        return false;
+    }
+    s.data.notices.let_go_older();
+    true
+}
+
 fn close(s: &mut App, tx: &mut Tx) {
     if let Some(focus) = dismiss(s, tx.window_key()) {
         focus.restore(tx);
@@ -169,6 +194,10 @@ fn apply(s: &mut App, input: Input, control: &str, tx: &mut Tx) -> bool {
         return false;
     }
     tx.instant();
+    let attached_to = match &input {
+        Input::Attachment(id, _) => Some(*id),
+        _ => held.panel.cursor,
+    };
     let response = held.panel.apply(input, &s.data.notices);
     if response.reveal
         && let Some(id) = held.panel.cursor
@@ -196,22 +225,20 @@ fn apply(s: &mut App, input: Input, control: &str, tx: &mut Tx) -> bool {
     if let Some((attachment, _)) = response.attachment {
         close(s, tx);
         use alfonso_core::history::Document;
+        let notices = s.data.notices.list();
+        let notice = notices.iter().find(|notice| Some(notice.id) == attached_to);
+        let origin = notice.map_or_else(Default::default, |notice| {
+            s.data.fonso_words(notice.sender.agent())
+        });
         match attachment {
-            Attachment::Path { path, .. } => crate::panes::document::open(
-                s,
-                Document::File {
-                    path,
-                    line: None,
-                    last_line: None,
-                    from: None,
-                },
-                Some(tx),
-            ),
+            Attachment::Path { path, .. } => {
+                crate::panes::document::open_file(s, path, (None, None), origin, tx)
+            }
             Attachment::Artifact { id, .. } => {
                 crate::panes::document::open(s, Document::Artifact { id }, Some(tx))
             }
             Attachment::Url { url, .. } => {
-                crate::panes::document::open_link(s, &url, None, None, tx)
+                crate::panes::document::open_link(s, &url, origin, None, tx)
             }
         }
     } else if response.close {
@@ -325,24 +352,7 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
                 }
             }),
         )
-        .children(
-            rules::rows(&shown, &today, s.zone()).flat_map(|(heading, notice)| {
-                [
-                    // A day's heading keeps clear of the notices above and of
-                    // the first one under it, whose fill would otherwise run
-                    // up to its words.
-                    heading.map(|words| {
-                        label(words, 10.5, SEMIBOLD, p.ink_3)
-                            .px(S10)
-                            .pt(GROUP_ABOVE)
-                            .pb(GROUP_BELOW)
-                    }),
-                    Some(notice_row(s, held, notice, &today)),
-                ]
-                .into_iter()
-                .flatten()
-            }),
-        )
+        .children(notice_rows(s, held, shown, today))
         .children(s.data.notices.has_more().then(|| {
             row()
                 .px(S10)
@@ -374,6 +384,92 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
         }))
         .child(foot(held, &s.data.notices.mutes(), p, s.zone())),
     );
+}
+
+/// The notices under their days' headings.
+fn notice_rows(s: &InWindow, held: &Opened, shown: Vec<Notice>, today: String) -> Vec<El> {
+    let headed = rules::rows(&shown, &today, s.zone());
+    if shown.len() <= BUILT_WHOLE {
+        return headed
+            .flat_map(|(heading, notice)| {
+                let heading = heading.map(|words| day_heading(words, &s.palette));
+                let row = notice_row(s, held, notice, &today);
+                heading.into_iter().chain([row])
+            })
+            .collect();
+    }
+    // One entry for each row: a notice's index in `shown`, and the day's
+    // heading when the row is the heading above that notice.
+    let entries: Rc<[(usize, Option<&'static str>)]> = headed
+        .enumerate()
+        .flat_map(|(at, (heading, _))| {
+            let heading = heading.map(|words| (at, Some(words)));
+            heading.into_iter().chain([(at, None)])
+        })
+        .collect();
+    vec![virtual_rows(s.id(), entries, shown.into(), today)]
+}
+
+/// The rows `entries` names, of which only those near sight are built.
+fn virtual_rows(
+    window: WindowId,
+    entries: Rc<[(usize, Option<&'static str>)]>,
+    shown: Rc<[Notice]>,
+    today: String,
+) -> El {
+    let order: Vec<_> = entries
+        .iter()
+        .map(|&(at, heading)| (shown[at].id, heading))
+        .collect();
+    let (named, notices) = (entries.clone(), shown.clone());
+    let (heights, measured) = (entries.clone(), shown.clone());
+    col()
+        .key("notices-rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            order.len(),
+            ROW_LEAST,
+            move |_: &App, i| {
+                let (at, heading) = named[i];
+                let key = row_key(notices[at].id);
+                match heading {
+                    Some(_) => format!("{key}-heading").into(),
+                    None => key.into(),
+                }
+            },
+            move |s: &App, i| {
+                let s = &InWindow::new(s, window);
+                match (entries[i], &s.window().notices_panel.open) {
+                    ((_, Some(heading)), _) => day_heading(heading, &s.palette),
+                    ((at, None), Some(held)) => notice_row(s, held, &shown[at], &today),
+                    ((_, None), None) => el(),
+                }
+            },
+        )
+        .virtual_rows_version(&order)
+        .virtual_row_estimates(move |_: &App, i| {
+            let (at, heading) = heights[i];
+            let notice = &measured[at];
+            if heading.is_some() {
+                HEADING_HEIGHT
+            } else if notice.body.is_none() || rules::title_repeats_body(notice) {
+                ROW_LEAST + TITLE_LINE
+            } else {
+                ROW_LEAST + TITLE_LINE + BODY_TOP + BODY_LINE
+            }
+        })
+        .virtual_row_estimates_version(&order)
+        .virtual_overscan(0.5, 0.25)
+}
+
+/// A day's heading keeps clear of the notices above and of the first one
+/// under it, whose fill would otherwise run up to its words.
+fn day_heading(words: &str, p: &Palette) -> El {
+    label(words, 10.5, SEMIBOLD, p.ink_3)
+        .px(S10)
+        .pt(GROUP_ABOVE)
+        .pb(GROUP_BELOW)
 }
 
 /// One line of text at the standard pane line height for its size.
@@ -792,19 +888,19 @@ fn row_control(
 /// plain body does.
 fn said_words(s: &App, notice: &Notice, body: &str, font: TextStyle, ink: Color) -> El {
     // A link resolves as it would in the sender's chat, where the words were said.
-    let from = s.data.chat_of(notice.sender.agent());
-    Markdown::new(body.to_owned())
+    let sender = notice.sender.agent().to_owned();
+    let markdown = Markdown::new(body.to_owned())
         .html_as_text(true)
-        .link_menu(false)
         .style(crate::ui::markdown_fonts(
             crate::ui::markdown_style(s).text(ink),
             font,
         ))
-        .wrap_anywhere(true)
-        .on_link_tx(move |s, href, tx| {
-            crate::panes::document::open_link(s, href, from.clone(), None, tx)
-        })
-        .build(&s.kit)
+        .wrap_anywhere(true);
+    let open = move |s: &mut App, href: &str, tx: &mut Tx| {
+        let origin = s.data.fonso_words(&sender);
+        crate::panes::document::open_link(s, href, origin, None, tx)
+    };
+    crate::ui::links::linked_alone(s, markdown, body, None, open).build(&s.kit)
 }
 
 /// Markdown `words` that report their whole height. Laid-out Markdown can't

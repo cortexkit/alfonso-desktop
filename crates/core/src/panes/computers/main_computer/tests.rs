@@ -55,6 +55,7 @@ fn device(fingerprint: &str, name: &str, hub: Option<(&str, &str)>) -> Device {
             their_hub_fingerprint: fingerprint.into(),
             their_hub_name: Some(name.into()),
         }),
+        app_version: None,
     }
 }
 
@@ -801,6 +802,54 @@ fn main_computer_an_unseen_question_is_left_after_a_minute() {
     world.in_sight = true;
     world.after(1.);
     assert_eq!(world.started().len(), 2);
+}
+
+/// Back after a minute, the card shows what the run before read, and Join is
+/// lit, while a new run has read nothing yet. A press then counts for what the
+/// person saw: the new run joins when it reads the same, and stops at its
+/// question when it reads something else.
+#[test]
+fn main_computer_join_pressed_before_a_new_run_has_read_counts_for_what_was_shown() {
+    const RUN: &str = "stdin-closed";
+    for same in [true, false] {
+        let mut world = World::new();
+        world.follow();
+        world.play_to(RUN, "question");
+        world.in_sight = false;
+        world.after(1.);
+        world.after(UNSEEN);
+        world.play_out(RUN);
+        world.in_sight = true;
+        world.after(1.);
+        assert_eq!(world.started().len(), 2);
+        let card = world.card();
+        assert!(offer(&card).3.unwrap().enabled, "Join isn't lit");
+        world.press(Action::Join);
+        assert!(world.answers().is_empty(), "nothing was asked yet");
+        assert_eq!(world.started().len(), 2, "a run beside the one under way");
+
+        for line in recording(RUN).lines() {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            if line["type"] == "before" && !same {
+                line["items"][0]["count"] = 99.into();
+            }
+            let number = world.held.runs;
+            let read = line.to_string();
+            world.held.heard(number, decode_line(read.as_bytes()));
+            if line["type"] == "question" {
+                break;
+            }
+        }
+        world.follow();
+        if same {
+            assert_eq!(world.answers().len(), 1, "the press was lost");
+            continue;
+        }
+        assert!(world.answers().is_empty(), "joined with what nobody saw");
+        assert!(offer(&world.card()).3.unwrap().enabled);
+        world.press(Action::Join);
+        assert_eq!(world.answers().len(), 1);
+    }
 }
 
 /// Nothing runs while no window shows the page, except for a computer that

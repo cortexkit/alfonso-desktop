@@ -18,6 +18,7 @@ use super::figures::Figure;
 use super::rows::HealthWord;
 use crate::clock::Zone;
 use crate::model::{ago_phrase, clock_seconds, number};
+use crate::phrases::capitalized;
 use crate::status_page::supervisor_reads::{
     ModuleResources, PROCESS_LIMIT, Process, Provenance, SpawnSnapshot, Terminal, Terminals,
 };
@@ -152,10 +153,7 @@ pub fn facts(metrics: Option<&Value>) -> Vec<(String, String)> {
 
 fn fact_name(key: &str) -> String {
     let spaced = key.strip_suffix("_ms").unwrap_or(key).replace('_', " ");
-    let mut chars = spaced.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+    capitalized(&spaced)
 }
 
 fn fact_value(key: &str, value: &Value) -> Option<String> {

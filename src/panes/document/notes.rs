@@ -22,8 +22,7 @@ use alfonso_core::panes::document::{
     notes::{self as rules, KeyAction, sending},
 };
 use alfonso_core::wire::notes::Notes;
-use alfonso_core::wire::review_moves::{Unlisted, unlisted};
-use alfonso_core::wire::reviews::{Kind, MarkState, NotSent, Sent, Subject};
+use alfonso_core::wire::reviews::{Kind, MarkState, NotSent, Sent, Subject, Unread};
 use rune::{Key, KeyEvent, Mods, SelectionChange, TextEdit, Tx};
 
 use super::{Body, active, active_mut};
@@ -47,7 +46,7 @@ pub(super) struct State {
     activity: sending::Activity,
     /// Where each round on its way went and whose notes it carries, until
     /// it ends.
-    sent_to: HashMap<String, (WritePlace, Option<String>)>,
+    sent_to: HashMap<String, SentTo>,
     /// The rounds a computer answered with no such review, while the app
     /// asks where their Fonso lives now.
     unlisted: Vec<UnlistedRound>,
@@ -69,9 +68,15 @@ pub(super) struct State {
 /// known whether the review of the Fonso `agent` is there no more.
 struct UnlistedRound {
     key: String,
-    sent_to: WritePlace,
+    review: String,
     agent: String,
-    reason: String,
+    from: Option<String>,
+}
+
+struct SentTo {
+    place: WritePlace,
+    agent: Option<String>,
+    review: Option<String>,
 }
 
 pub(super) struct View {
@@ -145,7 +150,9 @@ impl Unfinished {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Closing {
     OnTop,
-    /// Those it covers as well.
+    /// Only the covered one at this index of the window's covered dialogs.
+    Under(usize),
+    /// The one on top and those it covers.
     Every,
 }
 
@@ -154,12 +161,15 @@ pub(crate) enum Closing {
 pub(crate) fn keep_replies(s: &mut App, which: impl Which, closing: Closing) {
     let window = s.windows.get(which);
     let writes = super::writes_a_reply;
-    let on_top = window.dialog.as_ref().is_some_and(writes);
-    let covered = closing == Closing::Every
-        && window
-            .covered_dialogs
-            .iter()
-            .any(|(under, _)| writes(under));
+    let on_top =
+        !matches!(closing, Closing::Under(_)) && window.dialog.as_ref().is_some_and(writes);
+    let goes = |at: usize| match closing {
+        Closing::OnTop => false,
+        Closing::Under(only) => at == only,
+        Closing::Every => true,
+    };
+    let mut under = window.covered_dialogs.iter().enumerate();
+    let covered = under.any(|(at, (under, _))| goes(at) && writes(under));
     let mut taken = Vec::new();
     let mut take = |dialog: &mut crate::dialog::Dialog| {
         let notes = super::opened_mut(dialog).and_then(|opened| opened.notes.as_mut());
@@ -171,7 +181,8 @@ pub(crate) fn keep_replies(s: &mut App, which: impl Which, closing: Closing) {
         take(dialog);
     }
     if covered {
-        for (under, _) in s.windows.get_mut(which).covered_dialogs.iter_mut() {
+        let under = s.windows.get_mut(which).covered_dialogs.iter_mut();
+        for (_, (under, _)) in under.enumerate().filter(|(at, _)| goes(*at)) {
             take(under);
         }
     }
@@ -280,6 +291,14 @@ fn shown(s: &App, which: impl Which) -> Option<(&View, &str)> {
         .then_some((view.notes.as_ref()?, source))
 }
 
+/// The review whose sent notes stand beside the document open in window
+/// `which`, once it is found: the poll reads it again while it shows, as it
+/// does a review in the reader.
+pub(crate) fn review_in_sight(s: &App, which: impl Which) -> Option<&str> {
+    let (view, _) = shown(s, which)?;
+    s.documents.notes.activity.review(&view.key)
+}
+
 fn shown_mut(s: &mut App, which: impl Which) -> Option<&mut View> {
     let view = active_mut(&mut s.windows.get_mut(which).dialog)?;
     if view.compare_from.is_some() || !matches!(view.body, Body::Markdown(_)) {
@@ -377,14 +396,12 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
     if !live.can_read_document_notes() {
         return moved;
     }
-    match s.documents.notes.activity.lookup(&key) {
-        sending::Lookup::Read(id) => live.read_document_review(&mut s.data, id.to_string(), false),
-        sending::Lookup::Find => {
-            if live.find_document_review(&s.data, key.clone(), subject, None) {
-                s.documents.notes.activity.looking(&key);
-            }
-        }
-        sending::Lookup::Wait => {}
+    let sending::Opening { read, find } = s.documents.notes.activity.opening(&key);
+    if let Some(id) = read {
+        live.read_document_review(&mut s.data, id.to_owned(), false);
+    }
+    if find && live.find_document_review(&s.data, key.clone(), subject, None) {
+        s.documents.notes.activity.looking(&key);
     }
     if let Some(view) = shown_mut(s, which) {
         view.opened = true;
@@ -803,16 +820,29 @@ fn go(s: &mut App, which: impl Which, key: String, on: Option<String>, operation
         None => {
             let place = s.data.draft_round_place(&notes, None);
             let subject = notes.subject.clone();
-            if !live.find_document_review(&s.data, key.clone(), subject, Some(place)) {
-                settle(
-                    s,
-                    which,
-                    &key,
-                    Err(sending::Failed::Unsent(sending::NO_LINK.into())),
-                );
+            let to = Some(place.clone());
+            if !live.find_document_review(&s.data, key.clone(), subject, to) {
+                let why = unreached(s, &place, false);
+                settle(s, which, &key, Err(sending::Failed::Unsent(why)));
             }
         }
     }
+}
+
+/// Why nothing could be handed over for `place`, in words for the person. A
+/// round `kept` from an earlier try may have arrived then.
+fn unreached(s: &App, place: &WritePlace, kept: bool) -> String {
+    use alfonso_core::panes::ask_dialog::approval::ANOTHER_COMPUTER;
+
+    let Some(computer) = place.computer() else {
+        return sending::NO_LINK.into();
+    };
+    let mut name = s.data.approval_computer_name(computer);
+    // The name starts the sentence. One the person gave stays as they wrote it.
+    if name == ANOTHER_COMPUTER {
+        name = alfonso_core::phrases::capitalized(&name);
+    }
+    sending::unreached(&name, kept)
 }
 
 fn dispatch(
@@ -827,6 +857,7 @@ fn dispatch(
         s.documents.notes.activity.empty(&key);
         return;
     };
+    let kept = notes.round.is_some();
     let round = if let Some(round) = &notes.round {
         Some(round.clone())
     } else {
@@ -852,7 +883,11 @@ fn dispatch(
     }
     let place = s.data.draft_round_place(&notes, review.as_deref());
     let agent = s.data.notes_agent(&notes.subject).map(str::to_owned);
-    let sent_to = (place.clone(), agent);
+    let sent_to = SentTo {
+        place: place.clone(),
+        agent,
+        review: round.review().map(str::to_owned),
+    };
     s.documents.notes.sent_to.insert(key.clone(), sent_to);
     s.documents.notes.activity.prepared(&key, review);
     save(s, which, &key, notes);
@@ -883,12 +918,14 @@ fn dispatch(
         return;
     }
     if !s.send_document_notes(key.clone(), round, &place) {
-        settle(
-            s,
-            which,
-            &key,
-            Err(sending::Failed::Unsent(sending::NO_LINK.into())),
-        );
+        // Nothing left this computer: a round built for this press alone
+        // goes with it, or its drafts would stay locked for a retry.
+        if !kept && let Some(mut notes) = s.drafts.notes(&key).cloned() {
+            notes.take_back_round();
+            save(s, which, &key, notes);
+        }
+        let why = unreached(s, &place, kept);
+        settle(s, which, &key, Err(sending::Failed::Unsent(why)));
     }
 }
 
@@ -899,28 +936,45 @@ fn dispatch(
 fn settle(s: &mut App, which: impl Which, key: &str, result: Result<Sent, sending::Failed>) {
     let sent_to = s.documents.notes.sent_to.remove(key);
     let result = match (result, sent_to) {
-        (Ok(sent), Some((place, agent))) => {
+        (Ok(sent), Some(SentTo { place, agent, .. })) => {
             s.data
                 .review_found(&sent.review, place.computer(), agent.as_deref());
             Ok(sent)
         }
-        (Err(sending::Failed::Round(NotSent::NoReview(reason))), Some((place, Some(agent)))) => {
-            Err(sending::Failed::Round(
-                if s.data.lives_elsewhere(&agent, &place) {
-                    NotSent::Moved(MOVED.into())
-                } else if s.data.look_up_home(&agent) {
-                    s.documents.notes.unlisted.push(UnlistedRound {
-                        key: key.to_owned(),
-                        sent_to: place,
-                        agent,
-                        reason,
-                    });
-                    return;
-                } else {
-                    NotSent::NoReview(reason)
-                },
-            ))
+        (Err(sending::Failed::Round(NotSent::MoveRefusal(refusal, generic))), Some(sent)) => {
+            let reason = sent.agent.as_deref().map_or(generic, |agent| {
+                if matches!(
+                    refusal,
+                    alfonso_core::wire::change_move::Refusal::Moved { .. }
+                ) {
+                    s.data.refresh_holder(agent);
+                }
+                s.data
+                    .change_move_words(agent, &refusal, sent.place.computer())
+            });
+            Err(sending::Failed::Round(NotSent::Moved(reason)))
         }
+        (
+            Err(sending::Failed::Round(NotSent::NoReview(reason))),
+            Some(SentTo {
+                place,
+                agent: Some(agent),
+                review: Some(review),
+            }),
+        ) => {
+            s.data
+                .find_missing_review(review.clone(), agent.clone(), &place, reason);
+            s.documents.notes.unlisted.push(UnlistedRound {
+                key: key.to_owned(),
+                review,
+                agent,
+                from: place.computer().map(str::to_owned),
+            });
+            return;
+        }
+        (Err(sending::Failed::Round(NotSent::NoReview(_))), _) => Err(sending::Failed::Round(
+            NotSent::Moved(alfonso_core::panes::change_move::cannot_read("review")),
+        )),
         (result, _) => result,
     };
     finish(s, which, key, result);
@@ -929,31 +983,29 @@ fn settle(s: &mut App, which: impl Which, key: &str, result: Result<Sent, sendin
 /// Ends the rounds that waited to hear where their Fonso lives, once that is
 /// known. Reports whether any did.
 fn settle_unlisted(s: &mut App, which: impl Which) -> bool {
-    let known: Vec<_> = s
-        .documents
-        .notes
-        .unlisted
-        .iter()
-        .map(|round| s.data.home_looked_up(&round.agent))
-        .collect();
-    if known.iter().all(Option::is_none) {
-        return false;
-    }
-    for (round, home) in std::mem::take(&mut s.documents.notes.unlisted)
-        .into_iter()
-        .zip(known)
-    {
-        let Some(home) = home else {
-            s.documents.notes.unlisted.push(round);
+    let mut settled = false;
+    let mut at = 0;
+    // This runs in every poll, so a round that still waits is only looked at: a
+    // write would have the documents drawn anew each time.
+    while let Some(round) = s.documents.notes.unlisted.get(at) {
+        let Some(read) = s.data.take_round_review(&round.review) else {
+            at += 1;
             continue;
         };
-        let refusal = match unlisted(round.sent_to.computer(), &home) {
-            Unlisted::Gone => NotSent::NoReview(round.reason),
-            Unlisted::Moved(_) | Unlisted::MaybeMoved => NotSent::Moved(MOVED.into()),
+        let round = s.documents.notes.unlisted.remove(at);
+        let refusal = match read {
+            Err(Unread::NoReview(reason)) => NotSent::NoReview(reason),
+            Err(why) => NotSent::Moved(why.words()),
+            Ok(()) => NotSent::Moved(s.data.change_move_words(
+                &round.agent,
+                &alfonso_core::wire::change_move::Refusal::Moved { holder: None },
+                round.from.as_deref(),
+            )),
         };
         finish(s, which, &round.key, Err(sending::Failed::Round(refusal)));
+        settled = true;
     }
-    true
+    settled
 }
 
 fn finish(s: &mut App, which: impl Which, key: &str, result: Result<Sent, sending::Failed>) {
@@ -1043,8 +1095,7 @@ pub(crate) fn held_lookup(s: &App) -> Option<WritePlace> {
 /// The computer the round of `key` on its way went to, for a test.
 #[cfg(test)]
 pub(crate) fn sent_to(s: &App, key: &str) -> Option<WritePlace> {
-    let (place, _) = s.documents.notes.sent_to.get(key)?;
-    Some(place.clone())
+    Some(s.documents.notes.sent_to.get(key)?.place.clone())
 }
 
 /// Lands every round's answer a test held back.

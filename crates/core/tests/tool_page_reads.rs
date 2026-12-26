@@ -17,24 +17,22 @@ fn sample(name: &str) -> Vec<u8> {
 }
 
 fn check_request(name: &str, read: &Read) {
-    let (op, params) = read.request();
+    let (op, params) = read.request().unwrap();
     let expected: Value = serde_json::from_slice(&sample(&format!("{name}.request"))).unwrap();
     assert_eq!(json!({"method":op.name(), "params":params}), expected);
 }
 
 #[test]
-fn a_chat_row_never_requests_its_pages_named_reads() {
+fn a_row_draws_without_its_pages_named_reads() {
     let key = ("broca".into(), "alfonso:head".into());
-    let page = transcript::page(&sample("01-page")).unwrap();
-    let message = page.messages.iter().find(|m| m.message_id == "m2").unwrap();
+    let messages = transcript::page_messages(&sample("01-page"));
+    let message = messages.iter().find(|m| m.message_id == "m2").unwrap();
     let call = message.parts.iter().find_map(Call::of).unwrap();
     assert_eq!(call.key, "ck_tests");
     let mut display = ToolDisplay::default();
-    display.shown(&key, vec![call.clone()]);
-    let first = display.due(0);
-    assert_eq!(first.len(), 1);
-    check_request("10-views", &first[0]);
-    assert!(display.landed(&first[0], Ok(sample("10-views"))).is_empty());
+    let first = Read::Views(vec![call.pin.clone()], Default::default());
+    check_request("10-views", &first);
+    assert!(display.landed(&first, Ok(sample("10-views"))).is_empty());
     let Some(PinView::View(view)) = display.pin(&call.pin) else {
         panic!("missing call view")
     };
@@ -51,29 +49,24 @@ fn a_chat_row_never_requests_its_pages_named_reads() {
     );
     let row = view.row.clone().unwrap();
     let page = view.page.clone().unwrap();
-    let due = display.due(0);
-    assert_eq!(due.len(), 3);
     for (name, digest) in [("11-template-row", row), ("12-template-page", page)] {
         let read = Read::Template(digest);
-        assert!(due.contains(&read));
         check_request(name, &read);
         let bytes = sample(name);
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(doc["result"]["template"]["reads"], json!([]));
         assert!(display.landed(&read, Ok(bytes)).is_empty());
     }
-    assert!(due.contains(&Read::Records(key.clone(), vec![call.key.clone()])));
     assert!(matches!(
         display.row(&key, &call, 0, "UTC"),
         Display::Rich { .. }
     ));
-    assert!(display.due(0).is_empty());
 }
 
 #[test]
 fn the_open_page_names_the_stored_call_and_only_its_declared_reads() {
     let chat = ("broca".into(), "alfonso:head".into());
-    let page = transcript::page(&sample("01-page")).unwrap();
+    let messages = transcript::page_messages(&sample("01-page"));
     let offered = views(&sample("10-views")).unwrap();
     for (id, checks) in [
         (
@@ -88,7 +81,7 @@ fn the_open_page_names_the_stored_call_and_only_its_declared_reads() {
         ),
         ("m4", &[("output", "09-call-running")][..]),
     ] {
-        let message = page.messages.iter().find(|m| m.message_id == id).unwrap();
+        let message = messages.iter().find(|m| m.message_id == id).unwrap();
         let call = message.parts.iter().find_map(Call::of).unwrap();
         let ViewAnswer::Kept(PinView::View(view)) = &offered.values[&call.pin] else {
             panic!("the recorded call has no page");

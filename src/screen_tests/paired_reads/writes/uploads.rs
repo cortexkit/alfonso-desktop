@@ -2,7 +2,7 @@
 
 use super::*;
 use alfonso_core::attachments::Staged;
-use alfonso_core::wire::{conn::Write, outbox, outbox::Upload, transcript::Transcripts};
+use alfonso_core::wire::{conn::Write, outbox, outbox::Upload};
 
 macro_rules! sample {
     ($name:literal) => {
@@ -22,8 +22,6 @@ async fn a_held_photo_and_notes_stay_together_until_a_person_retries_the_refused
     let workshop = Recorder::new();
     let link = || Write::new(workshop.conn(WORKSHOP), Default::default());
     let key = ("broca".into(), "s".into());
-    let mut chat = Transcripts::default();
-    chat.apply_test(&key, Update::Readable(Readable::Ready));
     let mut files = Vec::new();
     // The sample set omits the chunks and the second photo's upload.
     // Use one stand-in piece per file and the ids from the mixed send.
@@ -62,7 +60,7 @@ async fn a_held_photo_and_notes_stay_together_until_a_person_retries_the_refused
         files,
         0,
         false,
-        &chat,
+        READY,
     );
     sent.id = original["clientMessageId"].as_str().unwrap().to_owned();
     let id = sent.id.clone();
@@ -70,17 +68,17 @@ async fn a_held_photo_and_notes_stay_together_until_a_person_retries_the_refused
     pending.sent.push(sent.clone());
     let prompt = json!({"parts": original["parts"]});
     workshop.reply_when(SEND, prompt.clone(), sample!("08-send-mixed-held"));
-    pending.apply_delivery(&id, outbox::deliver(link(), sent).await);
+    pending.apply_delivery(&id, outbox::deliver(link(), sent, kept).await);
     assert_eq!(pending.get(&id).unwrap().state, SendState::Held);
     assert_eq!(writes(&workshop, SEND), std::slice::from_ref(original));
     assert!(pending.retry(&id).is_none());
 
-    let status: Value = serde_json::from_slice(sample!("09-details-unsent")).unwrap();
-    let rows = transcript::queued_notice(&bytes(&status["result"])).unwrap();
-    chat.apply_test(&key, Update::Queued(rows));
-    let [(message, entry)]: [_; 1] = pending.queue_updates(&chat).try_into().unwrap();
-    assert_eq!(message, id);
-    assert_eq!(pending.apply_queue_entry(&message, &entry, 0), None);
+    let details: Value = serde_json::from_slice(sample!("09-details-unsent")).unwrap();
+    let waiting: Vec<transcript::QueuedSend> =
+        serde_json::from_value(details["result"]["queuedSends"].clone()).unwrap();
+    let entry = waiting.iter().find(|entry| entry.client_message_id == id);
+    let entry = entry.expect("the recorded chat gives this message back");
+    assert_eq!(pending.apply_queue_entry(&id, entry, 0), None);
     assert!(!pending.get(&id).unwrap().resends());
     assert!(writes(&workshop, "upload.place").is_empty());
     assert_eq!(writes(&workshop, SEND).len(), 1);
@@ -100,7 +98,7 @@ async fn a_held_photo_and_notes_stay_together_until_a_person_retries_the_refused
     workshop.reply(SEND, sample!("12-send-paths"));
     let retry = pending.retry(&id).unwrap();
     assert_ne!(retry, id);
-    let result = outbox::deliver(link(), pending.get(&retry).unwrap()).await;
+    let result = outbox::deliver(link(), pending.get(&retry).unwrap(), kept).await;
     assert_eq!(result.state, SendState::Taken);
     assert_ne!(result.id, id);
     assert_ne!(result.id, retry);
@@ -189,8 +187,6 @@ async fn an_unflagged_upload_refused_for_the_folder_offers_only_edit_and_delete(
     let link = || Write::new(workshop.conn(WORKSHOP), Default::default());
     let upload = refuse_folder_write(&workshop);
     let key = ("broca".into(), "s".into());
-    let mut chat = Transcripts::default();
-    chat.apply_test(&key, Update::Readable(Readable::Ready));
     let sent = outbox::new_sent(
         "agent",
         &key,
@@ -198,14 +194,14 @@ async fn an_unflagged_upload_refused_for_the_folder_offers_only_edit_and_delete(
         vec![recording()],
         0,
         false,
-        &chat,
+        READY,
     )
     .to_computer(Some(WORKSHOP), Some(1))
     .with_runner(Some("broca"));
     let mut pending = outbox::Outbox::default();
     let id = sent.id.clone();
     pending.sent.push(sent.clone());
-    let delivery = outbox::deliver(link(), sent).await;
+    let delivery = outbox::deliver(link(), sent, kept).await;
     assert!(
         matches!(delivery.uploads.as_slice(), [Upload::Begun(started)] if started.id == upload["upload_id"])
     );
@@ -275,21 +271,19 @@ async fn an_unflagged_held_file_refused_at_placing_offers_only_edit_and_delete()
             permission_sample!("02-finish-not-permitted"),
         );
     let key = ("broca".into(), "s".into());
-    let mut chat = Transcripts::default();
-    chat.apply_test(&key, Update::Readable(Readable::Ready));
     let shot = Staged {
         name: "shot.png".into(),
         mime: "image/png".into(),
         bytes: vec![0; 19].into(),
     };
     // No words: the runner takes no files alone, so the file is placed.
-    let sent = outbox::new_sent("agent", &key, String::new(), vec![shot], 0, false, &chat)
+    let sent = outbox::new_sent("agent", &key, String::new(), vec![shot], 0, false, READY)
         .to_computer(Some(WORKSHOP), Some(1))
         .with_runner(Some("broca"));
     let mut pending = outbox::Outbox::default();
     let id = sent.id.clone();
     pending.sent.push(sent.clone());
-    pending.apply_delivery(&id, outbox::deliver(link(), sent).await);
+    pending.apply_delivery(&id, outbox::deliver(link(), sent, kept).await);
 
     let refused = pending.get(&id).unwrap();
     assert_eq!(

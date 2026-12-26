@@ -323,11 +323,22 @@ mod child {
         }
     }
 
+    /// Only whether the service runs matters here, so `ck` is first asked not
+    /// to look for more. One too old for that prints no report, and is asked
+    /// as it always was.
     pub(super) async fn status(out: Out) {
-        let here = match run(stack::status_args()).await {
+        let mut status = Ok(None);
+        for args in [stack::quick_status_args(), stack::status_args()] {
+            status = run(args)
+                .await
+                .map(|(_, stdout)| stack::decode_status(&stdout));
+            if !matches!(status, Ok(None)) {
+                break;
+            }
+        }
+        let here = match status {
             Err(()) => Here::NotInstalled,
-            Ok((_, stdout)) => stack::decode_status(&stdout)
-                .map_or(Here::Unknown, |status| Here::of_status(&status)),
+            Ok(status) => status.map_or(Here::Unknown, |status| Here::of_status(&status)),
         };
         alfonso_core::log_line!("stack: status read ({here:?})");
         out.change(move |data| status_answered(data, here));

@@ -333,3 +333,59 @@ fn stack_service_file_on_windows_is_in_local_app_data_or_an_old_one_in_the_profi
     assert!(windows(None, None).is_empty());
     assert!(windows(Some(""), None).is_empty());
 }
+
+/// What a setup left undone comes only from CortexKit service 0.25.37 on, and
+/// only from a `ck` that could look.
+#[test]
+fn stack_status_lists_what_a_setup_left_undone() {
+    let read = |stdout: &str| decode_status(stdout.as_bytes()).unwrap().unfinished;
+    for (name, (stdout, _)) in STATUS {
+        assert_eq!(read(stdout), None, "{name}: `ck` can't say");
+    }
+    let unfinished = fixture!("ck-stack-v1/status-unfinished.json");
+    let rows = read(unfinished).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.component.as_str(), row.name.as_str(), row.in_setup))
+            .collect::<Vec<_>>(),
+        [
+            ("operator_prompt", "Verify it's you", true),
+            ("operator_prompt", "Saved keys", true),
+        ]
+    );
+    assert_eq!(
+        rows[1].text,
+        "Your Fonsos' commands can't use your saved keys."
+    );
+
+    // An empty list says that nothing is missing. An older service's report
+    // doesn't have the member. A row the app can't read, or one that says
+    // nothing, costs only itself.
+    let running = fixture!("ck-stack-v1/status-running.json");
+    let mut older: serde_json::Value = serde_json::from_str(running).unwrap();
+    older.as_object_mut().unwrap().remove("unfinished").unwrap();
+    assert_eq!(read(&older.to_string()), None);
+    let with = |member: serde_json::Value| {
+        let mut report = older.clone();
+        report["unfinished"] = member;
+        read(&report.to_string())
+    };
+    assert_eq!(with(serde_json::json!([])), Some(Vec::new()));
+    let row = serde_json::json!({"component": "synapse", "name": "Search", "text": "No models."});
+    let mut silent = row.clone();
+    silent["text"] = " ".into();
+    let read = with(serde_json::json!([1, silent, row])).unwrap();
+    assert_eq!(read.len(), 1);
+    assert!(!read[0].in_setup, "only a row that says so is setup's");
+}
+
+/// The flag that spares `ck`'s look for unfinished things stands beside the
+/// old arguments.
+#[test]
+fn a_quick_status_spares_the_look_for_what_is_unfinished() {
+    assert_eq!(
+        quick_status_args(),
+        ["stack", "status", "--json", "--quick"]
+    );
+    assert_eq!(status_args(), ["stack", "status", "--json"]);
+}

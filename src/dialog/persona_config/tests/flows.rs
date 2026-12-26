@@ -39,10 +39,13 @@ pub(super) fn flows_window(extra: usize) -> (Runtime<App>, String) {
         }));
     });
     show(&mut rt, &id);
-    wait_for(&mut rt, "the Made of row", |rt| {
-        rect_of(rt, crate::dialog::details::MADE_OF).is_some()
+    wait_for(&mut rt, "what it is made of", |rt| {
+        crate::dialog::details::tests::made_of_shown(rt)
     });
-    press(&mut rt, crate::dialog::details::MADE_OF);
+    crate::dialog::details::tests::turn_to(
+        &mut rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
     wait_for(&mut rt, "the page's read", |rt| {
         page_open(rt)
             && opened(&rt.state, crate::state::FIRST).is_some_and(|page| page.draft.is_some())
@@ -732,6 +735,7 @@ fn a_package_named_like_a_numbered_row_keeps_keys_of_its_own() {
         let twice: Vec<_> = drawn_keys.iter().filter(|(_, n)| **n > 1).collect();
         assert!(twice.is_empty(), "drawn twice: {twice:?}");
     };
+    rt.update(|_, tx| tx.scroll_into_view_in(list_key(Tab::Flows), namesake));
     wait_for(&mut rt, "the namesake's row", |rt| {
         drawn(rt, &namesake_check).is_some()
     });

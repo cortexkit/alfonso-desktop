@@ -351,7 +351,7 @@ fn feed(keys: &mut ApprovalKeys, peer: &str, visit: &Arc<()>, notice: &Value, no
             ReceiptClock::new(WALL, now),
             Some(PresenceReplyRoute::from_transport(now)),
         ),
-        (WALL, now),
+        (WALL, now, Default::default()),
     );
 }
 
@@ -374,7 +374,7 @@ fn feed_at(f: &mut Fixture, notice: &Value, wall: i64) -> Option<ReviewIdentity>
                 ReceiptClock::new(wall, now),
                 Some(PresenceReplyRoute::from_transport(now)),
             ),
-            (wall, now),
+            (wall, now, Default::default()),
         );
         identity = keys
             .presence
@@ -423,7 +423,8 @@ fn show_in(
 /// at the clock that frame drew at.
 fn step(rt: &mut Runtime<App>, dt: f64) {
     rt.frame(dt);
-    rt.update(|s, tx| s.gate_clock = tx.clock());
+    // The time all windows share, as the window's own poll takes it.
+    rt.update(|s, tx| s.gate_clock = crate::shared_clock::now(s, tx).seconds());
     crate::windows::frame_drawn(rt);
     rt.update(|s, tx| {
         poll(s, tx);

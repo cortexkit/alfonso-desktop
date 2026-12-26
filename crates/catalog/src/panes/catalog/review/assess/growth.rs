@@ -1,20 +1,72 @@
 //! Describe the service's comparison, never infer a permission from script text.
-//! Even a change we cannot explain blocks the update.
+//! A change we cannot explain blocks the update: nobody can allow what they
+//! aren't told.
 
-use crate::wire::projects::review::FlowUpdate;
+use super::AccessLine;
+use crate::wire::projects::review::{FlowUpdate, Growth};
 use std::collections::HashSet;
 
 const UNKNOWN: &str = "This flow requests additional access that Alfonso can’t describe.";
 
-pub(super) fn describe(update: &FlowUpdate) -> String {
+/// A line for each change, and whether every one could be said.
+pub(super) fn describe(update: &FlowUpdate) -> (Vec<AccessLine>, bool) {
     let mut seen = HashSet::new();
     let mut lines = Vec::new();
+    let mut all = true;
     for row in update.access.iter().flat_map(|access| &access.growth) {
         if seen.insert((&row.kind, &row.item)) {
-            lines.push(line(&row.kind, &row.item).unwrap_or_else(|| UNKNOWN.into()));
+            let line = described(row).or_else(|| {
+                line(&row.kind, &row.item).map(|words| AccessLine { words, exact: None })
+            });
+            all &= line.is_some();
+            lines.push(line.unwrap_or_else(|| AccessLine {
+                words: UNKNOWN.into(),
+                exact: None,
+            }));
         }
     }
-    lines.join("\n")
+    (lines, all)
+}
+
+/// A new thing about an operation in the words of its own service, with the
+/// operation's exact name, as those words are its publisher's.
+fn described(row: &Growth) -> Option<AccessLine> {
+    let text = row.text.as_deref()?.trim();
+    let clean = |words: &str| {
+        !words
+            .chars()
+            .any(|c| c.is_control() || crate::code_text::is_invisible(c))
+    };
+    if !clean(text) || !clean(&row.item) {
+        return None;
+    }
+    // The lines beside it are whole sentences. A text cut short ends in "…".
+    let end = if text.ends_with(char::is_alphanumeric) {
+        "."
+    } else {
+        ""
+    };
+    let words = match row.kind.as_str() {
+        "op_added" => format!("New: {text}{end}"),
+        "op_mutate" => format!("Can now change data with this: {text}{end}"),
+        "op_model_spend" => format!("Can spend money on model calls with this: {text}{end}"),
+        "delegate_added" => format!("Can do this on behalf of another Fonso: {text}{end}"),
+        _ => return None,
+    };
+    Some(AccessLine {
+        words,
+        exact: Some(row.item.clone()),
+    })
+}
+
+/// An operation as a person can place it: whose it is, then its name.
+fn operation(item: &str) -> String {
+    item.split_once('.')
+        .and_then(|(module, name)| Some((crate::module_names::plain(module)?, name)))
+        .map_or_else(
+            || item.to_owned(),
+            |(module, name)| format!("{module}: {}", name.replace('_', " ")),
+        )
 }
 
 fn recipient(item: &str) -> &str {
@@ -33,11 +85,15 @@ fn line(kind: &str, item: &str) -> Option<String> {
         return None;
     }
     Some(match (kind, item) {
-        ("op_added", _) => format!("Can use a new operation: {item}"),
-        ("op_mutate", _) => format!("Can now change data with {item}"),
+        ("op_added", _) => format!("Can use a new operation of {}", operation(item)),
+        ("op_mutate", _) => format!("Can now change data with {}", operation(item)),
         ("op_model_spend", "model_cost_usd") => "Can spend money on model calls.".into(),
-        ("op_model_spend", _) => format!("Can spend money on model calls with {item}"),
-        ("delegate_added", _) => format!("Can use {item} on behalf of another Fonso."),
+        ("op_model_spend", _) => {
+            format!("Can spend money on model calls with {}", operation(item))
+        }
+        ("delegate_added", _) => {
+            format!("Can use {} on behalf of another Fonso.", operation(item))
+        }
         ("target_added", "board") => "Can act on additional boards.".into(),
         ("target_added", "board_read") => "Can read additional boards.".into(),
         ("target_added", "status") => "Can check the status of additional Fonsos.".into(),

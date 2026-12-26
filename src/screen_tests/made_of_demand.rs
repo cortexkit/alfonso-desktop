@@ -1,4 +1,4 @@
-//! The flow reads Made of's Flows tab asks for, shared with a Flows pane
+//! The flow reads the details' Automations page asks for, shared with a Flows pane
 //! and across windows, and kept to where the Alfonso is held. These tests
 //! run inside the flow reads' own tests, whose stand-in for the connection
 //! holds every request until a test answers it, so each count below is of

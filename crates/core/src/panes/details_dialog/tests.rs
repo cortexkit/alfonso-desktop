@@ -468,7 +468,7 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
     .unwrap_err();
     assert_eq!(
         from_project.words(),
-        "Another confirmation is still open. Answer it, then try again."
+        "Verify it\u{2019}s you is already open for something else. Answer it, then try again."
     );
     assert_eq!(
         refusal(&Failure::Refused(code.into()), false),
@@ -477,7 +477,7 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
     for (code, words, prefrontal) in [
         (
             "operator_declined",
-            "Not confirmed, so nothing was changed.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
             false,
         ),
         (
@@ -504,7 +504,7 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
         ),
         (
             "operator_approval_stale",
-            "What you confirmed has changed. Check it and try again.",
+            "Something changed in the meantime. Check it and try again.",
             false,
         ),
         (
@@ -607,31 +607,29 @@ fn open_work_counts_the_total_and_does_not_call_unknown_empty() {
 }
 
 #[test]
-fn details_subtitle_uses_each_held_fact_and_omits_each_missing_one() {
-    let (space, host, harness) = (Some("Bakehouse"), Some("mac-garden"), Some("OpenCode"));
-    assert_eq!(
-        subtitle(space, host, harness),
-        "A Fonso in the Bakehouse workspace · lives on mac-garden · OpenCode"
-    );
-    assert_eq!(
-        subtitle(None, host, harness),
-        "A Fonso · lives on mac-garden · OpenCode"
-    );
-    assert_eq!(
-        subtitle(space, None, harness),
-        "A Fonso in the Bakehouse workspace · OpenCode"
-    );
-    assert_eq!(
-        subtitle(space, host, None),
-        "A Fonso in the Bakehouse workspace · lives on mac-garden"
-    );
-    assert_eq!(subtitle(None, None, Some("")), "A Fonso");
-    // The harness arrives as Prefrontal's id for it and is shown by the name
-    // a person knows, as the rail shows it.
-    assert_eq!(
-        subtitle(None, None, Some("opencode2")),
-        "A Fonso · OpenCode 2"
-    );
+fn a_seat_names_the_project_or_the_workspace_it_is_in_where_one_is_known() {
+    let hire = |project: &str| Seat::Hire {
+        project: project.into(),
+    };
+    for (seat, workspace, words) in [
+        (
+            Seat::Alfonso,
+            Some("Bakehouse"),
+            "A Fonso in the Bakehouse workspace",
+        ),
+        (Seat::Alfonso, None, "A Fonso"),
+        (Seat::Alfonso, Some(""), "A Fonso"),
+        (hire("Atlas"), Some("Bakehouse"), "Hired into Atlas"),
+        (
+            hire(""),
+            Some("Bakehouse"),
+            "A Fonso in the Bakehouse workspace",
+        ),
+        (Seat::Cto, Some("Bakehouse"), "Workspace head of Bakehouse"),
+        (Seat::Cto, None, "A workspace head"),
+    ] {
+        assert_eq!(seat_words(&seat, workspace), words, "{seat:?}");
+    }
 }
 
 #[test]

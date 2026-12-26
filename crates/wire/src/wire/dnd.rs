@@ -2,9 +2,9 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use subc_client_rs::{CallError, SubcConsumer};
+use subc_client_rs::{CallError, CallOptions};
 
-use super::{Op, decode, log_write_refusal, request};
+use super::{Op, decode, log_write_refusal};
 use crate::{dnd::HoldKind, gate::Operation, model::HoldClaim};
 
 /// One write to the person's hold on an Alfonso. `Set` is Do not disturb and
@@ -86,6 +86,8 @@ pub enum Failure {
     UnknownHead,
     InvalidRequest,
     OperatorRequired,
+    Moving,
+    Moved,
     Unanswered,
 }
 
@@ -99,6 +101,8 @@ impl Failure {
             // doesn't take as the person: for this app, the computer didn't
             // accept it. The app never retries it with a deadline instead.
             "operator_required" | "person_route_required" => Self::OperatorRequired,
+            "agent_move_frozen" | "agent_moving" => Self::Moving,
+            "agent_move_released" | "agent_held_elsewhere" => Self::Moved,
             _ => Self::Unanswered,
         }
     }
@@ -136,39 +140,48 @@ pub fn outcome(change: Change, answer: Result<Vec<u8>, CallError>) -> Result<Don
             return Err(Failure::Unanswered);
         }
     };
-    let done =
-        match change {
-            Change::Set(_) => decode::<SetReply>(&body)
-                .ok()
-                .filter(|r| r.ok)
-                .map(|r| Done::Set {
-                    replaced_until_ms: r.replaced_until_ms,
-                }),
-            Change::Clear => decode::<ClearReply>(&body)
-                .ok()
-                .filter(|r| r.ok)
-                .map(|r| Done::Cleared { cleared: r.cleared }),
-            Change::Sleep(_) | Change::Wake => decode::<SleepReply>(&body)
-                .ok()
-                .filter(|r| r.ok)
-                .map(|r| Done::SleepChanged {
-                    held: r.held,
-                    held_by: r.held_by,
-                }),
-        };
+    let done = match change {
+        Change::Set(_) => decode::<SetReply>(&body)
+            .ok()
+            .filter(|r| r.ok)
+            .map(|r| Done::Set {
+                replaced_until_ms: r.replaced_until_ms,
+            }),
+        Change::Clear => decode::<ClearReply>(&body)
+            .ok()
+            .filter(|r| r.ok)
+            .map(|r| Done::Cleared { cleared: r.cleared }),
+        Change::Sleep(_) | Change::Wake => decode::<SleepReply>(&body)
+            .ok()
+            .filter(|r| r.ok)
+            .map(|r| Done::SleepChanged {
+                held: r.held,
+                held_by: r.held_by,
+            })
+            .or_else(|| {
+                // Clearing a claim that is not held may report only
+                // that nothing was cleared.
+                (change == Change::Wake
+                    && decode::<ClearReply>(&body).is_ok_and(|r| r.ok && !r.cleared))
+                .then_some(Done::Cleared { cleared: false })
+            }),
+    };
     done.ok_or_else(|| {
         crate::log_line!("prefrontal {}: unreadable reply", change.op().name());
         Failure::Unanswered
     })
 }
 
-pub async fn send(consumer: &SubcConsumer, agent: &str, change: Change) -> Result<Done, Failure> {
-    let (target, identity, body) = request(change.op(), &change.params(agent));
-    // One press sends one write, even when the module is busy or the reply is lost.
+pub async fn send(
+    write: &super::conn::Write,
+    agent: &str,
+    change: Change,
+    options: CallOptions,
+) -> Result<Done, Failure> {
     outcome(
         change,
-        consumer
-            .call(target, identity, body, Default::default())
+        write
+            .call_move_only(change.op(), &change.params(agent), options)
             .await,
     )
 }
@@ -176,6 +189,27 @@ pub async fn send(consumer: &SubcConsumer, agent: &str, change: Change) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::request;
+
+    #[test]
+    fn wake_that_cleared_nothing_is_done_and_move_refusals_are_not_successes() {
+        let reply = br#"{"result":{"ok":true,"cleared":false}}"#.to_vec();
+        assert_eq!(
+            outcome(Change::Wake, Ok(reply)),
+            Ok(Done::Cleared { cleared: false })
+        );
+        for (code, expected) in [
+            ("agent_move_frozen", Failure::Moving),
+            ("agent_move_released", Failure::Moved),
+        ] {
+            let refusal =
+                serde_json::from_value(json!({"code": code, "message": "Refused"})).unwrap();
+            assert_eq!(
+                outcome(Change::Wake, Err(CallError::Module(refusal))),
+                Err(expected)
+            );
+        }
+    }
     use crate::wire::residence::Residence;
 
     fn check_request(sample: &str, change: Change) -> Value {
@@ -189,7 +223,7 @@ mod tests {
         assert_eq!(
             route,
             super::super::RouteTarget::ManagementSurface {
-                module_id: super::super::prefrontal_id().into(),
+                module_id: super::super::PREFRONTAL.into(),
             }
         );
         let raw = sample.split_once(r#""request":"#).unwrap().1;

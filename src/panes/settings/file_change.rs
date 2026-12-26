@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::settings::file_change::{self as rules, Act, Group, Reason, ReviewView};
 use alfonso_core::panes::settings::{Page, module_row, module_title, words as settings_words};
+use alfonso_core::wire::settings::DraftKey;
 use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 
 use super::{fields, line};
@@ -33,6 +34,8 @@ pub(crate) const UNDO: &str = "settings-change-undo";
 pub(crate) const REVIEW_AGAIN: &str = "settings-change-review-again";
 /// The note's Review… button on a module's page.
 pub(crate) const REVIEW: &str = "settings-change-review";
+/// The note about a project's waiting settings file.
+pub(crate) const PROJECT_NOTE: &str = "settings-project-change";
 /// The line in the foot while Approve waits for the computer's check.
 pub(crate) const WAITING: &str = "settings-change-waiting";
 /// The line over a list that grew while it was open.
@@ -235,6 +238,24 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
                 .map(|notice| words(notice, 12.5, p.ink_3).key("settings-change-notice")),
         )
         .children(view.groups.iter().map(|group| group_card(s, group)))
+        .children((!view.waiting_parts.is_empty()).then(|| {
+            // Parts whose settings wait because they don't run stand below
+            // the approvable cards, outside them, so they never read as
+            // changes this review's Approve covers.
+            col()
+                .key("settings-change-waiting-parts")
+                .w_full()
+                .min_w(0.)
+                .gap(S4)
+                .children(view.waiting_parts.iter().enumerate().map(|(at, line)| {
+                    text(line.clone())
+                        .font(scale::TEXT)
+                        .color(p.ink_3)
+                        .key(format!("settings-change-waiting-part-{at}"))
+                        .min_w(0.)
+                        .wrap_anywhere()
+                }))
+        }))
         .children(view.untold.map(|why| words(why, 12., p.ink_3)))
         .children(view.failures.iter().map(|why| failure(why, p)));
     let foot = foot(s, &view);
@@ -799,54 +820,65 @@ pub(super) fn banner(s: &App, module: &str) -> Option<El> {
         |row| module_title(row, &s.data.module_names),
     );
     let banner = s.data.settings_waiting.waiting.banner(module, &name)?;
-    let p = &s.palette;
     Some(
-        row()
-            .key("settings-change-banner")
-            .role("group")
-            .label(banner.title)
-            .w_full()
-            .min_w(0.)
-            .gap(S10)
-            .padding(S12)
-            .items_start()
-            .radius(10.)
-            .fill(p.ask_wash)
-            .border(1., p.ask_rule)
-            .border_layout()
-            .child(
-                row().pt(1.).child(
-                    icon(
-                        crate::icons::module_icon(Some("triangle-alert")),
-                        15.,
-                        p.ask_ink,
-                    )
-                    .a11y_hidden(),
-                ),
-            )
-            .child(
-                col()
-                    .min_w(0.)
-                    .grow(1.)
-                    .shrink()
-                    .gap(S2)
-                    .child(
-                        line(banner.title, 13., MEDIUM, p.ink)
-                            .min_w(0.)
-                            .wrap_anywhere(),
-                    )
-                    .child(
-                        line(&banner.body, 12., REGULAR, p.ink_2)
-                            .min_w(0.)
-                            .wrap_anywhere(),
-                    ),
-            )
-            .child(fields::activate(
-                fields::button(banner.review, false, p).label(banner.review),
-                REVIEW,
-                |s: &mut App, tx| open_from(s, REVIEW.to_owned(), tx),
-            )),
+        waits(
+            "settings-change-banner",
+            banner.title,
+            &banner.body,
+            &s.palette,
+        )
+        .child(fields::activate(
+            fields::button(banner.review, false, &s.palette).label(banner.review),
+            REVIEW,
+            |s: &mut App, tx| open_from(s, REVIEW.to_owned(), tx),
+        )),
     )
+}
+
+/// The note over a module's page while the settings file of a project holds a
+/// change nobody approved. No plan is served for such a file, so it has no
+/// review to open and says what to do instead.
+pub(super) fn project_banner(s: &App, key: &DraftKey) -> Option<El> {
+    let name_of = |project: &str| super::project_name(s, project);
+    let (title, body) =
+        rules::project_note(&s.data.settings, &key.module_id, &key.level, &name_of)?;
+    Some(waits(PROJECT_NOTE, &title, body, &s.palette))
+}
+
+/// The frame of a note about a change that waits, without a button.
+fn waits(key: &'static str, title: &str, body: &str, p: &Palette) -> El {
+    row()
+        .key(key)
+        .role("group")
+        .label(title)
+        .w_full()
+        .min_w(0.)
+        .gap(S10)
+        .padding(S12)
+        .items_start()
+        .radius(10.)
+        .fill(p.ask_wash)
+        .border(1., p.ask_rule)
+        .border_layout()
+        .child(
+            row().pt(1.).child(
+                icon(
+                    crate::icons::module_icon(Some("triangle-alert")),
+                    15.,
+                    p.ask_ink,
+                )
+                .a11y_hidden(),
+            ),
+        )
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .gap(S2)
+                .child(line(title, 13., MEDIUM, p.ink).min_w(0.).wrap_anywhere())
+                .child(line(body, 12., REGULAR, p.ink_2).min_w(0.).wrap_anywhere()),
+        )
 }
 
 /// The line under a setting the waiting change touches, saying what its

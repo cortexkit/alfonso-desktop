@@ -24,6 +24,7 @@ pub mod preview;
 pub mod replaced;
 pub mod sandbox;
 pub mod sheet;
+pub mod sight;
 
 /// The lines at the top of an approval and the context under its own caption.
 pub struct Heading {
@@ -149,55 +150,21 @@ pub fn comparison_line(row: &Compared) -> ComparisonLine {
     ComparisonLine { parts, spoken }
 }
 
-/// The requester and target, then the computer when the card names one.
-pub fn allows_line(ask: &Ask) -> Option<String> {
-    ask.will.as_ref().map(|will| match &ask.machine {
-        Some(machine) => format!("{will} \u{b7} {machine}"),
-        None => will.clone(),
-    })
-}
-
 /// The requester's facts in the order they appear on the card.
 pub fn facts(ask: &Ask) -> &[(String, String)] {
     &ask.facts
 }
 
-/// The caption over what the vault's statements say the card asks for.
-pub fn vault_caption(kind: VaultKind) -> &'static str {
-    match kind {
-        VaultKind::SecretUse => "What it asks for",
-        VaultKind::Flow => "The secrets it uses",
-        VaultKind::Binding => "The binding",
-        VaultKind::Access => crate::vault_access_view::GRANTS,
-    }
-}
-
-/// The caption over the permissions named in a bot binding.
-pub const BOT_PERMISSIONS: &str = "What the bot can do";
 /// The label on a switch for one request when the card asks for several.
 pub const INCLUDE_REQUEST: &str = "Include this request";
-
-/// How the expiry of the vault's request reads under its details.
-pub fn vault_deadline(until: i64, now: i64) -> String {
-    if until <= now {
-        "Expired.".to_string()
-    } else {
-        format!("Expires in {}", crate::model::ago(until, now))
-    }
-}
 
 /// Whether the card shows individual switches rather than one whole request.
 pub fn vault_has_switches(kind: VaultKind, requests: usize) -> bool {
     kind == VaultKind::SecretUse && requests > 1
 }
 
-/// The line naming the bot the card will bind.
-pub fn bot_line(bot: &str) -> String {
-    format!("Bot: {bot}")
-}
-
 /// The options in the order shown: the regular ones first, then the folded
-/// ones. The indices stay those of the card, including for number keys.
+/// ones. The indices stay those of the card; [`place_of`] gives the numbers.
 pub fn choices(
     ask: &Ask,
     danger: bool,
@@ -207,6 +174,28 @@ pub fn choices(
         .iter()
         .enumerate()
         .filter(move |(_, option)| !hides(option, hide_decline) && option.danger == danger)
+}
+
+/// The indices of every option from the card's top to its bottom, also of
+/// those hidden or folded now: an answer keeps its number while others come
+/// and go, so a number never means another answer from one press to the next.
+fn top_to_bottom(ask: &Ask) -> impl Iterator<Item = usize> + '_ {
+    let shown = |danger| choices(ask, danger, false).map(|(index, _)| index);
+    shown(false).chain(shown(true))
+}
+
+/// Where the option at `index` stands on the card, counted from 0. Its number
+/// key is this place, so the numbers run from top to bottom wherever the card
+/// lists a folded option.
+pub fn place_of(ask: &Ask, index: usize) -> usize {
+    top_to_bottom(ask)
+        .position(|at| at == index)
+        .unwrap_or(index)
+}
+
+/// The index of the option at `place`, the other way round.
+pub fn at_place(ask: &Ask, place: usize) -> usize {
+    top_to_bottom(ask).nth(place).unwrap_or(place)
 }
 
 /// Whether a decline is hidden while the vault may already hold a grant.
@@ -593,21 +582,20 @@ pub const ON_YOUR_PHONE_ROW: &str = "On your phone";
 /// whether it can still be declined from here (`Some(true)`). A settings
 /// plan is approved with a signature, which this app makes only where
 /// `settings_here` says it can: on this computer's own list, for a plan it
-/// shows in full ([`crate::settings_card_approval`]). The vault releases a
-/// bot action only to the phone. Allowing a vault recovery passkey
-/// card means the phone making the recovery file first, so an Allow from
-/// here would record consent with no file behind it; its Decline is the
-/// ordinary choice-only answer Cingulate takes from this app. Making the file
-/// here one day would first have to compare the computer that the card's
-/// statement names with the one whose connection brought the card: the
-/// passkey's value is made from that name, so a card in another computer's
-/// name would get the value that opens that computer's file. A permission of
-/// a kind this app doesn't answer can't be declined from here either
-/// ([`Card::grant_on_phone_only`]).
+/// shows in full ([`crate::settings_card_approval`]). Allowing a vault
+/// recovery passkey card means the phone making the recovery file first, so
+/// an Allow from here would record consent with no file behind it; its
+/// Decline is the ordinary choice-only answer Cingulate takes from this app.
+/// Making the file here one day would first have to compare the computer that
+/// the card's statement names with the one whose connection brought the card:
+/// the passkey's value is made from that name, so a card in another
+/// computer's name would get the value that opens that computer's file. A
+/// permission of a kind this app doesn't answer can't be declined from here
+/// either ([`Card::grant_on_phone_only`]).
 pub fn phone_only(card: &Card, settings_here: bool) -> Option<bool> {
     match card.kind.as_str() {
         crate::settings_card_approval::KIND if settings_here => None,
-        "config_plan" | "broker_action" | crate::wire::consent::RECOVERY_PASSKEY_KIND => Some(true),
+        "config_plan" | crate::wire::consent::RECOVERY_PASSKEY_KIND => Some(true),
         _ if card.grant_on_phone_only() => Some(false),
         _ => None,
     }

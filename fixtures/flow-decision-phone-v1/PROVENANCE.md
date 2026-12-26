@@ -12,4 +12,4 @@ cards (reconcile, re-enable, lost grant) as Cingulate serves them to an app.
 The tag updates the served requester name to “Automations”. Cingulate still
 runs the original filed requests for this set, so the replies keep those
 prompts and carry no `noAnswer`. The current Automations filing samples are
-pinned separately at [v1.3](../flow-decision-phone-v1.3/PROVENANCE.md).
+pinned separately at [v1.4](../flow-decision-phone-v1.4/PROVENANCE.md).

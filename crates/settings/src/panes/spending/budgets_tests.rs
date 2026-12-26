@@ -106,6 +106,7 @@ impl<'a> Case<'a> {
             read: Some(&read),
             events: &[],
             agents: &self.agents,
+            every_agent: &self.agents,
             projects: &none,
             sign_ins: &none,
             every_sign_in: &none,
@@ -117,6 +118,7 @@ impl<'a> Case<'a> {
         let budget = BudgetInputs {
             base: self.base,
             viewer_zone: self.viewer_zone,
+            computers: &crate::computer_labels::Machines::default(),
         };
         match budgets(&inputs, &budget) {
             Page::Shown(shown) => *shown,
@@ -408,8 +410,9 @@ fn this_computer_comes_first_and_others_keep_their_names_as_sent() {
     assert_eq!(names(&budget), ["This computer", "Studio"]);
     assert_eq!(budget.computers.rows[0].id.as_deref(), Some(LOCAL));
 
-    // Two computers may share a name: each is its own row, by its id.
-    let third = "00000000000000000000000000000003";
+    // Two computers may share a name: each is its own row, by its id, which
+    // its label shows.
+    let third = "aaaaaaaa000000000000000000000003";
     let budget = Case::new(edited("in-period", |result| {
         result["computers"][1]["name"] = json!("Studio");
         let mut other = computer(third, false, json!(WRITTEN));
@@ -421,7 +424,14 @@ fn this_computer_comes_first_and_others_keep_their_names_as_sent() {
         }
     }))
     .budget();
-    assert_eq!(names(&budget), ["This computer", "Studio", "Studio"]);
+    assert_eq!(
+        names(&budget),
+        [
+            "This computer",
+            "Studio \u{b7} 00000000000000000000000000000002",
+            "Studio \u{b7} aaaaaaaa"
+        ]
+    );
     let ids: Vec<_> = budget
         .computers
         .rows
@@ -1165,6 +1175,7 @@ fn the_settings_page_is_unchanged_by_budgets() {
         read: Some(&read),
         events: &[],
         agents: &none,
+        every_agent: &none,
         projects: &none,
         sign_ins: &none,
         every_sign_in: &none,

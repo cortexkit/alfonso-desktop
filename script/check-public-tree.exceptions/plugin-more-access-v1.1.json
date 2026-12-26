@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/plugin-more-access-v1.1/overview-hidden-tool.json",
+    "category": "account-id",
+    "sha256": "cf726ed2005c1fde5023ad3c9e2236b2add59aeabe73ebb74671b668c5f95c08",
+    "reason": "The vault's name for a sign-in to a public service's own server; it names no person's account"
+  },
+  {
+    "path": "fixtures/plugin-more-access-v1.1/overview-nothing-open.json",
+    "category": "account-id",
+    "sha256": "a261489b8ed987b8a8b911ba550dd3686e21b3ac6921006a396f0f643b378c7a",
+    "reason": "The vault's name for a sign-in to a public service's own server; it names no person's account"
+  },
+  {
+    "path": "fixtures/plugin-more-access-v1.1/overview-open-request.json",
+    "category": "account-id",
+    "sha256": "414cebaa11ef64aabe768e3f53e02cdad9906b47248a647156e0d51e86a47150",
+    "reason": "The vault's name for a sign-in to a public service's own server; it names no person's account"
+  },
+  {
+    "path": "fixtures/plugin-more-access-v1.1/overview-switched-off.json",
+    "category": "account-id",
+    "sha256": "2b9129e4f7c8e07bc2241053f7a2d39e51e783283476ec70d21613fa1260481a",
+    "reason": "The vault's name for a sign-in to a public service's own server; it names no person's account"
+  }
+]

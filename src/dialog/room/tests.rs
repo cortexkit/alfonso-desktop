@@ -158,6 +158,38 @@ fn room_dialog_reads_older_pages_to_land_on_the_requested_post() {
     assert_eq!(since, [60, 10]);
 }
 
+/// A link to an old post goes on by itself after a page that failed: the
+/// window wakes for the next try, though nothing else happens in it.
+#[test]
+fn room_dialog_reads_on_after_an_older_page_failed() {
+    let mut rt = window_of((1000., 700.));
+    let mut calls = older_calls([61..=110, 11..=60].into_iter(), None);
+    let mut pages = calls.reply;
+    let mut answers = false;
+    calls.reply = Box::new(move |op| {
+        if std::mem::replace(&mut answers, true) {
+            return pages(op);
+        }
+        let refusal = json!({ "code": "store_error", "message": "no" });
+        Err(subc_client_rs::CallError::Module(
+            serde_json::from_value(refusal).unwrap(),
+        ))
+    });
+    rt.update(|s, _| s.room_older_calls = Some(calls));
+    prepare(&mut rt, LONG, 111, 130, Some(52));
+    let sent = |rt: &Runtime<App>| rt.state.room_older_calls.as_ref().unwrap().sent.len();
+    wait(&mut rt, "the page that failed", |rt| sent(rt) == 1);
+    rt.frame(0.);
+    assert_eq!(sent(&rt), 1, "the next try waits");
+    let due = rt.wake_deadline().expect("a wake for the next try");
+    assert!(due - rt.state.gate_clock <= 1., "within a second");
+    std::thread::sleep(std::time::Duration::from_millis(1010));
+    wait(&mut rt, "post 52 ringed after the next try", |rt| {
+        ring(rt, 52) && visible(rt, "room-number-52")
+    });
+    assert_eq!(sent(&rt), 3);
+}
+
 #[test]
 fn room_dialog_says_when_a_post_cannot_be_found_after_paging() {
     let mut rt = window_of((1000., 700.));

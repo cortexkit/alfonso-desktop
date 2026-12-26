@@ -360,7 +360,7 @@ fn the_protection_is_the_holders_word_about_this_alfonso_alone() {
 fn the_words_name_the_holder() {
     assert_eq!(
         confirm_here("Alba", "Studio"),
-        "Confirm on this computer. Alba’s chat and work will stop on Studio."
+        "This computer asks you to verify it\u{2019}s you. Alba’s chat and work will stop on Studio."
     );
     assert_eq!(
         stays_on("Studio"),

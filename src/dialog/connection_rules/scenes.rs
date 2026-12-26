@@ -1,9 +1,10 @@
 //! Pictures of the dialog for one connection: the first view, its setting menu
-//! open, with no rules or history, Add a rule in each of its states, one call
-//! opened, and long words everywhere a name or title goes. The rows are the
+//! open, with no rules or history, Add a rule in each of its states, also with
+//! what it says about the person's other computers, one call opened, and long words everywhere a name or title goes. The rows are the
 //! pinned `person-action-rules-v1.10` samples laid over with the scenes'
 //! connection and its actions' served titles; nothing is read or sent.
 
+use alfonso_core::panes::connection_rules::all_computers::{self, AllComputers, Block};
 use alfonso_core::panes::connection_rules::{View, Who, add_line};
 use alfonso_core::wire::connection_rules::{
     Listed, Page, Refusal, RuleEffect, decode_audit, decode_policies,
@@ -38,6 +39,21 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("connection-rules-add-who-typed", |s| add_who(s, "c")),
     ("connection-rules-add-paragraph", add_paragraph),
     ("connection-rules-add-longest", add_longest),
+    ("connection-rules-computers", |s| {
+        computers(s, Computers::Everywhere)
+    }),
+    ("connection-rules-computers-long", |s| {
+        computers(s, Computers::Long)
+    }),
+    ("connection-rules-computers-here", |s| {
+        computers(s, Computers::Here)
+    }),
+    ("connection-rules-computers-changed", |s| {
+        computers(s, Computers::Changed)
+    }),
+    ("connection-rules-computers-again", |s| {
+        computers(s, Computers::Again)
+    }),
 ];
 
 const OPS: &str = include_str!("../../../fixtures/person-action-rules-v1.10/app-ops.json");
@@ -290,6 +306,71 @@ fn add_longest(s: &mut App) {
         "export",
         "Export every report of the organisation's shared workspace to a spreadsheet file",
     );
+}
+
+/// What an "Allow" says about the person's other computers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Computers {
+    /// A press would sign it for all of them.
+    Everywhere,
+    /// The same with a sentence that takes two lines.
+    Long,
+    /// It counts here only.
+    Here,
+    /// What was signed didn't count any more, and what stands there is new.
+    Changed,
+    /// What was signed can go again.
+    Again,
+}
+
+/// Add a rule for a tool, with what Service Connections said of the person's
+/// other computers. That is switched off for people, so it's switched on here.
+fn computers(s: &mut App, scene: Computers) {
+    all_computers::offer_for_picture();
+    if scene == Computers::Long {
+        add_titled(s, "export_reports_to_spreadsheet", "Export reports");
+    } else {
+        show(s, Scene::Add(Add::Blank));
+    }
+    let clio = alfonso(s, "Clio", 0);
+    let named = |s: &App, id: &str| s.agent(id).map_or_else(String::new, |it| it.name.clone());
+    let clio_named = named(s, &clio);
+    let first = s.model.agents.first().map(|agent| agent.name.clone());
+    let sentence = match scene {
+        Computers::Long => format!(
+            "{} may always use export_reports_to_spreadsheet with Reports and dashboards of the whole \
+             organisation.",
+            first.unwrap_or_default()
+        ),
+        Computers::Changed => {
+            format!("{clio_named} may always use read_mail with Gmail and Calendar.")
+        }
+        _ => format!("{clio_named} may always use read_mail with Gmail."),
+    };
+    let line = match scene {
+        Computers::Changed => Some(all_computers::CHANGED),
+        Computers::Again => Some(all_computers::UNANSWERED),
+        _ => None,
+    };
+    let block = match scene {
+        Computers::Here => Block::HereOnly(None),
+        _ => Block::Everywhere(vec![sentence]),
+    };
+    let window = s.windows.first_id();
+    let Some(opened) = super::opened_mut(s, window) else {
+        return;
+    };
+    opened.all = AllComputers::sample(block, scene == Computers::Again);
+    if let Some(form) = opened.state.form_mut() {
+        if scene != Computers::Long {
+            form.what = "read".into();
+            form.who = Some(Who::Alfonso(clio));
+        }
+        if scene == Computers::Here {
+            form.who = Some(Who::Any);
+        }
+        form.line = line.map(all_computers::line);
+    }
 }
 
 fn add_titled(s: &mut App, action: &str, title: &str) {

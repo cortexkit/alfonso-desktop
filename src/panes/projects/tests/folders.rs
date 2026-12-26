@@ -12,7 +12,7 @@ use alfonso_core::panes::projects::folders::{
     vault::{ACCOUNTS_FAILED, CHECK_AGAIN},
 };
 use alfonso_core::wire::projects::{
-    folder_jobs::{AddRefusal, Answer, Counts, JobState, JobStatus, Lost, Started},
+    folder_jobs::{AddRefusal, Answer, Counts, JobState, JobStatus, Lost, Started, Unconfirmed},
     github::{Read, Transport},
 };
 
@@ -253,6 +253,55 @@ fn projects_a_folder_that_exists_holds_add_until_the_name_changes() {
     let added = adds(&rt);
     assert_eq!(added[1].1["name"], "notes2");
     assert_ne!(added[0].0, added[1].0, "a resolved refusal takes a new key");
+}
+
+/// "No" to the computer's question is an answer: nothing was made, and the
+/// form comes back as it was, says so, and lets another Add go.
+#[test]
+fn projects_an_add_nobody_confirmed_gives_the_form_back_as_it_was() {
+    for (why, words) in [
+        (
+            Unconfirmed::Declined,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        ),
+        (
+            Unconfirmed::CannotAsk,
+            "This computer can’t ask you to verify it’s you, so nothing was changed.",
+        ),
+        (
+            Unconfirmed::Busy,
+            "Verify it\u{2019}s you is already open for something else. Answer it, then try again.",
+        ),
+    ] {
+        let calls = Calls::default();
+        let mut rt = window((1400., 1000.), &calls, |_, _| None);
+        answer_folders(&mut rt, move |call| match call {
+            Sent::Add { computer, key, .. } => Some(Event::Added {
+                computer: computer.clone(),
+                key: key.clone(),
+                answer: Answer::Refused(AddRefusal::NotConfirmed(why)),
+            }),
+            _ => None,
+        });
+        form_with(&mut rt, EMPTY);
+        until(&mut rt, |rt| rect_of(rt, NAME).is_some());
+        type_name(&mut rt, NAME, "notes");
+        press(&mut rt, ADD);
+        until(&mut rt, |rt| top_of(rt, words).is_some());
+        assert!(top_of(&rt, NOT_HEARD).is_none(), "the computer answered");
+        assert!(rect_of(&rt, NAME).is_some());
+        let form = rt.state.panes.projects.form.as_ref().unwrap();
+        assert_eq!(form.new.draft.name().text(), "notes");
+        settle(&mut rt, 5);
+        assert_eq!(adds(&rt).len(), 1, "nothing goes again on its own");
+        // A second click soon after the first would read as a double click.
+        pass(&mut rt, 0.6);
+        press(&mut rt, ADD);
+        until(&mut rt, |rt| adds(rt).len() == 2);
+        let added = adds(&rt);
+        assert_eq!(added[1].1["name"], "notes");
+        assert_ne!(added[0].0, added[1].0, "another Add has a key of its own");
+    }
 }
 
 #[test]

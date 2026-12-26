@@ -109,17 +109,14 @@ fn codemode_page() -> Message {
         "arguments":"{\"code\":\"const observations =…", "argumentsTruncated":true,
         "input":{"code": PROGRAM_PREVIEW, "description": PROGRAM_TITLE}, "inputTruncatedFields":["/code"]
     }]}]}});
-    transcript::page(&serde_json::to_vec(&reply).unwrap())
-        .unwrap()
-        .messages
-        .remove(0)
+    transcript::page_messages(&serde_json::to_vec(&reply).unwrap()).remove(0)
 }
 
 /// The chat row of the program's call, named by the id the model gave it.
 fn codemode_row() -> String {
     format!(
         "row-{}",
-        crate::chat::call_row::id("dialog-step", "recorded-program")
+        crate::chat::served::call("dialog-step", "recorded-program")
     )
 }
 

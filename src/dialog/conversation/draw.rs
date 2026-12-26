@@ -8,7 +8,7 @@ use rune::{
 };
 use rune_kit::{ScrollBar as _, markdown::Markdown};
 
-use super::{Edge, LIST, Opened, VIEWPORT, active, step};
+use super::{Edge, LIST, Opened, VIEWPORT, WIDTH, active, step};
 use crate::chat::draw::{Tones, urgent_chip};
 use crate::dialog::{BODY_TAB, FOOT_HEIGHT, Foot, Frame, Ground, Head, Hint, frame_text};
 use crate::icons;
@@ -17,7 +17,6 @@ use crate::state::{App, InWindow};
 use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, accent, avatar, icon, pressable};
 
-const WIDTH: f32 = 720.;
 const INSET: f32 = 18.;
 const FONT: f32 = 13.;
 
@@ -254,7 +253,7 @@ fn message(s: &InWindow, opened: &Opened, index: usize, bubble_width: f32) -> El
         .woke
         .as_ref()
         .filter(|_| opened.thread.is_card_message(&message.message.id));
-    let time = line(message.time, 10., REGULAR, p.ink_4);
+    let time = line(message.time, 10., REGULAR, p.ink_3);
     let time = if message.urgent {
         row()
             .h(10. * LINE_HEIGHT)
@@ -353,7 +352,7 @@ fn day_line(s: &App, day: String) -> El {
         .gap(S10)
         .py(3.)
         .child(rule())
-        .child(line(day, 11., REGULAR, p.ink_4))
+        .child(line(day, 11., REGULAR, p.ink_3))
         .child(rule())
 }
 

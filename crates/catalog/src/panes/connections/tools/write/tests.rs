@@ -270,7 +270,7 @@ fn every_outcome_and_refusal_reads_as_the_spec_says() {
             ),
             (
                 refused("operator_confirmation_unavailable"),
-                "This computer couldn\u{2019}t confirm the change.",
+                "This computer couldn\u{2019}t ask you to verify it\u{2019}s you.",
             ),
             (refused("tool_revision_changed"), changed),
             (

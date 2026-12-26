@@ -2,28 +2,25 @@ use std::collections::HashSet;
 
 use crate::model::Model;
 use crate::panes::rail::{self, RailList};
-use crate::wire::fleet::{Fleet, IdentityUpdate};
+use crate::wire::fleet::Fleet;
 
 use super::{Node, PageChoices, Pages, WindowChoices, WindowPages};
 
-/// Applies a fleet identity update and removes missing picks only when a
-/// complete list arrives. The return value reports whether the fleet changed.
-pub fn apply_window_identity_update<'a, P: 'a, G: 'a, T: 'a>(
-    fleet: &mut Fleet,
-    update: IdentityUpdate,
-    pages: &mut Pages,
-    windows: impl IntoIterator<Item = &'a mut WindowPages<P, G, T>>,
-) -> bool {
-    let listed = matches!(&update, IdentityUpdate::Listed(_));
-    let changed = fleet.apply(update);
-    if listed && fleet.read {
-        let holds = |agent: &str| fleet.agents.contains_key(agent);
-        pages.retain_closed_picks(holds);
-        for window in windows {
-            window.retain_picks(holds);
+impl<P, G, T> WindowPages<P, G, T> {
+    /// Drops this window's picks of Alfonsos the fleet lacks, from its pages
+    /// and from Reset's undo steps, once a complete identity list has come. A
+    /// failed read removes nothing. True when a page lost a pick.
+    ///
+    /// The closed pages the windows share need [`Pages::drop_unlisted_picks`]
+    /// as well, or Reopen brings a pick back.
+    pub fn drop_unlisted_picks(&mut self, fleet: &Fleet) -> bool {
+        if !fleet.read {
+            return false;
         }
+        let before = self.choices.clone();
+        self.retain_picks(|agent| fleet.agents.contains_key(agent));
+        self.choices != before
     }
-    changed
 }
 
 /// Candidates for empty groups, each once: the Alfonso in focus, then the
@@ -47,6 +44,13 @@ pub fn group_candidates(model: &Model, focus: &str, list: &RailList) -> Vec<Stri
 }
 
 impl Pages {
+    /// [`WindowPages::drop_unlisted_picks`] for the pages that are closed.
+    pub fn drop_unlisted_picks(&mut self, fleet: &Fleet) {
+        if fleet.read {
+            self.retain_closed_picks(|agent| fleet.agents.contains_key(agent));
+        }
+    }
+
     /// Fills shared defaults using the first registered window's choices and
     /// candidates, regardless of which window is handling the event.
     pub fn fill_groups(

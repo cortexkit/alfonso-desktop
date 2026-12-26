@@ -63,6 +63,8 @@ pub enum Ending {
     NoAnswer,
     /// This computer's Fonsos and Projects doesn't prepare reviews.
     Unsupported,
+    /// The review holds something only a newer Alfonso can show.
+    AppTooOld,
     /// A module the packages need couldn't take part.
     ServiceUnavailable,
     /// Not every package could be checked, or the answer couldn't be read:
@@ -176,6 +178,7 @@ impl Ending {
             Code::ConsumerUnavailable => Self::ServiceUnavailable,
             Code::ReviewBoundToProposal => Self::Proposal,
             Code::UnknownMethod => Self::Unsupported,
+            Code::AppTooOld => Self::AppTooOld,
             Code::ReviewApplying => Self::Applying,
             Code::RequestKeyConflict => Self::Conflict,
             Code::ApprovalNotNeeded
@@ -222,6 +225,7 @@ impl Ending {
             )
             | Self::NotSaved(_) => Some(Act::ReviewAgain),
             Self::Unsupported
+            | Self::AppTooOld
             | Self::Proposal
             | Self::Applying
             | Self::Conflict
@@ -250,6 +254,7 @@ impl Ending {
         match self {
             Self::NoAnswer => words::NO_ANSWER,
             Self::Unsupported => words::UNSUPPORTED,
+            Self::AppTooOld => words::APP_TOO_OLD,
             Self::ServiceUnavailable => words::SERVICE_UNAVAILABLE,
             Self::NotChecked(_) => super::NOT_CHECKED,
             Self::TooLarge => super::TOO_LARGE,
@@ -1233,6 +1238,28 @@ impl Opened {
         true
     }
 
+    /// Allows the new access of the flow `package`, or takes that back
+    /// ([`Reviewed::toggle_access`]), under the rules of
+    /// [`Self::toggle_pick`].
+    pub fn toggle_access(
+        &mut self,
+        package: &str,
+        attempts: &Attempts,
+        keys: &mut dyn FnMut() -> String,
+    ) -> bool {
+        let Stage::Reviewing { reviewed, key, .. } = &mut self.stage else {
+            return false;
+        };
+        if !reviewed.toggle_access(package) {
+            return false;
+        }
+        if attempts.get(key).is_some() {
+            *key = keys();
+        }
+        self.revision += 1;
+        true
+    }
+
     /// Takes a comparison's answer ([`Reviewed::comparison_answered`]): the
     /// read of a replacement the service named when its refusal ended the
     /// review.
@@ -1503,6 +1530,12 @@ impl Opened {
                 self.end(ending, names);
                 None
             }
+            // The service has no record of it, and perhaps none of the
+            // review either: Review again asks afresh for the same change.
+            State::NeverArrived => {
+                self.end(self.never_arrived(), false);
+                None
+            }
             State::Conflict => {
                 self.end(Ending::Conflict, false);
                 None
@@ -1538,6 +1571,15 @@ impl Opened {
             Ending::approval_refusal(code, ApprovalStage::AfterPress, false)
         } else {
             Ending::NotSaved(code.clone())
+        }
+    }
+
+    /// How an approval ends that never reached the service.
+    fn never_arrived(&self) -> Ending {
+        if self.opening.operation == Operation::ApproveHere {
+            self.not_sent()
+        } else {
+            Ending::NotSaved(Code::Unrecognized("unknown".into()))
         }
     }
 
@@ -1650,19 +1692,14 @@ impl Opened {
         }
     }
 
-    /// Install (or Update): sends exactly the approval `drawn` drew, once,
-    /// when nothing it rested on has changed, the computer's installed
-    /// list lets its change go out, and the input gate lets the press
-    /// through (`allows`, given the operation it must authorize). Anything
-    /// else sends nothing. A list that doesn't let the change go out ends
-    /// the review: only a new one can be approved.
-    pub fn dispatch(
-        &mut self,
+    /// The operation of the approval `drawn` drew, while a press on it could
+    /// go out now; why not otherwise. It changes nothing.
+    pub fn stands(
+        &self,
         drawn: &Drawn,
         now: &Now<'_>,
-        attempts: &mut Attempts,
-        allows: impl FnOnce(&gate::Operation) -> bool,
-    ) -> Result<Sent, Held> {
+        attempts: &Attempts,
+    ) -> Result<gate::Operation, Held> {
         let shown = drawn.tuple.as_ref().ok_or(Held::NotShown)?;
         if drawn.opening != self.opening.id
             || drawn.revision != self.revision
@@ -1679,16 +1716,39 @@ impl Opened {
         }
         let reviewed = self.reviewed().ok_or(Held::Stale)?;
         if !self.installed_allows(reviewed, &now.inventory) {
-            if shown.operation.is_fleet() {
-                self.end(Ending::Unverified, true);
-            } else {
-                self.check_local_review(now);
-            }
             return Err(Held::Unverified);
         }
         if now.inventory.revision != drawn.inventory {
             return Err(Held::Stale);
         }
+        Ok(shown.operation())
+    }
+
+    /// Install (or Update): sends exactly the approval `drawn` drew, once,
+    /// when nothing it rested on has changed, the computer's installed
+    /// list lets its change go out, and the input gate lets the press
+    /// through (`allows`, given the operation it must authorize). Anything
+    /// else sends nothing. A list that doesn't let the change go out ends
+    /// the review: only a new one can be approved.
+    pub fn dispatch(
+        &mut self,
+        drawn: &Drawn,
+        now: &Now<'_>,
+        attempts: &mut Attempts,
+        allows: impl FnOnce(&gate::Operation) -> bool,
+    ) -> Result<Sent, Held> {
+        let shown = drawn.tuple.as_ref().ok_or(Held::NotShown)?;
+        if let Err(why) = self.stands(drawn, now, attempts) {
+            if why == Held::Unverified {
+                if shown.operation.is_fleet() {
+                    self.end(Ending::Unverified, true);
+                } else {
+                    self.check_local_review(now);
+                }
+            }
+            return Err(why);
+        }
+        let reviewed = self.reviewed().ok_or(Held::Stale)?;
         if !allows(&shown.operation()) {
             return Err(Held::Gate);
         }
@@ -1884,6 +1944,7 @@ impl Opened {
                     Some(State::StatusRefused(code)) => {
                         self.ended(&self.status_refused(code), &mut view)
                     }
+                    Some(State::NeverArrived) => self.ended(&self.never_arrived(), &mut view),
                     Some(State::Conflict) => self.ended(&Ending::Conflict, &mut view),
                     Some(State::NotSent) => self.ended(&self.not_sent(), &mut view),
                 }
@@ -1928,6 +1989,7 @@ impl Opened {
                 return self.ended(&self.status_refused(&refusal.code()), view);
             }
             State::StatusRefused(code) => return self.ended(&self.status_refused(code), view),
+            State::NeverArrived => return self.ended(&self.never_arrived(), view),
             State::Conflict => return self.ended(&Ending::Conflict, view),
             State::NotSent => return self.ended(&self.not_sent(), view),
         };

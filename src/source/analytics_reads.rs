@@ -49,7 +49,7 @@ impl Demand {
         let visible = panes
             .iter()
             .any(|(_, component)| *component == Component::Analytics);
-        let picker_open = crate::panes::analytics::range::open_pane(s)
+        let picker_open = crate::panes::analytics::range::open_pane(s, which)
             .is_some_and(|pane| panes.contains(&(pane, Component::Analytics)));
         let score_date = (visible && s.data.analytics.tab == Tab::Scores)
             .then(|| crate::panes::analytics::at(s));
@@ -471,14 +471,20 @@ mod quota_ticket_tests {
             Some(coverage.entries()[1].computer.as_str())
         );
         assert_ne!(first.computer, second.computer);
-        let charts = analytics::quota_plots(&held, false, &Default::default(), Zone::Utc)
-            .expect("the two computers supplied readings");
+        let charts = analytics::quota_plots(
+            &held,
+            false,
+            &Default::default(),
+            &Default::default(),
+            Zone::Utc,
+        )
+        .expect("the two computers supplied readings");
         assert_eq!(charts.plots.len(), 1);
         let lines = &charts.plots[0].lines;
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].account, "This computer · local-login");
         assert_eq!(lines[1].account, "Desktop · local-login");
-        let note = analytics::quota_computers(&held).unwrap();
+        let note = analytics::quota_computers(&held, &Default::default()).unwrap();
         assert_eq!(note.words, "Includes This computer and Desktop.");
         assert!(!note.warning);
     }
@@ -502,15 +508,22 @@ mod quota_ticket_tests {
             at(),
             ZONE,
         );
-        let line = analytics::quota_computers(&held).expect("missing computer must be named");
+        let line = analytics::quota_computers(&held, &Default::default())
+            .expect("missing computer must be named");
         assert_eq!(line.words, "Not included: Desktop is offline.");
         assert!(line.warning);
         assert!(matches!(
-            analytics::quota_plots(&held, false, &Default::default(), Zone::Utc),
+            analytics::quota_plots(
+                &held,
+                false,
+                &Default::default(),
+                &Default::default(),
+                Zone::Utc
+            ),
             Err(analytics::Notice::Empty(_))
         ));
         held.set_computers(Computers::This);
-        assert!(analytics::quota_computers(&held).is_none());
+        assert!(analytics::quota_computers(&held, &Default::default()).is_none());
     }
 
     #[test]
@@ -1151,11 +1164,13 @@ mod picker_tests {
     #[test]
     fn only_a_visible_window_showing_the_exact_picker_can_request_a_replacement() {
         use crate::screen_tests::window_draws::{in_window, two_windows};
+        use crate::screen_tests::{click, rect_of, settle};
         use crate::views::Node;
 
         let (mut rt, b) = two_windows();
         rt.update(|s, tx| {
             s.model.source = Source::Live;
+            *s.data.analytics = Analytics::this_computer();
             s.data.analytics.apply_shortcut(Shortcut::Tab(Tab::Runs));
             s.open_view_keyed("Analytics", tx);
             crate::panes::analytics::range::scene(s, "open");
@@ -1171,6 +1186,21 @@ mod picker_tests {
         };
         let first = Demand::visible(&rt.state, crate::state::FIRST);
         assert!(first.visible && !first.picker_open);
+        // The first window opened its calendar on this page, too, and that one
+        // is no picker of the second window's.
+        let none = Demand::in_sight(&rt.state);
+        assert!(none.visible && !none.picker_open);
+        let pages = rt.state.view_of(Some(b.as_str())).root.panes();
+        let (pane, _) = (pages.into_iter())
+            .find(|(_, component)| *component == Component::Analytics)
+            .expect("the page's Analytics pane");
+        rt.with_window(&b, |window| {
+            settle(window, 3);
+            let button = rect_of(window, &format!("analytics-{pane}-range"));
+            click(window, button.expect("the date button"));
+            settle(window, 2);
+        })
+        .expect("the second window is open");
         let open = Demand::in_sight(&rt.state);
         assert!(
             open.visible && open.picker_open,
@@ -1540,11 +1570,11 @@ mod report_ticket_tests {
     }
 
     #[test]
-    fn choice_round_trip_retires_reports_without_saving_or_reusing_them() {
+    fn choice_round_trip_retires_reports_without_reusing_them() {
         let at = noon();
         let clock = Instant::now();
         let mut held = report_state(Computers::This);
-        let saved = serde_json::to_value(held.choices()).unwrap();
+        let mut kept = held.choices();
         assert_eq!(held.computers(), Computers::This);
         let starting_visit = held.scope_visit();
         Shown::apply(&mut held, |held| held.set_computers(Computers::All));
@@ -1563,7 +1593,8 @@ mod report_ticket_tests {
             "the cleared view must be published"
         );
         assert_eq!(held.scope_visit(), starting_visit + 3);
-        assert_eq!(serde_json::to_value(held.choices()).unwrap(), saved);
+        kept.computers = Computers::All;
+        assert_eq!(held.choices(), kept, "only the choice itself is kept");
         let stamp = Shown::version(&held);
         take_report(&mut held, &old, Ok(served(Computers::All)), EPOCH, at, ZONE);
         assert_eq!(Shown::version(&held), stamp);
@@ -1580,7 +1611,23 @@ mod report_ticket_tests {
             at,
             ZONE,
         );
-        assert!(matches!(held.reports.get(&old.key), Some(Err(_))));
+        // The others can't be listed, so this computer is asked in their place.
+        assert!(held.reports.get(&old.key).is_none());
+        let next = plan(&mut held, at, clock + analytics::REREAD, EPOCH);
+        let alone = chart(&next);
+        assert_eq!(
+            alone.request,
+            old.request.clone().computers(Computers::This)
+        );
+        take_report(
+            &mut held,
+            alone,
+            Ok(served(Computers::This)),
+            EPOCH,
+            at,
+            ZONE,
+        );
+        assert!(matches!(held.reports.get(&old.key), Some(Ok(_))));
         assert!(held.reports.coverage(&old.key).is_none());
     }
 

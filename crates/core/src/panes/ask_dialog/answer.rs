@@ -505,6 +505,24 @@ pub fn retry_label(field: &str) -> String {
 pub const NO_LINK_KEPT: &str = "The send could not reach CortexKit. Your draft is kept.";
 pub const NO_LINK: &str = crate::wire::reconnect::THERE_IS_NO_LINK;
 
+const NOT_SENT: &str = "Your answer wasn\u{2019}t sent.";
+
+/// What a question says when it is opened again after its answer wasn't
+/// taken: the person closed it while the answer was on its way, and hears
+/// of it only now.
+pub fn not_sent(reason: &str) -> String {
+    format!("{NOT_SENT} {reason}")
+}
+
+/// The reason in `failure`, what a dialog says after a send that wasn't
+/// taken, without the sentence [`not_sent`] puts before it. The reason
+/// decides whether the words are drawn as a warning or as an error.
+pub fn reason(failure: &str) -> &str {
+    failure
+        .strip_prefix(NOT_SENT)
+        .map_or(failure, str::trim_start)
+}
+
 /// The answer a kept send carries, an option's label or the person's own
 /// words. The press on its card sends exactly it again, whatever was typed
 /// since.

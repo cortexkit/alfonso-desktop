@@ -19,7 +19,9 @@
 //! written only when a computer is listed or dropped, a consumer is taken
 //! or let go, a status changes, or rows may have changed.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use alfonso_core::panes::quick_sessions::{
@@ -28,9 +30,8 @@ use alfonso_core::panes::quick_sessions::{
 use alfonso_core::wire::bindings::{Computer, LinkAnswer};
 use alfonso_core::wire::conn::Conn;
 use alfonso_core::wire::places::PairedComputer;
-use alfonso_core::wire::quick_chat::QuickChatKey;
+use alfonso_core::wire::quick_sessions::Activity;
 use alfonso_core::wire::quick_sessions::driver::{Binding, Driver, Event, Sink};
-use alfonso_core::wire::transcript::Transcript;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -39,6 +40,7 @@ use crate::shown::{Change, Shown, ShownBy};
 use crate::state::window::WindowState;
 use crate::state::{App, Which};
 
+pub(crate) mod activity;
 mod adapter;
 pub(crate) mod area;
 mod cache;
@@ -46,6 +48,7 @@ pub(crate) mod chats;
 pub(crate) mod deletes;
 pub(crate) mod forms;
 pub(crate) mod look;
+pub(crate) mod models;
 mod proof;
 pub(crate) mod readers;
 pub(crate) mod readiness;
@@ -82,6 +85,8 @@ pub(crate) struct Host {
     /// The deletes asked for, and what each window has yet to do of those
     /// that ended.
     pub(crate) deletes: deletes::Deletes,
+    /// The answers to changes of sessions' models.
+    models: models::Models,
     /// The last number given to a visit to a session, and those given to the
     /// panes visits are drawn in. None is given twice.
     last_visit: u64,
@@ -103,7 +108,8 @@ pub(crate) struct Host {
     /// Computers an account change took out of scope since the last pass.
     dropped: BTreeSet<OwnerKey>,
     /// Computers a test asks the persona choices of, beside those a first
-    /// message's form in sight is on. The rail alone never reads them.
+    /// message's form in sight and a session in sight is on. The rail alone
+    /// never reads them.
     personas: BTreeSet<OwnerKey>,
     /// The computers whose persona choices are read again once.
     refresh: BTreeSet<OwnerKey>,
@@ -156,6 +162,7 @@ impl Default for Host {
             chats: chats::Chats::default(),
             readers: readers::Readers::default(),
             deletes: deletes::Deletes::default(),
+            models: models::Models::default(),
             last_visit: 0,
             pane_numbers: area::visit::Numbers::default(),
             holds: BTreeMap::new(),
@@ -197,12 +204,15 @@ impl Drop for Host {
 }
 
 impl Host {
-    /// The computers whose persona choices are wanted now.
-    fn personas_wanted(&self) -> BTreeSet<OwnerKey> {
+    /// The computers whose persona choices are wanted now. `sessions` are
+    /// those whose session some window shows: the same answer says whether
+    /// the computer changes a session's model.
+    fn personas_wanted(&self, sessions: BTreeSet<OwnerKey>) -> BTreeSet<OwnerKey> {
         self.personas
             .iter()
             .chain(self.forms.personas())
             .cloned()
+            .chain(sessions)
             .collect()
     }
 
@@ -211,11 +221,9 @@ impl Host {
         self.bindings.iter().find(|binding| &binding.owner == owner)
     }
 
-    /// `chat`'s transcript, for a pane to draw: the pane is drawn again when
-    /// it changes.
-    pub(crate) fn transcript(&self, chat: &QuickChatKey) -> Option<&Transcript> {
-        self.readers.follow_transcript(chat);
-        self.chats.transcripts.of(chat)
+    /// The title the session of row `row` has, while the list holds that row.
+    pub(crate) fn title(&self, row: &RowKey) -> Option<String> {
+        self.engine.row(row)?.title.clone()
     }
 
     fn now(&self) -> Instant {
@@ -278,6 +286,8 @@ pub(crate) struct Line {
     /// rail leaves unnamed.
     pub(crate) here: bool,
     pub(crate) created_at_ms: u64,
+    pub(crate) activity: Option<Activity>,
+    pub(crate) last_activity_at_ms: Option<u64>,
 }
 
 /// A window's hold on one listed computer's sessions.
@@ -307,6 +317,11 @@ pub(crate) struct WindowChoice {
     /// window as the window opens (`WindowState::new`), and a test may set
     /// it in one window ([`WindowChoice::offered`]).
     pub(crate) offered: bool,
+    /// The places the sessions keep while the person is in the list.
+    pub(crate) activity_hold: activity::Hold,
+    /// What the viewport last reported, so a reorder at its start doesn't
+    /// scroll past the newly first session just to keep the previous one.
+    pub(crate) activity_scrolled: Rc<Cell<bool>>,
     /// The quick-session area standing in place of the window's page, if
     /// one is open ([`area`]).
     pub(crate) area: Option<area::Area>,
@@ -398,6 +413,7 @@ pub(crate) fn window_closed(s: &mut App, number: u64) {
             Change::Keys(vec![number])
         });
     }
+    let sessions = proof::in_sight(s, Some(number));
     let host = &mut s.data.quick_sessions;
     for held in closed
         .into_iter()
@@ -406,7 +422,7 @@ pub(crate) fn window_closed(s: &mut App, number: u64) {
         host.engine.release(held.consumer);
     }
     let now = host.now();
-    let personas = host.personas_wanted();
+    let personas = host.personas_wanted(sessions);
     if let Some(driver) = &mut host.driver {
         driver.reconcile(
             &mut host.engine,
@@ -449,10 +465,21 @@ pub(crate) fn select(s: &mut App, which: impl Which, key: &RowKey) -> bool {
     true
 }
 
-/// The rows `consumers` hold, newest first. No first message or activity
-/// is known for any session yet, so the engine orders them by when they
-/// started. `owners` knows which computer is this one, also while its
-/// directory can't be read.
+impl Host {
+    /// Whether the sessions of `owner`, a computer's id, are on this one.
+    pub(crate) fn is_here(&self, owner: &str) -> bool {
+        self.owners.on(&OwnerKey::new(owner)) == Some(adapter::On::Here)
+    }
+
+    /// Whether this computer's own id has been read since the app started.
+    pub(crate) fn knows_here(&self) -> bool {
+        self.owners.identified()
+    }
+}
+
+/// The rows `consumers` hold, newest first. The engine's order by start stays
+/// here, because the list makes its folder headings from it. `owners` knows
+/// which computer is this one, also while its directory can't be read.
 fn project(engine: &Sessions, consumers: &[ConsumerId], owners: &Owners) -> Vec<Line> {
     engine
         .rail(consumers, |_| None, |_| None)
@@ -472,6 +499,8 @@ fn project(engine: &Sessions, consumers: &[ConsumerId], owners: &Owners) -> Vec<
             computer: shown.row.computer.name.clone(),
             here: matches!(owners.on(&shown.key.owner), Some(On::Here)),
             created_at_ms: shown.row.created_at_ms,
+            activity: shown.row.activity,
+            last_activity_at_ms: shown.row.last_activity_at_ms,
             key: shown.key,
         })
         .collect()
@@ -560,18 +589,34 @@ fn witness(data: &mut Data) {
 /// chat's Stop held there moves on. Returns whether what a window shows may
 /// have changed.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
-    let shared = pass(s) | area::refocus(s, tx);
+    let shared = pass(s, tx) | area::refocus(s, tx);
     let followed = forms::send::follow(s, tx) | saves::follow(s, tx) | deletes::follow(s, tx);
     let held = chats::poll_window(s, tx);
     let reached = crate::rail::by_command::follow(s, tx);
     let answered =
         crate::rail::quick_form::follow_computers(s) | crate::rail::quick_folder::poll(s, tx);
     // What each window draws of its session, from everything above.
-    look::refresh(s) | held | followed | shared | reached | answered
+    let looks = look::refresh(s);
+    looks | leaves_check_again(s, tx) | held | followed | shared | reached | answered
+}
+
+/// Once the session's computer can be reached again, the line with Check again
+/// goes. Its keyboard would go on to the message box behind it, where the person's
+/// next Return would send what stands there. It goes to the chat's rows instead.
+fn leaves_check_again(s: &mut App, tx: &mut rune::Tx) -> bool {
+    use crate::chat::quick::CHECK_AGAIN;
+    let window = s.windows.id_of(tx.window_key());
+    let look = Shown::peek(&s.windows.get(window).quick_look).as_ref();
+    let goes = look.is_some_and(|look| !look.away) && tx.focus_within(CHECK_AGAIN);
+    let Some(visit) = area::visit(s, window).filter(|_| goes) else {
+        return false;
+    };
+    crate::ui::focus(tx, crate::holder::pane_key(visit.chat_pane()));
+    true
 }
 
 /// The pass every window's frame runs, once per poll.
-fn pass(s: &mut App) -> bool {
+fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(test)]
     if let Some(change) = s.data.quick_sessions.before_pass.take() {
         change(&mut s.data.links);
@@ -658,6 +703,7 @@ fn pass(s: &mut App) -> bool {
         })
         .collect();
     let watched = proof::watched(s);
+    let in_sight = proof::in_sight(s, None);
     let cached = cache::watched(s);
     let shown_owners: BTreeSet<OwnerKey> = proof::owners(s, None)
         .into_iter()
@@ -734,7 +780,7 @@ fn pass(s: &mut App) -> bool {
     host.let_go(&shown_owners);
 
     let mut changed = false;
-    let personas = host.personas_wanted();
+    let personas = host.personas_wanted(in_sight);
     if let Some(driver) = &mut host.driver {
         let reconciled = driver.reconcile(
             &mut host.engine,
@@ -771,6 +817,8 @@ fn pass(s: &mut App) -> bool {
     let (settled, refused) = host.answer_deletes();
     changed |= settled;
     changed |= host.answer_opens();
+    let models_answered = host.answer_models();
+    changed |= models_answered;
     host.proofs.look(&host.engine);
     host.lists.look(&host.engine, &host.holds);
     let withdrawn = host.proofs.take_withdrawn();
@@ -791,7 +839,11 @@ fn pass(s: &mut App) -> bool {
                 .note_rows(owner, host.engine.projection(held.consumer));
         }
     }
-    host.chats.retire_rows(&retired, host.interactions.cache());
+    let retired_chats = host.chats.retire_rows(&retired);
+    for chat in &retired_chats {
+        data.drop_deleted_chat(&chat.listed());
+    }
+    let host = &mut data.quick_sessions;
 
     // Rows are listed again only when the driver changed some or a window's
     // computers changed, never on a steady poll. Windows holding the same
@@ -841,6 +893,24 @@ fn pass(s: &mut App) -> bool {
     }
     if !touched.is_empty() {
         shown = true;
+        let previous = ShownBy::peek(&data.quick_session_rails);
+        for (number, window) in s.windows.numbered_mut() {
+            if touched.contains(&number) {
+                if let Some(rail) = rails.get(&number) {
+                    if previous
+                        .get(&number)
+                        .is_some_and(|old| !Arc::ptr_eq(&old.rows, &rail.rows))
+                    {
+                        // Rune preserves its keyed scroll anchor for a reorder
+                        // that lands immediately, not one that slides its rows.
+                        tx.instant();
+                    }
+                    activity::refresh(&mut window.quick_sessions, &rail.rows);
+                } else {
+                    activity::clear(&mut window.quick_sessions);
+                }
+            }
+        }
         ShownBy::apply(&mut data.quick_session_rails, |held| {
             *held = rails;
             Change::Keys(touched.into_iter().collect())
@@ -873,21 +943,20 @@ fn pass(s: &mut App) -> bool {
     changed |= deletes::sync(s);
     // Before the forms, whose Send rests on the personas as they stand now.
     changed |= saves::poll(s);
-    changed |= forms::poll(s);
+    changed |= forms::poll(s, tx);
     shown |= cache::settle(s);
     changed |= chats::poll(s);
     // The next step of each message whose last one was answered, then what
     // each window shows of the chats it shows.
     changed |= chats::send::advance(s);
-    let (filled, drawn_at) = chats::fill::fill(s);
-    if filled {
-        s.sync_quick_panes();
-        changed = true;
-    }
     changed |= readers::poll(s);
-    chats::read_older(s);
     shown |= note_readiness(s);
-    wake_when_due(s, now, drawn_at.map(Instant::from_std));
+    wake_when_due(s, now);
+    if models_answered {
+        // A row that is to be read once more is asked for at the start of
+        // the pass, which is over for this poll.
+        s.wake_for_poll();
+    }
     if outcome.recheck {
         #[cfg(test)]
         {
@@ -929,15 +998,13 @@ fn note_readiness(s: &mut App) -> bool {
 
 /// Keeps one wake set for the driver's next due time, replacing the last
 /// one when the time moves, so a wake for a subscription since replaced
-/// never fires for another. A chat that waits to be
-/// drawn whole is due at `drawn_at`.
-fn wake_when_due(s: &mut App, now: Instant, drawn_at: Option<Instant>) {
+/// never fires for another.
+fn wake_when_due(s: &mut App, now: Instant) {
     let Some(live) = s.live.as_ref() else {
         return;
     };
     let host = &mut s.data.quick_sessions;
-    let next = host.driver.as_ref().and_then(Driver::next_due);
-    let due = [next, drawn_at].into_iter().flatten().min();
+    let due = host.driver.as_ref().and_then(Driver::next_due);
     if host.wake.as_ref().map(|(at, _)| *at) == due {
         return;
     }

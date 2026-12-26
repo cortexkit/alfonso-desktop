@@ -10,6 +10,10 @@ pub const UNRECOGNISED_TEXT: &str = "The app shows what the vault holds. Signing
 pub const UNRECOGNISED_COMMAND: &str = "ck auth login";
 
 pub const SIGNING_IN: &str = "Signing in…";
+/// The line beside a control that would start a sign-in or a new key while
+/// another is open: the vault takes one at a time.
+pub const ANOTHER_OPEN: &str =
+    "Another sign-in is open. Finish or cancel it in Sign-ins & keys first.";
 pub const FAILURE_TITLE: &str = "The sign-in wasn’t finished";
 pub const UNKNOWN_ENDING: &str = "The sign-in didn’t finish. Nothing was changed.";
 pub const SIGN_IN_AGAIN: &str = "Sign in again";

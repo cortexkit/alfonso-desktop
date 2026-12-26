@@ -9,7 +9,7 @@ macro_rules! recordings {
                 $name,
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../../fixtures/ck-hub-join-stream-v1-pretag/",
+                    "/../../fixtures/ck-hub-join-stream-v1/",
                     $name,
                     ".jsonl"
                 )),

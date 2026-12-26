@@ -11,7 +11,7 @@ fn reviewed(reply: &Value, scope: RemovalScope) -> Option<Review> {
 
 fn reviewed_by(reply: &Value, holder: &str, scope: RemovalScope) -> Option<Review> {
     let held = recorded::held(reply);
-    let names = Machines::of(held.inventory.as_ref().unwrap());
+    let names = Machines::of(held.inventory.as_ref().unwrap(), &Default::default());
     review(
         &held,
         &Removals::default(),
@@ -28,7 +28,14 @@ fn choices(review: &Review) -> Vec<(RemovalScope, &str, &str, bool)> {
     review
         .choices
         .iter()
-        .map(|c| (c.scope, c.title, c.description.as_str(), c.selected))
+        .map(|c| {
+            (
+                c.scope,
+                c.title.as_str(),
+                c.description.as_str(),
+                c.selected,
+            )
+        })
         .collect()
 }
 
@@ -107,13 +114,13 @@ fn the_review_names_the_holder_the_permission_its_scope_and_each_computer() {
             "Scope: Hire helpers without asking again",
         ]
     );
-    let here_line = format!("My Computer \u{b7} {a}. Juniper keeps this permission.");
-    let all_line = format!("My Computer \u{b7} {a} and Juniper \u{b7} {b}.");
+    let here_line = "My Computer. Juniper keeps this permission.";
+    let all_line = "My Computer and Juniper.";
     assert_eq!(
         choices(&everywhere),
         [
-            (HERE, "On this computer", here_line.as_str(), false),
-            (ALL, "On all computers", all_line.as_str(), true),
+            (HERE, "On this computer", here_line, false),
+            (ALL, "On all computers", all_line, true),
         ]
     );
     assert_eq!(
@@ -122,7 +129,7 @@ fn the_review_names_the_holder_the_permission_its_scope_and_each_computer() {
             "An offline computer may still have access until it reconnects. The removal never expires."
         )
     );
-    assert_eq!(everywhere.footer, "Confirm on this computer");
+    assert_eq!(everywhere.footer, "Verify it\u{2019}s you");
     assert_eq!(everywhere.cancel, "Cancel");
     assert_eq!(
         everywhere.confirm.as_deref(),
@@ -248,27 +255,21 @@ fn a_computer_whose_name_cant_stand_alone_is_named_by_its_label_once() {
 
 #[test]
 fn this_computer_alone_names_only_the_computers_that_keep_it_applied() {
-    let a = machine("a");
     for name in ["removed", "superseded", "refused", "status-unavailable"] {
         let here = reviewed(&recorded::reply(name), HERE).unwrap();
-        assert_eq!(
-            here.choices[0].description,
-            format!("My Computer \u{b7} {a}."),
-            "{name}"
-        );
+        assert_eq!(here.choices[0].description, "My Computer.", "{name}");
     }
 }
 
 #[test]
 fn after_a_local_removal_only_every_computer_remains() {
-    let b = machine("b");
     let kept = recorded::reply("kept-local-removal");
     assert_eq!(reviewed(&kept, HERE), None);
     let everywhere = reviewed(&kept, ALL).unwrap();
-    let line = format!("Juniper \u{b7} {b}. Access was already removed on My Computer.");
+    let line = "Juniper. Access was already removed on My Computer.";
     assert_eq!(
         choices(&everywhere),
-        [(ALL, "On all computers", line.as_str(), true)]
+        [(ALL, "On all computers", line, true)]
     );
 }
 
@@ -304,11 +305,7 @@ fn sixty_four_computers_are_each_named_in_the_review() {
             .description
             .ends_with("Computer 63 keeps this permission. Computer 64 keeps this permission.")
     );
-    assert!(
-        here.choices[1]
-            .description
-            .ends_with(" and Computer 64 \u{b7} c0ffee00c0ffee00c0ff00000000004.")
-    );
+    assert!(here.choices[1].description.ends_with(" and Computer 64."));
     assert_eq!(here.choices[1].description.matches(" and ").count(), 63);
     assert_eq!(reviewed(&many, ALL).unwrap().frozen.len(), 64);
 }

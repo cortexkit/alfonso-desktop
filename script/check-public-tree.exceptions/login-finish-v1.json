@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/login-finish-v1/cases.json",
+    "category": "account-id",
+    "sha256": "79e207b7d241d01a300622a9d0d87fd499be64cfd1ae87e953989114aac81cd7",
+    "reason": "An account id the producer invented: 01K followed by zeros"
+  }
+]

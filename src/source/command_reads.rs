@@ -6,7 +6,7 @@ use alfonso_core::panes::command_sheet as rules;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::commands::{self, AppPreviewRequest, AppRunRequest, Commands, Failure};
 use alfonso_core::wire::conn::Write;
-use alfonso_core::wire::transcript::{Key, NotReadable};
+use alfonso_core::wire::transcript::{Key, NotReadable, Readable};
 
 use super::reach::Reached;
 use super::{Data, Live};
@@ -52,7 +52,7 @@ pub(crate) fn poll(
         }
     };
     for chat in chats {
-        let Some(host) = s.data.transcript_readable(chat) else {
+        let Some(host) = readable(&s.data, chat) else {
             continue;
         };
         if s.data
@@ -88,7 +88,7 @@ pub(crate) fn poll(
                 Box::new(move |data| {
                     if let Some(refusal) = refusal {
                         data.refuse_chat_read(&chat, refusal);
-                    } else if !data.transcripts.is_not_readable(&chat) {
+                    } else if !data.chat_refused(&chat) {
                         data.commands
                             .all
                             .apply_subject(&read, answer, Instant::now());
@@ -270,13 +270,15 @@ fn apply_recorded(data: &mut Data) -> bool {
     changed
 }
 
+/// Whether the runner of a chat takes commands, as far as that is known. None
+/// for a chat nothing is read of.
+fn readable(data: &Data, chat: &Key) -> Option<Readable> {
+    data.chat_readable(chat)
+}
+
 pub(crate) fn known<'a>(
     s: &'a App,
     chat: &Key,
 ) -> Option<(commands::Subject, &'a [commands::ListedCommand])> {
-    rules::chat_commands(
-        &s.data.commands.all,
-        chat,
-        s.data.transcript_readable(chat)?,
-    )
+    rules::chat_commands(&s.data.commands.all, chat, readable(&s.data, chat)?)
 }

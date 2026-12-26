@@ -9,7 +9,7 @@
 use std::{collections::BTreeSet, fmt};
 
 use crate::{
-    computer_labels,
+    computer_labels::Names,
     panes::projects::placement::this_computer_label,
     wire::projects::{computers::is_machine_id, removal::Plan},
 };
@@ -43,8 +43,7 @@ pub struct Roster {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Computer {
     pub id: String,
-    /// The name, told apart from an equal name by the start of the machine
-    /// id, as the Projects page labels computers. The serving computer's
+    /// What it is called, as the Projects page labels computers. The serving computer's
     /// label says it is this computer.
     pub label: String,
     pub this_computer: bool,
@@ -89,29 +88,23 @@ impl Roster {
         if !complete {
             return Err(Invalid::Membership);
         }
-        let mut serving = None;
-        let mut others = Vec::with_capacity(self.members.len() - 1);
-        for member in &self.members {
-            let name = member
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| readable(name))
-                .ok_or(Invalid::Names)?;
-            if member.id == link.computer {
-                serving = Some(name);
-            } else {
-                others.push((member.id.as_str(), Some(name)));
-            }
-        }
-        let serving = serving.ok_or(Invalid::Membership)?;
-        let labels =
-            computer_labels::peers(Some(&link.computer), Some(serving), others.into_iter());
+        let named = self.members.iter().map(|member| {
+            let name = member.name.as_deref().map(str::trim);
+            Some((
+                member.id.as_str(),
+                Some(name.filter(|name| readable(name))?),
+            ))
+        });
+        let named = named.collect::<Option<Vec<_>>>().ok_or(Invalid::Names)?;
+        // The names are what every page calls the computers. Two alike are
+        // of computers that only this project knows.
+        let mut labels = Names::default().list(named);
+        let serving = labels.remove(&link.computer).ok_or(Invalid::Membership)?;
         let mut rest: Vec<_> = labels
             .into_iter()
-            .map(|(id, label)| Computer {
+            .map(|(id, called)| Computer {
                 id,
-                label,
+                label: called.into_label(),
                 this_computer: false,
             })
             .collect();
@@ -119,7 +112,7 @@ impl Roster {
         rest.sort_by_cached_key(|c| (c.label.to_lowercase(), c.label.clone(), c.id.clone()));
         let mut computers = vec![Computer {
             id: link.computer.clone(),
-            label: this_computer_label(Some(serving)),
+            label: this_computer_label(Some(serving.label())),
             this_computer: true,
         }];
         computers.extend(rest);

@@ -60,15 +60,29 @@ pub fn group_list<'a>(
     query: Option<&str>,
     at: NameClock,
 ) -> Result<List, Notice<'a>> {
+    group_list_over(held, &Sources::here(held), agent, model, modules, query, at)
+}
+
+/// [`group_list`] from the computer that holds the Alfonso. `place` is this
+/// computer's store, which holds the state filter and the pick.
+pub fn group_list_over<'a>(
+    place: &Flows,
+    sources: &Sources<'a>,
+    agent: &str,
+    model: &Model,
+    modules: &ModuleNames,
+    query: Option<&str>,
+    at: NameClock,
+) -> Result<List, Notice<'a>> {
     let scope = group_scope(agent);
-    let (query, filter) = group_narrowing(held, query);
+    let (query, filter) = group_narrowing(place, query);
     let listed = Listed {
         scope: &scope,
         group: Some(agent),
         query,
         filter,
     };
-    list_of(held, listed, model, modules, at)
+    list_of(place, sources, listed, model, modules, at)
 }
 
 /// What a Flows pane in the group of the Alfonso called `name` says when

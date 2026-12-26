@@ -23,7 +23,7 @@ pub mod upgrade;
 
 pub const SCHEMA: &str = "ck.setup.event/v1";
 
-pub use members::{Now, Point};
+pub use members::{Now, Point, Protection};
 pub use open_app::InstalledApp;
 pub use upgrade::{Ended, Finish, NoChange, Phase};
 
@@ -34,6 +34,7 @@ words!(Mode {
     Install = "install",
     Remove = "remove",
     Upgrade = "upgrade",
+    OperatorPrompt = "operator_prompt",
 });
 
 words!(Action {
@@ -167,6 +168,13 @@ pub struct PartUpdate {
     /// Sent with `working` and `model_download`; null when unknown.
     pub done_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
+    /// Why a part ended `limited`, when `ck` gives a short code such as
+    /// `needs_administrator` (this account is no administrator).
+    pub reason: Option<String>,
+    /// A shell command an administrator can run on this computer to finish
+    /// the part, sent with `reason` `needs_administrator`. Only shown and
+    /// copied by the app, never run by it.
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -175,6 +183,10 @@ pub struct Question {
     pub kind: QuestionKind,
     pub title: String,
     pub body: Vec<String>,
+    /// Which entries of `body` are headings of what follows them, by their
+    /// places. None from a `ck` that doesn't mark them.
+    #[serde(default, deserialize_with = "members::places")]
+    pub headings: Option<Vec<usize>>,
     #[serde(deserialize_with = "objects")]
     pub choices: Vec<Choice>,
     /// The recommended choice's index, or the starting cursor's index for
@@ -264,6 +276,10 @@ pub struct Summary {
     pub settings_path: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub log_path: Option<String>,
+    /// Whether settings protection is on, after a run that ended well. None
+    /// from a `ck` that doesn't say.
+    #[serde(default, deserialize_with = "members::protection")]
+    pub settings_protection: Option<Protection>,
 }
 
 /// The error codes the contract names. Any other code is read by its
@@ -405,5 +421,7 @@ fn part(mut fields: Fields) -> serde_json::Result<PartUpdate> {
         text,
         done_bytes,
         total_bytes,
+        reason: fields.optional("reason")?,
+        command: fields.optional("command")?,
     })
 }

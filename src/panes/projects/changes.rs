@@ -364,7 +364,7 @@ fn move_to(s: &mut App, project: &str, workspace: &str, tx: &mut Tx) {
 
 /// The words for a move that didn't happen, with the names of the
 /// Alfonso and the workspace a name clash is about, as the place holds them.
-pub(super) fn move_refused(s: &App, failure: &alfonso_core::wire::projects::Failure) -> String {
+pub(crate) fn move_refused(s: &App, failure: &alfonso_core::wire::projects::Failure) -> String {
     use alfonso_core::wire::projects::Failure;
     let (alfonso, workspace) = match failure {
         Failure::NameConflict(clash) => (

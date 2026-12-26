@@ -16,6 +16,7 @@ fn save_works_while_the_keyboard_is_in_a_lists_search() {
         *choosing.borrow_mut() = read.to_string();
         open_page(&mut rt);
         space(&mut rt, ability_key(CALENDAR, "check"));
+        open_row(&mut rt, CALENDAR);
         wait_for(&mut rt, "Calendar's list", |rt| {
             text(rt, "Calendars it may read")
         });

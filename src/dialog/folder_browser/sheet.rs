@@ -14,6 +14,8 @@ use crate::state::{App, InWindow};
 use crate::ui::icon;
 use crate::ui::scale::{S12, S16};
 
+const WIDTH: f32 = 600.;
+
 /// How far the browser's content stands in from the dialog's sides.
 const INSET: f32 = 20.;
 /// The side of the computer in the head.
@@ -157,7 +159,7 @@ pub(crate) fn frame<H: Host>(s: &InWindow, sheet: Sheet<'_>, buttons: Buttons) -
         .child(rule(s))
         .children(folder_lines::<H>(s, browser, computer, &status, &again));
     Frame {
-        width: rules::WIDTH,
+        width: WIDTH,
         label: title,
         ground: Ground::Flat(p.sheet),
         focus_surface: true,

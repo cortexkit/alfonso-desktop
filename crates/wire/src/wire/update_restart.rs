@@ -12,7 +12,7 @@ use crate::setup::state::SetupState;
 use crate::setup::upgrade::Outcome;
 
 pub const RESTARTING: &str = "CortexKit is restarting for the update.";
-/// Under the sentence where it stands in place of the panes.
+/// Under the sentence where it is the title of a page.
 pub const RESTARTING_REASON: &str = "Your Fonsos go on when it\u{2019}s back.";
 /// How long the words may stand, in seconds. Past it the restart has
 /// failed, and the app says that it has no link, as it always does.

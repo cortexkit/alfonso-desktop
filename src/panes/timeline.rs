@@ -118,6 +118,7 @@ fn event_row(event: Row<'_>, p: &Palette) -> El {
     };
     row()
         .role("listitem")
+        .label(format!("{}, {}", event.text, event.age))
         .w_full()
         .items_start()
         .gap(S10)

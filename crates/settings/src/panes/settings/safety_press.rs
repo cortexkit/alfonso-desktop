@@ -724,7 +724,7 @@ fn still(kept: &BTreeMap<String, Show>, shows: &BTreeMap<String, Show>) -> bool 
 /// the value it had or taken out of the person's own settings, and nothing
 /// else.
 fn undoes(plan: &PlanView, edits: &[Edit]) -> bool {
-    if !plan.can_apply() {
+    if !plan.can_apply() || plan.nothing_to_approve || !plan.waiting_modules.is_empty() {
         return false;
     }
     let made: BTreeSet<(&str, &str)> = plan

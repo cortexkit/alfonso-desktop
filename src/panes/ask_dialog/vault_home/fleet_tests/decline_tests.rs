@@ -252,7 +252,9 @@ fn what_comes_back_for_a_local_decline() {
     let receipt = recording("local-desktop-v4-decline.json")["reply"].clone();
     let declined = || {
         let mut w = Fleet::open(&card, None, |_| {});
+        w.allow_quiet("still waiting for the description and home");
         w.declines();
+        assert!(!w.allow_drawn(), "the Decline holds before its reply");
         w
     };
     // Refused, the card still waiting: the mapped words, no word of trying

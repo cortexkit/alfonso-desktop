@@ -194,6 +194,37 @@ impl Flows {
         true
     }
 
+    /// Records that a paired computer's flows are read over another link
+    /// now, or over none. Every read and watch of the earlier one is let go
+    /// of: whatever it still answers counts for nothing. What was read
+    /// stays, but no press may rely on it until an overview comes over the
+    /// new link. An Uninstall readied over the old link is no longer.
+    pub(super) fn over_link(&mut self, from: ReadFrom) {
+        self.from = from;
+        self.offers.clear();
+        self.watches.clear();
+        self.watch_down.clear();
+        self.asked.clear();
+        self.asked_details.clear();
+        self.reading_details.clear();
+        self.templates_reading = false;
+        self.armed = None;
+        for reads in self.list_reads.values_mut() {
+            reads.supersede();
+            reads.timed = None;
+            reads.hinted = None;
+        }
+        for pages in self.removed.values_mut() {
+            pages.interrupted();
+        }
+    }
+
+    /// Has the list for `scope` read again at once, whether or not its watch
+    /// is up: a change sent without an answer is settled by that read.
+    pub(super) fn read_again(&mut self, scope: &Scope) {
+        self.list_reads.entry(scope.clone()).or_default().owe();
+    }
+
     /// Moves the Flows place to `scope`. A read on its way for the scope it
     /// leaves counts for nothing, so coming back never shows an answer from
     /// before, and a key held from there stands no longer.

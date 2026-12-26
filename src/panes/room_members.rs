@@ -139,16 +139,6 @@ fn refused(s: &InWindow) -> Vec<alfonso_core::panes::room::shared::Delivery> {
 /// Draws the Members pane, using only the feed of the room currently picked.
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let window = s.id();
-    if s.picked_room_id(window)
-        .is_some_and(|id| s.data.room_feed_refused(id))
-    {
-        return Some(notice(
-            s,
-            pane,
-            Component::RoomMembers,
-            alfonso_core::panes::room::UNREADABLE_ROOM,
-        ));
-    }
     // Without a room there is no read to wait for, so the pane says what the
     // posts beside it say.
     if s.picked_room_id(window).is_none()

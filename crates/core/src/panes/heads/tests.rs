@@ -378,12 +378,15 @@ fn a_change_waits_on_the_computers_check_then_says_how_it_ended() {
     );
     assert_eq!(
         change.notice(),
-        Some(("Confirm on this computer to continue.", false))
+        Some(("Verify it\u{2019}s you to continue.", false))
     );
     assert!(change.finish(&request, served("set-declined")));
     assert_eq!(
         change.notice(),
-        Some(("Not confirmed, so nothing was changed.", true))
+        Some((
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+            true
+        ))
     );
     // A declined check doesn't answer the next try: it goes under a new key.
     let (_, again) = change
@@ -429,7 +432,10 @@ fn each_sampled_refusal_has_plain_words() {
             "cycle",
             "It can't report to that Fonso: that would make a loop in who reports to whom.",
         ),
-        ("set-declined", "Not confirmed, so nothing was changed."),
+        (
+            "set-declined",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        ),
         (
             "confirmation-unavailable",
             crate::wire::projects::presence_words("operator_presence_unavailable").unwrap(),

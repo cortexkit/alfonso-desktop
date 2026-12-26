@@ -1,12 +1,15 @@
-//! Reviews an ordinary permission before removing a block or showing its provider's note.
+//! The question before an ordinary permission is removed: for a block, for one
+//! whose provider's note says what will change, and for every permission of
+//! another computer, which the question names.
 
 use rune::Tx;
 
 use crate::dialog::one_holder::{By, Held};
 use crate::dialog::{self, Dialog};
-use crate::source::permission_reads::paired::revoke_review_link;
+use crate::source::permission_reads::paired::{revoke_link, revoke_operation};
+use crate::source::screen_reader;
 
-use super::{App, Component, Grant, PairedList, Pressed, WindowId, rules, send_revoke};
+use super::{App, Component, Grant, Pressed, WindowId, elsewhere, rules, send_revoke};
 
 #[derive(Clone)]
 enum Target {
@@ -14,11 +17,16 @@ enum Target {
         pressed: Pressed,
         link: u64,
     },
-    Paired {
-        list: PairedList,
+    /// `asked` is the question as it was opened: the button stands for
+    /// nothing else.
+    There {
+        machine: String,
         grant: Grant,
         link: (String, u64),
+        asked: rules::elsewhere::Question,
     },
+    /// A picture's question, whose button does nothing.
+    Picture,
 }
 
 pub struct Opened {
@@ -26,7 +34,8 @@ pub struct Opened {
     pane: u64,
     view: String,
     paragraphs: Vec<String>,
-    denial: bool,
+    title: String,
+    confirm: &'static str,
     target: Target,
     invalidated: bool,
 }
@@ -41,8 +50,11 @@ impl Opened {
     pub(crate) fn paragraphs(&self) -> &[String] {
         &self.paragraphs
     }
-    pub(crate) fn denial(&self) -> bool {
-        self.denial
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+    pub(crate) fn confirm(&self) -> &'static str {
+        self.confirm
     }
     pub(crate) fn invalidated(&self) -> bool {
         self.invalidated
@@ -54,10 +66,16 @@ impl Opened {
         }
         match &self.target {
             Target::Local { pressed, .. } => Some(Held::Permission {
+                machine: None,
                 module: pressed.grant.module.clone(),
                 id: pressed.grant.id.clone(),
             }),
-            Target::Paired { .. } => None,
+            Target::There { machine, grant, .. } => Some(Held::Permission {
+                machine: Some(machine.clone()),
+                module: grant.module.clone(),
+                id: grant.id.clone(),
+            }),
+            Target::Picture => None,
         }
     }
 
@@ -69,11 +87,16 @@ impl Opened {
                 Target::Local { pressed, link } => {
                     s.data.permission_reads.link() == *link && pressed.holds(s, owner)
                 }
-                Target::Paired { list, grant, link } => {
-                    list.interest.window == owner
-                        && revoke_review_link(&s.data, &list.machine, grant, list.interest).as_ref()
-                            == Some(link)
+                Target::There {
+                    machine,
+                    grant,
+                    link,
+                    asked,
+                } => {
+                    revoke_link(&s.data, machine, grant).as_ref() == Some(link)
+                        && elsewhere::question(s, machine, grant).as_ref() == Some(asked)
                 }
+                Target::Picture => s.sample(),
             }
     }
 
@@ -92,36 +115,32 @@ pub(super) fn open_local(s: &mut App, pressed: Pressed, tx: &mut Tx) {
     open(s, pane, Target::Local { pressed, link }, tx);
 }
 
-pub(super) fn open_paired(s: &mut App, list: &PairedList, grant: &Grant, tx: &mut Tx) {
-    let Some(link) = revoke_review_link(&s.data, &list.machine, grant, list.interest) else {
+/// Asks before `grant`, a permission of the paired computer `machine` alone,
+/// is revoked there. Nothing opens while it can't be.
+pub(super) fn open_there(s: &mut App, pane: u64, machine: &str, grant: &Grant, tx: &mut Tx) {
+    let (Some(link), Some(asked)) = (
+        revoke_link(&s.data, machine, grant),
+        elsewhere::question(s, machine, grant),
+    ) else {
         return;
     };
     open(
         s,
-        list.pane,
-        Target::Paired {
-            list: list.clone(),
+        pane,
+        Target::There {
+            machine: machine.to_owned(),
             grant: grant.clone(),
             link,
+            asked,
         },
         tx,
     );
 }
 
-fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
-    let owner = s.windows.id_of(tx.window_key());
-    let state = s.windows.get(owner);
-    if tx.key_repeat() || state.dialog.is_some() || state.menu.is_some() {
-        return;
-    }
-    let grant = match &target {
-        Target::Local { pressed, .. } => &pressed.grant,
-        Target::Paired { grant, .. } => grant,
-    };
+/// The question about this computer's `grant`: its paragraphs, and whether it
+/// is a block.
+fn asked_here(grant: &Grant) -> (Vec<String>, bool) {
     let denial = rules::installed_module_denial(grant);
-    if !denial && grant.removal_note.is_none() {
-        return;
-    }
     let mut paragraphs = Vec::new();
     if let Some(name) = rules::installed_module_name(&grant.holder) {
         paragraphs.push(format!("For: {name}"));
@@ -136,12 +155,43 @@ fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
         }
     }
     paragraphs.extend(grant.removal_note.iter().cloned());
+    (paragraphs, denial)
+}
+
+fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
+    let owner = s.windows.id_of(tx.window_key());
+    let state = s.windows.get(owner);
+    if tx.key_repeat() || state.dialog.is_some() || state.menu.is_some() {
+        return;
+    }
+    let (title, paragraphs, confirm) = match &target {
+        Target::Local { pressed, .. } => {
+            let (paragraphs, denial) = asked_here(&pressed.grant);
+            if !denial && pressed.grant.removal_note.is_none() {
+                return;
+            }
+            let (title, confirm) = if denial {
+                (
+                    "Remove this \u{2018}Don\u{2019}t allow\u{2019} rule?",
+                    "Remove rule",
+                )
+            } else {
+                (rules::TITLE, "Revoke")
+            };
+            (title.to_owned(), paragraphs, confirm)
+        }
+        Target::Picture => return,
+        Target::There { asked, .. } => {
+            (asked.title.clone(), asked.paragraphs.clone(), asked.confirm)
+        }
+    };
     let opened = Opened {
         serial: dialog::permission_review::next_opening(),
         pane,
         view: s.view_of(owner).id.clone(),
         paragraphs,
-        denial,
+        title,
+        confirm,
         target,
         invalidated: false,
     };
@@ -157,6 +207,23 @@ fn open(s: &mut App, pane: u64, target: Target, tx: &mut Tx) {
     }
     s.open_dialog_by(Dialog::PermissionNote(Box::new(opened)), By::Press(tx));
     tx.instant();
+}
+
+/// Shows the question `asked` over pane `pane` for a picture. Its button does
+/// nothing.
+pub(super) fn show_sample(s: &mut App, pane: u64, asked: rules::elsewhere::Question) {
+    let window = s.windows.first_id();
+    let opened = Opened {
+        serial: dialog::permission_review::next_opening(),
+        pane,
+        view: s.view_of(window).id.clone(),
+        paragraphs: asked.paragraphs,
+        title: asked.title,
+        confirm: asked.confirm,
+        target: Target::Picture,
+        invalidated: false,
+    };
+    *s.windows.scene_mut().dialog = Some(Dialog::PermissionNote(Box::new(opened)));
 }
 
 fn top(s: &App, owner: WindowId, serial: u64) -> Option<&Opened> {
@@ -182,10 +249,42 @@ pub(crate) fn confirm(s: &mut App, serial: u64, tx: &mut Tx) {
     };
     match target {
         Target::Local { pressed, .. } => send_revoke(s, pressed, Some(serial), tx),
-        Target::Paired { list, grant, .. } => {
-            if s.revoke_paired_email(&list.machine, &grant, tx) {
+        Target::Picture => {}
+        Target::There { machine, grant, .. } => send_there(s, serial, machine, grant, tx),
+    }
+}
+
+/// The press on the question about `grant` of the paired computer `machine`:
+/// one operation at the input gate, that names both. A press that isn't the
+/// person's own pointer or keyboard asks this computer's check first, and the
+/// revoke goes only while the same question still stands.
+fn send_there(s: &mut App, serial: u64, machine: String, grant: Grant, tx: &mut Tx) {
+    let press = s.press_kind(&dialog::permission_review::revoke_key(serial, 0), tx);
+    let operation = revoke_operation(&machine, &grant);
+    let link = revoke_link(&s.data, &machine, &grant);
+    let current =
+        move |s: &App, owner: WindowId| current(s, owner, serial).then(|| operation.clone());
+    let arrival = {
+        let (machine, grant) = (machine.clone(), grant.clone());
+        move |data: &crate::source::Data, _: &alfonso_core::model::Model| {
+            link.is_some() && revoke_link(data, &machine, &grant) == link
+        }
+    };
+    let title = top(s, s.windows.id_of(tx.window_key()), serial)
+        .map(|opened| opened.title.trim_end_matches('?').to_owned())
+        .unwrap_or_default();
+    screen_reader::perform(
+        s,
+        tx,
+        "permission-revoke",
+        format!("{title}: {}", rules::subject_text(&grant)),
+        press,
+        screen_reader::Target::new(current, arrival),
+        move |s, tx| {
+            if s.revoke_paired_permission(&machine, &grant) {
+                tx.instant();
                 dialog::close(s, tx);
             }
-        }
-    }
+        },
+    );
 }

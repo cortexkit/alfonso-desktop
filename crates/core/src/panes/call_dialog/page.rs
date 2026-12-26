@@ -11,7 +11,9 @@ use crate::wire::tool_display::{
 use crate::wire::transcript::{ExactMessage, Key, Message};
 
 /// Requests for a single open call. The caller keeps the attempts for this
-/// opening, so a missing record or an error does not trigger a loop.
+/// opening, so a missing answer or an error does not trigger a loop. What is
+/// recorded of the call is on its entry in the chat's list, and a detail is read
+/// only when that says that there is one.
 pub fn reads(display: &ToolDisplay, chat: &Key, call: &Call) -> Vec<Read> {
     let view = match display.pin(&call.pin) {
         None => return vec![Read::Views(vec![call.pin.clone()], Default::default())],
@@ -25,17 +27,17 @@ pub fn reads(display: &ToolDisplay, chat: &Key, call: &Call) -> Vec<Read> {
     if display.kept_template(digest).is_none() && !display.unsupported_template(digest) {
         reads.push(Read::Template(digest.clone()));
     }
-    if display.record(chat, &call.key).is_none() {
-        reads.push(Read::Records(chat.clone(), vec![call.key.clone()]));
-    }
-    if display.kept_detail(chat, &call.key).is_none() {
+    let has_detail = display
+        .record(chat, &call.key)
+        .is_some_and(|record| record.detail);
+    if has_detail && display.kept_detail(chat, &call.key).is_none() {
         reads.push(Read::Detail(chat.clone(), call.key.clone()));
     }
     reads
 }
 
-/// Whether an opened call's records are read for the query its stored
-/// record names rather than for a page: a resumed web search
+/// Whether an opened call shows the query that its stored record names, and no
+/// page: a resumed web search
 /// ([`resumed::pinned`]) whose view, held, has a `summary` to word it and no
 /// page. Its detail is never read: the summary words only the record.
 pub fn reads_stored_query(display: &ToolDisplay, call: &Call) -> bool {
@@ -44,16 +46,6 @@ pub fn reads_stored_query(display: &ToolDisplay, call: &Call) -> bool {
             display.pin(&call.pin),
             Some(PinView::View(view)) if view.page.is_none() && view.summary.is_some()
         )
-}
-
-/// The records read of an opened call that [`reads_stored_query`], while
-/// no record of it is held: what an answer the call cache kept for the call
-/// can serve when it is opened again. [`reads`] names no records read for a
-/// call without a page, so a call read ahead of time reads none: only the
-/// call the person opened reads its record ([`refresh::Opening::due`]).
-pub fn stored_query_read(display: &ToolDisplay, chat: &Key, call: &Call) -> Option<Read> {
-    (reads_stored_query(display, call) && display.record(chat, &call.key).is_none())
-        .then(|| Read::Records(chat.clone(), vec![call.key.clone()]))
 }
 
 /// The evaluated page and its slots, but only if all parts can be drawn: a

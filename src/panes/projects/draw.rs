@@ -32,7 +32,7 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
             pane,
             Component::Projects,
             if s.data.projects.failed {
-                "The list of projects can't be read right now."
+                rules::LIST_UNREAD
             } else {
                 "Reading projects and workspaces…"
             },
@@ -170,7 +170,7 @@ pub(super) fn caption(s: &App, words: &str, count: Option<usize>) -> El {
         .center_y()
         .pb(3.)
         .child(line(words.to_uppercase(), 10.5, SEMIBOLD, s.palette.ink_3))
-        .children(count.map(|count| line(count.to_string(), 10.5, REGULAR, s.palette.ink_4)))
+        .children(count.map(|count| line(count.to_string(), 10.5, REGULAR, s.palette.ink_3)))
 }
 
 /// A caption over a list of rows: it keeps clear of the first row, whose
@@ -355,6 +355,7 @@ fn workspace(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El {
                 )
         }),
     };
+    let known = super::computers::Known::new(s);
     let controls = id
         .filter(|_| !s.panes.projects.prompted_write_pending())
         .map(|id| {
@@ -366,10 +367,10 @@ fn workspace(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El {
                 Tone::Plain,
                 true,
             )
+            .label(format!("Change folder, {}", known.here_short()))
         })
         .into_iter()
         .collect();
-    let known = super::computers::Known::new(s);
     let peers = id.map_or_else(Vec::new, |id| known.workspace_rows(s, id));
     // The folder on each computer, this one's first, under the computer's
     // name.
@@ -488,7 +489,8 @@ pub(super) fn project_list(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El
                             .truncate()
                     }))
                     .children(
-                        (*unapproved != 0).then(|| line("Not approved", 12., REGULAR, p.warn)),
+                        (*unapproved != 0)
+                            .then(|| line("Not approved", 12., REGULAR, p.page_warning)),
                     )
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         show_pick(s, pick.clone(), true, pane, tx)
@@ -692,14 +694,17 @@ fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>
             let choices = if review.is_some() {
                 Vec::new()
             } else {
-                vec![button(
-                    s,
-                    pane,
-                    "Change…",
-                    change,
-                    Tone::Plain,
-                    s.panes.projects.sending.is_none(),
-                )]
+                vec![
+                    button(
+                        s,
+                        pane,
+                        "Change…",
+                        change,
+                        Tone::Plain,
+                        s.panes.projects.sending.is_none(),
+                    )
+                    .label("Change Kind"),
+                ]
             };
             let value = held.as_deref().map_or_else(
                 || "Not set".into(),
@@ -737,7 +742,7 @@ fn github_connection(
     use alfonso_core::wire::connections::coverage::{Coverage, Reason};
 
     let held = &s.data.github_connection;
-    if !crate::source::connect_github::offered(s) || held.coverage.is_empty() {
+    if held.coverage.is_empty() {
         return None;
     }
     let coverage = held.coverage.get(&super::repository_of(s, project)?)?;
@@ -756,14 +761,11 @@ fn github_connection(
         .vault
         .rows()
         .is_some_and(|rows| rows.iter().any(connect_github::is_github_key));
-    held.state.project(
-        true,
-        connect_github::About {
-            coverage,
-            key,
-            others: &others,
-        },
-    )
+    held.state.project(connect_github::About {
+        coverage,
+        key,
+        others: &others,
+    })
 }
 
 /// The memory pack row, with the pack picker or the question under it
@@ -794,17 +796,20 @@ fn pack(s: &InWindow, pane: u64, id: &str) -> Option<El> {
     // kind's packs; one with no kind keeps the row's one change.
     let actions = match (kind, question.is_some() || picker.is_some()) {
         (_, true) => Vec::new(),
-        (Some(Some(domain)), false) => vec![button(
-            s,
-            pane,
-            "Change…",
-            Action::PackPicker {
-                project: id.into(),
-                domain: domain.into(),
-            },
-            Tone::Plain,
-            enabled,
-        )],
+        (Some(Some(domain)), false) => vec![
+            button(
+                s,
+                pane,
+                "Change…",
+                Action::PackPicker {
+                    project: id.into(),
+                    domain: domain.into(),
+                },
+                Tone::Plain,
+                enabled,
+            )
+            .label("Change Memory pack"),
+        ],
         _ => rules::pack_offer(read, super::packs::back_to(s, id))
             .map(|offer| offer_button(s, pane, id, offer, enabled))
             .into_iter()
@@ -1152,7 +1157,7 @@ fn detail_rows<T: 'static>(
                 Shown::version(&s.data.fleet),
                 // The computer each row names.
                 Shown::version(&s.data.project_computers),
-                Shown::version(&s.data.computers),
+                s.data.computer_names_stamp(),
                 crate::shown::ShownBy::version(&s.data.places),
             )),
     )
@@ -1294,6 +1299,26 @@ pub(super) fn feedback(s: &InWindow, pane: u64, key: &Target) -> Option<El> {
         _ => None,
     }
     .unwrap_or_else(|| Action::Retry(key.clone()));
+    let offer_line = state.cannot_ask_first.as_deref().map_or_else(
+        || crate::ui::setup_offer::OfferedLine::unchanged(&state.words),
+        |first| crate::ui::setup_offer::cannot_ask(s, first, &state.words),
+    );
+    let id = match key {
+        Target::Approval(path) => format!("approval-{path}"),
+        Target::Domain(id) => format!("domain-{id}"),
+        Target::WorkspaceFolder(id) => format!("workspace-folder-{id}"),
+        Target::Pack(id) => format!("pack-{id}"),
+        Target::Form(number) => format!("form-{number}"),
+        Target::Name(id) => format!("name-{id}"),
+        Target::Move(id) => format!("move-{id}"),
+        Target::Removal(number) => format!("removal-{number}"),
+        Target::PairedForm(machine, number) => format!("paired-form-{machine}-{number}"),
+        Target::PairedWorkspaceFolder(machine, workspace) => {
+            format!("paired-folder-{machine}-{workspace}")
+        }
+        Target::PairedApproval(_) => "paired-approval".into(),
+    };
+    let button_key = format!("projects-setup-operator-prompt-{id}");
     Some(
         row()
             .w_full()
@@ -1301,15 +1326,18 @@ pub(super) fn feedback(s: &InWindow, pane: u64, key: &Target) -> Option<El> {
             .center_y()
             .gap(S8)
             .child(
-                crate::ui::refusal_text(
-                    &state.words,
-                    !s.windows.get(s.id()).gate.looks_only(),
-                    |words| line(words, 12., REGULAR, s.palette.ink_3),
-                )
+                crate::ui::setup_offer::element(s, &button_key, &offer_line, |words| {
+                    crate::ui::refusal_text(
+                        words,
+                        !s.windows.get(s.id()).gate.looks_only(),
+                        |words| line(words, 12., REGULAR, s.palette.ink_3),
+                    )
+                    .min_w(0.)
+                    .wrap_anywhere()
+                })
                 .min_w(0.)
                 .grow(1.)
-                .shrink()
-                .wrap_anywhere(),
+                .shrink(),
             )
             .children(state.retry.is_some().then(|| {
                 button(

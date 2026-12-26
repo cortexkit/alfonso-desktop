@@ -17,6 +17,18 @@ pub(crate) fn backend(error: impl Into<Box<dyn std::error::Error + Send + Sync>>
     StoreError::Backend(error.into())
 }
 
+/// The file has a version this app doesn't know: a newer one wrote it.
+#[derive(Debug)]
+struct NewerVersion;
+
+impl std::fmt::Display for NewerVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The federation database was written by an unsupported version.")
+    }
+}
+
+impl std::error::Error for NewerVersion {}
+
 /// Durable federation state. Secrets are kept separately in the system key store.
 pub struct FedStore {
     connection: Mutex<Connection>,
@@ -68,11 +80,7 @@ impl FedStore {
                     .map_err(backend)?;
                 }
                 2..=7 => {}
-                _ => {
-                    return Err(backend(
-                        "The federation database was written by an unsupported version.",
-                    ));
-                }
+                _ => return Err(backend(NewerVersion)),
             }
             if version < 3 {
                 tx.execute_batch(
@@ -95,6 +103,12 @@ impl FedStore {
             new_incarnation(tx)
         })?;
         Ok(store)
+    }
+
+    /// Whether opening a database failed with `error` because a newer version
+    /// of this app wrote it.
+    pub fn written_by_newer(error: &StoreError) -> bool {
+        matches!(error, StoreError::Backend(inner) if inner.is::<NewerVersion>())
     }
 
     #[cfg(test)]

@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::commands::{Action, Lead, Row, Section};
 use crate::gate::Operation;
+use crate::input::RETURN;
 use crate::wire::commands::{
     self, AppPreviewRequest, AppRunRequest, Arg, ArgKind, AttemptState, Command, CommandPreview,
     Commands, Confirmation, Figure, Given, ListedCommand, Preview, Subject, Table, Unready,
@@ -28,21 +29,170 @@ pub const HOLD: Duration = crate::hold::DURATION;
 /// How long to wait after typing before asking for a new preview.
 pub const SETTLE: Duration = Duration::from_millis(400);
 
+// Keep the new slash syntax off until it is approved for the shipped app.
+const SLASH_ARGUMENTS_OFFERED: bool = false;
+
+fn slash_arguments_offered(scene: bool) -> bool {
+    SLASH_ARGUMENTS_OFFERED || scene || cfg!(any(test, feature = "test-support"))
+}
+
+/// A slash word searches the list; a word with an argument must name one row.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Slash<'a> {
+    name: &'a str,
+    rest: Option<&'a str>,
+    aliases: bool,
+}
+
 /// What follows the slash when the entire message box holds a slash word.
-pub fn filter(text: &str) -> Option<&str> {
+fn filter(text: &str) -> Option<&str> {
     let rest = text.strip_prefix('/')?;
     (!rest.chars().any(char::is_whitespace)).then_some(rest)
 }
 
+/// A command search or an exact invocation from the whole message box.
+pub fn slash(text: &str, scene: bool) -> Option<Slash<'_>> {
+    let aliases = slash_arguments_offered(scene);
+    if let Some(word) = filter(text) {
+        return Some(Slash {
+            name: word,
+            rest: None,
+            aliases,
+        });
+    }
+    if !aliases || text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    let (name, rest) = text.strip_prefix('/')?.split_once(char::is_whitespace)?;
+    (!name.is_empty()).then_some(Slash {
+        name,
+        rest: Some(rest.trim_start()),
+        aliases,
+    })
+}
+
+fn slash_name(word: &str) -> String {
+    let word = word.to_lowercase().replace('_', "-");
+    word.strip_prefix("ctx-").unwrap_or(&word).to_owned()
+}
+
 /// The matching titles or ids, in the order the modules list them.
-pub fn offered<'a>(listed: &'a [ListedCommand], filter: &str) -> Vec<&'a ListedCommand> {
+fn offered<'a>(listed: &'a [ListedCommand], filter: &str, aliases: bool) -> Vec<&'a ListedCommand> {
     let filter = filter.to_lowercase();
+    let alias = aliases.then(|| slash_name(&filter));
     listed
         .iter()
         .filter(|c| {
-            c.command.title.to_lowercase().contains(&filter) || c.command.id.contains(&filter)
+            c.command.title.to_lowercase().contains(&filter)
+                || c.command.id.contains(&filter)
+                || alias.as_ref().is_some_and(|alias| {
+                    c.command
+                        .title
+                        .to_lowercase()
+                        .replace('_', "-")
+                        .contains(alias)
+                        || slash_name(&c.command.id).contains(alias)
+                })
         })
         .collect()
+}
+
+/// A row owned by the app, not an operation listed by a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalSlash {
+    Context,
+    Dreamer,
+    Unknown,
+}
+
+impl LocalSlash {
+    const LINKS: [(&str, Self); 2] = [("status", Self::Context), ("dream", Self::Dreamer)];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Context => "Context",
+            Self::Dreamer => "Dreamer",
+            Self::Unknown => "Magic Context in CortexKit has no such command.",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Context => "What this chat's Fonso has in mind, and its notes",
+            Self::Dreamer => "Nightly upkeep of this project, and Run now",
+            Self::Unknown => "",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum SlashItem<'a> {
+    Command(&'a ListedCommand),
+    Local(LocalSlash),
+}
+
+impl<'a> Slash<'a> {
+    pub fn namespaced(&self) -> bool {
+        self.aliases
+            && self
+                .name
+                .to_ascii_lowercase()
+                .replace('_', "-")
+                .starts_with("ctx-")
+    }
+
+    pub fn rest(&self) -> Option<&'a str> {
+        self.rest
+    }
+
+    /// Completing a namespaced word by typing a space or pressing Return
+    /// stops the search: a near match must not be sent or picked by mistake.
+    pub fn rows<'b>(&self, listed: &'b [ListedCommand], finished: bool) -> Vec<SlashItem<'b>> {
+        let namespaced = self.namespaced();
+        let name = slash_name(self.name);
+        if namespaced && let Some((_, link)) = LocalSlash::LINKS.iter().find(|(id, _)| *id == name)
+        {
+            return vec![SlashItem::Local(*link)];
+        }
+        if self.rest().is_some() || namespaced && finished {
+            let mut matches = listed.iter().filter(|c| slash_name(&c.command.id) == name);
+            // More than one match is not a single command the person named.
+            if let Some(command) = matches.next().filter(|_| matches.next().is_none()) {
+                return vec![SlashItem::Command(command)];
+            }
+            return if namespaced {
+                vec![SlashItem::Local(LocalSlash::Unknown)]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut rows: Vec<_> = offered(listed, self.name, self.aliases)
+            .into_iter()
+            .map(SlashItem::Command)
+            .collect();
+        if namespaced {
+            rows.extend(
+                LocalSlash::LINKS.into_iter().filter_map(|(id, link)| {
+                    id.starts_with(&name).then_some(SlashItem::Local(link))
+                }),
+            );
+        }
+        rows
+    }
+}
+
+/// The first setting may take an argument; later settings always start at their defaults.
+pub fn initial_settings(args: &[Arg], rest: Option<&str>) -> Vec<Given> {
+    let mut given: Vec<_> = args.iter().map(commands::given_default).collect();
+    if let (Some(first), Some(rest)) = (args.first(), rest.filter(|rest| !rest.is_empty()))
+        && matches!(first.kind, ArgKind::Number | ArgKind::Text)
+    {
+        let picked = Given::Typed(rest.to_owned());
+        if commands::settings(std::slice::from_ref(first), std::slice::from_ref(&picked)).is_ok() {
+            given[0] = picked;
+        }
+    }
+    given
 }
 
 /// Moves the highlight by `by` rows, wrapping at either end. `count` must be
@@ -200,19 +350,6 @@ pub fn operation(all: &Commands, params: &AppPreviewRequest) -> Option<Operation
 /// offers Try again.
 pub fn try_again_operation(all: &Commands, id: &str) -> Option<Operation> {
     all.try_again_request(id).map(|r| bound_operation(&r, true))
-}
-
-/// A hold confirms the command, settings and preview version shown at its
-/// start. If any of them changed, the new preview needs a new hold.
-pub fn held_request(
-    all: &Commands,
-    params: &AppPreviewRequest,
-    authorized: &Operation,
-) -> Option<AppRunRequest> {
-    if operation(all, params).as_ref() != Some(authorized) {
-        return None;
-    }
-    all.run_request(params)
 }
 
 /// The command's name, source and effects at the top of the sheet.
@@ -694,11 +831,17 @@ pub fn footer<'a>(
         _ => {}
     }
     let hint = match confirmation {
-        _ if !preview.is_some_and(|p| p.available) => preview.map(|_| "It becomes available when its module says so.".to_owned()).unwrap_or_default(),
+        _ if !preview.is_some_and(|p| p.available) => preview
+            .map(|_| "It becomes available when its module says so.".to_owned())
+            .unwrap_or_default(),
         Confirmation::Press => String::new(),
-        Confirmation::HoldThenModuleApproval => "Hold the button, or Enter, for 1.5 seconds. Then its module asks you to approve it on this computer.".into(),
-        _ if command.effects.iter().any(|e| e == "context_change") => format!("Hold the button, or Enter, for 1.5 seconds. {name} sees the change at its next request."),
-        _ => "Hold the button, or Enter, for 1.5 seconds.".into(),
+        Confirmation::HoldThenModuleApproval => format!(
+            "Hold the button, or {RETURN}, for 1.5 seconds. Then its module asks you to approve it on this computer."
+        ),
+        _ if command.effects.iter().any(|e| e == "context_change") => format!(
+            "Hold the button, or {RETURN}, for 1.5 seconds. {name} sees the change at its next request."
+        ),
+        _ => format!("Hold the button, or {RETURN}, for 1.5 seconds."),
     };
     let title = &command.title;
     let control = if confirmation == Confirmation::Press {

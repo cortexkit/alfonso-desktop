@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use alfonso_core::sign_ins::uses::Section;
 
 use super::{row_key, scene, scenes, wait, words};
-use crate::screen_tests::{labelled, rect_of, top_of};
+use crate::screen_tests::{offered, rect_of, top_of};
 use crate::state::App;
 
 fn disclosure(rt: &Runtime<App>, section: Section, id: &str) -> Option<String> {
@@ -135,7 +135,7 @@ fn sign_ins_v2_uses_only_the_vault_plan_name_in_the_row() {
         .is_none()
     );
     assert!(!words(&rt, "Plan"));
-    assert!(labelled(&rt, "Set a plan…").is_some());
+    assert!(offered(&rt, "Set a plan…").is_some());
 }
 
 #[test]

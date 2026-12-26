@@ -194,10 +194,12 @@ fn adapted(
             author: None,
             record: None,
             detail: None,
+            runs: false,
             now: outer.now,
             zone: outer.zone,
             // The reply already holds this call whole, as it was written.
             reading_whole: false,
+            counted: false,
             page_reading: false,
             name_of: outer.name_of,
         },

@@ -280,7 +280,7 @@ impl Drop for PlainForm {
 /// sign-in holds it.
 pub(super) fn may_open(s: &App) -> bool {
     let vault = &s.panes.sign_ins.vault;
-    !vault.unrecognised() && vault.panel().is_none() && vault.gateway_choices().is_some()
+    !vault.unrecognised() && !vault.sign_in_open() && vault.gateway_choices().is_some()
 }
 
 /// The field that takes the keyboard when the form is shown: its first,
@@ -325,7 +325,7 @@ pub(super) fn open_plain(s: &mut App, tx: &mut Tx) {
 /// fill in opens nothing.
 pub(super) fn open_fields(s: &mut App, id: &str, media: bool, tx: &mut Tx) {
     let vault = &s.panes.sign_ins.vault;
-    if vault.unrecognised() || vault.panel().is_some() {
+    if vault.unrecognised() || vault.sign_in_open() {
         return;
     }
     let Some(entry) = vault

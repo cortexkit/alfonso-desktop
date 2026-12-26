@@ -13,7 +13,7 @@ use rune::{Key, Runtime};
 use serde_json::{Value, json};
 
 use super::{
-    App, TITLE, click, focused, key, labelled, pane_key, rect_of, row_key, text, wait, window_of,
+    App, TITLE, click, focused, key, offered, pane_key, rect_of, row_key, text, wait, window_of,
     words as drawn,
 };
 use crate::panes::sign_ins::{
@@ -222,9 +222,9 @@ fn a_suspended_antigravity_row_keeps_its_keys_to_its_own_controls_and_sends_one_
             "the open suspended row's {action}"
         );
     }
-    assert!(labelled(&rt, RESTORED).is_some());
+    assert!(offered(&rt, RESTORED).is_some());
     for label in ["Try it again", "I’ve confirmed it"] {
-        assert!(labelled(&rt, label).is_none(), "{label} is offered");
+        assert!(offered(&rt, label).is_none(), "{label} is offered");
     }
 
     // Its own letter sends the one clear; another press while it is out
@@ -308,7 +308,7 @@ fn at_the_smallest_window_each_suspended_row_shows_its_whole_name_summary_and_co
             control[0] >= summary[0] + summary[2] && control[0] + control[2] <= width,
             "{when}: the control {control:?} beside the summary {summary:?}"
         );
-        assert!(labelled(rt, RESTORED).is_some());
+        assert!(offered(rt, RESTORED).is_some());
     };
     check(&rt, "one row open");
     // Left closes the open row: both suspended rows are then closed.
@@ -401,7 +401,7 @@ fn a_suspended_copy_points_to_the_computer_that_keeps_it_and_offers_nothing_here
             "the copy offers {action}"
         );
     }
-    assert!(labelled(&rt, RESTORED).is_none());
+    assert!(offered(&rt, RESTORED).is_none());
     for letter in ["d", "s", "t", "o", "r", "p"] {
         text(&mut rt, letter);
     }

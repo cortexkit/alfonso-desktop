@@ -6,6 +6,7 @@
 use std::{fmt, sync::Arc};
 
 use super::{delivery, number};
+use crate::phrases::and_list;
 use crate::wire::projects::removal::{
     review::GroupId,
     selection::{
@@ -111,19 +112,12 @@ fn display_label(display: &Display) -> String {
         (display.outputs, "saved output", "saved outputs"),
         (display.notices, "notice", "notices"),
     ];
-    let mut present = parts.iter().filter(|(n, ..)| *n != 0).peekable();
-    let mut label = String::new();
-    while let Some(&(n, one, many)) = present.next() {
-        if !label.is_empty() {
-            label.push_str(if present.peek().is_some() {
-                ", "
-            } else {
-                " and "
-            });
-        }
-        label.push_str(&number(n, one, many));
-    }
-    label
+    let present: Vec<String> = parts
+        .into_iter()
+        .filter(|(n, ..)| *n != 0)
+        .map(|(n, one, many)| number(n, one, many))
+        .collect();
+    and_list(&present)
 }
 
 #[cfg(test)]

@@ -213,6 +213,59 @@ fn a_file_is_read_once_and_only_while_the_reader_shows_it() {
     );
 }
 
+/// The files of an older round can stay in sight while those of the newest
+/// can't be read: without a word, they would pass for the newest.
+#[test]
+fn a_code_change_whose_newest_files_cant_be_read_says_so_above_the_older_ones() {
+    use alfonso_core::wire::reviews::{FILES_NOT_KEPT, Unread};
+
+    let mut rt = window(|s| crate::reader_scene(s, "rv_documents_diff"));
+    rt.update(|s, _| {
+        let refused = Err(Unread::ForGood(FILES_NOT_KEPT.into()));
+        s.data
+            .apply_review_changes("rv_documents_diff".into(), refused, false);
+    });
+    settle(&mut rt, 1);
+    assert!(
+        top_of(&rt, FILES_NOT_KEPT).is_none(),
+        "the newest round's files are the ones that show"
+    );
+
+    let rt = window(crate::reader_files_not_kept);
+    let said = top_of(&rt, FILES_NOT_KEPT).expect("the reason is said");
+    assert!(said < rect_of(&rt, "reader-2-file-0").unwrap()[1]);
+}
+
+/// Two windows on Artifacts show two reviews, and one can stand first there
+/// for hours: the other's is read as well, and its code change's files.
+#[test]
+fn every_review_in_sight_is_read_with_its_files() {
+    let mut rt = window(crate::reader_empty_scene);
+    let views = &rt.state.windows.first().panes.reader;
+    for (pane, review, round) in [(READER, "rv_first", 1), (READER + 1, "rv_second", 2)] {
+        let mut wants = Wants::default();
+        wants.add_review(review);
+        wants.add_changes(review, round);
+        views.want(pane, wants);
+    }
+    let wants = views.wanted(&[READER, READER + 1]);
+    let due = reader_reads::due(&rt.state.data, &wants, None);
+    assert_eq!(due.reviews, ["rv_first", "rv_second"]);
+    assert_eq!(
+        due.changes,
+        [
+            ("rv_first".to_owned(), 1, None),
+            ("rv_second".to_owned(), 2, None),
+        ]
+    );
+    rt.update(move |s, _| reader_reads::begin(&mut s.data, &due));
+    assert_eq!(
+        reader_reads::due(&rt.state.data, &wants, None),
+        reader_reads::Due::default(),
+        "each is on its way once"
+    );
+}
+
 /// A file picked shows in the reader in the frame of the pick, after that
 /// frame's poll has run, and reads start only from a poll. So the frame
 /// that draws it asks at once for the next frame, whose poll sends the

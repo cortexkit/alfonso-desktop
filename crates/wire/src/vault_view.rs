@@ -1,6 +1,7 @@
 //! What a vault approval card shows: the lines drawn for an agent's or a
-//! flow's use of secrets, or a bot binding, worded as the phone words them so
-//! a person reads the same request the same way on either.
+//! flow's use of secrets or for access to the vault, worded as the phone
+//! words them so a person reads the same request the same way on the phone
+//! or on this computer.
 //!
 //! Every line comes from the vault's statement as decoded
 //! ([`crate::wire::vault_cards`]), never from the card's own summary, since the
@@ -28,7 +29,6 @@ pub enum VaultKind {
     Access,
     SecretUse,
     Flow,
-    Binding,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,7 +42,6 @@ pub struct VaultView {
     pub items: Vec<ItemView>,
     /// A flow's version, as "Version 7" or "Version 7 on <computer>".
     pub flow_version: Option<String>,
-    pub binding: Option<BindingView>,
     /// Why the card can't be allowed here, when its statements can't be read
     /// or disagree with it. It can still be declined.
     pub problem: Option<String>,
@@ -208,15 +207,6 @@ pub struct AgentLine {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BindingView {
-    pub repo: String,
-    pub bot: String,
-    pub agent: AgentLine,
-    /// "Pull requests: write", sorted by permission.
-    pub permissions: Vec<String>,
-}
-
 /// The view of `vault`, a card's decoded payload. `head` is the Fonso the
 /// card names as its subject, for the statements that name none: a flow's,
 /// and a worker's request on this computer.
@@ -286,7 +276,6 @@ pub fn view_on(
                 deadline_ms: card_expires,
                 items: Vec::new(),
                 flow_version: None,
-                binding: None,
                 problem: Some(why.clone()),
             };
         }
@@ -316,7 +305,6 @@ pub fn view_on(
                     .map(|item| item_view(&item.decoded, head, names))
                     .collect(),
                 flow_version: None,
-                binding: None,
                 problem: None,
             }
         }
@@ -343,28 +331,6 @@ pub fn view_on(
                     .map(|item| item_view(&item.decoded, head, names))
                     .collect(),
                 flow_version: Some(version),
-                binding: None,
-                problem: None,
-            }
-        }
-        VaultCard::ManifestBinding { statement, .. } => {
-            let mut permissions = statement.installation_permissions.clone();
-            permissions.sort();
-            VaultView {
-                kind: VaultKind::Binding,
-                header: None,
-                deadline_ms: Some(statement.expires_at_ms),
-                items: Vec::new(),
-                flow_version: None,
-                binding: Some(BindingView {
-                    repo: statement.repo.clone(),
-                    bot: statement.app_slug.clone(),
-                    agent: agent_line(Some(&statement.agent_id), false, names),
-                    permissions: permissions
-                        .iter()
-                        .map(|(name, level)| format!("{}: {level}", permission_name(name)))
-                        .collect(),
-                }),
                 problem: None,
             }
         }
@@ -374,7 +340,6 @@ pub fn view_on(
             deadline_ms: Some(access.expires_at_ms),
             items: Vec::new(),
             flow_version: None,
-            binding: None,
             problem: None,
         },
         VaultCard::FleetSecretUse(fleet) => fleet_view(fleet, card_expires, names, route),
@@ -464,7 +429,6 @@ fn fleet_view(
         deadline_ms: deadline(std::iter::once(statement), card_expires),
         items: vec![item],
         flow_version: None,
-        binding: None,
         problem: None,
     }
 }
@@ -860,15 +824,6 @@ fn coverage_line(coverage: Coverage, scope_kind: Option<&str>) -> &'static str {
 }
 
 /// A GitHub permission as a person reads it: "pull_requests" is "Pull requests".
-fn permission_name(name: &str) -> String {
-    let spaced = name.replace('_', " ");
-    let mut chars = spaced.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 /// A duration chip's label: the Credential Vault's one list for every
 /// surface, the words of its own computer-check sentence. `session` lasts
 /// 24 hours, so it reads "For a day".
@@ -993,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_reads_its_version_and_its_head_and_a_binding_its_permissions() {
+    fn a_flow_reads_its_version_and_its_head() {
         let card = listed(fixture_bytes!(
             "desktop-dev-cards-v1/flow-install-list.json"
         ));
@@ -1007,28 +962,6 @@ mod tests {
         assert_eq!(flow.items.len(), 2);
         assert_eq!(flow.items[0].agent.as_ref().unwrap().text, "Alma");
         assert!(flow.items[0].coverage.is_none());
-
-        let card = listed(fixture_bytes!(
-            "desktop-dev-cards-v1/manifest-binding-list.json"
-        ));
-        let binding = view(card.vault.as_ref().unwrap(), card.expires_at, None, &Known);
-        let binding = binding.binding.unwrap();
-        assert_eq!(binding.repo, "Octo-Owner/New-Repo");
-        assert_eq!(binding.bot, "plex-alfonso");
-        assert_eq!(
-            binding.permissions,
-            [
-                "Contents: read",
-                "Issues: write",
-                "Metadata: read",
-                "Pull requests: write"
-            ]
-        );
-        assert_eq!(binding.agent.text, "agent_4444444444444444");
-        assert_eq!(
-            binding.agent.note.as_deref(),
-            Some("Not one of your Fonsos.")
-        );
     }
 
     #[test]
@@ -1241,9 +1174,9 @@ mod tests {
     }
 }
 /// What a card says while the vault waits for the computer's check.
-pub const CONFIRMATION_WAITING: &str = "Confirm on this computer to continue.";
+pub const CONFIRMATION_WAITING: &str = "Verify it\u{2019}s you to continue.";
 
-/// The line a secret-use, flow-install or bot-binding card shows when this
+/// The line a secret-use or flow-install card shows when this
 /// computer holds the vault but doesn't approve its requests itself. The
 /// vault's own refusal of an approval says the same, for a press made just
 /// before approving here was switched off.
@@ -1304,7 +1237,7 @@ pub fn confirmation_check_words(
             reason: "unsupported_platform",
         } => "This computer can’t confirm approvals yet.".into(),
         Unavailable { .. } => {
-            "This computer couldn’t ask you to confirm. Try again in a moment.".into()
+            "This computer couldn’t ask you to verify it’s you. Try again in a moment.".into()
         }
         NotHome { .. } => return None,
     })
@@ -1353,7 +1286,7 @@ fn vault_confirmation_refusal_words_hide_internal_reasons_and_members() {
     };
     assert_eq!(
         confirmation_words(&busy, false, None),
-        "This computer couldn’t ask you to confirm. Try again in a moment."
+        "This computer couldn’t ask you to verify it’s you. Try again in a moment."
     );
     let remote = NotHome {
         remedy_member: "fed-computer:00000000000000000000000000000021".into(),

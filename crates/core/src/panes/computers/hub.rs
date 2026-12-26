@@ -20,10 +20,12 @@
 //!
 //! [`HUB_COMMANDS`]: crate::wire::settings::lifecycle::HUB_COMMANDS
 
-use crate::wire::computers::{Candidate, Candidates, Computers, Device, Inventory};
+use crate::computer_labels::Called;
+use crate::phrases::and_list;
+use crate::wire::computers::{Candidate, Computers, Device, Inventory};
 use crate::wire::pairing::{Pairing, Step};
 
-use super::pairing::{listed, session};
+use super::pairing::session;
 
 /// The pairing card's title.
 pub const UNPAIRED_TITLE: &str = "This computer isn't paired with your main computer";
@@ -85,11 +87,9 @@ pub fn pairable<'a>(held: &'a Computers, hub: &str) -> Option<&'a Candidate> {
 pub fn unpaired(held: &Computers, pairing: &Pairing) -> Option<Unpaired> {
     let inventory = held.inventory.as_ref()?;
     let hub = inventory.unpaired_hub.as_ref()?;
-    let list = held.read.as_ref().and_then(|read| read.as_ref().ok());
-    // Callosum gives the account's name, or the fingerprint when it knows
-    // none; the account list may know the name the person sees in its row.
-    let name = name_of(&hub.fingerprint, inventory, list).unwrap_or(hub.name.as_str());
-    let name = super::names::shown(held, name);
+    // Callosum gives the account's name, or the fingerprint when it knows none.
+    let name = held.names().or_sent(&hub.fingerprint, Some(&hub.name));
+    let name = name.as_ref().map_or("another computer", Called::label);
     let pair = pair_with(held, pairing, &hub.fingerprint, name);
     let note = if pair.is_some() {
         CODE_NOTE.into()
@@ -222,32 +222,19 @@ pub(super) fn groups(inventory: &Inventory) -> Vec<Group<'_>> {
 }
 
 impl<'a> Group<'a> {
-    /// What the person knows the hub by, as short as names are shown.
-    pub(super) fn name(&self, held: &'a Computers) -> Option<&'a str> {
-        self.whole_name(held)
-            .map(|name| super::names::shown(held, name))
-    }
-
-    /// The hub's name as it is given, which a command needs.
-    fn whole_name(&self, held: &'a Computers) -> Option<&'a str> {
-        self.name.or_else(|| known_name(self.hub, held))
+    /// What the person knows the hub by. The other computers' name for it
+    /// counts only where this one has none.
+    pub(super) fn name(&self, held: &Computers) -> Option<Called> {
+        held.names().or_sent(self.hub, self.name)
     }
 
     /// What the person knows its computers by.
     pub(super) fn member_names(&self, held: &Computers) -> Vec<String> {
         self.members
             .iter()
-            .map(|device| {
-                let name = known_name(&device.fingerprint, held);
-                super::names::shown(held, name.unwrap_or("Unnamed computer")).to_owned()
-            })
+            .map(|device| super::called(held, &device.fingerprint).to_owned())
             .collect()
     }
-}
-
-fn known_name<'a>(fingerprint: &str, held: &'a Computers) -> Option<&'a str> {
-    let list = held.read.as_ref().and_then(|read| read.as_ref().ok());
-    name_of(fingerprint, held.inventory.as_ref()?, list)
 }
 
 fn conflict(
@@ -258,14 +245,10 @@ fn conflict(
 ) -> Conflict {
     let (hub, members) = (group.hub, group.members.as_slice());
     let names = group.member_names(held);
-    let others = listed(&names);
-    let hub_name = group.whole_name(held);
-    let hub_label = group.name(held);
-    let here = inventory
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
+    let others = and_list(&names);
+    let hub_called = group.name(held);
+    let hub_label = hub_called.as_ref().map(Called::label);
+    let here = held.names().here();
     let cost = match (members, hub_label) {
         ([only], _) if only.fingerprint == hub => {
             "These two each use their own, so what one shares doesn't reach the other.".to_owned()
@@ -285,7 +268,10 @@ fn conflict(
         .devices
         .iter()
         .any(|device| device.fingerprint == hub);
-    let here_argument = here.or(inventory.fingerprint.as_deref()).map(argument);
+    let here_argument = here
+        .map(Called::given)
+        .or(inventory.fingerprint.as_deref())
+        .map(argument);
     let next = match (commands, here_argument) {
         (Some(true), Some(here_argument)) => Next::Ways([
             Way {
@@ -311,7 +297,9 @@ fn conflict(
                 },
                 command: format!(
                     "ck hub join {}",
-                    hub_name.map_or_else(|| hub.to_owned(), argument)
+                    hub_called
+                        .as_ref()
+                        .map_or_else(|| hub.to_owned(), |called| argument(called.given()))
                 ),
             },
         ]),
@@ -322,41 +310,15 @@ fn conflict(
         hub: hub.to_owned(),
         title: format!(
             "Choose one main computer for {}",
-            listed(
-                &std::iter::once(
-                    super::names::shown(held, here.unwrap_or("this computer")).to_owned()
-                )
-                .chain(names)
-                .collect::<Vec<_>>()
+            and_list(
+                &std::iter::once(here.map_or("this computer", Called::label).to_owned())
+                    .chain(names)
+                    .collect::<Vec<_>>()
             )
         ),
         words: format!("{WHAT_A_HUB_DOES} {cost}"),
         next,
     }
-}
-
-/// The name the person knows the computer `fingerprint` by: its row in the
-/// account list, else its entry among the paired devices. None when neither
-/// names it; a fingerprint is never a name.
-fn name_of<'a>(
-    fingerprint: &str,
-    inventory: &'a Inventory,
-    list: Option<&'a Candidates>,
-) -> Option<&'a str> {
-    let in_list = list
-        .into_iter()
-        .flat_map(|list| &list.devices)
-        .filter(|computer| computer.fingerprint == fingerprint)
-        .map(|computer| computer.name.as_str());
-    let paired = inventory
-        .devices
-        .iter()
-        .filter(|device| device.fingerprint == fingerprint)
-        .filter_map(|device| device.name.as_deref());
-    in_list
-        .chain(paired)
-        .map(str::trim)
-        .find(|name| !name.is_empty() && *name != fingerprint)
 }
 
 /// A computer's name as one argument of a command typed in a terminal:

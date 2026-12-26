@@ -413,7 +413,7 @@ fn worker(s: &App, r: &Row, cols: Columns, split: bool) -> El {
         .child(line(r.count.to_string(), 12.5, REGULAR, p.ink).w(cols.count))
         .children(cols.rejected.map(|w| {
             let (words, ink) = if r.rejected == 0 {
-                ("—".into(), p.ink_4)
+                ("—".into(), p.faint_words())
             } else {
                 (r.rejected.to_string(), p.ink)
             };

@@ -232,7 +232,7 @@ fn chat(s: &mut App, body: &[u8], harness: &str, computer: Option<&str>, broken:
         Vec::new(),
         s.model.now,
         false,
-        &s.data.transcripts,
+        None,
     );
     sent.id = "scene-program".into();
     sent.state = SendState::NeedsProgram(NeedsProgram {

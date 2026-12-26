@@ -40,12 +40,18 @@ use alfonso_older_glibc as _;
 
 mod analytics_scenes;
 mod approvals_panel;
+mod approvals_under_way;
 mod artifact_scenes;
 mod brain;
 mod changes;
 mod chat;
+#[cfg(feature = "chat-probe")]
+#[path = "../examples/chat_list_probe/run.rs"]
+mod chat_list_probe;
 mod composer_mentions;
 mod creatures;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod desktop_icon;
 mod dialog;
 #[cfg(target_os = "macos")]
 mod dock_icon;
@@ -81,6 +87,7 @@ mod provider_marks;
 mod quote_box;
 mod rail;
 mod rail_scenes;
+mod reference_scenes;
 mod room_scenes;
 mod snapshot_writer;
 use room_scenes::*;
@@ -90,9 +97,10 @@ mod scene_clock;
 mod scene_table;
 #[cfg(test)]
 mod wall_clock_sites;
-use alfonso_core::{reveal, window_keys, wire::asks::Refused};
+use alfonso_core::{window_keys, wire::asks::Refused};
 #[cfg(test)]
 mod screen_tests;
+mod shared_clock;
 mod shared_room_scenes;
 mod shell;
 mod shell_kit;
@@ -135,7 +143,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         return rune::el();
     };
     let s = &state::InWindow::new(s, window);
-    s.saw_creature_scale(cx.env().scale);
+    s.saw_creature_scale(window, cx.env().scale);
     // The status page's brain turns at once when the system asks for less
     // motion; only a draw can ask Rune for that setting.
     panes::status_page::saw_reduced_motion(s, cx.system_reduced_motion());
@@ -200,9 +208,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .a11y_hidden()
             .on_mount(App::observe_history),
     );
-    // Where CortexKit isn't set up, the welcome, or the setup it opened, is
-    // the whole window, with none of the frame below. So is the page for a
-    // copy Subconscious doesn't recognise.
+    // Where nothing in the frame below could work, one page is the whole
+    // window: the welcome, or the setup it opened, where CortexKit isn't set
+    // up, and a page for each other reason (`module_health::page`).
     if let Some(whole) = module_health::welcome::window(s, cx, &mut layer) {
         s.window().native_pages.end_draw();
         return root(s, whole, layer);
@@ -318,13 +326,12 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.run().is_setup() {
         return dialog::setup::program::key(s, ev, tx);
     }
-    // The welcome, or the page for a copy Subconscious doesn't recognise,
-    // stands in place of the frame, whose keys do nothing there; a dialog
-    // over it holds the keyboard as over the frame, and one the page hides
-    // doesn't.
+    // A page stands in place of the frame, whose keys do nothing there; a
+    // dialog over it holds the keyboard as over the frame, and one the page
+    // hides doesn't.
     if module_health::welcome::covers(s, tx.window_key()) {
         return (s.windows.get(tx.window_key()).dialog.is_none()
-            || module_health::recovery::hides_dialog(s, tx))
+            || module_health::hides_dialog(s, tx))
             && (module_health::welcome::key(s, ev, tx) || windows::close_key(s, ev, tx));
     }
     // With nothing focused, no earlier handler saw an Escape meant for the
@@ -357,6 +364,18 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if command_shortcut(s, ev, tx) {
         return true;
     }
+    // The Nth Alfonso on the rail.
+    if let Some(digit @ '1'..='9') = ui::typed::command_digit(ev, tx) {
+        let nth = digit as usize - '1' as usize;
+        let list = &s.windows.get(tx.window_key()).rail_list;
+        let agent = rail::order(&s.model, Some(list))
+            .get(nth)
+            .map(|agent| agent.id.clone());
+        if let Some(agent) = agent {
+            s.press_alfonso(&agent, tx);
+        }
+        return true;
+    }
     match ev.key {
         Key::Command('n' | 'N') if ev.mods.shift => {
             if !tx.key_repeat() {
@@ -371,18 +390,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('\\') => {
             *s.windows.get_mut(tx.window_key()).rail_open =
                 !*s.windows.get(tx.window_key()).rail_open
-        }
-        // The Nth Alfonso on the rail.
-        Key::Command(digit @ '1'..='9') => {
-            let nth = digit as usize - '1' as usize;
-            let list = &s.windows.get(tx.window_key()).rail_list;
-            let Some(agent) = rail::order(&s.model, Some(list))
-                .get(nth)
-                .map(|a| a.id.clone())
-            else {
-                return true;
-            };
-            s.press_alfonso(&agent, tx);
         }
         _ => return false,
     }
@@ -484,7 +491,9 @@ fn history_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// A primary press that reaches this root was on bare space and drops focus.
 /// So the root takes presses, but none a person aims at: it names the arrow,
 /// or the hand the window gives whatever takes a press would show over all
-/// of its bare space.
+/// of its bare space. Nor is it a button to a screen reader, which Rune takes
+/// whatever has a press handler for: everything in the window would be read as
+/// lying in one button without a name.
 fn history_mouse(root: El) -> El {
     use rune::PointerButton::{Back, Forward, Primary};
     root.pointer_buttons([Back, Forward])
@@ -497,6 +506,7 @@ fn history_mouse(root: El) -> El {
             Primary => tx.blur(),
             _ => {}
         })
+        .role("group")
 }
 
 /// Whether the keyboard is in a message box, a chat's or a room's. Tab
@@ -599,7 +609,6 @@ fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if !covered && ev.key == Key::Tab && !mods.cmd && !mods.alt && !mods.ctrl && !mods.logo {
         if in_message_box(s, tx)
-            || module_health::offers_doctor(s, tx.window_key())
             || s.view_of(tx.window_key()).template_name() == panes::sign_ins::TITLE
             // The place steps through its own controls, as Sign-ins does.
             || s.view_of(tx.window_key()).template_name() == alfonso_core::panes::projects::TITLE
@@ -649,18 +658,11 @@ fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         {
             return true;
         }
-        // A job card's Copy for a folder that couldn't be opened, and its
-        // details of damaged files, are reached by Tab before it goes on to
-        // the next pane.
-        if let Some((pane, views::Component::Backup)) = current.map(|at| panes[at])
-            && panes::backup::tab_key(s, pane, mods.shift, tx)
-        {
-            return true;
-        }
-        // What stands under a room's write that didn't go through, and Repair,
-        // come before the next pane.
+        // The buttons of Backup & Restore, of CortexKit's status and of an
+        // archived Fonso's card, and in a room Repair and what stands under a
+        // write that didn't go through, come before the next pane.
         if let Some((pane, component)) = current.map(|at| panes[at])
-            && panes::room_posts::shared::stops::tab_key(s, component, pane, mods.shift, tx)
+            && panes::stops::tab_key(s, component, pane, mods.shift, tx)
         {
             return true;
         }
@@ -687,7 +689,8 @@ fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if navigating && rail::split::key(s, ev, tx) {
         return true;
     }
-    if !navigating || mods != Mods::default() {
+    let bracket = ui::typed::sign(ev).filter(|sign| matches!(*sign, "]" | "["));
+    if !navigating || mods != Mods::default() && bracket.is_none() {
         return false;
     }
     let Key::Text(key) = &ev.key else {
@@ -729,6 +732,7 @@ const SCENES: &[Scene] = &[
     ("chat-start-failed", start_scenes::failed),
     ("chat-start-retrying", start_scenes::retrying),
     ("chat-start-waiting", start_scenes::waiting),
+    ("chat-start-permission", start_scenes::permission),
     ("chat-start-rail", start_scenes::rail),
     ("chat-start-fleet", start_scenes::fleet),
     ("chat-start-details", start_scenes::details),
@@ -1138,6 +1142,7 @@ const SCENES: &[Scene] = &[
         ask_photos::show(s, ask_photos::Scene::Refused)
     }),
     ("ask-answer-refused", ask_photos::refused_answer),
+    ("ask-answer-not-sent", ask_photos::refused_while_closed),
     ("ask-dismiss-refused-here", ask_photos::dismiss_refused_here),
     ("ask-dismiss-withheld-paired", |s| {
         ask_photos::dismiss_withheld_paired(s, "Shed")
@@ -1158,6 +1163,16 @@ const SCENES: &[Scene] = &[
         ask_photos::show(s, ask_photos::Scene::Long)
     }),
     ("ask-file-menu", |s| ask_scene(s, AskScene::Files)),
+    (chat::scenes::call_card::CHAT, chat::scenes::call_card::chat),
+    (chat::scenes::call_card::PAGE, chat::scenes::call_card::page),
+    (
+        chat::scenes::call_card::LONG,
+        chat::scenes::call_card::long_page,
+    ),
+    (
+        chat::scenes::call_card::LOST,
+        chat::scenes::call_card::not_kept,
+    ),
     ("conversation-ringed", |s| {
         dialog::conversation::scenes::show(s, dialog::conversation::scenes::Scene::Ringed)
     }),
@@ -1250,6 +1265,9 @@ const SCENES: &[Scene] = &[
     }),
     ("settings-refused", |s| {
         panes::settings::scene(s, panes::settings::Scene::Refused)
+    }),
+    ("settings-project-waits", |s| {
+        panes::settings::scene(s, panes::settings::Scene::ProjectWaits)
     }),
     ("settings-ungated", |s| {
         panes::settings::scene(s, panes::settings::Scene::Ungated)
@@ -1685,6 +1703,10 @@ const SCENES: &[Scene] = &[
         chat::scenes::paired(s, chat::scenes::Paired::Workshop)
     }),
     ("focus-paired", chat::scenes::focus_paired),
+    ("focus-moved-away", |s| chat::scenes::moved_away(s, false)),
+    ("focus-moved-away-off", |s| {
+        chat::scenes::moved_away(s, true)
+    }),
     ("focus-paired-panes", chat::scenes::focus_paired_panes),
     ("chat-model-named", |s| {
         chat::scenes::model_line(s, chat::scenes::ModelLine::Named)
@@ -1810,14 +1832,8 @@ const SCENES: &[Scene] = &[
     ("context-chat", |s| {
         alone(s, 0, Some(Level::Conversation));
         let agent = s.windows.scene().focus.clone();
-        let name = &s.agent(&agent).expect("sample Fonso").name;
-        let chat = chat::pane::Chat::from_messages(
-            &chat::scenes::quote_page().messages,
-            name,
-            Level::Conversation,
-            s.zone(),
-        );
-        s.chats.insert(agent, chat);
+        let page = chat::scenes::quote_page();
+        chat::scenes::give_page(s, &agent, &page, Level::Conversation);
     }),
     ("context-post", room_actions_scene),
     ("context-ask-message", |s| ask_scene(s, AskScene::Replied)),
@@ -2217,6 +2233,12 @@ const SCENES: &[Scene] = &[
     ("chat-slash-narrowed", |s| {
         dialog::command_sheet::scenes::draw(s, dialog::command_sheet::scenes::Scene::Narrowed)
     }),
+    ("chat-slash-argument", |s| {
+        dialog::command_sheet::scenes::draw(s, dialog::command_sheet::scenes::Scene::SlashArgument)
+    }),
+    ("chat-command-prefilled", |s| {
+        dialog::command_sheet::scenes::draw(s, dialog::command_sheet::scenes::Scene::Prefilled)
+    }),
     ("chat-command-read", |s| {
         dialog::command_sheet::scenes::draw(s, dialog::command_sheet::scenes::Scene::ReadOnly)
     }),
@@ -2358,6 +2380,7 @@ const SCENES: &[Scene] = &[
     ("reader-review-diff", |s| {
         reader_scene(s, "rv_documents_diff")
     }),
+    ("reader-review-diff-not-kept", reader_files_not_kept),
     ("flows", |s| s.show_view_keyed("Flows")),
     ("flows-live", |s| {
         live_flows_readings(s);
@@ -2416,6 +2439,15 @@ const SCENES: &[Scene] = &[
     ("magic-context-opened", |s| {
         source::magic_context::scene(s, "story-opened")
     }),
+    ("magic-context-changed", |s| {
+        source::magic_context::scene(s, "story-changed")
+    }),
+    ("magic-context-changed-all", |s| {
+        source::magic_context::scene(s, "story-changed-all")
+    }),
+    ("magic-context-changed-long", |s| {
+        source::magic_context::scene(s, "story-changed-long")
+    }),
     ("magic-context-switch", |s| {
         source::magic_context::scene(s, "story-switch")
     }),
@@ -2436,12 +2468,8 @@ const SCENES: &[Scene] = &[
     }),
     ("magic-context-panes", |s| {
         let source = s.model.source;
-        if let Some((agent, messages)) = context_map_recording(s)
-            && let Some(name) = s.agent(&agent).map(|agent| agent.name.clone())
-        {
-            let chat =
-                chat::pane::Chat::from_messages(&messages, &name, Level::Conversation, s.zone());
-            s.put_chat(&agent, chat);
+        if let Some((agent, _)) = context_map_recording(s) {
+            s.chat_pick(s.windows.first_id(), &agent, Level::Conversation);
         }
         s.model.source = source;
         source::magic_context::scene(s, "panes");
@@ -2633,6 +2661,7 @@ const SCENES: &[Scene] = &[
     }),
     ("ask-strip-form", |s| ask_photos::chip_strip(s, 1400., true)),
     ("room-newest-sample", room_newest_sample),
+    ("room-earlier-failed", room_earlier_failed),
     ("ask-open-closed", |s| ask_photos::closed_thread(s, true)),
     ("ask-open-closed-top", |s| {
         ask_photos::closed_thread(s, false)
@@ -2960,6 +2989,15 @@ const SCENES: &[Scene] = &[
         device_approval_readings(s, "pair_read_marks_a_computer");
         pane_alone(s, Component::DeviceApprovals);
     }),
+    // An answer that may have reached the account: its card says so and
+    // offers only Check again.
+    ("pane-device_approvals-unanswered", |s| {
+        live_device_approval_readings(s);
+        let card = s.data.device_approvals.pending().remove(0);
+        let lost = alfonso_core::wire::device_approvals::lost_answer("no answer");
+        s.data.device_approvals.answered(card, lost);
+        pane_alone(s, Component::DeviceApprovals);
+    }),
     ("device-approve-join", |s| {
         device_answer_scene(s, 0, false, false)
     }),
@@ -3010,6 +3048,12 @@ const SCENES: &[Scene] = &[
     ("desktop-not-joined", |s| {
         desktop_scene(s, DesktopStep::NotJoined)
     }),
+    ("desktop-row-not-joined", |s| {
+        panes::computers::desktop::scenes::row_tells_why(s, false)
+    }),
+    ("desktop-row-not-paired", |s| {
+        panes::computers::desktop::scenes::row_tells_why(s, true)
+    }),
     ("desktop-may-be-listed", |s| {
         desktop_scene(s, DesktopStep::MayBeListed)
     }),
@@ -3026,6 +3070,9 @@ const SCENES: &[Scene] = &[
     panes::computers::desktop::scenes::GITHUB_WAITING,
     panes::computers::desktop::scenes::GITHUB_COPIED,
     panes::computers::desktop::scenes::TYPE_CODE,
+    panes::computers::desktop::scenes::HAS_ACCOUNT,
+    panes::computers::desktop::scenes::KEY_UNPROVEN,
+    panes::computers::desktop::scenes::APPROVED_KEY_UNPROVEN,
     ("desktop-sending", |s| {
         desktop_scene(s, DesktopStep::Sending)
     }),
@@ -3048,6 +3095,8 @@ const SCENES: &[Scene] = &[
     ("desktop-leave-incomplete", |s| {
         desktop_scene(s, DesktopStep::Cleanup)
     }),
+    panes::computers::desktop::scenes::NOT_OPENED,
+    panes::computers::desktop::scenes::NEWER_ACCOUNT,
     ("desktop-unavailable", |s| {
         desktop_scene(s, DesktopStep::Unavailable)
     }),
@@ -3287,6 +3336,8 @@ fn main() {
     #[cfg(target_os = "linux")]
     linux_startup::disable_dumps();
     #[cfg(target_os = "linux")]
+    linux_startup::name_process();
+    #[cfg(target_os = "linux")]
     linux_startup::pass_no_open_files_on();
     // Before anything slow, so no other build can have taken this one's place
     // on the disk.
@@ -3294,6 +3345,12 @@ fn main() {
     #[cfg(target_os = "linux")]
     if instance::only_checks_start() {
         linux_startup::check_only();
+    }
+    #[cfg(feature = "chat-probe")]
+    if std::env::args().nth(1).as_deref() == Some("--chat-probe") {
+        // Its exit code says what it found, and `main` returns none.
+        let found = chat_list_probe::run(std::env::args().skip(2));
+        std::process::exit(i32::from(found));
     }
     // Register the question's face before any window or picture is built, so
     // no text is first measured in a fallback face and moves on a later frame.
@@ -3303,17 +3360,9 @@ fn main() {
     // resource for every window, including windows opened after startup.
     rune::set_app_icon_resource(1);
     #[cfg(target_os = "linux")]
-    {
-        // The desktop entry that CortexKit's setup writes has this name, with
-        // `.desktop` after it. A desktop takes a window's name and icon from
-        // the entry its id names. Every window gets this one.
-        rune::set_app_id("io.cortexkit.alfonso-desktop");
-        // Wayland uses xdg-toplevel-icon-v1 where available and X11 uses
-        // _NET_WM_ICON. Desktops without that Wayland protocol use the app id
-        // to find the icon through the desktop entry instead.
-        rune::set_app_icon(include_bytes!("../assets/icon/linux/alfonso-256.png").as_slice())
-            .expect("Alfonso's bundled PNG icon must be readable");
-    }
+    // Desktops without the window icon protocol use this id to find the icon
+    // through the entry that CortexKit's setup writes.
+    rune::set_app_id("io.cortexkit.alfonso-desktop");
     // Rune's argument parser can exit on --help, so print Alfonso's options first.
     #[cfg(feature = "tooling")]
     scene_appearance::print_usage_with_runes_help();
@@ -3341,7 +3390,6 @@ fn main() {
         linux_startup::check();
         linux_startup::reach_the_portal();
     }
-    tls::install_provider();
     // Rune takes its own flags (`--snap`, `--scene`, …) from the command
     // line and hands back the rest. The setup program has none of them: no
     // argument changes what it opens on.
@@ -3378,20 +3426,13 @@ fn main() {
         std::process::exit(2);
     });
     let run = instance::Run::start(sample);
+    #[cfg(target_os = "linux")]
+    desktop_icon::start_default(run);
     if approvals.is_some() && run.has_real_window() {
         eprintln!(
             "--approvals requires a headless or scripted run, such as --snap or --window-script."
         );
         std::process::exit(2);
-    }
-    // `--plain-feed` reads chats without their pieces' places, as a run that
-    // only looks can compare the two.
-    if args.iter().any(|arg| arg == "--plain-feed") {
-        if run.has_real_window() {
-            eprintln!("--plain-feed requires a headless or scripted run, such as --snap.");
-            std::process::exit(2);
-        }
-        alfonso_core::wire::transcript::ask_for_plain_feed();
     }
     // `--pages` shows an agent's page and a video on a system where the page
     // view's measurement hasn't run yet; see `native_page::shows_pages`.
@@ -3419,6 +3460,8 @@ fn main() {
                 .ok()
         });
     run.desktop(notifications::identify);
+    #[cfg(target_os = "macos")]
+    run.desktop(presence::stay_awake);
     // Writes to the log where the window thread is stuck when a frame or an
     // event takes seconds (`hang_watch.rs`). Only for a window a person
     // uses: a run a script drives, or one that draws pictures with no

@@ -22,6 +22,8 @@
 //!
 //! Every window reads the same [`Standing`], so they all show one attempt.
 
+use std::time::{Duration, Instant};
+
 use super::Tone;
 use super::setup::{
     Button, ComputerState, Known, PairedComputer, Reason, Setup, Start, State, helper, named,
@@ -33,6 +35,10 @@ use crate::wire::recognition::Page;
 /// A lost answer is being settled by reading the overview.
 pub const CHECKING: &str = "Checking whether it started…";
 const DID_NOT_WORK: &str = "It didn’t work. Try again in a minute.";
+
+/// After a "no" on a computer whose backup entry is shared, engram answers
+/// another press at once with "declined" for this long without asking.
+pub const DECLINE_PAUSE: Duration = Duration::from_secs(30);
 
 /// What a press of one of the card's buttons sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +127,10 @@ pub struct Standing {
     list: Option<Vec<PairedComputer>>,
     /// The setup shown has [`Self::list`] in place of one engram left out.
     old_list: bool,
+    /// On the monotonic clock, when the `copied` + `declined` state shown now
+    /// was given. Kept across notices of that same state so a repeated
+    /// notice doesn't start the 30 seconds over.
+    declined_at: Option<Instant>,
     calls: u64,
 }
 
@@ -155,14 +165,35 @@ impl Standing {
 
     /// What the card needs beside the setup.
     pub fn known(&self) -> Known<'_> {
+        self.known_at(Instant::now())
+    }
+
+    /// [`Self::known`] at `now` on the clock [`Self::declined_at`] is kept on.
+    pub fn known_at(&self, now: Instant) -> Known<'_> {
         Known {
             asked_person: self.asked,
             disagreed: &self.disagreed,
             asking: self.kept.as_ref().and_then(|(start, _)| match start {
                 Start::Join { computer } => Some(computer.as_str()),
-                Start::TurnOn { .. } => None,
+                Start::TurnOn { .. } | Start::Own => None,
             }),
+            prompt: None,
+            decline_paused: self.decline_pause_left(now).is_some(),
         }
+    }
+
+    /// The `Instant` at which the button that rests off after a "no" comes
+    /// back, or none while no such pause is kept. For one wake at its end.
+    pub fn decline_pause_until(&self) -> Option<Instant> {
+        self.declined_at.map(|at| at + DECLINE_PAUSE)
+    }
+
+    /// How long the button still rests off after a "no", or none once the
+    /// 30 seconds have passed.
+    pub fn decline_pause_left(&self, now: Instant) -> Option<Duration> {
+        let until = self.decline_pause_until()?;
+        let left = until.saturating_duration_since(now);
+        (!left.is_zero()).then_some(left)
     }
 
     /// The computer a press asks for the keys, by id. None while no computer
@@ -175,9 +206,15 @@ impl Standing {
         Some(&helper.computer.id)
     }
 
-    /// Whether the card's buttons act: no call of the person's is out.
+    /// Whether the card's buttons act: no call of the person's is out, and
+    /// no 30-second pause after a "no" is still running.
     pub fn can_press(&self) -> bool {
-        self.out.is_none()
+        self.can_press_at(Instant::now())
+    }
+
+    /// [`Self::can_press`] on the caller's clock.
+    pub fn can_press_at(&self, now: Instant) -> bool {
+        self.out.is_none() && self.decline_pause_left(now).is_none()
     }
 
     /// This app saw engram show backup off and then on.
@@ -199,13 +236,25 @@ impl Standing {
     }
 
     /// A press of the card. Gives the call to send, once, or nothing while
-    /// another is out. `new_key` makes a key for a new attempt.
+    /// another is out or the pause after a "no" still runs. `new_key` makes
+    /// a key for a new attempt.
     pub fn press(&mut self, press: Press, new_key: impl FnOnce() -> String) -> Option<Call> {
-        if !self.can_press() {
+        self.press_at(press, Instant::now(), new_key)
+    }
+
+    /// [`Self::press`] on the caller's monotonic clock `now`.
+    pub fn press_at(
+        &mut self,
+        press: Press,
+        now: Instant,
+        new_key: impl FnOnce() -> String,
+    ) -> Option<Call> {
+        if !self.can_press_at(now) {
             return None;
         }
         let key = match &press {
             Press::Start(start) => {
+                self.declined_at = None;
                 let key = match self.kept.take() {
                     Some((kept, key)) if kept == *start => key,
                     _ => new_key(),
@@ -245,13 +294,19 @@ impl Standing {
     /// The overview or its watch showed `setup`; true when what a window
     /// draws changed.
     pub fn notice(&mut self, setup: Option<Setup>) -> bool {
+        self.notice_at(setup, Instant::now())
+    }
+
+    /// [`Self::notice`] on the caller's monotonic clock `now`.
+    pub fn notice_at(&mut self, setup: Option<Setup>, now: Instant) -> bool {
         let before = self.clone();
         match setup {
-            Some(setup) => self.take(setup),
+            Some(setup) => self.take_at(setup, now),
             None => {
                 self.setup = None;
                 self.list = None;
                 self.old_list = false;
+                self.declined_at = None;
             }
         }
         *self != before
@@ -260,6 +315,16 @@ impl Standing {
     /// `call` answered. Gives the read of the overview it owes: after a lost
     /// answer, and after a refusal that says the app asked wrongly.
     pub fn answered(&mut self, call: &Call, result: Result<Setup, Failure>) -> Option<Read> {
+        self.answered_at(call, result, Instant::now())
+    }
+
+    /// [`Self::answered`] on the caller's monotonic clock `now`.
+    pub fn answered_at(
+        &mut self,
+        call: &Call,
+        result: Result<Setup, Failure>,
+        now: Instant,
+    ) -> Option<Read> {
         let out = self
             .out
             .take_if(|out| !out.checking && out.call.number == call.number)?;
@@ -267,7 +332,7 @@ impl Standing {
         let failure = match result {
             Ok(setup) => {
                 if !out.noticed {
-                    self.take(setup);
+                    self.take_at(setup, now);
                 }
                 return None;
             }
@@ -286,7 +351,7 @@ impl Standing {
         match failure.code() {
             Some("already_running" | "too_late") => {
                 if let Some(setup) = wire::refused_setup(&failure) {
-                    self.take(setup);
+                    self.take_at(setup, now);
                     return None;
                 }
                 self.refused = Some(Refused::Other);
@@ -313,10 +378,15 @@ impl Standing {
 
     /// The read `read` of the overview answered with its `setup`, or failed.
     pub fn read(&mut self, read: Read, result: Result<Option<Setup>, Failure>) {
+        self.read_at(read, result, Instant::now());
+    }
+
+    /// [`Self::read`] on the caller's monotonic clock `now`.
+    pub fn read_at(&mut self, read: Read, result: Result<Option<Setup>, Failure>, now: Instant) {
         let settles = |out: &mut Out| out.checking && out.call.number == read.0;
         match result {
             Ok(setup) => {
-                self.notice(setup);
+                self.notice_at(setup, now);
                 self.out.take_if(settles);
             }
             // It can't be told whether anything started. The button is back,
@@ -330,7 +400,11 @@ impl Standing {
     }
 
     /// Puts `setup` in place of the one shown, and lets it end what it ends.
-    fn take(&mut self, mut setup: Setup) {
+    fn take_at(&mut self, mut setup: Setup, now: Instant) {
+        let was_declined = self
+            .setup
+            .as_ref()
+            .is_some_and(|was| was.state == State::Copied && was.reason == Some(Reason::Declined));
         self.keep_list(&mut setup);
         let was = self.setup.as_ref();
         let runs = running(setup.state);
@@ -381,6 +455,13 @@ impl Standing {
         if ended {
             self.kept = None;
         }
+        if setup.state == State::Copied && setup.reason == Some(Reason::Declined) {
+            if !was_declined || self.declined_at.is_none() {
+                self.declined_at = Some(now);
+            }
+        } else {
+            self.declined_at = None;
+        }
         self.setup = Some(setup);
     }
 
@@ -421,6 +502,7 @@ impl Standing {
             Press::Start(Start::Join { .. }) => {
                 matches!(button, Button::UseBackups | Button::AskAgain).then_some("Asking…")
             }
+            Press::Start(Start::Own) => matches!(button, Button::OwnBackup).then_some("Asking…"),
             Press::Cancel => (button == Button::Cancel).then_some("Cancelling…"),
         });
         doing.map_or_else(|| button.label(computer), str::to_owned)

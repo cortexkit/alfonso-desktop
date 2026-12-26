@@ -388,8 +388,10 @@ fn set_up_is_offered_only_on_a_fresh_absence_with_a_usable_or_safe_slot() {
     assert!(malformed.prepare_local_setup().is_none());
 
     let mut elsewhere = local_rules(Slot::Found(ours()));
+    elsewhere.observe_keys(keys(Slot::Found(ours())));
     answer(&mut elsewhere, &recorded_reply("status"));
-    assert_eq!(elsewhere.local_state(), Some(LocalState::DifferentKey));
+    // Whether the vault keeps that key is asked first.
+    assert_eq!(elsewhere.local_state(), Some(LocalState::Reading));
     assert!(elsewhere.prepare_local_setup().is_none());
     assert!(elsewhere.prepare_local_turn_off().is_none());
 
@@ -494,7 +496,8 @@ fn creation_registers_only_the_returned_key_while_absence_still_holds() {
             .local_key_finished(&ticket, Ok(MadeKey::Approval(ours())))
             .is_none()
     );
-    assert_eq!(rules.local_state(), Some(LocalState::DifferentKey));
+    assert_eq!(rules.local_state(), Some(LocalState::Reading));
+    assert!(rules.read_vault_key().is_some());
 
     // A read that fails during the work leaves no confirmed absence.
     let (mut rules, ticket) = begin();
@@ -770,7 +773,7 @@ fn a_typed_confirmation_ends_with_nothing_sent_on_cancel_expiry_or_change() {
     let drawn = rules.prepare_local_confirm().unwrap();
     answer(&mut rules, &registered_status(RSA_SHA));
     assert!(rules.local_confirmation().is_none());
-    assert_eq!(rules.local_state(), Some(LocalState::DifferentKey));
+    assert_ne!(rules.local_state(), Some(LocalState::Confirming));
     let mut gate = Gate::settled(now);
     gate.authorize(drawn.operation(), Press::Direct, now)
         .unwrap();

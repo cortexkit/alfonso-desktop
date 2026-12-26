@@ -8,6 +8,7 @@ use alfonso_core::wire::{
 };
 use rune::{El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, row, text_input};
 
+use super::personal::BROWSER_STEP;
 use super::{actions, key_form, list::command, note, other_account};
 use crate::panes::{LINE_HEIGHT, flows::line};
 use crate::state::App;
@@ -169,6 +170,11 @@ pub(super) fn row_face<'a>(s: &'a App, row: &str) -> Option<Face<'a>> {
         .or_else(|| view.preview.and_then(|scene| scene.session(row)))
 }
 
+/// The key of the box the sign-in `id` is drawn in, in pane `pane`.
+pub(super) fn step_key(pane: u64, id: Option<WriteId>) -> String {
+    format!("sign-ins-{pane}-session-{id:?}")
+}
+
 pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
     let Face {
         id,
@@ -184,7 +190,7 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
         retry,
         submit,
         sample_key,
-        personal: _,
+        personal,
         key_url,
         key_provider,
         key_note,
@@ -211,7 +217,11 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
     let title = wording
         .as_ref()
         .map_or(words::SIGNING_IN, |w| w.title.as_ref());
+    // A sign-in made with the person's own app finishes in the browser on
+    // this computer, and takes no address pasted here.
+    let browser_only = personal && phase == PanelPhase::Live(Mode::Loopback);
     let edit = match phase {
+        _ if browser_only => None,
         PanelPhase::Live(Mode::Key)
         | PanelPhase::Failed {
             key_rejected: true, ..
@@ -221,7 +231,7 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
         }
         _ => None,
     };
-    let prefix = format!("sign-ins-{pane}-session-{id:?}");
+    let prefix = step_key(pane, id);
     let dismiss = if failure { words::CLOSE } else { words::CANCEL };
     let control = |label, key, face, hint, disabled, pick: fn(&mut App, WriteId, &mut Tx)| {
         action(s, label, key, face, hint, disabled, move |s, tx| {
@@ -254,6 +264,8 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
         .children(wording.as_ref().filter(|_| !key_face).map(|w| {
             if failure {
                 problem_line(s, &w.text)
+            } else if browser_only {
+                note(s, BROWSER_STEP)
             } else {
                 note(s, &w.text)
             }
@@ -460,7 +472,7 @@ pub(super) fn input(s: &App, edit: &TextEdit, key: &str, label: &str, placeholde
         .key(key.to_owned())
         .label(label.to_owned())
         .single_line()
-        .placeholder(placeholder.to_owned(), p.ink_4)
+        .placeholder(placeholder.to_owned(), p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)

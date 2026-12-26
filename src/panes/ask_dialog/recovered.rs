@@ -109,7 +109,11 @@ fn send(s: &InWindow, opened: &Opened, drawn: Rc<ToChat>, name: &str) -> El {
         .child(
             text(label)
                 .font(scale::LABEL)
-                .color(if button.ready { p.main_ink } else { p.ink_4 })
+                .color(if button.ready {
+                    p.main_ink
+                } else {
+                    p.faint_words()
+                })
                 .truncate()
                 .min_w(0.)
                 .shrink()

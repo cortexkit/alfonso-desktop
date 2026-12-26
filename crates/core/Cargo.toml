@@ -9,35 +9,23 @@ publish = false
 alfonso-analytics = { path = "../analytics" }
 alfonso-catalog = { path = "../catalog" }
 alfonso-chat = { path = "../chat" }
-alfonso-pdf-wire = { path = "../pdf-wire" }
 alfonso-settings = { path = "../settings" }
 alfonso-wire = { path = "../wire" }
-base64.workspace = true
 chrono.workspace = true
-cingulate-grant.workspace = true
-cortexkit-fleet-records.workspace = true
 dirs.workspace = true
 cortexkit-usage-steps.workspace = true
-cortexkit-occipital-refs.workspace = true
 cortexkit-occipital-lang.workspace = true
-cortexkit-role-user-commands.workspace = true
 cortexkit-agent-identity.workspace = true
 cortexkit-provider-usage.workspace = true
 hex.workspace = true
 # Only X25519 key encapsulation and allocating single-shot sealing; no P-256/P-384.
 hpke = { version = "0.11", default-features = false, features = ["alloc", "x25519"] }
-zeroize = "1"
-# Images attached to a message are scaled and encoded before they are sent.
-image.workspace = true
 markdown = "1.0.0"
 pulldown-cmark = { version = "=0.13.5", default-features = false }
 similar = { version = "2.7", features = ["inline"] }
 # A page's web view asks for its files by percent-encoded paths. Already in
 # the build.
 percent-encoding = "2"
-# The computer's time zone by its IANA name, which Astrocyte's spend report
-# buckets days in. Already in the build, under chrono's clock.
-iana-time-zone = "0.1"
 icu_properties.workspace = true
 serde.workspace = true
 regex.workspace = true
@@ -46,53 +34,11 @@ url.workspace = true
 # them, as the model reads them. Naming it here keeps that order when this
 # crate builds alone.
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
-serde_jcs.workspace = true
 sha2.workspace = true
-# Reads the servers of a Codex configuration, which is TOML. Already in the
-# build; only its reader is needed.
-toml = { version = "0.8", default-features = false, features = ["parse"] }
-# p256's ecdsa feature enables signing too. Only verification is needed here.
-p256 = { workspace = true, features = ["arithmetic"] }
-ecdsa = { version = "0.16.9", default-features = false, features = ["der", "verifying"] }
-ring.workspace = true
 subc-client-rs.workspace = true
 subc-protocol.workspace = true
 subc-control.workspace = true
 tokio.workspace = true
-# A note's anchor never starts or ends inside a grapheme cluster, and its
-# context is counted in clusters. Already in the app's build.
-unicode-segmentation = "1"
-unicode-normalization.workspace = true
-cortexkit-occipital-registry = "=0.1.11"
-# Mozilla's Public Suffix List, compiled in: the registrable domain of a
-# website whose icon the Secrets page shows (`api.example.com` belongs to
-# `example.com`), so its icon is looked for no higher than that, and a
-# redirect may not leave it.
-psl = "2.1"
-
-# Photos the image crate can't decode (HEIC, HEIF, AVIF) are read by the
-# system's own reader: ImageIO on macOS, the Windows Imaging Component on
-# Windows, and libheif on Linux, loaded only when a photo needs it. The
-# objc2, windows and libloading versions are the ones the app's build already
-# has, so none adds a second copy.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-foundation = "0.3"
-objc2-image-io = { version = "0.3", default-features = false, features = [
-    "std",
-    "CGImageSource",
-    "CGImageDestination",
-    "objc2-core-graphics",
-] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-subc-os = "0.1.27"
-windows = { version = "0.61", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-libloading = "0.8"
 
 [features]
 page-samples = ["alfonso-wire/page-samples"]
@@ -100,13 +46,21 @@ page-samples = ["alfonso-wire/page-samples"]
 # wait for approval count as switched on with it, so no shipped build may turn
 # it on: script/source-checks looks.
 test-support = ["alfonso-analytics/test-support", "alfonso-settings/test-support", "alfonso-catalog/test-support", "alfonso-wire/test-support"]
+# The app's feature of the same name.
+permissions-preview = ["alfonso-wire/permissions-preview"]
 
 [dev-dependencies]
 alfonso-analytics = { path = "../analytics", features = ["test-support"] }
 alfonso-catalog = { path = "../catalog", features = ["test-support"] }
 alfonso-settings = { path = "../settings", features = ["test-support"] }
 alfonso-wire = { path = "../wire", features = ["test-support"] }
-previous-grant = { package = "cingulate-grant", version = "=0.2.0" }
+base64.workspace = true
+cingulate-grant.workspace = true
+cortexkit-fleet-records.workspace = true
+cortexkit-occipital-registry = "=0.1.11"
+ecdsa = { version = "0.16.9", default-features = false, features = ["der", "verifying"] }
+image.workspace = true
 p256 = { workspace = true, features = ["ecdsa"] }
-rand_chacha = "0.3"
+previous-grant = { package = "cingulate-grant", version = "=0.2.0" }
+serde_jcs.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

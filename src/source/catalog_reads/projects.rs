@@ -28,24 +28,63 @@ pub(crate) struct Contexts {
     /// What each project's context said, by project id: `None` for a read
     /// that failed, or a reply about another project.
     answers: BTreeMap<String, Option<ProjectPack>>,
+    /// What an earlier visit's reads said, from the last one that finished.
+    /// It stands until this visit's reads have all answered, and for a
+    /// project whose read failed since.
+    before: Option<BTreeMap<String, Option<ProjectPack>>>,
 }
 
 impl Contexts {
     /// What project `id`'s context said, once it has answered.
     pub(crate) fn of(&self, id: &str) -> Option<&ProjectPack> {
-        self.answers.get(id)?.as_ref()
+        let now = self.answers.get(id).and_then(Option::as_ref);
+        now.or_else(|| self.before.as_ref()?.get(id)?.as_ref())
     }
 
-    /// Whether every project with a folder has answered this visit.
-    pub(crate) fn settled(&self) -> bool {
+    fn done(&self) -> bool {
         self.round.as_ref().is_some_and(Round::done)
     }
 
-    /// Every context this visit has, once every project with a folder has
-    /// answered; none before, so a count never stands on a part of them.
+    /// Whether every project with a folder has answered, on this visit or on
+    /// an earlier one.
+    pub(crate) fn settled(&self) -> bool {
+        self.done() || self.before.is_some()
+    }
+
+    /// Every context held, once every project with a folder has answered;
+    /// none before, so a count never stands on a part of them.
     pub(crate) fn all(&self) -> Option<impl Iterator<Item = &ProjectPack>> {
-        self.settled()
-            .then(|| self.answers.values().filter_map(Option::as_ref))
+        let ids = if self.done() {
+            &self.answers
+        } else {
+            self.before.as_ref()?
+        };
+        Some(ids.keys().filter_map(|id| {
+            if self.done() {
+                self.of(id)
+            } else {
+                self.before.as_ref()?.get(id)?.as_ref()
+            }
+        }))
+    }
+
+    /// Starts the next visit, whose reads go out anew.
+    fn revisit(&mut self) {
+        let done = self.done();
+        let held = std::mem::take(&mut self.answers);
+        if done {
+            let before = self.before.take().unwrap_or_default();
+            self.before = Some(
+                held.into_iter()
+                    .map(|(id, now)| {
+                        let now = now.or_else(|| before.get(&id).cloned().flatten());
+                        (id, now)
+                    })
+                    .collect(),
+            );
+        }
+        self.visit += 1;
+        self.round = None;
     }
 
     /// The contexts of a picture, as though every read had answered.
@@ -57,6 +96,7 @@ impl Contexts {
                 .into_iter()
                 .map(|(id, read)| (id, Some(read)))
                 .collect(),
+            before: None,
         }
     }
 
@@ -92,17 +132,13 @@ impl Contexts {
 /// been read, and on every poll as many reads as the round has room for.
 pub(super) fn poll(s: &mut App, arriving: bool, now: Instant) {
     if arriving {
-        let held = &s.data.cloud_catalog.contexts;
-        let visit = held.visit + 1;
-        // Only a visit that drew something is cleared where panes see it.
-        if held.round.is_some() || !held.answers.is_empty() {
-            s.data.cloud_catalog.contexts = Contexts {
-                visit,
-                ..Contexts::default()
-            };
-        } else {
-            Shown::quiet(&mut s.data.cloud_catalog).contexts.visit = visit;
-        }
+        // What the last finished reads said goes on being drawn, so only a
+        // visit left before it finished takes anything away.
+        Shown::apply(&mut s.data.cloud_catalog, |held| {
+            let partial = !held.contexts.done() && !held.contexts.answers.is_empty();
+            held.contexts.revisit();
+            partial
+        });
     }
     // The reads go out on the daemon link a write takes, or to a test's
     // stand-in for Entorhinal.
@@ -213,4 +249,55 @@ pub(crate) fn answer(id: &str, result: Result<Vec<u8>, CallError>) -> Option<Pro
         domain: reply.domain.flatten(),
         pack: reply.project_pack?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack(name: &str) -> Option<ProjectPack> {
+        Some(ProjectPack {
+            domain: Some(name.into()),
+            pack: alfonso_core::wire::projects::PackRead {
+                project_id: "pj".into(),
+                state: PackState::Unset,
+                pack: None,
+                local: None,
+                status: None,
+            },
+        })
+    }
+
+    /// The marks and counts of an earlier visit stand until every project has
+    /// answered again, and for a project whose read failed since.
+    #[test]
+    fn a_visit_draws_the_last_ones_answers_until_its_own_are_in() {
+        let now = Instant::now();
+        let visit = |held: &mut Contexts| {
+            held.revisit();
+            held.round = Some(Round::new(
+                ["one", "two"].map(|id| (id.to_owned(), format!("/{id}"))),
+            ));
+            held.round.as_mut().unwrap().start(now);
+            held.visit
+        };
+        let mut held = Contexts::default();
+        let first = visit(&mut held);
+        assert!(!held.settled() && held.all().is_none());
+        held.answered(first, "one".into(), pack("a"), now);
+        assert!(held.of("one").is_some() && held.all().is_none());
+        held.answered(first, "two".into(), pack("b"), now);
+        assert_eq!(held.all().unwrap().count(), 2);
+
+        let second = visit(&mut held);
+        assert!(held.settled(), "the last visit's stand");
+        assert_eq!(held.all().unwrap().count(), 2);
+        assert!(!held.answered(first, "one".into(), None, now), "too late");
+        held.answered(second, "one".into(), None, now);
+        assert_eq!(held.of("one"), pack("a").as_ref(), "its read failed");
+        assert_eq!(held.all().unwrap().count(), 2);
+        held.answered(second, "two".into(), pack("c"), now);
+        assert_eq!(held.of("two"), pack("c").as_ref());
+        assert_eq!(held.all().unwrap().count(), 2);
+    }
 }

@@ -184,6 +184,30 @@ fn a_review_missing_a_fact_is_held_and_says_why() {
     }
 }
 
+/// The new access of a flow is named over the review with an empty box. Update
+/// works with its tick alone, and stops when the tick is taken back.
+#[test]
+fn new_access_is_allowed_by_its_tick_alone() {
+    let allow = crate::panes::catalog::review::allow_key(scenes::MORE_ACCESS_FLOW);
+    for size in WIDTHS {
+        let mut rt = showing(size, |s| scenes::more_access(s, false));
+        assert!(!ready(&rt), "{size:?}");
+        assert!(
+            dialog_says(
+                &rt,
+                "Can use a new operation of Service Connections: github read"
+            ),
+            "{size:?}: {:?}",
+            lines(&rt)
+        );
+        assert_eq!(control(&rt, &allow).unwrap().role, "checkbox");
+        press(&mut rt, &allow);
+        assert!(ready(&rt), "{size:?}");
+        press(&mut rt, &allow);
+        assert!(!ready(&rt), "{size:?}");
+    }
+}
+
 #[test]
 fn flow_updates_require_a_complete_permission_and_saved_data_check() {
     for size in [(980., 640.), (1280., 800.), (1728., 1080.)] {
@@ -209,7 +233,9 @@ fn flow_updates_require_a_complete_permission_and_saved_data_check() {
             let message = match state {
                 "missing" => ACCESS_UNCHECKED,
                 "verified" => "No additional access.",
-                "wider" => "Update is unavailable because a flow needs more access.",
+                "wider" => {
+                    "Update is unavailable because a flow needs access that Alfonso can\u{2019}t describe."
+                }
                 "reset" => "Update is unavailable because a flow would erase saved data.",
                 _ => unreachable!(),
             };

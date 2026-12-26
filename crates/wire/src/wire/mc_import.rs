@@ -203,6 +203,28 @@ pub struct Chat {
     /// `unproven_version`.
     pub code: Option<String>,
     pub imported: Option<Imported>,
+    /// The release of its program that wrote it, where that is known. An
+    /// older Magic Context doesn't send it.
+    #[serde(default)]
+    pub writer_version: Option<String>,
+    /// The projects the old store has the chat in, by the ids an import hands
+    /// back unread ([`super::import_run::ProjectStart::old_projects`]). They
+    /// find its memories also where the folder has become another project
+    /// since. Empty where the store knows none, and from an older Magic
+    /// Context.
+    #[serde(default)]
+    pub old_projects: Vec<String>,
+}
+
+impl Chat {
+    /// Whether only OpenCode 1 has had this chat so far. It is listed as
+    /// OpenCode 2's, which goes on with it once it's imported.
+    pub fn from_opencode1(&self) -> bool {
+        // Its first releases were 0.x.
+        let major = |version: &str| version.split('.').next()?.parse::<u32>().ok();
+        self.harness == OPENCODE2
+            && (self.writer_version.as_deref().and_then(major)).is_some_and(|major| major < 2)
+    }
 }
 
 /// Everything one scan found, its pages put together.

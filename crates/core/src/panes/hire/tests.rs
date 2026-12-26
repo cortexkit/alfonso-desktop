@@ -26,6 +26,31 @@ fn reef(placement: Placement) -> Place {
     }
 }
 
+#[test]
+fn empty_model_reasons_in_hire_use_the_selected_program_and_computer() {
+    for (choices, open) in crate::panes::empty_models::examples() {
+        let mut form = Form::new(
+            reef(Placement::Head {
+                project: "reef".into(),
+            }),
+            0,
+            None,
+        );
+        form.resume_models();
+        assert!(form.empty_models(None).is_none());
+        let harness = form.harness();
+        let reason = choices.empty_reason;
+        form.finish_models(harness, Ok(choices));
+        assert_eq!(form.empty_models(None).unwrap().open, open);
+        let there = form.empty_models(Some("Birch")).unwrap();
+        assert_eq!(there.open, None);
+        assert_eq!(
+            there.words.contains("Birch"),
+            reason != Some(crate::wire::head_model::EmptyReason::ListPending)
+        );
+    }
+}
+
 fn personas() -> Result<PersonaChoices, Failure> {
     let reply = serde_json::to_vec(&case("persona-choices-before-hire")["reply"]).unwrap();
     crate::wire::agent_details::persona_choices_reply(Ok(reply))
@@ -164,7 +189,7 @@ fn a_form_filled_in_once_hires_with_exactly_the_sampled_request() {
         ),
     ] {
         let mut form = filled(placement);
-        let mut sampled = case(name)["request"]["params"].clone();
+        let mut sampled = super::start_tests::sent_for(name);
         // A project head's hire names the folder its chat starts in too, as
         // `agent.hire` takes for either project placement; the sample of a
         // head's hire was recorded without one.
@@ -172,7 +197,7 @@ fn a_form_filled_in_once_hires_with_exactly_the_sampled_request() {
             sampled["start_folder"] = json!("/work/hire-app/project");
         }
         // A workspace head's persona can be changed, as the sample's is.
-        let persona = sampled["persona"].as_str().unwrap();
+        let persona = sampled["persona"]["package"].as_str().unwrap();
         if let Some(at) = form
             .persona_rows()
             .iter()
@@ -204,7 +229,10 @@ fn every_row_but_the_purpose_starts_filled_and_a_workspace_head_is_named_by_the_
     let form = filled(Placement::Hire {
         project: "p".into(),
     });
-    assert_eq!(form.persona().unwrap().persona.id, "swe-head");
+    assert_eq!(
+        form.persona().unwrap().persona.id,
+        "@cortexkit/persona-swe-head"
+    );
     assert_eq!(form.model().unwrap().model, "claude-opus-4-7");
     assert_eq!(
         form.blocked("", "head-2"),
@@ -726,7 +754,7 @@ fn a_workspace_heads_reports_to_starts_on_you_and_names_the_head_it_is_put_under
     assert!(!hire.pick_reports_to(Some(juno)));
 }
 
-fn making(head: Option<&str>) -> Making {
+pub(super) fn making(head: Option<&str>) -> Making {
     let sampled = &case("hire-first-note-failed")["request"]["params"];
     let form = filled(Placement::Hire {
         project: "project-reef".into(),
@@ -739,7 +767,7 @@ fn making(head: Option<&str>) -> Making {
     Making::new(name, request, head.map(str::to_owned))
 }
 
-fn marks(making: &Making) -> Vec<Mark> {
+pub(super) fn marks(making: &Making) -> Vec<Mark> {
     making.steps().iter().map(|step| step.mark).collect()
 }
 
@@ -758,6 +786,7 @@ fn steps_show_only_what_prefrontal_reported() {
         step: Step::Note,
         code: "note_failed".into(),
         agent: Some("agent_00000004".into()),
+        detail: None,
     });
     assert!(hire.finish(&request, failed));
     assert_eq!(
@@ -837,6 +866,23 @@ fn a_hire_that_another_installation_holds_up_says_so() {
 }
 
 #[test]
+fn a_hire_into_a_project_without_a_workspace_says_what_to_do() {
+    let mut hire = making(None);
+    let request = hire.request().clone();
+    assert!(hire.finish(
+        &request,
+        Err(Failure::Refused("unresolved_workspace".into()))
+    ));
+    assert_eq!(
+        hire.refused().as_deref(),
+        Some(
+            "This project isn\u{2019}t in a workspace yet. Open it under Projects & Workspaces, \
+             choose Move to, then hire again."
+        )
+    );
+}
+
+#[test]
 fn only_a_refusal_before_any_step_says_nothing_was_created() {
     let mut hire = making(None);
     let request = hire.request().clone();
@@ -860,6 +906,7 @@ fn only_a_refusal_before_any_step_says_nothing_was_created() {
             code: "future_reason".into(),
             step: Step::Chat,
             agent: Some("agent_00000004".into()),
+            detail: None,
         })
     ));
     assert!(partial.refused().is_none());
@@ -872,6 +919,27 @@ fn only_a_refusal_before_any_step_says_nothing_was_created() {
         Some("hiree exists, with no chat yet.")
     );
     assert!(partial.can_retry());
+
+    // The list beside the page can show it already while its first step failed.
+    for (agent, says) in [
+        (
+            Some("agent_00000004"),
+            "hiree exists, but isn't set up yet.",
+        ),
+        (None, "hiree isn't made yet."),
+    ] {
+        let mut early = making(None);
+        assert!(early.finish(
+            &request,
+            Ok(Hired::Failed {
+                code: "future_reason".into(),
+                step: Step::Identity,
+                agent: agent.map(str::to_owned),
+                detail: None,
+            })
+        ));
+        assert_eq!(early.summary().as_deref(), Some(says));
+    }
 }
 
 #[test]
@@ -896,7 +964,7 @@ fn every_code_the_samples_hold_has_words_of_its_own_and_no_code_shows() {
         assert!(!words.contains('_'), "{name}: {words}");
         codes += 1;
     }
-    assert_eq!(codes, 44);
+    assert_eq!(codes, 47);
     for name in [
         "hire-nonlocal-start-folder",
         "hire-project-without-local-folders",
@@ -979,7 +1047,7 @@ fn a_hire_proposal_offers_hire_change_first_and_decline_and_a_retire_only_hold_o
         unreachable!()
     };
     let persona = proposal::persona_words(&proposed.persona, Default::default(), "Mae", true);
-    assert_eq!(persona, ("swe-head".into(), None));
+    assert_eq!(persona, ("persona-swe-head from @cortexkit".into(), None));
     let rows = proposal::hire_rows(
         proposed,
         Some("reef"),

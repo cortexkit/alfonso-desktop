@@ -74,7 +74,7 @@ fn the_button_says_one_approval_or_three_approvals() {
 #[test]
 fn approval_button_shows_the_time_only_under_five_minutes() {
     let mut rt = window(1, true, false);
-    assert!(labelled(&rt, "1 approvals waiting, 3m left").is_some());
+    assert!(labelled(&rt, "1 approval waiting, 3m left").is_some());
     rt.update(|s, _| {
         let now = s.model.now;
         s.model
@@ -85,7 +85,7 @@ fn approval_button_shows_the_time_only_under_five_minutes() {
             .expires = Some(now + 300_000);
     });
     rt.frame(0.);
-    assert!(labelled(&rt, "1 approvals waiting").is_some());
+    assert!(labelled(&rt, "1 approval waiting").is_some());
     let [_, button_y, _, button_h] = rect_of(&rt, TRIGGER).unwrap();
     assert!(!rt.elements().iter().any(|e| {
         e.text.as_deref() == Some("5m left") && (button_y..button_y + button_h).contains(&e.rect[1])

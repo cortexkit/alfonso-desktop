@@ -250,8 +250,8 @@ fn other_refusals_and_lost_replies_prove_nothing_but_not_sent_does() {
 
 /// Approvals' reply to the one choice: only the transport proves a choice
 /// never left, and only a refusal alone in its reply is one, worded as any
-/// card's refusal is. An answer that looks taken proves nothing yet, nor
-/// does a lost or mixed reply.
+/// card's refusal is. One that says the card is answered is taken, now or
+/// before. A lost or mixed reply proves nothing.
 #[test]
 fn a_choice_is_unsent_only_by_the_transport_and_refused_only_alone() {
     assert_eq!(chosen(&Err(crate::wire::no_link())), Chosen::NotSent);
@@ -285,9 +285,16 @@ fn a_choice_is_unsent_only_by_the_transport_and_refused_only_alone() {
     );
     for reply in [
         taken["reply"].clone(),
+        taken["reply"]["result"].clone(),
         json!({"result": {"ok": true}}),
         json!({"result": {"alreadyAnswered": true}}),
+    ] {
+        assert_eq!(chosen(&body(&reply)), Chosen::Taken, "{reply}");
+    }
+    for reply in [
         json!({"error": {"code": "elicitation_presence_required"}, "result": {"ok": true}}),
+        json!({"result": {"ok": true, "error": {"code": "conflict"}}}),
+        json!({"result": {"ok": false, "elicitation": {"elicitationId": "el_1"}}}),
         json!({"result": {"error": {"code": "conflict", "elicitation": {"elicitationId": "el_1"}}}}),
         json!({"result": {"error": {"code": ""}}}),
     ] {

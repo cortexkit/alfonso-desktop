@@ -67,7 +67,7 @@ fn focus(s: &mut App) {
         .boards
         .get_mut(&agent)
         .into_iter()
-        .flatten()
+        .flat_map(|lanes| lanes.iter_mut())
         .flat_map(|lane| &mut lane.items);
     for item in items {
         let text = item.text.clone();

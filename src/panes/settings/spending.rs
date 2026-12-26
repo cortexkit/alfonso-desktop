@@ -10,18 +10,22 @@ use crate::state::App;
 
 pub(crate) mod scenes;
 
+fn named(agent: &alfonso_core::model::Agent) -> rules::Named {
+    rules::Named {
+        id: agent.id.clone(),
+        name: agent.name.clone(),
+        about: None,
+        provider: None,
+    }
+}
+
 /// The Alfonsos on this computer, in the rail's order. One that lives on
 /// another computer has its limits there.
 fn agents(s: &App) -> Vec<rules::Named> {
     crate::rail::order(&s.model, None)
         .into_iter()
         .filter(|agent| rules::can_budget_here(agent))
-        .map(|agent| rules::Named {
-            id: agent.id.clone(),
-            name: agent.name.clone(),
-            about: None,
-            provider: None,
-        })
+        .map(named)
         .collect()
 }
 
@@ -29,6 +33,7 @@ fn agents(s: &App) -> Vec<rules::Named> {
 /// held, as Budgets in Analytics makes its page from them.
 pub(crate) fn with_inputs<R>(s: &App, page: impl FnOnce(&rules::Inputs<'_>) -> R) -> R {
     let agents = agents(s);
+    let every_agent: Vec<_> = s.model.agents.iter().map(named).collect();
     let projects = s
         .data
         .projects
@@ -56,6 +61,7 @@ pub(crate) fn with_inputs<R>(s: &App, page: impl FnOnce(&rules::Inputs<'_>) -> R
         read: s.data.spending.read.as_ref(),
         events: &s.data.spending.events,
         agents: &agents,
+        every_agent: &every_agent,
         projects: &projects,
         sign_ins: &sign_ins,
         every_sign_in: &every_sign_in,

@@ -6,13 +6,10 @@
 //! reasoning blocks never reach the page, so nothing of them is drawn, and
 //! the reply is the model's words alone.
 
-use std::time::Instant;
-
 use alfonso_core::wire::model_names::{ModelName, Names};
-use alfonso_core::wire::transcript::{Readable, Update, page};
 use rune::Runtime;
 
-use super::{rect_of, settle, window_of};
+use super::{settle, window_of};
 use crate::chat::levels::Level;
 use crate::state::App;
 
@@ -51,7 +48,6 @@ const BY_NAME: &str = "Answered by Claude Opus 4.8 instead of Claude Fable 5.2."
 const REPLY: &str = "Synthetic reply.";
 const THINKING: &str = "Ordinary thinking.";
 const MESSAGE: &str = "msg_boundary";
-const NOTE: &str = "line-msg_boundary:fallback";
 
 /// The host blocks' text: one and two word joiners, which draw as nothing
 /// and must never be joined to the reply.
@@ -84,20 +80,13 @@ fn chat_window(host: &Host, size: (f32, f32), answered: bool) -> (Runtime<App>, 
         // A test clock has the window's poll make the chats in sight from
         // what the data layer holds, as a connected window's poll does.
         s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(s.model.now)));
-        let chats = &mut s.data.transcripts;
-        chats.apply_test(&key, Update::Readable(Readable::Ready));
-        chats.apply_test(&key, Update::Page(page(bytes).unwrap()));
+        let mut page = crate::chat::scenes::reply(bytes);
         if answered {
-            let report = chats
-                .of(&key)
-                .unwrap()
-                .speech_report_for_test(MESSAGE, false);
-            chats.apply_test(&key, report);
+            let rows = page["messages"].as_array_mut().unwrap().iter_mut();
+            let mut own = rows.filter(|row| row["messageId"] == MESSAGE);
+            own.next().unwrap()["turnSaid"] = false.into();
         }
-        let now = Instant::now();
-        while let Some(asked) = chats.begin_wakes(&key, now) {
-            chats.apply_wakes(&key, &asked, Ok(Default::default()), now);
-        }
+        crate::chat::scenes::hold_page(s, &key, &page);
     });
     (rt, agent)
 }
@@ -107,6 +96,15 @@ fn shows(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+/// Where the line under the reply that names both models stands.
+fn note_rect(rt: &Runtime<App>) -> Option<[f32; 4]> {
+    let start = format!("line-{MESSAGE}#");
+    let is_note = |key: &str| key.starts_with(&start) && key.ends_with(":fallback");
+    let mut elements = rt.elements().into_iter().filter(|e| !e.exiting);
+    let line = elements.find(|e| e.key.as_deref().is_some_and(is_note));
+    line.map(|line| line.rect)
 }
 
 /// Every text `rt` draws, to say what was drawn instead.
@@ -171,7 +169,7 @@ fn the_note_names_both_models_under_the_reply_on_opencode2_and_pi() {
                 "{at} draws the note and the reply: {:?}",
                 texts(&rt)
             );
-            let note = rect_of(&rt, NOTE).unwrap_or_else(|| panic!("{at}: the note's line"));
+            let note = note_rect(&rt).unwrap_or_else(|| panic!("{at}: the note's line"));
             let reply = rt
                 .elements()
                 .into_iter()
@@ -223,7 +221,7 @@ fn without_the_turns_answer_the_reply_is_work_and_has_no_note() {
             settle(&mut rt, 4);
             assert_eq!(shows(&rt, REPLY), drawn, "{at}: {:?}", texts(&rt));
             assert!(
-                !shows(&rt, host.by_id) && rect_of(&rt, NOTE).is_none(),
+                !shows(&rt, host.by_id) && note_rect(&rt).is_none(),
                 "{at}: a note with no reply the person reads: {:?}",
                 texts(&rt)
             );
@@ -236,13 +234,17 @@ fn without_the_turns_answer_the_reply_is_work_and_has_no_note() {
 /// of the host's invisible characters.
 #[test]
 fn the_chat_holds_only_the_models_thinking_and_reply() {
+    use alfonso_chat::list::messages::Messages;
+    use alfonso_chat::list::shown::Place;
     use alfonso_core::wire::transcript::Part;
 
     for host in &HOSTS {
         let (rt, _) = chat_window(host, (1280., 800.), true);
         let key = (host.harness.to_string(), "alfonso:head".to_string());
-        let held = rt.state.data.transcripts.of(&key).unwrap();
-        let [message] = &held.messages[..] else {
+        let list = rt.state.data.held_chat_list(&key).unwrap();
+        let mut held = Messages::default();
+        held.take(list.held(), 1, Place::End);
+        let [message] = held.all() else {
             panic!("{}: one message", host.name)
         };
         assert_eq!(
@@ -273,7 +275,7 @@ fn names_from_the_catalog_reword_the_note_on_both_hosts() {
             texts(&rt)
         );
         let ids: Vec<String> = host.ids.map(String::from).into();
-        let at = Instant::now();
+        let at = std::time::Instant::now();
         rt.update(|s, _| {
             assert!(
                 s.data.begin_model_names(&ids, at).is_some(),
@@ -289,32 +291,5 @@ fn names_from_the_catalog_reword_the_note_on_both_hosts() {
             texts(&rt)
         );
         assert!(!shows(&rt, host.by_id), "{}", host.name);
-    }
-}
-
-/// Pictures of each host's chat at 1280 by 800, at the level a chat opens
-/// at, into the folder `FALLBACK_CAPTURE` names: `<host>-1280.png` with
-/// Chat Views' answer that the turn ended in a plain reply, and
-/// `<host>-no-turn-answer-1280.png` without it.
-#[test]
-#[ignore = "captures each host's chat with the shared off-screen GPU"]
-fn capture_each_hosts_note() {
-    use rune::render::write_png;
-    let path = std::path::PathBuf::from(std::env::var_os("FALLBACK_CAPTURE").unwrap());
-    for host in &HOSTS {
-        for (answered, name) in [(true, ""), (false, "-no-turn-answer")] {
-            let (mut rt, _) = chat_window(host, (1280., 800.), answered);
-            assert!(until(&mut rt, |rt| shows(rt, "Activity")
-                && shows(rt, host.by_id) == answered));
-            settle(&mut rt, 6);
-            let mut pictures = crate::screen_tests::gpu::Pictures::sized(1280, 800);
-            write_png(
-                &path.join(format!("{}{name}-1280.png", host.name)),
-                1280,
-                800,
-                &pictures.capture(&mut rt),
-            )
-            .unwrap();
-        }
     }
 }

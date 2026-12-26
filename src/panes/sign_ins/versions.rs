@@ -6,9 +6,8 @@
 //! which of the two lists it is for. Opening it and choosing send nothing.
 //! Only Keep's own press sends, once, through the input gate.
 
-use std::collections::HashMap;
-
 use alfonso_core::sign_ins::versions::{self as rules, Chooser, Face};
+use alfonso_core::spoken;
 use rune::{Cursor, El, Key, KeyEvent, Mods, Span, Tx, col, el, row, text};
 
 use super::actions;
@@ -106,41 +105,15 @@ fn drawn(s: &App, revision: u64, tx: &Tx) -> Option<(Book, Face)> {
         .map(|opened| (opened.book, opened.drawn.clone()))
 }
 
-/// The names of the person's computers, this one among them, by the
-/// fingerprint the vault names a value's computer with.
-pub(crate) fn computer_names(s: &App) -> HashMap<String, String> {
-    let mut names: HashMap<String, String> = s
-        .data
-        .computers
-        .read
-        .as_ref()
-        .and_then(|read| read.as_ref().ok())
-        .map(|list| {
-            list.devices
-                .iter()
-                .map(|device| {
-                    (
-                        device.fingerprint.clone(),
-                        s.data.display_computer_name(&device.name).to_owned(),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(inventory) = &s.data.computers.inventory
-        && let (Some(fingerprint), Some(name)) = (&inventory.fingerprint, &inventory.name)
-    {
-        names.insert(
-            fingerprint.clone(),
-            s.data.display_computer_name(name).to_owned(),
-        );
-    }
-    names
+/// What each of the person's computers is called, by the fingerprint the vault
+/// names a value's computer with.
+pub(crate) fn computer_names(s: &App) -> impl Fn(&str) -> Option<String> + use<> {
+    let names = s.data.computer_names().clone();
+    move |owner| names.label(owner).map(str::to_owned)
 }
 
 fn face(s: &App, chooser: &Chooser) -> Face {
-    let names = computer_names(s);
-    chooser.face(&|owner| names.get(owner).cloned(), s.zone())
+    chooser.face(&computer_names(s), s.zone())
 }
 
 /// Opens the dialog over the window `tx` runs in, for the row the
@@ -213,7 +186,6 @@ fn pick(s: &mut App, at: usize, revision: u64, tx: &mut Tx) {
         return;
     }
     let names = computer_names(s);
-    let names = |owner: &str| names.get(owner).cloned();
     let zone = s.zone();
     let picked = match book {
         Book::Keys => s.panes.sign_ins.vault.pick_version(&item, &names, zone),
@@ -241,9 +213,7 @@ fn keep(s: &mut App, revision: u64, tx: &mut Tx) {
     let zone = s.zone();
     match book {
         Book::Keys => actions::control(s, KEEP, tx, |state, input| {
-            state
-                .vault
-                .keep_version(&|owner| names.get(owner).cloned(), zone, &drawn, input)
+            state.vault.keep_version(&names, zone, &drawn, input)
         }),
         Book::Secrets => super::secrets::keep_version(s, KEEP, &names, zone, &drawn, tx),
     }
@@ -616,6 +586,7 @@ fn mark(chosen: bool, s: &App) -> El {
 pub(super) fn row_controls(
     s: &App,
     count: usize,
+    of: &str,
     key: String,
     press: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
@@ -635,7 +606,7 @@ pub(super) fn row_controls(
         .child(
             action::button(p, CHOOSE, Weight::Plain, Size::Form, true)
                 .key(key)
-                .label(format!("{CHOOSE} {words}"))
+                .label(spoken::about(CHOOSE, &format!("{words} of {of}")))
                 .cursor(Cursor::Pointer)
                 .press_on_return()
                 .on_press(press),

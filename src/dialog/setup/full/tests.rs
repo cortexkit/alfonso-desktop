@@ -231,7 +231,7 @@ fn search_unavailable_shows_one_continue_button_and_keeps_both_answers() {
             rect_of(&rt, "setup-leave").is_none(),
             "the leave button duplicated Continue"
         );
-        assert!(shows(&rt, "Return") && shows(&rt, "Continue"));
+        assert!(shows(&rt, alfonso_core::input::RETURN) && shows(&rt, "Continue"));
         assert!(!shows(&rt, "Choose") && !shows(&rt, "Esc"));
         assert!(inputs(&mut rt).is_empty());
 
@@ -271,7 +271,7 @@ fn the_welcomes_setup_runs_to_done_and_continue_shows_the_frame_once_cortexkit_a
 }
 
 #[test]
-fn continue_before_cortexkit_answers_shows_the_usual_notice_until_it_does() {
+fn continue_before_cortexkit_answers_shows_the_usual_page_until_it_does() {
     let mut rt = with(scenes::not_set_up);
     admit(&mut rt);
     record(&mut rt, scenes::FULL, usize::MAX, Some(0));
@@ -279,10 +279,10 @@ fn continue_before_cortexkit_answers_shows_the_usual_notice_until_it_does() {
     wait_for(&mut rt, rules::DONE);
     tap(&mut rt, "setup-close");
     // What the window read before setup no longer holds: no welcome, and
-    // the usual notice until CortexKit answers.
+    // the page for no connection until CortexKit answers.
     assert!(rt.state.windows.first().dialog.is_none());
     assert!(rect_of(&rt, WELCOME).is_none(), "the welcome came back");
-    assert!(frame_drawn(&rt) && shows(&rt, NO_LINK));
+    assert!(!frame_drawn(&rt) && shows(&rt, NO_LINK));
     connected(&mut rt);
     assert!(frame_drawn(&rt) && !shows(&rt, NO_LINK));
 }

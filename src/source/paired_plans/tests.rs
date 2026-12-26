@@ -40,6 +40,7 @@ fn followed(
             link: link.clone(),
             number,
             task,
+            starts: HashMap::new(),
         },
     );
 }

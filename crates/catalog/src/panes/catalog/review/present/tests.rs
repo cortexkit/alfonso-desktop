@@ -71,6 +71,7 @@ fn shape(block: &Block<'_>) -> String {
         Block::Compare(package) => format!("compare: {package}"),
         Block::Connections(needs) => format!("connect: {}", needs.len()),
         Block::Picks => "picks".into(),
+        Block::NewAccess(access) => format!("allow: {}", access.title),
         Block::UsedBy { names, more } => format!("used by: {} and {more} more", names.len()),
     }
 }
@@ -90,7 +91,7 @@ fn a_persona_shows_its_flows_from_itself_and_its_own_report() {
         [
             "lead: A chief technology officer",
             "callout: Not published by CortexKit / The publisher is @example. This computer \
-             will ask you to confirm.",
+             asks you to verify it\u{2019}s you.",
             "caption: 2 flows from this persona",
             "flow: Flow board-tidy Every weekday at 9 a.m. [Can read: Project board; Can \
              change: Nothing]",
@@ -110,7 +111,7 @@ fn a_skill_alone_says_so_and_a_dependency_from_elsewhere_names_its_publisher() {
         [
             "lead: Test-vector skill that says hello",
             "callout: Not published by CortexKit / The publisher is @example. This computer \
-             will ask you to confirm.",
+             asks you to verify it\u{2019}s you.",
             "package: This skill only Will install",
             "caption: Skills (Agent Coordination)",
             "report: Adds @example/hello-skill to this computer's Fonsos.",
@@ -123,7 +124,7 @@ fn a_skill_alone_says_so_and_a_dependency_from_elsewhere_names_its_publisher() {
     assert_eq!(
         shown[1],
         "callout: Not published by CortexKit / @example/hello-skill 1.0.0 is published by \
-         @example. This computer will ask you to confirm."
+         @example. This computer asks you to verify it\u{2019}s you."
     );
     assert_eq!(
         shown[2],
@@ -150,7 +151,7 @@ fn skills_on_github_are_named_with_their_repository_under_one_warning() {
         shown.contains(
             &"callout: Not published by CortexKit / The skills \u{201c}board-usage\u{201d} and \
               \u{201c}release-notes\u{201d} come from cortexkit/skills on GitHub. This computer \
-              will ask you to confirm."
+              asks you to verify it\u{2019}s you."
                 .to_owned()
         ),
         "{shown:#?}"

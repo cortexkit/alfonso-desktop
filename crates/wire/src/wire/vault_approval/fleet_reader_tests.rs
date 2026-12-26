@@ -9,20 +9,15 @@
 //! far apart the two are:
 //! everything but the fingerprint matches byte for byte, and the
 //! fingerprint itself is refused. A delete names the 32-hex device that
-//! commits it, so those envelopes are this app's bytes exactly.
+//! commits it, so those envelopes are this app's bytes but for that device.
 
-use super::paired::{self, PrepareError};
 use super::*;
-use crate::wire::paired_approval::{PairingFacts, registration::RegisteredFacts};
 use serde_json::Value;
 
 const APPROVE: &str = fixture!("secret-fleet-readers-v1.1/approve-envelopes.json");
 const ANSWERS: &str = fixture!("secret-fleet-readers-v1.1/card-answers.json");
 const FLOWS: &str = fixture!("secret-fleet-readers-v1/flow-requests.json");
 const REMOVALS: &str = fixture!("secret-fleet-readers-v1.1/removals.json");
-/// A desktop's 32-hex device id, as Connected Devices registers it
-/// (`callosum-desktop-approver-v1.1`).
-const DEVICE: &str = "99428f8b20c25e950740451df43b4ace";
 
 fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -37,19 +32,6 @@ fn statement(encoded: &str) -> Statement {
     Statement {
         request_id: decoded(encoded)["request_id"].as_str().unwrap().into(),
         statement_b64url: encoded.into(),
-    }
-}
-
-/// What a paired device registered: only the device id is an input to an
-/// envelope.
-fn facts(device_fingerprint: &str) -> RegisteredFacts {
-    RegisteredFacts {
-        pairing: PairingFacts {
-            computer: "0000000000000000000000000000000a".into(),
-            device_fingerprint: device_fingerprint.into(),
-            pairing_id: "sample pairing".into(),
-        },
-        approval_key_fingerprint: device_fingerprint.into(),
     }
 }
 
@@ -201,57 +183,29 @@ fn fleet_allow_envelopes_are_desktops_bytes_but_for_the_consent_key() {
     );
 }
 
-/// Holds back the same allows: neither of this app's envelope builders
-/// takes the 64-hex consent-key fingerprint a fleet envelope must name. The
-/// paired builder accepts only a 32-hex device id, and the local one only
-/// this computer's 32-hex id.
+/// Holds back the same allows: this computer's envelope builder takes only its
+/// own 32-hex id, never the 64-hex consent-key fingerprint a fleet envelope
+/// must name.
 #[test]
-fn neither_envelope_builder_takes_a_consent_key_fingerprint() {
-    let allows = allows();
+fn this_computers_envelope_never_names_a_consent_key() {
     let mut seen = Vec::new();
-    for allow in &allows {
+    for allow in &allows() {
         let fingerprint = allow.fingerprint();
-        let (duration, issued) = (allow.duration(), allow.issued());
-        assert_eq!(
-            paired::prepare(
-                paired::Form::SecretUse {
-                    statements: &allow.statements,
-                    duration,
-                },
-                &facts(&fingerprint),
-                issued,
-            )
-            .err(),
-            Some(PrepareError::InvalidDeviceFingerprint),
-            "{}",
-            allow.case
-        );
         let authority = Authority::Confirm(fingerprint.clone());
         assert!(
-            use_envelope(&allow.statements, duration, issued, &authority).is_err(),
+            use_envelope(
+                &allow.statements,
+                allow.duration(),
+                allow.issued(),
+                &authority
+            )
+            .is_err(),
             "{}",
             allow.case
         );
         if !seen.contains(&fingerprint) {
-            seen.push(fingerprint.clone());
+            seen.push(fingerprint);
         }
-        // This desktop holds an approval key with a 64-hex fingerprint of
-        // its own, registered with Connected Devices beside its 32-hex
-        // device id. A paired envelope names the device id, never the key.
-        let mut registered = facts(DEVICE);
-        registered.approval_key_fingerprint = fingerprint.clone();
-        let ours = paired::prepare(
-            paired::Form::SecretUse {
-                statements: &allow.statements,
-                duration,
-            },
-            &registered,
-            issued,
-        )
-        .unwrap();
-        let named = decoded(&ours.base64url())["device_fingerprint"].clone();
-        assert_eq!(named, DEVICE, "{}", allow.case);
-        assert_ne!(ours.base64url(), allow.envelope_b64url, "{}", allow.case);
     }
     // The approving device's key, the unknown key, the device counted
     // after filing, and the flow vault's approving device.
@@ -259,11 +213,10 @@ fn neither_envelope_builder_takes_a_consent_key_fingerprint() {
 }
 
 /// Every recorded delete on the two vaults that hold the secret: the
-/// phone's envelope is the paired builder's bytes for the phone's 32-hex
-/// device id, and this desktop's unsigned commit is the request this app
-/// sends but for the fingerprint, which the recording has as 32 zeros
-/// ([`naming`]), with `grant_expires_at_ms` copied from the statement's own
-/// expiry.
+/// phone's envelope is this app's but for the phone's 32-hex device id, and
+/// this desktop's unsigned commit is the request this app sends but for the
+/// fingerprint, which the recording has as 32 zeros ([`naming`]), with
+/// `grant_expires_at_ms` copied from the statement's own expiry.
 #[test]
 fn recorded_deletes_are_desktops_envelopes_and_its_unsigned_commit() {
     let removals = json(REMOVALS);
@@ -324,13 +277,9 @@ fn recorded_deletes_are_desktops_envelopes_and_its_unsigned_commit() {
             } else {
                 let fingerprint = envelope["device_fingerprint"].as_str().unwrap();
                 assert_eq!(fingerprint, "00000000000000000000000000000009");
-                let ours = paired::prepare(
-                    paired::Form::SecretDelete(&statements),
-                    &facts(fingerprint),
-                    issued,
-                )
-                .unwrap();
-                assert_eq!(ours.base64url(), recorded, "{name} {who}");
+                let here = Authority::Confirm(CONFIRMING.into());
+                let ours = delete_envelope(&statements, issued, &here).unwrap();
+                assert_eq!(naming(&ours, fingerprint), recorded, "{name} {who}");
             }
             checked += 1;
         }

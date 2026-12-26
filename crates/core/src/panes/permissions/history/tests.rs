@@ -33,7 +33,7 @@ fn page(reply: &Value) -> Page {
 }
 
 fn pages(story: &str) -> Page {
-    recorded(fixture!("answer-history-v1.1-pretag/pages.json"), story)
+    recorded(fixture!("answer-history-v1.1/pages.json"), story)
 }
 
 /// A page with these entries, each filled up with what a row needs.
@@ -218,7 +218,7 @@ fn what_fonsos_answered_names_the_one_that_did() {
 #[test]
 fn rarer_members_removed_permissions_and_a_deleted_history_show() {
     let members = recorded(
-        fixture!("answer-history-v1.1-pretag/members.json"),
+        fixture!("answer-history-v1.1/members.json"),
         "rarer members",
     );
     let mut bench = Bench::one(members);
@@ -241,10 +241,7 @@ fn rarer_members_removed_permissions_and_a_deleted_history_show() {
             .ends_with("on Zoe's old phone, no longer paired")
     );
 
-    let removed = recorded(
-        fixture!("answer-history-v1.1-pretag/removed.json"),
-        "the removals",
-    );
+    let removed = recorded(fixture!("answer-history-v1.1/removed.json"), "the removals");
     let rows = Bench::one(removed).rows();
     assert_eq!(rows.len(), 3);
     assert_eq!(
@@ -257,7 +254,7 @@ fn rarer_members_removed_permissions_and_a_deleted_history_show() {
     );
 
     let left = recorded(
-        fixture!("answer-history-v1.1-pretag/deleted.json"),
+        fixture!("answer-history-v1.1/deleted.json"),
         "the list after deleting",
     );
     let rows = Bench::one(left).rows();
@@ -272,6 +269,47 @@ fn rarer_members_removed_permissions_and_a_deleted_history_show() {
     );
 }
 
+fn cedar() -> Whose {
+    Whose {
+        id: "agent-cedar".into(),
+        name: "Cedar".into(),
+    }
+}
+
+/// The list of what is allowed is this computer's, so an answer given on
+/// another one leads nowhere there.
+#[test]
+fn a_lasting_answer_leads_to_the_permissions_of_its_own_computer_alone() {
+    let given = |id: &str| {
+        let lasting = json!({
+            "id": id, "choice": {"answer": "Always allowed", "standing": true},
+            "about": ["agent-cedar"],
+        });
+        vec![made_up(vec![lasting], json!({"agent-cedar": "Cedar"}))]
+    };
+    let mut bench = Bench::new(vec![
+        (HERE, "Desk", given("here")),
+        (studio(), "Studio", given("there")),
+    ]);
+    assert_eq!(bench.opened("here").permissions, Some(cedar()));
+    assert_eq!(bench.opened("there").permissions, None);
+}
+
+#[test]
+fn a_list_of_one_fonsos_permissions_says_so() {
+    assert_eq!(cedar().button(), "Cedar's permissions");
+    assert_eq!(cedar().only(), "Only Cedar's permissions");
+    assert_eq!(
+        cedar().nothing(),
+        "Cedar has no standing permissions on this computer."
+    );
+    let nameless = Whose {
+        id: "agent-gone".into(),
+        name: A_FONSO.into(),
+    };
+    assert_eq!(nameless.only(), "Only a Fonso's permissions");
+}
+
 #[test]
 fn an_opened_answer_keeps_the_question_what_was_refused_and_the_check() {
     let mut bench = whole();
@@ -279,10 +317,7 @@ fn an_opened_answer_keeps_the_question_what_was_refused_and_the_check() {
     assert_eq!(part.prompt, "Review the vault's requested access.");
     assert_eq!(part.refused[0].label, "seed-shop-key");
     assert_eq!(part.answer, "Allowed in part");
-    assert_eq!(
-        part.permissions,
-        Some(("agent-cedar".into(), "Cedar's permissions".into()))
-    );
+    assert_eq!(part.permissions, Some(cedar()));
     assert!(!part.verified);
     let checked = bench.opened("el_1");
     assert!(checked.verified);
@@ -335,7 +370,7 @@ fn an_answer_nobody_asked_for_shows_without_a_gap() {
     assert_eq!(opened.answer, "Always allowed");
     assert_eq!(
         opened.permissions,
-        Some(("agent-cedar".into(), "Cedar's permissions".into())),
+        Some(cedar()),
         "nobody asked, and it is about one Fonso"
     );
 }
@@ -346,7 +381,7 @@ fn an_answer_nobody_asked_for_shows_without_a_gap() {
 #[test]
 fn permissions_given_and_denials_lifted_show_as_recorded() {
     let given = recorded(
-        fixture!("answer-history-v1.1-pretag/given.json"),
+        fixture!("answer-history-v1.1/given.json"),
         "the permissions given and denials lifted",
     );
     let mut bench = Bench::one(given);
@@ -370,7 +405,7 @@ fn permissions_given_and_denials_lifted_show_as_recorded() {
             more: 0
         }
     );
-    let whose = |bench: &mut Bench, id: &str| bench.opened(id).permissions.map(|(id, _)| id);
+    let whose = |bench: &mut Bench, id: &str| bench.opened(id).permissions.map(|whose| whose.id);
     let given = whose(&mut bench, "given_1799827205000_6");
     assert_eq!(given.as_deref(), Some("agent-marble"));
     // Two Fonsos got something, or nobody did.
@@ -593,7 +628,7 @@ fn reading_failed_empty_and_narrowed_are_told_apart() {
     assert_eq!(bench.view().content, Content::Reading);
 
     let empty = recorded(
-        fixture!("answer-history-v1.1-pretag/empty.json"),
+        fixture!("answer-history-v1.1/empty.json"),
         "nothing answered yet",
     );
     let mut bench = Bench::one(empty);
@@ -621,7 +656,7 @@ fn a_deletion_names_one_computer_and_says_what_became_of_it() {
     assert!(delete_words("Studio").starts_with("All answers kept on Studio are deleted."));
     assert_eq!(delete_failed(&Deletion::Deleted), None);
     let declined = delete_failed(&Deletion::Declined).unwrap();
-    assert!(declined.starts_with("Nothing was deleted"));
+    assert!(declined.ends_with("so nothing was deleted."));
     let unknown = delete_failed(&Deletion::Unknown).unwrap();
-    assert!(!unknown.contains("Nothing was deleted"), "{unknown}");
+    assert!(!unknown.contains("othing was deleted"), "{unknown}");
 }

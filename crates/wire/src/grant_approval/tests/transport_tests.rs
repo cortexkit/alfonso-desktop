@@ -73,14 +73,11 @@ impl PairedLink for RecordingLink {
     }
 }
 
-fn recording(
-    index: usize,
-    registered: bool,
-) -> (Fixture, Arc<RecordingLink>, oneshot::Sender<Reply>) {
-    let (sender, receiver) = oneshot::channel();
+/// A link that keeps what is sent over it, and the routes that lead over it.
+fn recorded(reply: Option<oneshot::Receiver<Reply>>) -> (Arc<RecordingLink>, Routes) {
     let link = Arc::new(RecordingLink {
         calls: Mutex::default(),
-        reply: Mutex::new(Some(receiver)),
+        reply: Mutex::new(reply),
         cancel: Mutex::default(),
         reads: Mutex::default(),
         status_replies: Mutex::default(),
@@ -90,6 +87,15 @@ fn recording(
         name: None,
         link: link.clone(),
     });
+    (link, routes)
+}
+
+fn recording(
+    index: usize,
+    registered: bool,
+) -> (Fixture, Arc<RecordingLink>, oneshot::Sender<Reply>) {
+    let (sender, receiver) = oneshot::channel();
+    let (link, routes) = recorded(Some(receiver));
     (
         Fixture::with_routes(index, registered, routes),
         link,

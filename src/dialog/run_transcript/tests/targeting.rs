@@ -5,9 +5,9 @@
 //! staying with what it opened on. Every execution, call, step, chat and
 //! id here is made up.
 
+use alfonso_chat::list::shared::Kind;
 use alfonso_core::wire::analytics::computers::Computers;
 use alfonso_core::wire::runs::Item;
-use alfonso_core::wire::transcript::{Role, SentBy};
 
 use super::*;
 
@@ -260,17 +260,29 @@ fn a_jobs_calls_belong_to_all_its_runs_and_never_name_where_one_starts() {
 #[test]
 fn only_the_models_own_reply_is_where_a_run_starts() {
     let reply = offer::Opening::Reply;
-    assert!(offer::opens_at(&message(5), reply));
-    for role in [Role::User, Role::Tool, Role::Other("system".into())] {
-        let mut wrong = message(5);
-        wrong.role = role;
-        assert!(!offer::opens_at(&wrong, reply));
+    let own = [
+        Kind::Say,
+        Kind::Passage,
+        Kind::Thinking,
+        Kind::Call,
+        Kind::File,
+        Kind::Empty,
+    ];
+    for kind in own {
+        assert!(offer::opens_at(kind, reply), "{kind:?}");
     }
-    let mut sent = message(5);
-    sent.marks.sent_by = Some(SentBy {
-        module: "a-module".into(),
-    });
-    assert!(!offer::opens_at(&sent, reply), "a module's message");
+    // What the person, a module or the system sent.
+    let others = [
+        Kind::Person,
+        Kind::HandOff,
+        Kind::VoiceCall,
+        Kind::AskAnswer,
+        Kind::Arrival,
+        Kind::Instructions,
+    ];
+    for kind in others {
+        assert!(!offer::opens_at(kind, reply), "{kind:?}");
+    }
 }
 
 // The reader of the turn as a window shows it.
@@ -337,14 +349,7 @@ fn record(rt: &mut Runtime<App>, rows: Vec<Value>) {
 /// The turn's chat in OpenCode 2's store, held from its start: `m1` to
 /// `m60`.
 fn hold_turn_chat(rt: &mut Runtime<App>) {
-    let held = page(1, 60, false);
-    rt.update(move |s, _| {
-        let key = turn_chat("opencode2");
-        s.data.update_transcript(&key, |chat| {
-            chat.apply_test(&key, Update::Readable(Readable::Ready));
-            chat.apply_test(&key, Update::Page(held));
-        });
-    });
+    hold(rt, &turn_chat("opencode2"), &page(1, 60, false));
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
@@ -773,32 +778,19 @@ fn a_run_whose_message_the_person_or_the_system_wrote_says_its_message_isnt_avai
             &["call-a"],
         );
         // The chat is held before the reader opens, as a chat already read
-        // for another reason is. A message the person wrote is shown only
-        // once the app has read the record of what prompted the Alfonso's
-        // turn, which nothing in this test reads, so it is put in place
-        // directly.
+        // for another reason is.
         let mut held = page(1, 60, false);
-        held.messages[4] = serde_json::from_value(json!({
+        held["messages"][4] = json!({
             "messageId": "m5", "ordinal": 5, "role": role,
             "parts": [{"type": "text", "text": words(5)}],
-        }))
-        .expect("a message the model didn't write");
-        rt.update(move |s, _| {
-            let key = turn_chat("opencode2");
-            s.data.transcripts.acquire(&key, false);
-            s.data.transcripts.apply_update(&key, 0, Update::Page(held));
         });
+        let chat = turn_chat("opencode2");
+        hold(&mut rt, &chat, &held);
         settle(&mut rt, 2);
         press_on(&mut rt, OPEN_KEY);
         settle(&mut rt, 4);
-        assert!(
-            rt.state
-                .data
-                .transcripts
-                .of(&turn_chat("opencode2"))
-                .is_some_and(|chat| chat.messages.iter().any(|m| m.message_id == "m5")),
-            "the {role} message is held"
-        );
+        let list = rt.state.data.held_chat_list(&chat).unwrap().held();
+        assert!(list.entry("m5").is_some(), "the {role} message is held");
         assert!(shows(&rt, offer::NO_MESSAGE), "{role}");
         assert!(landed(&rt).is_none());
         assert!(!in_sight(&rt, &words(6)), "no reply near it stands in");

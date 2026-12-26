@@ -71,7 +71,7 @@ const SAVE: &str = "Save";
 const LABEL_QUESTION: &str = "How should this tool be treated?";
 /// Under the label editor's choices: marking a tool read only is the one
 /// label this computer asks to confirm.
-const LABEL_HELP: &str = "Choose Read only if the tool cannot change data. This computer will ask you to confirm that choice.";
+const LABEL_HELP: &str = "Choose Read only if the tool cannot change data. This computer asks you to verify it\u{2019}s you for that choice.";
 
 /// The review's question over its sentence, naming the tool by the title
 /// its server gives it.

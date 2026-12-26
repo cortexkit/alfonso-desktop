@@ -272,6 +272,7 @@ fn thing(id: String, of: &mut Numbers) -> New {
             id,
             text,
             quote: None,
+            changed_by: Vec::new(),
             about: None,
             photos: 0,
             files: Vec::new(),

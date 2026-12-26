@@ -31,12 +31,11 @@ fn an_alfonso_on_this_computer_keeps_every_button() {
     }
 }
 
-const ALL: [Change; 11] = [
+const ALL: [Change; 10] = [
     Change::Rename,
     Change::Avatar,
     Change::Purpose,
     Change::Persona,
-    Change::MadeOf,
     Change::Harness,
     Change::ReportsTo,
     Change::Computer,
@@ -69,7 +68,7 @@ fn hub_changes_work_from_here_and_paired_ones_wait_for_the_link() {
         for change in [Change::Rename, Change::Avatar] {
             assert_eq!(control(change, Some(&away)).button(), Some(true));
         }
-        for change in [Change::MadeOf, Change::Harness, Change::ReportsTo] {
+        for change in [Change::Harness, Change::ReportsTo] {
             assert_eq!(
                 control(change, Some(&away)).button(),
                 Some(!waiting),
@@ -103,7 +102,10 @@ fn the_rows_words_name_the_computer_never_one_systems_check() {
         }
     }
     assert_eq!(folders(&away), "Its folders are on vm-scratch.");
-    assert_eq!(confirming(&away), "Confirm on vm-scratch to continue.");
+    assert_eq!(
+        confirming(&away),
+        "Verify it\u{2019}s you on vm-scratch to continue."
+    );
     assert!(confirm_there(&away).ends_with("not on this computer."));
 }
 
@@ -164,6 +166,7 @@ fn reads_and_changes_go_to_the_holder_the_hub_or_nowhere() {
         Op::CoreSessionList,
         Op::CoreSessionWatch,
         Op::CoreSessionDelete,
+        Op::CoreSessionSetModel,
         Op::CoreSessionPersonas,
         Op::CoreSessionSetPersonas,
         Op::CorePersonaFlowsList,
@@ -177,6 +180,7 @@ fn reads_and_changes_go_to_the_holder_the_hub_or_nowhere() {
         Op::AgentMove,
         Op::AgentArchiveTargets,
         Op::CorePersonaList,
+        Op::CorePersonaListWatch,
         Op::CorePersonaRequestStatus,
         Op::CorePersonaRead,
         Op::CorePersonaSave,

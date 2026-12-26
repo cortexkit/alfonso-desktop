@@ -268,17 +268,6 @@ fn land_write_page(rt: &mut Runtime<App>) {
                     reply,
                 )
             }
-            Recorded::Page(Request::Page(Read::Records(_, calls)), reply)
-                if calls == &["ck_write"] =>
-            {
-                (
-                br#"{"result":{"calls":{"ck_write":{"detail":false,"record":{}}},"loadingWindowMs":5000}}"#.to_vec(),
-                    reply,
-                )
-            }
-            Recorded::Page(Request::Page(Read::Detail(_, call)), reply) if call == "ck_write" => {
-                (br#"{"result":{"detail":{}}}"#.to_vec(), reply)
-            }
             _ => continue,
         };
         reply.send(Ok(bytes)).unwrap();

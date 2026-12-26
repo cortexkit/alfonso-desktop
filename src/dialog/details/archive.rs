@@ -36,7 +36,7 @@ use source::{Accepted, Entry, State};
 mod draw;
 mod stop;
 mod work;
-pub(super) use draw::{archive_row as row, frame, instead};
+pub(super) use draw::{content, instead};
 pub(crate) use stop::{STOP, Target as StopTarget, target as stop_target};
 
 pub(super) const ROW: &str = "details-archive";
@@ -115,6 +115,11 @@ impl Form {
     pub(super) fn scene_mismatch(&mut self) {
         self.password = TextEdit::new("example").secure();
         self.again = TextEdit::new("short").secure();
+    }
+
+    /// Whether a password was typed that leaving the form drops.
+    pub(super) fn typed(&self) -> bool {
+        !self.password.text.is_empty() || !self.again.text.is_empty()
     }
 
     fn protection(&self) -> Option<Protection> {
@@ -264,7 +269,19 @@ fn holder_name(s: &App, agent: &str) -> String {
 pub(super) fn row_offer(s: &App, agent: &str) -> std::borrow::Cow<'static, str> {
     match s.data.shown_source(agent) {
         ShownSource::Paired(_) => there::row_offer(&holder_name(s, agent)).into(),
-        ShownSource::Local | ShownSource::Unavailable(_) => rules::ARCHIVE_OFFER.into(),
+        // Its computer can't be reached now, but the file will still be saved
+        // there.
+        ShownSource::Unavailable(_) => match s.data.write_place(agent).computer() {
+            Some(computer) => there::row_offer(
+                s.data
+                    .serving_name(agent, Some(computer))
+                    .as_deref()
+                    .unwrap_or(ANOTHER_COMPUTER),
+            )
+            .into(),
+            None => rules::ARCHIVE_OFFER.into(),
+        },
+        ShownSource::Local => rules::ARCHIVE_OFFER.into(),
     }
 }
 
@@ -310,6 +327,12 @@ pub(super) fn can_resume(s: &App, agent: &str) -> bool {
             State::Starting | State::Accepted(_) => true,
             State::Rejected(rejection) => rejection.retry.is_some(),
         })
+}
+
+/// Whether the archive is made: only its result is left to show.
+pub(super) fn done(s: &App, agent: &str) -> bool {
+    accepted(s, agent)
+        .is_some_and(|held| held.progress.phase() == alfonso_core::panes::archive::Phase::Done)
 }
 
 pub(super) fn keeps_open(s: &App, opened: &Opened) -> bool {
@@ -466,7 +489,7 @@ fn can_start(s: &App, opened: &Opened, form: &Form) -> bool {
             _ => pressable(),
         };
     }
-    if !local_agent(s, opened.agent()) || computer(s, opened).is_none() {
+    if !local_agent(s, opened.agent()) {
         return false;
     }
     match entry.map(|entry| &entry.state) {
@@ -482,12 +505,15 @@ fn can_start(s: &App, opened: &Opened, form: &Form) -> bool {
     }
 }
 
-fn computer<'a>(s: &'a App, opened: &'a Opened) -> Option<&'a str> {
+/// What the words call the computer that holds the file. It has no name of
+/// its own while it is in no account.
+fn computer<'a>(s: &'a App, opened: &'a Opened) -> &'a str {
     let agent = s.agent(opened.agent()).unwrap_or(&opened.original);
     s.data
         .this_computer
         .as_deref()
         .or_else(|| super::rules::home_computer(agent, None))
+        .unwrap_or("this computer")
 }
 
 /// A press on the start, drawn as `drawn` for an Alfonso a paired computer
@@ -511,9 +537,7 @@ fn start(s: &mut App, tx: &mut Tx) {
         return;
     }
     let agent = s.agent(opened.agent()).unwrap_or(&opened.original).clone();
-    let Some(computer) = computer(s, opened).map(str::to_owned) else {
-        return;
-    };
+    let computer = computer(s, opened).to_owned();
     let retry = matches!(s.data.archives.get(&agent.id).map(|entry| &entry.state), Some(State::Rejected(rejection)) if rejection.retry.is_some());
     let protection = form.protection();
     if !s.allows(START, &wire::archive_operation(&agent.id), tx) {
@@ -871,5 +895,5 @@ fn cancel_copy(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "details"))]
 mod tests;

@@ -133,14 +133,16 @@ impl Clock {
         theirs.saturating_add(self.ahead_ms.unwrap_or(0))
     }
 
-    /// The time (`issued_at_ms`) that an Allow signed here for that
-    /// computer's vault carries, while this computer's clock says `now_ms`:
-    /// this computer's own time. The vault refuses an `issued_at_ms` more
-    /// than 120 s from its own clock, and one at or after the end of the
-    /// request, so an Allow that couldn't be issued in time isn't offered.
-    /// Every such envelope takes its time from here.
-    pub fn issued_at(self, now_ms: i64) -> i64 {
-        now_ms
+    /// Issue an envelope on its destination vault's clock. The vault takes
+    /// only times within two minutes of its clock, so any duration starts at
+    /// this same time. Records shared across computers keep the issuing
+    /// computer's own time so they can be ordered together.
+    ///
+    /// This computer's vault never signs a paired envelope. If it does in the
+    /// future, its refusal of an envelope more than two minutes ahead of its
+    /// own clock would need to be accounted for before offering Allow.
+    pub fn vault_issued_at(self, local_now_ms: i64) -> i64 {
+        self.their_time(local_now_ms)
     }
 
     /// Takes one estimate of the difference, unless the held one is as
@@ -197,6 +199,17 @@ impl Approvals {
             .entry(computer.to_owned())
             .or_default()
             .learn(now_ms.saturating_sub(reading.their_time(at)))
+    }
+
+    /// Whether a held card was filed after `before` and by `now`, both as this
+    /// computer's clock says. A page that still shows the time `before` must
+    /// not judge such a card by it: a request that lies in the future can't be
+    /// allowed.
+    pub fn filed_between(&self, before: i64, now: i64) -> bool {
+        self.cards.values().any(|card| {
+            let filed = self.clock_of(&card.id).our_time(card.created_at);
+            before < filed && filed <= now
+        })
     }
 
     /// Paired computer `computer` is read over a new link, whose own replies

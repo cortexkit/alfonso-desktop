@@ -301,6 +301,32 @@ fn older_requests_that_cannot_be_read_say_so_and_unknown_ones_say_nothing() {
     assert!(page.asked().is_none());
 }
 
+/// Spending Tracker was away for the first read. The pane asks again by
+/// itself, after a pause, and not only over a new connection.
+#[test]
+fn a_first_read_that_failed_is_asked_again_by_itself() {
+    let mut page = Page::open(50);
+    let first = |page: &mut Page| {
+        page.rt.update(|s, _| {
+            crate::source::cache_history::poll(s);
+        });
+        page.calls.try_recv().ok().map(|(read, _)| read)
+    };
+    page.rt
+        .update(|s, _| *s.data.stored_steps = Default::default());
+    let read = first(&mut page).expect("the first read");
+    let refusal = json!({"error": {"code": "unavailable", "message": "made up"}});
+    page.answer(read, &serde_json::to_vec(&refusal).unwrap());
+    assert!(first(&mut page).is_none(), "not at once");
+    page.rt.update(|s, _| s.gate_clock += 60.);
+    let read = first(&mut page).expect("asked again after the pause");
+    let now = page.rt.state.model.now;
+    let body = made_up_reply(&page.session, 0..50, 50, now, false);
+    page.answer(read, &body);
+    assert_eq!(page.held(), 50);
+    assert!(first(&mut page).is_none());
+}
+
 /// Requests that come while the page is moved back change nothing in sight.
 /// At the newest end the page goes on with them.
 #[test]

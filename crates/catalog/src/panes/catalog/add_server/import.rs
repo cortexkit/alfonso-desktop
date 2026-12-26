@@ -31,12 +31,11 @@
 //!
 //! The value of a header or an environment variable may be a key. It is kept
 //! only as a [`Secret`], which erases itself, prints as hidden and is never
-//! shown: the previews ([`preview`], [`preview_programs`]) draw a mask in its
-//! place. The text read is erased once it is parsed, and also when it can't
+//! shown: the preview ([`preview`]) draws a mask in its place. The text read is erased once it is parsed, and also when it can't
 //! be read.
 
 use std::collections::HashSet;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::{
@@ -50,7 +49,6 @@ use zeroize::Zeroizing;
 use super::stdio::entry::absolute;
 use super::{URL_RULE, imported_name, typed_name};
 use crate::wire::connections::add_mcp::{address_ok, header_name_ok, name_ok};
-use crate::wire::disguises_text;
 
 mod codex;
 mod command;
@@ -59,10 +57,6 @@ pub use command::Shell;
 
 /// The most text one import reads, pasted or from a file: 1 MiB.
 pub const MAX_BYTES: usize = 1024 * 1024;
-
-/// What a preview shows in place of a header's or a variable's value: the
-/// same eight dots whatever the value, so not even its length shows.
-pub const MASK: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
 /// The `type` values an added server may name: both mean the one way this
 /// app adds a server at an address.
@@ -123,16 +117,6 @@ pub struct Header {
 pub enum Transport {
     Http,
     StreamableHttp,
-}
-
-impl Transport {
-    /// The word as the file writes it.
-    pub fn word(self) -> &'static str {
-        match self {
-            Transport::Http => HTTP_TYPES[0],
-            Transport::StreamableHttp => HTTP_TYPES[1],
-        }
-    }
 }
 
 /// A server at an address, as one row of the import names it.
@@ -350,127 +334,6 @@ fn json(text: &str) -> Read {
         Ok(rows) => Read::Rows(rows),
         Err(_) => Read::Unreadable,
     }
-}
-
-/// A preview of the servers at an address among `rows`, in order. Each shows its name (escaped as JSON, or its place when a server
-/// can't take it), its address, any `type`, and its header's name with
-/// [`MASK`] for the value. Nothing else of the text is ever drawn. No lines
-/// when no row can be reviewed.
-pub fn preview(rows: &[Row]) -> Vec<String> {
-    let shown = rows.iter().enumerate().filter_map(|(index, row)| {
-        let Entry::Http(http) = &row.entry else {
-            return None;
-        };
-        let mut members = vec![vec![format!("\"url\": {}", quoted(&http.url))]];
-        if let Some(transport) = http.transport {
-            members.push(vec![format!("\"type\": {}", quoted(transport.word()))]);
-        }
-        if let Some(header) = &http.header {
-            members.push(masked("headers", [header.name.as_str()]));
-        }
-        Some((row.label(index), members))
-    });
-    code_block(shown.collect())
-}
-
-/// A preview of the programs among `rows`, in order. Each shows its name as [`preview`] does and what it fills the form
-/// with: its command, its arguments, its working folder, and its variables'
-/// names with [`MASK`] for each value. Nothing else of the text is ever
-/// drawn. No lines when no row has a program.
-pub fn preview_programs(rows: &[Row]) -> Vec<String> {
-    let shown = rows.iter().enumerate().filter_map(|(index, row)| {
-        let program = row.program.as_ref()?;
-        let mut members = vec![vec![format!("\"command\": {}", quoted(&program.command))]];
-        if !program.args.is_empty() {
-            let args: Vec<String> = program.args.iter().map(|arg| quoted(arg)).collect();
-            members.push(vec![format!("\"args\": [{}]", args.join(", "))]);
-        }
-        if let Some(cwd) = &program.cwd {
-            members.push(vec![format!("\"cwd\": {}", quoted(cwd))]);
-        }
-        if !program.env.is_empty() {
-            let names = program.env.iter().map(|variable| variable.name.as_str());
-            members.push(masked("env", names));
-        }
-        Some((row.label(index), members))
-    });
-    code_block(shown.collect())
-}
-
-/// A preview's lines: an `mcp.json` holding `shown`, each row by its label
-/// with its members, one or more lines each.
-fn code_block(shown: Vec<(Label<'_>, Vec<Vec<String>>)>) -> Vec<String> {
-    if shown.is_empty() {
-        return Vec::new();
-    }
-    let mut lines = vec!["{".to_owned(), "  \"mcpServers\": {".to_owned()];
-    let last = shown.len() - 1;
-    for (at, (label, members)) in shown.into_iter().enumerate() {
-        let key = match label {
-            Label::Name(name) => quoted(name),
-            // A placeholder in no quotes, so it can't be read as a name.
-            position @ Label::Position(_) => position.words(),
-        };
-        lines.push(format!("    {key}: {{"));
-        lines.extend(
-            listed(members)
-                .into_iter()
-                .map(|line| format!("      {line}")),
-        );
-        lines.push(if at < last {
-            "    },".into()
-        } else {
-            "    }".into()
-        });
-    }
-    lines.push("  }".to_owned());
-    lines.push("}".to_owned());
-    lines
-}
-
-/// The object `member` with one member for each of `names`, every value
-/// [`MASK`].
-fn masked<'a>(member: &str, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let members = names
-        .into_iter()
-        .map(|name| vec![format!("{}: {}", quoted(name), quoted(MASK))])
-        .collect();
-    let mut lines = vec![format!("\"{member}\": {{")];
-    lines.extend(listed(members).into_iter().map(|line| format!("  {line}")));
-    lines.push("}".to_owned());
-    lines
-}
-
-/// An object's members one after another, a comma after each but the last.
-fn listed(members: Vec<Vec<String>>) -> Vec<String> {
-    let last = members.len().saturating_sub(1);
-    let mut lines = Vec::new();
-    for (at, member) in members.into_iter().enumerate() {
-        lines.extend(member);
-        if at < last
-            && let Some(line) = lines.last_mut()
-        {
-            line.push(',');
-        }
-    }
-    lines
-}
-
-/// `text` as a JSON string, quotes and escapes included. A character that
-/// would change the lines or the order the text reads in shows as its
-/// escape, so a program never looks like another one.
-fn quoted(text: &str) -> String {
-    let json = serde_json::to_string(text).expect("a string always encodes");
-    let mut shown = String::with_capacity(json.len());
-    for ch in json.chars() {
-        if disguises_text(ch) {
-            // Each of them is one UTF-16 unit, so one escape writes it.
-            let _ = write!(shown, "\\u{:04x}", u32::from(ch));
-        } else {
-            shown.push(ch);
-        }
-    }
-    shown
 }
 
 /// A server at an address, with the name it fills in.

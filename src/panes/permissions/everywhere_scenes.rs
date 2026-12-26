@@ -2,17 +2,17 @@
 //! the person's computers: one permission that waits for this computer's
 //! check, a "no" and a permission it stops; four that wait, with the offer
 //! to confirm them together; and the dialogs that confirm one, all four,
-//! the two left after two of them changed, and that lift a "no" for one
-//! Fonso and for every Fonso.
+//! the two left after two of them changed, and one after a check that was
+//! declined, and that lift a "no" for one Fonso and for every Fonso.
 //!
 //! Each scene hands a made-up list to the app's own list read, as the other
-//! scenes of this page do. What waits, what is a "no" on several computers,
-//! the sentences and the computers' names are made up beside it, since no
-//! list says them yet. Nothing is signed or sent.
+//! scenes of this page do. What the dialogs say is made up beside it, since
+//! no service prepares anything for a picture. Nothing is signed or sent.
 
+use alfonso_core::panes::approval_key::DECLINED_APPROVAL;
 use alfonso_core::panes::lasting::{Computers, Sentence, Switched, Who};
-use alfonso_core::panes::permissions::everywhere::{Asks, Everywhere, Known, Record, RowId};
-use alfonso_core::wire::permissions::Effect;
+use alfonso_core::panes::permissions::everywhere::asked::{Asked, Shown};
+use alfonso_core::panes::permissions::everywhere::{Asks, Everywhere, RowId};
 use rune::Tx;
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-everywhere-confirm", confirm_one),
     ("permission-everywhere-confirm-all", confirm_all),
     ("permission-everywhere-confirm-changed", confirm_changed),
+    ("permission-everywhere-confirm-declined", confirm_declined),
     ("permission-everywhere-allow-again", allow_again),
     ("permission-everywhere-allow-again-all", allow_again_all),
 ];
@@ -194,12 +195,11 @@ fn row(entry: &Entry<'_>, agent: &dyn Fn(&str) -> String) -> Value {
     studio["this_computer"] = true.into();
     let holder = match entry.holder {
         Some(name) => json!({"kind": "agent", "agent_id": agent(name)}),
-        None => json!({"kind": "any", "label": "Every Fonso"}),
+        None => json!({"kind": "every_agent", "label": "Every Fonso"}),
     };
     let mut row = json!({
         "fleet": {
             "computers": [studio, computer(LAPTOP, "laptop", true)],
-            "grant_id": digits(entry.id, 32),
             "record_digest": digits(entry.id, 64),
             "row_key": entry.id,
         },
@@ -211,20 +211,34 @@ fn row(entry: &Entry<'_>, agent: &dyn Fn(&str) -> String) -> Value {
         "scope_label": entry.scope,
         "subject_label": entry.subject,
     });
-    if entry.stands == Stands::No {
-        row["effect"] = "deny".into();
+    let id = if entry.stands == Stands::No {
+        "deny_id"
+    } else {
+        "grant_id"
+    };
+    row["fleet"][id] = digits(entry.id, 32).into();
+    match entry.stands {
+        Stands::Counts => {}
+        Stands::Waits => row["waiting"] = json!({"reason": "needs_check"}),
+        Stands::No => {
+            row["effect"] = "deny".into();
+            row["line"] = entry.sentence.into();
+        }
+        Stands::StoppedBy(id) => row["stopped_by"] = id.into(),
     }
     row
 }
 
-fn known(entries: &[Entry<'_>], agent: &dyn Fn(&str) -> String) -> Everywhere {
-    let services = entries
+/// What the dialog says for each of `entries` that has one.
+fn signed(
+    entries: &[Entry<'_>],
+    agent: &dyn Fn(&str) -> String,
+) -> Vec<(RowId, Shown, Option<String>)> {
+    let asked = entries
         .iter()
-        .filter_map(|entry| Some((row_id(entry), entry.service?.to_owned())))
-        .collect();
-    let rows = entries
-        .iter()
-        .filter_map(|entry| {
+        .filter(|entry| matches!(entry.stands, Stands::Waits | Stands::No));
+    asked
+        .map(|entry| {
             let sentence = Sentence {
                 words: entry.sentence.into(),
                 who: Some(match entry.holder {
@@ -233,35 +247,18 @@ fn known(entries: &[Entry<'_>], agent: &dyn Fn(&str) -> String) -> Everywhere {
                 }),
                 service: entry.service.map(str::to_owned),
             };
-            let record = Record {
-                digest: digits(entry.id, 64),
-                rows: vec![(row_id(entry), sentence)],
-                computers: Computers {
+            let shown = Shown {
+                sentences: vec![sentence],
+                computers: Some(Computers {
                     names: vec!["studio".into(), "laptop".into()],
                     unknown: 0,
                     asked: "studio".into(),
-                },
-            };
-            let known = match entry.stands {
-                Stands::Counts => return None,
-                Stands::Waits => Known::Waiting(record),
-                Stands::No => Known::No {
-                    record,
-                    fonso: entry.holder.map(str::to_owned),
-                },
-                Stands::StoppedBy(id) => Known::Stopped(RowId {
-                    module: entry.module.into(),
-                    id: id.into(),
                 }),
+                pressed: 1,
             };
-            Some((row_id(entry), known))
+            (row_id(entry), shown, entry.holder.map(str::to_owned))
         })
-        .collect();
-    Everywhere {
-        computer: None,
-        rows,
-        services,
-    }
+        .collect()
 }
 
 /// Shows the page alone over `entries`. The sample fleet's first two Fonsos
@@ -306,18 +303,16 @@ fn show(s: &mut App, entries: &[Entry<'_>]) {
             "version": "permission-everywhere-scene",
         }),
     );
-    // The list's reader marks a "no" shared by several computers as one
-    // nothing may act on, since it knows no way to lift one yet.
-    if let Some(inventory) = &mut s.data.permissions.inventory {
-        for grant in &mut inventory.grants {
-            if grant.effect == Effect::Deny
-                && let Some(shared) = &mut grant.shared
-            {
-                shared.flaw = None;
-            }
-        }
-    }
-    s.windows.scene_mut().panes.permissions.everywhere = Switched::sample(known(entries, &agent));
+    let services = entries
+        .iter()
+        .filter_map(|entry| Some((row_id(entry), entry.service?.to_owned())))
+        .collect();
+    let page = &mut s.windows.scene_mut().panes.permissions;
+    page.everywhere = Switched::sample(Everywhere {
+        computer: None,
+        services,
+    });
+    page.signed = signed(entries, &agent);
 }
 
 /// One that waits, a "no", and a permission it stops.
@@ -363,10 +358,32 @@ fn confirm_all(s: &mut App) {
     ask(s, Asks::Confirm, &waiting_rows());
 }
 
+/// The dialog over the page with what it was opened for in the picture's own
+/// records at `kept`, after `changed` others left, or a press that ended as
+/// `note` says.
+fn left(s: &mut App, kept: &[usize], changed: usize, note: Option<&'static str>) {
+    if !s.sample() {
+        return;
+    }
+    let rows = waiting_rows();
+    let signed = &s.windows.scene().panes.permissions.signed;
+    let records = kept.iter().filter_map(|at| {
+        let (_, shown, _) = signed.iter().find(|(id, ..)| *id == rows[*at])?;
+        Some(shown.clone())
+    });
+    let asked = Asked::sample(Asks::Confirm, records.collect(), None, changed, note);
+    permission_confirm::show_sample(s, PANE, asked);
+}
+
 fn confirm_changed(s: &mut App) {
-    confirm_all(s);
-    let window = s.windows.first_id();
-    permission_confirm::leave_out(s, window, &waiting_rows()[1..3]);
+    four(s);
+    left(s, &[0, 3], 2, None);
+}
+
+/// The person said no to this computer's check.
+fn confirm_declined(s: &mut App) {
+    page(s);
+    left(s, &[0], 0, Some(DECLINED_APPROVAL));
 }
 
 /// Lifting a "no" for one Fonso.
@@ -377,13 +394,13 @@ fn allow_again(s: &mut App) {
         ..NO
     };
     show(s, &[NOTION, no, MARBLE]);
-    ask(s, Asks::AllowAgain, &[row_id(&no)]);
+    ask(s, Asks::Lift, &[row_id(&no)]);
 }
 
 /// Lifting a "no" for every Fonso.
 fn allow_again_all(s: &mut App) {
     page(s);
-    ask(s, Asks::AllowAgain, &[row_id(&NO)]);
+    ask(s, Asks::Lift, &[row_id(&NO)]);
 }
 
 /// Opens the dialog as the row's own button does.

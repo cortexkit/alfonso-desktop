@@ -19,6 +19,8 @@ use crate::sign_ins::state::CardEnding;
 use crate::wire::consent::Card;
 use crate::wire::consent::sign_in::SignIn;
 
+/// The line under the button while another sign-in or new key is under way.
+pub use crate::sign_ins::words::ANOTHER_OPEN;
 pub use crate::wire::consent::ACCESS_ADDED;
 
 pub const OPEN_AGAIN: &str = "Open the page again";
@@ -88,15 +90,6 @@ pub fn waiting(service: Option<&str>) -> String {
 /// `computer`.
 pub fn elsewhere(computer: &str) -> String {
     format!("Do this in Alfonso on {computer}.")
-}
-
-/// The line under the button while another sign-in or new key is under way:
-/// the vault takes one at a time.
-pub fn busy() -> String {
-    format!(
-        "Another sign-in is open. Finish or cancel it in {} first.",
-        crate::views::SIGN_INS_PLACE
-    )
 }
 
 /// What a card asks for, all of which can change while it is open.

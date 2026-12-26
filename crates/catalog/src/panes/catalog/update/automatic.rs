@@ -17,7 +17,7 @@ pub fn explanation(on: bool) -> &'static str {
     if on {
         "Major versions, choices, new connections and removals still need review."
     } else {
-        "Turning this on or off requires confirmation."
+        "Turning this on or off asks you to verify it\u{2019}s you."
     }
 }
 
@@ -34,12 +34,12 @@ pub fn feedback(
             Answer::Declined => "The change was declined.",
             Answer::Unavailable => {
                 return Some(crate::wire::projects::cannot_ask_words(
-                    "This computer couldn’t confirm the change.",
+                    "This computer couldn’t ask you to verify it’s you.",
                     prompt,
                 ));
             }
-            Answer::Blocked => "This computer couldn’t confirm the change.",
-            Answer::TimedOut => "The confirmation timed out.",
+            Answer::Blocked => "This computer couldn’t ask you to verify it’s you.",
+            Answer::TimedOut => "Verifying it\u{2019}s you took too long.",
             Answer::NotReady => "This computer is still catching up. Refresh Updates to try again.",
             Answer::KeyConflict | Answer::NotSent => {
                 "The setting didn’t change. Refresh Updates to try again."

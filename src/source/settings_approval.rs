@@ -1,21 +1,22 @@
 //! Reads and writes of Settings' Settings protection page.
 //!
-//! While Settings is in sight in a window, how approval stands on this
-//! computer is read once, and again whenever a setting changes: the list of
-//! pages and the lock in Settings' bar need the answer too, not the page
-//! alone. Until it is known whether the protection has to be offered, and
+//! While Settings or the command list is in sight in a window, how approval
+//! stands on this computer is read once, and again whenever a setting changes:
+//! the list of pages, the page's row in the command list and the lock in
+//! Settings' bar need the answer too, not the page alone. Until it is known whether the protection has to be offered, and
 //! while it is, it is read with Settings closed too: the title bar's
-//! Approvals list has a row for the offer. Opening the review asks the service for its plan, which changes
-//! nothing. The review's button passes the input gate and sends one
+//! Approvals list has a row for the offer. Opening the review asks the service
+//! for its plan, which changes nothing. The review's button passes the input gate and sends one
 //! `config.apply`, for exactly the plan shown. Nothing is sent a second time
 //! by the app: after a lost answer it only reads how approval stands.
 
 use alfonso_core::panes::settings::approval::{
     self as rules, Answer, Approval, Planned, Read, Request, Served,
 };
+use alfonso_core::wire::not_offered;
 use alfonso_core::wire::settings::approval::{Turn, approval_of};
-use alfonso_core::wire::settings::{digest, lifecycle, said};
-use subc_client_rs::SubcConsumer;
+use alfonso_core::wire::settings::{digest, lifecycle, plan_of, said};
+use subc_client_rs::{CallError, SubcConsumer};
 
 use super::{Data, Live};
 use crate::shown::Shown;
@@ -38,48 +39,48 @@ pub(crate) struct Driver {
     pub calls: Option<Vec<Request>>,
 }
 
-/// The calls of the service that the published client library,
-/// `subc-client-rs`, doesn't have yet. The app reaches the service through
-/// that library alone, so nothing is sent for them here, and each answers as
-/// a service that doesn't know the call.
-///
-/// So on every computer the page isn't listed and the lock in Settings' bar
-/// keeps its explanation, also with the page switched on
-/// ([`rules::on`]). Each function has the name the library will give its
-/// call. Once the library has the calls, they go here, and nothing outside
-/// this module changes.
-mod not_sent_yet {
-    use super::*;
-
-    /// Which program files the service would start. Asked about no module,
-    /// a service that answers keeps updates working while approval is on.
-    pub(super) async fn config_program_check(_: &SubcConsumer, _modules: Vec<String>) -> Served {
-        Served::No
-    }
-
-    /// The plan that turns approval on. Its reply is read with `plan_of` and
-    /// [`rules::planned`].
-    pub(super) async fn config_stamp(_: &SubcConsumer) -> Planned {
-        Planned::Failed(lifecycle::NOT_SERVED.into())
-    }
-
-    /// The plan that turns approval off, read the same way.
-    pub(super) async fn config_unstamp(_: &SubcConsumer) -> Planned {
-        Planned::Failed(lifecycle::NOT_SERVED.into())
+/// Which program files the service would start, asked about no module: a
+/// service that answers keeps updates working while the protection is on.
+async fn served(consumer: &SubcConsumer) -> Served {
+    match consumer.config_program_check(Vec::new()).await {
+        Ok(_) => Served::Yes,
+        Err(CallError::Module(body)) if not_offered(&body.code) => Served::No,
+        Err(error) => {
+            alfonso_core::log_line!("settings: reading whether protection is offered: {error}");
+            Served::Unknown
+        }
     }
 }
 
-/// Whether Settings is in sight in a window, while the app can read.
+/// The review of turning the protection on or off, which changes nothing.
+async fn plan(consumer: &SubcConsumer, turn: Turn) -> Planned {
+    let view = match turn {
+        Turn::On => consumer.config_stamp().await,
+        Turn::Off => consumer.config_unstamp().await,
+    };
+    match view.map(plan_of) {
+        Ok(Ok(plan)) => rules::planned(Ok(plan)),
+        Ok(Err(error)) => {
+            alfonso_core::log_line!("settings: an unreadable protection plan: {error}");
+            Planned::Failed(lifecycle::UNREADABLE.into())
+        }
+        Err(error) => {
+            alfonso_core::log_line!("settings: planning settings protection {turn:?}: {error}");
+            rules::planned(Err(&error))
+        }
+    }
+}
+
+/// Whether Settings is in sight in a window, or the command list, which has a
+/// row for the page, while the app can read.
 fn wanted(s: &App) -> bool {
-    can_read(s) && crate::panes::settings::in_sight(s)
+    let listing = |window| crate::panes::commands::is_open(s, window);
+    can_read(s) && (crate::panes::settings::in_sight(s) || s.windows.ids().into_iter().any(listing))
 }
 
 /// Whether the app is linked and has a window on the screen. A window that
 /// only shows sample data reads nothing.
 fn can_read(s: &App) -> bool {
-    if !rules::on(s.sample()) {
-        return false;
-    }
     #[cfg(test)]
     if s.settings_approval.calls.is_some() {
         return s.data.link.is_connected();
@@ -116,10 +117,7 @@ impl Driver {
             }
             Request::Plan { review, turn } => {
                 live.runtime.spawn(async move {
-                    let answer = match turn {
-                        Turn::On => not_sent_yet::config_stamp(&consumer).await,
-                        Turn::Off => not_sent_yet::config_unstamp(&consumer).await,
-                    };
+                    let answer = plan(&consumer, turn).await;
                     out.change(move |data| take_planned(data, review, answer));
                 });
             }
@@ -153,12 +151,13 @@ impl Driver {
 /// updates working with approval on is asked nothing more: the page isn't
 /// listed then.
 async fn read(consumer: &SubcConsumer) -> Read {
-    let served = not_sent_yet::config_program_check(consumer, Vec::new()).await;
+    let served = served(consumer).await;
     if served == Served::No {
         return Read {
             served,
             status: Err(lifecycle::NOT_SERVED.into()),
             prompt: None,
+            can_turn_on: false,
         };
     }
     let status = match consumer.config_status().await {
@@ -171,21 +170,22 @@ async fn read(consumer: &SubcConsumer) -> Read {
             Err(said(&error))
         }
     };
-    let prompt = match consumer.server_describe().await {
-        Ok(described) => described.operator_prompt,
+    let (prompt, can_turn_on) = match lifecycle::describe_typed(consumer).await {
+        Ok(described) => (described.operator_prompt, described.settings_protection),
         Err(error) => {
             alfonso_core::log_line!("settings: reading whether the person can be asked: {error}");
-            None
+            (None, false)
         }
     };
     Read {
         served,
         status,
         prompt,
+        can_turn_on,
     }
 }
 
-fn change(data: &mut Data, with: impl FnOnce(&mut Approval) -> Option<Request>) {
+fn change<R: IntoIterator<Item = Request>>(data: &mut Data, with: impl FnOnce(&mut Approval) -> R) {
     Shown::apply(&mut data.settings_approval, |inbox| {
         let next = with(&mut inbox.page);
         inbox.outbox.extend(next);
@@ -260,13 +260,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     changed
 }
 
-fn send_now(s: &mut App, with: impl FnOnce(&mut Approval) -> Option<Request>) {
-    let mut request = None;
+fn send_now<R: IntoIterator<Item = Request>>(s: &mut App, with: impl FnOnce(&mut Approval) -> R) {
+    let mut requests = None;
     Shown::apply(&mut s.data.settings_approval, |inbox| {
-        request = with(&mut inbox.page);
+        requests = Some(with(&mut inbox.page));
         true
     });
-    if let Some(request) = request {
+    for request in requests.into_iter().flatten() {
         Shown::quiet(&mut s.settings_approval).send(s.live.as_ref(), request);
     }
     s.wake_for_poll();

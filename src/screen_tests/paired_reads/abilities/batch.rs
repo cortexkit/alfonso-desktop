@@ -111,7 +111,7 @@ fn workshop_with(agent: &str, list: &Value, grant: &Value) -> Arc<Recorder> {
 fn turn_on(w: &mut Paired, ability: &str, option: &str) {
     space(w, ability);
     let pick = format!("pick-calendar-{option}");
-    w.until("its list", |rt| shows(rt, ability, &pick));
+    open_lists(w, ability, &pick);
     key_on(w, ability, &pick, Key::Text(" ".into()));
 }
 
@@ -147,7 +147,7 @@ fn ability_batch_replays_each_recorded_exchange_on_the_workshop() {
             let (ability, key, option) = samples::pick(item);
             space(&mut w, ability);
             let pick = format!("pick-{key}-{option}");
-            w.until("the recorded choice", |rt| shows(rt, ability, &pick));
+            open_lists(&mut w, ability, &pick);
             key_on(&mut w, ability, &pick, Key::Text(" ".into()));
         }
         assert_eq!(note(&w).as_deref(), Some("3 changes"));
@@ -184,7 +184,7 @@ fn ability_batch_replays_each_recorded_exchange_on_the_workshop() {
                 )
             });
         } else {
-            w.until("the page closed", closed);
+            w.until("everything saved", all_saved);
         }
         assert_eq!(writes(&workshop, GRANT), [params]);
         assert_eq!(saves_authorized(), 1);
@@ -230,7 +230,7 @@ fn a_lost_ability_batch_is_checked_on_the_workshop_only() {
         if let Some(expected) = expected {
             w.until("the check result", |rt| drawn(rt, expected));
         } else {
-            w.until("the page closed", closed);
+            w.until("everything saved", all_saved);
         }
         assert_eq!(workshop.answered(LIST), 2);
         assert_eq!(writes(&workshop, GRANT).len(), 1);
@@ -238,7 +238,7 @@ fn a_lost_ability_batch_is_checked_on_the_workshop_only() {
             workshop.replace_reply_when(LIST, json!({}), &after(3));
             let check = rect_of(&w.rt, "persona-config-check-grant").expect("Check again is drawn");
             click(&mut w.rt, check);
-            w.until("the page closed", closed);
+            w.until("everything saved", all_saved);
             assert_eq!(workshop.answered(LIST), 3);
             assert_eq!(writes(&workshop, GRANT).len(), 1);
         }
@@ -284,7 +284,7 @@ fn three_grants_go_to_the_workshop_in_one_grant_under_one_press() {
         std::slice::from_ref(&grant),
         "one grant naming all three"
     );
-    w.until("the page closed", closed);
+    w.until("everything saved", all_saved);
     w.idle();
     assert_eq!(writes(&workshop, GRANT).len(), 1, "sent again");
     assert!(writes(&workshop, REVOKE).is_empty());
@@ -324,7 +324,7 @@ fn an_answer_out_of_order_from_the_workshop_reports_nothing_saved() {
         drawn(rt, "The answer couldn\u{2019}t be read.")
     });
     w.idle();
-    assert!(!closed(&w.rt), "the page closed as if saved");
+    assert!(!all_saved(&w.rt));
     assert_eq!(writes(&workshop, GRANT).len(), 1);
     nothing_here(&w);
 }
@@ -349,7 +349,7 @@ fn more_grants_than_the_workshops_limit_send_nothing() {
     w.idle();
     assert_eq!(saves_authorized(), 0);
     assert!(writes(&workshop, GRANT).is_empty());
-    assert!(!closed(&w.rt));
+    assert!(!all_saved(&w.rt));
     nothing_here(&w);
 }
 
@@ -385,7 +385,7 @@ fn an_unreadable_limit_on_the_workshop_stops_a_grant_but_not_a_revoke_alone() {
     w.until("the revoke on the workshop", |_| {
         workshop.answered(REVOKE) > 0
     });
-    w.until("the page closed", closed);
+    w.until("everything saved", all_saved);
     w.idle();
     assert_eq!(
         writes(&workshop, REVOKE),
@@ -434,7 +434,7 @@ fn a_held_save_sends_nothing_once_the_workshops_limit_changed() {
     assert!(writes(&workshop, GRANT).is_empty());
     save(&mut w);
     w.until("the grant", |_| workshop.answered(GRANT) > 0);
-    w.until("the page closed", closed);
+    w.until("everything saved", all_saved);
     w.idle();
     assert_eq!(
         writes(&workshop, GRANT),

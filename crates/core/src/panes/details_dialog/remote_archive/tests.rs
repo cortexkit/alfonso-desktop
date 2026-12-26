@@ -82,7 +82,7 @@ fn each_protection_state_has_its_own_words() {
     );
     assert_eq!(
         keys.words,
-        "The file will be saved on Studio, protected with your account\u{2019}s backup keys. Confirm on this computer."
+        "The file will be saved on Studio, protected with your account\u{2019}s backup keys. This computer asks you to verify it\u{2019}s you."
     );
     assert!(!keys.check_again && !keys.refused);
 

@@ -33,6 +33,7 @@ use tokio::sync::mpsc;
 
 use super::conn::Conn;
 use super::released::{self, ReleasedHere};
+use super::start_status::StartNews;
 use super::{Op, describe_core};
 
 pub mod plans;
@@ -400,6 +401,11 @@ pub struct Changes {
     /// A resync's last part arrived, so the rows held are the whole fleet
     /// as the watch reported it, whether or not any of them changed.
     pub resynced: bool,
+    /// The Fonsos whose start this notice said something of, changed or not:
+    /// their row entered, or a patch named its status. A patch of another
+    /// field says nothing of it. A resync says it of every row, and lists
+    /// none here.
+    starts: Vec<String>,
 }
 
 impl Changes {
@@ -418,9 +424,22 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.agents.is_empty() && !self.fleet
     }
+
+    /// Whether the notice said anything of `agent`'s start, which
+    /// [`Residences::start_news`] then holds.
+    pub fn says_start(&self, agent: &str) -> bool {
+        self.resynced || self.starts.iter().any(|said| said == agent)
+    }
 }
 
 impl Residences {
+    /// What `agent`'s row says of its start; none while no row is held, or
+    /// when its status can't be read. A decoded row shows an unreadable
+    /// status as none, which must not be taken for one that was cleared.
+    pub fn start_news(&self, agent: &str) -> Option<StartNews> {
+        super::start_status::news(self.held.get(agent)?.get("status"))
+    }
+
     /// Reports changes to decoded rows and fleet metadata. Partial resyncs
     /// and raw rows kept for later patches are not visible on their own.
     pub fn apply(&mut self, update: Update) -> Changes {
@@ -451,6 +470,14 @@ impl Residences {
         // From a resync until its final part, every part belongs to the
         // resync, whatever its kind; otherwise a notice changes the fleet held.
         let Some(parts) = self.resync.as_mut() else {
+            changed.starts = notice
+                .agents
+                .iter()
+                .filter(|entry| {
+                    entry.contains_key("status") || !self.held.contains_key(&agent_id(entry))
+                })
+                .map(agent_id)
+                .collect();
             for id in merge(&mut self.held, notice.agents, None) {
                 let row = self.held.get(&id).and_then(|raw| decoded(&id, raw));
                 if self.rows.get(&id) != row.as_ref() {

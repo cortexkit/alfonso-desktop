@@ -193,13 +193,7 @@ fn read_picture(call: &Call<'_>, path: &str, text: Option<&str>) -> Option<ReadP
         [file] => file.sha256.clone(),
         _ => None,
     };
-    let size = size.map(|size| {
-        if size < 1024 {
-            format!("{size} B")
-        } else {
-            format!("{:.0} KB", size as f64 / 1024.)
-        }
-    });
+    let size = size.map(crate::sizes::size);
     let detail = [format, dimensions.map(|(w, h)| format!("{w} × {h}")), size]
         .into_iter()
         .flatten()

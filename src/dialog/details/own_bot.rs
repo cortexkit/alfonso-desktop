@@ -3,21 +3,22 @@
 //! ([`alfonso_core::panes::own_bot`]).
 
 use alfonso_core::panes::own_bot::{self as rules, RowButton};
-use rune::{Cursor, El, Tx, row as flex_row, text};
+use rune::{Cursor, El, Tx};
 
-use super::{Opened, draw};
-use crate::dialog::own_bot;
+use super::Opened;
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Weight};
-use crate::ui::scale::BODY;
 
 pub(in crate::dialog) const BUTTON: &str = "details-github";
 
 /// The most a button takes. It has the Fonso's name in it, so it may be wider
 /// than the details' other buttons before its words are cut short.
 const BUTTON_WIDTH: f32 = 320.;
+/// As high as the row is with a line under its words, so that nothing moves as
+/// the button or that line comes and goes.
+const ROW_HEIGHT: f32 = 63.;
 
-fn shown(s: &App, opened: &Opened) -> Option<rules::Row> {
+pub(super) fn shown(s: &App, opened: &Opened) -> Option<rules::Row> {
     let bot = s.data.own_bots.bots.get(opened.agent())?;
     rules::row(rules::offered(s.sample()), bot.standing.as_ref())
 }
@@ -27,48 +28,38 @@ pub(super) fn button(s: &App, opened: &Opened) -> Option<RowButton> {
     shown(s, opened)?.button
 }
 
-pub(super) fn row_of(s: &InWindow, opened: &Opened, name: &str, tab: i32) -> Option<El> {
-    let p = &s.palette;
+/// The row on the window's GitHub page. Its icon has a coloured ground while
+/// the bot's setup waits for the person.
+pub(super) fn card_row(s: &InWindow, opened: &Opened, name: &str, tab: i32) -> Option<El> {
+    use super::window::cards::{fact, glyph, under};
     let row = shown(s, opened)?;
-    let words = |words: String, ink| {
-        text(words)
-            .font(BODY)
-            .color(ink)
-            .min_w(0.)
-            .shrink()
-            .wrap()
-            .wrap_anywhere()
+    let button = row.button.map(|button| face(s, button, name, tab));
+    let quiet = row.quiet.map(|quiet| under(s, quiet));
+    let p = &s.palette;
+    let sign = if row.needs {
+        glyph(s, &crate::icons::GITHUB).fill(p.ask_wash)
+    } else {
+        glyph(s, &crate::icons::GITHUB)
     };
-    let value = flex_row()
-        .min_w(0.)
-        .flex_wrap()
-        .child(words(row.words, if row.needs { p.ask_ink } else { p.ink }))
-        .children(
-            row.quiet
-                .map(|quiet| words(format!("\u{a0}· {quiet}"), p.ink_3)),
-        );
-    let button = row.button.map(|button| {
-        let (face, _) = action::draw(
-            p,
-            &button.label(name),
-            Weight::Plain,
-            action::Size::Form,
-            None,
-            BUTTON_WIDTH,
-        );
-        face.key(BUTTON)
-            .focusable(true)
-            .tab_index(tab)
-            .keyboard_focus_only()
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut App, tx: &mut Tx| press(s, button, tx))
-    });
-    Some(
-        draw::base_row(s, "details-github-row", rules::GITHUB, value, button)
-            // As high with its button as without.
-            .min_h(58.),
-    )
+    Some(fact(s, "details-github-row", sign, row.words, quiet, button).min_h(ROW_HEIGHT))
+}
+
+fn face(s: &App, button: RowButton, name: &str, tab: i32) -> El {
+    let (face, _) = action::draw(
+        &s.palette,
+        &button.label(name),
+        Weight::Plain,
+        action::Size::Form,
+        None,
+        BUTTON_WIDTH,
+    );
+    face.key(BUTTON)
+        .focusable(true)
+        .tab_index(tab)
+        .keyboard_focus_only()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, tx: &mut Tx| press(s, button, tx))
 }
 
 fn press(s: &mut App, button: RowButton, tx: &mut Tx) {
@@ -77,12 +68,7 @@ fn press(s: &mut App, button: RowButton, tx: &mut Tx) {
     }
     match button {
         RowButton::Give | RowButton::Continue => {
-            let Some(agent) =
-                super::opened(s, tx.window_key()).map(|opened| opened.agent().to_owned())
-            else {
-                return;
-            };
-            own_bot::open(s, &agent, BUTTON, tx);
+            super::window::open_bot(s, tx);
         }
         // These open a page of GitHub's or the request's card, or ask the
         // vault again, which the row can't do yet.

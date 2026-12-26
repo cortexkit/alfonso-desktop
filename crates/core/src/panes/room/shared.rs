@@ -22,18 +22,18 @@ pub const CANCEL: &str = "Cancel";
 pub const EDIT: &str = "Edit";
 pub const DELETE: &str = "Delete";
 pub const DISMISS: &str = "Dismiss";
-pub const WAITING_FOR_HUB: &str = "Waiting for the hub";
+pub const WAITING_FOR_HUB: &str = "Waiting for your main computer";
 
 pub fn hub_line(state: &HubState) -> &str {
     match state {
-        HubState::NotSetUp => "This computer has no hub set up yet. Shared rooms wait for one.",
+        HubState::NotSetUp => "No main computer is set up yet. Shared rooms wait for one.",
         HubState::Unreachable => {
-            "This computer can't reach the hub. Shared rooms wait until it can."
+            "This computer can’t reach your main computer. Shared rooms wait until it can."
         }
         HubState::Moving => {
-            "The hub is moving to another computer. Shared rooms wait until it's done."
+            "Another computer is becoming your main computer. Shared rooms wait until that’s done."
         }
-        HubState::Other(_) => "Shared rooms are waiting for the hub.",
+        HubState::Other(_) => "Shared rooms are waiting for your main computer.",
     }
 }
 

@@ -9,7 +9,7 @@
 mod pages;
 #[cfg(any(feature = "tooling", test))]
 mod parts;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 #[cfg(any(feature = "tooling", test))]
@@ -381,6 +381,8 @@ mod drawn {
             text: text.map(str::to_owned),
             done_bytes: done,
             total_bytes: done.map(|_| bytes),
+            reason: None,
+            command: None,
         }
     }
 

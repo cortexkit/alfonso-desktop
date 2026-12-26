@@ -10,9 +10,6 @@ use std::time::Duration;
 
 use alfonso_core::gate::Gate;
 use alfonso_core::wire::Link;
-use alfonso_core::wire::connection_rules::email::Reviewed;
-use alfonso_core::wire::connection_rules::email::{EmailAdded, EmailRule};
-use alfonso_core::wire::permissions::REREAD;
 use rune::Runtime;
 use serde_json::Value;
 
@@ -30,16 +27,7 @@ const SHED_BOX: &str = "fedcba9876543210fedcba9876543210";
 const HERE: &str = "abcdefabcdefabcdefabcdefabcdef01";
 const LIST: &str = "permissions.list_all";
 const REVOKE: &str = "permissions.revoke";
-/// Every email operation a paired computer can share.
-const EMAIL: [Op; 6] = [
-    Op::ConnectionsEmailSenders,
-    Op::ConnectionsOverview,
-    Op::ConnectionsWatch,
-    Op::ConnectionRuleAdd,
-    Op::PermissionsList,
-    Op::PermissionsRevoke,
-];
-/// What reading and revoking existing rows need, and no more.
+/// What reading and revoking a paired computer's rows need.
 const ROWS: [Op; 2] = [Op::PermissionsList, Op::PermissionsRevoke];
 
 fn bytes(value: &Value) -> Vec<u8> {
@@ -242,11 +230,25 @@ impl Rig {
         let (machine, grant, out) = (machine.to_owned(), grant.clone(), sent.clone());
         self.rt.update(move |s, tx| {
             *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
-            out.set(s.revoke_paired_email(&machine, &grant, tx));
+            out.set(press(s, &machine, &grant, tx));
         });
         self.rt.frame(0.);
         sent.get()
     }
+}
+
+/// A press for revoking `grant` of `machine`'s list, as a dialog's button
+/// makes it: the window's input gate must let exactly that pass, and what it
+/// passed goes once. Nothing is asked of the gate for a row that can't be
+/// revoked.
+fn press(s: &mut App, machine: &str, grant: &Grant, tx: &mut rune::Tx) -> bool {
+    revoke_link(&s.data, machine, grant).is_some()
+        && s.allows(
+            "paired-permission-revoke",
+            &revoke_operation(machine, grant),
+            tx,
+        )
+        && s.revoke_paired_permission(machine, grant)
 }
 
 /// Every row of `machine`'s list held now.
@@ -293,8 +295,7 @@ fn writes(recorder: &Recorder, method: &str) -> Vec<Value> {
 /// A cold start: a paired computer that shares only its list and the
 /// revoke, with nothing held, no form and nothing owed. Nothing is read
 /// until a window wants the list; then that computer alone is read, with
-/// the pinned email request, saving stays unavailable, and one press passes
-/// the gate for exactly that computer and row and sends the pinned revoke
+/// the pinned email request, and one press passes the gate for exactly that computer and row and sends the pinned revoke
 /// once.
 #[test]
 fn a_computer_sharing_only_its_list_and_revoke_is_listed_and_revoked_through_the_gate() {
@@ -315,9 +316,8 @@ fn a_computer_sharing_only_its_list_and_revoke_is_listed_and_revoked_through_the
     rig.until("the workshop's rows", |s| current(s, WORKSHOP_BOX));
     assert_eq!(lists(&workshop), [list_request(&list)]);
     assert_eq!(
-        rig.rt.state.data.paired_email_offers(WORKSHOP_BOX),
-        Some(EmailOffers {
-            save: false,
+        rig.rt.state.data.paired_permission_offers(WORKSHOP_BOX),
+        Some(Offers {
             list: true,
             revoke: true,
         })
@@ -339,7 +339,9 @@ fn a_computer_sharing_only_its_list_and_revoke_is_listed_and_revoked_through_the
     );
     rig.until("the revoke's outcome and the read owed for it", |s| {
         outcome(s, WORKSHOP_BOX, &row) == Some(Revoke::Revoked)
-            && s.data.permission_reads.paired.0[WORKSHOP_BOX].out.is_none()
+            && s.data.permission_reads.paired.machines[WORKSHOP_BOX]
+                .out
+                .is_none()
             && lists(&workshop).len() == 2
     });
     assert_eq!(
@@ -363,11 +365,11 @@ fn a_computer_sharing_only_its_list_and_revoke_is_listed_and_revoked_through_the
 }
 
 /// A press passes nothing past a window that hasn't settled, and reaches
-/// only a revocable ordinary Plexus email row that no other row of the
-/// whole list shares its id with: never an Apple Mail row, a Plexus action
-/// rule, or an email row whose id an action rule also has.
+/// only a row that no other row of its module in the whole list shares its
+/// id with: neither of an action rule and an email rule with one id. Any
+/// other kind of row can be revoked, such as an Apple Mail rule.
 #[test]
-fn a_paired_revoke_reaches_only_one_current_ordinary_email_row() {
+fn a_paired_revoke_reaches_only_a_row_with_an_id_of_its_own() {
     let mut reply = listed_on(WORKSHOP_BOX, "w");
     let mut action = recorded("action rules")["result"]["grants"]
         .as_array()
@@ -400,11 +402,7 @@ fn a_paired_revoke_reaches_only_one_current_ordinary_email_row() {
         })
         .expect("the action rule");
     for (what, grant) in [
-        (
-            "an Apple Mail row",
-            rig.row(WORKSHOP_BOX, "apple-mail-work"),
-        ),
-        ("an action rule", rule),
+        ("an action rule sharing its id", rule),
         (
             "an email row sharing its id",
             rows(&rig.rt.state, WORKSHOP_BOX)
@@ -428,7 +426,7 @@ fn a_paired_revoke_reaches_only_one_current_ordinary_email_row() {
     let (row, out) = (exact.clone(), sent.clone());
     rig.rt.update(move |s, tx| {
         *s.windows.first_mut().gate = Gate::default();
-        out.set(s.revoke_paired_email(WORKSHOP_BOX, &row, tx));
+        out.set(press(s, WORKSHOP_BOX, &row, tx));
     });
     assert!(!sent.get(), "an unsettled window");
     rig.idle();
@@ -438,6 +436,13 @@ fn a_paired_revoke_reaches_only_one_current_ordinary_email_row() {
     assert_eq!(
         writes(&workshop, REVOKE),
         [json!({"id": "gmail-exact", "module": "plexus"})]
+    );
+    let mail = rig.row(WORKSHOP_BOX, "apple-mail-work");
+    assert!(rig.revoke(WORKSHOP_BOX, &mail), "an Apple Mail rule");
+    rig.until("its revoke", |_| writes(&workshop, REVOKE).len() == 2);
+    assert_eq!(
+        writes(&workshop, REVOKE)[1],
+        json!({"id": "apple-mail-work", "module": mail.module})
     );
 }
 
@@ -565,63 +570,26 @@ fn two_computers_with_coincident_ids_stay_apart() {
     assert!(writes(&shed, REVOKE).is_empty());
 }
 
-/// Withdrawing any of the operations only saving needs leaves listing and
-/// revoking existing rows as they were. Withdrawing the revoke stops
-/// revokes, and withdrawing the list stops reads.
+/// Withdrawing the revoke stops revokes, and withdrawing the list stops
+/// reads.
 #[test]
 fn withdrawing_offers_stops_only_what_needs_them() {
     let workshop = Recorder::new();
     workshop
         .reply(LIST, success(&listed_on(WORKSHOP_BOX, "w")))
         .reply(REVOKE, success(&json!({"outcome": "revoked"})));
-    workshop.offer(&EMAIL);
+    workshop.offer(&ROWS);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
     rig.want(WORKSHOP_BOX, 1);
     rig.until("the rows", |s| current(s, WORKSHOP_BOX));
-    let offers = |rig: &Rig| rig.rt.state.data.paired_email_offers(WORKSHOP_BOX);
+    let offers = |rig: &Rig| rig.rt.state.data.paired_permission_offers(WORKSHOP_BOX);
     assert_eq!(
         offers(&rig),
-        Some(EmailOffers {
-            save: true,
+        Some(Offers {
             list: true,
             revoke: true,
         })
     );
-    for withdrawn in [
-        Op::ConnectionsEmailSenders,
-        Op::ConnectionsWatch,
-        Op::ConnectionRuleAdd,
-    ] {
-        let kept: Vec<Op> = EMAIL.into_iter().filter(|op| *op != withdrawn).collect();
-        workshop.offer(&kept);
-        rig.until("the withdrawal", |s| {
-            s.data
-                .paired_email_offers(WORKSHOP_BOX)
-                .is_some_and(|offers| !offers.save)
-        });
-        assert_eq!(
-            offers(&rig),
-            Some(EmailOffers {
-                save: false,
-                list: true,
-                revoke: true,
-            }),
-            "{withdrawn:?}"
-        );
-        assert!(current(&rig.rt.state, WORKSHOP_BOX), "{withdrawn:?}");
-        workshop.offer(&EMAIL);
-        rig.until("the offer back", |s| {
-            s.data
-                .paired_email_offers(WORKSHOP_BOX)
-                .is_some_and(|offers| offers.save)
-        });
-    }
-    workshop.offer(&ROWS);
-    rig.until("only rows shared", |s| {
-        s.data
-            .paired_email_offers(WORKSHOP_BOX)
-            .is_some_and(|offers| !offers.save)
-    });
     let exact = rig.row(WORKSHOP_BOX, "gmail-exact");
     assert!(rig.revoke(WORKSHOP_BOX, &exact));
     rig.until("the revoke", |_| writes(&workshop, REVOKE).len() == 1);
@@ -629,7 +597,7 @@ fn withdrawing_offers_stops_only_what_needs_them() {
     workshop.offer(&[Op::PermissionsList]);
     rig.until("no revoke shared", |s| {
         s.data
-            .paired_email_offers(WORKSHOP_BOX)
+            .paired_permission_offers(WORKSHOP_BOX)
             .is_some_and(|offers| offers.list && !offers.revoke)
     });
     let domain = rig.row(WORKSHOP_BOX, "gmail-domain");
@@ -638,13 +606,12 @@ fn withdrawing_offers_stops_only_what_needs_them() {
     workshop.offer(&[Op::PermissionsRevoke]);
     rig.until("no list shared", |s| {
         s.data
-            .paired_email_offers(WORKSHOP_BOX)
+            .paired_permission_offers(WORKSHOP_BOX)
             .is_some_and(|offers| !offers.list)
     });
     assert_eq!(
         offers(&rig),
-        Some(EmailOffers {
-            save: false,
+        Some(Offers {
             list: false,
             revoke: false,
         }),
@@ -684,140 +651,25 @@ fn one_opening_letting_go_leaves_another_s_interest() {
     );
 }
 
-/// The save of a rule for two connections that share one Google sign-in:
-/// the press's authorization survives the reads before the save, the one
-/// `rules.add` confirms both rows, and the computer's owed read, begun
-/// after that and with no window wanting the list, pays the debt behind
-/// the read already on its way. Revoking the work connection's row then
-/// leaves the personal one.
+/// Two connections that share one Google sign-in have a row each: revoking
+/// the work connection's leaves the personal one.
 #[test]
-fn a_shared_sign_in_is_saved_once_and_revoked_one_connection_at_a_time() {
+fn a_shared_sign_in_is_revoked_one_connection_at_a_time() {
     let calls = recorded("calls");
     let shared = &calls["shared_sign_in"];
-    let before = shared["permissions_list_before"]["reply"]["result"]["grants"].clone();
-    let after = shared["permissions_list_after"]["reply"]["result"]["grants"].clone();
+    let before = &shared["permissions_list_before"]["reply"]["result"]["grants"];
+    let after = &shared["permissions_list_after"]["reply"]["result"]["grants"];
     let workshop = Recorder::new();
     workshop
-        .reply(LIST, success(&plexus_list("empty", &json!([]))))
-        .reply("rules.add", success(&shared["rules_add"]["reply"]))
+        .reply(LIST, success(&plexus_list("before", before)))
         .reply(REVOKE, success(&json!({"outcome": "revoked"})));
-    workshop.offer(&EMAIL);
+    workshop.offer(&ROWS);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
     rig.want(WORKSHOP_BOX, 1);
-    rig.until("the empty list", |s| current(s, WORKSHOP_BOX));
-
-    let params = &shared["rules_add"]["request"]["params"];
-    let accounts = params["email"]["accounts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|account| EmailAccount::Gmail {
-            connection_id: account["connection_id"].as_str().unwrap().into(),
-            address: account["address"].as_str().unwrap().into(),
-            credential_id: account["credential_id"].as_str().unwrap().into(),
-            account_id: account["account_id"].as_str().unwrap().into(),
-        })
-        .collect();
-    let rule = EmailRule::new(&Reviewed {
-        agent_id: params["holder"]["agent_id"].as_str().unwrap().into(),
-        computer: WORKSHOP_BOX.into(),
-        accounts,
-        recipients: EmailRecipients::Exact(
-            params["email"]["recipients"]["value"]
-                .as_str()
-                .unwrap()
-                .into(),
-        ),
-    })
-    .expect("the pinned rule");
-    let agent = params["holder"]["agent_id"].as_str().unwrap().to_owned();
-
-    // The press authorizes the rule; the reads that follow use none of it.
-    let operation = rule.operation();
-    let held = Rc::new(Cell::new(false));
-    let (authorized, out) = (operation.clone(), held.clone());
-    rig.rt.update(move |s, tx| {
-        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
-        out.set(s.authorizes("email-rule-allow", &authorized, tx));
-    });
-    assert!(held.get());
-    let resume = workshop.pause_reply(LIST);
-    rig.want(WORKSHOP_BOX, 2);
-    rig.until("a read on its way", |_| lists(&workshop).len() == 2);
-    let consumed = Rc::new(Cell::new(false));
-    let out = consumed.clone();
-    rig.rt.update(move |s, _| {
-        let window = s.windows.first_id();
-        out.set(s.consumes(window, &operation));
-    });
-    assert!(consumed.get(), "reads used none of the authorization");
-
-    let ticket = rig
-        .rt
-        .state
-        .data
-        .reserve_email_pair(PermissionsAt::Paired(WORKSHOP_BOX.into()), &agent)
-        .unwrap();
-    let route = route_now(&rig.rt.state.data, WORKSHOP_BOX).unwrap();
-    let (sent, reply) = std::sync::mpsc::channel();
-    let saved = rule.clone();
-    rig.rt
-        .state
-        .live
-        .as_ref()
-        .unwrap()
-        .runtime
-        .spawn(async move {
-            let cancel = CancelWrite::default();
-            let answer = match route.email(WORKSHOP_BOX) {
-                Ok(email) => email.add(&saved, &cancel).await,
-                Err(error) => Err(error),
-            };
-            sent.send(answer).unwrap();
-        });
-    let added = rule.outcome(reply.recv_timeout(Duration::from_secs(10)).unwrap());
-    assert_eq!(
-        added,
-        EmailAdded::Confirmed(vec![
-            "plxe_fixture_gmail-work".into(),
-            "plxe_fixture_gmail-personal".into()
-        ]),
-        "both rows, in the reviewed order"
-    );
-    assert_eq!(
-        writes(&workshop, "rules.add"),
-        std::slice::from_ref(params),
-        "one call"
-    );
-    workshop.replace_reply_when(LIST, json!({}), &success(&plexus_list("saved", &before)));
-    rig.withdraw(WORKSHOP_BOX, 1);
-    rig.withdraw(WORKSHOP_BOX, 2);
-    rig.rt
-        .update(move |s, _| s.data.email_add_settled(ticket, added.owes_read()));
-    let at = PermissionsAt::Paired(WORKSHOP_BOX.into());
-    rig.idle();
-    assert_eq!(lists(&workshop).len(), 2, "the owed read waits behind");
-    resume.send(()).unwrap();
-    rig.until("the owed read", |_| lists(&workshop).len() == 3);
-    assert_eq!(
-        lists(&workshop)[2],
-        json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]})
-    );
-    rig.until("the debt paid", |s| {
-        !s.data.email_pair_reserved(&at, &agent)
-    });
+    rig.until("both rows", |s| current(s, WORKSHOP_BOX));
     let work = rig.row(WORKSHOP_BOX, "plxe_fixture_gmail-work");
     let personal = rig.row(WORKSHOP_BOX, "plxe_fixture_gmail-personal");
-
-    // A window wants the list again, and its fresh read lands, before the
-    // computer is told to show what revoking the work row leaves.
-    rig.want(WORKSHOP_BOX, 3);
-    rig.until("the list wanted again", |s| {
-        lists(&workshop).len() == 4
-            && current(s, WORKSHOP_BOX)
-            && s.data.permission_reads.paired.0[WORKSHOP_BOX].out.is_none()
-    });
-    workshop.replace_reply_when(LIST, json!({}), &success(&plexus_list("after", &after)));
+    workshop.replace_reply_when(LIST, json!({}), &success(&plexus_list("after", after)));
     assert!(rig.revoke(WORKSHOP_BOX, &work));
     rig.until("the work row gone", |s| {
         !rows(s, WORKSHOP_BOX).contains(&work) && current(s, WORKSHOP_BOX)
@@ -831,327 +683,31 @@ fn a_shared_sign_in_is_saved_once_and_revoked_one_connection_at_a_time() {
         std::slice::from_ref(&personal)
     );
     assert_eq!(outcome(&rig.rt.state, WORKSHOP_BOX, &personal), None);
-    assert_eq!(writes(&workshop, "rules.add").len(), 1, "never saved again");
 }
 
-/// A computer's debt outlives a change of its link. A reply that comes
-/// back over the old link pays nothing and holds the owed read back for the
-/// usual wait; a computer that owes a read while no link reaches it is read
-/// over the link that reaches it next, and only that whole list pays.
+/// A list that comes back over a link that was replaced meanwhile shows
+/// nothing: the computer is read again over the link it has now.
 #[test]
-fn a_paired_debt_outlives_its_link_and_is_paid_only_over_the_current_one() {
+fn a_list_answered_over_a_replaced_link_is_read_again_over_the_new_one() {
     let workshop = Recorder::new();
-    workshop.reply(LIST, success(&listed_on(WORKSHOP_BOX, "w")));
+    workshop.reply(LIST, success(&listed_on(WORKSHOP_BOX, "old")));
     workshop.offer(&ROWS);
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
-    let at = PermissionsAt::Paired(WORKSHOP_BOX.into());
-    let ticket = rig
-        .rt
-        .state
-        .data
-        .reserve_email_pair(at.clone(), "agent-alf")
-        .unwrap();
     let resume = workshop.pause_reply(LIST);
-    rig.rt
-        .update(move |s, _| s.data.email_add_settled(ticket, true));
-    rig.until("the owed read, with no window wanting the list", |_| {
-        lists(&workshop).len() == 1
-    });
-    assert_eq!(
-        lists(&workshop)[0],
-        json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]})
-    );
+    rig.want(WORKSHOP_BOX, 1);
+    rig.until("a read on its way", |_| lists(&workshop).len() == 1);
     let again = Recorder::new();
-    again.reply(LIST, success(&listed_on(WORKSHOP_BOX, "w")));
+    again.reply(LIST, success(&listed_on(WORKSHOP_BOX, "new")));
     again.offer(&ROWS);
+    let answer = again.pause_reply(LIST);
     rig.pair(&[(WORKSHOP, WORKSHOP_BOX, &again)]);
     rig.idle();
-    // The schedule's time stands at the moment the reply over the old link
-    // lands, and moves only when the test moves it.
-    let failed_at = std::time::Instant::now();
-    rig.rt
-        .update(move |s, _| s.data.permission_reads.clock = Some(failed_at));
     resume.send(()).unwrap();
-    rig.until("the reply over the old link", |s| {
-        s.data.permission_reads.paired.0[WORKSHOP_BOX].out.is_none()
-    });
-    rig.idle();
-    assert!(
-        rig.rt.state.data.email_pair_reserved(&at, "agent-alf"),
-        "a reply over the old link pays nothing"
-    );
-    assert!(lists(&again).is_empty(), "the owed read waits");
-    let data = &rig.rt.state.data;
-    assert_eq!(
-        data.owed_read_wake(failed_at),
-        Some(failed_at + REREAD),
-        "the owed read may go again the usual wait after the failure"
-    );
-    assert_eq!(data.owed_read_wake(failed_at + REREAD), None);
-    let almost = failed_at + REREAD - Duration::from_millis(1);
-    rig.rt
-        .update(move |s, _| s.data.permission_reads.clock = Some(almost));
-    rig.idle();
-    assert!(lists(&again).is_empty(), "not before the wait ends");
-    rig.rt
-        .update(move |s, _| s.data.permission_reads.clock = Some(failed_at + REREAD));
-    rig.until("the debt paid over the new link", |s| {
-        !s.data.email_pair_reserved(&at, "agent-alf")
-    });
-    assert_eq!(
-        lists(&again),
-        [
-            json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]})
-        ]
-    );
-
-    // Another computer owes a read while no link reaches it: it goes over
-    // the link that pairs it next.
-    drop(rig);
-    let unlinked = Recorder::new();
-    let mut rig = self::rig(&[(SHED, SHED_BOX, &unlinked)]);
-    let at = PermissionsAt::Paired(SHED_BOX.into());
-    let ticket = rig
-        .rt
-        .state
-        .data
-        .reserve_email_pair(at.clone(), "agent-alf")
-        .unwrap();
-    rig.rt
-        .update(move |s, _| s.data.email_add_settled(ticket, true));
-    rig.idle();
-    assert!(lists(&unlinked).is_empty(), "a link without offers");
-    let linked = Recorder::new();
-    linked.reply(LIST, success(&listed_on(SHED_BOX, "s")));
-    linked.offer(&ROWS);
-    rig.pair(&[(SHED, SHED_BOX, &linked)]);
-    rig.until("the debt paid over the new link", |s| {
-        !s.data.email_pair_reserved(&at, "agent-alf")
-    });
-    assert_eq!(
-        lists(&linked),
-        [
-            json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions"]})
-        ]
-    );
-    assert!(lists(&unlinked).is_empty());
+    rig.until("a read over the new link", |_| lists(&again).len() == 1);
+    assert!(rows(&rig.rt.state, WORKSHOP_BOX).is_empty());
+    answer.send(()).unwrap();
+    rig.until("the rows", |s| current(s, WORKSHOP_BOX));
+    assert_eq!(lists(&workshop).len(), 1);
 }
 
-/// The wake for owed reads goes by one time for every computer. A wait
-/// that has already ended, as this computer's has once its owed read is on
-/// its way again, never hides a paired computer's wait still to come, and
-/// with no wait still to come nothing wakes.
-#[test]
-fn an_ended_wait_never_hides_another_computers_owed_read() {
-    let start = std::time::Instant::now();
-    let mut data = Data::new(Link::Connecting);
-    data.permission_reads.clock = Some(start);
-    let here = data
-        .reserve_email_pair(PermissionsAt::Here, "agent-alf")
-        .unwrap();
-    data.email_add_settled(here, true);
-    let (owed, _) = data.begin_permission_read(false).unwrap();
-    data.permission_reply_landed(owed, Err("Approvals didn\u{2019}t answer.".into()));
-    assert_eq!(data.owed_read_wake(start), Some(start + REREAD));
-
-    // The shed's owed read fails half a wait later.
-    let failed = start + REREAD / 2;
-    let shed = data
-        .reserve_email_pair(PermissionsAt::Paired(SHED_BOX.into()), "agent-alf")
-        .unwrap();
-    data.email_add_settled(shed, true);
-    let schedule = data.permission_reads.paired.0.get_mut(SHED_BOX).unwrap();
-    let begun = schedule.held.read_sequence() + 1;
-    assert!(!schedule.debt.as_mut().unwrap().landed(begun, false, failed));
-    assert_eq!(
-        data.owed_read_wake(start),
-        Some(start + REREAD),
-        "the earliest wait still to come"
-    );
-
-    // This computer's wait ends, and its owed read is on its way again.
-    let ended = start + REREAD;
-    data.permission_reads.clock = Some(ended);
-    data.begin_permission_read(false)
-        .expect("this computer's owed read goes once its wait ends");
-    assert_eq!(
-        data.owed_read_wake(ended),
-        Some(failed + REREAD),
-        "the shed's wait isn't hidden by one that has ended"
-    );
-    assert_eq!(
-        data.owed_read_wake(failed + REREAD),
-        None,
-        "no wait still to come"
-    );
-}
-
-/// The Permissions page's own way to a paired computer's list, driven
-/// through the window from a cold start: a paired computer that shares only
-/// its list and the revoke, with nothing held, no form open and nothing
-/// owed. A want is declared only by a computer's machine id, from a window
-/// showing the pane, and nothing is read before the app tells that computer
-/// apart; then that computer alone is read, saving stays unavailable, and a
-/// person's click on a control in the window (a menu row standing in for
-/// the page's own, which no page draws yet) passes the window's gate for
-/// exactly that computer and row and sends the pinned revoke once.
-/// Withdrawn, the want is gone.
-#[test]
-fn the_permissions_page_reads_a_paired_list_and_a_click_in_its_window_revokes_a_row() {
-    use std::cell::RefCell;
-
-    use rune::Tx;
-
-    use crate::panes::permissions::{
-        paired_rows, revoke_paired_row, want_paired_list, withdraw_paired_list,
-    };
-    use crate::screen_tests::{click, settle};
-
-    let list = recorded("list");
-    let revoke = recorded("revoke");
-    let workshop = Recorder::new();
-    workshop
-        .reply(LIST, success(&list["reply"]))
-        .reply(REVOKE, success(&revoke["reply"]));
-    workshop.offer(&ROWS);
-    let shed = Recorder::new();
-    shed.reply(LIST, success(&listed_on(SHED_BOX, "shed")));
-    shed.offer(&ROWS);
-    let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop), (SHED, SHED_BOX, &shed)]);
-    rig.rt.update(|s, tx| {
-        crate::pane_outside(s, crate::views::Component::Permissions);
-        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
-        tx.focus(crate::holder::pane_key(2), false);
-    });
-    rig.idle();
-    let window = rig.rt.state.windows.first_id();
-    rig.rt.update(move |s, _| {
-        for (pane, machine) in [(2, "Workshop"), (2, WORKSHOP), (9, WORKSHOP_BOX)] {
-            assert!(
-                want_paired_list(s, window, pane, machine).is_none(),
-                "{machine} from pane {pane}"
-            );
-        }
-    });
-    rig.idle();
-    assert!(lists(&workshop).is_empty(), "nothing is read unwanted");
-
-    let wanted = Rc::new(RefCell::new(None));
-    let out = wanted.clone();
-    rig.rt.update(move |s, _| {
-        *out.borrow_mut() = want_paired_list(s, window, 2, WORKSHOP_BOX);
-    });
-    let want = Rc::new(wanted.borrow_mut().take().expect("a want for the workshop"));
-    assert_eq!(want.machine(), WORKSHOP_BOX);
-    let reading = want.clone();
-    rig.until("the workshop's rows", move |s| {
-        paired_rows(s, &reading).is_some_and(|rows| rows.current)
-    });
-    assert_eq!(lists(&workshop), [list_request(&list)]);
-    assert_eq!(
-        rig.rt.state.data.paired_email_offers(WORKSHOP_BOX),
-        Some(EmailOffers {
-            save: false,
-            list: true,
-            revoke: true,
-        })
-    );
-    assert!(
-        !rig.rt.state.data.permission_reads.offers.wanted(),
-        "no form"
-    );
-
-    let row = rig.row(WORKSHOP_BOX, "gmail-exact");
-    crate::gate::take_authorized();
-    let sent = Rc::new(Cell::new(false));
-    let (out, pressed, grant) = (sent.clone(), want.clone(), row.clone());
-    rig.rt.update(move |s, tx| {
-        let item = crate::menu::Item::action("Revoke", move |s: &mut App, tx: &mut Tx| {
-            out.set(revoke_paired_row(s, &pressed, &grant, tx));
-        });
-        // In the middle of the window: near its top, Windows draws its own
-        // buttons over whatever is there.
-        let mut item = Some(item);
-        crate::menu::Opened::from_rows_at(
-            [400., 300.],
-            "Permission",
-            [alfonso_core::menus::Row::Command(())],
-            |()| item.take().expect("one row"),
-        )
-        .expect("a menu with a row")
-        .show(s, tx);
-    });
-    settle(&mut rig.rt, 3);
-    // It stands still before its row is looked up for the click.
-    rig.rt.frame(1.);
-    let elements = rig.rt.elements();
-    let menu = elements
-        .iter()
-        .find(|e| !e.exiting && e.key.as_deref() == Some(crate::menu::SURFACE))
-        .expect("the menu opened")
-        .path
-        .clone();
-    let item = elements
-        .iter()
-        .find(|e| {
-            !e.exiting
-                && e.path.starts_with(&format!("{menu}/"))
-                && e.text.as_deref() == Some("Revoke")
-        })
-        .expect("the menu's row")
-        .rect;
-    let hit: Vec<String> = rig
-        .rt
-        .elements_at(item[0] + item[2] / 2., item[1] + item[3] / 2.)
-        .iter()
-        .map(|hit| hit.path().to_owned())
-        .collect();
-    click(&mut rig.rt, item);
-    settle(&mut rig.rt, 2);
-    let still_open = rig
-        .rt
-        .elements()
-        .iter()
-        .any(|e| !e.exiting && e.key.as_deref() == Some(crate::menu::SURFACE));
-    assert!(
-        sent.get(),
-        "the click at {item:?} revoked nothing; the menu is still open: {still_open}, under the \
-         click: {hit:?}, asked of the gate: {:?}",
-        crate::gate::take_attempted()
-    );
-    let passed = crate::gate::take_authorized();
-    assert_eq!(passed.len(), 1);
-    assert_eq!(passed[0].kind, "permissions.revoke");
-    assert_eq!(
-        serde_json::from_str::<Value>(&passed[0].target).unwrap(),
-        json!(["paired", WORKSHOP_BOX, "plexus", "gmail-exact"])
-    );
-    rig.until("the revoke's outcome and the read owed for it", |s| {
-        outcome(s, WORKSHOP_BOX, &row) == Some(Revoke::Revoked)
-            && s.data.permission_reads.paired.0[WORKSHOP_BOX].out.is_none()
-            && lists(&workshop).len() == 2
-    });
-    assert_eq!(
-        writes(&workshop, REVOKE),
-        [json!({"id": "gmail-exact", "module": "plexus"})],
-        "the pinned revoke's shape, once"
-    );
-    rig.idle();
-    assert!(lists(&shed).is_empty(), "no other computer is read");
-    assert!(
-        rig.rt
-            .state
-            .data
-            .permissions
-            .inventory
-            .as_ref()
-            .is_none_or(|inventory| inventory.grants.iter().all(|g| g.id != "gmail-exact")),
-        "this computer's own list holds none of another's rows"
-    );
-
-    rig.rt.update(move |s, _| withdraw_paired_list(s, &want));
-    assert!(
-        !rig.rt.state.data.permission_reads.paired.interested(),
-        "the want is gone"
-    );
-}
+mod page;

@@ -81,8 +81,7 @@ pub const SAVE: &str = "config.plan+config.apply";
 pub const CREATE_AND_SAVE: &str = "apikey.create+config.plan+config.apply";
 
 /// The review's last line where this computer asks before settings change.
-pub const ASKS: &str =
-    "This computer will ask you to confirm. Next, choose which Fonsos can use the server.";
+pub const ASKS: &str = "This computer asks you to verify it\u{2019}s you. Next, choose which Fonsos can use the server.";
 /// The same where it doesn't, or where that isn't known.
 pub const NEXT: &str = "Next, choose which Fonsos can use the server.";
 /// What a save that stopped says. What became of each key stands at its
@@ -99,8 +98,7 @@ pub const CHECKING: &str = "No answer says whether the program was saved. Checki
 /// When that read doesn't tell. [`CHECK_AGAIN`] reads once more.
 pub const CANT_TELL: &str = "Couldn\u{2019}t tell whether the program was saved.";
 /// When it found that the change still waits for the person.
-pub const STILL_ASKING: &str =
-    "The program isn\u{2019}t saved yet. This computer is still waiting for you to confirm.";
+pub const STILL_ASKING: &str = "The program isn\u{2019}t saved yet. This computer is still waiting for you to verify it\u{2019}s you.";
 pub const CHECK_AGAIN: &str = "Check again";
 /// Why Save program waits while another window saves the same name.
 pub const HELD: &str = "A program with this name is being saved. Save program waits.";
@@ -383,7 +381,11 @@ fn rows_make(plan: &PlanView, slug: &str, entry: &Value) -> Option<bool> {
         .pointer("/plan/changeset/fields")?
         .as_array()
         .filter(|raw| raw.len() == plan.fields.len())?;
-    if !plan.can_apply() || !writes_only_own_file(&plan.raw) {
+    if !plan.can_apply()
+        || plan.nothing_to_approve
+        || !plan.waiting_modules.is_empty()
+        || !writes_only_own_file(&plan.raw)
+    {
         return Some(false);
     }
     let at = entry::path(slug);
@@ -569,7 +571,7 @@ fn covers(path: &str, leaf: &str) -> bool {
 /// Whether applying `plan` opens this computer's check: only one that makes
 /// rules stricter, or a computer where approval is off, doesn't.
 fn asks(plan: &PlanView) -> bool {
-    !plan.unstamped && !plan.tightening_only
+    plan.asks()
 }
 
 /* ------------------------------------------------------------- answers */

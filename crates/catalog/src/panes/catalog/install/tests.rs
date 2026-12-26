@@ -32,20 +32,20 @@ fn each_kind_offers_its_action() {
             button: "Install".into(),
             enabled: true,
             press: Press::Review,
-            line: "Installs on all your computers. Every Fonso can then find it through knowhow. To put it in a Fonso\u{2019}s prompt, pin it on that Fonso\u{2019}s configuration page.".into(),
+            line: "Installs on all your computers. Every Fonso can then look it up. To keep it in a Fonso\u{2019}s prompt, choose Pinned for it under Skills in that Fonso\u{2019}s details.".into(),
         }
     );
     let flow = action(&package("@cortexkit/board-tidy", "flow", true), false).unwrap();
     assert_eq!(flow.button, REVIEW);
     assert_eq!(
         flow.line,
-        "Installs on computers with Automations enabled. The flow stays off until you approve it for a Fonso."
+        "Installs on your computers that run flows. The flow stays off until you approve it for a Fonso."
     );
     let persona = action(&package("@example/persona-cto", "persona", false), false).unwrap();
     assert_eq!(persona.button, REVIEW);
     assert_eq!(
         persona.line,
-        "Use this persona when you hire a Fonso or change an existing Fonso’s persona. Its flows install only on computers with Automations enabled."
+        "Use this persona when you hire a Fonso or change an existing Fonso’s persona. Its flows install only on your computers that run flows."
     );
     let pack = action(
         &package("@cortexkit/memory-swe", "memory-profile", true),

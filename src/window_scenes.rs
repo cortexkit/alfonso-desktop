@@ -325,7 +325,7 @@ pub(crate) fn ask_scene(s: &mut App, which: AskScene) {
             &row,
         );
         // The read a live window would make once the dialog is open.
-        *s.data.closed_ask = Some((row.id.clone(), read));
+        crate::panes::ask_dialog::land_closed(s, &row.id, read);
         return;
     }
     let mut ask = match which {
@@ -925,6 +925,7 @@ pub(crate) fn chat_mention_scene(s: &mut App, typed: &str) {
                     id: format!("question-{index}"),
                     text: question.into(),
                     quote: None,
+                    changed_by: Vec::new(),
                     about: None,
                     photos: 0,
                     files: Vec::new(),
@@ -998,7 +999,7 @@ pub(crate) fn live_computers_readings(s: &mut App) {
     let pairing = read_cases(include_str!(
         "../fixtures/computer-pairing-ops-v12/cases.json"
     ));
-    let remote = read_cases(include_str!("../fixtures/remote-pairing-ops-v1/ops.json"));
+    let remote = read_cases(include_str!("../fixtures/remote-pairing-ops-v2/ops.json"));
     fn case<'a>(vectors: &'a [Value], id: &str) -> &'a Value {
         vectors
             .iter()
@@ -1288,10 +1289,29 @@ pub(crate) fn live_reader_readings(s: &mut App) -> String {
         .apply_read("rv_documents_diff".into(), Ok((detail, Vec::new())));
     let files = reviews::decode_changes(&wrapped(&diff["firstPage"]["reply"]))
         .expect("pinned files of the change");
-    s.data
-        .reviews
-        .apply_changes("rv_documents_diff".into(), Ok(files), false);
+    s.data.reviews.apply_changes(
+        "rv_documents_diff".into(),
+        Ok(files),
+        false,
+        std::time::Instant::now(),
+    );
     key
+}
+
+/// The reader on a code change that went on by a round whose files weren't
+/// kept, so that those of the round before still show.
+pub(crate) fn reader_files_not_kept(s: &mut App) {
+    use alfonso_core::wire::reviews::{FILES_NOT_KEPT, Unread};
+
+    const REVIEW: &str = "rv_documents_diff";
+    reader_scene(s, REVIEW);
+    let mut detail = s.data.reviews.by_id[REVIEW].detail.clone().unwrap();
+    let mut round = detail.rounds.last().unwrap().clone();
+    round.number += 1;
+    detail.rounds.push(round);
+    s.data.apply_review(REVIEW.into(), Ok((detail, Vec::new())));
+    let refused = Err(Unread::ForGood(FILES_NOT_KEPT.into()));
+    s.data.apply_review_changes(REVIEW.into(), refused, false);
 }
 
 /// The Artifacts place with the reader on the row `id`.
@@ -1417,12 +1437,9 @@ pub(crate) fn context_map_scene(s: &mut App, kind: bool, conversation: bool, pic
     panes::context_map::stage(s, 2, &agent, kind, conversation, picked);
 }
 
-pub(crate) fn context_map_recording(
-    s: &mut App,
-) -> Option<(String, Vec<alfonso_core::wire::transcript::Message>)> {
+pub(crate) fn context_map_recording(s: &mut App) -> Option<(String, serde_json::Value)> {
     use alfonso_core::live_context::home_session;
     use alfonso_core::wire::context::{self, States};
-    use alfonso_core::wire::transcript::{self, Part, Role, Update};
 
     let agent = live_context_readings(s)?;
     let key = home_session(&agent, &s.data.residences).expect("pinned home");
@@ -1441,14 +1458,16 @@ pub(crate) fn context_map_recording(
     let States::Ready { messages, .. } = &states else {
         panic!("pinned states must be ready");
     };
-    let mut page = transcript::page(include_bytes!(
+    let mut page = chat::scenes::reply(include_bytes!(
         "../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-    ))
-    .expect("pinned transcript page");
-    page.messages.retain_mut(|message| {
+    ));
+    let rows = page["messages"]
+        .as_array_mut()
+        .expect("a page has messages");
+    rows.retain_mut(|message| {
         let Some(state) = messages
             .iter()
-            .find(|state| state.message_id == message.message_id)
+            .find(|state| message["messageId"] == state.message_id)
         else {
             return false;
         };
@@ -1460,30 +1479,26 @@ pub(crate) fn context_map_recording(
             .flatten()
             .any(|item| item.origin.is_some())
         {
-            message.role = Role::User;
+            message["role"] = "user".into();
         }
-        if message.message_id == "m2" {
-            for part in &mut message.parts {
-                if let Part::Tool { tool, part_key, .. } = part
-                    && tool == "read"
-                {
-                    *part_key = Some("tool".into());
+        if message["messageId"] == "m2" {
+            for part in message["parts"].as_array_mut().into_iter().flatten() {
+                if part["tool"] == "read" {
+                    part["partKey"] = "tool".into();
                 }
             }
         }
         true
     });
-    page.before = None;
-    let recorded = page.messages.clone();
-    s.data.transcripts.acquire(&key, false);
-    s.data.transcripts.apply_update(&key, 0, Update::Page(page));
+    page["nextBeforeOrdinal"] = serde_json::Value::Null;
+    page["nextBeforeCursor"] = serde_json::Value::Null;
+    name_the_senders(&mut page, messages);
+    chat::scenes::hold_page(s, &key, &page);
+    s.data.tell_chat(&key, &None);
     let now = std::time::Instant::now();
     s.data.map_states.show(std::slice::from_ref(&session));
-    let held = s
-        .data
-        .transcripts
-        .of(&key)
-        .expect("the pinned chat is held");
+    let held = s.data.chat_messages.of(&key, None);
+    let held = held.expect("the pinned chat is held");
     let request = s
         .data
         .map_states
@@ -1491,7 +1506,31 @@ pub(crate) fn context_map_recording(
         .expect("pinned states are due");
     s.data.map_states.begin(&request, now);
     s.data.map_states.apply(&request, Ok(states));
-    Some((agent, recorded))
+    Some((agent, page))
+}
+
+/// Says of each recorded row who sent it, by what Magic Context recorded. If
+/// nothing did, the list would have no entry for a row that someone else than the
+/// person sent.
+fn name_the_senders(
+    page: &mut serde_json::Value,
+    states: &[alfonso_core::wire::context::MessageState],
+) {
+    use alfonso_core::wire::context::Origin;
+
+    for row in page["messages"].as_array_mut().into_iter().flatten() {
+        let state = states.iter().find(|it| row["messageId"] == *it.message_id);
+        let mut items = state.iter().flat_map(|state| state.items.iter().flatten());
+        match items.find_map(|item| item.origin.as_ref()) {
+            Some(Origin::Notice { sender }) => {
+                row["notice"] = serde_json::json!({ "sender": sender });
+            }
+            Some(Origin::Agent { agent_id, name }) => {
+                row["speaksFor"] = serde_json::json!({"agentId": agent_id, "name": name});
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The Focus view before or after opening the map's largest box. There is
@@ -1501,16 +1540,18 @@ pub(crate) fn focus_context_chat(
     which: impl state::Which,
     level: Level,
     reveal: bool,
-) -> Option<(String, u64, Vec<alfonso_core::wire::transcript::Message>)> {
-    use alfonso_core::wire::transcript::Role;
-    let (agent, mut messages) = context_map_recording(s)?;
+) -> Option<(String, u64, serde_json::Value)> {
+    let (agent, mut page) = context_map_recording(s)?;
+    let messages = page["messages"].as_array_mut()?;
     let tail = messages
         .iter()
-        .find(|message| message.role == Role::User)?
+        .find(|message| message["role"] == "user")?
         .clone();
+    let last = messages.last()?["ordinal"].as_u64()?;
     for n in 0..32 {
         let mut next = tail.clone();
-        next.message_id = format!("later-{n}");
+        next["messageId"] = format!("later-{n}").into();
+        next["ordinal"] = (last + 1 + n).into();
         messages.push(next);
     }
     s.show_page("Focus");
@@ -1531,14 +1572,13 @@ pub(crate) fn focus_context_chat(
     root.show_tab(pane, Component::ContextMap);
     s.set_shown_root(root);
     panes::context_map::stage(s, pane, &agent, false, false, true);
-    let name = &s.agent(&agent)?.name;
-    let chat = chat::pane::Chat::from_messages(&messages, name, level, s.zone());
-    s.put_chat(&agent, chat);
+    let key = s.data.chat_of(&agent)?;
+    chat::scenes::hold_page(s, &key, &page);
     if reveal {
-        panes::context_map::open_picked(s, which, pane, &agent);
+        panes::context_map::open_picked(s, which, pane, &agent, None);
     }
     s.pane_focus(None, pane, true);
-    Some((agent, pane, messages))
+    Some((agent, pane, page))
 }
 
 /// Gives the first Alfonso on the rail a home session and what Magic

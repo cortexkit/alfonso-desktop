@@ -776,6 +776,10 @@ fn an_ended_check_sends_nothing_and_a_fresh_press_sends_once() {
                         );
                     });
                     settle(&mut rt, 3);
+                    // A form opened again is read again before it is sent.
+                    if matches!(act, Form) {
+                        crate::screen_tests::read_form(&mut rt);
+                    }
                 }
                 _ => {
                     rt.update(|s, _| s.show_view_keyed(crate::views::SETTINGS_PLACE));

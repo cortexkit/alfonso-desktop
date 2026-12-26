@@ -449,6 +449,107 @@ fn the_list_is_read_once_per_connection_while_the_catalog_wants_it() {
     assert!(rt.state.data.persona_list.list().is_some());
 }
 
+/// `persona.list` answered with the pinned reply while the flag it returns is
+/// up, and refused as by a service that is starting while it is down; and how
+/// often it was asked.
+fn answering(
+    rt: &mut Runtime<App>,
+) -> (
+    std::rc::Rc<std::cell::Cell<bool>>,
+    std::rc::Rc<std::cell::Cell<usize>>,
+) {
+    let up = std::rc::Rc::new(std::cell::Cell::new(false));
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (answers, count) = (up.clone(), asked.clone());
+    rt.update(move |s, _| {
+        let reply = pinned_reply();
+        crate::shown::Shown::quiet(&mut s.data.persona_list).calls = Some(Box::new(move |_, _| {
+            count.set(count.get() + 1);
+            if answers.get() {
+                Ok(reply.clone())
+            } else {
+                Err(subc_client_rs::CallError::OutcomeUnknown(
+                    "the service is starting".into(),
+                ))
+            }
+        }));
+        // The connection is new, so nothing read before it stands.
+        *s.data.link = Link::Connecting;
+        crate::source::persona_list::poll(s, true);
+        *s.data.link = Link::Connected {
+            modules: 1,
+            ready: 1,
+        };
+    });
+    (up, asked)
+}
+
+/// The app's poll steps, `later` seconds after the last ones.
+fn polled(rt: &mut Runtime<App>, later: f64) {
+    rt.frame(later);
+    rt.update(|s, _| {
+        crate::source::persona_list::poll(s, true);
+        crate::source::persona_list::poll(s, true);
+    });
+    settle(rt, 2);
+}
+
+/// The person's own personas were never read: the list says so with Try
+/// again, rather than look as if there were none, and is read again by itself
+/// further and further apart.
+#[test]
+fn personas_that_could_not_be_read_are_said_and_read_again() {
+    use alfonso_core::panes::catalog::PERSONAS_UNREAD;
+
+    let mut rt = scene("catalog-scope-persona", SIZE);
+    let (up, asked) = answering(&mut rt);
+    polled(&mut rt, 0.);
+    assert_eq!(asked.get(), 1);
+    assert!(shows(&rt, PERSONAS_UNREAD));
+    polled(&mut rt, 29.);
+    assert_eq!(asked.get(), 1, "not yet");
+    polled(&mut rt, 2.);
+    assert_eq!(asked.get(), 2, "after half a minute");
+    polled(&mut rt, 31.);
+    assert_eq!(asked.get(), 2, "a second failure waits longer");
+
+    // Try again asks at once.
+    up.set(true);
+    let button = rect_of(&rt, "catalog-try-personas-again").expect("Try again is shown");
+    click(&mut rt, button);
+    polled(&mut rt, 0.);
+    assert_eq!(asked.get(), 3);
+    assert!(!shows(&rt, PERSONAS_UNREAD));
+    assert_eq!(rt.state.data.persona_list.list().unwrap().rows().len(), 3);
+}
+
+/// A save reads the list again. When that read fails, the personas shown
+/// before stay, and the next read brings the saved one.
+#[test]
+fn a_failed_read_after_a_save_keeps_the_personas_shown() {
+    use alfonso_core::panes::catalog::PERSONAS_UNREAD;
+
+    let mut rt = scene("catalog-scope-persona", SIZE);
+    let (up, asked) = answering(&mut rt);
+    up.set(true);
+    polled(&mut rt, 0.);
+    assert_eq!(asked.get(), 1);
+
+    up.set(false);
+    rt.update(|s, _| crate::source::persona_list::reread(s));
+    polled(&mut rt, 0.);
+    assert_eq!(asked.get(), 2);
+    let kept = rt.state.data.persona_list.list();
+    assert_eq!(kept.expect("the last list stays").rows().len(), 3);
+    assert!(!shows(&rt, PERSONAS_UNREAD));
+
+    up.set(true);
+    polled(&mut rt, 31.);
+    assert_eq!(asked.get(), 3, "read again by itself");
+    polled(&mut rt, 1_000.);
+    assert_eq!(asked.get(), 3, "a list that was read is left alone");
+}
+
 // --- Who uses a private persona ---------------------------------------------------
 
 /// The recorded rows' versions, by the digest in their slot references.

@@ -5,201 +5,201 @@ use serde_json::Value;
 pub const LISTS: [(&str, &str); 48] = [
     (
         "kept-complete-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-complete-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-complete-local-desktop.json"),
     ),
     (
         "kept-complete-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-complete-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-complete-paired-desktop.json"),
     ),
     (
         "kept-complete-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-complete-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-complete-paired-phone.json"),
     ),
     (
         "kept-error-then-record-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-error-then-record-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-error-then-record-local-desktop.json"),
     ),
     (
         "kept-error-then-record-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-error-then-record-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-error-then-record-paired-desktop.json"),
     ),
     (
         "kept-error-then-record-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-error-then-record-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-error-then-record-paired-phone.json"),
     ),
     (
         "kept-failed-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-local-desktop.json"),
     ),
     (
         "kept-failed-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-paired-desktop.json"),
     ),
     (
         "kept-failed-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-paired-phone.json"),
     ),
     (
         "kept-failed-mixed-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-mixed-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-mixed-local-desktop.json"),
     ),
     (
         "kept-failed-mixed-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-mixed-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-mixed-paired-desktop.json"),
     ),
     (
         "kept-failed-mixed-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-mixed-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-mixed-paired-phone.json"),
     ),
     (
         "kept-failed-not-found-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-not-found-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-not-found-local-desktop.json"),
     ),
     (
         "kept-failed-not-found-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-not-found-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-not-found-paired-desktop.json"),
     ),
     (
         "kept-failed-not-found-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-failed-not-found-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-failed-not-found-paired-phone.json"),
     ),
     (
         "kept-malformed-confirmation-local-desktop",
         fixture!(
-            "permissions-fleet-v1.6/served-list-kept-malformed-confirmation-local-desktop.json"
+            "permissions-fleet-v1.7/served-list-kept-malformed-confirmation-local-desktop.json"
         ),
     ),
     (
         "kept-malformed-confirmation-paired-desktop",
         fixture!(
-            "permissions-fleet-v1.6/served-list-kept-malformed-confirmation-paired-desktop.json"
+            "permissions-fleet-v1.7/served-list-kept-malformed-confirmation-paired-desktop.json"
         ),
     ),
     (
         "kept-malformed-confirmation-paired-phone",
         fixture!(
-            "permissions-fleet-v1.6/served-list-kept-malformed-confirmation-paired-phone.json"
+            "permissions-fleet-v1.7/served-list-kept-malformed-confirmation-paired-phone.json"
         ),
     ),
     (
         "kept-pending-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-pending-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-pending-local-desktop.json"),
     ),
     (
         "kept-pending-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-pending-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-pending-paired-desktop.json"),
     ),
     (
         "kept-pending-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-pending-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-pending-paired-phone.json"),
     ),
     (
         "kept-record-then-error-local-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-record-then-error-local-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-record-then-error-local-desktop.json"),
     ),
     (
         "kept-record-then-error-paired-desktop",
-        fixture!("permissions-fleet-v1.6/served-list-kept-record-then-error-paired-desktop.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-record-then-error-paired-desktop.json"),
     ),
     (
         "kept-record-then-error-paired-phone",
-        fixture!("permissions-fleet-v1.6/served-list-kept-record-then-error-paired-phone.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-record-then-error-paired-phone.json"),
     ),
     (
         "applied",
-        fixture!("permissions-fleet-v1.6/served-list-applied.json"),
+        fixture!("permissions-fleet-v1.7/served-list-applied.json"),
     ),
     (
         "approved-grant-card",
-        fixture!("permissions-fleet-v1.6/served-list-approved-grant-card.json"),
+        fixture!("permissions-fleet-v1.7/served-list-approved-grant-card.json"),
     ),
     (
         "kept-awaiting-removal-record",
-        fixture!("permissions-fleet-v1.6/served-list-kept-awaiting-removal-record.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-awaiting-removal-record.json"),
     ),
     (
         "kept-local-removal",
-        fixture!("permissions-fleet-v1.6/served-list-kept-local-removal.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-local-removal.json"),
     ),
     (
         "kept-removal-in-progress",
-        fixture!("permissions-fleet-v1.6/served-list-kept-removal-in-progress.json"),
+        fixture!("permissions-fleet-v1.7/served-list-kept-removal-in-progress.json"),
     ),
     (
         "key-unknown",
-        fixture!("permissions-fleet-v1.6/served-list-key-unknown.json"),
+        fixture!("permissions-fleet-v1.7/served-list-key-unknown.json"),
     ),
     (
         "local-published",
-        fixture!("permissions-fleet-v1.6/served-list-local-published.json"),
+        fixture!("permissions-fleet-v1.7/served-list-local-published.json"),
     ),
     (
         "local-revision-replaced",
-        fixture!("permissions-fleet-v1.6/served-list-local-revision-replaced.json"),
+        fixture!("permissions-fleet-v1.7/served-list-local-revision-replaced.json"),
     ),
     (
         "mixed-membership",
-        fixture!("permissions-fleet-v1.6/served-list-mixed-membership.json"),
+        fixture!("permissions-fleet-v1.7/served-list-mixed-membership.json"),
     ),
     (
         "mixed-outcomes",
-        fixture!("permissions-fleet-v1.6/served-list-mixed-outcomes.json"),
+        fixture!("permissions-fleet-v1.7/served-list-mixed-outcomes.json"),
     ),
     (
         "name-change",
-        fixture!("permissions-fleet-v1.6/served-list-name-change.json"),
+        fixture!("permissions-fleet-v1.7/served-list-name-change.json"),
     ),
     (
         "not-paired",
-        fixture!("permissions-fleet-v1.6/served-list-not-paired.json"),
+        fixture!("permissions-fleet-v1.7/served-list-not-paired.json"),
     ),
     (
         "pending",
-        fixture!("permissions-fleet-v1.6/served-list-pending.json"),
+        fixture!("permissions-fleet-v1.7/served-list-pending.json"),
     ),
     (
         "queued",
-        fixture!("permissions-fleet-v1.6/served-list-queued.json"),
+        fixture!("permissions-fleet-v1.7/served-list-queued.json"),
     ),
     (
         "refused",
-        fixture!("permissions-fleet-v1.6/served-list-refused.json"),
+        fixture!("permissions-fleet-v1.7/served-list-refused.json"),
     ),
     (
         "removal-applied",
-        fixture!("permissions-fleet-v1.6/served-list-removal-applied.json"),
+        fixture!("permissions-fleet-v1.7/served-list-removal-applied.json"),
     ),
     (
         "removal-retention-expired",
-        fixture!("permissions-fleet-v1.6/served-list-removal-retention-expired.json"),
+        fixture!("permissions-fleet-v1.7/served-list-removal-retention-expired.json"),
     ),
     (
         "removed",
-        fixture!("permissions-fleet-v1.6/served-list-removed.json"),
+        fixture!("permissions-fleet-v1.7/served-list-removed.json"),
     ),
     (
         "status-unavailable",
-        fixture!("permissions-fleet-v1.6/served-list-status-unavailable.json"),
+        fixture!("permissions-fleet-v1.7/served-list-status-unavailable.json"),
     ),
     (
         "superseded",
-        fixture!("permissions-fleet-v1.6/served-list-superseded.json"),
+        fixture!("permissions-fleet-v1.7/served-list-superseded.json"),
     ),
     (
         "unconfirmed",
-        fixture!("permissions-fleet-v1.6/served-list-unconfirmed.json"),
+        fixture!("permissions-fleet-v1.7/served-list-unconfirmed.json"),
     ),
     (
         "unknown",
-        fixture!("permissions-fleet-v1.6/served-list-unknown.json"),
+        fixture!("permissions-fleet-v1.7/served-list-unknown.json"),
     ),
     (
         "waiting-guard",
-        fixture!("permissions-fleet-v1.6/served-list-waiting-guard.json"),
+        fixture!("permissions-fleet-v1.7/served-list-waiting-guard.json"),
     ),
     (
         "waiting-signer",
-        fixture!("permissions-fleet-v1.6/served-list-waiting-signer.json"),
+        fixture!("permissions-fleet-v1.7/served-list-waiting-signer.json"),
     ),
 ];
 

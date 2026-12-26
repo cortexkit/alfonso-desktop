@@ -101,21 +101,10 @@ impl LiveRoutes for Routes<'_> {
         if bound != fingerprint {
             return None;
         }
-        let name = self
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| {
-                inventory
-                    .devices
-                    .iter()
-                    .find(|device| device.fingerprint == fingerprint)
-            })
-            .and_then(|device| device.name.as_deref());
         let conn = Conn::Paired {
             fingerprint: bound.clone(),
             link: link.clone(),
-            name: crate::source::reach::shown_computer_name(name, fingerprint).map(str::to_owned),
+            name: self.computers.names().label(fingerprint).map(str::to_owned),
         };
         LiveRoute::paired(binding.number, conn)
     }

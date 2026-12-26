@@ -4,17 +4,13 @@ use super::*;
 // last confirmed byte is a space and the real closing marks haven't come.
 #[test]
 fn a_live_thinking_heading_keeps_its_format_until_saved() {
-    let mut w = SayWindow::new(true);
-    let watch = transcript::display(br#"{"seq":1,"frame":{"kind":"display_gap"},"blocks":[
-        {"messageID":"thinking","order":0,"blockKind":"reasoning","text":"**Designing stream state**"},
-        {"messageID":"thinking","order":1,"blockKind":"reasoning","text":"**Implementing stream "}]}"#).unwrap();
+    let mut w = SayWindow::new();
+    let watch = serde_json::json!({"messageId": "thinking", "role": "assistant", "parts": [
+        {"type": "reasoning", "order": 0, "text": "**Designing stream state**"},
+        {"type": "reasoning", "order": 1, "text": "**Implementing stream "}]});
     w.rt.update(|s, _| {
-        s.data
-            .transcripts
-            .apply_test(&w.key, Update::Activity(Activity::Busy));
-        s.data
-            .transcripts
-            .apply_test(&w.key, Update::Display(watch));
+        s.data.chat_works(&w.key, true);
+        s.data.chat_writes(&w.key, &watch);
     });
     frame_until(
         &mut w.rt,
@@ -44,16 +40,7 @@ fn a_live_thinking_heading_keeps_its_format_until_saved() {
         {"type":"reasoning","text":"**Designing stream state**","partKey":"0","order":0},
         {"type":"reasoning","text":"**Implementing stream parsing**","partKey":"1","order":1}
     ]})).unwrap();
-    w.rt.update(|s, _| {
-        let end = transcript::display(
-            br#"{"seq":2,"frames":[{"seq":2,"frame":{"kind":"display_end"}}]}"#,
-        )
-        .unwrap();
-        s.data.transcripts.apply_test(&w.key, Update::Display(end));
-        s.data
-            .transcripts
-            .apply_test(&w.key, Update::Turns(vec![saved]));
-    });
+    w.rt.update(|s, _| s.data.chat_stores(&w.key, &[saved]));
     frame_until(
         &mut w.rt,
         |rt| top_of(rt, "Implementing stream parsing").is_some(),

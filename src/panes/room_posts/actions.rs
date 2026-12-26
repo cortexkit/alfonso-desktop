@@ -185,6 +185,7 @@ pub fn open(s: &mut App, which: impl Which, pane: u64, room: &Room, from_pane_ke
             };
             Item {
                 label: item.label.into(),
+                whole: None,
                 // The warning belongs to the confirming button: picking Adjourn here only asks.
                 destructive: false,
                 disabled: false,

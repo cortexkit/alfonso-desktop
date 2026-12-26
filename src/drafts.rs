@@ -1,16 +1,17 @@
 //! The window's unsent drafts and its one pending save.
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use alfonso_core::drafts::{self, Draft, Drafts, FILE, SAVE_AFTER};
+use alfonso_core::drafts::{self, Draft, Drafts, SAVE_AFTER, Store};
 use alfonso_core::wire::notes::Notes;
 use alfonso_core::wire::outbox::SavedMessage;
 use alfonso_core::wire::reviews::Subject;
 use alfonso_core::wire::rooms::SavedPost;
 use rune::{TextEdit, Tx};
 
+use crate::shared_clock::Now;
 use crate::snapshot_writer::{Queued, Saves};
 
 /// A reopened field continues writing after its last character.
@@ -22,8 +23,11 @@ pub(crate) fn words(text: &str) -> TextEdit {
 
 #[derive(Default)]
 pub(crate) struct DraftsFile {
+    /// The file, and what writes it. None in a window that saves nothing.
     file: Option<PathBuf>,
-    /// Writes the file; the app's own, which its quit waits for.
+    store: Option<Arc<Mutex<Store>>>,
+    /// Has the store write away from the window's thread; the app's own
+    /// queues, which its quit waits for.
     pub(crate) saves: Saves,
     held: Drafts,
     changed: bool,
@@ -55,14 +59,10 @@ impl DraftsFile {
         let Some(config) = config else {
             return Self::default();
         };
-        let file = config.join(FILE);
         let mut opened = Self::default();
-        let result = match std::fs::read_to_string(&file) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Drafts::default()),
-            Err(error) => Err(error.to_string()),
-            Ok(text) => Drafts::decode(&text).map_err(|error| error.to_string()),
-        };
-        match result {
+        let (store, read) = Store::open(config);
+        let file = store.file();
+        match read {
             Ok(held) => opened.held = held,
             Err(error) => {
                 let message = format!(
@@ -77,6 +77,7 @@ impl DraftsFile {
             }
         }
         opened.file = Some(file);
+        opened.store = Some(Arc::new(Mutex::new(store)));
         opened
     }
 
@@ -182,7 +183,8 @@ impl DraftsFile {
         self.held.ask_writing(ask)
     }
 
-    /// Whether `poll` would change anything at `now`. The window's poll asks
+    /// Whether `poll` would change anything at `now`, on the clock all windows
+    /// share ([`crate::shared_clock`]). The window's poll asks
     /// first through a shared borrow: a mutable borrow of the drafts' cell is
     /// a write, and builds again every pane that reads a draft.
     pub(crate) fn has_work(&self, looks_only: bool, now: f64) -> bool {
@@ -195,14 +197,14 @@ impl DraftsFile {
                     .is_some_and(|due| due <= now || self.wake.is_none()))
     }
 
-    pub(crate) fn poll(&mut self, looks_only: bool, tx: &mut Tx) {
+    pub(crate) fn poll(&mut self, looks_only: bool, clock: Now, tx: &mut Tx) {
         if looks_only {
             return;
         }
         if self.file.is_none() {
             return;
         }
-        let now = tx.clock();
+        let now = clock.seconds();
         if std::mem::take(&mut self.changed) {
             let wait = if std::mem::take(&mut self.at_once) {
                 0.
@@ -221,7 +223,7 @@ impl DraftsFile {
         } else if self.wake.is_none() {
             // Let an already requested wake check the new deadline after an
             // edit. Typing doesn't leave a series of wakes behind it.
-            tx.wake_at(due);
+            tx.wake_at(clock.wake(due));
             self.wake = Some(due);
         }
     }
@@ -248,9 +250,15 @@ impl DraftsFile {
     }
 
     fn write(&mut self) {
-        let Some(file) = &self.file else { return };
-        let (held, to) = (self.held.clone(), file.clone());
-        self.saves.queue(file, move || held.write(&to));
+        let (Some(file), Some(store)) = (&self.file, &self.store) else {
+            return;
+        };
+        let (held, store) = (self.held.clone(), store.clone());
+        self.saves.queue(file, move || {
+            // A save that panicked left the file as it was, so this goes on.
+            let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+            store.save(held.clone())
+        });
         #[cfg(test)]
         {
             self.writes += 1;

@@ -14,6 +14,8 @@ use alfonso_core::wire::{
 use rune::{Tx, WakeKey};
 
 use super::App;
+use crate::chat::items::Item;
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::source::{Data, reach::WritePlace};
 
@@ -88,6 +90,25 @@ impl Data {
         }
         Onward::Same(Some(number))
     }
+
+    /// Whether Send again can do nothing for `sent`, because it may have arrived
+    /// and its runner is another one, or isn't known.
+    pub(crate) fn out_of_reach(&self, sent: &Sent) -> bool {
+        matches!(sent.state, SendState::Unknown(_)) && self.runner_changed(sent) != Some(false)
+    }
+
+    /// `item`, the row of `sent`, with the reason why it offers no Send again
+    /// where the chat's runner is another one.
+    pub(crate) fn with_changed_runner(&self, sent: &Sent, mut item: Item) -> Item {
+        if matches!(sent.state, SendState::Unknown(_))
+            && self.runner_changed(sent) == Some(true)
+            && let Item::User(user) = &mut item
+            && let Some(sending) = &mut user.sending
+        {
+            sending.reason = Some(format!("{}.", outbox::CHAT_CHANGED_SINCE));
+        }
+        item
+    }
 }
 
 impl App {
@@ -110,6 +131,14 @@ impl App {
         }
     }
 
+    /// Lets the messages that leave a second time go, now that the drafts file
+    /// was asked to hold their new ids. Called after the drafts were saved.
+    pub(crate) fn say_goes_again_kept(&mut self) {
+        for goes in std::mem::take(&mut self.data.goes_again) {
+            _ = goes.send(self.drafts.queued());
+        }
+    }
+
     /// At each frame of a window no script drives: readies each waiting
     /// message whose wait is over to go again, under its first id, for the
     /// advance that follows to hand on, marks the line of each that has
@@ -118,7 +147,8 @@ impl App {
     /// chat takes it away on time. Returns whether a line changed or a
     /// message went again.
     pub(super) fn due_chat_retries(&mut self, tx: &mut Tx) -> bool {
-        let now = tx.clock();
+        let clock = shared_clock::now(self, tx);
+        let now = clock.seconds();
         let mut retries = None;
         Shown::apply(&mut self.data.outbox, |held| {
             let due = held.due_retries(now);
@@ -140,7 +170,7 @@ impl App {
             .into_iter()
             .flatten()
             .reduce(f64::min);
-        tx.wake_at_key(WAKE, next.unwrap_or(f64::INFINITY));
+        tx.wake_at_key(WAKE, clock.wake(next.unwrap_or(f64::INFINITY)));
         retries.marked || !retries.due.is_empty()
     }
 

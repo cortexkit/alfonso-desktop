@@ -85,3 +85,79 @@ fn without_routings_page_nothing_is_read_and_nothing_is_asked() {
     assert!(turn.changed);
     assert!(!rig.question.open(PLAN));
 }
+
+/// The open page once routing knows the key, but none of its models yet: it
+/// asks nothing then.
+fn without_models() -> Page {
+    let mut reply = reply("open");
+    reply["models"] = json!([]);
+    reply.as_object_mut().unwrap().remove("paid_choice");
+    decoded(&reply)
+}
+
+/// Lets the page be read whenever it is due from `from` to `until` seconds,
+/// answered with `reply`, and says when that was.
+fn read_at(rig: &mut Rig, from: u32, until: u32, reply: impl Fn() -> Page) -> Vec<u32> {
+    let mut times = Vec::new();
+    for second in from..until {
+        rig.clock = second as f32;
+        for request in rig.poll() {
+            let Request::Page { id, .. } = request else {
+                panic!("only the page is read: {request:?}");
+            };
+            assert!(rig.page(id, Ok(reply())));
+            times.push(second);
+        }
+    }
+    times
+}
+
+#[test]
+fn a_new_key_is_asked_about_once_routing_knows_its_models() {
+    let mut rig = Rig::on(without_models());
+    rig.clock = 60.;
+    rig.save_key();
+    // The dialog's three reads, and then ever fewer.
+    let read = read_at(&mut rig, 60, 100, without_models);
+    assert_eq!(read, [60, 61, 63, 73, 93]);
+    assert!(!rig.question.open(PLAN));
+    assert_eq!(rig.turn().wake, Some(Duration::from_secs(34)));
+
+    assert_eq!(read_at(&mut rig, 100, 1_000, || page("open")), [133]);
+    assert!(rig.question.open(PLAN), "the notice shows now");
+    assert_eq!(rig.turn(), Turn::default(), "and nothing is read for it");
+}
+
+#[test]
+fn a_key_that_came_without_this_app_is_asked_about_as_well() {
+    let mut rig = Rig::on(without_models());
+    rig.clock = 60.;
+    notice(&mut rig, &["one", "two"]);
+    assert_eq!(read_at(&mut rig, 60, 100, without_models), [60, 70, 90]);
+    assert_eq!(read_at(&mut rig, 100, 1_000, || page("open")), [130]);
+    assert!(rig.question.open(PLAN));
+}
+
+#[test]
+fn a_key_that_runs_no_models_isnt_asked_about_for_ever() {
+    let mut rig = Rig::on(without_models());
+    rig.clock = 60.;
+    notice(&mut rig, &["one", "two"]);
+    let read = read_at(&mut rig, 60, 5_000, without_models);
+    assert_eq!(read, [60, 70, 90, 130, 210, 370, 670]);
+    assert_eq!(rig.turn(), Turn::default());
+}
+
+#[test]
+fn the_page_is_read_again_until_routing_has_its_list_of_models() {
+    let not_ready = || {
+        let mut reply = reply("open");
+        reply["catalog"]["state"] = json!("not_loaded");
+        reply.as_object_mut().unwrap().remove("paid_choice");
+        decoded(&reply)
+    };
+    let mut rig = Rig::on(not_ready());
+    assert_eq!(read_at(&mut rig, 0, 40, not_ready), [10, 30]);
+    assert_eq!(read_at(&mut rig, 40, 1_000, || page("open")), [70]);
+    assert!(rig.question.open(PLAN));
+}

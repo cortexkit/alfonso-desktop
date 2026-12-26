@@ -11,7 +11,6 @@
 
 use std::borrow::Cow;
 
-use alfonso_core::panes::import049::gone;
 use alfonso_core::panes::import049::launch::Launch;
 use alfonso_core::panes::import049::no_model;
 use alfonso_core::panes::import049::programs::{self as rules, Installs, Next};
@@ -60,12 +59,16 @@ pub(super) fn kept_out(s: &App, opened: &Opened) -> Vec<&'static str> {
     })
 }
 
-/// The scan as the sheet's pages show it: a chat whose program keeps it out
-/// is one that can't come, and one whose folder is gone is in the folder the
-/// person chose for it.
+/// The scan, where a chat whose program keeps it out is one that can't come.
+pub(super) fn left<'a>(s: &'a App, opened: &Opened) -> Option<Cow<'a, Scan>> {
+    Some(rules::without(read(s)?, &kept_out(s, opened)))
+}
+
+/// The same with each chat in the folder of the project it goes into. One that
+/// waits for the person to say so can't come before.
 pub(super) fn scan<'a>(s: &'a App, opened: &Opened) -> Option<Cow<'a, Scan>> {
-    let scan = rules::without(read(s)?, &kept_out(s, opened));
-    Some(gone::placed(scan, &opened.moved))
+    let places = super::places::of(s, opened);
+    Some(places.placed(places.marked(left(s, opened)?)))
 }
 
 /// What the app knows of the programs, for the rules of a project's page.
@@ -418,7 +421,7 @@ pub(super) fn run_page(s: &InWindow, opened: &Opened) -> Option<(El, Foot)> {
         sheet_rules::CLOSE,
         Weight::Plain,
         true,
-        crate::dialog::close,
+        crate::dialog::close_pressed,
     ));
     Some((body, foot))
 }

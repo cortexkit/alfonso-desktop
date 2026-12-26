@@ -30,6 +30,7 @@ use crate::gate::Operation;
 use crate::panes::persona_authoring::ComputerId;
 use crate::panes::persona_editor::NONE;
 use crate::panes::persona_editor::draft::builds_on_words;
+use crate::phrases::{and_list, capitalized};
 use crate::wire::persona_authoring::private::RequestKey;
 use crate::wire::persona_authoring::publish::{
     PrepareFailure, PrepareRefusal, PrepareRelease, Prepared, PreparedRelease,
@@ -682,14 +683,7 @@ fn includes(tools: usize, skills: usize, flows: usize, options: usize) -> String
         count(flows, "flow", "flows"),
         count(options, "option", "options"),
     ];
-    let mut said = parts[..3].join(", ");
-    said.push_str(" and ");
-    said.push_str(&parts[3]);
-    let mut letters = said.chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => said,
-    }
+    capitalized(&and_list(&parts))
 }
 
 /// A file's size as the manifest gives it, in bytes.

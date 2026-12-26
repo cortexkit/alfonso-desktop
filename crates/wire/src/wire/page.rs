@@ -420,7 +420,7 @@ async fn artifact<F: Future<Output = Result<Vec<u8>, CallError>>>(
         Content::Bytes { bytes, .. } => Ok(bytes.to_vec()),
         Content::TooLarge { size, .. } => Err(format!(
             "A file of the page is {}, larger than a page\u{2019}s file may be.",
-            artifacts::size(size)
+            crate::sizes::size(size)
         )),
         Content::Failed { reason, .. } => Err(reason),
         Content::Reading => Err("A file of the page could not be read.".into()),

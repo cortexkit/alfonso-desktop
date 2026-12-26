@@ -604,7 +604,7 @@ fn a_second_card_waits_for_the_first_ones_sign_in() {
         assert!(crate::panes::ask_dialog::open(s, by, "el_2"));
     });
     wait(&mut rt, "why the button waits", |rt| {
-        drawn(rt, &rules::busy())
+        drawn(rt, rules::ANOTHER_OPEN)
     });
     press(&mut rt, BUTTON);
     assert_eq!(starts(), 1);

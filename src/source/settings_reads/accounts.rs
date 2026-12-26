@@ -319,6 +319,9 @@ pub(super) fn poll(data: &mut Data, windows: &[WindowDemand], linked: bool) -> V
             };
             let provider = Role::of(catalog, &visit.page.key.module_id).page();
             changed |= visit.verify(provider, epoch, names);
+            // The page stands while the modules are listed again. Its accounts
+            // are read anew once the provider is back.
+            visit.due |= !provider;
             if !(visit.due && provider) {
                 continue;
             }

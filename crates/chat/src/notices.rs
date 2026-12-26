@@ -1,22 +1,14 @@
-//! The notices that rode a chat's tool calls. A notice is a module's message
-//! to the agent, such as a Magic Context reminder or Prefrontal's status line.
-//! A runner can deliver one with the next tool result instead of as a message
-//! of its own; it then makes no transcript entry, and usually lands after its
-//! call's page was read. So the app reads notices beside the page, never on
-//! it: `session.notices {harness, session, callKeys}` for the calls it holds,
-//! and `session.notices_watch {harness, session}` to learn when one arrives.
-//! Occipital serves both, for the chats a runner hosts; the samples are
-//! Occipital's `phone-reader-notices-v1`.
+//! The notices that ride a chat's tool calls. A notice is a module's message to the
+//! agent, such as a Magic Context reminder or Prefrontal's status line. A runner can
+//! deliver one with the next tool result instead of as a message of its own.
+//! Chat Views gives it with the call it rode, and with it the record that its
+//! module's card is drawn from.
 
-use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
-
-use super::transcript::{Key, Message, Part};
-
-/// The most calls one read asks about.
-pub const BATCH: usize = 100;
+use serde_json::Value;
 
 const MAX_NOTICE_DATA: usize = 16 * 1024;
 
@@ -60,6 +52,7 @@ fn notice_data<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
     Ok(data)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn riding_record<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NoticeRecord>, D::Error> {
     Ok(
         Option::<Value>::deserialize(d)?.and_then(|record| match serde_json::from_value(record) {
@@ -72,7 +65,9 @@ fn riding_record<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NoticeRecord>
     )
 }
 
-/// A module's message to the agent, recorded on the tool call it follows.
+/// A module's message to the agent, as a recorded reply with a chat's notices
+/// has it. The tests of what a notice says and opens read those.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Notice {
     /// What Prefrontal sent when this notice rode a tool result, when recorded.
@@ -90,14 +85,6 @@ pub struct Notice {
     /// call; none for the module's own notice.
     #[serde(rename = "speaksFor")]
     pub speaks_for: Option<super::transcript::SpeaksFor>,
-}
-
-impl Notice {
-    /// Only the runner's known turn-scoped system form draws beside the
-    /// call. Missing and unfamiliar forms keep the tool-result presentation.
-    pub fn is_turn_note(&self) -> bool {
-        self.delivered_as.as_deref() == Some("turn_system_cleared")
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,92 +126,14 @@ pub fn card_belongs_to_row(
     false
 }
 
-/// Marks superseded notices in one chat. Messages are oldest first, and the
-/// notices on each tool result are in delivery order. Walk backward so the
-/// last notice stays where it arrived rather than taking the first one's place.
-pub fn hidden<'a>(
-    messages: impl DoubleEndedIterator<Item = &'a Message>,
-    records: &'a HashMap<String, Option<NoticeRecord>>,
-    riding: &'a HashMap<String, Vec<Notice>>,
-) -> HashSet<Location<'a>> {
-    let mut seen = HashSet::new();
-    let mut hidden = HashSet::new();
-    let mut mark = |location, record: Option<&'a NoticeRecord>| {
-        if let Some(record) = record
-            && let Some(key) = record.key.as_deref()
-            && !seen.insert((record.sender.as_str(), key))
-        {
-            hidden.insert(location);
-        }
-    };
-    // Simple history and full history may contain the same message after
-    // paging back in both. Count that notice only once.
-    let mut visited = HashSet::new();
-    let mut visited_calls = HashSet::new();
-    for message in messages.rev() {
-        if !visited.insert(message.message_id.as_str()) {
-            continue;
-        }
-        for part in message.parts.iter().rev() {
-            if let Part::Tool {
-                call_key: Some(call),
-                ..
-            } = part
-                && visited_calls.insert(call.as_str())
-                && let Some(notices) = riding.get(call)
-            {
-                for (index, notice) in notices.iter().enumerate().rev() {
-                    mark(
-                        Location::Riding { call, index },
-                        notice.notice_record.as_ref(),
-                    );
-                }
-            }
-        }
-        // Only a notice folds under a later one with its key. A voice call's
-        // hand-off has a record too, and each one always shows.
-        if message.marks.notice.is_some() {
-            mark(
-                Location::Message(&message.message_id),
-                records.get(&message.message_id).and_then(Option::as_ref),
-            );
-        }
-    }
-    hidden
-}
-
-#[derive(Deserialize)]
-struct Calls {
-    calls: HashMap<String, Vec<Notice>>,
-}
-
-#[derive(Deserialize)]
-struct Hint {
-    #[serde(rename = "callKeys")]
-    call_keys: Vec<String>,
-}
-
-/// The request for the notices of `call_keys` in chat `key`.
-pub fn params(key: &Key, call_keys: &[String], accept_notice_records: bool) -> Value {
-    let mut params = json!({ "harness": key.0, "session": key.1, "callKeys": call_keys });
-    opt_in(&mut params, accept_notice_records);
-    params
-}
-
-pub fn opt_in(params: &mut Value, accept_notice_records: bool) {
-    if accept_notice_records {
-        params["acceptNoticeRecords"] = Value::Bool(true);
-    }
-}
-
-/// The request that opens chat `key`'s notices watch.
-pub fn watch_params(key: &Key) -> Value {
-    json!({ "harness": key.0, "session": key.1 })
-}
-
 /// A notices reply's body, `{"result": {calls: {<call key>: [notice]}}}`,
 /// in delivery order per call. A call no notice rode is left out.
+#[cfg(any(test, feature = "test-support"))]
 pub fn decode(body: &[u8]) -> Result<HashMap<String, Vec<Notice>>, String> {
+    #[derive(Deserialize)]
+    struct Calls {
+        calls: HashMap<String, Vec<Notice>>,
+    }
     let mut calls: Calls = super::decode(body).map_err(|error| error.to_string())?;
     for (call, notices) in &mut calls.calls {
         for (index, notice) in notices.iter_mut().enumerate() {
@@ -241,68 +150,38 @@ pub fn decode(body: &[u8]) -> Result<HashMap<String, Vec<Notice>>, String> {
     Ok(calls.calls)
 }
 
-/// A notice of the watch, `{callKeys: [...]}`, bare: the calls a new notice
-/// rode. The watch's first notice names none and says it listens, so a read
-/// after it misses nothing.
-pub fn hint(body: &[u8]) -> Result<Vec<String>, String> {
-    serde_json::from_slice::<Hint>(body)
-        .map(|hint| hint.call_keys)
-        .map_err(|error| format!("a notices watch notice this app cannot read: {error}"))
-}
-
-/// A notice's words as the person reads them: without the tag a module
-/// wraps its message in for the agent, such as Magic Context's
-/// `<system-reminder>`, when that tag wraps the whole of it. Anything else is
-/// left as sent.
-pub fn shown_text(text: &str) -> &str {
-    let trimmed = text.trim();
-    let Some(rest) = trimmed.strip_prefix('<') else {
-        return text;
-    };
-    let Some((open, inner)) = rest.split_once('>') else {
-        return text;
-    };
-    // The tag's name, before any attributes it carries.
-    let name = open.split_whitespace().next().unwrap_or_default();
-    if name.is_empty() || name.starts_with('/') || open.ends_with('/') {
-        return text;
-    }
-    match inner.strip_suffix(&format!("</{name}>")) {
-        Some(inner) => inner.trim(),
-        None => text,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Prefrontal delivers the notice of another module with a wake that says whose it
+    /// is. That module's card may stand for the wake, and no third one's. It never
+    /// stands for a wake that brought more, which nobody would see.
     #[test]
-    fn a_notice_reads_without_the_tag_its_whole_text_is_wrapped_in() {
-        // Magic Context's reminder as Occipital served it on a live chat.
-        let reminder = "<system-reminder>\n12 spent tool outputs (~20k tokens) are reclaimable. \
-            Make a ctx_reduce pass now.\n</system-reminder>";
-        assert_eq!(
-            shown_text(reminder),
-            "12 spent tool outputs (~20k tokens) are reclaimable. Make a ctx_reduce pass now."
-        );
-        assert_eq!(
-            shown_text("<note kind=\"x\">Hi</note>"),
-            "Hi",
-            "a tag with attributes"
-        );
-        // Prefrontal's status line, and text a tag only starts or only ends,
-        // stay as sent.
-        for text in [
-            "[WK R1]",
-            "<b>Bold</b> and more",
-            "Before <tag>inside</tag>",
-            "<open>never closed",
-            "<a>wrong</b>",
-            "<br/>",
-        ] {
-            assert_eq!(shown_text(text), text);
-        }
+    fn a_card_stands_only_where_its_writer_and_the_whole_wake_allow_it() {
+        let recorded = |change: fn(&mut Value)| {
+            let mut reply: Value = serde_json::from_str(fixture!(
+                "phone-reader-wake-notice-record-v2/02-wake-records.json"
+            ))
+            .unwrap();
+            change(&mut reply["result"]);
+            let body = reply.to_string().into_bytes();
+            let wakes = crate::wake::decode(&body).unwrap();
+            let cards = crate::wake::decode_notices(&body).unwrap();
+            let at = Location::Message("msg_2");
+            let belongs =
+                |sender| card_belongs_to_row(at, sender, wakes.get("msg_2"), &cards["msg_2"]);
+            (belongs("prefrontal"), belongs("other"), belongs("aft"))
+        };
+        assert_eq!(recorded(|_| ()), (true, true, true));
+        // The card is of a module that the wake doesn't name.
+        let third = recorded(|reply| reply["notices"]["msg_2"]["sender"] = "other".into());
+        assert_eq!(third, (false, true, false));
+        let two = recorded(|reply| {
+            let items = reply["messages"]["msg_2"]["items"].as_array_mut().unwrap();
+            items.push(items[0].clone());
+        });
+        assert_eq!(two, (false, false, true));
     }
 
     /// A file of Occipital's `phone-reader-notices-v1`, as tagged.
@@ -312,38 +191,6 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
-    }
-
-    fn request_params(name: &str) -> Value {
-        let request: Value = serde_json::from_slice(&sample(name)).unwrap();
-        request["params"].clone()
-    }
-
-    #[test]
-    fn the_app_asks_for_notices_as_occipital_recorded() {
-        let key: Key = ("opencode2".into(), "ses_head".into());
-        let all: Vec<String> = ["ck_one", "ck_two", "ck_three"].map(String::from).into();
-        assert_eq!(
-            params(&key, &all, false),
-            request_params("02-notices.request.json")
-        );
-        assert_eq!(
-            params(&key, &["ck_three".into()], false),
-            request_params("05-notices-after-hint.request.json")
-        );
-        assert_eq!(
-            watch_params(&key),
-            request_params("03-notices-watch-open.request.json")
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&sample("02-notices.request.json")).unwrap()["method"],
-            "session.notices"
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&sample("03-notices-watch-open.request.json")).unwrap()
-                ["method"],
-            "session.notices_watch"
-        );
     }
 
     #[test]
@@ -361,124 +208,6 @@ mod tests {
         assert_eq!(calls["ck_two"][0].text, "[WK R1]");
         let after = decode(&sample("05-notices-after-hint.json")).unwrap();
         assert!(after["ck_three"][0].text.starts_with("Context is at 71%"));
-    }
-
-    #[test]
-    fn the_watch_listens_first_then_names_calls() {
-        assert!(
-            hint(&sample("03-notices-watch-open.json"))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            hint(&sample("04-notices-watch-hint.json")).unwrap(),
-            ["ck_three"]
-        );
-    }
-
-    #[test]
-    fn turn_note_samples_decode_every_read_and_hint() {
-        let sample = |name: &str| {
-            let path = format!(
-                "{}/../../fixtures/phone-reader-notices-v3/{name}.json",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            std::fs::read(path).unwrap()
-        };
-        for name in ["01-page", "07-page-again"] {
-            let page = super::super::transcript::page(&sample(name)).unwrap();
-            let calls: Vec<&str> = page.messages[0]
-                .parts
-                .iter()
-                .filter_map(|part| match part {
-                    super::super::transcript::Part::Tool { call_key, .. } => call_key.as_deref(),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(calls, ["ck_one", "ck_two", "ck_three", "ck_four"]);
-        }
-        assert_eq!(sample("01-page"), sample("07-page-again"));
-        let calls = decode(&sample("02-notices")).unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls["ck_one"].len(), 1);
-        assert_eq!(calls["ck_two"].len(), 1);
-        assert_eq!(
-            calls["ck_one"][0].delivered_as.as_deref(),
-            Some("tool_result")
-        );
-        assert_eq!(calls["ck_one"][0].sender, "magic-context");
-        assert_eq!(
-            calls["ck_two"][0].delivered_as.as_deref(),
-            Some("turn_system_cleared")
-        );
-        assert_eq!(
-            calls["ck_two"][0].text,
-            "Reminder: 3 spent tool outputs can be dropped."
-        );
-        for (name, expected) in [
-            ("03-notices-watch-open", vec![]),
-            ("04-notices-watch-hint", vec!["ck_three"]),
-            ("05-notices-watch-hint-no-form", vec!["ck_four"]),
-            ("08-notices-watch-hint-corrected", vec!["ck_four"]),
-        ] {
-            assert_eq!(hint(&sample(name)).unwrap(), expected, "{name}");
-        }
-        let live = decode(&sample("06-notices-live")).unwrap();
-        assert_eq!(
-            live["ck_three"][0].delivered_as.as_deref(),
-            Some("turn_system_cleared")
-        );
-        assert_eq!(
-            live["ck_four"][0].delivered_as.as_deref(),
-            Some("tool_result")
-        );
-        let corrected = decode(&sample("09-notices-corrected")).unwrap();
-        assert_eq!(
-            corrected["ck_four"][0].delivered_as.as_deref(),
-            Some("turn_system_cleared")
-        );
-        assert_eq!(live["ck_four"][0].text, corrected["ck_four"][0].text);
-
-        let key = ("opencode2".into(), "ses_head".into());
-        for (name, expected) in [
-            (
-                "02-notices",
-                params(&key, &["ck_one".into(), "ck_two".into()], false),
-            ),
-            (
-                "06-notices-live",
-                params(&key, &["ck_three".into(), "ck_four".into()], false),
-            ),
-            (
-                "09-notices-corrected",
-                params(&key, &["ck_four".into()], false),
-            ),
-        ] {
-            let request: Value =
-                serde_json::from_slice(&sample(&format!("{name}.request"))).unwrap();
-            assert_eq!(request["method"], "session.notices");
-            assert_eq!(request["params"], expected);
-        }
-        for name in [
-            "03-notices-watch-open",
-            "04-notices-watch-hint",
-            "05-notices-watch-hint-no-form",
-            "08-notices-watch-hint-corrected",
-        ] {
-            let request: Value =
-                serde_json::from_slice(&sample(&format!("{name}.request"))).unwrap();
-            assert_eq!(request["method"], "session.notices_watch");
-            assert_eq!(request["params"], watch_params(&key));
-        }
-        for name in ["01-page", "07-page-again"] {
-            let request: Value =
-                serde_json::from_slice(&sample(&format!("{name}.request"))).unwrap();
-            assert_eq!(request["method"], "session.transcript_page");
-            assert_eq!(
-                request["params"],
-                json!({"harness":"opencode2", "session":"ses_head", "limit":50})
-            );
-        }
     }
 
     /// A notice that rode a call can carry the agent whose words it is, as a

@@ -64,6 +64,7 @@ pub(super) fn user(id: &str) -> Item {
         id: id.into(),
         text: id.into(),
         quote: None,
+        changed_by: Vec::new(),
         about: None,
         photos: 0,
         files: Vec::new(),
@@ -85,7 +86,7 @@ fn reply(id: &str, text: &str) -> Item {
 
 /// `count` messages: the person's, the Fonso's four calls, its answer, and
 /// the next. `name` keeps the ids of two pages apart.
-fn messages(name: &str, count: usize) -> Vec<Item> {
+pub(super) fn messages(name: &str, count: usize) -> Vec<Item> {
     (0..count)
         .map(|n| match n % 3 {
             0 => user(&format!("{name}-u{n}")),

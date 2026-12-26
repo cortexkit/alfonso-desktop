@@ -155,7 +155,7 @@ fn entry_row(s: &App, entry: &Entry, width: f32) -> El {
         ),
         Entry::Text { markdown, .. } => {
             crate::ui::markdown_reply(s, markdown.clone(), face(13., REGULAR), |s, href, tx| {
-                crate::panes::document::open_link(s, href, None, None, tx)
+                crate::panes::document::open_link(s, href, Default::default(), None, tx)
             })
             .w_full()
             .min_w(0.)
@@ -188,7 +188,7 @@ fn entry_row(s: &App, entry: &Entry, width: f32) -> El {
                     .font(face(12., REGULAR))
                     .color(
                         if *ending == alfonso_core::panes::doctor::talk::Ending::Confirming {
-                            p.warn
+                            p.page_warning
                         } else {
                             p.ink_3
                         },
@@ -332,7 +332,7 @@ fn button(s: &App, control: Control, words: &str, style: Style, off: Option<&str
             .shrink();
     }
     let ink = if off.is_some() {
-        p.ink_4
+        p.faint_words()
     } else {
         match style {
             Style::Link => p.link_ink,

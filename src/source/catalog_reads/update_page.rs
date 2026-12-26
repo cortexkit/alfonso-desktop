@@ -2,8 +2,6 @@
 //! Only the local service can establish that an installation is current.
 
 use alfonso_core::panes::catalog::package_label;
-#[cfg(test)]
-use alfonso_core::panes::catalog::update::selected_updates;
 use alfonso_core::panes::catalog::update::service::{Coverage, Projection as Offers};
 use alfonso_core::panes::catalog::update_schedule::Section as Service;
 use alfonso_core::panes::settings::software;
@@ -26,24 +24,6 @@ struct Input {
 pub(super) struct Projection {
     catalog: Option<Input>,
     software: Option<u64>,
-}
-
-#[cfg(test)]
-pub(super) fn packages(held: &super::Held) -> Section<Vec<PackageUpdate>> {
-    use super::CheckState::{Checked, Failed, Incomplete, Reading, Unread};
-    match (held.public_check.state, held.installed_check.state) {
-        (Failed | Incomplete, _) | (_, Failed | Incomplete) | (_, Unread) => Section::Unavailable,
-        (Reading | Unread, _) | (_, Reading) => Section::Checking,
-        (Checked, Checked) => {
-            let Some(list) = held.installed.as_ref().and_then(super::Answer::read) else {
-                return Section::Unavailable;
-            };
-            let Some(public) = &held.packages else {
-                return Section::Unavailable;
-            };
-            selected_updates(public, list)
-        }
-    }
 }
 
 /// The Catalog section from the service's verdict and its typed offers.
@@ -111,6 +91,50 @@ fn service_packages(
     }
 }
 
+/// When both sections' checks were last good together. The combined report
+/// is no fresher than its older successful check. A check receipt is not
+/// itself a new report, and a Catalog check that couldn't reach every
+/// package is not a successful one.
+fn checked_together(software: &Report, section: Service) -> Option<i64> {
+    match (reading(software), section) {
+        (Reading::Checked(report), Service::Current { checked_at_ms }) => {
+            i64::try_from(report.checked_at_ms.min(checked_at_ms))
+                .ok()
+                .filter(|ms| *ms > 0)
+        }
+        _ => None,
+    }
+}
+
+fn reading(software: &Report) -> Reading<'_> {
+    match software {
+        Report::Opening => Reading::Checking,
+        Report::Unavailable => Reading::Unavailable,
+        Report::Snapshot(status) => Reading::from(status.as_ref()),
+    }
+}
+
+/// What the service's check says of the Catalog at this moment, with the time
+/// of the last good check. What the page shows can be older: it keeps the last
+/// good answer while this says that a check runs or couldn't be read.
+#[cfg(test)]
+pub(super) fn verdict(s: &App) -> (Section<Vec<PackageUpdate>>, Option<i64>) {
+    let held = Shown::peek(&s.data.cloud_catalog);
+    let section = if local::discovery_current(s) {
+        held.discovery.section()
+    } else {
+        Service::Unavailable
+    };
+    let catalog = service_packages(
+        section,
+        discovered_updates(s),
+        held.packages.as_deref().unwrap_or_default(),
+    );
+    let at = checked_together(&Shown::peek(&s.data.software).0, section)
+        .filter(|_| matches!(catalog, Section::Known(_)));
+    (catalog, at)
+}
+
 /// Publish Catalog and software update facts without starting a read or moving a deadline.
 pub(crate) fn refresh_updates(s: &mut App) -> bool {
     if Shown::peek(&s.data.updates).is_none() {
@@ -172,42 +196,20 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
         catalog: Some(input),
         software,
     };
-    let report = match &Shown::peek(&s.data.software).0 {
-        Report::Opening => Reading::Checking,
-        Report::Unavailable => Reading::Unavailable,
-        Report::Snapshot(status) => Reading::from(status.as_ref()),
-    };
-    // The combined report is no fresher than its older successful check.
-    // A check receipt is not itself a new report, and a Catalog check that
-    // couldn't reach every package is not a successful one.
-    let at = match (&report, section) {
-        (Reading::Checked(report), Service::Current { checked_at_ms }) => {
-            i64::try_from(report.checked_at_ms.min(checked_at_ms))
-                .ok()
-                .filter(|ms| *ms > 0)
-        }
-        _ => None,
-    };
-    let computer = software_changed.then(|| match &Shown::peek(&s.data.software).0 {
+    let report = &Shown::peek(&s.data.software).0;
+    let at = checked_together(report, section);
+    let computer = software_changed.then(|| match report {
         Report::Snapshot(status) => software::section(status),
-        _ => Section::from(report),
+        _ => Section::from(reading(report)),
     });
     let mut changed = false;
     Shown::apply(&mut s.data.updates, |source| {
         let facts = &mut source.as_mut().expect("an Updates source").facts;
-        if let Some(next) = catalog
-            && next != facts.catalog
-        {
-            facts.catalog = next;
-            changed = true;
-        }
-        if let Some(next) = computer
-            && next != facts.computer
-        {
-            facts.computer = next;
-            changed = true;
-        }
-        let at = at.filter(|_| {
+        changed |= catalog.is_some_and(|next| facts.catalog.take(next));
+        changed |= computer.is_some_and(|next| facts.computer.take(next));
+        // What stands from before a check that still runs, or that couldn't
+        // be read, keeps the time it was found.
+        let at = at.or(facts.checked_at).filter(|_| {
             matches!(facts.computer, Section::Known(_))
                 && matches!(facts.catalog, Section::Known(_))
         });

@@ -1,6 +1,6 @@
 use alfonso_core::panes::flows::{Card, Chip, Group, OriginKind};
 use alfonso_core::wire::flows::Scope;
-use rune::{Cursor, El, col, row};
+use rune::{Cursor, El, col, row, text};
 
 use super::{
     App, ListItem, Palette, REGULAR, SEMIBOLD, caption, code, dot, line, note, rules,
@@ -8,7 +8,7 @@ use super::{
 };
 use crate::icons;
 use crate::ui::icon;
-use crate::ui::scale::{S4, S6, S8, S10, S16};
+use crate::ui::scale::{FLOW_GROUP_PLACE, S4, S6, S8, S10, S16};
 
 /// Item `item` of the list in pane `pane`, which shows the overview read
 /// for `scope`. `room` is the width and height an empty list's look may
@@ -22,8 +22,10 @@ pub(super) fn draw(
 ) -> El {
     let p = &s.palette;
     match item {
-        ListItem::Warning(words) => line(*words, 12., REGULAR, p.warn).wrap(),
-        ListItem::Note(words) | ListItem::RemovedEnd(words) => note(words, p),
+        ListItem::Warning(words) => line(*words, 12., REGULAR, p.page_warning).wrap(),
+        ListItem::Note(words) | ListItem::RemovedEnd(words) | ListItem::Behind { words, .. } => {
+            note(words, p)
+        }
         ListItem::Empty(empty) => {
             crate::panes::empty(p, &icons::WORKFLOW, empty, room, |short| note(short, p))
         }
@@ -141,6 +143,7 @@ fn disclosure(pane: u64, item: &ListItem, group: &Group, p: &Palette) -> El {
         group.purpose.as_deref(),
         Some(group.count.as_str()),
         group.failed.as_deref(),
+        group.place.as_deref(),
         Some(if group.open { "Expanded" } else { "Collapsed" }),
     ]
     .into_iter()
@@ -166,7 +169,14 @@ fn disclosure(pane: u64, item: &ListItem, group: &Group, p: &Palette) -> El {
                 .min_w(0.)
                 .gap(3.)
                 .child(names(&group.title, group.small_title, Some(&group.chip), p))
-                .children(group.purpose.as_deref().map(|words| purpose(words, p))),
+                .children(group.purpose.as_deref().map(|words| purpose(words, p)))
+                .children(group.place.as_deref().map(|on| {
+                    text(rules::sentence(on))
+                        .font(FLOW_GROUP_PLACE)
+                        .color(p.ink_3)
+                        .min_w(0.)
+                        .truncate()
+                })),
         )
         .child(
             row()
@@ -215,14 +225,15 @@ fn purpose(words: &str, p: &Palette) -> El {
 
 fn card(s: &App, pane: u64, card: &Card) -> El {
     let p = &s.palette;
-    let id = card.id.clone();
+    let (computer, id) = (card.computer.clone(), card.id.clone());
+    let key = rules::flow_key(computer.as_deref(), &id);
     row()
         .w_full()
         .min_w(0.)
         .pl(if card.nested { S16 } else { 0. })
         .child(
             surface(card.picked, p)
-                .key(format!("flow-{pane}-{id}"))
+                .key(format!("flow-{pane}{key}"))
                 .role("button")
                 .label(card.spoken())
                 .focusable(true)
@@ -245,14 +256,14 @@ fn card(s: &App, pane: u64, card: &Card) -> El {
                                 .gap(5.)
                                 .child(row().pt(5.).child(dot(card.tone, p.ink_4, 5., p)))
                                 .child(
-                                    line(&card.status, 11., REGULAR, p.ink_3)
+                                    line(card.quiet(), 11., REGULAR, p.ink_3)
                                         .min_w(0.)
                                         .shrink()
                                         .wrap_anywhere(),
                                 ),
                         )
                         .children(
-                            [card.hold, card.update.as_deref()]
+                            [card.hold.as_deref(), card.update.as_deref()]
                                 .into_iter()
                                 .flatten()
                                 .map(|words| {
@@ -261,9 +272,14 @@ fn card(s: &App, pane: u64, card: &Card) -> El {
                         ),
                 )
                 .on_press(move |s: &mut App, tx: &mut rune::Tx| {
-                    crate::panes::sign_ins::flow_row_selected(s, &id, tx);
-                    if s.data.flows.picked.as_deref() != Some(&id) {
-                        rules::pick(&mut s.data.flows, id.clone());
+                    if computer.is_none() {
+                        crate::panes::sign_ins::flow_row_selected(s, &id, tx);
+                    }
+                    let held = &s.data.flows;
+                    if (held.picked.as_deref(), held.picked_on.as_deref())
+                        != (Some(&id), computer.as_deref())
+                    {
+                        super::pick(s, computer.as_deref(), id.clone());
                     }
                     crate::ui::focus(tx, crate::holder::pane_key(pane));
                 }),

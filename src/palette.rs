@@ -273,12 +273,17 @@ pub struct Palette {
     pub table_hover: Color,
     /// A message from the person in a chat.
     pub bubble: Color,
-    /// Text, strongest to faintest.
+    /// Text, strongest to faintest. `ink_3` is the faintest that can be read.
     pub ink: Color,
     pub ink_2: Color,
     pub ink_3: Color,
+    /// Icons, dots, frames and bars, never words: its contrast with the page
+    /// is 1.6 to 1, and small words need 4.5 to be read. The few words that
+    /// may be so faint take `faint_words`.
     pub ink_4: Color,
-    /// Text that stays readable on the page and on selected rows.
+    /// Text that stays readable on the page and on selected rows. A
+    /// warning's words take `page_warning` everywhere; `warn` is for its
+    /// icons, dots, bars and washes.
     pub page_note: Color,
     pub page_warning: Color,
     pub page_error: Color,
@@ -478,10 +483,28 @@ impl Palette {
         mix(self.raw.paper, self.raw.ink, 0.09).color()
     }
 
+    /// `ink`, the colour of an icon, a dot or a wash, for the words beside
+    /// it. The yellow of a warning's mark is too light to read as text.
+    pub(crate) fn in_words(&self, ink: Color) -> Color {
+        if ink == self.warn {
+            self.page_warning
+        } else {
+            ink
+        }
+    }
+
+    /// For words that nobody has to read: the name of something that can't be
+    /// picked or pressed now, the number of a line of code, and the dot, dash
+    /// or arrow between words. Why something can't be picked, when it was and
+    /// how many there are take `ink_3`.
+    pub(crate) fn faint_words(&self) -> Color {
+        self.ink_4
+    }
+
     /// Failure text for a write that can be tried again is a warning, not a final error.
     pub fn write_failure(&self, reason: &str) -> Color {
         if alfonso_core::wire::busy_write(reason) {
-            self.warn
+            self.page_warning
         } else {
             self.danger
         }
@@ -963,6 +986,38 @@ mod tests {
                     assert_ne!(ground, p.text_selection);
                 }
             }
+        }
+    }
+
+    /// A warning's words stand on a pane, on the window's ground and on the
+    /// warning's own wash, and an empty field's words on the field, all at 11
+    /// points and up.
+    #[test]
+    fn a_warnings_words_and_an_empty_fields_are_readable_in_both_themes() {
+        for (name, theme) in [("light", Theme::DEFAULT_LIGHT), ("warm", Theme::WARM_LIGHT)] {
+            let p = Palette::of(&theme);
+            let contrast = |a: Color, b: Color| {
+                let (a, b) = (a.luminance(), b.luminance());
+                (a.max(b) + 0.05) / (a.min(b) + 0.05)
+            };
+            let wash = |share| mix(p.raw.sheet, theme.yellow, share).color();
+            for ground in [
+                p.sheet,
+                p.paper,
+                p.sheet_2,
+                wash(0.08),
+                wash(0.1),
+                wash(0.14),
+            ] {
+                let ratio = contrast(p.page_warning, ground);
+                assert!(ratio >= 4.5, "{name} on {}: {ratio:.2}", hex(ground));
+            }
+            for field in [p.sheet, p.raised] {
+                let ratio = contrast(p.ink_3, field);
+                assert!(ratio >= 4.5, "{name} in {}: {ratio:.2}", hex(field));
+            }
+            assert_eq!(p.in_words(p.warn), p.page_warning);
+            assert_eq!(p.in_words(p.danger), p.danger);
         }
     }
 

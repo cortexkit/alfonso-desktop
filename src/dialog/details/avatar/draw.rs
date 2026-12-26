@@ -3,36 +3,57 @@ use rune::{El, row};
 
 use super::{ACTIONS, KEYS, genome, shared};
 use crate::{
-    creatures::{PickerSize, avatar_kind},
+    creatures::{Drawn, PickerSize, avatar_kind},
     state::App,
 };
 
-use super::super::{
-    Opened,
-    draw::{caption, line},
-    rules,
-};
-use crate::ui::scale::{S4, S12, S16};
+use super::super::{Opened, rules};
+use crate::ui::scale::S16;
 
-pub(in super::super) fn portrait(s: &App, opened: &Opened, agent: &Agent) -> El {
-    let (picture, kind) = match &opened.avatar.saved {
-        Some(saved) => (
-            saved.art.paint(&saved.avatar, PickerSize::Rest),
-            avatar_kind(&saved.avatar.wire),
-        ),
-        None => (
-            crate::ui::avatar(s, agent, 46.).label(rules::AVATAR),
-            genome(s, agent).and_then(|one| avatar_kind(&one.avatar_type)),
-        ),
+/// The avatar at the start of a card's row: the one just saved until the
+/// app's usual picture of the Alfonso has caught up with it.
+pub(in super::super) fn small(s: &App, opened: &Opened, agent: &Agent) -> El {
+    match &opened.avatar.saved {
+        Some(saved) => saved
+            .art
+            .paint(&saved.avatar, PickerSize::Rest)
+            .size(36., 36.),
+        None => crate::ui::avatar(s, agent, 36.).a11y_hidden(),
+    }
+}
+
+/// The large avatar over the list of pages. Until it is drawn at its size,
+/// and for an Alfonso whose avatar this app can't draw anew, the app's usual
+/// picture stands in.
+pub(in super::super) fn large(s: &App, opened: &Opened, agent: &Agent, size: PickerSize) -> El {
+    let side = f32::from(size.points());
+    let avatar = super::drawn_anew(s, opened, agent);
+    if let Some(avatar) = avatar.filter(|avatar| opened.avatar.large.has(avatar, size)) {
+        return opened.avatar.large.paint(&avatar, size);
+    }
+    let usual = s.creatures.of(
+        agent,
+        s.avatar_mood(agent),
+        s.fleet_model().source,
+        f32::from(PickerSize::Rest.points()),
+    );
+    match usual {
+        Drawn::Picture(image) => crate::ui::avatar_picture(image, side).a11y_hidden(),
+        Drawn::NotYet | Drawn::None | Drawn::Cannot => row()
+            .size(side, side)
+            .center()
+            .child(crate::ui::avatar(s, agent, 46.))
+            .a11y_hidden(),
+    }
+}
+
+/// What kind of creature the Alfonso is, by its avatar.
+pub(in super::super) fn kind(s: &App, opened: &Opened, agent: &Agent) -> Option<&'static str> {
+    let kind = match &opened.avatar.saved {
+        Some(saved) => avatar_kind(&saved.avatar.wire),
+        None => genome(s, agent).and_then(|one| avatar_kind(&one.avatar_type)),
     };
-    row()
-        .min_w(0.)
-        .shrink()
-        .h(48.)
-        .center_y()
-        .gap(S12)
-        .child(picture)
-        .children(kind.map(|kind| line(kind.label, 13., s.palette.ink)))
+    kind.map(|kind| kind.label)
 }
 
 /// The avatar row opened into the picker, which the hire form and the
@@ -52,10 +73,8 @@ pub(in super::super) fn editor(
         .key("details-avatar-row")
         .w_full()
         .min_w(0.)
-        .px(20.)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, rules::AVATAR).pt(S4))
+        .px(S16)
+        .py(S16)
         .child(shared::editor(
             s,
             shared::Editor {

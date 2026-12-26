@@ -87,7 +87,7 @@ fn folder_view_keyboard_reads_only_the_shown_folder_and_refreshes_on_return() {
     let root = path(ROOT);
     rt.update(|s, tx| {
         samples(s);
-        super::super::open_link(s, &path(ROOT), None, None, tx);
+        super::super::open_link(s, &path(ROOT), Default::default(), None, tx);
     });
     wait(&mut rt, "the linked root", |rt| {
         labelled(rt, "list19-pass1, folder").is_some()
@@ -128,7 +128,7 @@ fn a_shown_folder_is_read_by_the_poll_of_the_frame_right_after_it_shows() {
     let mut rt = window_of((1244., 776.));
     rt.update(|s, tx| {
         samples(s);
-        super::super::open_link(s, &path(ROOT), None, None, tx);
+        super::super::open_link(s, &path(ROOT), Default::default(), None, tx);
     });
     for _ in 0..10 {
         rt.frame(0.);
@@ -199,7 +199,7 @@ fn folder_view_read_waits_for_the_folder_to_draw() {
     let mut rt = window_of((1244., 776.));
     rt.update(|s, tx| {
         samples(s);
-        super::super::open_link(s, &format!("{}/", path(ROOT)), None, None, tx);
+        super::super::open_link(s, &format!("{}/", path(ROOT)), Default::default(), None, tx);
         let view = active_mut(&mut s.windows.get_mut(tx.window_key()).dialog).unwrap();
         poll(view, &mut s.documents, s.live.as_ref(), &mut s.data, tx);
         assert!(
@@ -225,7 +225,7 @@ fn folder_view_dir_refusal_not_a_folder_falls_back_to_the_file_once() {
             file.into(),
             super::super::Reply::File(b"# Now a file".to_vec().into()),
         );
-        super::super::open_link(s, "/work/changed.md/", None, None, tx);
+        super::super::open_link(s, "/work/changed.md/", Default::default(), None, tx);
     });
     wait(&mut rt, "the fallback file", |rt| {
         top_of(rt, "Now a file").is_some()

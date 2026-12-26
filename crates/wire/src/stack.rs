@@ -18,6 +18,18 @@ pub fn status_args() -> Vec<String> {
     ["stack", "status", "--json"].map(str::to_owned).to_vec()
 }
 
+/// The arguments of a status read that only wants to know whether the
+/// service runs: `ck` then leaves out its look for [`Unfinished`] things,
+/// which starts programs of the modules. A `ck` older than 0.25.37 refuses
+/// the flag and prints no report; the caller then asks with
+/// [`status_args`], where that `ck` looks for nothing either.
+pub fn quick_status_args() -> Vec<String> {
+    status_args()
+        .into_iter()
+        .chain(["--quick".to_owned()])
+        .collect()
+}
+
 /// The arguments for a start. `ck` waits for the daemon and its modules,
 /// 120 seconds by default.
 pub fn start_args() -> Vec<String> {
@@ -58,6 +70,42 @@ pub struct Status {
     /// none.
     #[serde(deserialize_with = "nullable")]
     pub roster_error: Option<serde_json::Value>,
+    /// What a setup left undone. None when `ck` can't say: it wasn't asked
+    /// to look, a setup is at work, something couldn't be read, or it is
+    /// older than 0.25.37 and leaves the member out. An empty list says that
+    /// nothing is missing.
+    #[serde(default, deserialize_with = "unfinished")]
+    pub unfinished: Option<Vec<Unfinished>>,
+}
+
+/// One thing a setup left undone, in `ck`'s own words.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Unfinished {
+    /// The setup stream's id for the same thing
+    /// ([`crate::setup::PlanPart::component`]). Several can share one.
+    pub component: String,
+    /// What to call it, such as "Saved keys".
+    pub name: String,
+    /// What doesn't work now, and where the person changes it when setup
+    /// doesn't take it up.
+    pub text: String,
+    /// Whether another run of setup takes it up.
+    #[serde(default)]
+    pub in_setup: bool,
+}
+
+/// The rows that can be read and say something. The rest of the report
+/// counts even when none can.
+fn unfinished<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Unfinished>>, D::Error> {
+    let serde_json::Value::Array(rows) = serde_json::Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        rows.into_iter()
+            .filter_map(|row| serde_json::from_value::<Unfinished>(row).ok())
+            .filter(|row| !row.name.trim().is_empty() && !row.text.trim().is_empty())
+            .collect(),
+    ))
 }
 
 fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
@@ -235,17 +283,17 @@ impl Started {
     }
 }
 
-/// What the notice that stands in place of the panes shows when the app
-/// can't reach CortexKit.
+/// What the page that takes the window shows when the app can't reach
+/// CortexKit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Case {
-    /// The usual "No link" notice: CortexKit runs but doesn't answer, or
+    /// The usual "No link" page: CortexKit runs but doesn't answer, or
     /// the app can't tell.
     Usual,
     /// CortexKit isn't set up on this computer: no `ck`, or a `ck` with
     /// nothing set up. There is nothing to start, so it never offers
-    /// Start CortexKit. The welcome takes the whole window in place of the
-    /// notice (`alfonso_core::panes::welcome`), on both computers alike.
+    /// Start CortexKit. The welcome takes the window in place of that
+    /// page (`alfonso_core::panes::welcome`), on both computers alike.
     NotSetUp,
     NotRunning,
     StoppedByPerson,
@@ -301,7 +349,7 @@ pub fn case(here: Here, start: Start) -> Case {
 /// How a finished `ck stack start` ended, from its stdout and its exit
 /// code. `ck`'s own sentence about it (`message`) goes to the app log and
 /// never on screen: it names files and commands the person doesn't need,
-/// and the notice offers the doctor instead.
+/// and the page offers the doctor instead.
 pub fn start_ended(stdout: &[u8], exit_code: Option<i32>) -> Started {
     let report = decode_report(stdout);
     let started = Started::of(report.as_ref(), exit_code);

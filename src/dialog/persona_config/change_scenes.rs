@@ -102,7 +102,7 @@ fn page(s: &mut App, name: &str, list: &[Ability], ability: &str, choices: Choic
     if let Some(agent) = s.model.agents.iter_mut().find(|agent| agent.id == id) {
         agent.name = name.to_owned();
     }
-    draft(s).open(list, ability);
+    super::ability_scenes::open_row(s, list, ability);
 }
 
 fn draft(s: &mut App) -> &mut Abilities {

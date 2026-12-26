@@ -134,7 +134,7 @@ pub(super) fn bot_card(s: &InWindow, pane: u64, bot: &Bot, first: bool, last: bo
     let disclose = row()
         .key(format!("{key}-disclose"))
         .role("button")
-        .label(spoken)
+        .label(spoken.clone())
         .expanded(opened)
         .focusable(false)
         .focus_selected(picked)
@@ -189,6 +189,7 @@ pub(super) fn bot_card(s: &InWindow, pane: u64, bot: &Bot, first: bool, last: bo
         .children((!opened).then(|| secondary(&face.count).max_w(216.)));
     col()
         .role("listitem")
+        .label(spoken)
         .min_w(0.)
         .w_full()
         .corners([
@@ -459,7 +460,7 @@ fn limit_form(s: &App, pane: u64, at: &Listing, edit: &LimitEdit) -> El {
         .key(field_key(pane, at))
         .label(rules::LIMIT_FIELD.to_owned())
         .single_line()
-        .placeholder(rules::LIMIT_PLACEHOLDER.to_owned(), p.ink_4)
+        .placeholder(rules::LIMIT_PLACEHOLDER.to_owned(), p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)

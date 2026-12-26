@@ -17,6 +17,7 @@ use alfonso_core::panes::persona_template::vocabulary::{
     ALL_MATCH, ANY_MATCHES, INCLUDE_SELECTED_WHEN, INPUT, IS, IS_AVAILABLE, IS_NOT,
     IS_NOT_AVAILABLE, Input, NAME, REMOVE, Rows, Served, TEST, TOOL_NOTE, VALUE, key_words,
 };
+use alfonso_core::spoken;
 use rune::{El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use rune_kit::syntax::Syntax;
 
@@ -403,17 +404,21 @@ fn row_of(s: &InWindow, opened: &Opened, at: usize, input: &Input, removable: bo
         .h(FIELD_HEIGHT)
         .center_y()
         .gap(PICKER_GAP);
+    // What the condition looks at, which tells its Remove and its test from the
+    // other rows'.
+    let mut about = String::new();
     let line = match input {
         Input::Value(path) => {
             let shown = editor
                 .and_then(|editor| value_words(editor.served.as_ref()?, &editor.options, path))
                 .unwrap_or_else(|| path.clone());
+            about.clone_from(&shown);
             line.child(picker(s, row_key(token, at, "input"), INPUT, &shown, first).w(INPUT_WIDTH))
                 .child(
                     picker(
                         s,
                         row_key(token, at, "test"),
-                        TEST,
+                        &format!("{TEST}, {about}"),
                         if negated { IS_NOT } else { IS },
                         test,
                     )
@@ -432,6 +437,7 @@ fn row_of(s: &InWindow, opened: &Opened, at: usize, input: &Input, removable: bo
                 })
                 .map_or_else(|| parent.clone(), |kind| kind.title);
             let names = move |s: &mut App, tx: &mut Tx| open_names(s, token, at, tx);
+            about = format!("{kind} {}", name_words(key));
             line.child(picker(s, row_key(token, at, "input"), INPUT, &kind, first).w(KIND_WIDTH))
                 .child(
                     picker(s, row_key(token, at, "name"), NAME, &name_words(key), names)
@@ -441,7 +447,7 @@ fn row_of(s: &InWindow, opened: &Opened, at: usize, input: &Input, removable: bo
                     picker(
                         s,
                         row_key(token, at, "test"),
-                        TEST,
+                        &format!("{TEST}, {about}"),
                         if negated {
                             IS_NOT_AVAILABLE
                         } else {
@@ -464,7 +470,7 @@ fn row_of(s: &InWindow, opened: &Opened, at: usize, input: &Input, removable: bo
                 .center()
                 .radius(RADIUS_CONTROL)
                 .role("button")
-                .label(REMOVE)
+                .label(spoken::about(REMOVE, &about))
                 .focusable(true)
                 .tab_index(BODY_TAB)
                 .cursor(rune::Cursor::Pointer)
@@ -520,7 +526,7 @@ fn cancel_button(s: &InWindow, token: OpeningToken) -> FootAction {
             action::button(p, CANCEL, Weight::Plain, Size::Form, true)
                 .key(key(token, "cancel"))
                 .tab_index(BODY_TAB),
-            crate::dialog::close,
+            crate::dialog::close_pressed,
         ),
         width,
     )

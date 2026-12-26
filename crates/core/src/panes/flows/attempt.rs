@@ -56,6 +56,16 @@ pub fn unsettled(flow: &Flow) -> Option<FirstAttempt> {
     })
 }
 
+/// Whether an attempt to install a version of `flow` waits for a key the
+/// person has to add.
+pub(super) fn waits_for_the_person(flow: &Flow) -> bool {
+    flow.first_attempt() == Some(FirstAttempt::WaitingForKeys)
+        || matches!(
+            flow.update(),
+            Some(Update::WaitingForKeys(_) | Update::NeedsVaultKey(_))
+        )
+}
+
 pub(super) fn first_attempt_tone(attempt: FirstAttempt) -> Tone {
     match attempt {
         FirstAttempt::WaitingForApproval => Tone::Approval,

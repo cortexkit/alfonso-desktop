@@ -16,7 +16,7 @@ use tokio::{
     task::{AbortHandle, JoinHandle},
 };
 
-use crate::{FedStore, Secrets, device_key, key_store::KeyItem};
+use crate::{FedStore, Secrets, device_key, key_store::KeyItem, signing_keys::SigningKeys};
 
 use super::{
     Admission, CancelEnrollment, EnrollmentEnd, PendingApproval, RuntimeError, RuntimeState,
@@ -24,6 +24,9 @@ use super::{
 };
 
 const POLL_FALLBACK: Duration = Duration::from_secs(5);
+/// The pause after an answer whose account key wasn't proven. The next one is
+/// likely the same until the computer is in another network.
+const UNPROVEN_PAUSE: Duration = Duration::from_secs(60);
 
 type StartReply = oneshot::Sender<Result<(), RuntimeError>>;
 
@@ -51,6 +54,7 @@ impl Task {
         store: Arc<FedStore>,
         secrets: Arc<Secrets>,
         device_key: Arc<KeyItem>,
+        keys: Option<Arc<SigningKeys>>,
         shared: Arc<Shared>,
         job: Job,
     ) -> Self {
@@ -76,20 +80,28 @@ impl Task {
                 }
                 Job::Resume { key, pending } => (key, First::Resume(pending), None),
             };
-            let client = EnrollmentClient::new(
-                secrets.clone(),
-                Arc::new(InstallingStore {
-                    secrets: secrets.clone(),
-                    shared: shared.clone(),
-                }),
-                key.clone(),
-                key.clone(),
-                None,
-            )
-            .with_insecure_http(cfg!(test));
+            let new_client = || {
+                EnrollmentClient::new(
+                    secrets.clone(),
+                    Arc::new(InstallingStore {
+                        secrets: secrets.clone(),
+                        shared: shared.clone(),
+                    }),
+                    key.clone(),
+                    key.clone(),
+                    None,
+                )
+                .with_insecure_http(cfg!(test))
+            };
+            let client = new_client();
+            let checking = keys.map(|keys| Checking {
+                client: new_client().with_signing_keys(keys.clone()),
+                keys,
+            });
             let runner = Runner {
                 control_url: &control_url,
                 client: &client,
+                checking: checking.as_ref(),
                 secrets: &secrets,
                 shared: &shared,
             };
@@ -101,6 +113,9 @@ impl Task {
             // Cancelling a request does not stop writes to saved account secrets
             // already on the blocking pool. Drain them before resetting the store.
             client.shutdown().await;
+            if let Some(checking) = &checking {
+                checking.client.shutdown().await;
+            }
             if let Some((state, result)) = completion {
                 finish(&shared, state, reply, result, |admission| {
                     shared.activate(admission, &control_url, store, secrets, key);
@@ -191,9 +206,27 @@ impl Pending {
     }
 }
 
+/// The client that refuses an account key CortexKit's list doesn't prove. With
+/// no list it would refuse every key, so the other client joins until there is
+/// one. The runner has only one of the two at work at a time, as they share
+/// what is saved.
+struct Checking {
+    keys: Arc<SigningKeys>,
+    client: EnrollmentClient,
+}
+
+/// What came of asking for CortexKit's list in one run.
+#[derive(Default)]
+struct Looked {
+    listed: bool,
+    said: Option<String>,
+}
+
 struct Runner<'a> {
     control_url: &'a str,
     client: &'a EnrollmentClient,
+    /// None where joining doesn't check the account's key.
+    checking: Option<&'a Checking>,
     secrets: &'a Secrets,
     shared: &'a Shared,
 }
@@ -202,8 +235,18 @@ type Completion = (RuntimeState, Result<(), RuntimeError>);
 
 impl Runner<'_> {
     async fn run(&self, first: First, start_reply: &mut Option<StartReply>) -> Completion {
+        let mut looked = Looked::default();
+        let first_client = if matches!(first, First::Start(_)) {
+            let Some(client) = self.client(&mut looked, true).await else {
+                // Cancelled before anything was sent.
+                return (self.state_without_enrollment(), Ok(()));
+            };
+            client
+        } else {
+            self.client
+        };
         let (mut pending, mut deadline, mut errors, mut recovering) = match first {
-            First::Start(request) => match self.client.start(request).await {
+            First::Start(request) => match first_client.start(request).await {
                 Ok(EnrollmentOutcome::Active { .. }) => return (RuntimeState::joined(), Ok(())),
                 Ok(EnrollmentOutcome::Pending {
                     enrollment,
@@ -219,23 +262,7 @@ impl Runner<'_> {
                 }
                 Err(error) => {
                     warn_start_error(&error);
-                    // The client does not distinguish every lost or unreadable reply
-                    // from an invalid local input. Only an explicit refusal is final.
-                    let result = Err(match error {
-                        EnrollmentError::StartRefusal {
-                            status: 400..=499,
-                            code,
-                            ..
-                        } => match code.as_deref() {
-                            Some("enrolled_elsewhere") => RuntimeError::EnrolledElsewhere,
-                            Some("enroll_limit") => RuntimeError::AccountFull,
-                            _ => RuntimeError::EnrollmentRefused,
-                        },
-                        EnrollmentError::AppTooOld => RuntimeError::AppTooOld,
-                        // If the request did arrive, the next try finds it again.
-                        EnrollmentError::Transport => RuntimeError::ServiceUnreachable,
-                        _ => RuntimeError::UnknownOutcome,
-                    });
+                    let result = Err(start_error(&error));
                     match self.saved_work() {
                         Ok((pending, recovering)) if pending.is_some() || recovering => {
                             let deadline = Some(Instant::now());
@@ -302,7 +329,12 @@ impl Runner<'_> {
                 }
             }
 
-            match self.client.poll(Some(self.control_url), errors).await {
+            // A cancel whose withdrawal came too late waits for this poll.
+            let may_cancel = pending.is_some() && !recovering && !taken_in;
+            let Some(client) = self.client(&mut looked, may_cancel).await else {
+                continue;
+            };
+            match client.poll(Some(self.control_url), errors).await {
                 Ok(Some(EnrollmentOutcome::Active { .. })) => {
                     return (RuntimeState::joined(), Ok(()));
                 }
@@ -313,6 +345,11 @@ impl Runner<'_> {
                     poll_errors,
                 })) => {
                     self.shared.set_too_old(None);
+                    // One that is approved and still waits says nothing new
+                    // about the key, nor does a poll without an answer.
+                    if poll_errors == 0 && enrollment.state != "active" {
+                        self.shared.set_key_unproven(false);
+                    }
                     deadline = after(Duration::from_secs(retry_after_s));
                     errors = poll_errors;
                     recovering = false;
@@ -336,6 +373,18 @@ impl Runner<'_> {
                     if matches!(error, EnrollmentError::AppTooOld) {
                         self.shared.set_too_old(Some(OlderSide::Us));
                     }
+                    let unproven = matches!(error, EnrollmentError::AccountKeyUnproven(_));
+                    if unproven {
+                        if !*self.shared.key_unproven.borrow() {
+                            tracing::warn!("Enrollment waits: {error}");
+                        }
+                        // The person cancels, and the account has taken this
+                        // app in, so the request can only be forgotten here.
+                        if taken_in && !recovering {
+                            return self.forget_unproven();
+                        }
+                        self.shared.set_key_unproven(true);
+                    }
                     let stopped = self.shared.admission().stopped_start;
                     (pending, recovering) = match self.saved_work() {
                         Ok((None, false)) => return (self.state_without_enrollment(), Ok(())),
@@ -350,7 +399,12 @@ impl Runner<'_> {
                     // A failed install may have saved the credential but not yet
                     // removed the pending record. Resolve it by polling, not withdrawing.
                     recovering |= matches!(*self.shared.state.borrow(), RuntimeState::Installing);
-                    deadline = later(deadline, after(POLL_FALLBACK));
+                    let pause = if unproven {
+                        UNPROVEN_PAUSE
+                    } else {
+                        POLL_FALLBACK
+                    };
+                    deadline = later(deadline, after(pause));
                     if let Some(pending) = &mut pending {
                         pending.approval.next_poll_at = deadline;
                     }
@@ -369,6 +423,36 @@ impl Runner<'_> {
         }
     }
 
+    /// The client for a request whose answer can bring the account's signing
+    /// key: the one that checks the key, as soon as there is a list to check it
+    /// with. Until then every such request asks for the list first, because a
+    /// start of the app can go on with a join before it reaches the service.
+    ///
+    /// Asking can take a while. A cancel ends it, and then there is no client,
+    /// unless the runner has heard that cancel already (`may_cancel`).
+    async fn client(&self, looked: &mut Looked, may_cancel: bool) -> Option<&EnrollmentClient> {
+        let Some(checking) = self.checking else {
+            return Some(self.client);
+        };
+        if !looked.listed {
+            let cancelled = async {
+                while !(may_cancel && self.shared.admission().cancel.is_some()) {
+                    self.shared.cancel_ready.notified().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = cancelled => return None,
+                listed = checking.keys.look(&mut looked.said) => looked.listed = listed,
+            }
+        }
+        Some(if looked.listed {
+            &checking.client
+        } else {
+            self.client
+        })
+    }
+
     /// A queued cancel wins at a request boundary, never during a poll.
     async fn wait(&self, deadline: Option<Instant>, allow_cancel: bool) -> bool {
         let timer = async {
@@ -385,6 +469,9 @@ impl Runner<'_> {
             tokio::select! {
                 biased;
                 _ = self.shared.cancel_ready.notified(), if allow_cancel => {}
+                _ = self.shared.collect_now.notified() => {
+                    return allow_cancel && self.shared.admission().cancel.is_some();
+                }
                 _ = &mut timer => return allow_cancel && self.shared.admission().cancel.is_some(),
             }
         }
@@ -415,6 +502,15 @@ impl Runner<'_> {
                 self.state_without_enrollment(),
                 Err(RuntimeError::UnknownOutcome),
             ),
+            Err(_) => (RuntimeState::Unavailable, Err(RuntimeError::Unavailable)),
+        }
+    }
+
+    /// The account lists this app, but the app can't tell whose answer it got
+    /// and must not join with it.
+    fn forget_unproven(&self) -> Completion {
+        match self.secrets.delete_pending() {
+            Ok(()) => self.outside_the_account(EnrollmentEnd::Unconfirmed),
             Err(_) => (RuntimeState::Unavailable, Err(RuntimeError::Unavailable)),
         }
     }
@@ -472,6 +568,32 @@ impl Runner<'_> {
     }
 }
 
+fn start_error(error: &EnrollmentError) -> RuntimeError {
+    // The client does not distinguish every lost or unreadable reply
+    // from an invalid local input. Only an explicit refusal is final.
+    match error {
+        EnrollmentError::StartRefusal {
+            status: 400..=499,
+            code,
+            ..
+        } => match code.as_deref() {
+            Some("enrolled_elsewhere") => RuntimeError::EnrolledElsewhere,
+            Some("enroll_limit") => RuntimeError::AccountFull,
+            _ => RuntimeError::EnrollmentRefused,
+        },
+        // The service can't prove its key right now and has done nothing.
+        EnrollmentError::StartRefusal {
+            status: 503, code, ..
+        } if code.as_deref() == Some("account_key_unavailable") => RuntimeError::ServiceUnreachable,
+        EnrollmentError::AppTooOld => RuntimeError::AppTooOld,
+        // If the request did arrive, the next try finds it again.
+        EnrollmentError::Transport => RuntimeError::ServiceUnreachable,
+        // Nothing of the reply was saved, and the attempt can be tried again.
+        EnrollmentError::AccountKeyUnproven(_) => RuntimeError::AccountKeyUnproven,
+        _ => RuntimeError::UnknownOutcome,
+    }
+}
+
 fn warn_start_error(error: &EnrollmentError) {
     // A refusal names the step, the HTTP status and the service's error code.
     // Other client errors can quote values from malformed credential replies
@@ -499,6 +621,10 @@ fn warn_start_error(error: &EnrollmentError) {
             "the active credential did not match the requested account and device"
         }
         EnrollmentError::AccountKeyMismatch { .. } => "the account signing key did not match",
+        EnrollmentError::AccountKeyUnproven(reason) => {
+            tracing::warn!(%reason, "enrollment start failed: the account signing key was not proven");
+            return;
+        }
     };
     tracing::warn!("enrollment start failed: {detail}");
 }
@@ -552,7 +678,9 @@ fn finish(
         RuntimeState::NotJoined { reason: None }
             if matches!(
                 result,
-                Err(RuntimeError::ServiceUnreachable | RuntimeError::UnknownOutcome)
+                Err(RuntimeError::ServiceUnreachable
+                    | RuntimeError::UnknownOutcome
+                    | RuntimeError::AccountKeyUnproven)
             ) =>
         {
             Err(RuntimeError::UnknownOutcome)
@@ -564,6 +692,9 @@ fn finish(
     // A control task can apply a snapshot as soon as it starts. Publish Joined
     // first so that the snapshot advances the new list revision.
     shared.publish(state);
+    // Only then, or the card would show a request that waits for approval once
+    // more.
+    shared.set_key_unproven(false);
     if joined {
         on_join(&mut admission);
     }
@@ -619,6 +750,52 @@ impl EnrollmentStore for InstallingStore {
 
     fn uncertain_enrollment_keys(&self) -> Result<Vec<String>, StoreError> {
         self.secrets.uncertain_enrollment_keys()
+    }
+}
+
+#[cfg(test)]
+mod account_key_tests {
+    use cortexkit_fed_client::enrollment::UnprovenReason;
+
+    use super::*;
+
+    #[test]
+    fn an_unproven_account_key_says_nothing_was_saved_and_never_unknown_outcome() {
+        let expected = "This computer couldn’t check that the answer came from CortexKit, so nothing was saved. Try again from another network.";
+        assert_eq!(RuntimeError::AccountKeyUnproven.to_string(), expected);
+        assert_eq!(
+            crate::desktop::refusal_words(&RuntimeError::AccountKeyUnproven),
+            expected
+        );
+        for reason in [
+            UnprovenReason::Missing,
+            UnprovenReason::Malformed,
+            UnprovenReason::NoActiveKey,
+            UnprovenReason::BadSignature,
+            UnprovenReason::BadDocument,
+            UnprovenReason::Mismatch,
+        ] {
+            let error = EnrollmentError::AccountKeyUnproven(reason);
+            assert_eq!(
+                start_error(&error),
+                RuntimeError::AccountKeyUnproven,
+                "{reason}"
+            );
+            assert_ne!(
+                start_error(&error),
+                RuntimeError::UnknownOutcome,
+                "an unproven key is not an unknown outcome"
+            );
+            warn_start_error(&error);
+        }
+        assert_eq!(
+            start_error(&EnrollmentError::Transport),
+            RuntimeError::ServiceUnreachable
+        );
+        assert_eq!(
+            start_error(&EnrollmentError::AppTooOld),
+            RuntimeError::AppTooOld
+        );
     }
 }
 

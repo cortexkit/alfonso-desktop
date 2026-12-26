@@ -31,8 +31,9 @@ use alfonso_core::wire::consent::{Answered, Card};
 use rune::Tx;
 use subc_client_rs::CallError;
 
-use super::super::{Dialog, Opened, vault_home};
+use super::super::{Dialog, Opened, sender, vault_home};
 use super::fleet_readback::Route;
+use crate::shared_clock;
 #[cfg(test)]
 use crate::source::{FleetReply, VaultReply};
 use crate::state::{App, Which, WindowId};
@@ -100,7 +101,7 @@ fn may_go(s: &App, review: &Review, card: &Card) -> bool {
         return false;
     }
     match held(s, review, card) {
-        Some(Held::Local(key)) => s.panes.ask_dialog.fleet_attempts.declines(&key, card),
+        Some(Held::Local(key)) => s.panes.ask_dialog.fleet_attempts.declines(&key),
         Some(Held::Paired(key)) => s.panes.ask_dialog.fleet_paired.declines(&key),
         None => false,
     }
@@ -128,7 +129,7 @@ fn held(s: &App, review: &Review, card: &Card) -> Option<Held> {
 /// it and the next one answers.
 pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx: &mut Tx) {
     let can = super::can_act(s, tx.window_key());
-    let clock = tx.clock();
+    let clock = shared_clock::now(s, tx);
     let Some(opened) = super::waiting(s, tx.window_key()) else {
         return;
     };
@@ -141,7 +142,7 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
     };
     match approval::pick_confirmed(&opened.taken, index, press, shown, false, false) {
         approval::Pick::Nothing | approval::Pick::Unsupported => {}
-        approval::Pick::Ready => super::arm(opened, Armed::Option(index), tx),
+        approval::Pick::Ready => super::arm(opened, Armed::Option(index), clock, tx),
         approval::Pick::Answer => {
             opened.armed = None;
             activate(
@@ -206,7 +207,7 @@ fn activate(
             .panes
             .ask_dialog
             .fleet_attempts
-            .decline(&key, &card)
+            .decline(&key)
             .then_some(Held::Local(key)),
         Some(Held::Paired(key)) => s
             .panes
@@ -332,12 +333,8 @@ fn still_the_filing(s: &App, which: WindowId, review: &Review) -> bool {
         None => true,
         Some(card) => same(card) && s.data.approvals.computer_of(&card.id) == serving,
     };
-    let shown = match &*s.windows.get(which).dialog {
-        Some(Dialog::Ask(opened)) if opened.id == review.card() => {
-            opened.approval_card.borrow().as_ref().is_none_or(same)
-        }
-        _ => true,
-    };
+    let shown = sender::in_window(&s.windows, which, review.card())
+        .is_none_or(|opened| opened.approval_card.borrow().as_ref().is_none_or(same));
     listed && shown
 }
 
@@ -345,8 +342,8 @@ fn still_the_filing(s: &App, which: WindowId, review: &Review) -> bool {
 /// nobody can tell yet what became of the Decline, and nothing more is
 /// sent for the filing.
 fn quiet(s: &mut App, which: WindowId, id: &str, round: u64) {
-    if let Some(opened) = super::waiting(s, which)
-        .filter(|opened| opened.id == id && opened.approval_round == Some(round))
+    if let Some(opened) =
+        super::sending(s, which, id).filter(|opened| opened.approval_round == Some(round))
     {
         opened.approval_sending = None;
         opened.exchange.sending = false;

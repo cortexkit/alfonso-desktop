@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use super::*;
 
 fn bytes(name: &str) -> Vec<u8> {
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/mc-import-projects-v2-pretag");
+    let folder =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mc-import-projects-v2");
     std::fs::read(folder.join(name)).unwrap_or_else(|_| panic!("no sample {name}"))
 }
 

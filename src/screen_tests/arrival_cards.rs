@@ -402,7 +402,9 @@ fn a_sent_peer_reply_follows_the_confirmed_id_not_a_namesake() {
         name: old_name,
         id: Some(id.clone()),
     });
-    rt.update(move |s, tx| crate::chat::arrival::open(s, Some(&own), &card, tx));
+    rt.update(move |s, tx| {
+        crate::chat::arrival::open(s, Some(&own), &card, Default::default(), tx)
+    });
     let Some(alfonso_core::history::Shown::Conversation(opening)) = rt
         .state
         .windows
@@ -438,7 +440,9 @@ fn a_sent_peer_reply_to_an_absent_id_does_not_open_a_namesake() {
         name: old_name,
         id: Some("agent_absent".into()),
     });
-    rt.update(move |s, tx| crate::chat::arrival::open(s, Some(&own), &card, tx));
+    rt.update(move |s, tx| {
+        crate::chat::arrival::open(s, Some(&own), &card, Default::default(), tx)
+    });
     assert!(
         matches!(&*rt.state.windows.first().dialog, Some(Dialog::Words(_))),
         "no known recipient: show only this message"
@@ -459,7 +463,9 @@ fn a_sent_message_card_opens_the_same_conversation_as_a_received_one() {
         .clone();
     let card = sent_card(&other.name);
     let agent = own.clone();
-    rt.update(move |s, tx| crate::chat::arrival::open(s, Some(&agent), &card, tx));
+    rt.update(move |s, tx| {
+        crate::chat::arrival::open(s, Some(&agent), &card, Default::default(), tx)
+    });
     let Some(alfonso_core::history::Shown::Conversation(opening)) = rt
         .state
         .windows
@@ -487,7 +493,9 @@ fn a_sent_message_card_opens_the_same_conversation_as_a_received_one() {
     // can read, so the card opens its own words, as before.
     let card = sent_card("NOBODY-HERE");
     let agent = own.clone();
-    rt.update(move |s, tx| crate::chat::arrival::open(s, Some(&agent), &card, tx));
+    rt.update(move |s, tx| {
+        crate::chat::arrival::open(s, Some(&agent), &card, Default::default(), tx)
+    });
     assert!(matches!(
         &*rt.state.windows.first().dialog,
         Some(Dialog::Words(_))
@@ -617,14 +625,11 @@ fn a_worker_question_looks_up_its_execution_once_and_opens_the_answer() {
     );
     assert_eq!(key, ("broca".into(), "alfonso:field-notes-session".into()));
     if let Some(capture) = &mut pictures {
-        use alfonso_core::wire::transcript::{Update, page};
         rt.update(|s, _| {
-            let raw =
-                include_bytes!("../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json");
-            s.data.transcripts.acquire(&key, false);
-            s.data
-                .transcripts
-                .apply_update(&key, 0, Update::Page(page(raw).unwrap()));
+            let page = crate::chat::scenes::reply(include_bytes!(
+                "../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json"
+            ));
+            s.data.hold_chat_page(&key, &page);
         });
         capture(&mut rt, "opened.png");
     }
@@ -783,8 +788,8 @@ fn reads(s: &App) -> Reads {
         closed_ask: crate::panes::ask_dialog::read_due(s, crate::state::FIRST).map(|(id, _)| id),
         chart: s
             .data
-            .run_chart
-            .as_ref()
+            .run_charts
+            .first()
             .and_then(|read| read.runs.picked.clone()),
     }
 }
@@ -873,16 +878,16 @@ fn twenty_frames_after_a_press_ask_for_no_read_beyond_the_opened_readers_own() {
 #[test]
 fn command_words_show_command_ending_output_and_only_a_recorded_cut() {
     for (card, ending, output, cut) in [
-        (Card::Command, "Exit 1 · took 3 m", "Mark 30:", true),
+        (Card::Command, "Exit 1 · took 3 m 00 s", "Mark 30:", true),
         (
             Card::Running,
-            "Still running, 20 m so far",
+            "Still running, 20 m 00 s so far",
             "Checking the ridge.",
             false,
         ),
         (
             Card::Watch,
-            "Watch matched · Still running, 20 m so far",
+            "Watch matched · Still running, 20 m 00 s so far",
             "Checking the ridge.",
             false,
         ),
@@ -924,18 +929,21 @@ fn history_steps_out_of_and_back_into_words() {
 
 #[test]
 fn a_refused_work_read_opens_the_cards_own_words_instead() {
-    use alfonso_core::wire::transcript::Update;
-
     let mut rt = setup(&[Card::Work], (900., 700.), true);
     press(&mut rt, Card::Work);
     let (_, key) = crate::dialog::work::opened(&rt.state, crate::state::FIRST)
         .unwrap()
         .reader()
         .unwrap();
+    // The dialog has begun to show the chat, and the refusal answers that.
+    super::settle(&mut rt, 2);
     rt.update(|s, _| {
-        s.data
-            .transcripts
-            .apply_test(&key, Update::Failed("The read was refused".into()))
+        let refused = alfonso_chat::list::follow::Failure::Refused {
+            code: "chat_not_readable".into(),
+            message: "The read was refused".into(),
+            detail: None,
+        };
+        s.data.refuse_chat_list(&key, refused);
     });
     wait_for(
         &mut rt,

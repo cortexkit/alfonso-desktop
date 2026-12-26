@@ -1,4 +1,4 @@
-//! The configuration page's Plugins section: every plugin installed on
+//! The plugins on the page of abilities: every plugin installed on
 //! this computer, and whether the Alfonso may use it, as Service
 //! Connections lists them. A switch the person changes only changes the
 //! page's draft. Save sends, beside Prefrontal's batch of the page's other
@@ -11,6 +11,13 @@
 //! is over: the plugin stands as confirmed, not as a change, whatever an
 //! older list says, until a list read after the answer shows what it is
 //! now.
+//!
+//! Where Service Connections has a permission to sign for a plugin switched
+//! on, one that counts on all of the person's computers, the person confirms
+//! it in a dialog of this app first, and the grant carries what they signed
+//! ([`Switch::signed`]). One that Service Connections couldn't take yet, or
+//! whose answer was lost, is kept for as long as the page is open: Try again
+//! on the plugin's row sends the same one, without another check.
 //!
 //! Service Connections' list names a plugin by its package alone. Its title
 //! is the service's name in the catalog's open directory, where an entry
@@ -32,19 +39,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{Check, ON_THIS_COMPUTER};
+use super::Check;
 use crate::gate::Operation;
 use crate::panes::details_dialog::elsewhere::ANOTHER_COMPUTER;
+use crate::panes::lasting::NOT_PREPARED;
+use crate::phrases::capitalized;
 use crate::wire::agent_details::Request;
 use crate::wire::cloud_catalog::browse::{Package, Plugin, short_name};
 use crate::wire::cloud_catalog::directory::Directory;
 use crate::wire::connections::{Connection, Overview};
 use crate::wire::plugin_access::{self as wire, Access, Refusal, State};
 
-/// What the tab says with no plugin installed, beside the button that
-/// opens the Catalog.
-pub const NONE_INSTALLED: &str = "No plugin is installed on this computer yet.";
-pub const OPEN_CATALOG: &str = "Open the Catalog";
 /// What the section says before Service Connections' list has answered,
 /// and for an Alfonso on another computer whose list can't be read now.
 pub const NOT_READ_YET: &str = super::workers::NOT_READ_YET;
@@ -70,35 +75,13 @@ pub(super) fn computer(name: Option<&str>) -> &str {
 fn computer_first(name: Option<&str>) -> String {
     match name.filter(|name| !name.trim().is_empty()) {
         Some(name) => name.to_owned(),
-        None => {
-            let mut words = ANOTHER_COMPUTER.chars();
-            words
-                .next()
-                .map(|first| first.to_uppercase().chain(words).collect())
-                .unwrap_or_default()
-        }
+        None => capitalized(ANOTHER_COMPUTER),
     }
-}
-
-/// The heading over the plugins of the paired computer named `name`.
-pub fn on_computer(name: Option<&str>) -> String {
-    format!("Plugins on {}", computer(name))
-}
-
-/// What the tab says when the paired computer named `name` has no plugin
-/// installed.
-pub fn none_on(name: Option<&str>) -> String {
-    format!("No plugins are installed on {}.", computer(name))
-}
-
-/// The line at the top of the tab, for the Alfonso named `name`.
-pub fn about(name: &str) -> String {
-    format!("Plugins let {name} use outside services. Turning one off stops access at once.")
 }
 
 /// The line under a plugin switched on in the draft.
 pub fn confirm_note(title: &str) -> String {
-    format!("Saving asks this computer to confirm before it can use {title}.")
+    format!("Saving asks you to verify it\u{2019}s you before {title} can be used.")
 }
 
 /// What a screen reader says of the arrow that opens a plugin in the
@@ -131,12 +114,17 @@ pub struct Switch {
     /// connections overview the person saw gave it. Always
     /// [`ServerDigest::None`] for a switch off: a revoke names no server.
     pub server: ServerDigest,
+    /// The permission the person signed for it, in base64url, which the grant
+    /// then carries in place of asking the person.
+    pub signed: Option<String>,
 }
 
 impl Switch {
     /// The call that makes the switch for `agent`.
     pub fn request(&self, agent: &str) -> Request {
-        if self.on {
+        if let Some(container) = self.signed.as_ref().filter(|_| self.on) {
+            wire::grant_signed(agent, &self.package, container)
+        } else if self.on {
             let digest = match &self.server {
                 ServerDigest::Seen(digest) => Some(digest.as_str()),
                 ServerDigest::None | ServerDigest::Unknown => None,
@@ -154,6 +142,23 @@ impl Switch {
     pub fn sendable(&self) -> bool {
         self.server != ServerDigest::Unknown
     }
+
+    /// The same switch with what the person signed for it, `container`.
+    pub fn signed_with(self, container: String) -> Self {
+        Self {
+            signed: Some(container),
+            ..self
+        }
+    }
+}
+
+/// Whether a signed permission that wasn't taken for `refusal` can go once
+/// more as it is: nothing says that it doesn't count.
+fn goes_again(refusal: &Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::NotYet | Refusal::Busy | Refusal::Unreached(_) | Refusal::Unknown(_)
+    )
 }
 
 /// The scope of the packages Service Connections makes for servers the
@@ -291,6 +296,10 @@ pub struct Switches {
     /// Why a plugin's last call didn't switch it, and whether it was to
     /// turn it on, until the person switches it again.
     refused: BTreeMap<String, (bool, Refusal)>,
+    /// The signed switches that can go again as they are, each with the
+    /// number of the last read of the list started by the time it came to
+    /// nothing. The person's one check covers every try.
+    kept: BTreeMap<String, (Switch, u64)>,
 }
 
 impl Switches {
@@ -301,6 +310,7 @@ impl Switches {
             confirmed: Confirmed::new(),
             sending: BTreeSet::new(),
             refused: BTreeMap::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -343,7 +353,11 @@ impl Switches {
         } else {
             self.wanted.insert(package.to_owned(), !on);
         }
-        self.refused.remove(package);
+        // Why a signed one wasn't taken stays, with its Try again, behind
+        // whatever the person switches meanwhile.
+        if !self.kept.contains_key(package) {
+            self.refused.remove(package);
+        }
         true
     }
 
@@ -364,6 +378,7 @@ impl Switches {
                     } else {
                         ServerDigest::None
                     },
+                    signed: None,
                 })
             })
             .collect()
@@ -377,13 +392,72 @@ impl Switches {
         }
     }
 
+    /// Whether the last call for any plugin didn't switch it.
+    pub fn refused(&self) -> bool {
+        !self.refused.is_empty()
+    }
+
+    /// Whether any switch waits for Save or for its call's answer.
+    pub fn holds(&self) -> bool {
+        !self.wanted.is_empty() || self.sending()
+    }
+
+    /// Forgets every switch not saved yet, and why the last ones were
+    /// refused. What a call confirmed stays, and so does one on its way.
+    pub fn discard(&mut self) -> bool {
+        let sending = &self.sending;
+        let before = self.wanted.len() + self.refused.len();
+        self.wanted.retain(|package, _| sending.contains(package));
+        self.refused
+            .retain(|package, _| self.kept.contains_key(package));
+        before != self.wanted.len()
+    }
+
     /// Save sent `switches`: each is on its way, and an earlier refusal of
     /// it no longer stands.
     pub fn start(&mut self, switches: &[Switch]) {
         for switch in switches {
             self.sending.insert(switch.package.clone());
-            self.refused.remove(&switch.package);
+            // A plugin whose signed permission can still go again keeps why
+            // it hasn't, for when this Save doesn't go after all.
+            if switch.signed.is_some() || !self.kept.contains_key(&switch.package) {
+                self.refused.remove(&switch.package);
+            }
         }
+    }
+
+    /// The switches `switches` don't go after all, and nothing was sent of
+    /// them: each waits for Save again, as the person left it.
+    pub fn take_back(&mut self, switches: &[Switch]) {
+        for switch in switches {
+            self.sending.remove(&switch.package);
+        }
+    }
+
+    /// The signed switch of the plugin `package` that Try again sends; none
+    /// while a call for it is on its way.
+    pub fn kept(&self, package: &str) -> Option<&Switch> {
+        let (switch, _) = self.kept.get(package)?;
+        (!self.sending.contains(package)).then_some(switch)
+    }
+
+    /// Lets go of a signed switch whose answer was lost, or that couldn't be
+    /// taken yet, once `list`, from a read started after that, says that the
+    /// permission counts here: it can also have come by way of another
+    /// computer. Says whether that let go of any.
+    pub fn counted(&mut self, read: u64, list: &[Access]) -> bool {
+        let counts: Vec<String> = list
+            .iter()
+            .filter(|access| access.shared && access.state == State::Granted)
+            .map(|access| access.package.clone())
+            .filter(|package| self.kept(package).is_some())
+            .filter(|package| self.kept[package].1 < read)
+            .collect();
+        for package in &counts {
+            self.kept.remove(package);
+            self.refused.remove(package);
+        }
+        !counts.is_empty()
     }
 
     /// Save held `switch` back unsent, for `refusal`: the plugin keeps the
@@ -434,6 +508,7 @@ impl Switches {
         };
         let refusal = match result {
             Ok(state) if state == asked => {
+                self.kept.remove(&switch.package);
                 self.wanted.remove(&switch.package);
                 self.confirmed.hold(&switch.package, switch.on, started);
                 return Some(true);
@@ -442,9 +517,22 @@ impl Switches {
             Err(refusal) => refusal,
         };
         self.wanted.remove(&switch.package);
+        if switch.signed.is_some() {
+            self.kept.remove(&switch.package);
+            if goes_again(&refusal) {
+                let kept = (switch.clone(), started.unwrap_or_default());
+                self.kept.insert(switch.package.clone(), kept);
+            }
+        }
         self.refused
             .insert(switch.package.clone(), (switch.on, refusal));
         Some(false)
+    }
+
+    /// Whether `switches` are the only ones that are still to answer.
+    pub fn wait_only_for(&self, switches: &[Switch]) -> bool {
+        let waiting = switches.iter().map(|switch| &switch.package);
+        waiting.collect::<BTreeSet<_>>() == self.sending.iter().collect()
     }
 
     /// Whether a call for any plugin is on its way.
@@ -458,9 +546,13 @@ impl Switches {
 pub fn refusal_words(refusal: &Refusal, title: &str, on: bool) -> String {
     let stays = if on { "off" } else { "on" };
     match refusal {
-        Refusal::Declined => format!("Not confirmed, so {title} stays {stays}."),
+        Refusal::Declined => {
+            format!("Verifying it\u{2019}s you didn\u{2019}t complete, so {title} stays {stays}.")
+        }
         Refusal::CheckUnavailable => {
-            format!("This computer can\u{2019}t confirm that it is you, so {title} stays {stays}.")
+            format!(
+                "This computer can\u{2019}t ask you to verify it\u{2019}s you, so {title} stays {stays}."
+            )
         }
         Refusal::CheckCutOff => format!(
             "Verifying it\u{2019}s you was cut off, so {title} stays {stays}. Save again to try once more."
@@ -469,7 +561,7 @@ pub fn refusal_words(refusal: &Refusal, title: &str, on: bool) -> String {
             "{title} isn\u{2019}t installed on this computer any more, so it stays {stays}."
         ),
         Refusal::InstallChanged => format!(
-            "{title} changed while you confirmed, so it stays {stays}. Save again to confirm it as it is now."
+            "{title} changed in the meantime, so it stays {stays}. Save again to use it as it is now."
         ),
         Refusal::UnknownAgent => format!(
             "Service Connections doesn\u{2019}t know this Fonso yet, so {title} stays {stays}."
@@ -490,6 +582,14 @@ pub fn refusal_words(refusal: &Refusal, title: &str, on: bool) -> String {
             "This computer couldn\u{2019}t check the program behind {title}, so it stays {stays}. Save again in a moment."
         ),
         Refusal::Busy => crate::wire::BUSY_WRITE.to_owned(),
+        Refusal::NotPrepared => format!("{NOT_PREPARED} {title} stays {stays}."),
+        // The words of a plugin that was updated while its check was open.
+        Refusal::GrantChanged => refusal_words(&Refusal::InstallChanged, title, on),
+        Refusal::NotYet => {
+            format!(
+                "Service Connections can\u{2019}t take this yet, so {title} stays {stays} for now."
+            )
+        }
         Refusal::Other => format!("Service Connections refused, so {title} stays {stays}."),
         Refusal::Unreached(words) => format!("{words} {title} stays {stays}."),
         Refusal::Unknown(words) => format!("{words} Its switch shows what this computer has now."),
@@ -589,21 +689,28 @@ impl Catalog<'_> {
     /// whether it is connected, never that its tools are listed after that:
     /// this page lists no tools. `None` where that leaves nothing to say.
     fn line(&self, package: &str) -> Option<String> {
-        let known = self.known(package);
-        let tools = match known.and_then(|known| known.plugin) {
+        match (self.summary(package), self.tools(package)) {
+            (Some(summary), Some(tools)) => Some(format!("{summary} {tools}")),
+            (summary, tools) => tools.or(summary),
+        }
+    }
+
+    /// What the catalog says the plugin does.
+    fn summary(&self, package: &str) -> Option<String> {
+        self.known(package)
+            .map(|known| known.summary.trim())
+            .filter(|summary| !summary.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn tools(&self, package: &str) -> Option<String> {
+        match self.known(package).and_then(|known| known.plugin) {
             Some(Plugin::Discovery { .. }) => self
                 .connected
                 .contains(&package)
                 .then(|| CONNECTED.to_owned()),
             Some(plugin) => Some(crate::panes::catalog::plugin_line(plugin)),
             None => Some(NO_COUNTS.to_owned()),
-        };
-        let summary = known
-            .map(|known| known.summary.trim())
-            .filter(|summary| !summary.is_empty());
-        match (summary, tools) {
-            (Some(summary), Some(tools)) => Some(format!("{summary} {tools}")),
-            (summary, tools) => tools.or_else(|| summary.map(str::to_owned)),
         }
     }
 }
@@ -619,6 +726,8 @@ pub struct PluginRow {
     /// on a paired computer, which this computer's catalog doesn't
     /// describe.
     pub line: Option<String>,
+    /// The catalog's summary alone, where it gives one.
+    pub summary: Option<String>,
     pub check: Check,
     /// Whether a press on the switch changes it.
     pub checkable: bool,
@@ -629,6 +738,9 @@ pub struct PluginRow {
     pub confirm: Option<String>,
     /// Why Save's call for it didn't switch it.
     pub refused: Option<String>,
+    /// Whether the row has Try again, which sends what the person signed for
+    /// it once more.
+    pub again: bool,
     /// Whether the row has the arrow that opens the plugin in this
     /// computer's Catalog: only for a plugin installed here.
     pub opens: bool,
@@ -641,19 +753,15 @@ pub enum Body {
     Unread(String),
     /// No plugin is installed: the Catalog is where they come from.
     NoneInstalled,
-    /// No plugin is installed on the paired computer the Fonso is on, in
-    /// words that name it. This computer's Catalog installs nothing there,
-    /// so there's no way into it.
-    NoneOn(String),
+    /// No plugin is installed on the paired computer the Fonso is on. This
+    /// computer's Catalog installs nothing there.
+    NoneThere,
     Rows(Vec<PluginRow>),
 }
 
 /// The section as drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
-    /// What the heading over the rows says: on this computer, or on the
-    /// paired computer the Fonso is on.
-    pub heading: String,
     /// "1 of 2 on", once the list has answered with a plugin in it.
     pub count: Option<String>,
     pub body: Body,
@@ -693,12 +801,7 @@ pub struct Read<'a> {
 /// The section for the Alfonso's plugins as `read`, with the person's
 /// `switches` on top.
 pub fn section(read: &Read<'_>, catalog: &Catalog<'_>, switches: &Switches) -> Section {
-    let heading = match read.place {
-        Place::Paired { name, .. } => on_computer(name),
-        Place::Here | Place::Elsewhere => ON_THIS_COMPUTER.to_owned(),
-    };
     let unread = |words: &str| Section {
-        heading: heading.clone(),
         count: None,
         body: Body::Unread(words.to_owned()),
     };
@@ -710,14 +813,10 @@ pub fn section(read: &Read<'_>, catalog: &Catalog<'_>, switches: &Switches) -> S
     };
     if list.is_empty() {
         let body = match read.place {
-            Place::Paired { name, .. } => Body::NoneOn(none_on(name)),
+            Place::Paired { .. } => Body::NoneThere,
             Place::Here | Place::Elsewhere => Body::NoneInstalled,
         };
-        return Section {
-            heading,
-            count: None,
-            body,
-        };
+        return Section { count: None, body };
     }
     let rows: Vec<PluginRow> = list
         .iter()
@@ -728,7 +827,6 @@ pub fn section(read: &Read<'_>, catalog: &Catalog<'_>, switches: &Switches) -> S
         .filter(|access| switches.on(access) == Some(true))
         .count();
     Section {
-        heading,
         count: Some(count(on, list.len())),
         body: Body::Rows(rows),
     }
@@ -741,17 +839,26 @@ fn plugin_row(
     switches: &Switches,
 ) -> PluginRow {
     let package = &access.package;
-    let (title, line, switchable) = match place {
+    let (title, line, summary, switchable) = match place {
         // This computer's catalog says nothing of another computer's
         // installs: the package names the plugin, and nothing describes it.
-        Place::Paired { switchable, .. } => (short_name(package).to_owned(), None, switchable),
-        Place::Here | Place::Elsewhere => (catalog.title(package), catalog.line(package), true),
+        Place::Paired { switchable, .. } => {
+            (short_name(package).to_owned(), None, None, switchable)
+        }
+        Place::Here | Place::Elsewhere => (
+            catalog.title(package),
+            catalog.line(package),
+            catalog.summary(package),
+            true,
+        ),
     };
     let on = switches.on(access);
     let changed = on.is_some() && on != switches.saved_on(access);
+    let kept = switches.kept.contains_key(package);
     let refused = switches
         .refused
         .get(package)
+        .filter(|_| !(kept && changed))
         .map(|(asked, refusal)| match place {
             Place::Paired { name, .. } => refusal_words_on(refusal, &title, *asked, name),
             Place::Here | Place::Elsewhere => refusal_words(refusal, &title, *asked),
@@ -759,6 +866,7 @@ fn plugin_row(
     PluginRow {
         package: package.clone(),
         line,
+        summary,
         check: match on {
             Some(true) => Check::On,
             Some(false) => Check::Off,
@@ -767,6 +875,7 @@ fn plugin_row(
         checkable: switchable && on.is_some() && !switches.sending.contains(package),
         changed,
         confirm: (changed && on == Some(true)).then(|| confirm_note(&title)),
+        again: refused.is_some() && switches.kept(package).is_some(),
         refused,
         opens: place == Place::Here,
         title,

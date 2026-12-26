@@ -70,7 +70,7 @@ impl fmt::Debug for ConfirmationToken {
 
 /// `computer` names the far computer by its transport fingerprint; the reply
 /// instead names its static key. Only a typed-confirmation retry carries a token.
-/// `desktop-approver-v2.1` records both key forms and the typed retry;
+/// `desktop-approver-v2.6` records both key forms and the typed retry;
 /// `desktop-approver-v2.0` records the same RSA SPKI in the daemon's vouch.
 pub fn approval_key_confirm(
     fingerprint: &str,
@@ -116,7 +116,7 @@ pub fn approval_key_confirm_in(
     ))
 }
 
-/// Read status with the empty params recorded in `desktop-approver-v2.1`.
+/// Read status with the empty params recorded in `desktop-approver-v2.6`.
 pub fn consent_key_status(fingerprint: &str) -> Plan {
     Plan::new(fingerprint, Op::CallosumConsentKeyStatus, json!({}))
 }
@@ -298,13 +298,15 @@ pub fn decode_confirm(bytes: &[u8]) -> Result<ConfirmReply, ReplyError<ConfirmRe
 pub enum StatusReply {
     Registered(RegisteredFacts),
     /// With no key, Callosum still reports the pairing facts, as in
-    /// `desktop-approver-v2.1`'s `consent_key_status.none`.
+    /// `desktop-approver-v2.6`'s `consent_key_status.none`.
     None(PairingFacts),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum StatusRefusal {
     NotExposed,
+    /// `fed_not_exposed` carrying `detail.reason` `"vault_hold"`.
+    VaultHeld,
     Invalid,
     Unavailable,
     Unknown(String),
@@ -317,6 +319,17 @@ impl StatusRefusal {
             "consent_key_invalid" => Self::Invalid,
             "consent_key_unavailable" => Self::Unavailable,
             other => Self::Unknown(other.into()),
+        }
+    }
+
+    /// Reads the reason in `detail` beside `code`: only `detail.reason`
+    /// `"vault_hold"` makes a hold, while `fed_not_exposed` without it stays
+    /// [`StatusRefusal::NotExposed`] as on an older computer.
+    pub fn from_error(code: &str, detail: Option<&Value>) -> Self {
+        if crate::wire::vault_hold_refusal(code, detail) {
+            Self::VaultHeld
+        } else {
+            Self::from_code(code)
         }
     }
 }
@@ -358,7 +371,9 @@ pub struct StatusObservation {
 pub fn decode_status_observation(
     bytes: &[u8],
 ) -> Result<StatusObservation, ReplyError<StatusRefusal>> {
-    let value = reply(bytes, |code, _| Ok(StatusRefusal::from_code(code)))?;
+    let value = reply(bytes, |code, detail| {
+        Ok(StatusRefusal::from_error(code, detail))
+    })?;
     let (reply, eligibility) = match value["state"].as_str() {
         Some("registered") => {
             let eligibility = eligibility(&value);
@@ -411,9 +426,14 @@ pub enum PhoneKeysRefusal {
     PhoneNotRegistered,
     InvalidParams,
     OutcomeUnknown,
-    /// `desktop-approver-v2.1` records this refusal for `secret.list` on a
-    /// held vault, not for registration. The code alone does not prove a hold.
+    /// `fed_not_exposed` without `detail.reason`: an older computer sends this
+    /// for a held vault (`desktop-approver-v2.1` records it for `secret.list`),
+    /// so the code alone does not prove a hold.
     NotExposed,
+    /// `fed_not_exposed` with `detail.reason` `"vault_hold"`
+    /// (`desktop-approver-v2.6` records it for `secret.list`): Connected
+    /// Devices says a person there has not allowed this device the vault.
+    VaultHeld,
     Unknown(String),
 }
 
@@ -430,10 +450,23 @@ impl PhoneKeysRefusal {
             other => Self::Unknown(other.into()),
         }
     }
+
+    /// Reads the reason in `detail` beside `code`: only `detail.reason`
+    /// `"vault_hold"` proves a hold, while `fed_not_exposed` without it stays
+    /// [`PhoneKeysRefusal::NotExposed`].
+    pub fn from_error(code: &str, detail: Option<&Value>) -> Self {
+        if crate::wire::vault_hold_refusal(code, detail) {
+            Self::VaultHeld
+        } else {
+            Self::from_code(code)
+        }
+    }
 }
 
 pub fn decode_phone_keys(bytes: &[u8]) -> Result<PhoneKeysReply, ReplyError<PhoneKeysRefusal>> {
-    let value = reply(bytes, |code, _| Ok(PhoneKeysRefusal::from_code(code)))?;
+    let value = reply(bytes, |code, detail| {
+        Ok(PhoneKeysRefusal::from_error(code, detail))
+    })?;
     match value["status"].as_str() {
         Some("stored") => Ok(PhoneKeysReply::Stored),
         Some("already_stored") => Ok(PhoneKeysReply::AlreadyStored),

@@ -118,6 +118,72 @@ fn a_board_cursor_or_fold_in_one_window_leaves_the_other_windows_board_as_it_was
     );
 }
 
+/// However many windows are open, each reads the room it shows, and a room
+/// opened in a dialog over one of them is read as well. A window that turns
+/// to another page keeps what it read of its room and stops watching it.
+#[test]
+fn three_windows_each_read_their_own_room_and_one_a_fourth_in_a_dialog() {
+    let (mut rt, b) = two_windows();
+    rt.key(super::shortcut('n'));
+    settle(&mut rt, 2);
+    let c = rt
+        .shared_window_keys()
+        .iter()
+        .map(|key| key.to_string())
+        .find(|key| *key != b)
+        .expect("a third window");
+    same_page(&mut rt, &b, |s| {
+        crate::room_newest_sample(s);
+        // Rooms are followed only for live data.
+        s.model.source = alfonso_core::model::Source::Live;
+    });
+    let page = rt.state.windows.get(A).pages.shown.clone();
+    in_window(&mut rt, &c, |s, tx| s.open_view(&page, tx));
+    let names = ["rm_first", "rm_second", "rm_third", "rm_fourth"];
+    rt.update(|s, _| {
+        let sample = s.data.rooms.rows.values().next().unwrap().clone();
+        for name in names {
+            let mut room = sample.clone();
+            room.id = name.into();
+            room.title = format!("Room {name}");
+            s.data.rooms.rows.insert(name.into(), room);
+        }
+        crate::panes::room_list::pick(s, A, names[0].into());
+    });
+    for (window, room) in [(&b, names[1]), (&c, names[2])] {
+        in_window(&mut rt, window, |s, tx| {
+            crate::panes::room_list::pick(s, tx.window_key(), room.into());
+        });
+    }
+    let all = |rt: &mut Runtime<App>| {
+        settle(rt, 3);
+        let refused = |rt: &Runtime<App>| {
+            crate::screen_tests::top_of(rt, alfonso_core::panes::room::UNREADABLE_ROOM).is_some()
+        };
+        assert!(!refused(rt), "the first window's room");
+        for window in [&b, &c] {
+            rt.with_window(window, |window| {
+                settle(window, 3);
+                assert!(!refused(window), "another window's room");
+            })
+            .expect("the window is open");
+        }
+    };
+    let watched = |rt: &Runtime<App>| names.map(|room| rt.state.data.watches_room(room));
+    all(&mut rt);
+    assert_eq!(watched(&rt), [true, true, true, false]);
+
+    in_window(&mut rt, &c, |s, tx| {
+        crate::dialog::room::open(s, names[3], None, None, None, tx);
+    });
+    all(&mut rt);
+    assert_eq!(watched(&rt), [true; 4]);
+
+    rt.update(|s, _| s.show_view_keyed("Fleet"));
+    all(&mut rt);
+    assert_eq!(watched(&rt), [false, true, true, true]);
+}
+
 #[test]
 fn a_room_scrolled_folded_or_picked_in_one_window_stays_as_it_was_in_the_other() {
     let (mut rt, b) = two_windows();

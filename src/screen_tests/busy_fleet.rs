@@ -26,7 +26,8 @@ pub(super) const CUSTOM_PAGES: [&str; 3] = [REARRANGED_FOCUS, EIGHT_CHATS, FOUR_
 
 const ALFONSOS: usize = 43;
 const ASKS: usize = 120;
-const ARTIFACTS: usize = 85;
+const ARTIFACTS: usize = 1_000;
+const WORK: usize = 1_000;
 const ROOMS: usize = 181;
 const POSTS: u64 = 200;
 const MESSAGES: usize = 400;
@@ -241,7 +242,7 @@ fn grow_model(model: &mut Model, page: &str) -> String {
         }
         if let Some(mut entries) = work.get(&old).cloned() {
             if page == REARRANGED_FOCUS && n == 0 {
-                entries = entries.iter().cycle().take(28).cloned().collect();
+                entries = entries.iter().cycle().take(WORK).cloned().collect();
             }
             for (i, entry) in entries.iter_mut().enumerate() {
                 entry.id = format!("test-work-{n:02}-{i}");
@@ -400,13 +401,10 @@ fn focus_readings(s: &mut App, agent: &str) {
     let raw = fixture(include_str!(
         "../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json"
     ));
-    let mut page = transcript::page(raw.to_string().as_bytes()).unwrap();
-    let mut seed = std::mem::take(&mut page.messages);
+    let mut seed = transcript::page_messages(raw.to_string().as_bytes());
     let host = include_bytes!("../../fixtures/phone-reader-host-frames-v2/01-newest-page.json");
     seed.extend(
-        transcript::page(host)
-            .unwrap()
-            .messages
+        transcript::page_messages(host)
             .into_iter()
             .filter(|step| step.role == transcript::Role::Assistant),
     );
@@ -420,7 +418,7 @@ fn focus_readings(s: &mut App, agent: &str) {
         .cycle();
     // The log catches the middle of a long turn: several calls and their
     // usage rows between one handout request and the next.
-    page.messages = (0..100)
+    let messages: Vec<_> = (0..100)
         .map(|n| {
             let step = if n % 9 == 0 {
                 other_steps.next()
@@ -450,10 +448,9 @@ fn focus_readings(s: &mut App, agent: &str) {
             step
         })
         .collect();
-    s.data.transcripts.acquire(&key, false);
-    s.data
-        .transcripts
-        .apply_update(&key, 0, transcript::Update::Page(page));
+    let mut page = raw["result"].clone();
+    page["messages"] = crate::chat::served::rows::rows(&messages).into();
+    s.data.hold_chat_page(&key, &page);
     step_usage(s, &key);
 }
 
@@ -463,7 +460,7 @@ fn step_usage(s: &mut App, key: &transcript::Key) {
         "../../fixtures/usage-steps-v1/reply-page.json"
     ));
     let seed = sample["rows"].as_array().unwrap();
-    let messages = &s.data.transcripts.of(key).unwrap().messages;
+    let messages = s.data.told_messages(key);
     let rows: Vec<_> = messages
         .iter()
         .filter(|step| step.role == transcript::Role::Assistant)
@@ -541,7 +538,10 @@ fn artifact_readings(s: &mut App) {
             let agent = &s.model.agents[n % s.model.agents.len()];
             let mut item = template.clone();
             item["artifact_id"] = format!("art_{n:016x}").into();
-            item["title"] = format!("Rehearsal notes {n:02}").into();
+            // Some titles take a second line.
+            let whose = " for everybody who takes the second part in the next performance";
+            let whose = if n % 3 == 1 { whose } else { "" };
+            item["title"] = format!("Rehearsal notes {n:02}{whose}").into();
             item["agentId"] = agent.id.clone().into();
             item["owner_agent_id"] = agent.id.clone().into();
             item["agentName"] = agent.name.clone().into();

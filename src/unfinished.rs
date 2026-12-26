@@ -38,18 +38,33 @@ pub(crate) fn list(s: &App) -> Vec<Unfinished> {
 }
 
 /// Changes on Settings' pages, the budgets of this computer among them, that
-/// aren't applied.
+/// aren't applied. AI Model Routing's page keeps its own beside them.
 fn settings(s: &App) -> bool {
     s.data
         .settings
         .drafts
         .values()
         .any(|draft| draft.has_edits())
+        || s.data.routing_page.draft().holds_change()
 }
 
 /// Changes to the budgets for all computers together that aren't applied.
 fn budgets(s: &App) -> bool {
     s.data.budget_shared.unapplied()
+}
+
+/// Switches the person turned under a phone or an app on Computers, whose Save
+/// they haven't pressed. Those of a device that is no longer listed don't
+/// count: nothing shows them any more, so nobody could save or undo them.
+fn device_switches(s: &App) -> bool {
+    s.data.device_access.iter().any(|(device, editor)| {
+        editor.draft()
+            && alfonso_core::panes::computers::picked_device(
+                &s.data.computers,
+                Some(device.as_str()),
+            )
+            .is_some()
+    })
 }
 
 /// Files added to a message, an answer or a post, ready or still being
@@ -63,7 +78,8 @@ fn files(s: &App) -> bool {
 }
 
 /// An open form, in a dialog, also under another one, or in a pane, a
-/// reply or note that is still being written, or a memory's unsaved change.
+/// reply or note that is still being written, a memory's unsaved change, or
+/// what a phone may do, changed and not saved.
 fn form(s: &App) -> bool {
     let in_a_window = |window: &WindowState| {
         window
@@ -71,6 +87,7 @@ fn form(s: &App) -> bool {
             .iter()
             .chain(window.covered_dialogs.iter().map(|(under, _)| under))
             .any(|dialog| dialog.is_form() || dialog.holds_words())
+            || window.hire_away.is_some()
             || crate::panes::reader::drafts::writes_a_reply(window)
             || window.magic.any_unsaved()
             || !window.panes.budgets.buffers.is_empty()
@@ -84,11 +101,13 @@ fn form(s: &App) -> bool {
         || s.data.quick_sessions.forms.holds_words()
         || s.panes.projects.fills_in()
         || s.panes.sign_ins.fills_in()
+        || device_switches(s)
 }
 
-/// Whether the page window `which` shows holds words the person typed into it
-/// that closing Alfonso would lose. It then stays as it is, so they can finish
-/// there or copy their words out, where another page gives way to the notice.
+/// Whether the page window `which` shows holds words the person typed into it,
+/// or switches they turned, that closing Alfonso would lose. It then stays as
+/// it is, so they can finish there or copy their words out, where another page
+/// gives way to the notice.
 /// A dialog stands in front of the notice anyway, and a recording or an added
 /// file has no words to copy.
 pub(crate) fn on_page(s: &App, which: impl Which) -> bool {
@@ -112,6 +131,7 @@ pub(crate) fn on_page(s: &App, which: impl Which) -> bool {
         || (crate::panes::reader::drafts::writes_a_reply(window) && shows(Component::Reader))
         || (window.magic.any_unsaved() && shows(Component::MagicContext))
         || (s.panes.projects.fills_in_window(id) && shows(Component::Projects))
+        || (device_switches(s) && shows(Component::Computers))
         || (s.panes.sign_ins.fills_in()
             && [
                 Component::SignIns,

@@ -24,6 +24,7 @@
 //! read. A `used_by` that breaks a rule makes its whole row unreadable: a
 //! list leaves that row out, and a read is malformed.
 
+use crate::phrases::{and_list, capitalized};
 use serde::{Deserialize, Deserializer, de};
 
 use super::super::{Object, nullable};
@@ -84,28 +85,15 @@ impl UsedBy {
             .iter()
             .map(|slot| format!("quick-session slot {}{}", slot.slot, version(slot.version)));
         let names: Vec<String> = agents.chain(slots).collect();
-        let Some((last, others)) = names.split_last() else {
+        if names.is_empty() {
             return "Not used".to_owned();
-        };
-        let line = if others.is_empty() {
-            last.clone()
-        } else {
-            format!("{} and {last}", others.join(", "))
-        };
+        }
+        let line = and_list(&names);
         if self.agents.is_empty() {
             capitalized(&line)
         } else {
             line
         }
-    }
-}
-
-/// `words` with its first letter made a capital.
-fn capitalized(words: &str) -> String {
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use alfonso_core::panes::work_side::{Worker, read_plan};
+use alfonso_core::panes::work_side::{ChatStands, Worker, read_plan};
 use alfonso_core::wire::session_facts;
 
 use super::{Data, Live};
@@ -35,13 +35,12 @@ pub(crate) fn poll(
         Some(live) => Some((live, live.reach_chat(data, &worker.key)?)),
         None => None,
     };
-    let plan = read_plan(
-        worker,
-        &data.transcripts,
-        &data.work_facts,
-        &data.work_breakdowns,
-        now,
-    );
+    let chat = ChatStands {
+        revision: data.chat_list_revision(&worker.key),
+        in_turn: data.chat_in_turn(&worker.key),
+        refused: data.chat_refused(&worker.key),
+    };
+    let plan = read_plan(worker, chat, &data.work_facts, &data.work_breakdowns, now);
     if plan.facts_due() {
         data.work_facts.begin(&worker.key, plan.revision, now);
         #[cfg(test)]

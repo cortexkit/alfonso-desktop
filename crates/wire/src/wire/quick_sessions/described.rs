@@ -1,11 +1,13 @@
 //! A quick session without a project, for tests and pictures: turns other
 //! sample rows and replies into its shape. The shape and the sentences are
 //! those Agent Coordination recorded
-//! (`fixtures/quick-sessions-v1-no-project-pretag`), which a test compares.
+//! (`fixtures/quick-sessions-v1.4`), which a test compares.
+//! The answer to a change of a session's model is here as well, for other
+//! rows than the recorded one, and compared in the same way.
 
 use serde_json::{Value, json};
 
-use super::replies::WITHOUT_PROJECT;
+use super::replies::{SET_MODEL, WITHOUT_PROJECT};
 
 /// The folder a computer makes for one session. Its name holds an id, which
 /// no person should be shown.
@@ -52,4 +54,15 @@ pub const FOLDER_REFUSALS: [(&str, &str); 3] = [
 /// opens sessions without a project.
 pub fn offers_without_project(result: &mut Value) {
     result[WITHOUT_PROJECT] = json!(true);
+}
+
+/// Makes `result`, the result of `session.personas`, say that the computer
+/// changes the model of a session that runs there.
+pub fn changes_models(result: &mut Value) {
+    result[SET_MODEL] = json!(true);
+}
+
+/// The answer to `session.set_model` that `row`, with its new model, gives.
+pub fn model_changed(row: &Value, changed: bool) -> Value {
+    json!({ "result": { "session": row, "changed": changed } })
 }

@@ -1,3 +1,4 @@
+use crate::computer_labels::{Known, Names};
 use serde_json::{Value, json};
 
 use super::*;
@@ -80,12 +81,12 @@ fn a_fresh_empty_directory_names_a_paired_computer_and_an_older_reply_names_none
         let older = read(older);
         let computers = Computers::new(older.this_computer.as_deref(), inventory.clone());
         assert!(computers.candidates().is_empty());
-        let labels = Labels::new(
-            &computers,
-            Some("Studio"),
-            |_| Some("Workshop"),
-            Some(&older),
-        );
+        let known = [("fp-a", "Studio"), ("fp-b", "Workshop")].map(|(id, name)| Known {
+            id,
+            name: Some(name),
+            live: true,
+        });
+        let labels = Labels::new(&computers, &Names::new(Some("fp-a"), known), Some(&older));
         assert_eq!(labels.peer(B), None);
         assert_eq!(labels.here(), "Studio · This computer");
     }
@@ -105,17 +106,21 @@ fn labels(
         })
         .collect();
     let computers = Computers::new(Some(this_computer), inventory);
-    let name = |fingerprint: &str| {
-        peers
-            .iter()
-            .find(|peer| peer.0 == fingerprint)
-            .and_then(|peer| peer.2)
-    };
-    Labels::new(&computers, here, name, directory)
+    // Connected Devices knows this computer by its key, too, which here is
+    // the machine id.
+    let known = std::iter::once((this_computer, here))
+        .chain(peers.iter().map(|peer| (peer.0, peer.2)))
+        .map(|(id, name)| Known {
+            id,
+            name,
+            live: true,
+        });
+    let names = Names::new(Some(this_computer), known);
+    Labels::new(&computers, &names, directory)
 }
 
 #[test]
-fn this_computer_is_named_from_its_inventory_and_never_takes_an_id() {
+fn this_computer_takes_an_id_too_where_a_paired_one_has_its_name() {
     assert_eq!(
         this_computer_label(Some("Studio")),
         "Studio · This computer"
@@ -127,13 +132,13 @@ fn this_computer_is_named_from_its_inventory_and_never_takes_an_id() {
     for unnamed in [None, Some(""), Some("   ")] {
         assert_eq!(this_computer_label(unnamed), "This computer");
     }
-    // A peer with this computer's name, in any case and spacing, takes the
-    // suffix; this computer keeps its plain label.
+    // The ids are those of the pairing keys, which every page shows, not the
+    // machine ids only this place knows.
     let namesake = labels(A, Some("Studio"), &[("fp-b", B, Some(" studio "))], None);
-    assert_eq!(namesake.here(), "Studio · This computer");
-    assert_eq!(namesake.peer(B), Some("studio · bbbbbbbb"));
-    assert_eq!(namesake.machine(A), Some("Studio · This computer"));
-    assert_eq!(namesake.machine(B), Some("studio · bbbbbbbb"));
+    assert_eq!(namesake.here(), "Studio · aaaaaaaa · This computer");
+    assert_eq!(namesake.peer(B), Some("studio · fp-b"));
+    assert_eq!(namesake.machine(A), Some(namesake.here()));
+    assert_eq!(namesake.machine(B), Some("studio · fp-b"));
     assert_eq!(namesake.machine("fp-b"), None);
     let unnamed_here = labels(A, None, &[("fp-b", B, Some("Workshop"))], None);
     assert_eq!(unnamed_here.here(), "This computer");
@@ -142,29 +147,23 @@ fn this_computer_is_named_from_its_inventory_and_never_takes_an_id() {
 
 #[test]
 fn peers_with_one_name_take_the_shortest_start_of_their_ids_that_differs() {
-    let first = "0123456789abcdef0123456789abcdef";
-    let second = "01234567ffffffffffffffffffffffff";
-    let third = "fedcba9876543210fedcba9876543210";
     let named = labels(
         A,
         Some("Studio"),
         &[
-            ("fp-1", first, Some("Workshop")),
-            ("fp-2", second, Some("WORKSHOP")),
-            ("fp-3", third, Some("Garage")),
+            ("0123456789abcdef", B, Some("Workshop")),
+            ("01234567ffffffff", C, Some("WORKSHOP")),
+            ("fedcba9876543210", D, Some("Garage")),
         ],
         None,
     );
-    assert_eq!(named.peer(first), Some("Workshop · 012345678"));
-    assert_eq!(named.peer(second), Some("WORKSHOP · 01234567f"));
-    assert_eq!(named.peer(third), Some("Garage"));
+    assert_eq!(named.peer(B), Some("Workshop · 012345678"));
+    assert_eq!(named.peer(C), Some("WORKSHOP · 01234567f"));
+    assert_eq!(named.peer(D), Some("Garage"));
     // This computer's id counts among the ids a suffix must differ from.
     let near_here = "aaaaaaaaa0000000000000000000000a";
-    let unnamed = labels(A, None, &[("fp", near_here, None)], None);
-    assert_eq!(
-        unnamed.peer(near_here),
-        Some("Another computer · aaaaaaaaa0")
-    );
+    let unnamed = labels(A, None, &[(near_here, B, None)], None);
+    assert_eq!(unnamed.peer(B), Some("Another computer · aaaaaaaaa0"));
 }
 
 fn directory(projects: Value, workspaces: Value) -> Locations {
@@ -194,10 +193,7 @@ fn a_peer_without_an_inventory_name_takes_one_only_where_the_directory_agrees() 
     let peers = [("fp-b", B, Some("Workshop")), ("fp-c", C, None)];
     let with = |directory: &Locations| labels(A, Some("Studio"), &peers, Some(directory));
     assert_eq!(with(&agreeing).peer(C), Some("Lab"));
-    assert_eq!(
-        with(&conflicting).peer(C),
-        Some("Another computer · cccccccc")
-    );
+    assert_eq!(with(&conflicting).peer(C), Some("Another computer · fp-c"));
     // The inventory's name wins over the directory's.
     let renamed = labels(
         A,
@@ -210,17 +206,18 @@ fn a_peer_without_an_inventory_name_takes_one_only_where_the_directory_agrees() 
     assert_eq!(with(&agreeing).peer(B), Some("Workshop"));
     assert_eq!(
         labels(A, None, &[("fp-b", B, None)], Some(&agreeing)).peer(B),
-        Some("Another computer · bbbbbbbb")
+        Some("Another computer · fp-b")
     );
-    // A fallback name collides like any other.
+    // A fallback name collides with a known one and takes the id. The known
+    // one keeps the label it has on every other page.
     let clash = labels(
         A,
         Some("Studio"),
         &[("fp-b", B, Some("LAB")), ("fp-c", C, None)],
         Some(&agreeing),
     );
-    assert_eq!(clash.peer(B), Some("LAB · bbbbbbbb"));
-    assert_eq!(clash.peer(C), Some("Lab · cccccccc"));
+    assert_eq!(clash.peer(B), Some("LAB"));
+    assert_eq!(clash.peer(C), Some("Lab · fp-c"));
 }
 
 #[test]
@@ -240,9 +237,9 @@ fn the_same_facts_give_the_same_labels_in_any_inventory_order() {
     );
     assert_eq!(forward, backward);
     // The recorded directory gives B no name.
-    assert_eq!(forward.peer(B), Some("Another computer · bbbbbbbb"));
-    assert_eq!(forward.peer(C), Some("Studio Mac · cccccccc"));
-    assert_eq!(forward.here(), "Studio Mac · This computer");
+    assert_eq!(forward.peer(B), Some("Another computer · fp-b"));
+    assert_eq!(forward.peer(C), Some("Studio Mac · fp-c"));
+    assert_eq!(forward.here(), "Studio Mac · aaaaaaaa · This computer");
 }
 
 fn place(row: &Value) -> Place {

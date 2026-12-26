@@ -139,9 +139,9 @@ fn an_approval_opens_from_the_list_by_click_or_return_and_from_commands() {
         assert!(rect_of(rt, "approval-title").is_none());
         assert!(top_of(rt, &q.q).is_some());
         assert!(rect_of(rt, "approval-deadline").is_some());
-        assert!(rect_of(rt, "approval-details").is_some());
-        for (i, _) in approval::facts(&q).iter().enumerate() {
-            assert!(rect_of(rt, &format!("ask-fact-{i}")).is_none());
+        for (i, (label, _)) in approval::facts(&q).iter().enumerate() {
+            let fact = rect_of(rt, &format!("ask-fact-{i}"));
+            assert!(fact.is_some(), "{label} stands in sight");
         }
         assert!(top_of(rt, "Use Editor for 30 minutes").is_some());
         assert!(top_of(rt, "Don't allow").is_some());
@@ -211,9 +211,10 @@ fn folded_dangerous_choices_cannot_answer_and_folding_takes_back_the_first_press
     assert!(rect_of(&rt, "option-2-tag").is_some());
     number(&mut rt, "z");
     assert!(rect_of(&rt, "option-2").is_none());
-    click(&mut rt, rect);
-    number(&mut rt, "2");
-    number(&mut rt, "2");
+    // It stands last on the card, so its number is the last one, although
+    // the request lists it before the decline.
+    number(&mut rt, "3");
+    number(&mut rt, "3");
     assert!(
         opened(&rt).armed.is_none(),
         "the folded number key readied the choice"
@@ -225,11 +226,16 @@ fn folded_dangerous_choices_cannot_answer_and_folding_takes_back_the_first_press
         rect_of(&rt, "option-2-tag").is_none(),
         "unfolding restored the first press"
     );
-    number(&mut rt, "2");
+    number(&mut rt, "3");
+    assert!(rect_of(&rt, "option-2-tag").is_some(), "its own number");
     assert!(wire.borrow().is_empty());
     hit(&mut rt, "danger-zone", 0.);
     assert!(rect_of(&rt, "option-2").is_none());
     assert!(opened(&rt).armed.is_none());
+    // The sheet now keeps its top while it shrinks. The removed row's old
+    // spot can be on the backdrop, whose click may close the dialog.
+    click(&mut rt, rect);
+    assert!(wire.borrow().is_empty(), "the removed row answered");
 }
 
 #[test]
@@ -258,6 +264,28 @@ fn approval_double_clicks_and_key_repeats_do_not_answer_and_readying_expires() {
     assert_eq!(wire.borrow().len(), 1);
 }
 
+/// What comes back for a card's answer reaches the card also while another
+/// dialog covers it, and the card doesn't wait for it after.
+#[test]
+fn an_answer_that_came_back_under_another_dialog_ends_the_cards_wait() {
+    let (mut rt, id, wire) = window(ApprovalScene::Ordinary, true);
+    open_in_dialog(&mut rt, &id);
+    number(&mut rt, "1");
+    number(&mut rt, "1");
+    assert_eq!(wire.borrow().len(), 1);
+    assert!(opened(&rt).approval_sending.is_some());
+    rt.update(|s, _| {
+        let cover = Dialog::SettingsProtection("cover".into());
+        s.cover_with_reader(s.windows.first_id(), cover, None);
+    });
+    reply(&mut rt, &wire, Err("The answer timed out.".into()));
+    rt.update(|s, _| s.close_dialog(s.windows.first_id()));
+    settle(&mut rt, 3);
+    assert_eq!(opened(&rt).id, id);
+    assert!(opened(&rt).approval_sending.is_none(), "it waits for good");
+    assert!(top_of(&rt, approval::sheet::NOT_ANSWERED).is_some());
+}
+
 #[test]
 fn a_lost_approval_answer_is_shown_and_only_two_fresh_presses_resend_its_bytes() {
     let (mut rt, id, wire) = window(ApprovalScene::Ordinary, true);
@@ -281,7 +309,8 @@ fn a_lost_approval_answer_is_shown_and_only_two_fresh_presses_resend_its_bytes()
         "one press after a loss sent the answer again"
     );
     assert!(rect_of(&rt, "option-1-tag").is_some());
-    number(&mut rt, "3");
+    // The decline is the request's third choice and stands second on the card.
+    number(&mut rt, "2");
     assert!(rect_of(&rt, "option-1-tag").is_none());
     assert!(rect_of(&rt, "option-3-tag").is_some());
     number(&mut rt, "1");

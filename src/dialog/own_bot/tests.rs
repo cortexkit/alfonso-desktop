@@ -2,7 +2,7 @@ use alfonso_core::panes::own_bot::{Bot, Run, Standing, Step};
 use rune::{ClipboardContent, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
-use crate::dialog::{CLOSE_BUTTON, FOOT, details};
+use crate::dialog::{FOOT, details};
 use crate::screen_tests::buttons::scene;
 use crate::screen_tests::{click, keyboard_at, rect_of, settle};
 
@@ -55,13 +55,16 @@ fn at(rt: &Runtime<App>) -> Option<Step> {
 
 #[test]
 fn the_row_shows_only_once_it_is_known_how_the_fonso_stands() {
+    use alfonso_core::panes::details_dialog::window::Part;
+    let place = |rt: &Runtime<App>, part| rect_of(rt, &details::window::list_key(part));
     let rt = scene("details-rest", SIZE);
-    assert!(rect_of(&rt, "details-folders-row").is_some());
-    assert_eq!(rect_of(&rt, ROW), None);
+    assert!(place(&rt, Part::Folders).is_some());
+    assert_eq!(place(&rt, Part::GitHub), None);
     let rt = scene("own-bot-row-key", SIZE);
-    let [_, folders, _, high] = rect_of(&rt, "details-folders-row").unwrap();
-    let [_, github, _, _] = rect_of(&rt, ROW).unwrap();
-    let [_, memory, _, _] = rect_of(&rt, "details-memory-row").unwrap();
+    assert!(rect_of(&rt, ROW).is_some());
+    let [_, folders, _, high] = place(&rt, Part::Folders).unwrap();
+    let [_, github, _, _] = place(&rt, Part::GitHub).unwrap();
+    let [_, memory, _, _] = place(&rt, Part::Memory).unwrap();
     assert!(folders + high <= github && github < memory);
 }
 
@@ -85,17 +88,11 @@ fn the_row_is_as_high_with_a_button_as_without() {
 fn the_keyboard_alone_goes_from_the_row_to_the_first_step_and_back() {
     let mut rt = scene("own-bot-row-key", (1440., 1400.));
     crate::gate::take_authorized();
-    // Past every control above it, as the arrows go through the details.
-    for _ in 0..40 {
-        if keyboard_at(&rt).as_deref() == Some(details::own_bot::BUTTON) {
-            break;
-        }
-        press(&mut rt, Key::Down);
-    }
+    press(&mut rt, Key::Right);
     assert_eq!(
         keyboard_at(&rt).as_deref(),
         Some(details::own_bot::BUTTON),
-        "the arrows reach the row's button"
+        "the arrow goes from the list to the row's button"
     );
     press(&mut rt, Key::Enter);
     // Only the own account is known, so it is picked and Return goes on.
@@ -287,9 +284,7 @@ fn the_sheet_opens_on_the_step_a_bot_begun_earlier_is_at() {
         bot.standing = Some(Standing::NoBot { key: true });
         bot.run = Some(Run::at(Step::Ready));
     });
-    let close = rect_of(&rt, CLOSE_BUTTON).unwrap();
-    click(&mut rt, close);
-    settle(&mut rt, 2);
+    press(&mut rt, Key::Escape);
     rt.update(|s, _| scenes::open(s));
     settle(&mut rt, 2);
     assert_eq!(at(&rt), None, "it asks the question");

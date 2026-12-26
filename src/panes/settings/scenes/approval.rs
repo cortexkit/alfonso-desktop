@@ -27,6 +27,15 @@ macro_rules! sample {
     };
 }
 
+macro_rules! sample_025_40 {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../../../fixtures/core-0.25.40-pretag/config-settings-v1/",
+            $name
+        ))
+    };
+}
+
 /// The recorded sentence of a computer whose service can't ask yet.
 const CANT_ASK: &str = "CortexKit can't ask whether it's you yet. Set it up with `ck setup \
      operator-prompt`. It needs your administrator password once.";
@@ -100,8 +109,64 @@ pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
         page(s, status(sample!("status-stamped.json")));
         review(s, Planned::Plan(Box::new(unstamp(&[]))));
     }),
+    ("settings-approval-waiting-part", waiting_part),
+    ("settings-approval-only-waiting-part", only_waiting_part),
     ("settings-approval-notes", update_notes),
 ];
+
+/// The page on with two settings changed in modules that run and one part
+/// (Chat Views) off whose changed settings the plan leaves out. The plan's
+/// view is the pinned 0.25.40 sample's, with `settings_file_change` added as
+/// `config.plan_get` adds it and these two settings in place of its one.
+fn waiting_part(s: &mut App) {
+    page(s, since(sample!("status-stamped.json"), true));
+    let mut view: Value = serde_json::from_slice::<Value>(sample_025_40!(
+        "plan-waiting-module.json"
+    ))
+    .unwrap()["reply"]["view"]
+        .clone();
+    view["plan"]["changeset"]["fields"] = json!([
+        row("magic-context", "/clock_note", json!("30m"), json!("1h")),
+        row(
+            "aft",
+            "/restrict_to_project_root",
+            json!(true),
+            json!(false)
+        ),
+    ]);
+    view["settings_file_change"] = json!({
+        "label": "A settings file changed",
+        "files": [
+            file_change::file("magic-context", "magic-context.jsonc"),
+            file_change::file("aft", "aft.jsonc"),
+        ]
+    });
+    let plan = decode_plan(
+        json!({"op": "config.plan_get", "view": view})
+            .to_string()
+            .as_bytes(),
+    )
+    .expect("the pinned waiting-part plan reads");
+    file_change::install_plan(s, plan);
+}
+
+/// The page on when only a part that doesn't run has changed settings: the
+/// pinned `nothing_to_approve` sample's plan view unchanged.
+fn only_waiting_part(s: &mut App) {
+    page(s, since(sample!("status-stamped.json"), true));
+    let view: Value = serde_json::from_slice::<Value>(sample_025_40!(
+        "plan-nothing-to-approve.json"
+    ))
+    .unwrap()["reply"]["view"]
+        .clone();
+    let plan = decode_plan(
+        json!({"op": "config.plan", "view": view})
+            .to_string()
+            .as_bytes(),
+    )
+    .expect("the pinned nothing-to-approve plan reads");
+    file_change::install_plan(s, plan);
+}
 
 /// The settings of `file_change::fonsos_plan`, which wait in the files.
 fn changes() -> [Value; 3] {
@@ -177,6 +242,7 @@ fn read(s: &mut App, status: Result<ApprovalStatus, String>, prompt: Option<Valu
                     served: Served::Yes,
                     status,
                     prompt: prompt.map(|prompt| serde_json::from_value(prompt).unwrap()),
+                    can_turn_on: true,
                 },
             );
         }

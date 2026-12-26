@@ -1,8 +1,8 @@
 # Catalog review samples
 
 Source: `cortexkit/entorhinal`, `test-vectors/catalog-review-v2/`, tag
-`catalog-review-v2.20`, commit `ee9843e3f8b738b1ee221c33021cfab25e1db24b`.
-The SHA-256 of `SHA256SUMS` is `b325372cacbafe02752903403e86c0900da89a69ec747e1bf0a345d1670ec57d`.
+`catalog-review-v2.21`, commit `03a28a911fff45bec13e2b7755cff43b3b0d5748`.
+The SHA-256 of `SHA256SUMS` is `9d8a71b1141315895372e4936afb3d4237d9b00814ef7396aac3878965f42c0c`.
 All files except this note are unchanged from the tag. Run `shasum -a 256 -c SHA256SUMS`
 in this folder to check them.
 
@@ -48,3 +48,8 @@ In `sections.json`, the package rows have the same fields as in the
 `catalog-review-v2` recordings. A `from_server` connector lists its tools
 after connection; missing counts are not zeroes. A `card_section` is the
 service’s plain text report for the packages it names.
+
+`flow-growth-text.json` is one update of an automation that names a new
+operation, asked for by an app that reads the operation's own sentence and
+read again by one that doesn't. `multi-update-flows.json` is one update of two
+automations, of which one asks for a new web address and method.

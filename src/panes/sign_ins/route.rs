@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{State, TITLE, actions, cost, flow_key, panel_focus, sync_panel};
 use crate::{
-    dialog::Dialog,
+    dialog::{Dialog, one_holder::Held},
     shown::Shown,
     state::{App, WindowId},
 };
@@ -26,6 +26,11 @@ pub(super) type Reply<'a> = Result<&'a [u8], &'a CallError>;
 pub(super) enum Arrival {
     Read(Read, Body),
     Inventory(InventoryWatch, Vec<u8>),
+    /// A watch of the vault's list that took the place of one that ended is
+    /// open.
+    InventoryOpened(InventoryWatch),
+    /// A watch of the vault's list ended, or could not be opened.
+    InventoryEnded(InventoryWatch),
     Write(WriteId, WriteKind, Body),
     Session(SessionWatch, Body),
     SessionEnded(SessionWatch),
@@ -159,13 +164,78 @@ pub(crate) fn leave(s: &mut App, what: Close, tx: &mut Tx) {
     } else {
         actions::pressed(s, "sign-ins-leave", tx)
     };
-    shut(s, what, press, tx);
+    let gone = s.windows.id_of(tx.window_key());
+    let stays = Stays::beside(s, Some(gone));
+    shut(s, what, press, Some(gone), stays, tx);
+}
+
+/// What windows other than the one that goes still show of the place. Each
+/// keeps it as it is, with what the person typed there and the answers it
+/// waits for.
+#[derive(Clone, Copy, Default)]
+struct Stays {
+    /// The list, with the forms in its rows.
+    list: bool,
+    /// The Secrets tab, with a secret's form or question.
+    secrets: bool,
+    /// Add's dialog.
+    add: bool,
+    /// A card whose rows sign in, such as a Catalog review's.
+    card: bool,
+}
+
+impl Stays {
+    /// What stands in every window but `gone`; in all of them with none.
+    fn beside(s: &App, gone: Option<WindowId>) -> Self {
+        let others = || {
+            let windows = s.windows.ids().into_iter();
+            windows.filter(move |&window| Some(window) != gone)
+        };
+        let page = others().any(|window| s.view_of(window).template_name() == TITLE);
+        let secrets = Shown::peek(&s.panes.sign_ins).secrets.selected;
+        Self {
+            list: page && !secrets,
+            secrets: page && secrets,
+            add: others().any(|window| s.window_holds(&Held::AddSignIn, window)),
+            card: others().any(|window| !super::connect::needs_over(s, window).is_empty()),
+        }
+    }
+
+    /// Whether a dialog that stays needs the vault's list and its answers.
+    fn needs_vault(self) -> bool {
+        self.add || self.card
+    }
+}
+
+/// Whether the window `window` shows the place, or a dialog that signs in or
+/// changes what the vault keeps.
+fn shows_place(s: &App, window: WindowId) -> bool {
+    let state = s.windows.get(window);
+    s.view_of(window).template_name() == TITLE
+        || !super::connect::needs_over(s, window).is_empty()
+        || state
+            .dialog
+            .iter()
+            .chain(state.covered_dialogs.iter().map(|(under, _)| under))
+            .any(sign_ins_dialog)
+}
+
+/// Whether the window `gone` closes as the app's last, or with the app.
+fn closes_last(s: &App, what: Close, gone: WindowId) -> bool {
+    what == Close::Window
+        && (rune::quitting() || !s.windows.ids().into_iter().any(|window| window != gone))
 }
 
 pub(crate) fn retire_window(s: &mut App, tx: &mut Tx) {
     flow_key::window_closed(s, tx);
+    let gone = s.windows.id_of(tx.window_key());
+    // A window that shows nothing of the place takes nothing of it along.
+    if !closes_last(s, Close::Window, gone) && !shows_place(s, gone) {
+        return;
+    }
     if !preserve_listing(s, tx) {
-        shut(s, Close::Window, Press::Refused, tx);
+        let stays = Stays::beside(s, Some(gone));
+        shut(s, Close::Window, Press::Refused, Some(gone), stays, tx);
     }
 }
 
@@ -230,12 +300,25 @@ fn sign_ins_dialog(dialog: &Dialog) -> bool {
     )
 }
 
+/// The list gives way to the Secrets tab, in every window that shows the place.
 pub(super) fn leave_unpressed(s: &mut App, tx: &mut Tx) {
-    shut(s, Close::Place, Press::Refused, tx);
+    let gone = Some(s.windows.id_of(tx.window_key()));
+    let stays = Stays {
+        list: false,
+        secrets: false,
+        ..Stays::beside(s, gone)
+    };
+    shut(s, Close::Place, Press::Refused, gone, stays, tx);
 }
 
-fn shut(s: &mut App, what: Close, press: Press, tx: &mut Tx) {
-    super::secrets::leave(s);
+/// Lets go of the place where the window `gone`, or with none every window,
+/// showed it. What `stays` in other windows is left as it is.
+fn shut(s: &mut App, what: Close, press: Press, gone: Option<WindowId>, stays: Stays, tx: &mut Tx) {
+    let last = gone.is_some_and(|gone| closes_last(s, what, gone));
+    let stays = if last { Stays::default() } else { stays };
+    if !stays.secrets {
+        super::secrets::leave(s);
+    }
     let before = Shown::peek(&s.panes.sign_ins);
     if !before.route.open
         && before.add.is_none()
@@ -248,38 +331,66 @@ fn shut(s: &mut App, what: Close, press: Press, tx: &mut Tx) {
         return;
     }
     let now = crate::gate::now(s);
+    let leaving = matches!(what, Close::Place | Close::Window);
+    // A sign-in goes on without this place, and an approval card's without
+    // the card's dialog too: only the page's own forms and rows are let go.
+    let for_card = leaving && super::more_access::under_way(before).is_some();
+    let goes_on = for_card || (leaving && !last && super::away::goes_on(s, gone));
+    let panel = before.vault.panel().filter(|_| goes_on);
+    let shown = panel.is_some_and(|panel| super::away::shown(s, panel, gone));
+    let adds = panel.is_some_and(super::add::is_add);
+    let in_row = panel.is_some_and(|panel| panel.row_id().is_some());
+    // The vault stays open for a dialog in another window, unless the page
+    // that goes takes a sign-in along: that one ends, and the vault opens
+    // again for the dialog.
+    let kept_open = gone.is_some() && stays.needs_vault() && before.vault.panel().is_none();
     let state = &mut *s.panes.sign_ins;
-    // An approval card's sign-in goes on without this place and without the
-    // card's dialog: only the page's own forms and rows are let go.
-    let for_card = matches!(what, Close::Place | Close::Window)
-        && super::more_access::under_way(state).is_some();
-    let what = if for_card { Close::Row } else { what };
-    if for_card {
-        state.cost.retire_demand(&state.vault);
-    } else {
-        state.cost.shut(&state.vault);
+    if !stays.add {
+        if !adds {
+            state.add = None;
+        }
+        if let Some(form) = state.create.take() {
+            state.vault.drop_creation_of(form.owner());
+        }
+        super::add::setup::drop_setup(state);
     }
-    state.add = None;
-    state.create = None;
-    super::add::setup::drop_setup(state);
-    super::card_setup::drop_setup(state);
-    state.secret.clear();
+    if !shown {
+        state.secret.clear();
+    }
     state.picked = None;
     state.picked_row = None;
-    state.opened_in = None;
+    if !in_row {
+        state.opened_in = None;
+    }
     state.remove = None;
     state.hold = None;
     state.tier = None;
-    state.outside = super::outside::Page::default();
-    if !for_card {
-        state.route.open = false;
-        // One sign-in is open at a time. While a form in Flows holds it, the
-        // session followed is that form's, which goes on without this place.
-        if !state.vault.flow_key_busy() {
-            state.route.stop_session();
-        }
-        state.route.inventory = None;
+    if !stays.list {
+        state.outside = super::outside::Page::default();
     }
+    if goes_on || kept_open {
+        state.cost.retire_demand(&state.vault);
+        super::card_setup::step_away(state, gone, stays.card);
+        if goes_on {
+            super::away::left(state, shown);
+        } else if stays.list {
+            state.vault.drop_confirmations();
+        } else {
+            state.vault.step_away();
+        }
+        return;
+    }
+    state.cost.shut(&state.vault);
+    if !stays.card {
+        super::card_setup::drop_setup(state);
+    }
+    state.route.open = false;
+    // One sign-in is open at a time. While a form in Flows holds it, the
+    // session followed is that form's, which goes on without this place.
+    if !state.vault.flow_key_busy() {
+        state.route.stop_session();
+    }
+    state.route.inventory = None;
     let effect = state.vault.close(
         what,
         Input {
@@ -383,15 +494,24 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     // may offer to fix it here: what it offers comes from a fresh read of
     // the vault's list. So does Budgets while it names keys whose cost can
     // be set from there. The start page lists the sign-ins it offers and has.
+    // And Add's dialog needs the list whatever its window shows behind it.
+    // And so does a sign-in that goes on with none of its places in sight,
+    // until the person has seen how it ended.
+    super::away::follow(s);
     let needs = super::connect::open_needs(s);
     let view = Shown::peek(&s.panes.sign_ins);
-    let showing = (showing_place && !view.secrets.selected)
+    let wanted = (showing_place && !view.secrets.selected)
         || !needs.is_empty()
         || super::more_access::wants_vault(s)
         || crate::panes::status_page::wants_vault(s)
         || crate::source::connections::wants_vault(s)
         || crate::panes::analytics::budget_uncounted::wants_vault(s)
-        || crate::panes::start::in_sight(s);
+        || crate::panes::start::in_sight(s)
+        || s.windows
+            .ids()
+            .into_iter()
+            .any(|window| s.window_holds(&Held::AddSignIn, window));
+    let showing = wanted || super::away::goes_on(s, None);
     if view.preview.is_some() {
         cost.advance_calendar(s);
         let cost_changed = cost.finish(s);
@@ -401,9 +521,10 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     // The recovery key's strip shows on the list's tab.
     let list_showing = showing_place && !view.secrets.selected;
     let recovery_changed = super::recovery::poll(s, list_showing, tx);
-    let view = Shown::peek(&s.panes.sign_ins);
-    if !showing && view.route.open {
-        shut(s, Close::Place, Press::Refused, tx);
+    let lets_go = super::away::to_let_go(s, wanted) || !showing;
+    if lets_go && Shown::peek(&s.panes.sign_ins).route.open {
+        let stays = Stays::beside(s, None);
+        shut(s, Close::Place, Press::Refused, None, stays, tx);
     }
     let epoch = link(s);
     let route = &Shown::peek(&s.panes.sign_ins).route;
@@ -477,6 +598,7 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     changed |= super::connect::poll(s, &needs);
     changed |= super::more_access::poll(s, tx);
     changed |= flow_key::poll(s, tx);
+    changed |= super::away::settle(s, tx);
     actions::poll(s, tx) || changed || secret_changed || recovery_changed
 }
 
@@ -563,9 +685,17 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
                 effects.extend(vault.inventory_notice(watch, &bytes));
                 changed = !effects.is_empty();
             }
+            InventoryOpened(watch) => {
+                effects.extend(vault.inventory_opened(watch));
+                changed = !effects.is_empty();
+            }
+            InventoryEnded(watch) => {
+                effects.extend(vault.inventory_ended(watch));
+                changed = false;
+            }
             Write(id, kind, reply) => match kind {
                 WriteKind::Start => effects.extend(vault.start_reply(id, reply.as_deref())),
-                WriteKind::Operator | WriteKind::Remove => {
+                WriteKind::Operator | WriteKind::Remove | WriteKind::Mark => {
                     effects.extend(vault.operator_reply(id, reply.as_deref()));
                 }
                 WriteKind::Complete => effects.extend(vault.complete_reply(id, reply.as_deref())),
@@ -600,6 +730,7 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
         changed |= flow_key::Face::of(&state.vault, &[]) != form;
         changed
     });
+    super::away::answered(s);
     cost::edit::follow_model_list(s);
     sync_panel(s, before, tx);
     flow_key::settle(s);
@@ -689,19 +820,38 @@ fn dispatch(s: &mut App, effect: Effect, _: &mut Tx) {
             let (stop, closed) = oneshot::channel();
             held.route.inventory = Some(stop);
             live.launch(async move {
-                let follow = stream(&consumer, epoch, watch.request(), |bytes| {
-                    report(Arrival::Inventory(watch, bytes));
-                });
-                tokio::select! { _ = closed => {}, _ = follow => {} }
+                let follow = async {
+                    if !watch.after().is_zero() {
+                        tokio::time::sleep(watch.after()).await;
+                    }
+                    let opened = || report(Arrival::InventoryOpened(watch));
+                    stream(&consumer, epoch, watch.request(), opened, |bytes| {
+                        report(Arrival::Inventory(watch, bytes));
+                    })
+                    .await
+                };
+                // The vault ends the stream when it starts again, on a
+                // connection that stays as it is.
+                tokio::select! {
+                    _ = closed => {},
+                    _ = follow => report(Arrival::InventoryEnded(watch)),
+                }
             });
         }
         Effect::WatchSession(watch) => {
             let (stop, closed) = oneshot::channel();
             held.route.session = Some(stop);
             live.launch(async move {
-                let follow = stream(&consumer, epoch, watch.request(), |bytes| {
-                    report(Arrival::Session(watch.clone(), Ok(bytes)));
-                });
+                let request = watch.request();
+                let follow = stream(
+                    &consumer,
+                    epoch,
+                    request,
+                    || {},
+                    |bytes| {
+                        report(Arrival::Session(watch.clone(), Ok(bytes)));
+                    },
+                );
                 tokio::select! {
                     _ = closed => {},
                     result = follow => match result {
@@ -900,23 +1050,22 @@ pub(super) async fn request(consumer: &SubcConsumer, epoch: u64, body: WriteBody
 }
 
 fn write_reply_options(kind: WriteKind) -> CallOptions {
-    // The vault waits while the person confirms the delete with Touch ID,
-    // Windows Hello or their password.
-    if kind == WriteKind::Remove {
-        wire::full_read_options()
+    // The vault waits while the person confirms these with Touch ID, Windows
+    // Hello or their password.
+    if matches!(kind, WriteKind::Remove | WriteKind::Mark) {
+        wire::confirmation_options()
     } else {
         wire::call_options()
     }
 }
 
 #[test]
-fn only_removal_waits_for_the_computers_check_on_the_sign_ins_route() {
+fn changes_the_vault_asks_about_wait_for_the_person_on_the_sign_ins_route() {
     use std::time::Duration;
 
-    assert_eq!(
-        write_reply_options(WriteKind::Remove).timeout,
-        Duration::from_secs(60),
-    );
+    for kind in [WriteKind::Remove, WriteKind::Mark] {
+        assert_eq!(write_reply_options(kind).timeout, Duration::from_secs(300));
+    }
     for kind in [
         WriteKind::Operator,
         WriteKind::Start,
@@ -972,6 +1121,7 @@ async fn stream(
     consumer: &SubcConsumer,
     epoch: u64,
     (target, identity, body): Request,
+    opened: impl FnOnce(),
     mut arrival: impl FnMut(Vec<u8>),
 ) -> Result<(), CallError> {
     same_epoch(consumer, epoch)?;
@@ -982,6 +1132,7 @@ async fn stream(
     let mut stream = consumer
         .subscribe_route(&route, body, SubscribeOptions::default())
         .await?;
+    opened();
     while let Some(bytes) = stream.events().recv().await {
         arrival(bytes);
     }

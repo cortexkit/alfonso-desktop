@@ -147,7 +147,8 @@ pub(super) fn page(s: &InWindow, pane: u64, fit: Fit, _names: &Names, page: &Pag
     let Some(rows) = rows::shown(s, s.id()) else {
         return el();
     };
-    let off = s.data.routing_page.draft().off().is_some() || presses::advanced_in_use(&s.data);
+    let off =
+        s.data.routing_page.draft().drawn_off().is_some() || presses::advanced_in_use(&s.data);
     let search = &views(s, s.id()).routing_page.models.search;
     let content = if rows.list.is_empty() && !search.trim().is_empty() {
         sub(words::no_model_matches(search.trim()), p)

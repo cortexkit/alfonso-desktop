@@ -505,7 +505,7 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
                     .focusable(true)
                     .cursor(Cursor::Pointer)
                     .tab_index(BODY_TAB),
-                crate::dialog::close,
+                crate::dialog::close_pressed,
             )
         }),
     );

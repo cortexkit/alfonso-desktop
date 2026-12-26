@@ -69,33 +69,3 @@ fn the_setting_is_read_from_the_schema_values() {
     assert_eq!(Mode::of(Some(&json!(true))), None);
     assert_eq!(Mode::of(None), None);
 }
-
-#[test]
-fn each_browser_state_has_its_words() {
-    assert_eq!(FOUND, "Google Chrome is ready on this computer.");
-    assert_eq!(
-        MISSING,
-        "Google Chrome isn\u{2019}t on this computer. Install it, then check again."
-    );
-    assert_eq!(
-        UNVERIFIED,
-        "Couldn\u{2019}t verify Google Chrome on this computer. Check the Chrome installation, then check again."
-    );
-    assert_eq!(
-        TURNS_ON,
-        "Turns on after Browser and Computer Use restarts."
-    );
-    assert_eq!(
-        TURNS_OFF,
-        "Turns off after Browser and Computer Use restarts. Until then, Fonsos can still use Chrome."
-    );
-    assert_eq!(
-        UNSUPPORTED,
-        "This version of Browser and Computer Use has no Fonso browser on this computer."
-    );
-    assert_eq!(
-        FAILED,
-        "Couldn\u{2019}t check for Google Chrome: Browser and Computer Use isn\u{2019}t running right now."
-    );
-    assert_eq!(CHECKING, "Checking\u{2026}");
-}

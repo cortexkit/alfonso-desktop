@@ -4,6 +4,8 @@
 
 use serde_json::Value;
 
+use crate::typed_number;
+
 /// Nanodollars in one cent.
 pub const NANOS_PER_CENT: u64 = 10_000_000;
 
@@ -47,10 +49,13 @@ pub fn typed(cents: u64) -> String {
 }
 
 /// Why typed text isn't an amount the page can save.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotAmount {
     /// Not a number of dollars.
     Unreadable,
+    /// It has a comma where the point belongs. Holds what was typed with the
+    /// point instead, which is an amount.
+    DecimalComma(String),
     /// More than a limit can be.
     TooLarge,
 }
@@ -64,6 +69,15 @@ pub enum NotAmount {
 /// never guessed at: "12,50" is not $1,250, and "," or "$" alone is not an
 /// empty field. Digits past the cent are dropped, so "4.109" is $4.10.
 pub fn parse(text: &str) -> Result<Option<u64>, NotAmount> {
+    read(text).map_err(|why| match typed_number::pointed(text) {
+        Some(pointed) if why == NotAmount::Unreadable && read(&pointed).is_ok() => {
+            NotAmount::DecimalComma(pointed)
+        }
+        _ => why,
+    })
+}
+
+fn read(text: &str) -> Result<Option<u64>, NotAmount> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -94,30 +108,14 @@ pub fn parse(text: &str) -> Result<Option<u64>, NotAmount> {
 }
 
 /// Keep plain digits, including an empty string before a decimal point.
-/// For grouped amounts, require one to three digits first and then groups
-/// of three, all separated by commas or all by spaces.
+/// Grouped amounts have groups of three, all separated by commas or all by
+/// spaces.
 fn whole_digits(whole: &str) -> Option<String> {
-    let digits = |group: &str| group.chars().all(|c| c.is_ascii_digit());
-    if digits(whole) {
-        return Some(whole.to_owned());
+    match whole.chars().find(|c| !c.is_ascii_digit()) {
+        None => Some(whole.to_owned()),
+        Some(separator @ (',' | ' ')) => typed_number::joined(whole, separator),
+        Some(_) => None,
     }
-    let separator = whole.chars().find(|c| !c.is_ascii_digit())?;
-    if !matches!(separator, ',' | ' ') {
-        return None;
-    }
-    let mut groups = whole.split(separator);
-    let first = groups.next()?;
-    if first.is_empty() || first.len() > 3 || !digits(first) {
-        return None;
-    }
-    let mut out = first.to_owned();
-    for group in groups {
-        if group.len() != 3 || !digits(group) {
-            return None;
-        }
-        out.push_str(group);
-    }
-    Some(out)
 }
 
 /// An amount in cents as the Spending Tracker's settings take it: dollars

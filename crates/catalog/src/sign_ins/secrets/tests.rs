@@ -19,8 +19,9 @@ fn secrets_groups_and_search_only_inventory_metadata() {
         groups(&rows, "desktop-agent").is_empty(),
         "the holder name is not a search field"
     );
-    assert_eq!(who(&rows[0], 0), "A Fonso may use it");
-    assert_eq!(who(&rows[1], 0), NO_ACCESS);
+    assert_eq!(who(&rows[0], 0, false), "A Fonso may use it");
+    assert_eq!(who(&rows[1], 0, false), NO_ACCESS);
+    assert_eq!(who(&rows[1], 0, true), NO_ACCESS_HERE);
 }
 
 #[test]
@@ -287,13 +288,13 @@ fn secrets_grants_describe_the_holder_and_not_an_expired_permission() {
     let body = br#"{"secrets":[{"name":"daily","kind":"agent_api_key","state":"active","incarnation":"0123456789abcdef0123456789abcdef","grants":[{"grant_id":"worker","scope":{"kind":"worker"},"coverage":"scope","duration":"hour","agent_id":"alfonso","expires_at_ms":2400000}],"flow_grants":[{"flow":{"flow_id":"daily-maps","version":3,"install_id":"i"},"methods":["GET"]}]}]}"#;
     let rows = secrets::decode_list(body).unwrap().secrets;
     let row = &rows[0];
-    assert_eq!(who(row, 0), "A worker may use it");
+    assert_eq!(who(row, 0, false), "A worker may use it");
     assert_eq!(holder(&row.grants[0], Some("Fonso")), "A worker of Fonso");
     assert_eq!(
         timing(&row.grants[0], 0),
         "For an hour · Ends in 40 min · Not used yet"
     );
-    assert_eq!(who(row, 2_400_000), "The flow daily-maps may use it");
+    assert_eq!(who(row, 2_400_000, false), "The flow daily-maps may use it");
     assert_eq!(flow_timing(&row.flow_grants[0], 0), "Version 3 · GET only");
     assert_eq!(groups(&rows, "DAILY-MAPS")[0].1[0].name, "daily");
 }
@@ -664,7 +665,7 @@ fn a_keys_places_show_and_are_found_with_their_ports() {
 #[test]
 fn a_key_that_is_not_everywhere_or_not_allowed_says_so() {
     let cases: serde_json::Value =
-        serde_json::from_str(fixture!("secret-rule-port-vault-v1-pretag/list.json")).unwrap();
+        serde_json::from_str(fixture!("secret-rule-port-vault-v1/list.json")).unwrap();
     let entry = |case: usize| {
         let reply = serde_json::to_vec(&cases[case]["reply"]).unwrap();
         secrets::decode_list(&reply).unwrap().secrets.remove(0)
@@ -707,7 +708,7 @@ fn a_key_that_is_not_everywhere_or_not_allowed_says_so() {
     );
     assert!(line.warns);
     assert_eq!(
-        State::default().summary(&refused, 0),
+        State::default().summary(&refused, 0, false),
         None,
         "its row doesn't also say that it can't be read"
     );

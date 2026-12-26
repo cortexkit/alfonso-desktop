@@ -1,25 +1,44 @@
-//! The open call and its place in the transcript. A new tab doesn't start a
-//! read; opening or stepping to a call gives the read driver a new target.
+//! The open call and its place in the chat. A new tab doesn't start a read;
+//! opening or stepping to a call gives the read driver a new target.
+//!
+//! The chat is read as one list, told as messages
+//! ([`crate::source::Data::messages`]), and the dialog holds on to its call by
+//! the name of the call's entry, which stays when the reply is stored. In each
+//! poll it finds its call there again ([`follow`]) and says which part of the
+//! chat it reads ([`say_what_is_read`]).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
+use alfonso_chat::list::{
+    follow::{Found, Target as Goal},
+    messages::Messages,
+    shared::Kind,
+    shown::Edge,
+    words,
+};
+use alfonso_core::wire::{
+    quick_chat::{QuickChatKey, listed_session},
+    transcript::NotReadable,
+};
 use alfonso_core::{
     history::Shown,
     panes::{
-        call_dialog::{self as rules, CallId, Command, Position, Tab, page},
+        call_dialog::{self as rules, CallId, CallRef, Command, Position, Tab, page},
         call_view::{
             self, Body,
             page::{PagePart, PageParts},
         },
         shells,
+        words::LinkOrigin,
     },
     wire::{
         context::CallMark,
         shells::Target,
         tool_display::{Call as Pinned, Slot, page_reads},
-        transcript::{Key as ChatKey, LiveCall, Message, Part, Phase, Transcript},
+        transcript::{Key as ChatKey, Message, Part},
     },
 };
 use rune::{Key, KeyEvent, Live, Mods, Tx};
@@ -29,14 +48,23 @@ use crate::chat::signs::picture;
 use crate::state::Which;
 use crate::{
     chat::{
-        call_row,
         items::{Call as Row, Trailing},
         live,
         subject::Subject,
         tools,
     },
-    source::call_dialog::{Pending, Reads},
-    state::App,
+    source::{
+        Data,
+        call_dialog::{Over, Pending, Reads},
+        chat_list::FindId,
+        chat_messages::Around,
+        quick_sessions::area::{self, visit::At},
+        reach::quick_chat_link,
+    },
+    state::{
+        App,
+        chat_screens::{ChatScreens, Spot, SpotPlace},
+    },
 };
 
 mod draw;
@@ -70,15 +98,20 @@ impl Mark {
     }
 }
 
+/// What the reader says of a call that isn't in its chat, opened from a row or
+/// through history. A command's from the Shells pane has words of its own
+/// ([`shells::CALL_GONE`]).
+const CALL_GONE: &str = "This call isn\u{2019}t in its chat any more.";
+
+/// The line under the tabs when the call's step was written again without it.
+const TRIED_AGAIN: &str = "This step was tried again. This is the call as it was before.";
+
 /// What Magic Context did to the stored call `part` of message `message` in
 /// chat `chat`, read the same way as the chat's row for the call reads it.
 /// `None` while Magic Context's states for the chat are not known.
 fn context_mark(s: &App, chat: &ChatKey, message: &str, part: &Part) -> Option<Mark> {
-    let Part::Tool { part_key, .. } = part else {
-        return None;
-    };
     s.data
-        .call_mark(chat, message, part_key.as_deref())
+        .call_mark(chat, message, part.call_name()?)
         .map(Mark::of)
 }
 
@@ -168,15 +201,46 @@ impl Heading {
 }
 
 pub struct Opened {
+    /// The visit to a quick session whose chat it was opened from: the page
+    /// closes with it, as every dialog its panes open.
+    at: Option<At>,
+    /// The folder a quick session runs in, as its row names it.
+    folder: Option<String>,
+    /// What a quick session's call was last read over.
+    pub(crate) over: Over,
+    /// The chat the call is in. A quick session's has its computer in its name.
     pub(crate) chat: Option<ChatKey>,
+    /// What the call is opened with. Its entry's name once it was found.
+    pub(crate) call: CallRef,
+    /// The part of the chat that is read: what lies around an entry, or the
+    /// chat's end.
+    around: Around,
+    /// Set while the call isn't in that part of the chat.
+    seeking: Option<Seeking>,
+    /// Where the call is stored, as the chat last had it.
     pub(crate) id: CallId,
+    /// Whether it ran when the chat last had it.
+    pub(crate) runs: bool,
+    /// It ran while it was open, and its result isn't read yet. The chat never
+    /// has the result, so until then the dialog shows the call as it ran, and
+    /// nothing goes from it in between.
+    pub(crate) ran: bool,
+    /// Where it stood among the others when the chat last had it.
+    place: Position,
+    /// The step was tried again, and the call isn't part of it any more.
+    pub(crate) tried_again: bool,
+    /// The version of the messages the four above were taken from.
+    told: Option<u64>,
     pub(crate) reads: Reads,
     pub(crate) pending_step: Option<Step>,
-    pub(crate) ahead: Vec<(CallId, Option<Reads>)>,
+    /// The nearest calls, each by its entry.
+    pub(crate) ahead: Vec<(String, Option<Reads>)>,
     pub(crate) visit: Option<crate::source::call_dialog::Visit>,
     pub(super) return_focus: Option<String>,
     pub(crate) part: Part,
     heading: Heading,
+    /// The heading is the call's own, and not only its tool's.
+    headed: bool,
     files: files::Files,
     author: String,
     pub(crate) agent: Option<String>,
@@ -187,10 +251,6 @@ pub struct Opened {
     /// chat counts as shown under this subject, so the chat goes on being
     /// read even where no pane shows it ([`App::shown_chats`]).
     pub(crate) subject: Option<Subject>,
-    /// Set while a call opened from the Shells pane is not yet found in its
-    /// chat ([`open_shell`]).
-    pub(crate) by_call_key: Option<ByCallKey>,
-    live_id: Option<String>,
     tab: Option<Tab>,
     all_input: bool,
     all_output: bool,
@@ -223,22 +283,81 @@ pub struct Opened {
     scene_width: Option<f32>,
     scene_step: Option<(usize, usize)>,
     /// What the head's title was last worked out from, while the call shown
-    /// is a resumed web search ([`crate::source::call_dialog::search_titles`]).
+    /// is a resumed web search ([`crate::source::call_dialog::dialog_heads`]).
     /// Only the poll reads it.
     pub(crate) titled: Option<crate::source::call_dialog::SearchStamp>,
 }
 
 pub(crate) struct Step {
+    pub(crate) entry: String,
     pub(crate) id: CallId,
     pub(crate) part: Part,
+    pub(crate) runs: bool,
     heading: Heading,
     pub(crate) reads: Reads,
     pub(crate) refresh: bool,
 }
 
+/// How far the search is for a call that isn't in the part of the chat that the
+/// dialog reads.
+struct Seeking {
+    /// When the call's command started, in milliseconds. The chat is read back
+    /// until it has a message from before then.
+    since_ms: Option<u64>,
+    /// How many of the [`goals`] were gone to without finding it.
+    tried: usize,
+    step: SeekStep,
+}
+
+enum SeekStep {
+    /// Look in what is read.
+    Look,
+    /// The chat goes to one of the [`goals`], under this number.
+    Going(FindId),
+    /// The chat couldn't go there when its list had this revision.
+    Failed(u64),
+    /// Read on above. With the first entry that was read when it last looked.
+    Back(Option<String>),
+    /// The call isn't in the chat.
+    Gone,
+}
+
+impl Seeking {
+    fn new(since_ms: Option<u64>) -> Self {
+        Self {
+            since_ms,
+            tried: 0,
+            step: SeekStep::Look,
+        }
+    }
+}
+
+/// The open call as the chat has it now.
+pub(crate) struct Held<'a> {
+    /// The name of its entry.
+    pub(crate) entry: &'a str,
+    pub(crate) id: CallId,
+    pub(crate) message: &'a Message,
+    pub(crate) part: &'a Part,
+    pub(crate) runs: bool,
+}
+
+impl<'a> Held<'a> {
+    pub(crate) fn of(messages: &'a Messages, entry: &str) -> Option<Self> {
+        let call = messages.call(entry)?;
+        Some(Self {
+            entry: call.entry,
+            id: CallId::of(messages, &call),
+            message: call.message,
+            part: call.part,
+            runs: call.runs,
+        })
+    }
+}
+
 impl Opened {
     /// None until the person picks a tab. The poll can rule out Raw and
-    /// Tool without evaluating the page again just to decide what to watch.
+    /// Tool without evaluating the page again just to see whether it is shown.
     pub(crate) fn chosen_tab(&self) -> Option<Tab> {
         self.tab
     }
@@ -253,6 +372,8 @@ impl Opened {
         self.pending_step = None;
         self.ahead.clear();
         self.visit = None;
+        self.headed = false;
+        self.told = None;
         self.heading.title.clear();
         self.heading.subtitle.clear();
         self.heading.trailing = None;
@@ -271,11 +392,6 @@ impl Opened {
         self.description_height = None;
     }
 
-    pub(crate) fn restore_read_content(&mut self, part: &Part) {
-        self.part = part.clone();
-        self.heading = Heading::of(part);
-    }
-
     /// The title the head shows when the call's View has no head of its
     /// own.
     pub(crate) fn heading_title(&self) -> &str {
@@ -288,27 +404,70 @@ impl Opened {
         self.heading.title = title;
     }
 
-    fn read_notice(&self, s: &App) -> Option<&'static str> {
-        use alfonso_core::wire::transcript::NotReadable;
-        if self
-            .chat
-            .as_ref()
-            .is_some_and(|key| s.data.chat_refused(key))
-        {
-            Some(NotReadable::WORDS)
-        } else if self.by_call_key.as_ref().is_some_and(|by| by.gone) {
-            Some(shells::CALL_GONE)
-        } else if matches!(self.part(s), Part::Unreadable) {
-            Some("Reading the chat…")
-        } else {
-            None
+    /// The name of the call's entry, once it was found.
+    pub(crate) fn entry(&self) -> Option<&str> {
+        match &self.call {
+            CallRef::Entry(entry) if self.holds_read_content() => Some(entry),
+            _ => None,
         }
+    }
+
+    /// What stands in place of the call while there is nothing of it to show.
+    fn read_notice(&self, s: &App) -> Option<Cow<'static, str>> {
+        if let Some(chat) = &self.chat {
+            if closed_to_apps(&s.data, chat) || s.data.chat_refused(chat) {
+                return Some(NotReadable::WORDS.into());
+            }
+            if self.holds_read_content() {
+                return None;
+            }
+            let refused = s
+                .data
+                .chat_list(chat)
+                .is_some_and(|it| it.refused().is_some());
+            if let Some(words) = refused.then(|| s.data.chat_list_words(chat)).flatten() {
+                return Some(words.into());
+            }
+        }
+        if self.holds_read_content() {
+            return None;
+        }
+        Some(match &self.seeking {
+            Some(Seeking {
+                since_ms,
+                step: SeekStep::Gone,
+                ..
+            }) => match since_ms {
+                Some(_) => shells::CALL_GONE.into(),
+                None => CALL_GONE.into(),
+            },
+            _ => "Reading the chat…".into(),
+        })
+    }
+
+    /// The line under the tabs about what became of the call.
+    fn note(&self) -> Option<&'static str> {
+        self.tried_again.then_some(TRIED_AGAIN)
     }
 
     fn new(chat: Option<ChatKey>, id: CallId, part: Part, heading: Heading) -> Self {
         Self {
+            at: None,
+            folder: None,
+            over: Over::default(),
             chat,
+            call: CallRef::Key {
+                key: String::new(),
+                message: None,
+            },
+            around: None,
+            seeking: None,
             id,
+            runs: false,
+            ran: false,
+            place: Position::default(),
+            tried_again: false,
+            told: None,
             reads: Reads::default(),
             pending_step: None,
             ahead: Vec::new(),
@@ -316,12 +475,11 @@ impl Opened {
             return_focus: None,
             part,
             heading,
+            headed: true,
             files: files::Files::new(),
             author: String::new(),
             agent: None,
             subject: None,
-            by_call_key: None,
-            live_id: None,
             tab: None,
             all_input: false,
             all_output: false,
@@ -365,112 +523,150 @@ impl Opened {
         Some((self.subject.clone()?, self.chat.clone()?))
     }
 
+    /// The quick session's visit that opened it, if one did.
+    pub(super) fn at(&self) -> Option<At> {
+        self.at
+    }
+
+    /// The quick session whose call it is, if it is one's.
+    fn quick(&self) -> Option<&QuickChatKey> {
+        self.subject.as_ref()?.quick_chat()
+    }
+
+    /// Whose words the page's are, for the links and the files in it.
+    fn origin(&self) -> LinkOrigin {
+        let agent = self.agent.as_deref().or(self.worker_agent());
+        LinkOrigin {
+            chat: self.chat.clone(),
+            agent: agent.map(str::to_owned),
+            computer: None,
+        }
+    }
+
+    /// Takes what a quick session's call has of the visit it is opened in: the
+    /// page closes with the visit, and says whose call it is by the session's
+    /// own title.
+    fn take_visit(&mut self, s: &App, which: impl Which) {
+        if self.quick().is_none() {
+            return;
+        }
+        let Some(visit) = area::visit(s, which) else {
+            return;
+        };
+        self.at = Some(visit.at());
+        self.folder = visit.known.as_ref().map(|known| known.folder.clone());
+        if let Some(title) = s.data.quick_sessions.title(&visit.shown.row) {
+            self.author = title;
+        }
+    }
+
+    /// How history shows the call again. A quick session's is in no page's
+    /// history.
     pub(super) fn reading(&self) -> Option<Shown> {
+        if self.at.is_some() {
+            return None;
+        }
         Some(Shown::Call {
             chat: self.chat.clone()?,
-            id: self.id.clone(),
+            call: self.call.clone(),
         })
     }
 
-    fn transcript<'a>(&self, s: &'a App) -> Option<&'a Transcript> {
-        s.data.transcript(self.chat.as_ref()?)
+    /// The part of the chat it reads. Whoever draws from it is drawn again when
+    /// that changes.
+    fn messages<'a>(&self, s: &'a App) -> Option<&'a Messages> {
+        s.data.messages(self.chat.as_ref()?, self.around.as_deref())
     }
 
-    pub(crate) fn stored<'a>(
-        &self,
-        transcript: &'a Transcript,
-    ) -> Option<(
-        CallId,
-        &'a alfonso_core::wire::transcript::Message,
-        &'a Part,
-    )> {
-        if let Some(by) = &self.by_call_key {
-            let (message, index, part) = shells::find_call(&transcript.messages, &by.key)?;
-            return Some((
-                CallId {
-                    message: message.message_id.clone(),
-                    part: index,
-                },
-                message,
-                part,
-            ));
+    /// [`Self::messages`] for the poll. It marks nothing.
+    pub(crate) fn told<'a>(&self, data: &'a Data) -> Option<&'a Messages> {
+        data.peek_messages(self.chat.as_ref()?, self.around.as_deref())
+    }
+
+    pub(crate) fn around(&self) -> Option<&str> {
+        self.around.as_deref()
+    }
+
+    /// The call as `messages` has it now.
+    pub(crate) fn held<'a>(&self, messages: &'a Messages) -> Option<Held<'a>> {
+        Held::of(messages, self.entry()?)
+    }
+
+    /// The call as the chat has it now, while the window doesn't step to
+    /// another one.
+    fn current<'a>(&self, s: &'a App) -> Option<Held<'a>> {
+        if self.pending_step.is_some() {
+            return None;
         }
-        if let Some(live_id) = &self.live_id {
-            // Opened from the stream: the row named the call by its id and
-            // the name its reply streamed under, which Pi stores under
-            // another id once the reply is saved.
-            let key = match &self.part {
-                Part::Tool { call_key, .. } => call_key.as_deref(),
-                _ => None,
-            };
-            let reply = transcript.streamed_as(&self.id.message);
-            let (message, index, part) = stored_call(transcript, reply, live_id, key)?;
-            return Some((
-                CallId {
-                    message: message.message_id.clone(),
-                    part: index,
-                },
-                message,
-                part,
-            ));
-        }
-        let (message, part) = self.id.find(&transcript.messages)?;
-        Some((self.id.clone(), message, part))
+        self.held(self.messages(s)?)
     }
 
     fn part<'a>(&'a self, s: &'a App) -> &'a Part {
-        if self.pending_step.is_some() {
-            return &self.part;
-        }
-        self.transcript(s)
-            .and_then(|t| self.stored(t))
-            .map_or(&self.part, |(_, _, part)| part)
+        self.current(s).map_or(&self.part, |held| held.part)
+    }
+
+    /// Whether it is shown as a call that runs: until its result is read, also
+    /// when it has ended.
+    fn shows_running(&self, s: &App) -> bool {
+        let Some(held) = self.current(s) else {
+            return self.runs;
+        };
+        // The poll didn't look at this yet, and will ask for the result then.
+        let is_new = self.messages(s).map(Messages::version) != self.told;
+        held.runs || self.ran && (is_new || self.reads.reads_the_result())
     }
 
     /// A shortened chat can omit both the pictures and earlier parts. Find
     /// the same call as `raw` rather than taking the old position in the reply.
     fn view_part<'a>(&'a self, s: &'a App) -> &'a Part {
-        if let Some(exact) = self.reads.exact_message()
-            && exact.message.message_id == self.message_id(s)
-        {
-            let part = if let Some(live_id) = &self.live_id {
-                call_row::stored_part(&exact.message, live_id).map(|(_, part)| part)
-            } else {
-                self.id.in_whole(self.part(s), &exact.message)
-            };
-            if let Some(part) = part {
-                return part;
-            }
-        }
-        self.part(s)
+        let part = self.part(s);
+        let whole = self.reads.exact_message();
+        whole
+            .and_then(|exact| self.stored_at(s).in_whole(part, &exact.message))
+            .unwrap_or(part)
     }
 
-    /// The id of the message that stores the call, once the chat holds it:
-    /// the id reads and links name. Until then, the id of the reply the
-    /// call was opened from.
-    fn message_id<'a>(&'a self, s: &'a App) -> &'a str {
-        self.transcript(s)
-            .and_then(|transcript| self.stored(transcript))
-            .map_or(self.id.message.as_str(), |(_, message, _)| {
-                message.message_id.as_str()
-            })
+    /// Where the call is stored. While its reply isn't, under the name the
+    /// reply has until then.
+    fn stored_at(&self, s: &App) -> CallId {
+        self.current(s)
+            .map_or_else(|| self.id.clone(), |held| held.id)
     }
 
     fn position(&self, s: &App) -> Position {
-        let position = self.transcript(s).and_then(|transcript| {
-            if let Some(step) = &self.pending_step {
-                return rules::position(&transcript.messages, &step.id);
-            }
-            let (id, _, _) = self.stored(transcript)?;
-            rules::position(&transcript.messages, &id)
-        });
-        let (number, total) = self.scene_step.unwrap_or((1, 1));
-        position.unwrap_or(Position {
-            number,
-            total,
-            before: None,
-            after: None,
-        })
+        let messages = self.messages(s);
+        let stepped = self.pending_step.as_ref().map(|step| step.entry.as_str());
+        let position = messages
+            .zip(stepped.or(self.entry()))
+            .and_then(|(messages, entry)| Position::of(messages, entry));
+        if let Some(position) = position {
+            return position;
+        }
+        if let Some((number, total)) = self.scene_step {
+            return Position {
+                number,
+                total,
+                ..Position::default()
+            };
+        }
+        if self.place.number == 0 {
+            return Position {
+                number: 1,
+                total: 1,
+                ..Position::default()
+            };
+        }
+        // The call isn't there any more. Its neighbours can be.
+        let still = |entry: &Option<String>| {
+            let there = |entry: &&String| messages.is_some_and(|it| it.call(entry).is_some());
+            entry.as_ref().filter(there).cloned()
+        };
+        Position {
+            before: still(&self.place.before),
+            after: still(&self.place.after),
+            reads_on: false,
+            ..self.place
+        }
     }
 
     /// What Magic Context did to the call. It is read afresh on every draw
@@ -479,13 +675,11 @@ impl Opened {
     /// after a step, reaches the head. Until they are known, it is what the
     /// call was opened with.
     fn mark(&self, s: &App) -> Mark {
+        let held = self.messages(s).and_then(|messages| self.held(messages));
         self.chat
             .as_ref()
-            .zip(self.transcript(s))
-            .and_then(|(chat, transcript)| {
-                let (_, message, part) = self.stored(transcript)?;
-                context_mark(s, chat, &message.message_id, part)
-            })
+            .zip(held)
+            .and_then(|(chat, held)| context_mark(s, chat, &held.message.message_id, held.part))
             .unwrap_or(self.heading.mark)
     }
 
@@ -514,7 +708,9 @@ impl Opened {
         }
         let opening = self.reads.named.as_ref()?.opening();
         let chat = self.chat.as_ref()?;
-        let (_, message, part) = self.stored(self.transcript(s)?)?;
+        let Held { message, part, .. } = self.current(s)?;
+        // The names a page reads by are those the call is stored under.
+        message.ordinal?;
         let identity = self.reads.display.page_read_identity(chat, message, part)?;
         (identity == *opening.identity()).then_some((message, opening))
     }
@@ -612,9 +808,11 @@ impl Opened {
                 raw,
                 record: held.and_then(|(chat, call)| display.record(chat, call)),
                 detail: held.and_then(|(chat, call)| display.kept_detail(chat, call)),
+                runs: self.shows_running(s),
+                counted: self.counts_since(s).is_some(),
                 now: now(s),
                 zone: s.zone(),
-                reading_whole: self.reads.reading_whole(),
+                reading_whole: self.reads.reading_whole() && !self.ran,
                 page_reading: self.page_reading(s),
                 name_of: &name_of,
             },
@@ -648,8 +846,8 @@ impl Opened {
                         return None;
                     };
                     Some(Target::Call {
-                        session: self.chat.as_ref()?.1.clone(),
-                        message: self.message_id(s).to_owned(),
+                        session: listed_session(self.chat.as_ref()?).to_owned(),
+                        message: self.stored_at(s).message,
                         call_id: call_id.as_deref()?.into(),
                     })
                 }
@@ -680,9 +878,11 @@ impl Opened {
                 else {
                     return None;
                 };
-                shell
-                    .row
-                    .matches(&self.chat.as_ref()?.1, self.message_id(s), call_id)
+                shell.row.matches(
+                    listed_session(self.chat.as_ref()?),
+                    &self.stored_at(s).message,
+                    call_id,
+                )
             }
         };
         matches.then_some(shell)
@@ -695,16 +895,44 @@ impl Opened {
         call_view::aft::is_bash(self.tool_name(s)) && self.reads.shell_row().is_some()
     }
 
-    fn raw(&self, s: &App) -> rules::Raw {
-        let current = if self.pending_step.is_none() {
-            self.transcript(s).and_then(|chat| self.stored(chat))
-        } else {
-            None
+    /// When began what the page shows as running, in Unix milliseconds, for the
+    /// time that counts in its head: the call itself, or once that has ended the
+    /// command it left running.
+    fn counts_since(&self, s: &App) -> Option<i64> {
+        let Part::Tool { started_at_ms, .. } = self.part(s) else {
+            return None;
         };
-        let (id, part) = current
-            .as_ref()
-            .map_or((&self.id, &self.part), |(id, _, part)| (id, *part));
-        rules::raw(id, part, self.reads.exact.as_ref()).expect("opened part is a tool call")
+        let shell = self.reads.live_shell();
+        let command = shell.filter(|shell| shell.row.running());
+        let command = command.map(|shell| shell.row.started_at_ms);
+        let began = match self.shows_running(s) {
+            true => started_at_ms.or(command),
+            // Without a row of its own, all that is known of the command is when
+            // the call began.
+            false if call_view::aft::is_bash(self.tool_name(s)) => {
+                command.or(started_at_ms.filter(|_| shell.is_none()))
+            }
+            false => None,
+        };
+        i64::try_from(began?).ok().filter(|began| *began > 0)
+    }
+
+    /// What the command is called that the call waits for, looks at, writes to
+    /// or stops, where the part of the chat that is read says so.
+    fn command_name<'a>(&self, s: &'a App) -> Option<&'a str> {
+        let Part::Tool {
+            tool, arguments, ..
+        } = self.part(s)
+        else {
+            return None;
+        };
+        self.messages(s)?.command_of(tool, arguments.as_deref()?)
+    }
+
+    fn raw(&self, s: &App) -> rules::Raw {
+        let id = self.stored_at(s);
+        rules::raw(&id, self.part(s), self.reads.exact.as_ref())
+            .expect("opened part is a tool call")
     }
 
     fn tool_name<'a>(&'a self, s: &'a App) -> &'a str {
@@ -799,8 +1027,8 @@ fn report_words_height(s: &mut App, part: usize, height: f32, tx: &mut Tx) {
     }
 }
 
-fn report_description_height(s: &mut App, id: &CallId, height: f32, tx: &mut Tx) {
-    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Call(opened)) if opened.id == *id && opened.description_height != Some(height))
+fn report_description_height(s: &mut App, call: &CallRef, height: f32, tx: &mut Tx) {
+    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Call(opened)) if opened.call == *call && opened.description_height != Some(height))
         && let Some(opened) = active_mut(s, tx.window_key())
     {
         opened.description_height = Some(height);
@@ -809,10 +1037,19 @@ fn report_description_height(s: &mut App, id: &CallId, height: f32, tx: &mut Tx)
     }
 }
 
+/// Whether the chat's owner lets no app read it. What was read of it goes.
+pub(crate) fn closed_to_apps(data: &Data, chat: &ChatKey) -> bool {
+    let list = data.chat_list(chat);
+    list.and_then(|it| it.refused())
+        .is_some_and(words::is_forbidden)
+}
+
 pub(crate) fn forget_refused_contents(s: &mut App, which: impl Which) -> bool {
     let refused = |dialog: &Dialog| {
         matches!(dialog, Dialog::Call(opened) if opened.holds_read_content()
-            && opened.chat.as_ref().is_some_and(|key| s.data.transcripts.is_not_readable(key)))
+        && opened.chat.as_ref().is_some_and(|key| {
+            closed_to_apps(&s.data, key) || s.data.chat_refused(key)
+        }))
     };
     let covered = s
         .windows
@@ -840,258 +1077,151 @@ fn now(s: &App) -> u64 {
     s.model.now.max(0) as u64
 }
 
-/// A display-stream call has not supplied its whole input or a stored result.
-fn streamed(call: &LiveCall) -> Part {
-    Part::Tool {
-        tool: call.tool.clone(),
-        arguments: call.input.clone(),
-        content: None,
-        media: Vec::new(),
-        arguments_truncated: call.input.is_some(),
-        output_bytes: call.output_bytes,
-        status: Some(
-            match call.phase {
-                Phase::Running => "running",
-                Phase::Answered => "completed",
-                Phase::Unanswered => "unanswered",
-            }
-            .into(),
-        ),
-        is_error: Some(call.is_error),
-        started_at_ms: call.started_at_ms,
-        finished_at_ms: call.finished_at_ms,
-        unanswered: call.unanswered.as_deref().map(Into::into),
-        call_key: call.call_key.clone(),
-        call_id: Some(call.call_id.clone().into()),
-        schema_pin: None,
-        input: None,
-        input_truncated_fields: Vec::new(),
-        part_key: None,
-        provider_executed: false,
-    }
-}
-
-fn row_call(transcript: &Transcript, row: &str) -> Option<(CallId, Part, Option<String>)> {
-    if let Some((reply, call_id)) = call_row::parse(row) {
-        return named_call(transcript, reply, call_id);
-    }
-    let (mid, place) = row.rsplit_once(':')?;
-    let Some(order) = place.strip_prefix('o') else {
-        let id = CallId {
-            message: mid.into(),
-            part: place.parse().ok()?,
-        };
-        let (_, part) = id.find(&transcript.messages)?;
-        return Some((id, part.clone(), None));
-    };
-    // The row keeps its order through handover. The dialog's exact read
-    // needs the actual stored index, not the order of the block. The row
-    // names the reply as it first streamed, which Pi stores under another
-    // id; reads use the stored id.
-    let order = order.parse().ok()?;
-    if let Some(message) = transcript
-        .messages
-        .iter()
-        .find(|m| transcript.streamed_as(&m.message_id) == mid)
-        && message.placement() == alfonso_core::wire::transcript::Placement::Ordered
-        && let Some((index, part)) = message.part_at(order)
-    {
-        if !matches!(part, Part::Tool { .. }) {
-            return None;
-        }
-        return Some((
-            CallId {
-                message: message.message_id.clone(),
-                part: index,
-            },
-            part.clone(),
-            None,
-        ));
-    }
-    let reply = transcript
-        .live
-        .iter()
-        .chain(&transcript.finished)
-        .find(|reply| transcript.streamed_as(&reply.message_id) == mid)?;
-    let call = reply.block(order)?.call.as_ref()?;
-    Some((
-        CallId {
-            message: reply.message_id.clone(),
-            part: usize::MAX,
-        },
-        streamed(call),
-        Some(call.call_id.clone()),
-    ))
-}
-
-/// The call a call's row names ([`call_row`]): its stored part once the
-/// chat holds one, by the stored message's own id and the part's index;
-/// until then, the call as the display stream shows it.
-fn named_call(
-    transcript: &Transcript,
-    reply: &str,
-    call_id: &str,
-) -> Option<(CallId, Part, Option<String>)> {
-    let live = live_call(transcript, reply, call_id);
-    let key = live.and_then(|(_, call)| call.call_key.as_deref());
-    if let Some((message, index, part)) = stored_call(transcript, reply, call_id, key) {
-        let id = CallId {
-            message: message.message_id.clone(),
-            part: index,
-        };
-        return Some((id, part.clone(), None));
-    }
-    let (reply, call) = live?;
-    Some((
-        CallId {
-            message: reply.message_id.clone(),
-            part: usize::MAX,
-        },
-        streamed(call),
-        Some(call.call_id.clone()),
-    ))
-}
-
-/// The stored part of the call `call_id` in the reply first streamed as
-/// `reply`, the message that holds it, and the part's index: the one
-/// message the chat holds under that name, and its one part with the
-/// call's id ([`call_row::stored_part`]). A part whose key isn't
-/// `call_key`, when both have one, is another call whatever its id.
-fn stored_call<'t>(
-    transcript: &'t Transcript,
-    reply: &str,
-    call_id: &str,
-    call_key: Option<&str>,
-) -> Option<(&'t alfonso_core::wire::transcript::Message, usize, &'t Part)> {
-    let mut named = transcript
-        .messages
-        .iter()
-        .filter(|message| transcript.streamed_as(&message.message_id) == reply);
-    let message = named.next()?;
-    if named.next().is_some() {
-        return None;
-    }
-    let (index, part) = call_row::stored_part(message, call_id)?;
-    if let Part::Tool {
-        call_key: Some(stored),
-        ..
-    } = part
-        && let Some(shown) = call_key
-        && !stored.is_empty()
-        && !shown.is_empty()
-        && stored != shown
-    {
-        return None;
-    }
-    Some((message, index, part))
-}
-
-/// The call `call_id` as the display stream shows it in the reply first
-/// streamed as `reply`, and that reply; `None` while the stream shows no
-/// progress of it, or shows it in two blocks.
-fn live_call<'t>(
-    transcript: &'t Transcript,
-    reply: &str,
-    call_id: &str,
-) -> Option<(&'t alfonso_core::wire::transcript::Live, &'t LiveCall)> {
-    let mut shown = transcript
-        .live
-        .iter()
-        .chain(&transcript.finished)
-        .filter(|live| transcript.streamed_as(&live.message_id) == reply)
-        .flat_map(|live| {
-            live.blocks
-                .iter()
-                .filter(|block| call_row::of_block(block) == Some(call_id))
-                .map(move |block| (live, block))
-        });
-    let (live, block) = shown.next()?;
-    if shown.next().is_some() {
-        return None;
-    }
-    Some((live, block.call.as_ref()?))
-}
-
-/// A call row already has its own title, author and keyboard target. Its row
-/// key names either a stored part or a call still on the display stream.
-pub(crate) fn open_row(s: &mut App, chat: &str, name: &str, row: &Row, tx: &mut Tx) {
-    let (subject, session) = match s.data.chat_of(chat) {
-        Some(key) => (Some(Subject::Alfonso(chat.to_owned())), Some(key)),
-        None => s
-            .shown_chats(tx.window_key())
-            .into_iter()
-            .find(|(subject, _)| subject.key() == chat)
-            .map_or((None, None), |(subject, key)| (Some(subject), Some(key))),
-    };
-    let data = session
+/// A chat's row already has its own title, author and keyboard target.
+/// `chat` is the key of the row's [`Subject`], and `call` what names the row's
+/// call.
+pub(crate) fn open_row(s: &mut App, chat: &str, name: &str, call: CallRef, row: &Row, tx: &mut Tx) {
+    let read = chat_of_row(s, chat, tx);
+    let heading = Heading::from(row);
+    let recorded = s.chat_is_recorded(chat);
+    let found = read
         .as_ref()
-        .and_then(|key| s.data.transcript(key))
-        .and_then(|transcript| row_call(transcript, &row.id));
-    let (id, part, live_id) = data.unwrap_or_else(|| {
-        let part = alfonso_core::wire::transcript::Part::Tool {
-            tool: String::new(),
-            arguments: None,
-            content: None,
-            media: Vec::new(),
-            arguments_truncated: false,
-            output_bytes: None,
-            status: None,
-            is_error: row.failed.then_some(true),
-            started_at_ms: (row.at > 0).then_some(row.at as u64),
-            finished_at_ms: (row.end > 0).then_some(row.end as u64),
-            unanswered: None,
-            call_key: None,
-            call_id: None,
-            schema_pin: None,
-            input: None,
-            input_truncated_fields: Vec::new(),
-            part_key: None,
-            provider_executed: false,
-        };
-        (
-            CallId {
+        .map(|(_, key)| open_at(s, key, call, None, Some(heading.clone())))
+        .filter(|opened| !recorded || opened.entry().is_some());
+    let mut opened = match found {
+        Some(opened) => opened,
+        None => {
+            // Only the row is known of the call.
+            let mut part = placeholder("");
+            if let Part::Tool {
+                is_error,
+                started_at_ms,
+                finished_at_ms,
+                ..
+            } = &mut part
+            {
+                *is_error = row.failed.then_some(true);
+                *started_at_ms = (row.at > 0).then_some(row.at as u64);
+                *finished_at_ms = (row.end > 0).then_some(row.end as u64);
+            }
+            let id = CallId {
                 message: row.id.clone(),
                 part: 0,
-            },
-            part,
-            None,
-        )
-    });
-    let mut opened = Opened::new(session, id, part, Heading::from(row));
-    opened.live_id = live_id;
+            };
+            Opened::new(read.as_ref().map(|(_, key)| key.clone()), id, part, heading)
+        }
+    };
     opened.author = name.into();
     opened.agent = s.agent(chat).map(|agent| agent.id.clone());
-    opened.subject = subject;
-    opened.reads.offline = s.chats.get(chat).is_some_and(|chat| chat.recorded);
+    opened.subject = read.map(|(subject, _)| subject);
+    opened.take_visit(s, tx.window_key());
+    opened.reads.offline = recorded;
     show(s, opened, tx);
+}
+
+/// Opens the link `href` in the call on top of the window `tx` runs in.
+pub(crate) fn open_link(s: &mut App, href: &str, tx: &mut Tx) {
+    let origin = match &*s.windows.get(tx.window_key()).dialog {
+        Some(Dialog::Call(opened)) => opened.origin(),
+        _ => LinkOrigin::default(),
+    };
+    crate::panes::document::open_link(s, href, origin, None, tx);
+}
+
+/// The chat a row is in, by the key of its subject.
+fn chat_of_row(s: &App, chat: &str, tx: &Tx) -> Option<(Subject, ChatKey)> {
+    if let Some(key) = s.data.chat_of(chat) {
+        return Some((Subject::Alfonso(chat.to_owned()), key));
+    }
+    let which = tx.window_key();
+    let quick = s.shown_quick_chats(which).into_iter();
+    let quick = quick.map(|(subject, key)| (subject, key.listed()));
+    let mut chats = s.shown_chats(which).into_iter().chain(quick);
+    chats.find(|(subject, _)| subject.key() == chat)
+}
+
+/// The call `call` of `chat`, with what is held of it. When that isn't there
+/// yet, the reader is open all the same and looks for it ([`follow`]).
+/// `heading` is that of the row it is opened from.
+fn open_at(
+    s: &mut App,
+    chat: &ChatKey,
+    call: CallRef,
+    since_ms: Option<u64>,
+    heading: Option<Heading>,
+) -> Opened {
+    let mut around = None;
+    s.data.tell_chat(chat, &around);
+    let mut entry = found_in(&s.data, chat, &around, &call);
+    if entry.is_none()
+        && let CallRef::Entry(name) = &call
+        && s.data.holds_entry(chat, name)
+    {
+        around = Some(name.clone());
+        s.data.tell_chat(chat, &around);
+        entry = found_in(&s.data, chat, &around, &call);
+    }
+    let headed = heading.is_some();
+    let heading = heading.unwrap_or_else(|| Heading::of(&placeholder("bash")));
+    let mut opened = Opened::new(
+        Some(chat.clone()),
+        CallId {
+            message: String::new(),
+            part: 0,
+        },
+        Part::Unreadable,
+        heading,
+    );
+    opened.headed = headed;
+    opened.around = around;
+    match entry {
+        Some(entry) => opened.finds(s, entry),
+        None => {
+            opened.call = call;
+            opened.seeking = Some(Seeking::new(since_ms));
+        }
+    }
+    opened
+}
+
+fn found_in(data: &Data, chat: &ChatKey, around: &Around, call: &CallRef) -> Option<String> {
+    let messages = data.peek_messages(chat, around.as_deref())?;
+    rules::find(messages, call).map(str::to_owned)
 }
 
 fn show(s: &mut App, mut opened: Opened, tx: &mut Tx) {
     // A call not yet found in its chat has no id to read by yet.
-    if let Some(chat) = opened.chat.as_ref()
-        && opened.by_call_key.is_none()
+    if let (Some(chat), Some(entry)) = (opened.chat.as_ref(), opened.entry())
         && !opened.reads.offline
-        && !s.data.transcripts.is_not_readable(chat)
+        && !s.data.chat_refused(chat)
     {
-        let (mut reads, refresh) = Reads::prepare(s, chat, &opened.id, &opened.part);
-        // A call opened from the reply still streaming in has no stored
+        let entry = entry.to_owned();
+        let (mut reads, refresh) = Reads::prepare(s, chat, &entry, (&opened.id, &opened.part));
+        // A call opened from the reply still being written has no stored
         // message to read whole yet.
-        reads.unstored = s
-            .data
-            .transcripts
-            .of(chat)
-            .is_some_and(|transcript| opened.stored(transcript).is_none());
+        reads.unstored = opened
+            .told(&s.data)
+            .and_then(|messages| opened.held(messages))
+            .is_none_or(|held| held.message.ordinal.is_none());
         reads.follow_row(chat, &opened.id, &opened.part);
+        let ready = refresh.is_none()
+            && reads.ready_to_draw(
+                chat,
+                (&opened.id, &opened.part, opened.runs),
+                now(s),
+                s.zone(),
+            );
         opened.visit = Some(crate::source::call_dialog::Visit::new(
             tx.clock(),
             "open",
-            refresh.is_none()
-                && reads.ready_to_draw(chat, &opened.id, &opened.part, now(s), s.zone()),
+            ready,
         ));
         opened.reads = reads;
         opened.pending_step = refresh.map(|reads| Step {
+            entry,
             id: opened.id.clone(),
             part: opened.part.clone(),
+            runs: opened.runs,
             heading: opened.heading.clone(),
             reads,
             refresh: true,
@@ -1105,21 +1235,23 @@ fn show(s: &mut App, mut opened: Opened, tx: &mut Tx) {
     s.wake_for_poll();
 }
 
-pub(crate) fn reopen(s: &mut App, chat: &ChatKey, id: &CallId, tx: &mut Tx) -> bool {
-    let Some((_, part)) = s
-        .data
-        .transcripts
-        .of(chat)
-        .and_then(|transcript| id.find(&transcript.messages))
-    else {
+/// Opens a call again through history. False when it isn't held and nothing
+/// can be read to find it.
+pub(crate) fn reopen(s: &mut App, chat: &ChatKey, call: &CallRef, tx: &mut Tx) -> bool {
+    let which = tx.window_key();
+    let quick = s
+        .shown_quick_chats(which)
+        .into_iter()
+        .find(|(_, key)| key.listed() == *chat)
+        .map(|(subject, _)| subject);
+    // Which computer a quick session is on is known only while it is shown.
+    if quick.is_none() && listed_session(chat) != chat.1 {
         return false;
-    };
-    let mut opened = Opened::new(
-        Some(chat.clone()),
-        id.clone(),
-        part.clone(),
-        Heading::stored(s, chat, &id.message, part),
-    );
+    }
+    let mut opened = open_at(s, chat, call.clone(), None, None);
+    if opened.entry().is_none() && s.live.is_none() {
+        return false;
+    }
     if let Some(agent) = s
         .model
         .agents
@@ -1129,8 +1261,12 @@ pub(crate) fn reopen(s: &mut App, chat: &ChatKey, id: &CallId, tx: &mut Tx) -> b
         opened.author.clone_from(&agent.name);
         opened.agent = Some(agent.id.clone());
         opened.subject = Some(Subject::Alfonso(agent.id.clone()));
+    } else if let Some(subject) = quick {
+        opened.author = subject.quick_name().unwrap_or_default().into();
+        opened.subject = Some(subject);
+        opened.take_visit(s, which);
     } else if let Some((subject, _)) = s
-        .shown_chats(tx.window_key())
+        .shown_chats(which)
         .into_iter()
         .find(|(_, key)| key == chat)
     {
@@ -1146,15 +1282,16 @@ pub(crate) fn reopen(s: &mut App, chat: &ChatKey, id: &CallId, tx: &mut Tx) -> b
     true
 }
 
-/// A call opened from the Shells pane by the key AFT keeps for it, while it
-/// is not yet found in its chat.
-pub(crate) struct ByCallKey {
-    key: String,
-    /// When the call's command started, in milliseconds: the chat is read
-    /// back until it holds a message from before then.
-    started_ms: u64,
-    /// The chat was read back that far without finding the call.
-    gone: bool,
+/// [`reopen`] for a test that knows where the call is stored.
+#[cfg(test)]
+pub(crate) fn reopen_stored(s: &mut App, chat: &ChatKey, id: &CallId, tx: &mut Tx) -> bool {
+    s.data.tell_chat(chat, &None);
+    let entry = s.data.peek_messages(chat, None).and_then(|messages| {
+        let mut calls = messages.calls();
+        let call = calls.find(|call| CallId::of(messages, call) == *id)?;
+        Some(call.entry.to_owned())
+    });
+    entry.is_some_and(|entry| reopen(s, chat, &CallRef::Entry(entry), tx))
 }
 
 /// A command from the Shells pane, and the chat its call is in.
@@ -1173,9 +1310,8 @@ pub(crate) struct ShellCall {
 
 /// Opens the call that ran a command of the Shells pane. A call the chat
 /// holds opens as from the chat. Otherwise the dialog opens at once, saying
-/// it reads the chat, which it counts as shown so the chat is read; it finds
-/// the call by AFT's key once it arrives, reading older pages until one
-/// reaches back before the command started ([`seek`]).
+/// it reads the chat, and finds the call by AFT's key once that arrives,
+/// reading on above until it reaches back before the command started.
 pub(crate) fn open_shell(s: &mut App, call: ShellCall, tx: &mut Tx) {
     let ShellCall {
         chat,
@@ -1185,54 +1321,18 @@ pub(crate) fn open_shell(s: &mut App, call: ShellCall, tx: &mut Tx) {
         agent,
         author,
     } = call;
-    let found = s
-        .data
-        .transcripts
-        .of(&chat)
-        .and_then(|transcript| shells::find_call(&transcript.messages, &key))
-        .map(|(message, part_at, part)| {
-            let id = CallId {
-                message: message.message_id.clone(),
-                part: part_at,
-            };
-            (id, part.clone())
-        });
-    let mut opened = match found {
-        Some((id, part)) => {
-            let heading = Heading::stored(s, &chat, &id.message, &part);
-            Opened::new(Some(chat), id, part, heading)
-        }
-        None => {
-            // The head names the tool until the call is found; the call's
-            // own words replace it then.
-            let heading = Heading::of(&shell_placeholder());
-            let mut opened = Opened::new(
-                Some(chat),
-                CallId {
-                    message: String::new(),
-                    part: 0,
-                },
-                Part::Unreadable,
-                heading,
-            );
-            opened.by_call_key = Some(ByCallKey {
-                key,
-                started_ms,
-                gone: false,
-            });
-            opened
-        }
-    };
+    let call = CallRef::Key { key, message: None };
+    let mut opened = open_at(s, &chat, call, Some(started_ms), None);
     opened.author = author;
     opened.agent = Some(agent);
     opened.subject = Some(subject);
     show(s, opened, tx);
 }
 
-/// A bash call with nothing known of it but its tool.
-fn shell_placeholder() -> Part {
+/// A call with nothing known of it but its tool.
+fn placeholder(tool: &str) -> Part {
     Part::Tool {
-        tool: "bash".into(),
+        tool: tool.into(),
         arguments: None,
         content: None,
         media: Vec::new(),
@@ -1253,51 +1353,285 @@ fn shell_placeholder() -> Part {
     }
 }
 
-/// For a call opened from the Shells pane and not yet found in its chat:
-/// reads the chat's next older page when the chat may still hold the call
-/// further back, or says the call isn't there once the chat reaches back
-/// before its command started, or has nothing older. Returns whether the
-/// dialog changed.
-pub(crate) fn seek(s: &mut App, which: impl Which) -> bool {
+impl Opened {
+    /// The call is in the part of the chat that is read now, under this name.
+    fn finds(&mut self, s: &App, entry: String) {
+        let Some(messages) = self.told(&s.data) else {
+            return;
+        };
+        let Some(held) = Held::of(messages, &entry) else {
+            return;
+        };
+        if !self.holds_read_content() && !self.headed {
+            let chat = self.chat.as_ref().expect("it was found in a chat");
+            self.heading = Heading::stored(s, chat, &held.id.message, held.part);
+            self.headed = true;
+        }
+        self.told = Some(messages.version());
+        self.place = Position::of(messages, &entry).unwrap_or_default();
+        self.id = held.id;
+        self.part = held.part.clone();
+        self.runs = held.runs;
+        self.ran |= held.runs;
+        self.call = CallRef::Entry(entry);
+        self.seeking = None;
+        self.tried_again = false;
+    }
+
+    /// The step was written again without the call. It stays as it was, and
+    /// doesn't run any more.
+    fn loses(&mut self) -> bool {
+        let is_new = !self.tried_again;
+        self.tried_again = true;
+        self.runs = false;
+        self.ran = false;
+        self.seeking = None;
+        is_new
+    }
+}
+
+/// Finds the open call in what is held of its chat now, and notes how it is
+/// there, so that the dialog still has it when the chat hasn't. A call that
+/// isn't there is looked for. Returns whether the dialog changed beyond what a
+/// draw reads from the chat itself.
+pub(crate) fn follow(s: &mut App, which: impl Which) -> bool {
     let Some(Dialog::Call(opened)) = crate::shown::Shown::peek(&s.windows.get(which).dialog) else {
         return false;
     };
-    let (Some(by), Some(chat)) = (
-        opened.by_call_key.as_ref().filter(|by| !by.gone),
-        opened.chat.clone(),
-    ) else {
+    let (Some(chat), Some(messages)) = (opened.chat.clone(), opened.told(&s.data)) else {
         return false;
     };
-    let Some(transcript) = s.data.transcripts.of(&chat) else {
-        return false;
-    };
-    if opened.stored(transcript).is_some() {
+    if closed_to_apps(&s.data, &chat) || s.data.chat_refused(&chat) {
         return false;
     }
-    match shells::seek(transcript, by.started_ms) {
-        shells::Seek::Wait => false,
-        shells::Seek::ReadOlder => {
-            if let Some(live) = crate::shown::Shown::peek(&s.live).as_ref() {
-                live.read_older(&mut s.data, &chat, false);
+    if let Some(entry) = rules::find(messages, &opened.call) {
+        let held = opened.holds_read_content() && opened.seeking.is_none() && !opened.tried_again;
+        if held && opened.told == Some(messages.version()) {
+            return false;
+        }
+        let entry = entry.to_owned();
+        let dialog = &mut s.windows.get_mut(which).dialog;
+        // Taken out so that it can read the rest of the app meanwhile.
+        let Some(Dialog::Call(mut opened)) = crate::shown::Shown::quiet(dialog).take() else {
+            return false;
+        };
+        opened.finds(s, entry);
+        *crate::shown::Shown::quiet(&mut s.windows.get_mut(which).dialog) =
+            Some(Dialog::Call(opened));
+        return !held;
+    }
+    let step = seek(s, opened, messages, &chat);
+    fn quiet(s: &mut App, which: impl Which) -> &mut Opened {
+        match crate::shown::Shown::quiet(&mut s.windows.get_mut(which).dialog) {
+            Some(Dialog::Call(opened)) => opened,
+            _ => unreachable!("the call is open"),
+        }
+    }
+    match step {
+        Sought::Same => false,
+        Sought::TriedAgain => quiet(s, which).loses(),
+        Sought::Step(step) => {
+            let changed = matches!(step, SeekStep::Gone);
+            let opened = quiet(s, which);
+            let seeking = opened.seeking.get_or_insert(Seeking::new(None));
+            seeking.step = step;
+            s.wake_for_poll();
+            changed
+        }
+        Sought::Around(entry) => {
+            let opened = quiet(s, which);
+            opened.around = Some(entry);
+            let seeking = opened.seeking.get_or_insert(Seeking::new(None));
+            seeking.step = SeekStep::Look;
+            s.wake_for_poll();
+            false
+        }
+        Sought::Next => {
+            let opened = quiet(s, which);
+            let seeking = opened.seeking.get_or_insert(Seeking::new(None));
+            seeking.tried += 1;
+            seeking.step = SeekStep::Look;
+            s.wake_for_poll();
+            false
+        }
+        Sought::Go(goal) => {
+            let live = crate::shown::Shown::peek(&s.live).as_ref();
+            let id = live.map(|live| live.find_in_chat_list(&mut s.data, &chat, goal));
+            if let Some(id) = id {
+                let opened = quiet(s, which);
+                let seeking = opened.seeking.get_or_insert(Seeking::new(None));
+                seeking.step = SeekStep::Going(id);
             }
             false
         }
-        shells::Seek::Gone => {
-            if let Some(by) = active_mut(s, which).and_then(|opened| opened.by_call_key.as_mut()) {
-                by.gone = true;
+    }
+}
+
+/// Where in its chat a call can be looked for, one after the other. A key that
+/// the chat has no call of can be the bare id the model gave the call, and then
+/// the message it is in leads there, where that is known.
+fn goals(call: &CallRef) -> Vec<Goal> {
+    match call {
+        CallRef::Entry(entry) => vec![Goal::Entry(entry.clone())],
+        CallRef::Key { key, message } => {
+            let message = message.clone().map(Goal::Message);
+            [Goal::Call(key.clone())]
+                .into_iter()
+                .chain(message)
+                .collect()
+        }
+    }
+}
+
+/// What to do about a call that isn't in the part of the chat that is read.
+enum Sought {
+    /// Nothing before something else arrives.
+    Same,
+    TriedAgain,
+    Step(SeekStep),
+    /// Read around this entry from now on.
+    Around(String),
+    Go(Goal),
+    /// It isn't where it was looked for.
+    Next,
+}
+
+fn seek(s: &App, opened: &Opened, messages: &Messages, chat: &ChatKey) -> Sought {
+    if opened.tried_again || messages.above() == Edge::Unknown {
+        return Sought::Same;
+    }
+    let looks = SeekStep::Look;
+    let step = opened.seeking.as_ref().map_or(&looks, |it| &it.step);
+    if let CallRef::Entry(entry) = &opened.call {
+        // The list knows it under that name, taken back or as something else
+        // than a call.
+        match s.data.entry_kind(chat, entry) {
+            Some(None) => return Sought::TriedAgain,
+            Some(Some(kind)) if kind != Kind::Call => return Sought::TriedAgain,
+            Some(_) if opened.around.as_deref() != Some(entry) => {
+                return Sought::Around(entry.clone());
             }
-            true
+            _ => {}
+        }
+    }
+    if !opened.holds_read_content() && s.data.holds_all_of(chat) {
+        return match step {
+            SeekStep::Gone => Sought::Same,
+            _ => Sought::Step(SeekStep::Gone),
+        };
+    }
+    let tried = opened.seeking.as_ref().map_or(0, |it| it.tried);
+    let goal = goals(&opened.call).into_iter().nth(tried);
+    // It is nowhere the chat could go to. A call that was open is no longer
+    // part of its step. One that only a key names can still stand further up,
+    // if the key is a bare id.
+    let not_there = || match &opened.call {
+        CallRef::Entry(_) if opened.holds_read_content() => Sought::TriedAgain,
+        CallRef::Entry(_) => Sought::Step(SeekStep::Gone),
+        CallRef::Key { .. } => Sought::Step(SeekStep::Back(None)),
+    };
+    match step {
+        SeekStep::Gone => Sought::Same,
+        SeekStep::Look => goal.map_or_else(not_there, Sought::Go),
+        SeekStep::Failed(at) if *at == s.data.chat_list_revision(chat) => Sought::Same,
+        SeekStep::Failed(_) => Sought::Step(SeekStep::Look),
+        SeekStep::Going(id) => match s.data.chat_list_found(chat) {
+            // Somebody else went elsewhere in this chat meanwhile.
+            Some((last, _)) if last > *id => Sought::Step(SeekStep::Look),
+            Some((last, found)) if last == *id => match found {
+                Found::Here(entry) if opened.around.as_ref() != Some(entry) => {
+                    Sought::Around(entry.clone())
+                }
+                Found::Here(_) | Found::Gone => Sought::Next,
+                Found::Failed(_) => Sought::Step(SeekStep::Failed(s.data.chat_list_revision(chat))),
+            },
+            _ => Sought::Same,
+        },
+        SeekStep::Back(top) => {
+            // More than an app holds of a chat may stand between the end and
+            // the place the search has come to. It goes on from there.
+            if let Some(top) = top.as_ref().filter(|top| !messages.has(top)) {
+                return Sought::Around(top.clone());
+            }
+            let since = opened.seeking.as_ref().and_then(|it| it.since_ms);
+            match shells::seek(messages, since) {
+                shells::Seek::Wait => Sought::Same,
+                shells::Seek::Gone => Sought::Step(SeekStep::Gone),
+                shells::Seek::ReadOlder => {
+                    let first = first_entry(messages);
+                    match first == *top {
+                        true => Sought::Same,
+                        false => Sought::Step(SeekStep::Back(first)),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn first_entry(messages: &Messages) -> Option<String> {
+    let first = messages.all().first()?;
+    let (first, _) = messages.entries_of(&first.message_id)?;
+    Some(first.to_owned())
+}
+
+/// Says which part of its chat every open call reads, in every window and also
+/// under another dialog, and which entries it has in sight: the call and the
+/// ones before and after it. Whoever says nothing in a poll isn't read for any
+/// more.
+pub(crate) fn say_what_is_read(s: &App, screens: &mut ChatScreens) {
+    use crate::shown::Shown;
+    for window in s.windows.ids() {
+        let state = s.windows.get(window);
+        let covered = Shown::peek(&state.covered_dialogs).iter();
+        let dialogs = covered.map(|(dialog, _)| dialog);
+        let dialogs = dialogs.chain(Shown::peek(&state.dialog));
+        for (depth, dialog) in dialogs.enumerate() {
+            let Dialog::Call(opened) = dialog else {
+                continue;
+            };
+            let Some(chat) = &opened.chat else {
+                continue;
+            };
+            if let Some(Subject::Quick(quick)) = &opened.subject {
+                let quick = &quick.chat;
+                screens.quick(quick, quick_chat_link(s, quick));
+            }
+            let place = SpotPlace::Dialog(depth);
+            let around = opened.around.clone();
+            screens.reads(
+                Spot { window, place },
+                chat.clone(),
+                around,
+                opened.sees(&s.data),
+                false,
+            );
         }
     }
 }
 
 impl Opened {
-    /// Once a call opened from the Shells pane is found in its chat, it is
-    /// read and stepped from as any call opened from the chat.
-    pub(crate) fn found(&mut self, id: &CallId) {
-        if self.by_call_key.take().is_some() {
-            self.id = id.clone();
+    /// The first and the last entry in sight.
+    fn sees(&self, data: &Data) -> Option<(String, String)> {
+        let messages = self.told(data)?;
+        if let Some(Seeking {
+            step: SeekStep::Back(Some(top)),
+            ..
+        }) = &self.seeking
+        {
+            return Some((top.clone(), top.clone()));
         }
+        let entry = self.pending_step.as_ref().map(|step| step.entry.as_str());
+        let entry = entry.or(self.entry())?;
+        let place = Position::of(messages, entry);
+        let place = place.as_ref().unwrap_or(&self.place);
+        let there = |entry: &&String| messages.has(entry);
+        let before = place.before.as_ref().filter(there).map(String::as_str);
+        let after = place.after.as_ref().filter(there).map(String::as_str);
+        let own = messages.has(entry).then_some(entry);
+        let first = before.or(own).or(after)?;
+        let last = after.or(own).or(before)?;
+        Some((first.to_owned(), last.to_owned()))
     }
 }
 
@@ -1307,29 +1641,31 @@ fn step(s: &mut App, tx: &mut Tx, after: bool) {
         return;
     };
     let position = opened.position(s);
-    let Some(id) = (if after {
+    let Some(entry) = (if after {
         position.after
     } else {
         position.before
     }) else {
         return;
     };
-    let Some(transcript) = opened.transcript(s) else {
+    let (Some(chat), Some(messages)) = (opened.chat.clone(), opened.messages(s)) else {
         return;
     };
-    let Some((_, part)) = id.find(&transcript.messages) else {
+    let Some(Held { id, part, runs, .. }) = Held::of(messages, &entry) else {
         return;
     };
     let part = part.clone();
-    let Some(chat) = opened.chat.clone() else {
-        return;
-    };
     let heading = Heading::stored(s, &chat, &id.message, &part);
-    let nearby = rules::neighbours(&transcript.messages, &id);
+    let nearby: Vec<String> = messages
+        .neighbours(&entry)
+        .near
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let offline = opened.reads.offline;
     let (at, zone) = (now(s), s.zone());
     let promoted = active_mut(s, which).and_then(|opened| {
-        let index = opened.ahead.iter().position(|(key, _)| *key == id)?;
+        let index = opened.ahead.iter().position(|(key, _)| *key == entry)?;
         opened.ahead.remove(index).1
     });
     let (mut reads, refresh) = if offline {
@@ -1340,7 +1676,7 @@ fn step(s: &mut App, tx: &mut Tx, after: bool) {
         reads.recheck_if_provisional(&mut s.data.call_cache, &chat, &id, &part);
         (reads, None)
     } else {
-        Reads::prepare(s, &chat, &id, &part)
+        Reads::prepare(s, &chat, &entry, (&id, &part))
     };
     reads.promote();
     let opened = active_mut(s, which).expect("the call is open");
@@ -1355,21 +1691,25 @@ fn step(s: &mut App, tx: &mut Tx, after: bool) {
     opened.ahead.retain(|(key, _)| nearby.contains(key));
     opened.pending_step = None;
     reads.follow_row(&chat, &id, &part);
-    let ready = reads.ready_to_draw(&chat, &id, &part, at, zone);
+    let ready = reads.ready_to_draw(&chat, (&id, &part, runs), at, zone);
     opened.visit = (!offline).then(|| {
         crate::source::call_dialog::Visit::new(tx.clock(), "step", ready && refresh.is_none())
     });
     let step = Step {
+        entry,
         id,
         part,
+        runs,
         heading,
         reads,
         refresh: false,
     };
     if ready {
         opened.pending_step = refresh.map(|reads| Step {
+            entry: step.entry.clone(),
             id: step.id.clone(),
             part: step.part.clone(),
+            runs: step.runs,
             heading: step.heading.clone(),
             reads,
             refresh: true,
@@ -1385,27 +1725,36 @@ fn step(s: &mut App, tx: &mut Tx, after: bool) {
 impl Opened {
     pub(crate) fn show_step(&mut self, step: Step) {
         let Step {
+            entry,
             id,
             part,
+            runs,
             heading,
             mut reads,
             ..
         } = step;
         reads.keep_context_from(&mut self.reads);
-        if self.id == id && reads.shell.is_none() {
+        let same = self.entry() == Some(entry.as_str());
+        if same && reads.shell.is_none() {
             // A fresh read of the same call goes on following its command.
             reads.shell = self.reads.shell.take();
         }
         self.reads = reads;
-        if self.id == id {
+        if same {
             return;
         }
+        self.call = CallRef::Entry(entry);
         self.id = id;
+        self.runs = runs;
+        self.ran = runs;
+        self.told = None;
+        self.seeking = None;
+        self.tried_again = false;
+        self.headed = true;
         *self.page_shell.get_mut() = None;
         self.part = part;
         self.heading = heading;
         self.files.clear();
-        self.live_id = None;
         self.tab = None;
         self.all_input = false;
         self.all_output = false;

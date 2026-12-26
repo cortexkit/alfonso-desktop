@@ -784,7 +784,7 @@ fn a_typed_name_survives_another_computer_and_each_folder_says_what_it_is_for() 
 #[test]
 fn a_first_step_refused_says_why_once_and_leaves_the_form_editable() {
     for (frame, (folder, reason)) in refusals().into_iter().zip(FOLDERS.into_iter().zip([
-        "You declined the confirmation.",
+        "Verifying it\u{2019}s you didn\u{2019}t complete.",
         "Set up approvals for Shed in Computers.",
         "This change isn’t allowed from here.",
     ])) {
@@ -841,7 +841,7 @@ fn a_step_refused_after_the_add_keeps_the_rest_for_try_again_with_the_same_reque
         add(&mut w);
         answered(&mut w);
         let said = "Added planner on Shed. Couldn’t create workspace Garden on Shed. \
-                    You declined the confirmation.";
+                    Verifying it\u{2019}s you didn\u{2019}t complete.";
         w.until(said, |rt| drawn_in(rt, "projects-form", said));
         assert_eq!(writes(&shed).len(), 2);
         let number = form(&w).unwrap().number;
@@ -1783,7 +1783,7 @@ fn a_workspace_folder_chosen_there_is_reviewed_and_goes_when_browsing_is_withdra
 /// says before anything is sent.
 fn workspace_note(computer: &str) -> String {
     format!(
-        "Add the project on {computer}, then create its workspace. Confirm each change on this computer."
+        "Add the project on {computer}, then create its workspace. This computer asks you to verify it\u{2019}s you for each change."
     )
 }
 
@@ -1801,7 +1801,8 @@ fn a_paired_project_form_says_where_its_change_goes_and_never_that_adding_approv
     pick(&mut w, Some(SHED_BOX));
     read_shed(&mut w);
     fill(&mut w, None, "Seeds", Some("/srv/studio/seeds"));
-    let said = "Confirm here to add the project on Shed and request folder approval.";
+    let said =
+        "Verify it\u{2019}s you here to add the project on Shed and request folder approval.";
     w.until(said, |rt| drawn(rt, said));
     assert!(drawn(&w.rt, "Add project…"));
     assert!(!drawn(&w.rt, "Adding approves this folder for Fonsos."));

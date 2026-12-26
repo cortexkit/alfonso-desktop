@@ -11,6 +11,7 @@ const PAIR: &str = "button:setup-pair";
 const UNKNOWN: &str = "button:setup-unknown-computer";
 const ASK_AGAIN: &str = "button:setup-ask-again";
 const COPY: &str = "button:setup-copy-command";
+const OWN_BACKUP: &str = "button:setup-own-backup";
 const FELL_OUT: &str = "Not backing up · last backup 3 days ago";
 const ALLOWED: &[&str] = &[
     TURN_ON,
@@ -21,6 +22,7 @@ const ALLOWED: &[&str] = &[
     UNKNOWN,
     ASK_AGAIN,
     COPY,
+    OWN_BACKUP,
     "button:setup-cancel",
     "button:setup-create-key",
     "button:setup-retry",
@@ -107,6 +109,12 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
         ("back-disagree-old", FELL_OUT, &[USE_BACKUPS][..]),
         ("back-disagree-only", FELL_OUT, &[ASK_AGAIN, COPY][..]),
         ("back-replacing", "Turning on backup", &[]),
+        ("copied", "Paused", &[OWN_BACKUP][..]),
+        ("copied-waiting", "Paused", &["button:setup-cancel"][..]),
+        ("copied-declined", "Paused", &[OWN_BACKUP][..]),
+        ("copied-nobody-can-confirm", "Paused", &[OWN_BACKUP][..]),
+        ("copied-dialog", "Backups are paused", &[][..]),
+        ("copied-long-dialog", "Backups are paused", &[][..]),
     ] {
         let rt = show(name, WIDE);
         assert!(shows(&rt, status), "missing {status:?} in {name}");
@@ -119,7 +127,12 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
         }
         let full_page = matches!(
             name,
-            "other-off" | "other-dialog" | "first-run" | "join-ready-dialog"
+            "other-off"
+                | "other-dialog"
+                | "first-run"
+                | "join-ready-dialog"
+                | "copied-dialog"
+                | "copied-long-dialog"
         );
         for id in ["points", "computers", "button:pause", "storage", "recovery"] {
             assert_eq!(boxed(&rt, id).is_some(), full_page, "{name}: {id}");
@@ -127,7 +140,10 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
         assert_eq!(boxed(&rt, "backup-setup").is_some(), !full_page, "{name}");
         assert_eq!(
             boxed(&rt, "setup-dialog-body").is_some(),
-            matches!(name, "other-dialog" | "join-ready-dialog"),
+            matches!(
+                name,
+                "other-dialog" | "join-ready-dialog" | "copied-dialog" | "copied-long-dialog"
+            ),
             "{name}"
         );
         assert_eq!(
@@ -140,7 +156,7 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
                 &rt,
                 &[
                     "Verify it’s you",
-                    "Confirm on Studio, or in Alfonso on your phone.",
+                    "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.",
                     "Open until 14:32.",
                 ],
             );
@@ -161,6 +177,60 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
                     .as_deref()
                     .is_some_and(|text| text.starts_with("Storing a full"))
             }));
+        }
+        if name.starts_with("copied") && name != "copied-dialog" && name != "copied-long-dialog" {
+            assert!(!shows(
+                &rt,
+                "Everything is encrypted before it leaves the computer. Only the computers you add and your recovery key can open it."
+            ));
+            assert_eq!(
+                boxed(&rt, "setup-verify-badge").is_some(),
+                name != "copied-waiting",
+                "{name}: check badge beside the own-backup button only"
+            );
+        }
+        if name == "copied" {
+            assert_shows(
+                &rt,
+                &[
+                    "This computer looks like a copy of another one",
+                    "The other one already uses this backup, so backups are paused here. Go on, and this computer gets a backup of its own. The other one keeps what it has.",
+                    "Give this computer its own backup",
+                ],
+            );
+        }
+        if name == "copied-waiting" {
+            assert_shows(
+                &rt,
+                &["Verify it’s you", "Answer the question on this computer."],
+            );
+            assert!(!shows(&rt, "Give this computer its own backup"));
+        }
+        if name == "copied-declined" {
+            assert_shows(&rt, &["You said no. You can try again in a moment."]);
+            let button = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.test_id.as_deref() == Some(OWN_BACKUP))
+                .unwrap();
+            assert!(button.disabled, "the button rests off after a no");
+        }
+        if name == "copied-nobody-can-confirm" {
+            assert_shows(
+                &rt,
+                &["This computer can’t ask you to verify it’s you, so nothing was changed."],
+            );
+            let button = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.test_id.as_deref() == Some(OWN_BACKUP))
+                .unwrap();
+            assert!(!button.disabled);
+        }
+        if name == "copied-dialog" || name == "copied-long-dialog" {
+            assert!(boxed(&rt, OWN_BACKUP).is_none());
+            assert!(boxed(&rt, "button:setup-cancel").is_none());
+            assert!(shows(&rt, "Open Alfonso on studio to go on.") || name == "copied-long-dialog");
         }
         let words: &[&str] = match name {
             "off" => &[
@@ -214,7 +284,7 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
             ],
             "join-waiting" => &[
                 "Verify it’s you",
-                "Confirm on Studio, or in Alfonso on your phone.",
+                "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.",
                 "You can answer until tomorrow at 14:32.",
             ],
             "join-interrupted" => &[
@@ -398,6 +468,10 @@ fn backup_setup_stays_whole_at_980_by_640() {
         ("join-pair-unnamed", "backup-setup", PAIR),
         ("join-pair", "backup-setup", UNKNOWN),
         ("join-ready-dialog", "setup-dialog-body", USE_BACKUPS),
+        ("copied", "backup-setup", OWN_BACKUP),
+        ("copied-waiting", "backup-setup", "button:setup-cancel"),
+        ("copied-declined", "backup-setup", OWN_BACKUP),
+        ("copied-nobody-can-confirm", "backup-setup", OWN_BACKUP),
     ] {
         let rt = show(name, LOW);
         let elements = rt.elements();
@@ -436,8 +510,9 @@ fn backup_setup_stays_whole_at_980_by_640() {
             );
             text_count += 1;
         }
+        let min_text = if name.starts_with("copied") { 4 } else { 6 };
         assert!(
-            text_count >= 6,
+            text_count >= min_text,
             "{name}: not enough of the card was visited"
         );
         assert!(
@@ -498,6 +573,102 @@ fn backup_setup_absent_preserves_the_restore_page_element_tree() {
     until(&mut rt, |rt| boxed(rt, "points").is_some());
     settle(&mut rt, 3);
     assert_eq!(tree(&rt), before);
+}
+
+/// What the page does with `overview_copied` when `OFFERED` is off: no setup
+/// card, and `state: "failing"` keeps its usual head and engram's own
+/// `sentence` in the notice, so nothing looks healthy or silent about why.
+#[test]
+fn backup_copied_with_setup_not_offered_keeps_the_failing_page_and_sentence() {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/engram-backup-join-v1/copied.json"
+    ))
+    .unwrap();
+    let overview: alfonso_core::wire::backup::Overview = alfonso_core::wire::backup::answer(
+        Ok(serde_json::to_vec(&all["overview_copied"]["reply"]).unwrap()),
+        "overview_copied",
+    )
+    .unwrap();
+    let sentence = overview.sentence.clone().unwrap();
+    let mut rt = window_of((1440., 900.));
+    rt.update(move |s, _| {
+        // Exactly what `source::backup::apply` stores when `offered()` is
+        // false: `Standing` is told no setup, and the overview stays whole.
+        s.data.backup.setup = alfonso_core::panes::backup::attempt::Standing::default();
+        s.data.backup.overview = Some(overview);
+        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+    });
+    until(&mut rt, |rt| boxed(rt, "notice").is_some());
+    settle(&mut rt, 3);
+    assert_eq!(boxed(&rt, "backup-setup"), None);
+    assert!(boxed(&rt, "notice").is_some());
+    assert_shows(&rt, &[sentence.as_str(), "Not backing up · no backup yet"]);
+    assert_eq!(boxed(&rt, "button:pause"), None);
+    assert_eq!(boxed(&rt, "button:resume"), None);
+}
+
+/// Whoever deleted their account finds the offer of a new computer, and above
+/// it that their backups are gone. An ordinary offer has nothing above it.
+#[test]
+fn a_deleted_account_is_named_above_the_offer_to_start_again() {
+    let mut rt = show("account-gone", WIDE);
+    let gone = "The backup account of this computer was deleted, and its cloud backups with it. Turn on backup to start again.";
+    assert_shows(&rt, &[gone, "Backup is off"]);
+    let [_, top, _, height] = boxed(&rt, "notice").unwrap();
+    let card = boxed(&rt, "backup-setup").unwrap();
+    assert!(top + height <= card[1], "the notice covers the card");
+    assert!(boxed(&rt, "button:setup-turn-on").is_some());
+    settle(&mut rt, 1);
+
+    assert_eq!(boxed(&show("off", WIDE), "notice"), None);
+}
+
+/// On a paired computer's `copied` dialog, the words and the "Open Alfonso…"
+/// line fit whole inside the dialog, and no button asks from this app.
+#[test]
+fn backup_copied_paired_dialog_fits_at_both_sizes() {
+    for size in [(1440., 900.), (1100., 760.)] {
+        let mut rt = window_of(size);
+        rt.update(|s, _| scenes::setup::show(s, "copied-dialog"));
+        until(&mut rt, |rt| boxed(rt, "setup-dialog-body").is_some());
+        settle(&mut rt, 3);
+        assert_shows(
+            &rt,
+            &[
+                "studio looks like a copy of another one",
+                "Open Alfonso on studio to go on.",
+            ],
+        );
+        assert_eq!(boxed(&rt, OWN_BACKUP), None);
+        assert_eq!(boxed(&rt, "button:setup-cancel"), None);
+        let elements = rt.elements();
+        let body = boxed(&rt, "setup-dialog-body").unwrap();
+        let surface = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(crate::dialog::SURFACE))
+            .unwrap()
+            .rect;
+        assert!(inside(body, surface));
+        let body_path = elements
+            .iter()
+            .find(|e| e.test_id.as_deref() == Some("setup-dialog-body"))
+            .unwrap()
+            .path
+            .clone();
+        let prefix = format!("{body_path}/");
+        for el in elements
+            .iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&prefix) && e.text.is_some())
+        {
+            let [w, h] = el.text_size.unwrap();
+            let [x, y, ..] = el.rect;
+            assert!(
+                inside([x + el.inset[0], y + el.inset[1], w, h], surface),
+                "{:?} outside dialog {surface:?}",
+                el.text
+            );
+        }
+    }
 }
 
 fn legacy_element(e: ElementInfo) -> impl std::fmt::Debug + PartialEq {

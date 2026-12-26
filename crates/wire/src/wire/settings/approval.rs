@@ -180,33 +180,11 @@ pub fn decode_approval(body: &[u8]) -> Result<ApprovalStatus, serde_json::Error>
     })
 }
 
-/// What `config.program_check` says of the program files it was asked about.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ProgramCheck {
-    /// Whether settings approval is on.
-    pub stamped: bool,
-    pub modules: Vec<CheckedModule>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct CheckedModule {
-    pub module_id: String,
-    /// Whether Subconscious would start the module's new files.
-    pub admitted: bool,
-    /// Why not. Absent when it would start them.
-    #[serde(default)]
-    pub stopped: Option<Stopped>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Stopped {
     pub code: String,
     /// A finished sentence for the person.
     pub message: String,
-}
-
-pub fn decode_program_check(body: &[u8]) -> Result<ProgramCheck, serde_json::Error> {
-    serde_json::from_slice(body)
 }
 
 /// Which of the two plans a review of settings approval is about.

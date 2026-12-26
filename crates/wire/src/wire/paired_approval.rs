@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use subc_client_rs::CallOptions;
 
 use super::{Op, Reach, conn::Conn, result_or_bare};
 
@@ -11,6 +12,7 @@ pub mod local;
 pub mod presence;
 pub mod registration;
 pub mod signature;
+pub mod tap_key;
 pub mod vault_kept;
 
 /// A request bound to the paired computer for which it was built. Confirmation
@@ -33,6 +35,16 @@ impl Plan {
 
     pub fn target_fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// How long the answer may take: this computer's Connected Devices asks
+    /// the person before it vouches for a key to the paired computer.
+    pub fn options(&self) -> CallOptions {
+        if self.op == Op::CallosumApprovalKeyConfirm {
+            super::confirmation_options()
+        } else {
+            super::call_options()
+        }
     }
 
     /// Get the request for the connection the caller will use. A local

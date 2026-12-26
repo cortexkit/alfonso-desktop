@@ -59,6 +59,34 @@ fn show(s: &mut App, notices: Vec<Value>, panel: Panel) {
     });
 }
 
+/// The panel open over `count` notices of the last weeks, some said in a few
+/// words and some at length.
+#[cfg(test)]
+pub(crate) fn many(s: &mut App, count: usize) {
+    let hour = 60 * 60 * 1_000;
+    let notices = (0..count).map(|n| {
+        let at = s.model.now - n as i64 * hour;
+        let mut notice = json!({
+            "id": count - n,
+            "senderId": "scout",
+            "senderName": "Scout",
+            "senderKind": "agent",
+            "title": format!("The notes from walk {n}"),
+            "severity": "attention",
+            "state": "read",
+            "createdAt": at,
+            "updatedAt": at,
+        });
+        if n % 3 > 0 {
+            notice["body"] = if n % 3 == 1 { "Done." } else { CUT }.into();
+        }
+        notice
+    });
+    let notices = notices.collect();
+    show(s, notices, Panel::default());
+    assert_eq!(s.data.notices.list().len(), count);
+}
+
 /// The panel open over a computer that has no notices at all.
 pub(crate) fn empty(s: &mut App) {
     show(s, Vec::new(), Panel::default());

@@ -36,6 +36,33 @@ fn tree(rt: &Runtime<App>) -> Vec<Node> {
         .collect()
 }
 
+/// The row of a chat's list that an element is in, by its path.
+fn chat_row_of(path: &str) -> Option<&str> {
+    let list = path.find("/rows-")? + 1;
+    let row = list + path[list..].find('/')? + 1;
+    let end = path[row..].find('/').map_or(path.len(), |at| row + at);
+    Some(&path[..end])
+}
+
+/// Every row of a chat's list that is built, and whether any of it is in sight.
+fn chat_rows(tree: &[Node]) -> BTreeMap<String, bool> {
+    let mut rows = BTreeMap::new();
+    for node in tree {
+        if let Some(row) = chat_row_of(&node.path) {
+            *rows.entry(row.to_owned()).or_default() |= node.visible[3] > 0.;
+        }
+    }
+    rows
+}
+
+/// Whether an element is in a row that only its own tree has, out of sight. A
+/// chat builds a few rows ahead of what shows, and how many depends on where the
+/// list stood as it was drawn. A row in sight, or one both trees have, is never
+/// set aside.
+fn only_ahead(node: &Node, own: &BTreeMap<String, bool>, other: &BTreeMap<String, bool>) -> bool {
+    chat_row_of(&node.path).is_some_and(|row| !own[row] && !other.contains_key(row))
+}
+
 pub(super) fn kept_equals_fresh(rt: &mut Runtime<App>, page: &str) -> Result<(), String> {
     let mut kept = tree(rt);
     // Rebuild the same state. Even a zero-dt frame normally polls, which
@@ -46,7 +73,10 @@ pub(super) fn kept_equals_fresh(rt: &mut Runtime<App>, page: &str) -> Result<(),
     });
     rt.frame(0.);
     rt.state.test_layout_only = false;
-    let fresh = tree(rt);
+    let mut fresh = tree(rt);
+    let (of_kept, of_fresh) = (chat_rows(&kept), chat_rows(&fresh));
+    kept.retain(|node| !only_ahead(node, &of_kept, &of_fresh));
+    fresh.retain(|node| !only_ahead(node, &of_fresh, &of_kept));
     let mut extra_rows = 0;
     if page == "Settings" {
         // The kept virtual list can retain a fully clipped tail row absent
@@ -854,4 +884,4 @@ fn an_off_page_transcript_does_not_build_a_chat() {
         inputs::one_case(rt, "stored transcript message", true);
     });
 }
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};

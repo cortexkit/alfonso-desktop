@@ -90,9 +90,11 @@ pub(crate) struct State {
     report: Option<u64>,
     /// The app is closing on `started`: the helper is at work already.
     leaving: bool,
-    /// The number the app asked under for itself, once CortexKit's service
-    /// had restarted, with no question open. It asks once.
+    /// The number the app last asked under with no question open, once
+    /// CortexKit's service had restarted.
     by_itself: Option<u64>,
+    /// The answer to that is still to come.
+    itself_out: bool,
     /// The record of which version ran last, in the person's own window.
     kept: Option<Kept>,
     /// What the status bar says, and the one window that says it.
@@ -205,11 +207,12 @@ pub(crate) fn awaits_answer(s: &App) -> bool {
 pub(crate) fn open_again(s: &mut App) {
     let waker = s.poll_waker();
     let state = Shown::quiet(&mut s.app_update);
-    if state.by_itself.is_some() {
+    if state.itself_out {
         return;
     }
     state.presses += 1;
     state.by_itself = Some(state.presses);
+    state.itself_out = true;
     let answer = Answer {
         press: state.presses,
         inbox: state.inbox.clone(),
@@ -244,7 +247,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// is dropped: one to an earlier press, a second one to the same press, or
 /// one whose dialog has closed.
 fn answered(s: &mut App, press: u64, line: Option<&[u8]>, tx: &mut Tx) -> bool {
-    if Shown::peek(&s.app_update).by_itself == Some(press) {
+    let state = Shown::quiet(&mut s.app_update);
+    if state.by_itself == Some(press) && std::mem::take(&mut state.itself_out) {
         crate::module_health::recovery::restarted::answered(s, line);
         return true;
     }

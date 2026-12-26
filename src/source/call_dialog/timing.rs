@@ -1,4 +1,4 @@
-use alfonso_core::wire::Op;
+use alfonso_core::wire::{Op, tool_display::Read};
 use rune::Tx;
 
 const SLOW: f64 = 0.150;
@@ -19,6 +19,14 @@ impl Measurements {
             *held = cost;
         } else {
             self.0.push((op, cost));
+        }
+    }
+
+    /// The cost of one of the reads of a call's page. What is never asked for has
+    /// none.
+    pub(super) fn page(&mut self, read: &Read, cost: Cost) {
+        if let Some((op, _)) = read.request() {
+            self.set(op, cost);
         }
     }
 }
@@ -107,16 +115,14 @@ mod tests {
         reads.set(Op::OccipitalTranscriptPage, Cost::Cache);
         reads.set(Op::OccipitalToolViews, Cost::Read(0.030));
         reads.set(Op::OccipitalToolTemplate, Cost::Cache);
-        reads.set(Op::OccipitalToolRecords, Cost::Read(0.115));
-        reads.set(Op::OccipitalToolDetail, Cost::Read(0.070));
+        reads.set(Op::OccipitalToolDetail, Cost::Read(0.115));
         assert!(visit.line(1.149, &reads, None).is_none());
         let line = visit.line(1.210, &reads, None).unwrap();
         for (op, took) in [
             (Op::OccipitalTranscriptPage, "cache"),
             (Op::OccipitalToolViews, "30 ms"),
             (Op::OccipitalToolTemplate, "cache"),
-            (Op::OccipitalToolRecords, "115 ms"),
-            (Op::OccipitalToolDetail, "70 ms"),
+            (Op::OccipitalToolDetail, "115 ms"),
             (Op::OccipitalRequestContext, "pending"),
         ] {
             assert!(

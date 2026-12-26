@@ -5,6 +5,7 @@
 //! (`alfonso_core::panes::computers::one_step`); this file draws them and
 //! takes the presses, each through the input gate.
 
+use alfonso_core::computer_labels::Called;
 use alfonso_core::gate::{Operation, Press};
 use alfonso_core::panes::computers::{
     self as computers, DeviceRow,
@@ -116,29 +117,19 @@ impl View<'_> {
     }
 }
 
-/// This app's name for one of this computer's computers, by its key
-/// fingerprint or the start of it: the name the Computers list shows.
+/// What one of this computer's computers is called, by its key fingerprint or
+/// the start of it.
 fn computer_name(s: &App, fingerprint: &str, sent: &str) -> String {
     let matches = |id: &str| id.starts_with(fingerprint) || fingerprint.starts_with(id);
-    let held = &s.data.computers;
-    held.read
-        .as_ref()
-        .and_then(|read| read.as_ref().ok())
-        .and_then(|list| list.devices.iter().find(|c| matches(&c.fingerprint)))
-        .map(|c| c.name.clone())
-        .or_else(|| {
-            held.inventory.as_ref().and_then(|inventory| {
-                inventory
-                    .devices
-                    .iter()
-                    .find(|d| d.class == "computer" && matches(&d.fingerprint))
-                    .and_then(|d| d.name.clone())
-            })
-        })
-        .map_or_else(
-            || sent.to_owned(),
-            |name| super::display_name(s, &name).to_owned(),
-        )
+    let names = s.data.computers.names();
+    let known = names.iter().find(|(id, _)| matches(id));
+    known.map_or_else(
+        || {
+            let called = names.or_sent(fingerprint, Some(sent));
+            called.map_or_else(|| sent.to_owned(), Called::into_label)
+        },
+        |(_, label)| label.to_owned(),
+    )
 }
 
 /// How many of this computer's computers don't list the device as one this
@@ -240,8 +231,8 @@ fn device_rows(s: &App) -> Vec<DeviceRow> {
         .inventory
         .as_ref()
         .map_or(&[][..], |i| i.devices.as_slice());
-    let list = held.read.as_ref().and_then(|read| read.as_ref().ok());
-    computers::device_rows(devices, list, None).map_or_else(Vec::new, |d| d.rows)
+    // One-step pairing cards don't show device versions.
+    computers::device_rows(devices, held.names(), None, false).map_or_else(Vec::new, |d| d.rows)
 }
 
 /// The owner of the card a key in `pane` of the window `which` reaches: the
@@ -387,7 +378,7 @@ fn tone_ink(tone: Tone, p: &Palette) -> rune::Color {
         Tone::Soft => p.ink_3,
         Tone::Good => p.ok,
         Tone::Danger => p.danger,
-        Tone::Warning => p.warn,
+        Tone::Warning => p.page_warning,
     }
 }
 

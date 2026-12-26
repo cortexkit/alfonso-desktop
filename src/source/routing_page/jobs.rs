@@ -4,11 +4,17 @@
 //! time, and what it shows when the answer comes is what counts.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alfonso_core::panes::settings::routing_page::draft::LinkId;
 use alfonso_core::panes::settings::routing_page::simulation;
 use alfonso_core::panes::settings::routing_page::words::Names;
 use alfonso_core::wire::routing_page::{Catalog, Number, Page, Simulation, SimulationQuery};
+
+/// How long the values have to stand still before they are asked about while
+/// the person is still changing them. An answer costs routing about a second
+/// of processor time, so a slider being moved isn't followed at every step.
+pub(super) const REST: Duration = Duration::from_millis(300);
 
 /// The job a window shows who would get.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +93,11 @@ pub(super) struct Trial {
     /// values are asked about, and while nothing can be asked.
     answer: Option<(Question, Simulation)>,
     failure: Option<Question>,
+    /// Whether the person changed the values since [`Self::next`] last looked.
+    changed: bool,
+    /// When they last changed while an earlier value was asked about, or
+    /// waited to be. The first change after a rest is asked about at once.
+    moving: Option<Instant>,
 }
 
 /// What a window shows of its question.
@@ -128,6 +139,10 @@ impl Trial {
         }) {
             return false;
         }
+        match &self.origin {
+            Some(from) if from.job.place() == job.place() => self.changed |= from.job != *job,
+            _ => (self.changed, self.moving) = (false, None),
+        }
         self.wanted = job.question(page, link);
         self.origin = Some(Origin {
             job: job.clone(),
@@ -142,16 +157,38 @@ impl Trial {
     }
 
     /// The request to send now: the newest question, when it has neither an
-    /// answer nor a failure and no request is out. Numbers are counted on
-    /// from `serial`.
-    pub(super) fn next(&mut self, serial: &mut u64) -> Option<(u64, SimulationQuery)> {
-        let wanted = self.wanted.as_ref()?;
-        if self.out.is_some() || self.is_current() || self.failure.is_some() {
+    /// answer nor a failure, no request is out and the person isn't still
+    /// changing it. Numbers are counted on from `serial`.
+    pub(super) fn next(
+        &mut self,
+        now: Instant,
+        serial: &mut u64,
+    ) -> Option<(u64, SimulationQuery)> {
+        if std::mem::take(&mut self.changed) && (self.out.is_some() || self.moving.is_some()) {
+            self.moving = Some(now);
+        }
+        if !self.rests_in(now)?.is_zero() {
             return None;
         }
+        self.moving = None;
+        let wanted = self.wanted.as_ref()?;
         *serial += 1;
         self.out = Some((*serial, wanted.clone()));
         Some((*serial, wanted.query.clone()))
+    }
+
+    /// How long until the newest question may be asked. None while there is
+    /// nothing to ask, or a request is out.
+    pub(super) fn rests_in(&self, now: Instant) -> Option<Duration> {
+        if self.wanted.is_none()
+            || self.out.is_some()
+            || self.is_current()
+            || self.failure.is_some()
+        {
+            return None;
+        }
+        let since = self.moving.map(|at| now.saturating_duration_since(at));
+        Some(since.map_or(Duration::ZERO, |since| REST.saturating_sub(since)))
     }
 
     /// The question that request `number` asked, now that its answer came.
@@ -187,6 +224,23 @@ impl Trial {
         self.answer = self.wanted.clone().map(|asked| (asked, reply));
     }
 
+    /// Whether the last answer is about the values shown now. The same ones
+    /// are asked again over a new connection, which leaves it as good as it
+    /// was.
+    fn fits(&self) -> bool {
+        let about = |asked: &Question| {
+            let Question {
+                job,
+                query,
+                catalog,
+                link: _,
+            } = asked.clone();
+            (job, query, catalog)
+        };
+        let answered = self.answer.as_ref().map(|(asked, _)| about(asked));
+        answered == self.wanted.as_ref().map(about)
+    }
+
     fn is_current(&self) -> bool {
         self.answer.as_ref().map(|(asked, _)| asked) == self.wanted.as_ref()
     }
@@ -198,8 +252,8 @@ impl Trial {
                 .answer
                 .as_ref()
                 .map(|(asked, reply)| (&asked.job, reply)),
-            current: self.is_current(),
-            failed: self.failure.is_some(),
+            current: self.fits(),
+            failed: self.failure.is_some() && !self.fits(),
             off,
         })
     }

@@ -215,6 +215,13 @@ fn settings_holds_the_disk_reading_without_drawing_it() {
     let mut rt = window();
     rt.update(|s, _| take_news(&mut s.data, watch::News::Disk(disk::reading(Some(&low)))));
     assert_eq!(rt.state.data.disk_reading(), Some(&low));
+    // The status bar's warning stands until a reading says otherwise.
+    rt.update(|s, _| {
+        use subc_client_rs::ConnectionState::{Dropped, Restored};
+        crate::source::connection::connection_changed(&mut s.data, Dropped);
+        crate::source::connection::connection_changed(&mut s.data, Restored { epoch: 2 });
+    });
+    assert_eq!(rt.state.data.disk_reading(), Some(&low));
     rt.update(|s, _| take_news(&mut s.data, watch::News::Disk(None)));
     assert!(rt.state.data.disk_reading().is_none());
 }
@@ -653,6 +660,38 @@ fn settings_says_unreadable_and_refused_files_and_names_a_shared_file_once() {
     assert_eq!(named, 1);
 }
 
+/// While a project's settings file waits for approval, the module's page says
+/// so for that project and for everywhere, and says nothing once it doesn't.
+#[test]
+fn settings_says_that_a_projects_file_waits_for_approval() {
+    use alfonso_core::panes::settings::file_change::PROJECT_TITLE;
+    use alfonso_core::wire::settings::{Level, Status};
+    let mut rt = window();
+    modules(&mut rt);
+    rt.update(|s, _| sample::refused(s));
+    let status = |rt: &mut Runtime<App>, status: Status| {
+        rt.update(|s, _| {
+            let modules = s.data.settings.modules.as_mut().unwrap().as_mut().unwrap();
+            let row = modules.projects.iter_mut().find(|row| {
+                row.module_id == sample::REFUSED && row.project_id.as_deref() == Some("A")
+            });
+            row.expect("the project's row").status = status;
+        });
+        settle(rt, 3);
+    };
+    let noted = |rt: &Runtime<App>| rect_of(rt, super::file_change::PROJECT_NOTE).is_some();
+    status(&mut rt, Status::Adopted);
+    assert!(!noted(&rt));
+    status(&mut rt, Status::PendingProposal);
+    assert!(noted(&rt), "for everywhere");
+    assert!(!has(&rt, PROJECT_TITLE));
+    rt.update(|s, tx| select_level(s, pane_id(s), Level::Project("A".into()), tx));
+    settle(&mut rt, 3);
+    assert!(noted(&rt) && has(&rt, PROJECT_TITLE), "for the project");
+    status(&mut rt, Status::Adopted);
+    assert!(!noted(&rt));
+}
+
 #[test]
 fn settings_has_no_fields_for_unmanaged_or_empty_modules() {
     let mut rt = window();
@@ -692,6 +731,103 @@ fn settings_uses_core_words_for_no_link_an_old_daemon_and_pending_or_failed_read
     settle(&mut rt, 2);
     assert!(has(&rt, why));
     assert!(!has(&rt, rules::MODULE_READING));
+}
+
+/// The modules whose description was asked for, each time it was.
+fn described(rt: &Runtime<App>) -> Vec<String> {
+    let asked = calls(rt).iter().filter_map(|call| match call {
+        Request::Schema(module) => Some(module.clone()),
+        _ => None,
+    });
+    asked.collect()
+}
+
+/// The page of the sample's one module with settings, once the reads of all
+/// other modules are over: only a few go at a time.
+fn reader_alone() -> Runtime<App> {
+    let mut rt = window();
+    modules(&mut rt);
+    page(&mut rt, sample::READER);
+    let mut over = 0;
+    while described(&rt).len() > over {
+        let asked = described(&rt).split_off(over);
+        over += asked.len();
+        rt.update(|s, _| {
+            for module in asked.into_iter().filter(|id| id != sample::READER) {
+                take_schema(&mut s.data, module, Err("Not now.".into()));
+            }
+        });
+        settle(&mut rt, 2);
+    }
+    rt
+}
+
+fn refuse_reader(rt: &mut Runtime<App>, why: &str) {
+    rt.update(|s, _| take_schema(&mut s.data, sample::READER.into(), Err(why.into())));
+    settle(rt, 2);
+}
+
+fn reader_asked(rt: &Runtime<App>) -> usize {
+    let asked = described(rt);
+    asked.iter().filter(|id| *id == sample::READER).count()
+}
+
+fn read_again(rt: &Runtime<App>) -> Option<[f32; 4]> {
+    rect_of(rt, &format!("settings-read-again-{}", pane_id(&rt.state)))
+}
+
+/// Where a module's settings couldn't be read at all its page says why, and
+/// Read again under the words asks once more.
+#[test]
+fn settings_reads_a_page_that_couldnt_be_read_again_on_a_press() {
+    let why = "AI Model Routing couldn\u{2019}t give its settings.";
+    let mut rt = reader_alone();
+    refuse_reader(&mut rt, why);
+    assert!(has(&rt, why));
+    assert_eq!(reader_asked(&rt), 1);
+
+    let at = read_again(&rt).expect("Read again stands under the words");
+    click(&mut rt, at);
+    settle(&mut rt, 2);
+    assert_eq!(reader_asked(&rt), 2);
+    assert!(has(&rt, rules::MODULE_READING));
+    assert!(!has(&rt, why));
+}
+
+/// CortexKit's service refuses alike for a module that isn't running and for
+/// one without settings. The page tells them apart, and is read by itself as
+/// the module starts.
+#[test]
+fn settings_says_when_a_module_has_to_run_before_its_settings_can_be_read() {
+    let lists = |rt: &mut Runtime<App>, state: &'static str| {
+        rt.update(move |s, _| {
+            let list = json!({"op": "catalog.list", "generation": 3, "modules": [{
+                "module_id": sample::READER, "display_name": "Sample reader", "roles": [],
+                "control_ops": [], "state": state, "ready": state == "running",
+                "nonce_verified": true,
+            }]});
+            let list = serde_json::from_value(list).unwrap();
+            let names = alfonso_core::wire::health::ModuleNames::from_catalog(&list);
+            s.data.apply_module_names(names);
+        });
+        settle(rt, 3);
+    };
+    let not_running = "Sample reader isn\u{2019}t running right now.";
+    let undescribed = alfonso_core::wire::settings::NO_DESCRIPTION;
+    let mut rt = reader_alone();
+    lists(&mut rt, "stopped");
+    refuse_reader(&mut rt, undescribed);
+    assert!(has(&rt, not_running));
+    assert!(!has(&rt, rules::MODULE_NO_SETTINGS));
+    assert!(read_again(&rt).is_some());
+    let asked = reader_asked(&rt);
+
+    lists(&mut rt, "running");
+    assert_eq!(reader_asked(&rt), asked + 1);
+    refuse_reader(&mut rt, undescribed);
+    assert!(has(&rt, rules::MODULE_NO_SETTINGS));
+    assert!(!has(&rt, not_running));
+    assert!(read_again(&rt).is_none());
 }
 
 #[test]

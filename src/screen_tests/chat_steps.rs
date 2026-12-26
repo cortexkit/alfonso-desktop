@@ -7,21 +7,8 @@ use serde_json::{Value, json};
 
 use super::chat_replay::Replay;
 use super::*;
-use crate::chat::pane::Chat;
-use crate::shown::ShownBy;
 
 const VIEWPORT: &str = "chat-2";
-
-/// A notice of `frames`, numbered from `from`.
-pub(super) fn notice(from: u64, frames: &[Value]) -> Vec<u8> {
-    let numbered = (from..).zip(frames);
-    let frames: Vec<Value> = numbered
-        .map(|(seq, frame)| json!({"seq": seq, "frame": frame}))
-        .collect();
-    let last = from + frames.len() as u64 - 1;
-    let notice = json!({"seq": last, "ring": "r", "mode": "ordered", "frames": frames});
-    notice.to_string().into_bytes()
-}
 
 pub(super) fn block(order: u64, kind: &str) -> Value {
     let mut block = json!({"kind": "block", "messageID": "m8", "order": order,
@@ -95,8 +82,6 @@ pub(super) fn replay(level: Level) -> Replay {
     replay.rt.update(|s, _| {
         s.chat_pick(s.windows.first_id(), &agent, level);
     });
-    let open = json!({"seq": 1, "ring": "r", "mode": "ordered", "frame": {"kind": "display_gap"}});
-    replay.display(open.to_string().as_bytes());
     settle(&mut replay.rt, 4);
     replay
 }
@@ -129,6 +114,7 @@ fn drawn(rt: &Runtime<App>) -> Vec<String> {
 
 #[test]
 fn a_reply_played_word_by_word_draws_what_the_whole_chat_draws() {
+    let mut kinds = std::collections::BTreeSet::new();
     for level in Level::ALL {
         let mut replay = replay(level);
         let agent = replay.rt.state.model.agents[0].id.clone();
@@ -138,46 +124,43 @@ fn a_reply_played_word_by_word_draws_what_the_whole_chat_draws() {
             s.show_alone(agent.clone());
             s.chat_pick(s.windows.first_id(), &agent, level);
         });
-        let mut kinds = std::collections::BTreeSet::new();
         for (at, frame) in written().into_iter().enumerate() {
-            replay.display(&notice(at as u64 + 2, &[frame]));
+            replay.display(&[frame]);
             settle(&mut replay.rt, 40);
-            let chat = &replay.rt.state.chats[&agent];
             let reader = replay
                 .rt
                 .state
                 .chat_reader(crate::state::FIRST, 2, &agent)
                 .unwrap();
-            let (items, live) = (chat.items().as_ref().clone(), reader.is_live());
-            let (elapsed, doing) = (chat.elapsed().to_owned(), chat.doing().to_owned());
             kinds.extend(
-                items
+                reader
+                    .row_keys()
                     .iter()
-                    .map(std::mem::discriminant)
-                    .map(|d| format!("{d:?}")),
+                    .filter_map(|key| Some(key.rsplit_once(':')?.1.to_owned())),
             );
+            let key = replay.rt.state.data.chat_of(&agent).unwrap();
+            let whole = replay.rt.state.data.told_chats[&key].sample.opening();
             fresh.update(|s, _| {
-                let mut chat = Chat::new(items, live, elapsed, level);
-                chat.set_doing(doing);
-                ShownBy::apply_key(&mut s.chats, &agent, |store| {
-                    store.insert(agent.clone(), chat);
-                    true
-                });
+                crate::chat::served::lives_in(s, &agent, &key);
+                s.data.hold_chat_as(&key, &whole, 0);
             });
             settle(&mut fresh, 6);
+            // Which words are out by now is another matter.
+            all_words_out(&mut replay.rt);
+            all_words_out(&mut fresh);
             assert_eq!(
                 drawn(&replay.rt),
                 drawn(&fresh),
                 "after frame {at} at {level:?}"
             );
         }
-        assert!(kinds.len() >= 3, "{kinds:?}");
     }
+    assert!(kinds.len() >= 3, "{kinds:?}");
 }
 
 /// A stream that had a gap sends the reply being written again from its
-/// start. Its rows go and come back, and a line stands as the person left it:
-/// shut, though the stretch the Fonso works in is open by itself.
+/// start. A line stands as the person left it: shut, though the stretch the
+/// Fonso works in is open by itself.
 #[test]
 fn a_line_the_person_shut_is_shut_again_after_the_stream_had_a_gap() {
     let mut replay = replay(Level::Activity);
@@ -189,10 +172,8 @@ fn a_line_the_person_shut_is_shut_again_after_the_stream_had_a_gap() {
         block(1, "tool"),
         tool(1, true),
     ];
-    let mut seq = 2;
-    let mut send = |replay: &mut Replay, frames: &[Value]| {
-        replay.display(&notice(seq, frames));
-        seq += frames.len() as u64;
+    let send = |replay: &mut Replay, frames: &[Value]| {
+        replay.display(frames);
         settle(&mut replay.rt, 6);
     };
     send(&mut replay, &frames);
@@ -212,7 +193,6 @@ fn a_line_the_person_shut_is_shut_again_after_the_stream_had_a_gap() {
     assert_eq!(lines(&replay).last(), Some(&(line.clone(), false)));
 
     send(&mut replay, &[json!({"kind": "display_gap"})]);
-    assert_eq!(lines(&replay).len(), 1, "the reply's rows are gone");
     for frame in frames {
         send(&mut replay, &[frame]);
     }

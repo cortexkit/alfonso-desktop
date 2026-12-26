@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 use alfonso_core::attachments::{self, Bounds, Staged};
 use alfonso_core::history::Document;
 use alfonso_core::panes::chat_files::{
-    self, Added, Clipboard, Paste, Prepared, ReadFile, Reserved, SENT_PICTURE_SIDE, Target,
+    self, Added, ChatFiles, Clipboard, Paste, Prepared, ReadFile, Reserved, SENT_PICTURE_SIDE,
+    Target,
 };
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::{
     media,
     outbox::{Outbox, Sent},
-    transcript::{Key, Message, Transcripts},
+    transcript::{Key, Message},
     upload::sha256,
 };
 use rune::{ClipboardContent, FileDialogOptions, Image, TextEdit, Tracked, Tx, Waker};
@@ -28,10 +29,91 @@ use crate::source::quick_sessions::chats as quick;
 use crate::state::{App, Which};
 use crate::ui::scale::{RADIUS_CARD, S2, S6, S8, S10, S12};
 
+/// How many files that were added together are read at once. A folder on the
+/// network can go away, and a read there never ends, which must not hold up the
+/// files beside it.
+const READERS: usize = 8;
+
+/// Whose files a piece of background work is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// A Fonso's box, which every window shares, by its id; or an ask by its id.
+    Id(String),
+    /// A window's own box over a quick session, by the window's number.
+    Quick(u64, QuickChatKey),
+}
+
+impl From<&str> for Owner {
+    fn from(id: &str) -> Self {
+        Self::Id(id.to_owned())
+    }
+}
+
+impl Owner {
+    /// The box over `chat` that window `which` shows.
+    fn of(s: &App, which: impl Which, chat: ChatRef) -> Self {
+        match chat {
+            ChatRef::Agent(agent) => agent.into(),
+            ChatRef::Quick(chat) => Self::Quick(s.windows.number(which), chat.clone()),
+        }
+    }
+
+    /// Window `which`'s box over the quick session `chat`, which files are added
+    /// to now.
+    fn quick(s: &mut App, which: impl Which, chat: &QuickChatKey) -> Self {
+        let window = s.windows.number(which);
+        s.data.quick_sessions.chats.draft_mut(window, chat);
+        Self::Quick(window, chat.clone())
+    }
+
+    /// The files of this box, to change. None once the box is gone.
+    fn files<'a>(&self, s: &'a mut App) -> Option<&'a mut ChatFiles> {
+        match self {
+            Self::Id(agent) => {
+                App::composer_entry(&mut s.chat_composers, agent).map(|chat| chat.files_mut())
+            }
+            Self::Quick(window, chat) => s.data.quick_sessions.chats.files_mut(*window, chat),
+        }
+    }
+
+    fn target<'a>(&self, s: &'a App) -> Target<'a> {
+        match self {
+            Self::Id(agent) => target(&s.data, agent),
+            // A quick session has no project folder, so a path never stands in
+            // for a file. Which types the model takes is said beside each file,
+            // since the model can still be changed.
+            Self::Quick(..) => Target {
+                writes_chat: false,
+                accepts: None,
+                elsewhere: None,
+            },
+        }
+    }
+
+    fn bounds(&self, s: &App) -> Bounds {
+        match self {
+            Self::Id(agent) => crate::source::chat_files::bounds(&s.data, agent),
+            Self::Quick(_, chat) => {
+                let details = s.data.quick_sessions.chats.details(chat);
+                attachments::occipital_bounds(details.and_then(|details| details.attachments))
+            }
+        }
+    }
+
+    /// Files joined the box, or left it, so it holds another message now.
+    fn changed(&self, s: &mut App) {
+        if let Self::Quick(window, chat) = self {
+            s.data.quick_sessions.chats.edited(*window, chat);
+        }
+    }
+}
+
 /// The results of work that does not run on the window's thread.
 enum Ready {
     Paths(Vec<PathBuf>),
-    Read(Vec<ReadFile>),
+    /// Files that were read, or that turned out to be folders, each by its place
+    /// in the box.
+    Read(Vec<(u64, Option<ReadFile>)>),
     Prepared(Reserved, Vec<WithPicture>),
     AskPhotos(&'static str, u64, Vec<WithPicture>),
     ReaderPicture(String, Weak<[u8]>, Option<Vec<u8>>),
@@ -130,8 +212,8 @@ struct LocalChange {
 
 /// The background results for every draft and the thumbnails they made.
 pub struct Files {
-    results: mpsc::Receiver<(String, Ready)>,
-    send: mpsc::Sender<(String, Ready)>,
+    results: mpsc::Receiver<(Owner, Ready)>,
+    send: mpsc::Sender<(Owner, Ready)>,
     waker: Option<Waker>,
     pictures: HashMap<usize, Local>,
     sent: HashMap<String, Display>,
@@ -142,7 +224,6 @@ pub struct Files {
     /// ([`ORIGINAL_BUDGET`]).
     originals: VecDeque<(String, Arc<[u8]>)>,
     positions: HashMap<Position, String>,
-    sent_keys: HashMap<String, HashMap<String, String>>,
     local_changes: RefCell<HashMap<String, LocalChange>>,
     stored: HashMap<String, Image>,
     /// The stored pictures that asks and chats draw, by artifact id.
@@ -155,7 +236,13 @@ pub struct Files {
     scene_pictures: Vec<ScenePicture>,
     scene_thumbs: Vec<(String, Vec<u8>)>,
     scene_store: Option<(String, Key, Sent, Message)>,
+    /// The work of a test that says when each piece is done.
+    #[cfg(test)]
+    held_back: RefCell<Option<Vec<HeldBack>>>,
 }
+
+#[cfg(test)]
+type HeldBack = (Owner, Box<dyn FnOnce() -> Ready + Send>);
 
 impl Default for Files {
     fn default() -> Self {
@@ -171,7 +258,6 @@ impl Default for Files {
             sent_limit: DISPLAY_BUDGET,
             originals: VecDeque::new(),
             positions: HashMap::new(),
-            sent_keys: HashMap::new(),
             local_changes: RefCell::new(HashMap::new()),
             stored: HashMap::new(),
             by_artifact: Default::default(),
@@ -179,6 +265,8 @@ impl Default for Files {
             scene_pictures: Vec::new(),
             scene_thumbs: Vec::new(),
             scene_store: None,
+            #[cfg(test)]
+            held_back: RefCell::default(),
         }
     }
 }
@@ -188,10 +276,16 @@ impl Files {
         self.waker = Some(waker);
     }
 
-    fn work(&self, agent: &str, work: impl FnOnce() -> Ready + Send + 'static) {
-        let (agent, send, waker) = (agent.to_string(), self.send.clone(), self.waker.clone());
+    fn work(&self, of: impl Into<Owner>, work: impl FnOnce() -> Ready + Send + 'static) {
+        let of = of.into();
+        #[cfg(test)]
+        if let Some(held) = &mut *self.held_back.borrow_mut() {
+            held.push((of, Box::new(work)));
+            return;
+        }
+        let (send, waker) = (self.send.clone(), self.waker.clone());
         std::thread::spawn(move || {
-            if send.send((agent, work())).is_ok()
+            if send.send((of, work())).is_ok()
                 && let Some(wake) = waker
             {
                 wake();
@@ -286,37 +380,6 @@ impl Files {
         true
     }
 
-    /// Keeps the same display handles the draft used before the outbox
-    /// relinquishes the originals. Only a file without a digest needs its
-    /// stored message position linked to the local display copy.
-    fn settle_sent(&mut self, outbox: &Outbox, all: &Transcripts, arrived: &[String]) -> bool {
-        let copies: Vec<_> = outbox
-            .sent
-            .iter()
-            .filter(|sent| arrived.contains(&sent.id))
-            .map(|sent| (sent, sent.arrived_message(all)))
-            .collect();
-        let mut changed = false;
-        for (sent, message) in &copies {
-            let matched = message.filter(|message| {
-                // A host without client ids stores two sends of the same
-                // words as two messages nothing tells apart. If both sends
-                // match this stored message, neither's pictures are put on
-                // it by position: they could be the other send's.
-                message.client_message_id.is_some()
-                    || !copies.iter().any(|(other, other_message)| {
-                        other.id != sent.id
-                            && other.session == sent.session
-                            && other_message.is_some_and(|other_message| {
-                                other_message.message_id == message.message_id
-                            })
-                    })
-            });
-            changed |= self.keep_send(sent, matched);
-        }
-        changed
-    }
-
     fn keep_send(&mut self, sent: &Sent, message: Option<&Message>) -> bool {
         let mut changed = false;
         for file in &sent.files {
@@ -327,12 +390,6 @@ impl Files {
             }
         }
         if let Some(message) = message {
-            let previous = self
-                .sent_keys
-                .entry(sent.session.clone())
-                .or_default()
-                .insert(message.message_id.clone(), sent.id.clone());
-            changed |= previous.as_deref() != Some(sent.id.as_str());
             for (index, file) in chat_files::sent_picture_fallbacks(sent, message) {
                 if let Some(local) = self.pictures.get(&picture_key(file))
                     && self.sent.contains_key(&local.digest)
@@ -348,42 +405,25 @@ impl Files {
         changed
     }
 
-    pub(crate) fn settle_arrived(files: &mut Shown<Self>, data: &mut Data) {
-        let arrived = data
-            .outbox
-            .arrived_matching(&data.transcripts, |sent| data.sent_computer(sent));
-        if !arrived.is_empty() {
-            // A stored row can now draw from the local picture cache and
-            // keep the row key of the send it replaced.
-            Shown::apply(files, |files| {
-                files.settle_sent(&data.outbox, &data.transcripts, &arrived)
-            });
-            data.outbox.drop_ids(&arrived);
+    /// Keeps the same display handles the draft used, before the outbox
+    /// relinquishes the originals. Only a file without a digest needs its
+    /// stored message's position linked to the local display copy.
+    ///
+    /// Keeps the pictures of the sends `arrived`, which their chats' lists have
+    /// now. `found` has the stored message of each that has one.
+    pub(crate) fn settle_listed(
+        &mut self,
+        outbox: &Outbox,
+        arrived: &[String],
+        found: &[(String, Message)],
+    ) -> bool {
+        let sent = outbox.sent.iter().filter(|sent| arrived.contains(&sent.id));
+        let mut changed = false;
+        for sent in sent {
+            let message = found.iter().find(|(id, _)| *id == sent.id);
+            changed |= self.keep_send(sent, message.map(|(_, message)| message));
         }
-    }
-
-    /// A stored row replacing a local send keeps the outbox row's key while
-    /// its origin still names the stored message. Other rows keep their own keys.
-    pub(crate) fn keep_sent_keys(
-        &self,
-        session: &str,
-        items: &mut [super::items::Item],
-        origins: &mut super::live::Origins,
-    ) {
-        let Some(keys) = self.sent_keys.get(session) else {
-            return;
-        };
-        for item in items {
-            if let super::items::Item::User(user) = item
-                && let Some(mid) = origins.get(&user.id)
-                && let Some(sent) = keys.get(mid)
-                && !origins.contains_key(sent)
-            {
-                let mid = origins.remove(&user.id).expect("the user row's origin");
-                user.id.clone_from(sent);
-                origins.insert(sent.clone(), mid);
-            }
-        }
+        changed
     }
 
     pub(crate) fn reader_picture(&self, digest: &str, original: &Arc<[u8]>) {
@@ -598,6 +638,29 @@ impl Files {
         self.pictures
             .values()
             .any(|local| !local.in_use(&self.originals))
+    }
+}
+
+#[cfg(test)]
+impl Files {
+    /// No work gets done from here on, as if every read were from a folder that
+    /// doesn't answer.
+    pub(crate) fn hold_work_back(&self) {
+        *self.held_back.borrow_mut() = Some(Vec::new());
+    }
+
+    /// How many pieces of work are held back.
+    pub(crate) fn held_back(&self) -> usize {
+        self.held_back.borrow().as_ref().map_or(0, Vec::len)
+    }
+
+    /// Does the piece of work at `at` of those that are held back.
+    #[track_caller]
+    pub(crate) fn do_held_back(&self, at: usize) {
+        let mut held = self.held_back.borrow_mut();
+        let (of, work) = held.as_mut().expect("work is held back").remove(at);
+        std::mem::drop(held);
+        let _ = self.send.send((of, work()));
     }
 }
 
@@ -857,12 +920,9 @@ pub fn picture_key(file: &Staged) -> usize {
 /// What the host can take and whether the Alfonso can read paths here.
 pub fn target<'a>(data: &'a Data, agent: &str) -> Target<'a> {
     Target {
-        writes_chat: !data.waiting_to_write(agent),
-        accepts: data
-            .chat_of(agent)
-            .and_then(|key| data.transcript(&key))
-            .and_then(|chat| chat.accepts.as_deref()),
-        elsewhere: chat_files::elsewhere(data.place_of(agent)),
+        writes_chat: !data.says_no_link(agent),
+        accepts: data.chat_of(agent).and_then(|key| data.chat_accepts(&key)),
+        elsewhere: chat_files::elsewhere(data.place_of(agent), &data.machines()),
     }
 }
 
@@ -951,7 +1011,7 @@ pub fn paste(s: &mut App, agent: &str, content: &ClipboardContent) -> bool {
         Paste::Paths => add_paths(s, agent, content.files().to_vec(), Paste::Paths),
         Paste::Picture => {
             let (name, bytes) = pasted_picture(content);
-            prepare(s, agent, vec![(name, bytes, None)]);
+            prepare(s, &agent.into(), vec![(name, bytes, None)]);
         }
         Paste::Field => return false,
     }
@@ -983,17 +1043,7 @@ pub fn drop(s: &mut App, agent: &str, paths: &[PathBuf]) {
 
 fn add_paths(s: &mut App, agent: &str, paths: Vec<PathBuf>, how: Paste) {
     match how {
-        Paste::Files => {
-            let bounds = crate::source::chat_files::bounds(&s.data, agent);
-            s.chat_files.work(agent, move || {
-                Ready::Read(
-                    paths
-                        .into_iter()
-                        .filter_map(|path| chat_files::read_path(path, bounds))
-                        .collect(),
-                )
-            });
-        }
+        Paste::Files => read(s, &agent.into(), paths),
         Paste::Paths => s.chat_files.work(agent, move || {
             Ready::Paths(paths.into_iter().filter(|path| path.is_file()).collect())
         }),
@@ -1001,16 +1051,65 @@ fn add_paths(s: &mut App, agent: &str, paths: Vec<PathBuf>, how: Paste) {
     }
 }
 
-fn prepare(s: &mut App, agent: &str, files: Vec<Added>) {
-    let target = target(&s.data, agent);
-    let bounds = crate::source::chat_files::bounds(&s.data, agent);
-    let Some(chat) = App::composer_entry(&mut s.chat_composers, agent) else {
+/// Adds the files at `paths` to the box `of`. Each has its place there at once,
+/// and is read away from the window's thread.
+fn read(s: &mut App, of: &Owner, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let bounds = of.bounds(s);
+    let Some(files) = of.files(s) else {
         return;
     };
-    let files = chat.files_mut().by_type(files, target);
-    let (files, reserved) = chat.files.reserve(files, bounds);
+    let files: Vec<_> = files.begin_reading(&paths).into_iter().zip(paths).collect();
+    for share in files.chunks(files.len().div_ceil(READERS)) {
+        let share = share.to_vec();
+        s.chat_files.work(of.clone(), move || {
+            let read = |(place, path)| (place, chat_files::read_path(path, bounds));
+            Ready::Read(share.into_iter().map(read).collect())
+        });
+    }
+}
+
+/// Adds the files at `paths` to window `which`'s box over the quick session
+/// `chat`.
+pub(crate) fn add_quick(s: &mut App, which: impl Which, chat: &QuickChatKey, paths: &[PathBuf]) {
+    let of = Owner::quick(s, which, chat);
+    read(s, &of, paths.to_vec());
+    refresh_quick(s, &of);
+}
+
+/// Takes on the files of the box `of` that were added together, once all of
+/// them are read.
+fn take_read(s: &mut App, of: &Owner) {
+    while let Some(read) = of.files(s).and_then(ChatFiles::take_read) {
+        // What the chat is may be borrowed only while the box isn't.
+        let mut own = of.files(s).map(std::mem::take).unwrap_or_default();
+        let (files, refused) = own.read_files(read, of.target(s));
+        if let Some(files) = of.files(s) {
+            *files = own;
+        }
+        prepare(s, of, files);
+        if let Some(refused) = refused
+            && let Some(files) = of.files(s)
+        {
+            files.note = Some(refused);
+        }
+    }
+}
+
+fn prepare(s: &mut App, of: &Owner, files: Vec<Added>) {
+    let bounds = of.bounds(s);
+    let Some(mut own) = of.files(s).map(std::mem::take) else {
+        return;
+    };
+    let files = own.by_type(files, of.target(s));
+    let (files, reserved) = own.reserve(files, bounds);
+    if let Some(files) = of.files(s) {
+        *files = own;
+    }
     if !files.is_empty() {
-        s.chat_files.work(agent, move || {
+        s.chat_files.work(of.clone(), move || {
             Ready::Prepared(reserved, prepared(files, bounds))
         });
     }
@@ -1054,7 +1153,8 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
             }
         }
     }
-    while let Ok((agent, ready)) = s.chat_files.results.try_recv() {
+    let mut quick_changed = false;
+    while let Ok((of, ready)) = s.chat_files.results.try_recv() {
         if let Ready::ReaderPicture(digest, original, png) = ready {
             if let Some(display) = png.and_then(|png| Display::new(png, &s.creatures)) {
                 let files = Shown::quiet(&mut s.chat_files);
@@ -1073,43 +1173,45 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
                 .into_iter()
                 .map(|photo| photo.install(&mut s.chat_files, &s.creatures).0)
                 .collect();
-            changed |= crate::panes::ask_dialog::photos_ready(
-                s,
-                tx.window_key(),
-                &agent,
-                field,
-                batch,
-                photos,
-            );
+            if let Owner::Id(ask) = &of {
+                changed |= crate::panes::ask_dialog::photos_ready(s, ask, field, batch, photos);
+            }
             continue;
         }
-        let target = target(&s.data, &agent);
-        if s.composer(&agent).is_none() {
+        let is_there = match &of {
+            Owner::Id(agent) => s.composer(agent).is_some(),
+            Owner::Quick(..) => of.files(s).is_some(),
+        };
+        if !is_there {
             continue;
         }
         changed = true;
+        quick_changed |= matches!(of, Owner::Quick(..));
         match ready {
             Ready::Paths(paths) => {
-                App::composer_entry(&mut s.chat_composers, &agent)
-                    .unwrap()
-                    .files_mut()
-                    .paths_as_text(paths, target);
-            }
-            Ready::Read(read) => {
-                let (files, refused) = App::composer_entry(&mut s.chat_composers, &agent)
-                    .unwrap()
-                    .files_mut()
-                    .read_files(read, target);
-                prepare(s, &agent, files);
-                if let Some(refused) = refused {
-                    s.composer_mut(&agent).unwrap().files_mut().note = Some(refused);
+                if let Owner::Id(agent) = &of
+                    && let Some(chat) = App::composer_entry(&mut s.chat_composers, agent)
+                {
+                    let target = target(&s.data, agent);
+                    chat.files_mut().paths_as_text(paths, target);
                 }
             }
+            Ready::Read(read) => {
+                if let Some(files) = of.files(s) {
+                    for (place, file) in read {
+                        files.file_read(place, file);
+                    }
+                }
+                take_read(s, &of);
+            }
             Ready::Prepared(reserved, batch) => {
-                let bounds = crate::source::chat_files::bounds(&s.data, &agent);
-                let model = bounds
-                    .document_bytes_per_request
-                    .and_then(|_| attachment_model(s, &agent));
+                let bounds = of.bounds(s);
+                let model = match &of {
+                    Owner::Id(agent) if bounds.document_bytes_per_request.is_some() => {
+                        attachment_model(s, agent)
+                    }
+                    _ => None,
+                };
                 let budget = bounds
                     .document_bytes_per_request
                     .map(|limit| (limit, model.as_deref().unwrap_or("this model")));
@@ -1117,13 +1219,25 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
                     .into_iter()
                     .map(|file| file.install(&mut s.chat_files, &s.creatures))
                     .collect::<Vec<_>>();
-                let chat = App::composer_entry(&mut s.chat_composers, &agent).unwrap();
-                let files = chat.files_mut().finish(reserved, prepared, target, budget);
-                chat.files.staged.extend(files);
+                let mut own = of.files(s).map(std::mem::take).unwrap_or_default();
+                let joined = own.finish(reserved, prepared, of.target(s), budget);
+                let joins = !joined.is_empty();
+                own.staged.extend(joined);
+                if let Some(files) = of.files(s) {
+                    *files = own;
+                }
+                if joins {
+                    of.changed(s);
+                }
             }
             Ready::AskPhotos(..) | Ready::ReaderPicture(..) => unreachable!(),
         }
-        if s.composer(&agent).unwrap().files.has_paths() {
+        let Owner::Id(agent) = of else {
+            continue;
+        };
+        if s.composer(&agent)
+            .is_some_and(|chat| chat.files.has_paths())
+        {
             let root = &s.view_of(tx.window_key()).root;
             let field_focused = root
                 .groups()
@@ -1160,6 +1274,9 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
             s.keep_chat_draft(which, &agent);
         }
     }
+    if quick_changed {
+        crate::source::quick_sessions::look::refresh(s);
+    }
     if s.chat_files.has_released() {
         Shown::quiet(&mut s.chat_files).prune();
     }
@@ -1172,17 +1289,44 @@ pub(crate) fn attachment_model(s: &App, agent: &str) -> Option<String> {
 
 /// Takes the file at `index` out of the box over `chat`: the one shared by
 /// every window for an Alfonso's chat, the window `which`'s own for a quick
-/// session's.
+/// session's. The files that aren't ready count on after those that are.
 pub(super) fn unstage(s: &mut App, which: impl Which, chat: ChatRef, index: usize) {
-    match chat {
-        ChatRef::Agent(agent) => {
-            if let Some(chat) = s.composer_mut(agent) {
-                chat.files_mut().remove(index);
+    let of = Owner::of(s, which, chat);
+    let Some(files) = of.files(s) else {
+        return;
+    };
+    let waiting = index.checked_sub(files.staged.len());
+    let waiting = waiting.and_then(|at| files.waiting().nth(at));
+    match waiting.map(|(place, _)| place) {
+        Some(place) => give_up(s, &of, place),
+        None => {
+            if files.remove(index) {
+                of.changed(s);
+                refresh_quick(s, &of);
             }
         }
-        ChatRef::Quick(chat) => quick::files::remove(s, which, chat, index),
     }
     Shown::quiet(&mut s.chat_files).prune();
+}
+
+/// Has the windows draw what changed in a quick session's box. A Fonso's box
+/// needs none: what draws it follows its files itself.
+fn refresh_quick(s: &mut App, of: &Owner) {
+    if matches!(of, Owner::Quick(..)) {
+        crate::source::quick_sessions::look::refresh(s);
+    }
+}
+
+/// Takes a file that isn't ready out of the box `of`, by its place.
+fn give_up(s: &mut App, of: &Owner, place: u64) {
+    if of.files(s).is_some_and(|files| files.give_up(place)) {
+        // Those that were added with it may have waited for it alone. The next
+        // poll takes them on, as it does when a read ends.
+        let taken_out = (of.clone(), Ready::Read(Vec::new()));
+        let _ = s.chat_files.send.send(taken_out);
+        refresh_quick(s, of);
+        s.wake_for_poll();
+    }
 }
 
 /// The file at `index` in the box over `chat` in the window `which`.
@@ -1195,6 +1339,7 @@ fn staged_at<'a>(s: &'a App, which: impl Which, chat: ChatRef, index: usize) -> 
             .chats
             .draft(s.windows.number(which), chat)?
             .files
+            .staged
             .get(index),
     }
 }
@@ -1214,11 +1359,13 @@ pub(super) fn paste_quick(
     }
     let holds = clipboard(content);
     if holds.files {
-        quick::files::add(s, which, chat, content.files());
+        add_quick(s, which, chat, content.files());
         true
     } else if holds.picture && !holds.text {
         let (name, bytes) = pasted_picture(content);
-        quick::files::add_picture(s, which, chat, &name, bytes);
+        let of = Owner::quick(s, which, chat);
+        prepare(s, &of, vec![(name, bytes, None)]);
+        refresh_quick(s, &of);
         true
     } else {
         false
@@ -1301,10 +1448,43 @@ pub(crate) fn preparing_tile(p: &crate::palette::Palette, size: f32) -> El {
         .child(words("…", 11., REGULAR, p.ink_3))
 }
 
-/// The files `staged` in the box over `chat`, and the places of `preparing`
-/// more that aren't ready yet.
-pub(super) fn tray(s: &App, chat: ChatRef, staged: &[Staged], preparing: usize) -> Option<El> {
-    if staged.is_empty() && preparing == 0 {
+/// The control on the corner of a file's square that takes the file `name` out.
+fn take_out(
+    p: &crate::palette::Palette,
+    key: String,
+    name: &str,
+    act: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> El {
+    pressable(
+        row()
+            .key(key)
+            .role("button")
+            .label(chat_files::remove_label(name))
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .preserve_focus_on_press(true)
+            .pin(None, Some(-6.), Some(-6.), None)
+            .size(18., 18.)
+            .radius(9.)
+            .center()
+            .fill(p.sheet)
+            .border(1., p.rule_2)
+            .border_layout()
+            .child(icon(&icons::X, 10., p.ink_2)),
+        act,
+    )
+}
+
+/// The files `staged` in the box over `chat`, and those `waiting` that aren't
+/// ready yet, each by its place and its name.
+pub(super) fn tray<'a>(
+    s: &App,
+    chat: ChatRef,
+    staged: &[Staged],
+    waiting: impl Iterator<Item = (u64, &'a str)>,
+) -> Option<El> {
+    let mut waiting = waiting.peekable();
+    if staged.is_empty() && waiting.peek().is_none() {
         return None;
     }
     let p = &s.palette;
@@ -1360,27 +1540,24 @@ pub(super) fn tray(s: &App, chat: ChatRef, staged: &[Staged], preparing: usize) 
             .min_w(0.)
             .shrink()
             .child(body.min_w(0.).shrink())
-            .child(pressable(
-                row()
-                    .key(format!("unstage-{index}"))
-                    .role("button")
-                    .label(chat_files::remove_label(&file.name))
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .preserve_focus_on_press(true)
-                    .pin(None, Some(-6.), Some(-6.), None)
-                    .size(18., 18.)
-                    .radius(9.)
-                    .center()
-                    .fill(p.sheet)
-                    .border(1., p.rule_2)
-                    .border_layout()
-                    .child(icon(&icons::X, 10., p.ink_2)),
+            .child(take_out(
+                p,
+                format!("unstage-{index}"),
+                &file.name,
                 move |s, tx| unstage(s, tx.window_key(), owner.as_ref(), index),
             ))
     });
-    let preparing =
-        (0..preparing).map(|index| preparing_tile(p, TILE).key(format!("preparing-file-{index}")));
+    let waiting = waiting.map(|(place, name)| {
+        let owner = chat.owned();
+        let act = move |s: &mut App, tx: &mut Tx| {
+            let of = Owner::of(s, tx.window_key(), owner.as_ref());
+            give_up(s, &of, place);
+        };
+        row()
+            .key(format!("waiting-{place}"))
+            .child(preparing_tile(p, TILE))
+            .child(take_out(p, format!("give-up-{place}"), name, act))
+    });
     Some(
         row()
             .key("chat-file-tray")
@@ -1392,7 +1569,7 @@ pub(super) fn tray(s: &App, chat: ChatRef, staged: &[Staged], preparing: usize) 
             .pr(20.)
             .pt(S12)
             .children(staged)
-            .children(preparing),
+            .children(waiting),
     )
 }
 
@@ -1535,7 +1712,7 @@ pub(super) fn message_files(
                 };
                 let label = file.bytes.map_or_else(
                     || file.name.clone(),
-                    |size| format!("{} · {}", file.name, alfonso_core::model::bytes(size)),
+                    |size| format!("{} · {}", file.name, alfonso_core::sizes::size(size)),
                 );
                 openable(
                     row()
@@ -1799,38 +1976,58 @@ fn scene_file_message(s: &mut App, parts: Vec<alfonso_core::wire::transcript::Pa
     chat
 }
 
+/// A page of a chat with this message of the person's alone, as Chat Views would
+/// have it.
+fn scene_page(message: &Message) -> serde_json::Value {
+    use alfonso_core::wire::transcript::Part;
+    use serde_json::json;
+    let parts: Vec<_> = message
+        .parts
+        .iter()
+        .zip(0..)
+        .map(|(part, at)| match part {
+            Part::Text(text) => json!({"type": "text", "text": text, "partIndex": at}),
+            Part::File {
+                name,
+                mime,
+                bytes,
+                sha256,
+                width,
+                height,
+                video,
+            } => json!({
+                "type": "file", "filename": name, "mime": mime, "byteCount": bytes,
+                "sha256": sha256, "width": width, "height": height, "video": video,
+                "partIndex": at,
+            }),
+            other => unreachable!("a sample message of the person's has no {other:?}"),
+        })
+        .collect();
+    json!({"messages": [{
+        "messageId": message.message_id, "ordinal": message.ordinal, "role": "user",
+        "createdAtMs": message.created_at_ms, "clientMessageId": message.client_message_id,
+        "parts": parts,
+    }]})
+}
+
 fn scene_message(s: &mut App, agent: &str, chat: Key, message: Message) {
-    use super::{levels::Level, live, pane::Made};
-    use alfonso_core::wire::ask_calls::Standing;
+    let page = scene_page(&message);
+    scene_chat(s, agent, &chat, &page);
+}
+
+/// Shows the chat of `agent` alone, with the messages of `page`.
+fn scene_chat(s: &mut App, agent: &str, chat: &Key, page: &serde_json::Value) {
+    use super::levels::Level;
     s.show_alone(agent.to_owned());
     s.chat_pick(s.windows.first_id(), agent, Level::Everything);
-    let messages = [message];
-    let held = live::Held {
-        zone: s.zone(),
-        now: s.model.now,
-        messages: &messages,
-        wakes: &Default::default(),
-        notice_records: &Default::default(),
-        rode: &Default::default(),
-        writing: &[],
-        standing: &|_, _| (Standing::Checking, None),
-        recipient: &|_, _| None,
-        live: false,
-    };
-    let (mut items, mut origins) = live::stored_items(&held, agent, &|_| None, &chat, false);
-    s.chat_files
-        .keep_sent_keys(&chat.1, &mut items, &mut origins);
-    s.chats.get_mut(agent).unwrap().replace(
-        items,
-        false,
-        String::new(),
-        Made {
-            mark: 112,
-            messages: 1,
-            simple_reads: 0,
-            says: false,
-        },
-    );
+    let row = serde_json::json!({
+        "agentId": agent, "activity": "idle",
+        "residence": {"harness": chat.0, "session": chat.1, "state": "active"},
+    });
+    let row = serde_json::from_value(row).expect("a row of the fleet reads");
+    s.data.residences.rows.insert(agent.to_owned(), row);
+    super::scenes::hold_page(s, chat, page);
+    s.project_recorded_chat();
 }
 
 /// Synthetic views of the same pictures, with no daemon send or thumbnail reply.
@@ -1870,17 +2067,7 @@ pub(crate) fn local_send_scene(s: &mut App, stored: bool, from_elsewhere: bool) 
     if !stored {
         // Start from an empty transcript, as in the two stored views, so the
         // same row starts at the same place in all three pictures.
-        s.chats.get_mut(&agent).unwrap().replace(
-            Vec::new(),
-            false,
-            String::new(),
-            super::pane::Made {
-                mark: 111,
-                messages: 0,
-                simple_reads: 0,
-                says: false,
-            },
-        );
+        scene_chat(s, &agent, &chat, &serde_json::json!({"messages": []}));
         s.data.outbox.sent.push(outbox::new_sent(
             &agent,
             &chat,
@@ -1888,7 +2075,7 @@ pub(crate) fn local_send_scene(s: &mut App, stored: bool, from_elsewhere: bool) 
             files,
             s.model.now,
             false,
-            &s.data.transcripts,
+            None,
         ));
         return;
     }
@@ -1921,15 +2108,7 @@ pub(crate) fn local_send_scene(s: &mut App, stored: bool, from_elsewhere: bool) 
     if from_elsewhere {
         scene_message(s, &agent, chat, message);
     } else {
-        let sent = outbox::new_sent(
-            &agent,
-            &chat,
-            words.into(),
-            files,
-            s.model.now,
-            false,
-            &s.data.transcripts,
-        );
+        let sent = outbox::new_sent(&agent, &chat, words.into(), files, s.model.now, false, None);
         message.client_message_id = Some(sent.id.clone());
         s.chat_files.scene_store = Some((agent, chat, sent, message));
     }

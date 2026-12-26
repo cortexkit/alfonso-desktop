@@ -343,6 +343,48 @@ fn device_access_conflict_keeps_applicable_changes_and_reuses_their_id() {
     );
 }
 
+/// The app asks for each check and each read once. One that failed with the
+/// connection is asked for again when the computer reports over the next one,
+/// also when it reports what it did before.
+#[test]
+fn device_access_a_check_or_a_read_that_failed_goes_again_after_the_next_report() {
+    let mut editor = editor();
+    editor.toggle(target("read"));
+    let first = editor.preview_request().unwrap();
+    editor.previewed(&first, Err(Failure::Unknown));
+    assert!(editor.preview_problem().is_some());
+    assert!(!editor.can_press(Control::Save));
+    editor.failed_read();
+    editor.report(access());
+    assert_eq!(editor.preview_problem(), None);
+    let again = editor.preview_request().unwrap();
+    assert_ne!(again.sequence, first.sequence, "nothing asks a second time");
+    assert_eq!(again.request, first.request);
+    editor.previewed(&again, Ok(blank_preview()));
+    assert!(editor.can_press(Control::Save));
+
+    let write = send(&mut editor, "kept");
+    editor.finished(&write, Err(Failure::Conflict));
+    let refresh = editor.refresh().unwrap();
+    editor.refreshed(refresh, Err(Failure::Unknown));
+    assert!(editor.read_problem().is_some());
+    let mut body = access();
+    body.revision = 2;
+    editor.report(body);
+    assert_eq!((editor.refresh(), editor.read_problem()), (None, None));
+    editor.previewed(&editor.preview_request().unwrap(), Ok(blank_preview()));
+    let rebased = send(&mut editor, "not-used");
+    assert_eq!((rebased.revision, rebased.request_id.as_str()), (2, "kept"));
+
+    // A report beside a read that is still on its way leaves it to answer.
+    editor.finished(&rebased, Err(Failure::Conflict));
+    let refresh = editor.refresh();
+    let mut body = access();
+    body.revision = 2;
+    editor.report(body);
+    assert_eq!(editor.refresh(), refresh);
+}
+
 #[test]
 fn device_access_provably_unsent_write_gets_a_new_id_and_read_failures_keep_the_body() {
     let mut editor = editor();

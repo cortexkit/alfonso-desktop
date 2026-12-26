@@ -110,7 +110,7 @@ fn stands<'a>(s: &'a App, computer: &Candidate) -> Stands<'a> {
         return Stands::Paired;
     }
     if let Some(other) = adds_to.and_then(|other| super::pairing::computer(s, other)) {
-        return Stands::Busy(&other.name);
+        return Stands::Busy(super::called(s, &other.fingerprint));
     }
     match &account.pairing {
         Some(pair) if pair.target == id => match desktop::pair_state(s) {
@@ -123,7 +123,7 @@ fn stands<'a>(s: &'a App, computer: &Candidate) -> Stands<'a> {
             Some(state) => Stands::Pairing(state),
             None => Stands::Reading,
         },
-        Some(pair) => Stands::Busy(&pair.name),
+        Some(pair) => Stands::Busy(super::called(s, &pair.target)),
         None if computer.state != "paired" || !account.target(id) => Stands::Reading,
         None => Stands::Ready,
     }
@@ -138,15 +138,17 @@ fn view(s: &App, which: WindowId, pane: u64, computer: &Candidate) -> Option<Str
     let app = stands(s, computer);
     // The approvals row is read only where it decides the step.
     let approvals = matches!(app, Stands::Paired)
-        .then(|| approvals::shown_row(s, which, pane, id, &computer.name))
+        .then(|| approvals::shown_row(s, which, pane, id, super::called(s, id)))
         .flatten();
     Some(rules::strip(rules::Facts {
         names: Names {
-            name: super::display_name(s, &computer.name),
+            name: super::called(s, id),
             here: local_name(s),
             here_id: inventory.and_then(|inventory| inventory.fingerprint.as_deref()),
             // Only a pairing that failed goes to an old computer's row.
             listed: &[],
+            // The two are paired by now.
+            again: false,
         },
         way,
         device: cards::details(inventory, id),
@@ -206,7 +208,7 @@ pub(super) fn strip(
     let place = command_of(id, &strip).map(|(place, _)| place);
     let place = place.unwrap_or_default();
     let bound = (strip.step == Step::AppPaired)
-        .then(|| approvals::bind(s, pane, id, &computer.name, room))
+        .then(|| approvals::bind(s, pane, id, super::called(s, id), room))
         .flatten();
     let whole = bound.is_none_or(|bound| bound.whole);
     let offer = (
@@ -233,7 +235,7 @@ pub(super) fn strip(
         Part::Title(words) => strip_title(words, p),
         Part::Line(words) => strip_words(words, p.ink_2),
         Part::Quiet(words) => strip_words(words, p.ink_3),
-        Part::Warning(words) => strip_words(words, p.warn),
+        Part::Warning(words) => strip_words(words, p.page_warning),
         Part::Refusal(words) => {
             let ink = p.write_failure(&words);
             strip_words(words, ink)
@@ -498,7 +500,7 @@ fn app_ended(s: &mut App) -> bool {
         None
     } else {
         let end = desktop::pair_state(s)
-            .and_then(|state| rules::end(&pair.name, state, pair.not_allowed));
+            .and_then(|state| rules::end(super::called(s, &pair.target), state, pair.not_allowed));
         match end {
             Some(rules::End::Failed(failed)) => Some(failed),
             // Granted, but not in the account's list of paired computers yet,

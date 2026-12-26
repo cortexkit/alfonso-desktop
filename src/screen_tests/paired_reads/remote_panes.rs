@@ -118,7 +118,7 @@ pub(super) fn fed(file: &str, agent: &str, artifact: &str) -> Value {
 /// The paired computer's pending asks, each asked by `agent`: Prefrontal's
 /// recorded list, its ids prefixed with `prefix`, so two computers can list
 /// different asks.
-pub(super) fn asks_of(agent: &str, prefix: &str) -> Value {
+pub(in crate::screen_tests) fn asks_of(agent: &str, prefix: &str) -> Value {
     let mut reply = fed(
         include_str!("../../../fixtures/fed-app-reads-v1/ask.list_pending_for_user.json"),
         agent,
@@ -132,7 +132,7 @@ pub(super) fn asks_of(agent: &str, prefix: &str) -> Value {
 }
 
 /// Makes `recorder` list `asks` as the asks waiting on the person there.
-pub(super) fn lists_asks(recorder: &Recorder, asks: &Value) {
+pub(in crate::screen_tests) fn lists_asks(recorder: &Recorder, asks: &Value) {
     let resync = fed(
         include_str!("../../../fixtures/fed-app-reads-v1/ask.watch_pending_for_user.json"),
         "",
@@ -146,7 +146,7 @@ pub(super) fn lists_asks(recorder: &Recorder, asks: &Value) {
 /// Makes `recorder` list Prefrontal's recorded artifact, as `artifact` made
 /// by `agent`, and its recorded review, and answer the reads of that
 /// artifact's bytes and page.
-pub(super) fn lists_artifacts(recorder: &Recorder, agent: &str, artifact: &str) {
+pub(in crate::screen_tests) fn lists_artifacts(recorder: &Recorder, agent: &str, artifact: &str) {
     let reply = |file| bytes(&fed(file, agent, artifact));
     let range = fed(
         include_str!("../../../fixtures/fed-app-reads-v1/artifact.read_range.json"),
@@ -207,7 +207,7 @@ pub(super) fn read_artifact(recorder: &Recorder, artifact: &str) -> bool {
 
 /// The paired computer's pinned notes page, as Magic Context there serves
 /// this app.
-fn notes_page() -> Vec<u8> {
+pub(in crate::screen_tests) fn notes_page() -> Vec<u8> {
     sample(
         include_str!("../../../fixtures/mc-app-read-samples-v41/fed-app-notes-page.json"),
         "response",
@@ -218,7 +218,7 @@ fn notes_page() -> Vec<u8> {
 /// names an Alfonso's project wherever it is held, and its home chat on the
 /// paired computer the runner that computer names, as reading its context
 /// does: its Notes pane names the notes it shows by both.
-fn home_known(s: &mut App, agent: &str) {
+pub(in crate::screen_tests) fn home_known(s: &mut App, agent: &str) {
     let fixture = json_of(include_str!(
         "../../../fixtures/agent-identity-reads-v1/fleet-identity.json"
     ));
@@ -255,7 +255,7 @@ type Ready<'a> = &'a dyn Fn(&Runtime<App>) -> bool;
 
 /// Draws frames until `ready` holds, for at most ten seconds, and otherwise
 /// fails saying what `dump` finds then.
-fn wait(
+pub(super) fn wait(
     w: &mut Paired,
     what: &str,
     ready: impl Fn(&Runtime<App>) -> bool,
@@ -316,6 +316,7 @@ fn every_pane_of_an_alfonso_on_a_paired_computer_reads_from_that_computer() {
             session: String::new(),
         },
         place: None,
+        computer: None,
     };
     let page = home
         .read(None)
@@ -460,7 +461,7 @@ fn stored_home_computer(agent: &str) -> Arc<Recorder> {
 
 /// The pinned page of the step feed, as Astrocyte's reply carries it, as
 /// the last page: with no `next`, the feed has nothing newer to read.
-fn step_page() -> Vec<u8> {
+pub(in crate::screen_tests) fn step_page() -> Vec<u8> {
     let mut page = json_of(include_str!(
         "../../../fixtures/usage-steps-v1/reply-page.json"
     ));

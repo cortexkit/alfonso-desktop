@@ -198,17 +198,25 @@ impl App {
     }
 
     /// Moves the person's read position in `room` through event `through`,
-    /// once for each newer event. The caller has checked the read-position
-    /// rule; this is not a press, so it asks no gate.
+    /// once for each newer event, and again after a pause where that failed.
+    /// The caller has checked the read-position rule; this is not a press, so
+    /// the input gate isn't asked.
     pub(crate) fn room_mark_read(&mut self, room: &str, through: u64) {
-        if !self.panes.room_posts.marked.wants(room, through) {
+        let now = std::time::Instant::now();
+        if !self.data.room_marks.wants(room, through, now) {
+            if let Some(live) = self.live.as_ref()
+                && let Some(wait) = self.data.room_marks.wake(room, now)
+            {
+                live.wake_in(wait);
+            }
             return;
         }
         #[cfg(test)]
         if let Some(calls) = &mut self.room_calls {
             let params = alfonso_core::wire::rooms::mark_read_params(room, through);
-            let _ = calls.call(Op::CoreRoomMarkRead, &params);
-            self.panes.room_posts.marked.record(room, through);
+            let failed = calls.call(Op::CoreRoomMarkRead, &params).is_err();
+            self.data.room_marks.record(room, through);
+            self.data.room_marks.answered(room, through, failed, now);
             return;
         }
         if self
@@ -216,7 +224,7 @@ impl App {
             .as_ref()
             .is_some_and(|live| live.mark_read(room, through))
         {
-            self.panes.room_posts.marked.record(room, through);
+            self.data.room_marks.record(room, through);
         }
     }
 }

@@ -197,6 +197,31 @@ impl Opening {
         self.list.shown.as_ref().map(|shown| &shown.list)
     }
 
+    /// Gives the list a `persona.list_watch` frame or a hint read of its own
+    /// just brought. An equal list on the current write epoch changes nothing
+    /// and keeps every ticket, so a review already open on it still holds.
+    /// A changed list (or a list from an earlier write epoch) takes a new list
+    /// ticket and is shown as the opening's list. It never touches the text
+    /// typed, the chosen version, the read that loaded that text or the draft
+    /// revision: a press still writes only the version and text it showed.
+    /// A review already open on an older list is no longer valid: when its
+    /// reservation is checked again, the list ticket and versions it was made
+    /// from differ from what the opening holds now, so its press sends nothing.
+    pub fn list_from_watch(&mut self, owner: &super::WriteOwner, list: PersonaList) -> bool {
+        let epoch = owner.epoch(&self.computer);
+        if self
+            .list
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.list == list && shown.epoch == epoch)
+        {
+            return false;
+        }
+        let ticket = self.issue_list(owner);
+        self.list_landed(&ticket, Ok(list));
+        true
+    }
+
     /// Whether the newest list ticket to land failed.
     pub fn list_failed(&self) -> bool {
         self.list.failed

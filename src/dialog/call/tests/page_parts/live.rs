@@ -101,16 +101,15 @@ fn due_detail(words: &str) -> Value {
     })
 }
 
-/// How many times each page read was asked: views, template, records,
-/// detail.
-fn asked(rt: &Runtime<App>) -> [usize; 4] {
-    let mut counts = [0; 4];
+/// How many times each page read was asked: views, template, detail.
+fn asked(rt: &Runtime<App>) -> [usize; 3] {
+    let mut counts = [0; 3];
     for read in page_reads(rt) {
         counts[match read {
             Read::Views(..) => 0,
             Read::Template(_) => 1,
-            Read::Records(..) => 2,
-            Read::Detail(..) => 3,
+            Read::Records(..) => panic!("the entry has the call's records"),
+            Read::Detail(..) => 2,
         }] += 1;
     }
     counts
@@ -148,7 +147,6 @@ fn a_pinned_built_in_call_waits_for_late_detail_then_draws_its_page() {
     views(&mut rt, &page);
     waiting(&mut rt, &clipboard);
     template_read(&mut rt, document, page);
-    records(&mut rt, json!({}));
     waiting(&mut rt, &clipboard);
 
     detail(&mut rt, Ok(due_detail("Swept twelve files")));
@@ -157,12 +155,12 @@ fn a_pinned_built_in_call_waits_for_late_detail_then_draws_its_page() {
     letter(&mut rt, "c");
     assert_eq!(
         copied(&clipboard),
-        "Swept twelve files\nOpen the held sends\nPicture · PNG · 320 × 240 · 4.7 KB"
+        "Swept twelve files\nOpen the held sends\nPicture · PNG · 320 × 240 · 5 KB"
     );
-    assert!(has_text(&rt, "PNG · 320 × 240 · 4.7 KB"));
+    assert!(has_text(&rt, "PNG · 320 × 240 · 5 KB"));
     reached(&mut rt, |rt| thumb_reads(rt) == [digest(1)]);
     settle(&mut rt, 4);
-    assert_eq!(asked(&rt), [1, 1, 1, 1], "a page read was asked again");
+    assert_eq!(asked(&rt), [1, 1, 1], "a page read was asked again");
 
     // An accepted later detail replaces the page; its controls are new.
     accept_detail(&mut rt, due_detail("Swept thirteen files"));
@@ -171,7 +169,7 @@ fn a_pinned_built_in_call_waits_for_late_detail_then_draws_its_page() {
     assert!(copied(&clipboard).starts_with("Swept thirteen files\n"));
     hit(&mut rt, "call-page-[1]-0-row-0");
     reached(&mut rt, work_open);
-    assert_eq!(asked(&rt), [1, 1, 1, 1]);
+    assert_eq!(asked(&rt), [1, 1, 1]);
     assert_eq!(thumb_reads(&rt), [digest(1)]);
 }
 
@@ -183,14 +181,13 @@ fn a_detail_that_fails_settles_on_the_built_in_view_without_asking_again() {
     let (document, page) = template(DUE);
     views(&mut rt, &page);
     template_read(&mut rt, document, page);
-    records(&mut rt, json!({}));
     waiting(&mut rt, &clipboard);
     detail(&mut rt, Err("The view could not be read.".into()));
     reached(&mut rt, |rt| has_key(rt, "call-view"));
     assert!(!page_drawn(&rt));
     settle(&mut rt, 6);
     assert!(has_key(&rt, "call-view") && !opened(&rt).reads.reading_page());
-    assert_eq!(asked(&rt), [1, 1, 1, 1]);
+    assert_eq!(asked(&rt), [1, 1, 1]);
     assert!(
         thumb_reads(&rt).is_empty(),
         "a picture of a page not drawn was read"
@@ -200,6 +197,7 @@ fn a_detail_that_fails_settles_on_the_built_in_view_without_asking_again() {
 #[test]
 fn an_exact_reply_with_an_earlier_tool_keeps_pictures_on_the_selected_call() {
     let mut rt = window_with_message((1180., 900.), message("fieldwork", json!({}), json!([])));
+    record(&mut rt, KEY, json!({"detail": true, "record": {}}));
     record_thumbs(&mut rt);
     hit(&mut rt, FIRST);
     let exact = serde_json::from_value(json!({
@@ -225,7 +223,6 @@ fn an_exact_reply_with_an_earlier_tool_keeps_pictures_on_the_selected_call() {
     ));
     views(&mut rt, &page);
     template_read(&mut rt, document, page);
-    records(&mut rt, json!({}));
     detail(&mut rt, Ok(json!({})));
     reached(&mut rt, |rt| !thumb_reads(rt).is_empty());
     settle(&mut rt, 3);
@@ -261,7 +258,6 @@ fn page_pictures_are_read_once_each_eight_at_most_and_only_while_shown() {
     let (document, page) = template(&source);
     views(&mut rt, &page);
     template_read(&mut rt, document, page);
-    records(&mut rt, json!({}));
     detail(&mut rt, Ok(json!({})));
     reached(&mut rt, |rt| !opened(rt).reads.reading_page());
     settle(&mut rt, 4);

@@ -1629,7 +1629,8 @@ fn here_answers(local: &Local, op: Op, params: Value) -> Result<Vec<u8>, CallErr
             "models": [{"provider": "anthropic", "model": MODEL, "service_tiers": ["standard"]}],
         }}),
         Op::CoreAgentConfiguration => json!({"result": {
-            "persona": {"id": "swe-head"}, "capabilities": [], "flows": [], "skills": [],
+            "persona": {"id": "@cortexkit/persona-swe-head"},
+            "capabilities": [], "flows": [], "skills": [],
         }}),
         Op::CoreAgentHire => sample("hire-change-first-paired-desktop")["reply"].clone(),
         _ => {
@@ -1655,6 +1656,8 @@ fn a_proposal_filed_here_keeps_this_computers_folders_and_calls() {
     let mut list = sample("ask-list-open-proposals")["reply"].clone();
     let mut row = list["result"][0].take();
     let mut decision = project_decision();
+    // The persona that this computer's list offers.
+    decision["persona"] = json!("@cortexkit/persona-swe-head");
     decision["start_folder"] = json!("/local/two");
     row["hireDecision"] = decision;
     list["result"] = json!([row]);

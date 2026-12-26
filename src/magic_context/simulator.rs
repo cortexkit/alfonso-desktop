@@ -23,17 +23,19 @@ use std::rc::Rc;
 use alfonso_core::{
     magic_context::{
         memories::{Mark, emphasized_importance},
+        panes::{Kind, REFUSED_THERE, change_there, elsewhere_words, not_connected},
         simulator::{self as rules, Answer, Line, Part, Section, Seen, Typed, Who},
     },
-    model::number,
+    model::{Agent, number},
     panes::settings::{MAGIC_CONTEXT, Page},
-    wire::memories::fit::HIGHEST,
+    wire::memories::fit::{FitFailure, HIGHEST},
 };
 use rune::{
     Align, Cursor, El, GrowthSpec, HasPopup, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextStyle,
     Tx, col, el, row, text, text_input,
 };
 
+use super::home::MemoryHome;
 use crate::ui::scale::{
     BODY, CONTROL_CHIP, CONTROL_LARGE, CONTROL_REGULAR, HEADING, LABEL, META, RADIUS_CHIP,
     RADIUS_CONTROL, S4, S6, S8, S10, S12, S16, S24, TEXT, TITLE, pill,
@@ -135,9 +137,8 @@ pub(super) fn draw(s: &InWindow) -> El {
 /// The project's saved limit, once Magic Context has said it: the limit its
 /// ranking at the limit that applies now was chosen with.
 fn saved_limit(s: &InWindow, picked: Option<&Picked>) -> Option<u64> {
-    let held = &s.data.magic_context.simulator;
     picked
-        .and_then(|picked| held.ranking(&picked.setting))
+        .and_then(|picked| picked.held(s)?.ranking(&picked.setting))
         .map(|ranking| ranking.fit.limit.tokens)
 }
 
@@ -146,6 +147,14 @@ fn saved_limit(s: &InWindow, picked: Option<&Picked>) -> Option<u64> {
 fn rejected(s: &InWindow) -> bool {
     let sim = &s.magic().view.simulator;
     sim.rejected.as_deref() == Some(sim.field.text.as_str())
+}
+
+/// The Fonso the list is for, if it is for one.
+fn picked_agent<'a>(s: &'a InWindow) -> Option<&'a Agent> {
+    match source::who(s, s.magic().view) {
+        Who::Alfonso(id) => s.model.agents.iter().find(|agent| agent.id == id),
+        Who::LimitOnly => None,
+    }
 }
 
 /// The left side, on its grey ground: who the list is for, the limit's
@@ -200,7 +209,13 @@ fn side(s: &InWindow, picked: Option<&Picked>) -> El {
                         .child(setting(s, saved)),
                 )
                 .children(error)
-                .children(seen.map(|seen| band(s, seen))),
+                .children(seen.map(|seen| {
+                    let there = picked.is_some_and(|picked| picked.there.is_some());
+                    let computer = picked_agent(s)
+                        .filter(|_| there)
+                        .map(|agent| super::home::computer(s, agent));
+                    band(s, seen, computer.as_deref())
+                })),
         )
 }
 
@@ -494,12 +509,42 @@ fn list(s: &InWindow, picked: Option<&Picked>) -> El {
     let view = &s.magic().view;
     let pane = col().key(LIST).w(0.).grow(LIST_WEIGHT).min_h(0.).min_w(0.);
     let Some(seen) = picked.and_then(|picked| source::seen(s, view, picked)) else {
-        let held = &s.data.magic_context.simulator;
-        let refused = picked.and_then(|picked| match held.answer(picked.query()) {
-            Some(Answer::Refused(failure)) => rules::refused_words(failure),
+        let refused = picked.and_then(|picked| match picked.held(s)?.answer(picked.query()) {
+            Some(Answer::Refused(failure)) => Some((picked, failure)),
             _ => None,
         });
-        return pane.child(note(s, refused.unwrap_or(rules::READING)));
+        // Of a Fonso on another computer it says where the memories are
+        // rather than that a read failed, or that there are none.
+        let elsewhere = picked_agent(s).and_then(|agent| {
+            let why = match (super::home::of(s, agent), refused) {
+                (
+                    MemoryHome::Away {
+                        connected: false, ..
+                    },
+                    _,
+                ) => not_connected(&super::home::computer(s, agent)),
+                (
+                    MemoryHome::There(_),
+                    Some((picked, FitFailure::Other(_) | FitFailure::UnknownProject { .. })),
+                ) => {
+                    let held = s.data.magic_context.at(picked.place())?;
+                    held.why_failed
+                        .clone()
+                        .unwrap_or_else(|| REFUSED_THERE.into())
+                }
+                _ => return None,
+            };
+            let computer = super::home::computer(s, agent);
+            Some(elsewhere_words(
+                Kind::Memories,
+                &agent.name,
+                &computer,
+                &why,
+            ))
+        });
+        let refused = refused.and_then(|(_, failure)| rules::refused_words(failure));
+        let said = elsewhere.as_deref().or(refused);
+        return pane.child(note(s, said.unwrap_or(rules::READING)));
     };
     let unfolded = |section: Section| view.simulator.unfolded.contains(&section);
     let lines: Rc<Vec<Line>> = Rc::new(rules::lines(seen, unfolded));
@@ -556,7 +601,9 @@ fn list_line(s: &InWindow, line: Line) -> El {
         Line::More(section, count, lowest) => {
             fold(s, line, section, rules::more_words(count, lowest))
         }
-        Line::Memory { section, at, place } => memory(s, seen, line, section, at, place),
+        Line::Memory { section, at, place } => {
+            memory(s, (seen, picked.held(s)), line, section, at, place)
+        }
         Line::Pending { place, .. } => pending(s, line, place),
     }
 }
@@ -576,7 +623,11 @@ fn ruled(s: &App, inner: El) -> El {
 /// under it when the limit shown isn't the one that applies), the pool's
 /// sentence, its bar and the legend down the side, then the lines on when
 /// the list was chosen and what changed since.
-fn band(s: &InWindow, seen: Seen) -> El {
+///
+/// For a Fonso on a paired computer, `computer` names it: its limit is set
+/// there, so the way to this computer's Settings gives way to a line that
+/// says so.
+fn band(s: &InWindow, seen: Seen, computer: Option<&str>) -> El {
     let p = &s.palette;
     let band = rules::band(seen, s.zone());
     let line = |text_: String| {
@@ -648,10 +699,10 @@ fn band(s: &InWindow, seen: Seen) -> El {
                 .min_w(0.)
                 .w_full(),
         )
-        .children(
-            band.to_settings
-                .then(|| row().w_full().min_w(0.).mt(S8).child(to_settings(s))),
-        );
+        .children(band.to_settings.then(|| match computer {
+            Some(computer) => line(change_there(computer)).mt(S8),
+            None => row().w_full().min_w(0.).mt(S8).child(to_settings(s)),
+        }));
     let counted = !band.pool.is_empty();
     if counted {
         inner = inner
@@ -848,13 +899,19 @@ fn row_step(s: &mut App, ev: &KeyEvent, key: &str, tx: &mut Tx) -> bool {
 /// A memory under its rule: its place, its words on up to three lines with
 /// its importance at their end, and the line under them with its kind,
 /// marks and size.
-fn memory(s: &InWindow, seen: Seen, line: Line, section: Section, at: usize, place: u64) -> El {
+fn memory(
+    s: &InWindow,
+    (seen, held): (Seen, Option<&rules::Held>),
+    line: Line,
+    section: Section,
+    at: usize,
+    place: u64,
+) -> El {
     let p = &s.palette;
-    let held = &s.data.magic_context.simulator;
     let Some(candidate) = seen.shown.rows(section).nth(at) else {
         return el();
     };
-    let read = held.words.get(&candidate.id).and_then(Option::as_ref);
+    let read = held.and_then(|held| held.words.get(&candidate.id)?.as_ref());
     let said = candidate
         .text
         .as_deref()
@@ -878,7 +935,7 @@ fn memory(s: &InWindow, seen: Seen, line: Line, section: Section, at: usize, pla
             .wrap()
             .wrap_anywhere()
             .max_lines(WORDS_LINES),
-        None => words(rules::READING, BODY, p.ink_4),
+        None => words(rules::READING, BODY, p.ink_3),
     };
     let top = row()
         .w_full()
@@ -903,11 +960,7 @@ fn memory(s: &InWindow, seen: Seen, line: Line, section: Section, at: usize, pla
         .children(mark.map(|mark| mark_el(s, mark)))
         .children(new.then(|| new_chip(s, seen.shown.fit.limit.tokens)))
         .child(el().grow(1.))
-        .child(words(
-            rules::tokens_words(candidate.tokens),
-            META,
-            if out { p.ink_4 } else { p.ink_3 },
-        ));
+        .child(words(rules::tokens_words(candidate.tokens), META, p.ink_3));
     let key = line.key();
     let mut spoken = vec![
         place.to_string(),
@@ -983,7 +1036,7 @@ fn pending(s: &App, line: Line, place: u64) -> El {
             .pt(ROW_TOP)
             .items_start()
             .child(place_column(s, place))
-            .child(words(rules::READING, BODY, p.ink_4))
+            .child(words(rules::READING, BODY, p.ink_3))
             .on_key(move |s: &mut App, ev, tx| row_step(s, ev, &key, tx)),
     )
 }
@@ -1031,8 +1084,8 @@ fn importance(s: &App, importance: Option<Option<i64>>, out: bool) -> El {
                     .child(words(value.to_string(), style, ink)),
             )
         }
-        Some(None) => line.child(words(rules::NOT_SET, TEXT, p.ink_4)),
-        None => line.child(words("\u{2014}", TEXT, p.ink_4)),
+        Some(None) => line.child(words(rules::NOT_SET, TEXT, p.ink_3)),
+        None => line.child(words("\u{2014}", TEXT, p.faint_words())),
     }
 }
 
@@ -1076,7 +1129,7 @@ pub(super) fn controls(s: &InWindow, controls: &mut Vec<(String, Option<&'static
     let Some(seen) = source::seen(s, view, &picked) else {
         return;
     };
-    if rules::band(seen, s.zone()).to_settings {
+    if picked.there.is_none() && rules::band(seen, s.zone()).to_settings {
         controls.push((TO_SETTINGS.into(), Some(SIDE)));
     }
     let lines = rules::lines(seen, |section| view.simulator.unfolded.contains(&section));

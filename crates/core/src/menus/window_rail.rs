@@ -3,7 +3,7 @@ use crate::dnd::Refused;
 use crate::model::Agent;
 use crate::views::{Node, Page, PageInfo, Pages, WindowChoices};
 
-use super::{RailAction, Row, rail, rail_group_label};
+use super::{RailAction, Row, rail_group_label, rail_with_words};
 
 /// A group edit bound when the menu opens, not recomputed on selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,24 +88,32 @@ impl WindowRailAction {
     }
 }
 
-/// Replaces [`rail`] when each window can resolve its own group row. Passing
-/// no binding omits that row because no tab page has a group to edit.
+/// A rail menu's rows in one window: those of [`rail`], with the window's own
+/// group row. Passing no binding omits that row because no tab page has a
+/// group to edit. "Open in a new window" follows Show where `opens_windows`
+/// says the app can open one.
 pub fn window_rail(
     agent: &Agent,
     group: Option<RailGroup>,
     can_open_stop: bool,
+    opens_windows: bool,
     now_ms: i64,
     zone: Zone,
-    refusals: impl IntoIterator<Item = Refused>,
+    (refusals, words): (
+        impl IntoIterator<Item = Refused>,
+        impl Fn(&Refused) -> String,
+    ),
 ) -> Vec<Row<WindowRailAction>> {
     let mut group = group;
     let mut rows = Vec::new();
-    for row in rail(agent, can_open_stop, now_ms, zone, refusals) {
+    for row in rail_with_words(agent, can_open_stop, now_ms, zone, refusals, words) {
         match row {
-            Row::Command(RailAction::Show) => rows.extend([
-                Row::Command(WindowRailAction::Agent(RailAction::Show)),
-                Row::Command(WindowRailAction::OpenInNewWindow),
-            ]),
+            Row::Command(RailAction::Show) => {
+                rows.push(Row::Command(WindowRailAction::Agent(RailAction::Show)));
+                if opens_windows {
+                    rows.push(Row::Command(WindowRailAction::OpenInNewWindow));
+                }
+            }
             Row::Command(RailAction::ToggleGroup) => rows.extend(
                 group
                     .take()

@@ -249,6 +249,7 @@ impl Service {
                 .await
             {
                 Ok(mut subscription) => {
+                    alfonso_core::log_line!("approval key: watching the service for long lists");
                     let generation = self.reviews.begin_watch();
                     let mut handles = Handles::new();
                     let ended = self

@@ -460,13 +460,16 @@ fn with_no_device_for_the_brain_the_list_stays_whole_and_works() {
 }
 
 #[test]
-fn the_link_notice_stands_in_the_pages_place() {
+fn the_page_for_no_link_stands_in_its_place() {
     let (mut rt, pane) = page((1440., 900.), scenes::degraded);
     rt.update(|s, _| {
         *s.connection_scene = true;
         *s.data.link = Link::Unavailable("CortexKit didn't answer.".into());
     });
     settle(&mut rt, 3);
+    // A break keeps the window as it is for two seconds.
+    assert!(rect_of(&rt, "no-link").is_none());
+    rt.frame(2.);
     assert!(rect_of(&rt, "no-link").is_some());
     assert!(rect_of(&rt, &format!("status-rows-{pane}")).is_none());
     assert!(
@@ -900,4 +903,72 @@ fn a_paid_key_nobody_decided_about_counts_once_and_is_decided_from_the_page() {
         Some(crate::dialog::Dialog::PaidChoice(_))
     ));
     assert_eq!(says(&rt, said::TITLE), 1);
+}
+
+/// Tab goes through the strip's buttons and those of the open details in the
+/// order drawn, and only then on. The list is the arrows'.
+#[test]
+fn tab_reaches_every_button_of_the_strip_and_of_the_details() {
+    use crate::screen_tests::keyboard_at;
+
+    type Shown = (&'static str, fn(&mut App), (f32, f32));
+    let shown: [Shown; 7] = [
+        ("a command to copy", scenes::degraded, (1440., 900.)),
+        ("a paid key", scenes::paid_key, (1440., 900.)),
+        ("a sign-in", scenes::sign_in, (1440., 900.)),
+        ("details", scenes::details, (1440., 900.)),
+        ("busy details", scenes::details_busy, (1440., 900.)),
+        ("details over the list", scenes::details, (900., 900.)),
+        (
+            "details with a command",
+            |s| {
+                scenes::degraded(s);
+                let window = s.windows.first_id();
+                open_details(s, window, "claustrum");
+            },
+            (1440., 900.),
+        ),
+    ];
+    for (name, scene, size) in shown {
+        let (mut rt, pane) = page(size, scene);
+        let (strip, panel) = (format!("status-strip-{pane}"), details::panel_key(pane));
+        let expected: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.path.contains(&strip) || e.path.contains(&panel))
+            .filter(|e| e.focusable && !e.disabled && !e.exiting)
+            .filter_map(|e| e.key)
+            .collect();
+        assert!(!expected.is_empty(), "{name}");
+        focus(&mut rt, pane);
+        assert!(
+            top_of(&rt, "Reach the buttons").is_some() || size.0 < 1000.,
+            "{name}: named in the bar"
+        );
+        let mut reached = Vec::new();
+        loop {
+            press(&mut rt, Key::Tab, Mods::default());
+            let key = keyboard_at(&rt).expect("something holds the keyboard");
+            if key == pane_key(pane) {
+                break;
+            }
+            reached.push(key);
+            assert!(reached.len() <= expected.len(), "{name}: {reached:?}");
+        }
+        assert_eq!(reached, expected, "{name}");
+    }
+}
+
+/// From a button of the strip the arrows go back to the list, so Return then
+/// opens the module they reached.
+#[test]
+fn the_arrows_go_back_to_the_list_from_a_button_of_the_strip() {
+    let (mut rt, pane) = page((1440., 1200.), scenes::degraded);
+    focus(&mut rt, pane);
+    press(&mut rt, Key::Tab, Mods::default());
+    assert!(element(&rt, "status-copy-claustrum").unwrap().focused);
+    press(&mut rt, Key::Down, Mods::default());
+    assert!(ringed(&rt, pane, "prefrontal"), "the first module");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(own(&rt).details.as_deref(), Some("prefrontal"));
 }

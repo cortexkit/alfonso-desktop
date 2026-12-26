@@ -4,25 +4,27 @@ use alfonso_core::{
     magic_context::{
         READ_FAILED,
         cards::{self, ListRow, Part},
-        category_words,
-        dispatch::Control,
+        category_words, changed,
+        dispatch::{Control, MEMORY_CHANGED},
         memories::{
             self as rules, ACTIONS_NOTE, ANY_CATEGORY, DETAIL_FACTS, DETAIL_FIELDS, HISTORY, Input,
-            PICK_LIMIT_HINT, Platform, RowStep, SEARCH as SEARCH_WORDS, StatusFilter, WORDS_NOTE,
+            KindCount, PICK_LIMIT_HINT, Platform, RowStep, SEARCH as SEARCH_WORDS, StatusFilter,
+            WORDS_NOTE,
         },
-        more_in_category,
+        panes::unknown_memories_words,
         place::{Action, Destination, LINE_KIND, Sight, WorkspaceLine},
         writer_words,
     },
     wire::{
-        commands::{AppPreviewRequest, Commands},
+        commands::{AppPreviewRequest, Commands, Subject},
         memories::Memory,
     },
 };
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextStyle, Tx,
-    auto_grow, col, el, row, text_input,
+    Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextEdit,
+    TextStyle, Tx, auto_grow, col, el, row, text_input,
 };
+use rune_kit::ScrollBar as _;
 
 use crate::{
     icons, menu,
@@ -34,7 +36,11 @@ use crate::{
     ui::{MEDIUM, REGULAR, SEMIBOLD, icon, label, picker, pressable},
 };
 
-use super::{bind_command, bound_command, button, command, detail_command, mods, selector, words};
+use super::home::project_name;
+use super::{
+    bind_command, bound_command, button, command, detail_command, goes_again, mods, ready_control,
+    selector, waits_for, waits_line, words,
+};
 use crate::state::InWindow;
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
@@ -106,6 +112,17 @@ const WORKSPACE: &str = "mc-workspace-memories";
 /// Save and Undo changes under the opened memory's fields.
 const SAVE_EDIT: &str = "mc-save";
 const UNDO_EDIT: &str = "mc-undo-edit";
+/// The newer text of a memory somebody else changed, in its scrolling box,
+/// and the button that puts it into the field.
+const NEWER: &str = "mc-newer-text";
+const USE_NEWER: &str = "mc-use-newer";
+/// The links to what an open change was made to, where a button waits for
+/// it: Save, an Undo in the history, the buttons under it, and the pick
+/// bar's.
+const SHOW_SAVE: &str = "mc-show-open-save";
+const SHOW_UNDO: &str = "mc-show-open-undo";
+const SHOW_ACTION: &str = "mc-show-open-action";
+const SHOW_PICKS: &str = "mc-show-open-picks";
 /// The control that shows or hides the opened memory's earlier revisions.
 const HISTORY_TOGGLE: &str = "mc-history-toggle";
 
@@ -237,7 +254,7 @@ fn card_rows(lines: &[Line]) -> Vec<ListRow> {
         lines.iter().map(|line| match line {
             Line::Category(..) => Part::Heading,
             Line::Memory(..) => Part::Card,
-            Line::More(..) => Part::More,
+            Line::Reading(..) | Line::More(..) => Part::More,
         }),
         1,
     )
@@ -281,13 +298,10 @@ fn bulk(s: &InWindow) -> Option<El> {
             .shrink()
             .wrap(),
         );
-    let buttons =
-        row()
-            .min_w(0.)
-            .flex_wrap()
-            .gap(S6)
-            .items_center()
-            .children(bar.actions.iter().map(|&action| {
+    let buttons = row().min_w(0.).flex_wrap().gap(S6).items_center().children(
+        bulk_actions(s, bar.actions, bar.ids)
+            .into_iter()
+            .map(|action| {
                 if action == Action::Clear {
                     button(s, CLEAR, action.words(), |s, tx| {
                         s.change_magic(tx.window_key(), |view, pages| {
@@ -295,18 +309,17 @@ fn bulk(s: &InWindow) -> Option<El> {
                         })
                     })
                 } else {
-                    let params = super::source::bulk_action(action)
-                        .and_then(|action| action.preview(&subject, bar.ids).ok());
                     command(
                         s,
                         Slot::Bulk,
                         &action_key("bulk", action),
                         action.words(),
-                        params,
+                        bulk_request(&subject, action, bar.ids),
                         None,
                     )
                 }
-            }));
+            }),
+    );
     Some(
         // The buttons stand after the words, or under them where one line
         // hasn't room for both.
@@ -323,8 +336,49 @@ fn bulk(s: &InWindow) -> Option<El> {
             .items_center()
             .w_full()
             .child(words)
-            .child(buttons),
+            .child(buttons)
+            .children(bulk_waits(s).map(|ids| {
+                waits_line(s, SHOW_PICKS, false, move |s, tx| {
+                    let ids = ids.clone();
+                    s.change_magic(tx.window_key(), |view, pages| {
+                        view.memories.pick_again(&ids, pages)
+                    });
+                    s.wake_for_poll();
+                })
+            })),
     )
+}
+
+fn bulk_request(subject: &Subject, action: Action, ids: &[u64]) -> Option<AppPreviewRequest> {
+    super::source::bulk_action(action)?
+        .preview(subject, ids)
+        .ok()
+}
+
+/// The pick bar's buttons: those that fit the picked memories, and Archive
+/// also while an archive of just these is still open, which may have made
+/// them unfit for a new one.
+fn bulk_actions(s: &InWindow, fit: &[Action], ids: &[u64]) -> Vec<Action> {
+    let subject = s.magic().view.destination.subject();
+    let open = !fit.is_empty()
+        && !fit.contains(&Action::Archive)
+        && bulk_request(&subject, Action::Archive, ids)
+            .is_some_and(|params| goes_again(s, Slot::Bulk, &params));
+    let open = open.then_some(Action::Archive);
+    open.into_iter().chain(fit.iter().copied()).collect()
+}
+
+/// The memories of an earlier change the pick bar's buttons wait for, when
+/// they are others than those picked now.
+fn bulk_waits(s: &InWindow) -> Option<Vec<u64>> {
+    let held = s.magic();
+    let bar = held.bulk_bar()?;
+    let subject = held.view.destination.subject();
+    let buttons: Vec<_> = [Action::Archive, Action::Delete]
+        .into_iter()
+        .filter_map(|action| bulk_request(&subject, action, bar.ids))
+        .collect();
+    waits_for(s, Slot::Bulk, &buttons)
 }
 
 pub(super) fn list(s: &InWindow, filters: bool) -> El {
@@ -340,8 +394,25 @@ pub(super) fn list(s: &InWindow, filters: bool) -> El {
             .map(|(category, _)| category)
             .filter(|&category| !held.view.closed.contains(category)),
     );
-    let no_rows = lines.is_empty() && held.stats().is_some();
-    let no_rows = no_rows.then(|| styled("No memories", TEXT, p.ink_3).px(GUTTER).pt(S16));
+    let no_rows = if held.project_unknown() {
+        held.project()
+            .map(|id| unknown_memories_words(project_name(s, id), None))
+    } else {
+        lines
+            .is_empty()
+            .then(|| held.without_lines())
+            .flatten()
+            .map(str::to_owned)
+    };
+    let no_rows = no_rows.map(|words| {
+        rune::text(words)
+            .font(TEXT)
+            .color(p.ink_3)
+            .wrap()
+            .min_w(0.)
+            .px(GUTTER)
+            .pt(S16)
+    });
     // What the last bulk run did shows in every window that lists its
     // owner; its notice stands alone only where no pick bar shows one.
     let owner = &held.view.memories.key().owner;
@@ -492,6 +563,7 @@ fn line_key(line: &Line) -> String {
     match line {
         Line::Category(category, _) => category_key(category),
         Line::Memory(_, _, id) => row_key(*id),
+        Line::Reading(category) => format!("mc-reading-{category}"),
         Line::More(category, _) => format!("mc-more-{category}"),
     }
 }
@@ -504,17 +576,8 @@ fn list_row(s: &InWindow, lines: &[Line], at: usize, has_importance: bool) -> El
     };
     let inner = match line {
         Line::Category(category, count) => heading(s, category, *count),
-        Line::More(_, count) => row()
-            .w_full()
-            .min_w(0.)
-            .items_center()
-            .px(S8 + PREVIEW_PAD)
-            .pt(S10)
-            .child(
-                styled(more_in_category(*count), META, s.palette.ink_3)
-                    .min_w(0.)
-                    .truncate(),
-            ),
+        Line::Reading(_) => quiet_line(s, "Reading…".into()),
+        Line::More(_, count) => quiet_line(s, count.more_words()),
         Line::Memory(..) => preview(s, lines, at, has_importance),
     };
     col()
@@ -524,8 +587,19 @@ fn list_row(s: &InWindow, lines: &[Line], at: usize, has_importance: bool) -> El
         .child(inner)
 }
 
+/// A line of small words in the list, set in as far as the memories' words.
+fn quiet_line(s: &App, words: String) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .items_center()
+        .px(S8 + PREVIEW_PAD)
+        .pt(S10)
+        .child(styled(words, META, s.palette.ink_3).min_w(0.).truncate())
+}
+
 /// A kind's heading, which folds and unfolds its memories.
-fn heading(s: &InWindow, category: &str, count: u64) -> El {
+fn heading(s: &InWindow, category: &str, count: KindCount) -> El {
     let p = &s.palette;
     let held = s.magic();
     let open = !held.view.closed.contains(category);
@@ -555,7 +629,7 @@ fn heading(s: &InWindow, category: &str, count: u64) -> El {
             p.ink_3,
         ))
         .child(styled(name, TITLE, p.ink).min_w(0.).shrink().truncate())
-        .child(styled(count.to_string(), TEXT, p.ink_3))
+        .child(styled(count.words(), TEXT, p.ink_3))
         .children(notice.then(|| {
             styled(READ_FAILED, META, p.ink_3)
                 .min_w(0.)
@@ -814,7 +888,7 @@ pub(super) fn card_face(
             date(s, Some(model.changed_at)),
             11.,
             REGULAR,
-            p.ink_4,
+            p.ink_3,
         ));
     col()
         .min_w(0.)
@@ -1139,9 +1213,10 @@ fn field(
 ) -> El {
     let p = &s.palette;
     let window = s.id();
-    let params = edit_request(s);
-    let dispatch = s.magic().view.commands.get(&Slot::Detail);
-    let shown = params.and_then(|params| Some((dispatch?.control(&params)?, params)));
+    let shown = save_request(s).and_then(|params| {
+        let control = ready_control(s, Slot::Detail, &params)?;
+        Some((control, params))
+    });
     let control = text_input(edit, BODY)
         .key(key)
         .label(caption)
@@ -1167,7 +1242,7 @@ fn field(
         boxed(
             control
                 .single_line()
-                .placeholder("Not set", p.ink_4)
+                .placeholder("Not set", p.ink_3)
                 .on_edit(move |s: &mut App| {
                     s.editor_or_spare(|s| {
                         let draft = s.windows.get_mut(window).magic.draft.as_mut()?;
@@ -1210,7 +1285,10 @@ fn field(
 /// changes while anything of `draft` isn't saved, and otherwise the line that
 /// says when a change reaches the Fonsos. It is one height with either, so
 /// nothing under it moves as the person starts to type. Below it stands why
-/// the last try was refused.
+/// the last try was refused, and what to press where the memory's newer text
+/// stands above, or which other memory's change Save waits for.
+/// A save whose answer was lost keeps its Try again here, whatever the
+/// fields hold by now.
 fn save_row(s: &InWindow, draft: &Draft) -> El {
     let p = &s.palette;
     let line = row()
@@ -1219,16 +1297,30 @@ fn save_row(s: &InWindow, draft: &Draft) -> El {
         .h(CONTROL_SMALL)
         .gap(S8)
         .items_center();
-    if !draft.unsaved() {
+    let params = save_request(s);
+    let again = params
+        .as_ref()
+        .is_some_and(|params| goes_again(s, Slot::Detail, params));
+    if !draft.unsaved() && !again {
         let note = styled(WORDS_NOTE, META, p.ink_3);
         return line.child(note.min_w(0.).shrink().truncate());
     }
+    let waits = params
+        .as_ref()
+        .and_then(|params| waits_for(s, Slot::Detail, [params]));
     let words = rules::SAVE;
-    let params = edit_request(s);
-    let (save, refused) = bound_command(s, Slot::Detail, SAVE_EDIT, words, params, None, |ready| {
-        let face = action::pointer_focus(p, words, Weight::Primary, Size::Compact, None, ready);
-        face.key(SAVE_EDIT)
-    });
+    let (save, refused) = bound_command(
+        s,
+        Slot::Detail,
+        SAVE_EDIT,
+        words,
+        params,
+        None,
+        |ready, words| {
+            let face = action::pointer_focus(p, words, Weight::Primary, Size::Compact, None, ready);
+            face.key(SAVE_EDIT)
+        },
+    );
     let undo = action::compact(s, rules::UNDO_CHANGES, None, true, undo_edit);
     col()
         .w_full()
@@ -1237,15 +1329,131 @@ fn save_row(s: &InWindow, draft: &Draft) -> El {
         .child(
             line.child(save)
                 .child(crate::ui::key_cap(Platform::current().words_commit(), p))
-                .child(undo.key(UNDO_EDIT)),
+                .children(draft.unsaved().then(|| undo.key(UNDO_EDIT))),
         )
+        .children(waits.map(|ids| waits_line(s, SHOW_SAVE, true, show_memory(ids))))
         .children(refused.map(|why| {
+            let beside = why == MEMORY_CHANGED && draft.newer().is_some();
+            let why = if beside {
+                changed::PRESS_SAVE_AGAIN
+            } else {
+                why
+            };
             rune::text(why.to_owned())
                 .font(META)
                 .color(p.ink_3)
                 .wrap()
                 .wrap_anywhere()
         }))
+}
+
+/// The text somebody else gave the opened memory while the person was
+/// changing it, whole, under the field with their own words. Its button puts
+/// it into the field, and while the keyboard is there the arrow and page
+/// keys scroll it.
+fn newer_text(s: &InWindow, newer: changed::Newer) -> El {
+    let p = &s.palette;
+    let words = rune::text(newer.text.to_owned())
+        .font(BODY)
+        .color(p.ink)
+        .wrap()
+        .wrap_anywhere()
+        .selectable(!s.window().gate.looks_only());
+    let shown = col()
+        .key(NEWER)
+        .role("group")
+        .label(changed::NOW_SAYS)
+        .w_full()
+        .min_w(0.)
+        .max_h(changed::LINES as f32 * NEWER_LINE)
+        .scroll(ScrollSpec::default())
+        // Where the last line in sight is an empty one, nothing else at rest
+        // says that more words follow.
+        .scroll_fade(ScrollFade::strength(2. * NEWER_LINE).linear().full_at(0.5))
+        // The words stand under the field's, whose edge takes a point.
+        .child(col().w_full().min_w(0.).px(FIELD_INSET + 1.).child(words))
+        .scroll_bar(&s.kit);
+    let button = action::button(p, changed::USE_THIS, Weight::Plain, Size::Compact, true)
+        .key(USE_NEWER)
+        .on_press(use_newer)
+        .on_key(|s, ev, tx| {
+            if ev.mods != Mods::default() || !tx.key_on_focused() {
+                return false;
+            }
+            match ev.key {
+                Key::Enter if tx.key_repeat() => {}
+                Key::Enter => use_newer(s, tx),
+                Key::Up => tx.scroll_by(NEWER, 0., -NEWER_LINE),
+                Key::Down => tx.scroll_by(NEWER, 0., NEWER_LINE),
+                Key::PageUp => tx.scroll_page(NEWER, -1),
+                Key::PageDown => tx.scroll_page(NEWER, 1),
+                _ => return false,
+            }
+            true
+        });
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S6)
+        .child(styled(changed::NOW_SAYS, META, p.ink_3))
+        .child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .py(S8)
+                .radius(RADIUS_CONTROL)
+                .fill(p.sheet_2)
+                .child(shown),
+        )
+        .children(newer.others.map(|others| {
+            styled(others, META, p.ink_2)
+                .wrap()
+                .wrap_anywhere()
+                .min_w(0.)
+        }))
+        .child(row().child(button))
+}
+
+/// Puts the newer text into the field. The button goes with it, so the
+/// keyboard goes to the text, where one Undo brings the person's words back.
+fn use_newer(s: &mut App, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(draft) = &mut s.windows.get_mut(window).magic.draft else {
+        return;
+    };
+    if draft.newer().is_none() {
+        return;
+    }
+    draft.use_newer();
+    tx.instant();
+    crate::ui::focus(tx, SAYS);
+}
+
+/// Keeps the opened memory's text and what it began from together, as Undo
+/// and somebody else's changes leave them: see [`Draft::settle`].
+pub(crate) fn settle_text(s: &mut App, tx: &Tx) {
+    let Some(window) = s.windows.id(tx.window_key()) else {
+        return;
+    };
+    let typing = tx.focused() == Some(SAYS);
+    let draft = Shown::peek(&s.windows.get(window).magic).draft.as_ref();
+    if draft.is_some_and(|draft| draft.unsettled(typing))
+        && let Some(draft) = &mut s.windows.get_mut(window).magic.draft
+    {
+        draft.settle(typing);
+    }
+}
+
+/// Opens the memory `ids` names, the one an open change was made to.
+fn show_memory(ids: Vec<u64>) -> impl Fn(&mut App, &mut Tx) + Clone + 'static {
+    move |s, tx| {
+        let Some(&id) = ids.first() else { return };
+        let held = &s.data.magic_context;
+        s.windows.get_mut(tx.window_key()).magic.open(id, held);
+        // The link goes with the memory it stood under.
+        crate::ui::focus_when_shown(tx, CLOSE);
+        s.wake_for_poll();
+    }
 }
 
 /// Undo changes: puts every field back to what is saved. The button goes with
@@ -1258,6 +1466,9 @@ fn undo_edit(s: &mut App, tx: &mut Tx) {
     crate::ui::focus(tx, SAYS);
 }
 
+/// How high one line of the newer text stands, in the field's own type.
+const NEWER_LINE: f32 = 18.;
+
 /// The fewest and the most lines the memory's words take before they scroll.
 const SAYS_LINES: (usize, usize) = (3, 12);
 
@@ -1268,6 +1479,17 @@ fn edit_request(s: &InWindow) -> Option<AppPreviewRequest> {
     let id = held.detail()?.memory.id;
     let edit = held.view.draft.as_ref()?.edit()?;
     edit.preview(&held.view.destination.subject(), id).ok()
+}
+
+/// The same, or while there is nothing to save, an edit of nothing: it names
+/// the command, so that an earlier save still open can be told of.
+fn save_request(s: &InWindow) -> Option<AppPreviewRequest> {
+    edit_request(s).or_else(|| {
+        let held = s.magic();
+        let id = held.detail()?.memory.id;
+        let subject = held.view.destination.subject();
+        rules::Edit::default().preview(&subject, id).ok()
+    })
 }
 
 /// Keys in the opened memory's text and importance: Escape puts that field
@@ -1376,6 +1598,7 @@ pub(super) fn detail(s: &InWindow) -> El {
                     .w_full()
                     .mt(S10),
             )
+            .children(draft.newer().map(|newer| newer_text(s, newer).mt(S10)))
             .child(
                 row()
                     .gap(S12)
@@ -1422,12 +1645,24 @@ pub(super) fn detail(s: &InWindow) -> El {
                     ),
             )
             .children(history_open.then(|| history_list(s, count).mt(S8)))
-            .child(row().min_w(0.).gap(S10).mt(S12).children(
-                rules::detail_actions(&detail.memory).iter().map(|&action| {
-                    let params = super::source::detail_request(&subject, id, action);
-                    editor_command(s, &action_key("detail", action), action, params)
-                }),
-            ))
+            .children(open_undo(s).map(|words| note(words).mt(S6)))
+            .children(
+                undo_waits(s).map(|ids| waits_line(s, SHOW_UNDO, true, show_memory(ids)).mt(S6)),
+            )
+            .child(
+                row().min_w(0.).gap(S10).mt(S12).children(
+                    offered_actions(s, &detail.memory)
+                        .into_iter()
+                        .map(|action| {
+                            let params = super::source::detail_request(&subject, id, action);
+                            editor_command(s, &action_key("detail", action), action, params)
+                        }),
+                ),
+            )
+            .children(
+                actions_wait(s, &detail.memory)
+                    .map(|ids| waits_line(s, SHOW_ACTION, true, show_memory(ids)).mt(S6)),
+            )
             .child(note(ACTIONS_NOTE).mt(S12));
     }
     col()
@@ -1564,6 +1799,55 @@ fn history_list(s: &InWindow, count: usize) -> El {
         )
 }
 
+/// What can be done with the opened memory: what fits its status, and an
+/// earlier press on it whose answer was lost, whatever the memory is by now.
+fn offered_actions(s: &InWindow, memory: &Memory) -> Vec<Action> {
+    let subject = s.magic().view.destination.subject();
+    let fit = rules::detail_actions(memory);
+    [Action::Archive, Action::Restore, Action::Delete]
+        .into_iter()
+        .filter(|&action| {
+            fit.contains(&action)
+                || super::source::detail_request(&subject, memory.id, action)
+                    .is_some_and(|params| goes_again(s, Slot::Detail, &params))
+        })
+        .collect()
+}
+
+/// The other memory whose change one of those buttons waits for.
+fn actions_wait(s: &InWindow, memory: &Memory) -> Option<Vec<u64>> {
+    let subject = s.magic().view.destination.subject();
+    let buttons: Vec<_> = offered_actions(s, memory)
+        .into_iter()
+        .filter_map(|action| super::source::detail_request(&subject, memory.id, action))
+        .collect();
+    waits_for(s, Slot::Detail, &buttons)
+}
+
+/// An Undo of the opened history, while one is shown.
+fn any_undo(s: &InWindow) -> Option<AppPreviewRequest> {
+    let held = s.magic();
+    let detail = held.detail()?;
+    let id = detail.memory.id;
+    if held.view.history_open != Some(id) {
+        return None;
+    }
+    let revision = detail.history.iter().find_map(|row| row.revision)?;
+    Commands::memory_undo(&held.view.destination.subject(), id, revision).ok()
+}
+
+/// What became of an Undo of this memory whose answer was lost.
+fn open_undo(s: &InWindow) -> Option<&'static str> {
+    let dispatch = s.magic().view.commands.get(&Slot::Detail)?;
+    let open = dispatch.unsettled(&any_undo(s)?.id)?;
+    open.again.is_some().then_some(open.words)
+}
+
+/// The other memory whose Undo those of the opened history wait for.
+fn undo_waits(s: &InWindow) -> Option<Vec<u64>> {
+    waits_for(s, Slot::Detail, [&any_undo(s)?])
+}
+
 /// Keep the same one-press or hold check as the list commands. Only the
 /// button's appearance changes in the full editor.
 fn editor_command(
@@ -1578,7 +1862,7 @@ fn editor_command(
         Action::Delete => (Weight::PlainDanger, None),
         _ => (Weight::Plain, None),
     };
-    bind_command(s, Slot::Detail, key, words, params, None, |ready| {
+    bind_command(s, Slot::Detail, key, words, params, None, |ready, words| {
         action::pointer_focus(&s.palette, words, weight, Size::Form, glyph, ready)
             .key(key.to_owned())
             .min_w(0.)
@@ -1589,12 +1873,23 @@ fn editor_command(
 /// The opened memory's controls above its actions, in the order Tab takes
 /// them. Save is among them only while it can be pressed.
 fn detail_controls(s: &InWindow, draft: Option<&Draft>) -> impl Iterator<Item = &'static str> {
-    let save = edit_request(s).filter(|params| ready(s, Slot::Detail, params));
+    let params = save_request(s);
+    let save = params
+        .as_ref()
+        .filter(|params| ready(s, Slot::Detail, params));
     let unsaved = draft.is_some_and(Draft::unsaved);
-    [SAYS, EDIT_CATEGORY, IMPORTANCE]
+    let waits = params
+        .as_ref()
+        .filter(|_| unsaved)
+        .and_then(|params| waits_for(s, Slot::Detail, [params]));
+    let newer = draft.and_then(|draft| draft.newer());
+    [SAYS]
         .into_iter()
+        .chain(newer.map(|_| USE_NEWER))
+        .chain([EDIT_CATEGORY, IMPORTANCE])
         .chain(save.map(|_| SAVE_EDIT))
         .chain(unsaved.then_some(UNDO_EDIT))
+        .chain(waits.map(|_| SHOW_SAVE))
         .chain([HISTORY_TOGGLE])
 }
 
@@ -1607,16 +1902,16 @@ pub(super) fn controls(s: &InWindow, controls: &mut Vec<(String, Option<&'static
     }
     let subject = held.view.destination.subject();
     if let Some(bar) = held.bulk_bar() {
-        for &action in bar.actions {
+        for action in bulk_actions(s, bar.actions, bar.ids) {
             if action == Action::Clear {
                 controls.push((CLEAR.into(), None));
-            } else if let Some(params) =
-                super::source::bulk_action(action).and_then(|a| a.preview(&subject, bar.ids).ok())
+            } else if let Some(params) = bulk_request(&subject, action, bar.ids)
                 && ready(s, Slot::Bulk, &params)
             {
                 controls.push((action_key("bulk", action), None));
             }
         }
+        controls.extend(bulk_waits(s).map(|_| (SHOW_PICKS.into(), None)));
     }
     let lines = held.lines();
     let first = lines
@@ -1667,21 +1962,19 @@ pub(super) fn controls(s: &InWindow, controls: &mut Vec<(String, Option<&'static
                 controls.push((undo_key(at), Some("mc-history")));
             }
         }
-        for &action in rules::detail_actions(&detail.memory) {
+        controls.extend(undo_waits(s).map(|_| (SHOW_UNDO.into(), Some(DETAIL))));
+        for action in offered_actions(s, &detail.memory) {
             if let Some(params) = super::source::detail_request(&subject, id, action)
                 && ready(s, Slot::Detail, &params)
             {
                 controls.push((action_key("detail", action), Some(DETAIL)));
             }
         }
+        controls
+            .extend(actions_wait(s, &detail.memory).map(|_| (SHOW_ACTION.into(), Some(DETAIL))));
     }
 }
 
 pub(super) fn ready(s: &InWindow, slot: Slot, params: &AppPreviewRequest) -> bool {
-    s.magic()
-        .view
-        .commands
-        .get(&slot)
-        .and_then(|dispatch| dispatch.control(params))
-        .is_some()
+    ready_control(s, slot, params).is_some()
 }

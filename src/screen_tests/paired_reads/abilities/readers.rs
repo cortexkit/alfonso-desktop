@@ -66,7 +66,7 @@ fn a_grant_refused_by_a_reader_of_another_version_says_it_stays_off() {
     w.until("the workshop's abilities", changeable);
     space(&mut w, CALENDAR);
     let pick = format!("pick-calendar-{WORK_1}");
-    w.until("Calendar's lists", |rt| shows(rt, CALENDAR, &pick));
+    open_lists(&mut w, CALENDAR, &pick);
     click_on(&mut w, CALENDAR, &pick);
     save(&mut w);
     w.until("why Calendar stays off", |rt| {
@@ -77,7 +77,7 @@ fn a_grant_refused_by_a_reader_of_another_version_says_it_stays_off() {
         )
     });
     w.idle();
-    assert!(!closed(&w.rt), "the page closed");
+    assert!(!all_saved(&w.rt));
     assert_eq!(
         writes(&workshop, GRANT),
         [pinned_params("grant.request", &agent)]

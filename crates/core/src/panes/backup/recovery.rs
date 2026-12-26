@@ -13,6 +13,7 @@
 
 use super::jobs::{self, Action};
 use super::{DASH, Tone};
+use crate::phrases::and_list;
 use crate::wire::backup::{Failure, MoveState, Overview, WHO};
 
 /// The card's title.
@@ -68,10 +69,10 @@ pub fn waiting(names: &[Option<String>]) -> String {
         1 => who.push("another computer".into()),
         unnamed => who.push(format!("{unnamed} other computers")),
     }
-    let who = match who.split_last() {
-        None => "another computer".to_owned(),
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    let who = if who.is_empty() {
+        "another computer".to_owned()
+    } else {
+        and_list(&who)
     };
     format!("Moving them to your recovery key waits for {who} to update CortexKit.")
 }

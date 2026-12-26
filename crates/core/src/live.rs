@@ -9,22 +9,25 @@ use std::collections::{HashMap, HashSet};
 
 use cortexkit_agent_identity::{FleetProject, FleetWorkspace, Presence};
 
+use crate::computer_labels::Machines;
 use crate::model::{
-    Agent, AgentState, Ask, AskKind, AskOption, Bust, LaneCount, Model, Place, Running, Secret,
-    Turn, ViewRef, Workspace,
+    Agent, AgentState, Ask, AskKind, AskOption, LaneCount, Model, Place, Running, Secret, Workspace,
 };
 use crate::panes::needs::{ReadState, pending_notice};
 use crate::vault_view;
 use crate::wire::asks::{Asks, Pending};
 use crate::wire::board::Boards;
-use crate::wire::computers::Candidate;
 use crate::wire::consent::{Approvals, Card, served_time::Clock};
 use crate::wire::details::AgentDetails;
 use crate::wire::fleet::Fleet;
 use crate::wire::health::ModuleNames;
 use crate::wire::places::Places;
 use crate::wire::residence::{Activity, Residence, Residences};
-use crate::wire::steps::{Bar, Steps, history};
+use crate::wire::steps::{Steps, history};
+
+mod turns;
+
+pub(crate) use turns::cache_turn;
 
 /// How often the app updates the clock of an otherwise quiet live model.
 pub const CLOCK_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
@@ -41,8 +44,6 @@ pub struct Sources<'a> {
     pub approvals: &'a Approvals,
     pub module_names: &'a ModuleNames,
     pub details: &'a AgentDetails,
-    /// Computers from a successful list read, if it has answered.
-    pub computers: Option<&'a [Candidate]>,
     /// This computer's name, when known, for approval cards.
     pub this_computer: Option<&'a str>,
     /// What the app calls each paired computer whose list holds a fleet
@@ -50,6 +51,8 @@ pub struct Sources<'a> {
     /// where it is: it is display text, never part of what is compared,
     /// signed or sent.
     pub paired_names: &'a HashMap<String, String>,
+    /// What each computer is called, in an Alfonso's place and on a card.
+    pub machines: &'a Machines<'a>,
     /// The fingerprint of the paired computer that a place names as its
     /// holder, if this computer is paired with it.
     pub holder: &'a dyn Fn(&Place) -> Option<String>,
@@ -71,10 +74,24 @@ pub struct Elsewhere<'a> {
     pub steps: Option<&'a Steps>,
 }
 
+/// What one build of the live model leaves for the next: the parts that
+/// needn't be made again while nothing they were made from changed.
+#[derive(Default)]
+pub struct Kept {
+    turns: turns::Kept,
+}
+
 /// Builds the live model at `now`, in milliseconds since the Unix epoch.
 pub fn build(sources: &Sources<'_>, now: i64) -> Model {
+    build_again(&mut Kept::default(), sources, now)
+}
+
+/// [`build`], for a model that replaces an earlier one. A part of `kept` that
+/// still stands is shared with that earlier model, so that comparing the two
+/// ends at the pointer.
+pub fn build_again(kept: &mut Kept, sources: &Sources<'_>, now: i64) -> Model {
     let residences = &sources.residences.rows;
-    let cache = turns_by_agent(
+    let cache = kept.turns.by_agent(
         sources.steps,
         sources.stored_steps,
         residences,
@@ -85,7 +102,13 @@ pub fn build(sources: &Sources<'_>, now: i64) -> Model {
         .filter_map(|(id, turns)| Some((id.as_str(), turns.last()?.t)))
         .collect();
     let places = &sources.places.by_agent;
-    let agents = agents(sources.fleet, residences, places, &last_step);
+    let agents = agents(
+        sources.fleet,
+        residences,
+        places,
+        sources.machines,
+        &last_step,
+    );
     let mut model = Model::live(now, agents, cache);
     let homes: HashMap<&str, &str> = residences
         .values()
@@ -97,8 +120,10 @@ pub fn build(sources: &Sources<'_>, now: i64) -> Model {
         })
         .collect();
     model.boards.clone_from(&sources.boards.by_agent);
-    model.asks_unread =
-        pending_notice(model.source, &[ReadState::asks(sources.asks)]).map(str::to_owned);
+    // While one failed read is waited out, what the last good one said stays.
+    model.asks_unread = pending_notice(model.source, &[ReadState::asks(sources.asks)])
+        .filter(|_| !sources.asks.misses.waited_out())
+        .map(str::to_owned);
     let mut left_behind = HashSet::new();
     model.asks = Vec::new();
     for pending in sources.asks.waiting() {
@@ -115,7 +140,7 @@ pub fn build(sources: &Sources<'_>, now: i64) -> Model {
     model.asks.extend({
         let names = CardNames::new(
             &model,
-            sources.computers,
+            sources.machines,
             sources.this_computer,
             sources.paired_names,
         );
@@ -263,19 +288,28 @@ fn place_ask(pending: &Pending, homes: &HashMap<&str, &str>) -> Ask {
 
 /// The names a vault card's statements refer to by id: the fleet's agents,
 /// and the computers the Computers view has read.
-#[derive(Default)]
-struct CardNames {
+struct CardNames<'a> {
     agents: HashMap<String, String>,
-    computers: HashMap<String, String>,
+    computers: &'a Machines<'a>,
     this_computer: Option<String>,
     /// [`Sources::paired_names`], for the route of a fleet card alone.
     paired: HashMap<String, String>,
 }
 
-impl CardNames {
+impl<'a> CardNames<'a> {
+    #[cfg(any(test, feature = "test-support"))]
+    fn nobody(computers: &'a Machines<'a>) -> Self {
+        Self {
+            agents: HashMap::new(),
+            computers,
+            this_computer: None,
+            paired: HashMap::new(),
+        }
+    }
+
     fn new(
         model: &Model,
-        computers: Option<&[Candidate]>,
+        computers: &'a Machines<'a>,
         this_computer: Option<&str>,
         paired: &HashMap<String, String>,
     ) -> Self {
@@ -285,25 +319,21 @@ impl CardNames {
                 .iter()
                 .map(|agent| (agent.id.clone(), agent.name.clone()))
                 .collect(),
-            computers: computers
-                .unwrap_or_default()
-                .iter()
-                .map(|device| (device.fingerprint.clone(), device.name.clone()))
-                .collect(),
+            computers,
             this_computer: this_computer.map(str::to_owned),
             paired: paired.clone(),
         }
     }
 }
 
-impl vault_view::Names for CardNames {
+impl vault_view::Names for CardNames<'_> {
     fn agent(&self, id: &str) -> Option<String> {
         self.agents.get(id).cloned()
     }
 
     fn computer(&self, member_id: &str) -> Option<String> {
         let fingerprint = member_id.strip_prefix("fed-computer:")?;
-        self.computers.get(fingerprint).cloned()
+        self.computers.label(fingerprint, None)
     }
 
     fn this_computer(&self) -> Option<String> {
@@ -311,7 +341,7 @@ impl vault_view::Names for CardNames {
     }
 }
 
-impl CardNames {
+impl CardNames<'_> {
     /// What the app calls the paired computer whose list, held under this
     /// fingerprint, holds a fleet card.
     fn route_named(&self, fingerprint: &str) -> Option<&str> {
@@ -513,119 +543,11 @@ fn secret(card: &Card) -> Option<Secret> {
 pub fn tests_approval(card: &Card) -> Ask {
     approval(
         card,
-        &CardNames::default(),
+        &CardNames::nobody(&Machines::default()),
         &ModuleNames::default(),
         None,
         Clock::default(),
     )
-}
-
-/// Each Alfonso's model steps in the session Prefrontal names as its home,
-/// oldest first. Only the home session counts: entorhinal also names an
-/// Alfonso the owner of the workers and sidekicks it launched, and since Broca
-/// reports their steps too, a worker's smaller prompts would make the head's
-/// own prompt appear to shrink or stop reusing its cache. An Alfonso with no
-/// home session known has no cache chart. An Alfonso read from a paired
-/// computer takes its steps from that computer's feed and stored steps, in
-/// the home session that computer names ([`Elsewhere`]).
-///
-/// A home session is matched to the step feed by its id alone. Prefrontal
-/// names a session's harness by the runner hosting it now (`opencode2` for one
-/// moved to an OpenCode 2 runner), while Astrocyte labels a step by
-/// the app that stored it (`opencode` for both), so the two can differ for the
-/// same session; its id is the same in both, and unique across harnesses.
-fn turns_by_agent(
-    steps: &Steps,
-    stored: &history::History,
-    residences: &HashMap<String, Residence>,
-    read_elsewhere: &HashMap<String, Elsewhere<'_>>,
-) -> HashMap<String, Vec<Turn>> {
-    // Each home: its Alfonso, its session id, how Astrocyte stores its
-    // steps, and the feed that carries them.
-    let mut homes: Vec<(&str, &str, Option<history::Session>, &Steps)> = residences
-        .values()
-        .filter(|r| !read_elsewhere.contains_key(&r.agent_id))
-        .filter_map(|r| {
-            let home = r.residence.as_ref()?;
-            Some((home.session.as_deref()?, (r.agent_id.as_str(), home)))
-        })
-        // One Alfonso per session id, as the feed is matched by id.
-        .collect::<HashMap<_, _>>()
-        .into_iter()
-        .map(|(id, (agent, home))| (agent, id, history::Session::for_home(home), steps))
-        .collect();
-    homes.extend(read_elsewhere.iter().filter_map(|(agent, there)| {
-        let (harness, id) = there.home.as_ref()?;
-        Some((
-            agent.as_str(),
-            id.as_str(),
-            history::Session::for_chat(harness, id),
-            there.steps?,
-        ))
-    }));
-    let mut by_agent: HashMap<String, Vec<Turn>> = HashMap::new();
-    for (agent, id, session, steps) in homes {
-        if let Some(session) = session
-            && let Some(loaded) = stored.loaded(agent, &session)
-        {
-            // Even a feed row without prompt counts replaces the stored
-            // copy: counting the old row would undo the feed's correction.
-            let stored =
-                |bar: &&Bar| bar.prompt > 0 && !steps.contains(bar.harness(), bar.step_ref());
-            let turn = |bar: &Bar| cache_turn(bar, bar.harness(), bar.session());
-            let mut turns: Vec<Turn> = loaded.newest().iter().filter(stored).map(turn).collect();
-            for session in steps.session(id) {
-                let turn = |bar| cache_turn(bar, &session.harness, &session.session);
-                turns.extend(session.bars.iter().map(turn));
-            }
-            // The older steps can be tens of thousands, and stay out of the
-            // model: the Cache pane joins them before these. Only those that
-            // a busy day of the feed reaches back over stand among its rows.
-            let first = turns.iter().map(|turn| turn.t).min().unwrap_or(i64::MAX);
-            let older = loaded.older();
-            let among = older.partition_point(|bar| (bar.at_ms as i64) < first);
-            turns.extend(older[among..].iter().filter(stored).map(turn));
-            if !turns.is_empty() {
-                by_agent.insert(agent.to_owned(), turns);
-            }
-            continue;
-        }
-        for session in steps.session(id) {
-            by_agent.entry(agent.to_owned()).or_default().extend(
-                session
-                    .bars
-                    .iter()
-                    .map(|bar| cache_turn(bar, &session.harness, &session.session)),
-            );
-        }
-    }
-    for turns in by_agent.values_mut() {
-        turns.sort_by_key(|t| t.t);
-    }
-    by_agent
-}
-
-/// The turn an Alfonso's Cache pane draws for one step of its session. Its
-/// number is the step's own, by which it is picked, not its place.
-pub(crate) fn cache_turn(bar: &Bar, harness: &str, session: &str) -> Turn {
-    Turn {
-        turn: bar.id(),
-        run_id: bar.run_id().map(str::to_owned),
-        t: bar.at_ms as i64,
-        input: bar.prompt,
-        cached: bar.cached(),
-        bust: bar.bust().then(|| Bust {
-            cause: bar.prefix_words(),
-            view: bar.changed_view().map(|version| ViewRef {
-                harness: harness.to_owned(),
-                session: session.to_owned(),
-                version,
-            }),
-        }),
-        prompt_estimated: bar.prompt_estimated(),
-        cached_estimated: bar.cached_estimated(),
-        service_tiers: bar.service_tiers().clone(),
-    }
 }
 
 /// What an Alfonso is doing, and since when. Busy means its session is in a
@@ -656,6 +578,7 @@ fn agents(
     fleet: &Fleet,
     residences: &HashMap<String, Residence>,
     places: &HashMap<String, crate::model::Place>,
+    machines: &Machines<'_>,
     last_step: &HashMap<&str, i64>,
 ) -> Vec<Agent> {
     fleet
@@ -728,7 +651,7 @@ fn agents(
                     .map(|r| r.unavailable_groups.clone())
                     .unwrap_or_default(),
                 dnd: residence.map(|r| r.dnd_layers.clone()).unwrap_or_default(),
-                place: places.get(&a.agent_id).cloned(),
+                place: places.get(&a.agent_id).map(|place| place.named(machines)),
                 plan: residence.and_then(|r| r.plan.clone()),
             }
         })
@@ -755,6 +678,16 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::model::{Shared, Turn, ViewRef};
+
+    fn turns_by_agent(
+        steps: &Steps,
+        stored: &history::History,
+        residences: &HashMap<String, Residence>,
+        read_elsewhere: &HashMap<String, Elsewhere<'_>>,
+    ) -> HashMap<String, Shared<Vec<Turn>>> {
+        turns::Kept::default().by_agent(steps, stored, residences, read_elsewhere)
+    }
 
     #[test]
     fn a_board_is_read_again_when_its_lanes_change_though_its_times_stay() {
@@ -1328,7 +1261,13 @@ mod tests {
             ..Default::default()
         };
         let last_active = HashMap::from([("head", 42)]);
-        let mut agents = agents(&fleet, &HashMap::new(), &HashMap::new(), &last_active);
+        let mut agents = agents(
+            &fleet,
+            &HashMap::new(),
+            &HashMap::new(),
+            &crate::computer_labels::Machines::default(),
+            &last_active,
+        );
         agents.sort_by(|a, b| a.id.cmp(&b.id));
         let shape: Vec<_> = agents
             .iter()
@@ -1393,7 +1332,13 @@ mod tests {
         let residences = HashMap::from([(id.into(), residence(row.clone()))]);
         let model = Model::live(
             0,
-            agents(&fleet, &residences, &HashMap::new(), &HashMap::new()),
+            agents(
+                &fleet,
+                &residences,
+                &HashMap::new(),
+                &crate::computer_labels::Machines::default(),
+                &HashMap::new(),
+            ),
             HashMap::new(),
         );
         let reporting = &model.agent(id).unwrap().reporting;
@@ -1435,7 +1380,13 @@ mod tests {
             .collect();
         let model = Model::live(
             0,
-            agents(&fleet, &residences, &HashMap::new(), &HashMap::new()),
+            agents(
+                &fleet,
+                &residences,
+                &HashMap::new(),
+                &crate::computer_labels::Machines::default(),
+                &HashMap::new(),
+            ),
             HashMap::new(),
         );
         let hire = model.agent("agent_00000004").unwrap();
@@ -1467,7 +1418,13 @@ mod tests {
         let residences = HashMap::from([(id.to_string(), residence(sample["fleet"].clone()))]);
         let model = Model::live(
             0,
-            agents(&fleet, &residences, &HashMap::new(), &HashMap::new()),
+            agents(
+                &fleet,
+                &residences,
+                &HashMap::new(),
+                &crate::computer_labels::Machines::default(),
+                &HashMap::new(),
+            ),
             HashMap::new(),
         );
         let project = model.agent(id).unwrap().reference_project.as_ref().unwrap();
@@ -1481,7 +1438,13 @@ mod tests {
         )]);
         let after = Model::live(
             0,
-            agents(&fleet, &without, &HashMap::new(), &HashMap::new()),
+            agents(
+                &fleet,
+                &without,
+                &HashMap::new(),
+                &crate::computer_labels::Machines::default(),
+                &HashMap::new(),
+            ),
             HashMap::new(),
         );
         assert!(after.agent(id).unwrap().reference_project.is_none());
@@ -1511,7 +1474,13 @@ mod tests {
             let residences = HashMap::from([(id.clone(), residence(row))]);
             Model::live(
                 0,
-                agents(&fleet, &residences, &HashMap::new(), &HashMap::new()),
+                agents(
+                    &fleet,
+                    &residences,
+                    &HashMap::new(),
+                    &crate::computer_labels::Machines::default(),
+                    &HashMap::new(),
+                ),
                 HashMap::new(),
             )
         };
@@ -1555,7 +1524,7 @@ mod tests {
             &residences,
             &HashMap::new(),
         );
-        assert_eq!(by_agent.get("agent_1").map(Vec::len), Some(1));
+        assert_eq!(by_agent.get("agent_1").map(|turns| turns.len()), Some(1));
     }
 
     /// A session moved to an OpenCode 2 runner: Prefrontal names its
@@ -1589,7 +1558,7 @@ mod tests {
             &residences,
             &HashMap::new(),
         );
-        assert_eq!(by_agent.get("agent_1").map(Vec::len), Some(2));
+        assert_eq!(by_agent.get("agent_1").map(|turns| turns.len()), Some(2));
     }
 
     #[test]
@@ -1666,33 +1635,37 @@ mod ask_tests {
         );
     }
 
+    /// What the live model says in place of asks that weren't read.
+    fn asks_unread(asks: &crate::wire::asks::Asks) -> Option<String> {
+        use super::{Sources, build};
+
+        let sources = Sources {
+            fleet: &Default::default(),
+            residences: &Default::default(),
+            places: &Default::default(),
+            steps: &Default::default(),
+            stored_steps: &Default::default(),
+            boards: &Default::default(),
+            asks,
+            approvals: &Default::default(),
+            module_names: &Default::default(),
+            details: &Default::default(),
+            machines: &crate::computer_labels::Machines::default(),
+            this_computer: None,
+            paired_names: &HashMap::new(),
+            holder: &|_| None,
+            read_elsewhere: &HashMap::new(),
+        };
+        build(&sources, 0).asks_unread
+    }
+
     /// The model says so while the asks were never read or can't be, and no
     /// longer once they were, however many there are.
     #[test]
     fn a_live_model_knows_whether_its_asks_were_read() {
-        use super::{Sources, build};
         use crate::wire::asks::Asks;
 
-        let said = |asks: &Asks| {
-            let sources = Sources {
-                fleet: &Default::default(),
-                residences: &Default::default(),
-                places: &Default::default(),
-                steps: &Default::default(),
-                stored_steps: &Default::default(),
-                boards: &Default::default(),
-                asks,
-                approvals: &Default::default(),
-                module_names: &Default::default(),
-                details: &Default::default(),
-                computers: None,
-                this_computer: None,
-                paired_names: &HashMap::new(),
-                holder: &|_| None,
-                read_elsewhere: &HashMap::new(),
-            };
-            build(&sources, 0).asks_unread
-        };
+        let said = asks_unread;
         let mut asks = Asks::default();
         assert_eq!(said(&asks).as_deref(), Some("Reading\u{2026}"));
         asks.pending.failed = Some("Refused.".into());
@@ -1700,6 +1673,41 @@ mod ask_tests {
         asks.pending.failed = None;
         asks.pending.read = true;
         assert_eq!(said(&asks), None);
+    }
+
+    /// The pane goes on saying that nothing waits after one failed read of
+    /// asks that were read before: the next one often answers. It gives the
+    /// reason once a second one in a row fails, or none has answered for half
+    /// a minute.
+    #[test]
+    fn a_live_model_waits_out_one_failed_read_of_its_asks() {
+        use std::time::Instant;
+
+        use crate::wire::asks::Asks;
+        use crate::wire::misses::ONE_MISS;
+        use crate::wire::snapshot::Update;
+
+        let failed = || Update::Failed("Refused.".into());
+        let read = || Update::All {
+            rows: Vec::new(),
+            at: None,
+        };
+        let mut asks = Asks::default();
+        asks.apply(failed());
+        assert_eq!(asks_unread(&asks).as_deref(), Some("Refused."));
+        asks.apply(read());
+        asks.apply(failed());
+        assert_eq!(asks_unread(&asks), None, "it failed once");
+        assert!(asks.apply(failed()), "the same reason again");
+        assert_eq!(asks_unread(&asks).as_deref(), Some("Refused."));
+
+        asks.apply(read());
+        asks.apply(failed());
+        let now = Instant::now();
+        assert_eq!(asks.misses.look(now), Some(ONE_MISS));
+        assert_eq!(asks_unread(&asks), None);
+        assert_eq!(asks.misses.look(now + ONE_MISS), None);
+        assert_eq!(asks_unread(&asks).as_deref(), Some("Refused."));
     }
 
     /// A question that only a silent computer still lists goes once its Fonso
@@ -1750,7 +1758,7 @@ mod ask_tests {
                 approvals: &Default::default(),
                 module_names: &Default::default(),
                 details: &Default::default(),
-                computers: None,
+                machines: &crate::computer_labels::Machines::default(),
                 this_computer: None,
                 paired_names: &HashMap::new(),
                 holder: &|place| place.holder_name.as_deref().map(str::to_lowercase),
@@ -1810,7 +1818,7 @@ mod ask_tests {
                         approvals: &approvals,
                         module_names: &Default::default(),
                         details: &Default::default(),
-                        computers: None,
+                        machines: &crate::computer_labels::Machines::default(),
                         this_computer: Some("reviewing-computer"),
                         paired_names: &HashMap::new(),
                         holder: &|_| None,
@@ -1833,7 +1841,7 @@ mod ask_tests {
     fn an_approval_card_is_an_approval_on_its_alfonso_with_its_options_ids() {
         let ask = super::approval(
             &crate::wire::consent::tests::app_control_card(),
-            &super::CardNames::default(),
+            &super::CardNames::nobody(&super::Machines::default()),
             &super::ModuleNames::default(),
             None,
             super::Clock::default(),

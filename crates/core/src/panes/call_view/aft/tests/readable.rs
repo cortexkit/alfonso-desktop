@@ -104,6 +104,8 @@ fn shell_tables_distinguish_the_task_id_from_the_command_and_spell_keys() {
         detail: Some(&detail),
         now: 6000,
         reading_whole: false,
+        runs: !crate::panes::call_dialog::has_ended(&part),
+        counted: false,
         page_reading: false,
         name_of: &|_| None,
     })

@@ -46,8 +46,8 @@ use super::{
 };
 
 pub mod add_mcp;
+pub mod ask_for_access;
 pub mod coverage;
-pub mod email_senders;
 pub mod sign_in_scopes;
 pub mod tools;
 
@@ -183,6 +183,13 @@ pub struct Connection {
     /// [`Connection::missing`], which leaves a list of other permissions out.
     #[serde(default, deserialize_with = "access_or_none")]
     pub missing_access: Vec<Scope>,
+    /// Whether a plugin asks when its sign-in doesn't allow something.
+    /// Absent when the connection doesn't offer this preference.
+    #[serde(default, deserialize_with = "ask_for_access::preference_or_none")]
+    pub ask_for_access: Option<bool>,
+    /// The request for more access still waiting for the person, if any.
+    #[serde(default, deserialize_with = "ask_for_access::need_or_none")]
+    pub needs_access: Option<ask_for_access::Need>,
     /// Why the service can't be reached when this computer's proxy or the
     /// connection's certificate is in the way: a finished sentence that also
     /// says what to do. Only a degraded row has one. The code beside it isn't

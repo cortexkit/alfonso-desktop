@@ -24,7 +24,7 @@ fn params(name: &str) -> Value {
 
 fn land(state: &mut ToolDisplay, read: Read, name: &str) {
     let mut expected: Value = serde_json::from_slice(&bytes(&format!("{name}.request"))).unwrap();
-    if matches!(read, Read::Records(..) | Read::Detail(..)) {
+    if matches!(read, Read::Detail(..)) {
         // Desktop omits the harness for the default runner.
         assert_eq!(
             expected["params"]
@@ -34,7 +34,7 @@ fn land(state: &mut ToolDisplay, read: Read, name: &str) {
             Some(json!("broca"))
         );
     }
-    let (op, body) = read.request();
+    let (op, body) = read.request().unwrap();
     assert_eq!(
         expected,
         json!({"method": op.name(), "params": body}),
@@ -46,12 +46,11 @@ fn land(state: &mut ToolDisplay, read: Read, name: &str) {
 
 #[test]
 fn the_recorded_calls_keep_their_own_rows_pages_and_completions() {
-    let page = transcript::page(&bytes("01-page")).unwrap();
-    assert!(page.unreadable.is_empty());
+    let messages = transcript::page_messages(&bytes("01-page"));
     let session = ("broca".into(), "alfonso:head".into());
     let mut calls = Vec::new();
     let mut keys = Vec::new();
-    for part in page.messages.iter().flat_map(|m| &m.parts) {
+    for part in messages.iter().flat_map(|m| &m.parts) {
         let Part::Tool {
             call_key: Some(id), ..
         } = part
@@ -68,7 +67,6 @@ fn the_recorded_calls_keep_their_own_rows_pages_and_completions() {
     }
     assert_eq!((keys.len(), calls.len()), (15, 14));
     let mut state = ToolDisplay::default();
-    state.shown(&session, calls.clone());
     let pins: Vec<String> = serde_json::from_value(params("02-views")["pins"].clone()).unwrap();
     assert_eq!(pins.len(), 10);
     land(
@@ -100,11 +98,8 @@ fn the_recorded_calls_keep_their_own_rows_pages_and_completions() {
         assert!(state.kept_template(&digest).is_some(), "{name}");
     }
     assert!(digests.is_empty(), "missing templates {digests:?}");
-    land(
-        &mut state,
-        Read::Records(session.clone(), keys),
-        "03-records",
-    );
+    let skipped = state.land_records(&session, &bytes("03-records"));
+    assert!(skipped.is_empty(), "{skipped:?}");
     assert!(state.record(&session, "read-30-lines").is_none());
     let mut details = 0;
     for call in &calls {
@@ -119,7 +114,6 @@ fn the_recorded_calls_keep_their_own_rows_pages_and_completions() {
         ) || id.ends_with("-refused");
         assert_eq!(record.completion.is_some(), complete, "{id}");
         if record.detail {
-            state.open(&session, id);
             land(
                 &mut state,
                 Read::Detail(session.clone(), id.clone()),

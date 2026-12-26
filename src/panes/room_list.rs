@@ -198,7 +198,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         bare: false,
         trailing: Some(
             row()
-                .key(format!("new-room-{pane}"))
+                .key(new_room_key(pane))
                 .size(22., 22.)
                 .center()
                 .radius(6.)
@@ -363,21 +363,39 @@ fn creations(
         })
 }
 
-/// The refused creations whose card in list pane `pane` offers Dismiss, by
-/// the request each was sent under. A pane drawn as a strip has no cards.
+/// The button at the end of list pane `pane`'s header that opens the new
+/// room dialog.
+fn new_room_key(pane: u64) -> String {
+    format!("new-room-{pane}")
+}
+
+/// The key of that button while pane `pane` draws it: with the cards, or the
+/// words for no rooms, and never beside a notice or in a strip.
+pub(super) fn new_room_stop(s: &InWindow, pane: u64) -> Option<String> {
+    draws_cards(s, pane).then(|| new_room_key(pane))
+}
+
+/// Whether list pane `pane` draws its cards rather than a notice or a strip.
 /// Between two draws, when Rune tells no size, the last draw's list counts,
 /// as in Members.
+fn draws_cards(s: &InWindow, pane: u64) -> bool {
+    let drawn = &s.window().panes.room_list.cards_shown;
+    room(pane)
+        .or_else(|| drawn.borrow().contains(&pane).then_some([f32::MAX; 2]))
+        .is_some_and(|size| matches!(shown(s, size), List::Cards { .. }))
+}
+
+/// The refused creations whose card in list pane `pane` offers Dismiss, by
+/// the request each was sent under. A pane drawn as a strip has no cards.
 pub(super) fn dismissals(s: &InWindow, pane: u64) -> Vec<String> {
     let refused: Vec<_> = creations(s)
         .filter_map(|(_, status)| status.dismiss)
         .map(|key| key.send_id)
         .collect();
-    let drawn = &s.window().panes.room_list.cards_shown;
-    let size = room(pane).or_else(|| drawn.borrow().contains(&pane).then_some([f32::MAX; 2]));
-    match size.filter(|_| !refused.is_empty()) {
-        Some(size) if matches!(shown(s, size), List::Cards { .. }) => refused,
-        _ => Vec::new(),
+    if refused.is_empty() || !draws_cards(s, pane) {
+        return Vec::new();
     }
+    refused
 }
 
 /// Picks room `id` in the window `which` names, as its Room and Members

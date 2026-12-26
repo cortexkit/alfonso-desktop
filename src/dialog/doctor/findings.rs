@@ -6,6 +6,7 @@ use alfonso_core::panes::doctor::fix::{Action, Back, OUTCOMES_HEADING, Outcome, 
 use alfonso_core::panes::doctor::{
     Body, Card, Fold, FoldRow, GroupRow, Mark, Notice, REPORT, Results, Row,
 };
+use alfonso_core::spoken;
 use rune::{
     Color, Cursor, El, GrowthSpec, Mods, Phase, PhysicalInput, ScrollSpec, TextStyle, col, el, row,
     text,
@@ -445,14 +446,13 @@ fn finding(s: &InWindow, card: &Card, index: usize, picked: bool, state: CardSta
         .children(
             state
                 .action
-                .map(|action| action_row(s, &card.key, action, state.preview, state.armed)),
+                .map(|action| action_row(s, card, action, state.preview, state.armed)),
         )
-        .children(
-            card.commands
-                .iter()
-                .enumerate()
-                .map(|(i, advice)| command(s, advice, copy_key(index, i))),
-        )
+        .children(card.commands.iter().enumerate().map(|(i, advice)| {
+            let copy = format!("Copy {}", advice.command);
+            let spoken = spoken::about_text(&copy, &card.sentence);
+            command(s, advice, copy_key(index, i), spoken)
+        }))
         .children(
             card.fix_note
                 .as_deref()
@@ -656,7 +656,8 @@ fn apply_button(
         })
 }
 
-fn action_row(s: &InWindow, key: &str, action: &Action, preview: Option<f32>, armed: bool) -> El {
+fn action_row(s: &InWindow, card: &Card, action: &Action, preview: Option<f32>, armed: bool) -> El {
+    let key = card.key.as_str();
     let p = &s.palette;
     match action {
         Action::Offered {
@@ -669,7 +670,8 @@ fn action_row(s: &InWindow, key: &str, action: &Action, preview: Option<f32>, ar
                 s,
                 fix::offer_key(key),
                 label,
-                spoken,
+                // Every finding can have this button.
+                &spoken::about_text(spoken, &card.sentence),
                 Weight::Primary,
                 Size::Form,
                 !disabled,
@@ -818,19 +820,20 @@ fn back_row(s: &App, back: &Back) -> El {
                     Size::Compact,
                     true,
                 ),
-                crate::dialog::close,
+                crate::dialog::close_pressed,
             )),
     )
 }
 
-fn command(s: &App, advice: &Advice, key: String) -> El {
+/// An advice's command with its Copy, which a screen reader hears as `spoken`.
+fn command(s: &App, advice: &Advice, key: String, spoken: String) -> El {
     let p = &s.palette;
     let value = advice.command.clone();
     let copy = pressable(
         row()
             .key(key)
             .role("button")
-            .label(format!("Copy {}", advice.command))
+            .label(spoken)
             .focusable(true)
             .keyboard_focus_only()
             .cursor(Cursor::Pointer)
@@ -952,11 +955,9 @@ fn notice(s: &App, notice: Notice) -> El {
                         .into_iter()
                         .map(|path| plain(path, 12., 17., REGULAR, p.ink_2)),
                 )
-                .children(
-                    notice
-                        .command
-                        .as_ref()
-                        .map(|advice| command(s, advice, NOTICE_COPY.into())),
-                ),
+                .children(notice.command.as_ref().map(|advice| {
+                    let spoken = format!("Copy {}", advice.command);
+                    command(s, advice, NOTICE_COPY.into(), spoken)
+                })),
         )
 }

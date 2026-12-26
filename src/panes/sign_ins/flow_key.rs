@@ -510,7 +510,7 @@ pub(super) fn settle(s: &mut App) -> bool {
         return false;
     }
     let state = &mut *s.panes.sign_ins;
-    if state.flow_keys.busy && !busy && state.vault.panel().is_none() {
+    if state.flow_keys.busy && !busy && !state.vault.sign_in_open() {
         state.route.stop_session();
     }
     let page = &mut state.flow_keys;

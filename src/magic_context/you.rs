@@ -78,7 +78,7 @@ fn decide(s: &InWindow, observation: &Observation, action: Action, picked: bool)
         words,
         request(s, observation, action),
         unavailable,
-        |ready| {
+        |ready, words| {
             action::pointer_focus(&s.palette, words, weight, Size::Form, None, ready)
                 .key(key.clone())
                 .min_w(0.)

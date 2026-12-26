@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     ApprovalPublic, CheckOutcome, DepositPublic, GuardKind, KeyError, KeyKind, KeyStore, Slot,
-    store::{Check, Record, SlotId, SystemCalls, with_slot},
+    store::{Check, Record, Signatures, SlotId, SystemCalls, with_slot},
 };
 
 mod native;
@@ -53,6 +53,10 @@ struct Matches {
 }
 
 impl Matches {
+    fn is_empty(&self) -> bool {
+        (self.unlocked, self.locked) == (0, 0)
+    }
+
     fn present(&self) -> Result<bool, KeyError> {
         match (self.unlocked, self.locked) {
             (0, 0) => Ok(false),
@@ -194,9 +198,10 @@ impl<S: SecretStore> SystemCalls for LinuxStore<S> {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
+        also: Option<&[u8]>,
         reason: &str,
         check: Check<'_>,
-    ) -> Result<Vec<u8>, KeyError> {
+    ) -> Result<Signatures, KeyError> {
         match check(reason) {
             CheckOutcome::Approved => {}
             CheckOutcome::Unavailable => return Err(KeyError::CheckUnavailable),
@@ -216,7 +221,11 @@ impl<S: SecretStore> SystemCalls for LinuxStore<S> {
             if approval_public(&key)? != public {
                 return Err(KeyError::Backend);
             }
-            Ok(self.0.sign_p256(&key, bytes)?.to_der().as_bytes().to_vec())
+            let sign = |text: &[u8]| {
+                let signature = self.0.sign_p256(&key, text)?;
+                Ok::<_, KeyError>(signature.to_der().as_bytes().to_vec())
+            };
+            Ok((sign(bytes)?, also.and_then(|text| sign(text).ok())))
         })
     }
 }

@@ -49,6 +49,8 @@ use crate::model::{
 pub struct Asks {
     /// This computer's list.
     pub pending: Snapshot<Pending>,
+    /// How the reads of `pending` have gone lately.
+    pub misses: super::misses::Misses,
     /// Each paired computer's list, by fingerprint, as last heard over its
     /// link. A computer's rows stay while its link is down, and go when it
     /// is no longer paired ([`Self::keep_computers`]).
@@ -61,6 +63,9 @@ pub struct Asks {
     /// The paired computer whose list held each ask seen there, so an ask
     /// that left that list is known to be over once the list is read.
     listed_on: HashMap<String, String>,
+    /// A direct read found this question after the computer listing it lost
+    /// it. A stale copy from the old list is no longer a destination.
+    moved_to: HashMap<String, Option<String>>,
     /// The last answered revision. An old notice must not bring it back, but
     /// a full list can go straight to a follow-up without showing the gap.
     gone: HashMap<String, u64>,
@@ -117,6 +122,11 @@ impl Asks {
     /// before one from a list that can't be read any more, then the first in
     /// [`Self::lists`].
     fn copy_of(&self, id: &str) -> Option<(Option<&str>, &Pending)> {
+        if let Some(computer) = self.moved_to.get(id) {
+            return self
+                .listed_on(computer.as_deref(), id)
+                .map(|row| (computer.as_deref(), row));
+        }
         let waiting = self.lists().filter_map(|(computer, list)| {
             let row = list.rows.get(id).filter(|row| !row.settled)?;
             Some(((row.revision, list.failed.is_none()), computer, row))
@@ -220,6 +230,9 @@ impl Asks {
         if self.gone.contains_key(id) {
             return true;
         }
+        if let Some(computer) = self.moved_to.get(id) {
+            return self.copy_of(id).is_none() && self.read_on(computer.as_deref());
+        }
         if self.lists().any(|(_, list)| Self::waits_in(list, id)) {
             return false;
         }
@@ -243,16 +256,52 @@ impl Asks {
         self.apply_on(Some(computer), update)
     }
 
+    /// Holds the question a direct read found on its new computer until the
+    /// watch takes over. A read in flight must not replace a newer revision
+    /// the destination already listed.
+    pub fn found_after_move(&mut self, computer: Option<&str>, row: Pending) -> bool {
+        let id = row.ask.id.clone();
+        let list = match computer {
+            None => &mut self.pending,
+            Some(computer) => self.elsewhere.entry(computer.to_owned()).or_default(),
+        };
+        if let Some(current) = list.rows.get(&id)
+            && (current.revision > row.revision || current.settled)
+        {
+            return false;
+        }
+        self.next_edition = self
+            .next_edition
+            .checked_add(1)
+            .expect("ask editions exhausted");
+        let editions = match computer {
+            None => &mut self.editions,
+            Some(computer) => self.paired_editions.entry(computer.to_owned()).or_default(),
+        };
+        editions.insert(id.clone(), self.next_edition);
+        list.rows.insert(id.clone(), row);
+        self.gone.remove(&id);
+        self.moved_to.insert(id, computer.map(str::to_owned));
+        true
+    }
+
     fn apply_on(&mut self, computer: Option<&str>, update: Update<Pending>) -> bool {
         let list = match computer {
             None => &mut self.pending,
             Some(computer) => self.elsewhere.entry(computer.to_owned()).or_default(),
         };
+        let here = computer.is_none();
         let how = match &update {
-            Update::Failed(_) => return list.apply(update),
+            Update::Failed(_) => {
+                let lasts = here && self.misses.failed();
+                return list.apply(update) || lasts;
+            }
             Update::All { .. } => "a full read",
             Update::Changes { .. } => "a watch notice",
         };
+        if here && (list.read || matches!(update, Update::All { .. })) {
+            self.misses.answered();
+        }
         let before = files(list);
         let editions = match computer {
             None => &mut self.editions,
@@ -296,9 +345,11 @@ impl Asks {
     /// Forgets the lists of the computers no longer paired, `paired` saying
     /// which still are: their asks go. Returns whether any went.
     pub fn keep_computers(&mut self, paired: impl Fn(&str) -> bool) -> bool {
-        let before = self.elsewhere.len();
+        let before = (self.elsewhere.len(), self.moved_to.len());
         self.elsewhere.retain(|computer, _| paired(computer));
-        if self.elsewhere.len() == before {
+        self.moved_to
+            .retain(|_, computer| computer.as_deref().is_none_or(&paired));
+        if (self.elsewhere.len(), self.moved_to.len()) == before {
             return false;
         }
         let elsewhere = &self.elsewhere;
@@ -980,6 +1031,31 @@ pub async fn get(conn: &super::conn::Conn, id: &str) -> Result<Option<(Ask, Clos
     }
 }
 
+/// Looks for an open question on its Fonso's current computer. A missing
+/// or ended question cannot accept an answer there either.
+pub async fn get_open(conn: &super::conn::Conn, id: &str) -> Result<Option<Pending>, String> {
+    let params = serde_json::json!({ "requestID": id });
+    let value: Value = match conn.call(Op::CoreAskGet, &params, call_options()).await {
+        Ok(bytes) => super::decode(&bytes).map_err(|error| error.to_string())?,
+        Err(subc_client_rs::CallError::Module(error))
+            if super::change_move::record_missing(&error.code) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(describe_core(&error, "this ask", false)),
+    };
+    if value.is_null()
+        || (value.get("ok").and_then(Value::as_bool) == Some(false)
+            && value
+                .get("code")
+                .and_then(Value::as_str)
+                .is_some_and(super::change_move::record_missing))
+    {
+        return Ok(None);
+    }
+    row(value).map(|row| (!row.settled).then_some(row))
+}
+
 /// The asks in an `ask.list_pending_for_user` success body, and a line for
 /// each one this app could not read.
 pub fn pending(body: &[u8]) -> Result<(Vec<Pending>, Vec<String>), String> {
@@ -1032,6 +1108,9 @@ pub fn source() -> Source<Pending> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub reason: String,
+    pub move_refusal: Option<Box<super::change_move::Refusal>>,
+    /// The computer didn't know the ask. It may have moved with its Fonso.
+    pub missing: bool,
     pub questions: Vec<(String, String)>,
     /// The ask is closed: answered first by someone else, dismissed or gone.
     pub closed: bool,
@@ -1059,6 +1138,8 @@ impl Refused {
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
+            move_refusal: None,
+            missing: false,
             questions: Vec::new(),
             closed: false,
             maybe_sent: false,
@@ -1104,6 +1185,8 @@ struct RawQuestionError {
     reason: String,
 }
 
+pub const NO_LONGER_OPEN: &str = "This ask is no longer open.";
+
 /// A refusal's code in words for the person.
 fn refusal(code: &str, error: Option<&str>, detail: Option<&Value>) -> Refused {
     let closed = |reason: &str| Refused {
@@ -1116,8 +1199,11 @@ fn refusal(code: &str, error: Option<&str>, detail: Option<&Value>) -> Refused {
         "conflict" => closed("Someone already answered this ask differently."),
         "already_answered" => closed("This ask is already answered."),
         "already_resolved" | "canceled" => closed("This ask has already ended."),
-        "not_found" | "ask_not_found" => closed("This ask is no longer open."),
-        "ask_not_open" => closed("This ask is no longer open."),
+        code if super::change_move::record_missing(code) => Refused {
+            missing: true,
+            ..closed(NO_LONGER_OPEN)
+        },
+        "ask_not_open" => closed(NO_LONGER_OPEN),
         "option_removed" => Refused::new("That option was taken off the ask. Pick another."),
         "invalid_answers" => {
             Refused::new("Some answers can\u{2019}t be sent. Fix the ones marked above.")
@@ -1161,10 +1247,13 @@ fn refusal(code: &str, error: Option<&str>, detail: Option<&Value>) -> Refused {
         }
         "attachment_expired" => Refused::new("A photo upload has expired. Attach it again."),
         "attachment_consumed" => Refused::new("A photo upload was already used. Attach it again."),
-        _ => Refused::new(super::refusal_words(
-            detail,
-            "This computer refused the answer.",
-        )),
+        _ => Refused {
+            move_refusal: super::change_move::Refusal::from_code(code, detail).map(Box::new),
+            ..Refused::new(super::refusal_words(
+                detail,
+                "This computer refused the answer.",
+            ))
+        },
     }
 }
 
@@ -1242,10 +1331,12 @@ fn taken_for(op: Op, body: &[u8], proposal: bool) -> Result<Option<Vec<ThreadEnt
                 proposal,
             )
         };
-        refused.wait = unsent::refused_for_now(
-            &refused.reason,
-            super::asked_to_wait_in(reply.detail.as_ref()),
-        );
+        if refused.move_refusal.is_none() {
+            refused.wait = unsent::refused_for_now(
+                &refused.reason,
+                super::asked_to_wait_in(reply.detail.as_ref()),
+            );
+        }
         refused.questions = reply
             .errors
             .into_iter()
@@ -1347,13 +1438,21 @@ impl PhotoSend {
         &mut self,
         write: super::conn::Write,
     ) -> Result<Option<Vec<ThreadEntry>>, Refused> {
+        self.deliver_with_options(write, call_options()).await
+    }
+
+    pub async fn deliver_with_options(
+        &mut self,
+        write: super::conn::Write,
+        options: subc_client_rs::CallOptions,
+    ) -> Result<Option<Vec<ThreadEntry>>, Refused> {
         self.deliver_with(
             |file, earlier| {
                 super::upload::upload(write.clone(), file.name, file.mime, file.bytes, earlier)
             },
             |op, params| {
                 let write = write.clone();
-                async move { send_outcome(op, write.call(op, &params, call_options()).await) }
+                async move { send_outcome(op, write.call(op, &params, options).await) }
             },
         )
         .await
@@ -1516,10 +1615,14 @@ fn send_outcome_for(
             );
             refused.maybe_sent = proposal && error.code.trim().is_empty();
             refused.answered = !refused.maybe_sent;
-            refused.wait = unsent::refused_for_now(
-                &refused.reason,
-                super::asked_to_wait_in(error.detail.as_ref()),
-            );
+            // The transport already waited through the freeze. A later
+            // press must use the destination shown when it is made.
+            if refused.move_refusal.is_none() {
+                refused.wait = unsent::refused_for_now(
+                    &refused.reason,
+                    super::asked_to_wait_in(error.detail.as_ref()),
+                );
+            }
             // An older computer refuses the checked Dismiss as unknown. It
             // wrote nothing; the question stays open until it is updated.
             if op == Op::CoreAskDismissChecked && super::not_offered(&error.code) {
@@ -1665,7 +1768,7 @@ mod tests {
     #[test]
     fn ask_photos_take_the_recorded_sizes_and_leave_out_impossible_ones() {
         let vector = exchange(fixture!(
-            "ask-attachments-v1-picture-size-pretag/ask-read-both.json"
+            "ask-attachments-v1-picture-size/ask-read-both.json"
         ));
         let raw: Value = super::super::decode(&body(&vector["reply"])).unwrap();
         let ask = row(raw.clone()).unwrap().ask;
@@ -1701,7 +1804,7 @@ mod tests {
         // The attachments of the question are the same pointers: a picture
         // with a broken header, or one too large, comes without a size.
         let vector = exchange(fixture!(
-            "ask-attachments-v1-picture-size-pretag/ask-read-pictures.json"
+            "ask-attachments-v1-picture-size/ask-read-pictures.json"
         ));
         let raw: Value = super::super::decode(&body(&vector["reply"])).unwrap();
         let photos: Vec<crate::model::Photo> =
@@ -2717,7 +2820,11 @@ mod tests {
             "failure is shown while the rows are held"
         );
         assert_eq!(asks.waiting()[0].ask.q, renamed.ask.q);
-        assert!(!asks.apply(failed()));
+        assert!(
+            asks.apply(failed()),
+            "one failure is waited out, a second one in a row shows its reason"
+        );
+        assert!(!asks.apply(failed()), "it shows already");
         assert!(
             asks.apply(listed(vec![renamed.clone()], 6)),
             "success clears failure"

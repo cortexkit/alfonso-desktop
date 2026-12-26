@@ -3,6 +3,7 @@
 use crate::{
     links::{folder_child, folder_path},
     model::number,
+    sizes::size,
     wire::{
         artifacts,
         folders::{Entry, Failure, Kind, Listing},
@@ -111,10 +112,6 @@ pub fn truncated(listing: &Listing) -> Option<String> {
 
 pub fn entry_size(entry: &Entry) -> Option<String> {
     (entry.kind == Kind::File).then(|| entry.size.map(size).unwrap_or_else(|| "—".into()))
-}
-
-fn size(bytes: u64) -> String {
-    artifacts::size(bytes).replace(".0 ", " ")
 }
 
 pub fn shown_path(path: &str, home: Option<&str>) -> String {

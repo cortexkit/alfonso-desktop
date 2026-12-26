@@ -1160,10 +1160,10 @@ fn a_change_put_back_within_one_batch_of_arrivals_still_ends_the_check() {
         },
         Drain {
             name: "its binding",
-            before: |rt| rt.update(|s, _| bind(&mut s.data, AGENT, false)),
+            before: |rt| rt.update(|s, _| bind(&mut s.data, AGENT, true)),
             pick: rail_hour,
-            change: |data| bind(data, AGENT, true),
-            back: |data| bind(data, AGENT, false),
+            change: |data| bind(data, AGENT, false),
+            back: |data| bind(data, AGENT, true),
             operation: hour_operation,
             request: hour_request,
         },
@@ -1174,9 +1174,16 @@ fn a_change_put_back_within_one_batch_of_arrivals_still_ends_the_check() {
         settle(&mut rt, 2);
         (case.pick)(&mut rt);
         assert_eq!(asks(&mut rt).len(), 1, "{name}");
-        let reviewed = facts(&rt);
+        let mut reviewed = facts(&rt);
         one_drain(&mut rt, case.change, case.back);
-        assert_eq!(facts(&rt), reviewed, "{name}: the change wasn't put back");
+        let now = facts(&rt);
+        if name == "its binding" {
+            // The same computer now has a new binding. The app can't start
+            // a check while it's still connecting to the computer that holds the Fonso.
+            assert_ne!(now.2, reviewed.2);
+            reviewed.2 = now.2;
+        }
+        assert_eq!(now, reviewed, "{name}: the change wasn't put back");
         rt.frame(0.);
         assert!(
             asks(&mut rt)[0].cancelled(),

@@ -16,7 +16,7 @@ use crate::state::App;
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{LABEL, RADIUS_CARD, RADIUS_PANEL, S4, S8, S12, TEXT, TITLE};
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 #[path = "budget_uncounted_tests.rs"]
 mod tests;
 

@@ -6,8 +6,10 @@ use std::sync::Mutex;
 use alfonso_core::panes::doctor::{CANT_START, NOT_FOUND, StartFailure};
 use alfonso_core::panes::setup::safety;
 use alfonso_core::panes::setup::{self as rules, Act, Step};
+use alfonso_core::setup::inputs::Entry;
 use alfonso_core::setup::state::{Part, SetupState};
 use alfonso_core::setup::{PartState, Question, SummaryNote};
+use alfonso_core::stack::Unfinished;
 use rune::{
     Color, El, PhysicalInput, ScrollSource, ScrollSpec, Span, TextStyle, col, el, row, text,
 };
@@ -25,6 +27,13 @@ use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, app_icon, icon, pressable};
 /// What setup says about itself, and what it says about one part.
 const SAYS: f32 = 14.;
 const ABOUT_A_PART: f32 = 13.;
+/// Twelve lines of an administrator's command (with the top inset) before
+/// its box scrolls itself.
+const ADMIN_COMMAND_MAX_H: f32 = 12. * 18. + S10;
+/// Line height of `scale::CODE` (12 px font with an 18 px line), for key scroll.
+const ADMIN_COMMAND_LINE: f32 = 18.;
+/// Scroll key of the command box on the needs-an-administrator end page.
+const ADMIN_COMMAND_KEY: &str = "setup-admin-command-scroll";
 const WIDTH: f32 = 900.;
 const MARGIN_X: f32 = 44.;
 const MARGIN_Y: f32 = 36.;
@@ -73,16 +82,31 @@ pub(super) fn button_key(act: &Act) -> &'static str {
         Act::Start(_) => "setup-start",
         Act::OpenLog => "setup-open-log",
         Act::Close => "setup-close",
+        Act::CopyCommand => "setup-copy-command",
     }
 }
 
 /// The foot's buttons and keys for where setup is now.
 pub(super) fn foot_rules(s: &App, which: impl Which) -> rules::Foot {
+    let which_id = s.windows.id_of(which);
     let step = super::step(s);
-    let foot = super::program_foot(s, &step).unwrap_or_else(|| {
-        let ready = words_ready(s, which, &step);
-        rules::foot(&step, ready, super::state(s).log_path().is_some())
+    let mut foot = super::program_foot(s, &step).unwrap_or_else(|| {
+        let ready = words_ready(s, which_id, &step);
+        rules::operator_prompt::foot_for(
+            super::entry(s),
+            &step,
+            ready,
+            super::state(s).log_path().is_some(),
+        )
     });
+    if super::copied_now(s, which_id)
+        && let Some(button) = foot
+            .buttons
+            .iter_mut()
+            .find(|button| button.act == Act::CopyCommand)
+    {
+        button.label = rules::operator_prompt::COPIED.to_owned();
+    }
     if super::waiting_for_restart(s) {
         foot.waiting_for_restart()
     } else {
@@ -133,7 +157,12 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -
     let state = super::state(s);
     let step = super::step(s);
     let width = (window[0] - 2. * MARGIN_X).clamp(0., WIDTH);
-    let mut head = Head::new(s, rules::TITLE);
+    let sheet_title = if super::entry(s) == Entry::OperatorPrompt {
+        rules::operator_prompt::SHEET_TITLE
+    } else {
+        rules::TITLE
+    };
+    let mut head = Head::new(s, sheet_title);
     head.tile = Some(app_icon::head());
     head.subtitle = rules::subtitle(state);
     let spec = foot_rules(s, which);
@@ -162,11 +191,11 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -
         .w_full()
         .h(body_height)
         .min_h(0.)
-        .children((width >= NARROW && !state.parts.is_empty()).then(|| parts(s, opened, state)))
+        .children((width >= NARROW && state.parts.len() > 1).then(|| parts(s, opened, state)))
         .child(right(s, opened, &step, state));
     Frame {
         width,
-        label: rules::TITLE.into(),
+        label: sheet_title.into(),
         ground: Ground::Flat(p.sheet),
         focus_surface: true,
         scroll: false,
@@ -366,6 +395,35 @@ pub(super) fn title(p: &Palette, value: &str) -> El {
         .label(value.to_owned())
 }
 
+/// What a question says over its choices, each heading with its text close
+/// under it.
+fn body(p: &Palette, question: &Question) -> Vec<El> {
+    rules::passages(question)
+        .into_iter()
+        .flat_map(|passage| {
+            let lines = passage
+                .lines
+                .into_iter()
+                .map(|line| words(line, SAYS, REGULAR, p.ink_2));
+            match passage.heading {
+                None => lines.collect::<Vec<_>>(),
+                Some(heading) => vec![
+                    col()
+                        .w_full()
+                        .min_w(0.)
+                        .gap(S4)
+                        .child(
+                            words(heading, SAYS, SEMIBOLD, p.ink)
+                                .role("heading")
+                                .label(heading.to_owned()),
+                        )
+                        .children(lines),
+                ],
+            }
+        })
+        .collect()
+}
+
 fn sentences<'a>(p: &'a Palette, lines: &'a [String]) -> impl Iterator<Item = El> + 'a {
     lines
         .iter()
@@ -399,6 +457,10 @@ pub(super) fn notice(p: &Palette, line: &str, ink: Color, glyph: &'static rune::
 pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &SetupState) -> El {
     let p = &s.palette;
     let lacking = super::lacking(s, step);
+    // With one part there is nothing to count, and the box that asks for the
+    // password says what is going on.
+    let counts = state.parts.len() > 1;
+    let done_line = counts.then(|| words(&rules::done_line(state), 14., REGULAR, p.ink_2));
     let mut column = step_column();
     // An error setup sent about the last answer stands above the question
     // it asks again.
@@ -418,6 +480,8 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                 .child(title(p, rules::DONE).shrink().min_w(0.)),
         ),
         _ if lacking.is_some() => column.child(title(p, rules::DIDNT_RUN)),
+        Step::Prompt(_) if !counts => column,
+        Step::Working if !counts => column.child(title(p, rules::WORKING_ON_ONE)),
         _ => column.children(rules::title(step).map(|value| title(p, &value))),
     };
     column = match step {
@@ -438,23 +502,21 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                     REGULAR,
                     p.ink_2,
                 ))
-                .children(sentences(p, &question.body))
+                .children(body(p, question))
                 .child(words(&rules::plan_note(go), 13., REGULAR, p.ink_3))
         }
         Step::Question(question) if rules::radio_choices(question).is_empty() => {
-            column.children(sentences(p, &question.body))
+            column.children(body(p, question))
         }
         Step::Question(question) if safety::explained(question) => column
-            .children(sentences(p, &question.body))
+            .children(body(p, question))
             .child(super::safety::draw(s, opened, question)),
         Step::Question(question) => {
             let current = super::current(s, s.id(), question);
-            column.children(sentences(p, &question.body)).child(
-                col()
-                    .w_full()
-                    .gap(S8)
-                    .pt(S6)
-                    .children(question.choices.iter().enumerate().map(|(at, choice)| {
+            column
+                .children(body(p, question))
+                .child(col().w_full().gap(S8).pt(S6).children(
+                    question.choices.iter().enumerate().map(|(at, choice)| {
                         choice_card(
                             s,
                             Card {
@@ -469,13 +531,13 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                             },
                             move |s, tx| super::pick(s, at, tx),
                         )
-                    })),
-            )
+                    }),
+                ))
         }
         Step::Checklist(question) => column
-            .children(sentences(p, &question.body))
+            .children(body(p, question))
             .child(checklist(s, question)),
-        Step::Unanswerable(question) => column.children(sentences(p, &question.body)).children(
+        Step::Unanswerable(question) => column.children(body(p, question)).children(
             question
                 .choices
                 .iter()
@@ -502,9 +564,11 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                 REGULAR,
                 p.ink_3,
             )),
-        Step::Prompt(sentence) => column
-            .child(words(&rules::done_line(state), 14., REGULAR, p.ink_2))
-            .child(prompt(p, sentence, rules::PROMPT_NOTE)),
+        Step::Prompt(sentence) => {
+            column
+                .children(done_line)
+                .child(prompt(p, sentence, rules::PROMPT_NOTE))
+        }
         Step::Working => {
             let done = state
                 .parts
@@ -523,8 +587,8 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                 .count();
             let share = done as f32 / state.parts.len().max(1) as f32;
             column
-                .child(words(&rules::done_line(state), 14., REGULAR, p.ink_2))
-                .child(bar(p, share, 6.))
+                .children(done_line)
+                .children(counts.then(|| bar(p, share, 6.)))
                 .child(words(rules::KEEP_USING, 13., REGULAR, p.ink_3))
         }
         Step::Done => column
@@ -543,26 +607,60 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                             .label(line.to_owned())
                     }),
             )
-            .children(not_ready(p, state))
+            .children(missing(p, state, &s.data.unfinished))
+            .children(
+                rules::protection_line(state)
+                    .map(|line| words(&line, ABOUT_A_PART, REGULAR, p.ink_2)),
+            )
             .children(next(p, step, state)),
         Step::Stopped | Step::Unfinished => column
             .children(rules::stopped_line(state).map(|line| words(&line, SAYS, REGULAR, p.ink_2)))
             .children(next(p, step, state)),
         Step::PartFailed(part) => column.children(
-            part.text
-                .as_deref()
-                .map(|text| words(text, 14., REGULAR, p.ink_2)),
+            rules::failure_line(part, state).map(|text| words(text, 14., REGULAR, p.ink_2)),
         ),
+        Step::OperatorPromptDone(part) => column
+            .children(
+                part.text
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|line| words(line, SAYS, REGULAR, p.ink_2)),
+            )
+            .children(
+                rules::protection_line(state)
+                    .map(|line| words(&line, ABOUT_A_PART, REGULAR, p.ink_2)),
+            ),
+        Step::OperatorPromptLimited(part) => {
+            let column = column.children(
+                part.text
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|line| words(line, SAYS, REGULAR, p.ink_2)),
+            );
+            if let Some(command) = rules::operator_prompt::needs_admin_command(part) {
+                column.child(admin_command_box(p, command))
+            } else {
+                column.children(
+                    rules::protection_line(state)
+                        .map(|line| words(&line, ABOUT_A_PART, REGULAR, p.ink_2)),
+                )
+            }
+        }
         Step::Refused(error) => {
             // Setup's own errors can start with a small letter.
-            let sentence = rules::sentence_case(&error.sentence);
+            let sentence = alfonso_core::phrases::capitalized(&error.sentence);
             column.child(words(&sentence, 14., REGULAR, p.ink_2))
         }
         Step::TooOld | Step::CantRun(_) if lacking.is_some() => {
             column.children(lacking.map(|lacking| words(lacking.sentence(), 14., REGULAR, p.ink_2)))
         }
         Step::NoResult => column.child(words(rules::NO_RESULT_NOTE, 14., REGULAR, p.ink_2)),
-        Step::TooOld => column.child(words(rules::TOO_OLD_NOTE, 14., REGULAR, p.ink_2)),
+        Step::TooOld => column.child(words(
+            rules::operator_prompt::too_old_note(super::entry(s)),
+            14.,
+            REGULAR,
+            p.ink_2,
+        )),
         Step::CantRun(failure) => column.child(words(
             match failure {
                 StartFailure::NotFound(_) => NOT_FOUND,
@@ -596,6 +694,40 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
     step_scroll(column)
 }
 
+/// The command an administrator can run in a box of its own: monospaced,
+/// never soft-wrapped (its own line breaks only), scrolling by itself when
+/// taller than about twelve lines and with arrow keys once focused.
+fn admin_command_box(p: &Palette, command: &str) -> El {
+    let viewport = col()
+        .key(ADMIN_COMMAND_KEY)
+        .role("region")
+        .label("Command an administrator can run")
+        .w_full()
+        .min_w(0.)
+        .max_h(ADMIN_COMMAND_MAX_H)
+        .scroll(ScrollSpec::default())
+        .child(
+            row().min_w(0.).px(S12).py(S10).child(
+                text(command.to_owned())
+                    .font(scale::CODE)
+                    .color(p.ink)
+                    .nowrap(),
+            ),
+        );
+    let viewport =
+        crate::ui::scrolled_by_keys(viewport, ADMIN_COMMAND_KEY.to_owned(), ADMIN_COMMAND_LINE);
+    // Border and fill go on a plain wrapper rather than on the scroll
+    // viewport itself, so the frame surrounds the scrolling lines.
+    col()
+        .w_full()
+        .min_w(0.)
+        .radius(scale::RADIUS_CONTROL)
+        .fill(p.sheet_2)
+        .border(1., p.rule)
+        .border_layout()
+        .child(viewport)
+}
+
 /// The step's own column: its inset and the room between its parts.
 pub(super) fn step_column() -> El {
     col().w_full().min_w(0.).px(28.).py(S24).gap(14.)
@@ -614,9 +746,10 @@ pub(super) fn step_scroll(column: El) -> El {
         .child(column)
 }
 
-/// The parts setup finished that can't do all of their work yet.
-fn not_ready(p: &Palette, state: &SetupState) -> Option<El> {
-    let parts = rules::not_ready(state);
+/// The parts setup finished that can't do all of their work yet, and what
+/// else `ck` lists as left undone.
+fn missing(p: &Palette, state: &SetupState, unfinished: &[Unfinished]) -> Option<El> {
+    let parts = rules::missing(state, unfinished);
     (!parts.is_empty()).then(|| {
         col()
             .w_full()

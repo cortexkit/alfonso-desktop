@@ -87,7 +87,6 @@ pub struct Deletions {
 
 impl Deletions {
     pub fn new() -> Result<Self, DeletionError> {
-        crate::tls::install_provider();
         Ok(Self {
             client: Arc::new(AccountDeletionClient::new()?),
         })
@@ -137,7 +136,6 @@ pub(crate) async fn device_call(
     token: &str,
     cancel: bool,
 ) -> Result<Option<DeletionView>, DeviceCallError> {
-    crate::tls::install_provider();
     let client = AccountDeletionClient::new()?;
     Ok(if cancel {
         Some(client.cancel_device(token).await?)

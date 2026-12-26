@@ -11,18 +11,12 @@ fn control(tool: &str, action: &str, result: Value, status: &str) -> Runtime<App
         }]
     }))
     .unwrap();
-    let mut rt = open((980., 640.), m);
+    let held = json!({"outcome": "held", "reason": "consent"});
+    let recorded = json!({"detail": false, "record": held, "completion": result});
+    let mut rt = open_with((980., 640.), m, recorded);
     let (document, digest) = template(&format!("<TextContent text=\"{SENTENCE}\" />\n"));
     views(&mut rt, &digest);
     template_read(&mut rt, document, digest);
-    answer(
-        &mut rt,
-        |read| matches!(read, Read::Records(_, calls) if calls == &[KEY]),
-        Ok(json!({"result":{"calls":{KEY:{"detail":false,
-            "record":{"outcome":"held","reason":"consent"},"completion":result
-        }},"loadingWindowMs":5000}})),
-    );
-    detail(&mut rt, Ok(json!({})));
     reached(&mut rt, |rt| {
         opened(rt).page(&rt.state).is_some() && !opened(rt).page_reading(&rt.state)
     });

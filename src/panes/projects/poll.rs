@@ -6,7 +6,7 @@ use alfonso_core::wire::{
 use crate::{
     shown::Shown,
     source::project_files::{self as files, Asked, Event as FilesEvent, Pairing, Step},
-    source::projects::{self as source, Domains, Event, ListRead, Read},
+    source::projects::{self as source, Domains, Event, ListRead, Owed, Read},
 };
 
 use super::actions::{
@@ -89,6 +89,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | super::browse::poll(s, tx)
         | transfer_settle(s)
         | super::folders::poll(s, tx);
+    super::come_back::poll(s);
     if !visible {
         if s.panes.projects.visible {
             let held = Shown::quiet(&mut s.panes.projects);
@@ -120,16 +121,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 s.panes.projects.handover = None;
             }
         }
-        // New Alfonso's steps list the workspaces and their projects from
-        // the registry while no window shows this place, Analytics' Budgets
-        // names every project from it, a hire form waits on it for the
-        // folders its project's Alfonso can start in, the Artifacts place
-        // reads the projects it lists with no workspace, and the rail's
-        // Filter and sort names the workspaces and projects no Alfonso
-        // works in yet. A card that asks to change one project's settings
-        // names that project.
+        // New Alfonso's steps list the workspaces and their projects from the
+        // registry while no window shows this place, Analytics' Budgets names
+        // every project from it, as Overview and Explore do, a hire form
+        // waits on it for the folders its project's Alfonso can start in, the
+        // Artifacts place reads the projects it lists with no workspace, and
+        // the rail's Filter and sort names the workspaces and projects no
+        // Alfonso works in yet. A card that asks to change one project's
+        // settings names that project.
         if (crate::panes::commands::new_alfonso::wants_registry(s)
             || crate::panes::analytics::budgets::in_sight(s)
+            || crate::panes::analytics::wants_registry(s)
             || crate::dialog::hire::wants_registry(s)
             || crate::panes::artifacts::wants_registry(s)
             || crate::rail::panel::wants_registry(s)
@@ -164,18 +166,30 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let project_folder = rules::folders(row.project)
             .first()
             .map(|folder| folder.path.to_owned());
+        let now = crate::gate::now(s);
         let held = Shown::quiet(&mut s.data.projects);
         let epoch = held.facts_epoch;
-        let domain = project_folder.filter(|_| held.requested_domains.insert(id.clone()));
-        let pack = held.requested_packs.insert(id.clone());
+        // Each is read once a list, and again after a pause when that failed.
+        let mut goes = |first: bool, owed: Owed| {
+            let goes = first || held.again.is_due(&owed, now);
+            if goes {
+                held.again.begin(&owed);
+            }
+            goes
+        };
+        let domain = project_folder.filter(|_| {
+            let first = held.requested_domains.insert(id.clone());
+            goes(first, Owed::Domain(id.clone()))
+        });
+        let first = held.requested_packs.insert(id.clone());
+        let pack = goes(first, Owed::Pack(id.clone()));
         // A project with no pack of its own shows the pack it falls back to,
-        // which only the preview of a clear names. It is read once a list.
-        let default = held
-            .facts
-            .packs
-            .get(&id)
-            .is_some_and(|read| read.state == PackState::Unset)
-            && held.requested_defaults.insert(id.clone());
+        // which only the preview of a clear names.
+        let unset = held.facts.packs.get(&id);
+        let default = unset.is_some_and(|read| read.state == PackState::Unset) && {
+            let first = held.requested_defaults.insert(id.clone());
+            goes(first, Owed::Default(id.clone()))
+        };
         if let Some(folder) = domain {
             source::read(s, Read::Domain(epoch, id.clone(), folder));
         }
@@ -207,25 +221,38 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Starts the registry's read when one is due and none is on its way.
-fn read_list(s: &mut App) {
-    if s.data.projects.list_pending.is_some() {
+/// Starts the registry's read when one is due and none is on its way: the
+/// first one, one a change asked for, and after a failure, over a new
+/// connection or when the person comes back to it the same list once more. Every place that needs the list
+/// calls this while it is in sight, so a read that failed is made again for
+/// all of them by one rule.
+pub(super) fn read_list(s: &mut App) {
+    let held = &s.data.projects;
+    if held.list_pending.is_some() {
         return;
     }
-    let next = if s.data.projects.refresh_due {
+    let again = held.outdated || held.again.is_due(&Owed::List, crate::gate::now(s));
+    let next = if held.refresh_due {
         Some(ListRead::Refresh)
     } else if let Some(form) = s.panes.projects.form.as_ref()
         && form.list(s).is_none()
     {
         Some(ListRead::Form(form.read))
-    } else if s.data.projects.registry.is_none() && !s.data.projects.failed {
+    } else if held.registry.is_none() && !held.failed {
         Some(ListRead::Initial)
+    } else if again {
+        Some(ListRead::Again)
     } else {
         None
     };
     if let Some(next) = next {
+        let now = crate::gate::now(s);
+        Shown::quiet(&mut s.panes.projects).looks.reading();
         let held = Shown::quiet(&mut s.data.projects);
+        held.list_begun = Some(now);
         held.list_pending = Some(next);
+        held.outdated = false;
+        held.again.begin(&Owed::List);
         if next == ListRead::Refresh {
             held.refresh_due = false;
         }
@@ -273,27 +300,28 @@ fn arrivals(s: &mut App, tx: &mut Tx) -> bool {
             Event::Review(event) => super::removal::live::arrived(s, event),
             Event::List(reason, result) => list_arrived(s, reason, result),
             Event::Domain(epoch, id, result) => {
-                if epoch == s.data.projects.facts_epoch
-                    && let Some(reply) = result.filter(|reply| reply.project_id == id)
-                    && let Some(domain) = reply.domain
+                let reply = result.filter(|reply| reply.project_id == id);
+                if fact_answered(s, epoch, Owed::Domain(id.clone()), reply.is_some())
+                    && let Some(domain) = reply.and_then(|reply| reply.domain)
                     && s.data.projects.facts.domains.get(&id) != Some(&domain)
                 {
                     s.data.projects.facts.domains.insert(id, domain);
                 }
             }
             Event::Pack(epoch, id, result) => {
-                if epoch == s.data.projects.facts_epoch
-                    && let Some(reply) = result.filter(|reply| reply.project_id == id)
+                let reply = result.filter(|reply| reply.project_id == id);
+                if fact_answered(s, epoch, Owed::Pack(id.clone()), reply.is_some())
+                    && let Some(reply) = reply
                     && s.data.projects.facts.packs.get(&id) != Some(&reply)
                 {
                     s.data.projects.facts.packs.insert(id, reply);
                 }
             }
             Event::Default(epoch, id, result) => {
-                let default = result
-                    .filter(|reply| reply.project_id == id)
-                    .and_then(|reply| reply.default);
-                if epoch == s.data.projects.facts_epoch
+                let reply = result.filter(|reply| reply.project_id == id);
+                let answered = reply.is_some();
+                let default = reply.and_then(|reply| reply.default);
+                if fact_answered(s, epoch, Owed::Default(id.clone()), answered)
                     && s.data.projects.facts.defaults.get(&id) != Some(&default)
                 {
                     s.data.projects.facts.defaults.insert(id, default);
@@ -367,6 +395,21 @@ fn arrivals(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Whether an answer about one project is to the read asked for with the list
+/// of `epoch`, which is still the one held. `answered` false has it read again
+/// after its pause.
+fn fact_answered(s: &mut App, epoch: u64, owed: Owed, answered: bool) -> bool {
+    if epoch != s.data.projects.facts_epoch {
+        return false;
+    }
+    if answered {
+        Shown::quiet(&mut s.data.projects).again.answered(&owed);
+    } else {
+        source::failed(s, owed);
+    }
+    true
+}
+
 fn list_arrived(s: &mut App, reason: ListRead, list: Option<Listing>) {
     Shown::quiet(&mut s.data.projects).list_pending = None;
     if let ListRead::Form(read) = reason
@@ -378,7 +421,11 @@ fn list_arrived(s: &mut App, reason: ListRead, list: Option<Listing>) {
     {
         s.data.projects.form_list = Some((read, list.clone().filter(complete)));
     }
+    let answered = list.is_some();
     if let Some(list) = list {
+        Shown::quiet(&mut s.data.projects)
+            .again
+            .answered(&Owed::List);
         if s.data.projects.failed {
             s.data.projects.failed = false;
         }
@@ -415,15 +462,21 @@ fn list_arrived(s: &mut App, reason: ListRead, list: Option<Listing>) {
         {
             s.panes.projects.folder_sent = None;
         }
-    } else if !s.data.projects.failed {
-        s.data.projects.failed = true;
+    } else {
+        source::failed(s, Owed::List);
+        if !s.data.projects.failed {
+            s.data.projects.failed = true;
+        }
     }
-    if reason == ListRead::Refresh {
+    if reason == ListRead::Refresh || (reason == ListRead::Again && answered) {
         let held = Shown::quiet(&mut s.data.projects);
         held.facts_epoch += 1;
         held.requested_domains.clear();
         held.requested_packs.clear();
         held.requested_defaults.clear();
+    }
+    if reason == ListRead::Refresh {
+        let held = Shown::quiet(&mut s.data.projects);
         if !held.facts.domains.is_empty()
             || !held.facts.packs.is_empty()
             || !held.facts.defaults.is_empty()
@@ -477,16 +530,20 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
         }
     }
     let succeeded = result.is_ok();
+    let cannot_ask_local = result.as_ref().is_err_and(Failure::cannot_ask);
+    let unanswered = matches!(result, Err(Failure::Unanswered));
     let prompt = s
         .data
-        .operator_prompt_after_refusal(result.as_ref().is_err_and(Failure::cannot_ask))
+        .operator_prompt_after_refusal(cannot_ask_local)
         .cloned();
-    if result.as_ref().is_err_and(Failure::cannot_ask) {
+    if cannot_ask_local {
         s.wake_for_poll();
     }
     let mut advanced = succeeded;
     let mut case_message = None;
+    let mut case_first = None;
     let mut kind_message = None;
+    let mut kind_first = None;
     let mut no_folder_message = None;
     if let Target::Form(number) = &target
         && let Some(form) = s
@@ -531,9 +588,14 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
                     let words =
                         alfonso_core::wire::projects::cannot_ask_words(&first, prompt.as_ref())
                             .into_owned();
+                    let cannot_ask_first = cannot_ask_local.then(|| first.clone());
                     s.panes.projects.feedback.insert(
                         Target::WorkspaceFolder(id.clone()),
-                        Feedback { words, retry: None },
+                        Feedback {
+                            words,
+                            retry: None,
+                            cannot_ask_first,
+                        },
                     );
                 }
                 // The row the form added opens in the window the form was
@@ -552,6 +614,7 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
                 form.project_name.text.trim(),
                 form.workspace_name.text.trim()
             );
+            case_first = Some(first.clone());
             case_message = Some(
                 alfonso_core::wire::projects::cannot_ask_words(&first, prompt.as_ref())
                     .into_owned(),
@@ -577,6 +640,11 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
         {
             // The project was added; only its kind is missing, which its
             // own Kind row changes, so the form offers no second try.
+            kind_first = Some(format!(
+                "Added {}, but its kind wasn’t set: {} Change it on the project’s Kind row.",
+                form.project_name.text.trim(),
+                failure.words()
+            ));
             kind_message = Some(format!(
                 "Added {}, but its kind wasn’t set: {} Change it on the project’s Kind row.",
                 form.project_name.text.trim(),
@@ -646,6 +714,15 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
     {
         let retry = kind_message.is_none()
             && (matches!(failure, Failure::Unanswered) || case_message.is_some());
+        let cannot_ask_first = if cannot_ask_local {
+            Some(
+                kind_first
+                    .or(case_first)
+                    .unwrap_or_else(|| failure.words().to_owned()),
+            )
+        } else {
+            None
+        };
         s.panes.projects.feedback.insert(
             target,
             Feedback {
@@ -655,12 +732,15 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
                     .or(move_words)
                     .unwrap_or_else(|| failure.words_with_prompt(prompt.as_ref()).into_owned()),
                 retry: retry.then_some(pending),
+                cannot_ask_first,
             },
         );
     }
-    if advanced {
-        Shown::quiet(&mut s.data.projects).refresh_due = true;
-    }
+    let held = Shown::quiet(&mut s.data.projects);
+    held.refresh_due |= advanced;
+    // A change whose answer was lost may have been made, and its words send
+    // the person to the list.
+    held.outdated |= unanswered;
 }
 
 // Bringing a project's files between computers: what the reads and writes

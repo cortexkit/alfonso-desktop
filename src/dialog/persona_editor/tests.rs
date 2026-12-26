@@ -382,113 +382,174 @@ fn changes_drawn_for_an_earlier_opening_change_nothing() {
 
 // --- Pictures for crates/design-check ---
 
-/// The window sizes, in points, and the scale of their pictures.
-const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
-const SCALE: f32 = 2.;
+fn watch_row(name: &str, digest: &str, title: &str) -> serde_json::Value {
+    let local = format!("local:persona-{name}");
+    serde_json::json!({
+        "created_at_ms": 0, "updated_at_ms": 0, "description": "A private persona.",
+        "digest": digest, "id": local, "name": local, "latest": true,
+        "lineage": format!("lineage-{name}"), "extends": null, "forked_from": null,
+        "selectable": true, "selector": {"package": local, "version": digest},
+        "slot": format!("{local}@{digest}"), "source": {"digest": digest, "kind": "local"},
+        "title": title, "version": 1, "used_by": {"agents": [], "slots": []},
+    })
+}
 
-/// Draws the Overview's states at each size into
-/// `$PERSONA_PICTURES/<state>-<width>`: the picture as PNG, and as JSON the
-/// words and box, in points, of each line of text, for a script to make
-/// `crates/design-check` frames from. Run by hand, on a computer with a
-/// graphics device.
+/// A frame from `persona.list_watch` arriving while the person types in an
+/// open editor: the watch's list enters the opening, and the text field's
+/// text, cursor and selection, the draft and the read basis stay exactly as
+/// they were. An equal second frame writes nothing to the dialog or list cells.
 #[test]
-#[ignore = "writes pictures for design-check; requires a headless graphics adapter"]
-fn picture_each_overview_state() {
-    use crate::screen_tests::gpu::Pictures;
-    use crate::screen_tests::window_at_scale;
-    use serde_json::json;
+fn a_watch_frame_does_not_disturb_typed_text_cursor_or_basis() {
+    use alfonso_core::wire::persona_authoring::private::read_reply;
+    use alfonso_core::wire::{Link, Op};
 
-    let dir = std::path::PathBuf::from(
-        std::env::var_os("PERSONA_PICTURES").expect("PERSONA_PICTURES names a folder"),
-    );
-    std::fs::create_dir_all(&dir).unwrap();
-    let states = ["fork", "created", "extended"];
-    for (width, height) in SIZES {
-        let mut pictures = Pictures::sized((width * SCALE) as u32, (height * SCALE) as u32);
-        for state in states {
-            let scene = super::scenes::SCENES
-                .iter()
-                .find(|(name, _)| *name == format!("persona-editor-{state}"))
-                .map(|(_, scene)| *scene)
-                .unwrap();
-            let mut rt = window_at_scale((width, height), SCALE);
-            rt.update(|s, _| scene(s));
-            settle(&mut rt, 4);
-            let rgba = pictures.capture(&mut rt);
-            let name = format!("{state}-{width}");
-            rune::render::write_png(
-                &dir.join(format!("{name}.png")),
-                (width * SCALE) as u32,
-                (height * SCALE) as u32,
-                &rgba,
-            )
-            .unwrap();
-            let words: Vec<_> = rt
-                .elements()
-                .into_iter()
-                .filter(|element| !element.exiting)
-                .filter_map(|element| {
-                    let text = element.text.clone()?;
-                    let [x, y, w, h] = element.visible;
-                    (w > 0. && h > 0.)
-                        .then(|| json!({"text": text, "x": x, "y": y, "w": w, "h": h}))
-                })
-                .collect();
-            std::fs::write(
-                dir.join(format!("{name}.json")),
-                serde_json::to_vec_pretty(&json!({
-                    "width": width, "height": height, "scale": SCALE, "words": words,
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        }
-    }
+    let slot = crate::panes::catalog::persona_scenes::reviewer();
+    let list = crate::panes::catalog::persona_scenes::private_list();
+    let read_body = serde_json::to_vec(&serde_json::json!({"result": {
+        "body": {
+            "capabilities": [], "flows": [], "options": [], "prompt": "prompt.md", "skills": [],
+        },
+        "created_at_ms": 0, "digest": slot.digest.as_str(), "edited_from": null, "extends": null,
+        "forked_from": null, "latest": true, "lineage": "<lineage>",
+        "message_tool_snapshot": {}, "name": "local:persona-reviewer",
+        "prompt": crate::dialog::persona_instructions::REVIEWER_PROMPT,
+        "requires": {"packages": {}}, "summary": "Checks changes against project guidelines.",
+        "title": "Reviewer", "updated_at_ms": 0, "version": 1,
+    }}))
+    .unwrap();
+    let read = read_reply(&slot.digest, Ok(&read_body)).unwrap();
 
-    // Long words in every place a name or a title goes, at the narrowest
-    // size, to look at: each must give way inside its row.
-    let (width, height) = SIZES[0];
-    let mut pictures = Pictures::sized((width * SCALE) as u32, (height * SCALE) as u32);
-    let mut rt = window_at_scale((width, height), SCALE);
-    rt.update(|s, _| {
-        crate::panes::catalog::persona_scenes::update(s);
-        let long = "An unusually long persona title that keeps going well past the field";
-        let entry = Entry {
-            start: Start::ForkCatalog {
-                release: alfonso_core::wire::persona_authoring::private::ForkedFrom {
-                    name: alfonso_core::wire::persona_authoring::PackageName::parse(
-                        "@cortexkit/persona-with-a-very-long-package-name-that-goes-on-and-on",
-                    )
-                    .unwrap(),
-                    version: alfonso_core::wire::persona_authoring::ExactVersion::parse(
-                        "12.345.6789",
-                    )
-                    .unwrap(),
-                },
-                title: long.into(),
-            },
-            computer: ComputerId::new(HERE),
-            generation: s.data.persona_list.generation,
-            origin: Origin::Catalog,
-        };
+    let mut rt = scene("persona-editor-instructions", SIZE);
+    let token = token(&rt);
+    rt.update(move |s, _| {
         let window = s.windows.first_id();
-        let opened = super::opened_over(
-            s,
-            window,
-            entry,
-            Some("A computer with a remarkably long name indeed".into()),
-            String::new(),
-        )
-        .typed(Field::Name, &"long-name-".repeat(12));
-        s.open_dialog(window, Dialog::PersonaEditor(Box::new(opened)));
+        pick_tab(s, window, token, Tab::Overview);
+        // Bring this computer's link up and follow it in open editors before
+        // loading what the editor edits, so its opening is on the live count.
+        *s.data.link = Link::Connected {
+            modules: 1,
+            ready: 1,
+        };
+        crate::source::persona_list::poll(s, true);
     });
     settle(&mut rt, 4);
-    let rgba = pictures.capture(&mut rt);
-    rune::render::write_png(
-        &dir.join("long-980.png"),
-        (width * SCALE) as u32,
-        (height * SCALE) as u32,
-        &rgba,
-    )
-    .unwrap();
+    rt.update(move |s, _| {
+        let window = s.windows.first_id();
+        crate::dialog::persona_save::source::land_scene(s, window, token, list, read);
+    });
+    settle(&mut rt, 4);
+
+    // Type into Summary and leave a non-empty selection inside it.
+    let summary_key = key_of(&rt, Field::Summary);
+    focus(&mut rt, summary_key.clone());
+    rt.key(KeyEvent {
+        key: Key::Text(" Extra words".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 2);
+    for _ in 0..2 {
+        key(&mut rt, Key::Left);
+    }
+    for _ in 0..3 {
+        rt.key(KeyEvent {
+            key: Key::Left,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut rt, 2);
+    }
+
+    let read_field = |rt: &Runtime<App>| {
+        let edit = editor(rt).edits.get(Field::Summary).unwrap();
+        let element = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.focused && !element.exiting && element.edit_range.is_some())
+            .expect("the summary field has focus and a caret range");
+        (
+            edit.text.clone(),
+            (edit.anchor, edit.focus),
+            element.edit_range.unwrap(),
+            element.caret,
+        )
+    };
+    let text_before = read_field(&rt);
+    assert_ne!(text_before.2[0], text_before.2[1], "selection is non-empty");
+
+    let read_basis = |rt: &Runtime<App>| {
+        let editor = editor(rt);
+        let owner = &rt.state.data.persona_list.owner;
+        let eligible = editor
+            .opening
+            .may_edit(owner)
+            .expect("edit is backed before the watch frame");
+        (
+            editor.draft().revision(),
+            editor.opening.revision(),
+            eligible.slot().clone(),
+            eligible.version(),
+            eligible.replaces(),
+            editor.opening.loaded().map(|b| b.slot().clone()),
+        )
+    };
+    let basis_before = read_basis(&rt);
+
+    // A changed list pushed by the watch: Reviewer plus a second persona.
+    let digest_b = "b2".repeat(32);
+    let rows = vec![
+        watch_row("reviewer", slot.digest.as_str(), "Reviewer"),
+        watch_row("notes", &digest_b, "Notes"),
+    ];
+    let list_bytes =
+        serde_json::to_vec(&serde_json::json!({"result": {"personas": rows.clone()}})).unwrap();
+    let frame = serde_json::json!({
+        "frame": "snapshot",
+        "digest": "c3d4e5",
+        "body": {"personas": rows},
+    });
+
+    let first_frame = frame.clone();
+    rt.update(move |s, _| {
+        s.data.persona_list.calls = Some(Box::new(move |op, _| {
+            assert_eq!(op, Op::CorePersonaList);
+            Ok(list_bytes.clone())
+        }));
+        crate::source::persona_list::poll(s, true);
+        crate::source::persona_list::watch::play_frame_for_test(s, &first_frame);
+    });
+    settle(&mut rt, 6);
+
+    assert_eq!(editor(&rt).token(), token, "editor still open");
+    assert_eq!(read_field(&rt), text_before, "typed text and cursor kept");
+    assert_eq!(read_basis(&rt), basis_before, "draft and read basis kept");
+    assert_eq!(
+        editor(&rt).opening.list().map(|l| l.rows().len()),
+        Some(2),
+        "watch's list entered the editor's opening"
+    );
+
+    let dialog_version = crate::shown::Shown::version(&rt.state.windows.get(FIRST).dialog);
+    let list_version = crate::shown::Shown::version(&rt.state.data.persona_list);
+    let equal_frame = frame.clone();
+    rt.update(move |s, _| {
+        crate::source::persona_list::watch::play_frame_for_test(s, &equal_frame);
+    });
+    settle(&mut rt, 4);
+    assert_eq!(
+        read_field(&rt),
+        text_before,
+        "typed text and cursor still kept"
+    );
+    assert_eq!(
+        crate::shown::Shown::version(&rt.state.windows.get(FIRST).dialog),
+        dialog_version,
+        "equal frame wrote no dialog cell"
+    );
+    assert_eq!(
+        crate::shown::Shown::version(&rt.state.data.persona_list),
+        list_version,
+        "equal frame wrote no list cell"
+    );
 }

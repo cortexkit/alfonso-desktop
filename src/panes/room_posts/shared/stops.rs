@@ -1,16 +1,16 @@
 //! The controls Tab stops at in Rooms, a Room pane and Members before it
-//! goes on to the next pane: Repair and its question, and the Edit, Delete
-//! or Dismiss under a post or an invitation that didn't go through, in the
-//! order each pane draws them. The status bar names Tab for these controls
-//! only while there are any.
+//! goes on to the next pane: New room, Repair and its question, and the Edit,
+//! Delete or Dismiss under a post or an invitation that didn't go through, in
+//! the order each pane draws them. `crate::panes::stops` moves the keyboard
+//! through them.
 
 use alfonso_core::panes::room::{self as room_rules, posting, shared as rules};
 use alfonso_core::wire::rooms::{PendingSend, Room, shared::WriteState};
-use rune::Tx;
 
 use super::{RepairStatus, damaged};
 use crate::panes::room_posts::{viewport, waiting};
-use crate::state::{App, InWindow};
+use crate::panes::stops::Stop;
+use crate::state::InWindow;
 use crate::views::Component;
 
 /// The control that puts a refused write away, in the notice drawn under
@@ -49,55 +49,23 @@ pub(in crate::panes::room_posts) fn discard_key(id: &str) -> String {
     format!("room-discard-{id}")
 }
 
-/// One control Tab stops at.
-struct Stop {
-    key: String,
-    /// The scrolling list of posts and the row in it that holds the
-    /// control. The list builds only the rows near sight, so it must come to
-    /// the row before the control can take the keyboard.
-    row: Option<(String, String)>,
+/// New room at the end of the Rooms list's header, while it is drawn. The
+/// status bar names it by its own key.
+fn new_room(s: &InWindow, pane: u64) -> Option<Stop> {
+    let key = crate::panes::room_list::new_room_stop(s, pane)?;
+    Some(Stop::new(key).with_own_key())
 }
 
-impl Stop {
-    fn new(key: String) -> Self {
-        Self { key, row: None }
-    }
-}
-
-/// Whether Tab stops at a control of the pane `pane`, shown as `component`.
-pub(crate) fn any(s: &InWindow, component: Component, pane: u64) -> bool {
-    !of(s, component, pane).is_empty()
-}
-
-/// Tab in `pane`, backwards when `back`: moves through its controls. False
-/// past either end and when there are none, so Tab goes on to the next pane.
-pub(crate) fn tab_key(s: &App, component: Component, pane: u64, back: bool, tx: &mut Tx) -> bool {
-    let mut stops = of(&InWindow::new(s, tx.window_key()), component, pane);
-    let at = stops
-        .iter()
-        .position(|stop| tx.focused() == Some(stop.key.as_str()));
-    let next = match at {
-        Some(at) if back => at.checked_sub(1),
-        Some(at) => Some(at + 1),
-        None => (!back).then_some(0),
-    };
-    let Some(next) = next.filter(|next| *next < stops.len()) else {
-        return false;
-    };
-    let Stop { key, row } = stops.swap_remove(next);
-    match row {
-        Some((list, row)) => tx.scroll_into_view_in(list, row),
-        None => tx.scroll_into_view(key.clone()),
-    }
-    crate::ui::focus_when_shown(tx, key);
-    true
-}
-
-fn of(s: &InWindow, component: Component, pane: u64) -> Vec<Stop> {
+/// The controls of pane `pane`, shown as `component`, one of the three.
+pub(in crate::panes) fn of(s: &InWindow, component: Component, pane: u64) -> Vec<Stop> {
     match component {
-        Component::RoomList => crate::panes::room_list::dismissals(s, pane)
+        Component::RoomList => new_room(s, pane)
             .into_iter()
-            .map(|id| Stop::new(remove_key("list-create", pane, &id)))
+            .chain(
+                crate::panes::room_list::dismissals(s, pane)
+                    .into_iter()
+                    .map(|id| Stop::new(remove_key("list-create", pane, &id))),
+            )
             .collect(),
         Component::Room => in_room(s, pane),
         Component::RoomMembers => crate::panes::room_members::dismissals(s, pane)
@@ -144,11 +112,11 @@ fn in_room(s: &InWindow, pane: u64) -> Vec<Stop> {
                     .find(|pending| pending.id == id)
                     .map_or_else(Vec::new, unsent),
             };
-            let row = (viewport(pane, &room.id), posting::sending_key(&id));
-            stops.extend(keys.into_iter().map(|key| Stop {
-                key,
-                row: Some(row.clone()),
-            }));
+            let (list, row) = (viewport(pane, &room.id), posting::sending_key(&id));
+            stops.extend(
+                keys.into_iter()
+                    .map(|key| Stop::in_list(key, list.clone(), row.clone())),
+            );
         }
     }
     stops.extend(

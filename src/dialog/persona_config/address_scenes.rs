@@ -172,7 +172,7 @@ fn closed_open(s: &mut App) {
 
 fn open(s: &mut App) {
     let list = listing("list.granted").abilities;
-    opened(s).abilities.open(&list, MAIL_ADDRESS);
+    super::ability_scenes::open_row(s, &list, MAIL_ADDRESS);
 }
 
 /// The choices take a kind of text newer than this app.

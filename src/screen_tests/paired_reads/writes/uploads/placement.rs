@@ -58,19 +58,15 @@ fn staged(name: &str, mime: &str) -> Staged {
 struct Chat {
     workshop: Arc<Recorder>,
     key: Key,
-    chat: Transcripts,
     pending: Outbox,
 }
 
 impl Chat {
     fn new() -> Self {
         let key: Key = ("broca".into(), "s".into());
-        let mut chat = Transcripts::default();
-        chat.apply_test(&key, Update::Readable(Readable::Ready));
         Self {
             workshop: Recorder::new(),
             key,
-            chat,
             pending: Outbox::default(),
         }
     }
@@ -81,12 +77,12 @@ impl Chat {
 
     /// Sends `text` with `files` once, and returns its id.
     async fn send(&mut self, text: &str, files: Vec<Staged>) -> String {
-        let sent = outbox::new_sent("agent", &self.key, text.into(), files, 0, false, &self.chat)
+        let sent = outbox::new_sent("agent", &self.key, text.into(), files, 0, false, READY)
             .to_computer(Some(WORKSHOP), Some(1))
             .with_runner(Some("broca"));
         let id = sent.id.clone();
         self.pending.sent.push(sent.clone());
-        let delivery = outbox::deliver(self.link(), sent).await;
+        let delivery = outbox::deliver(self.link(), sent, kept).await;
         self.pending.apply_delivery(&id, delivery);
         id
     }
@@ -97,7 +93,7 @@ impl Chat {
             .pending
             .resume_placement(id, (Some(WORKSHOP), Some(2)), &self.key, Some("broca"), NOW)
             .expect("Send again was offered");
-        let delivery = outbox::deliver(self.link(), self.pending.get(&id).unwrap()).await;
+        let delivery = outbox::deliver(self.link(), self.pending.get(&id).unwrap(), kept).await;
         let went_as = delivery.id.clone();
         self.pending.apply_delivery(&id, delivery);
         self.pending.get(&went_as).unwrap()
@@ -239,6 +235,79 @@ async fn after_the_runner_turned_the_message_away_send_again_places_then_sends_a
     assert_eq!(chat.writes("upload.chunk").len(), 1);
     assert_eq!(chat.writes("upload.finish").len(), 1);
     assert!(reads(&chat.workshop, "upload.status").is_empty());
+}
+
+/// The message leaves a second time under a new id, and the app closes before the
+/// answer comes. The drafts file holds that id by then, so the next start knows
+/// the message by the name it went under, and Send again can't bring it twice.
+#[test]
+fn a_message_that_goes_again_is_kept_under_its_new_id_before_it_leaves() {
+    let agent = focus_agent();
+    let workshop = computer(&[&agent]);
+    let upload = json!({"upload_id": "up-shot"});
+    workshop
+        .reply(
+            "upload.begin",
+            checked_begin("up-shot", "prompt", json!({"media_only": true})),
+        )
+        .reply_when("upload.chunk", upload.clone(), bytes(&json!({"result":{"committed":19}})))
+        .reply_when(
+            "upload.finish",
+            upload.clone(),
+            bytes(&json!({"result":{"attachment_id":"att-shot","expires_at":UNTIL,"size":19}})),
+        )
+        .refuse_when(
+            SEND,
+            json!({"parts": [{
+                "type": "file", "mime": "image/png", "filename": "shot.png", "attachment_id": "att-shot",
+            }]}),
+            include_bytes!(
+                "../../../../../fixtures/phone-uploads-prompt-v3/09-send-media_too_large.json"
+            ),
+        )
+        .reply_when("upload.place", upload, placed("/path/to/project/shot.png"))
+        .reply(SEND, TAKEN);
+    let folder = std::env::temp_dir().join(format!("goes-again-{}", outbox::new_id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut w = linked(&workshop);
+    let config = folder.clone();
+    w.rt.update(move |s, _| *s.drafts = crate::drafts::DraftsFile::open(Some(&config)));
+    draft(&mut w);
+    w.rt.update(|s, _| {
+        let files = s.composer_mut(&agent).unwrap().files_mut();
+        files.staged.push(staged("shot.png", "image/png"));
+    });
+    w.until("the photo in the composer", |rt| {
+        rect_of(rt, "staged-0").is_some()
+    });
+    workshop.hold_replies("upload.place");
+    press(&mut w, "send");
+    let kept = || {
+        let file = crate::drafts::DraftsFile::open(Some(&folder));
+        let sent = file.sent().get(&agent).cloned().unwrap_or_default();
+        assert_eq!(sent.len(), 1, "the file holds the message once");
+        serde_json::to_value(&sent[0]).unwrap()["id"].clone()
+    };
+    w.until("the photo refused and placed in the project", |_| {
+        writes(&workshop, "upload.place").len() == 1
+    });
+    let first = writes(&workshop, SEND)[0]["clientMessageId"].clone();
+    assert_eq!(kept(), first);
+    workshop.hold_replies(SEND);
+    workshop.release_replies("upload.place");
+    w.until("the message on its way again", |_| {
+        writes(&workshop, SEND).len() == 2
+    });
+    let again = writes(&workshop, SEND)[1]["clientMessageId"].clone();
+    assert_ne!(again, first);
+    assert_eq!(kept(), again, "closed now, the app knows only the first id");
+
+    workshop.release_replies(SEND);
+    w.until("the answer to the second", |rt| {
+        let taken = |sent: &outbox::Sent| sent.state == SendState::Taken && sent.id == again;
+        rt.state.data.outbox.for_agent(&agent).any(taken)
+    });
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[tokio::test]
@@ -724,9 +793,12 @@ fn a_press_that_no_longer_matches_its_message_or_chat_sends_nothing() {
         ("a chat that can't be read", |s, _, id| {
             let sent = s.data.outbox.get(id).unwrap();
             let key = (sent.harness, sent.session);
-            s.data
-                .transcripts
-                .apply_test(&key, Update::Readable(Readable::Unsupported));
+            let refusal = alfonso_chat::list::follow::Failure::Refused {
+                code: transcript::NotReadable::CODE.into(),
+                message: "the chat's owner has not allowed apps to read it".into(),
+                detail: None,
+            };
+            s.data.refuse_chat_list(&key, refusal);
         }),
         (
             "an upload with no promise to check the folder",

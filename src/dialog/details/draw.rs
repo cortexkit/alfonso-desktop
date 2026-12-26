@@ -1,5 +1,4 @@
 use alfonso_core::model::Agent;
-use alfonso_core::panes::details_dialog::elsewhere::{Change, Control};
 use alfonso_core::panes::details_dialog::shown_source::ShownSource;
 use alfonso_core::panes::details_dialog::{
     self as rules, Browser, ChoiceRow, Cleanup, Memory, Page, Reading, RetireResult, Retirement,
@@ -10,22 +9,21 @@ use rune::{
 };
 
 use super::{
-    MADE_OF, NAME, Opened, PERSONA, RENAME, RETIRE, SAVE, SEARCH, archive, avatar as picker, back,
-    change_persona, folders, harness, hold, open_made_of, open_name, open_persona, open_retire,
-    opened_mut, rename,
+    NAME, Opened, SAVE, SEARCH, archive, avatar as picker, back, change_persona, hold, opened_mut,
+    rename,
 };
-use crate::dialog::{
-    BODY_TAB, Foot, FootAction, Frame, Ground, Head, Hint, Weight, foot_action, words,
-};
+use crate::dialog::{BODY_TAB, Foot, FootAction, Weight, foot_action, words};
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow, Which};
 use crate::ui::scale::{
     CONTROL_LARGE, GROUP_BELOW, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16,
 };
-use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, avatar};
+use crate::ui::{MEDIUM, REGULAR, SEMIBOLD};
 
-pub(super) fn subtitle(s: &App, agent: &Agent) -> String {
-    let seat = if super::workspace_head(s, &agent.id) {
+/// Where the Alfonso sits: at the head of its workspace, hired into a
+/// project, or neither.
+pub(super) fn seat(s: &App, agent: &Agent) -> rules::Seat {
+    if super::workspace_head(s, &agent.id) {
         rules::Seat::Cto
     } else if super::supervisor(s, &agent.id).is_some() {
         rules::Seat::Hire {
@@ -33,114 +31,6 @@ pub(super) fn subtitle(s: &App, agent: &Agent) -> String {
         }
     } else {
         rules::Seat::Alfonso
-    };
-    rules::seat_subtitle(
-        &seat,
-        agent.workspace.as_ref().map(|space| space.name.as_str()),
-        rules::home_computer(agent, s.data.display_this_name()),
-        Some(agent.harness.as_str()),
-    )
-}
-
-pub(super) fn frame(s: &InWindow, opened: &Opened) -> Frame {
-    let agent = if opened.retirement_sent() {
-        &opened.original
-    } else {
-        s.agent(opened.agent()).unwrap_or(&opened.original)
-    };
-    if let Some(form) = &opened.archive {
-        return archive::frame(s, opened, form, agent);
-    }
-    if let Page::Browse(picker) = &opened.page {
-        return super::browse::frame(s, opened, picker, agent);
-    }
-    let (width, title, body, foot) = match &opened.page {
-        Page::Rows
-        | Page::Rename(_)
-        | Page::Avatar(_)
-        | Page::Harness(_)
-        | Page::Computer(_)
-        | Page::Purpose(_) => {
-            let mut hints: Vec<Hint> = Vec::new();
-            let mut escape = None;
-            if let Page::Rename(rename) = &opened.page {
-                if rename.enabled(&opened.edit.text) {
-                    hints.push((&["Return"], rules::CONFIRM_HINT));
-                }
-                escape = Some(rules::CANCEL);
-            } else if matches!(opened.page, Page::Purpose(_)) {
-                hints.push((&["Return"], alfonso_core::panes::hire::SAVE));
-                escape = Some(rules::CANCEL);
-            } else if matches!(opened.page, Page::Avatar(_)) {
-                hints.push((&["←", "→"], rules::TYPE));
-                hints.push((&["R"], rules::RANDOMIZE));
-                hints.push((&["Return"], "Use"));
-                escape = Some(rules::CANCEL);
-            } else if matches!(opened.page, Page::Harness(_)) {
-                hints.push((&["←", "→"], rules::harness::HARNESS_HINT));
-                hints.push((&["↑", "↓"], rules::harness::MODEL_HINT));
-                escape = Some(rules::CANCEL);
-            } else if matches!(opened.page, Page::Computer(_)) {
-                hints.push((&["←", "→"], rules::computer::HINT));
-                escape = Some(rules::CANCEL);
-            } else {
-                hints.push((&["↑", "↓"], rules::MOVE_HINT));
-                hints.push((&["Return"], rules::REST_HINT));
-            }
-            let mut foot = Foot::new(hints);
-            if let Some(escape) = escape {
-                foot.escape_action(escape);
-            }
-            (
-                rules::WIDTH,
-                agent.name.clone(),
-                rows(s, opened, agent),
-                foot,
-            )
-        }
-        Page::Persona(browser) => {
-            let hints: [Hint; 2] = [
-                (&["↑", "↓"], rules::PERSONA),
-                (&["Return"], rules::BROWSE_HINT),
-            ];
-            let mut foot = Foot::new(hints);
-            foot.escape_action(rules::BACK_HINT);
-            (
-                rules::BROWSER_WIDTH,
-                rules::browser_title(&agent.name),
-                personas(s, opened, browser, &agent.name),
-                foot,
-            )
-        }
-        Page::Retire(retire) => {
-            let (body, foot) = retirement(s, s.id(), opened, retire, &agent.name);
-            (rules::WIDTH, rules::question(&agent.name), body, foot)
-        }
-        Page::Browse(_) => unreachable!("the folder picker draws its own frame above"),
-    };
-    let mut head = Head::new(s, title.clone());
-    head.close_last = true;
-    head.close_on_return = true;
-    head.subtitle = Some(if opened.retirement_sent() {
-        opened.subtitle.clone()
-    } else {
-        subtitle(s, agent)
-    });
-    head.tile = Some(avatar(s, agent, 32.).a11y_hidden());
-    Frame {
-        width,
-        label: title,
-        ground: Ground::Flat(s.palette.sheet),
-        // The folder picker closed with Add folder… unable to take the
-        // keyboard: it waits on the dialog itself, never on another
-        // control that could change the project, until the list read again
-        // lets Add folder… take it.
-        focus_surface: matches!(opened.page, Page::Retire(_)) || opened.refocus_add,
-        // The browser has separate viewports for the choices and their text.
-        scroll: !matches!(opened.page, Page::Persona(_)),
-        head,
-        body,
-        foot,
     }
 }
 
@@ -155,10 +45,6 @@ pub(super) fn wrap(value: impl Into<String>, size: f32, ink: Color) -> El {
     words(value, size, REGULAR, ink).min_w(0.).wrap_anywhere()
 }
 
-fn row_line(s: &App) -> El {
-    el().h(1.).mx(20.).fill(s.palette.rule)
-}
-
 pub(super) fn caption(s: &App, label: &str) -> El {
     line(label, 12., s.palette.ink_3).w(88.)
 }
@@ -171,13 +57,22 @@ pub(super) fn button(
     enabled: bool,
     action: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> FootAction {
-    foot_action(
+    let drawn = foot_action(
         s,
         key,
         label,
         if enabled { weight } else { Weight::Preparing },
-    )
-    .bind(|el| {
+    );
+    // A button turned off has no border. It keeps the border's room, so
+    // that nothing beside it moves.
+    let bordered = matches!(weight, Weight::Plain | Weight::PlainDanger);
+    let drawn = if enabled || !bordered {
+        drawn
+    } else {
+        let width = drawn.width + 2.;
+        FootAction::fixed(drawn.into_control().w(width), width)
+    };
+    drawn.bind(|el| {
         el.focusable(enabled)
             .disabled(!enabled)
             .tab_index(BODY_TAB)
@@ -192,313 +87,18 @@ pub(super) fn button(
     })
 }
 
-pub(super) fn base_row(
-    s: &App,
-    key: &'static str,
-    label: &str,
-    value: El,
-    action: Option<El>,
-) -> El {
+/// A row while something in it is changed: its picture, `lead`, then its
+/// fields.
+fn open_row(key: &'static str, lead: El, body: El) -> El {
     row()
         .key(key)
         .w_full()
         .min_w(0.)
-        .center_y()
-        .gap(S16)
-        .px(20.)
-        .py(S12)
-        .child(caption(s, label))
-        .child(value.grow(1.).min_w(0.).shrink())
-        .children(action)
-}
-
-fn rows(s: &InWindow, opened: &Opened, agent: &Agent) -> El {
-    let p = &s.palette;
-    let choosing = matches!(
-        opened.page,
-        Page::Avatar(_) | Page::Harness(_) | Page::Computer(_)
-    );
-    let tab = if choosing { BODY_TAB + 1 } else { BODY_TAB };
-    let name = match &opened.page {
-        Page::Rename(change) => name_editor(s, opened, change),
-        _ => base_row(
-            s,
-            "details-name-row",
-            rules::NAME,
-            line(&agent.name, 13., p.ink),
-            Some({
-                let control = button(s, RENAME, rules::RENAME, Weight::Plain, true, open_name)
-                    .control
-                    .tab_index(tab);
-                if choosing {
-                    control
-                } else {
-                    control.autofocus()
-                }
-            }),
-        ),
-    };
-    let avatar_row = match &opened.page {
-        Page::Avatar(choice) => picker::editor(s, opened, choice),
-        _ => base_row(
-            s,
-            "details-avatar-row",
-            rules::AVATAR,
-            picker::portrait(s, opened, agent),
-            Some(
-                button(
-                    s,
-                    picker::CHANGE,
-                    rules::CHANGE_AVATAR,
-                    Weight::Plain,
-                    picker::can_change(s, opened),
-                    picker::open,
-                )
-                .control,
-            ),
-        ),
-    };
-    let persona = s
-        .data
-        .details
-        .by_agent
-        .get(opened.agent())
-        .and_then(|details| details.persona.as_ref());
-    let persona = col()
-        .min_w(0.)
-        .child(match rules::persona_title(persona) {
-            Some(name) => line(name, 13., p.ink),
-            None => wrap(rules::PERSONA_NOT_REPORTED, 12., p.ink_3),
-        })
-        .children(rules::persona_subtitle(persona).map(|source| line(source, 12., p.ink_3)))
-        .children(
-            opened
-                .after_refresh
-                .then(|| wrap(rules::NEXT_REFRESH, 12., p.ink_3)),
-        );
-    let memory = match rules::memory(
-        opened.original.project_id.is_some(),
-        (!opened.original.project.is_empty()).then_some(opened.original.project.as_str()),
-        &opened.pack,
-        chat_pack(s, opened.agent()),
-    ) {
-        Memory::Notice(notice) => wrap(notice, 12., p.ink_3),
-        Memory::Pack { words, project } => col()
-            .min_w(0.)
-            .child(line(words.title, 13., p.ink))
-            // Magic Context's words for the pack it picks are a sentence or
-            // two, so the line wraps.
-            .children(words.detail.map(|detail| wrap(detail, 12., p.ink_3)))
-            .children(words.note.map(|note| line(note, 12., p.ink_3)))
-            .children(
-                opened
-                    .original
-                    .project_id
-                    .as_deref()
-                    .and_then(|id| crate::panes::projects::held_domain_words(s, id))
-                    .map(|domain| line(format!("Domain: {domain}"), 12., p.ink_3)),
-            )
-            .children(project.map(|project| line(project, 12., p.ink_3))),
-    };
-    col()
-        .w_full()
-        .min_w(0.)
-        .children(
-            s.data
-                .chat_start(opened.agent())
-                .and_then(alfonso_core::panes::chat_start::text)
-                .map(|words| {
-                    wrap(words, super::elsewhere::NOTICE_SIZE, p.ink_2)
-                        .key("details-chat-start")
-                        .mx(20.)
-                        .my(S6)
-                }),
-        )
-        .children(super::elsewhere::note(s, opened, &agent.name))
-        .child(
-            col()
-                .py(S6)
-                .child(name)
-                .child(row_line(s))
-                .child(avatar_row)
-                .child(row_line(s))
-                .child(purpose_row(s, opened, tab))
-                .children(
-                    super::questions::row_of(s, opened, tab)
-                        .map(|questions| [row_line(s), questions])
-                        .into_iter()
-                        .flatten(),
-                )
-                .children(
-                    reports_row(s, opened, tab)
-                        .map(|reports| [row_line(s), reports])
-                        .into_iter()
-                        .flatten(),
-                )
-                .children(
-                    super::place::section(s, opened, tab)
-                        .map(|place| [row_line(s), place])
-                        .into_iter()
-                        .flatten(),
-                )
-                .child(row_line(s))
-                .child(
-                    base_row(
-                        s,
-                        "details-persona-row",
-                        rules::PERSONA,
-                        persona,
-                        super::elsewhere::action(
-                            s,
-                            opened,
-                            Change::Persona,
-                            "details-persona-there",
-                            |enabled| {
-                                let drawn = super::drawn(s, s.id(), "");
-                                button(
-                                    s,
-                                    PERSONA,
-                                    rules::CHANGE_PERSONA,
-                                    Weight::Plain,
-                                    enabled && opened.persona_write.is_none(),
-                                    move |s, tx| open_persona(s, drawn.as_ref(), tx),
-                                )
-                                .control
-                                .tab_index(tab)
-                            },
-                        ),
-                    )
-                    .min_h(58.),
-                )
-                .child(row_line(s))
-                .child(made_of_row(s, opened, tab))
-                .children(
-                    harness::shows(s, opened, agent)
-                        .then(|| [row_line(s), harness::section(s, opened, agent, tab)])
-                        .into_iter()
-                        .flatten(),
-                )
-                .child(row_line(s))
-                .child(super::computer::section(s, opened, agent, tab))
-                .child(row_line(s))
-                .child(match super::elsewhere::folders(s, opened) {
-                    Some((words, control)) => base_row(
-                        s,
-                        "details-folders-row",
-                        rules::folders::LABEL,
-                        wrap(words, super::elsewhere::NOTICE_SIZE, p.ink_3),
-                        super::elsewhere::in_place(s, "details-folders-there", control),
-                    ),
-                    None if folders::shown_there(s, opened) => {
-                        folders::section_there(s, opened, tab)
-                    }
-                    None => folders::section(s, opened, tab),
-                })
-                .children(
-                    super::own_bot::row_of(s, opened, &agent.name, tab)
-                        .map(|github| [row_line(s), github])
-                        .into_iter()
-                        .flatten(),
-                )
-                .child(row_line(s))
-                .child(base_row(
-                    s,
-                    "details-memory-row",
-                    rules::MEMORY,
-                    memory,
-                    None,
-                )),
-        )
-        .child(archive::row(
-            s,
-            &agent.name,
-            &archive::row_offer(s, opened.agent()),
-            archive::row_control(s, opened),
-            tab,
-        ))
-        .child(
-            row()
-                .key("details-retire-row")
-                .w_full()
-                .min_w(0.)
-                .px(20.)
-                .py(S12)
-                .gap(S16)
-                .center_y()
-                .fill(p.sheet_2)
-                .border_sides([1., 0., 0., 0.], p.rule)
-                .border_layout()
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .shrink()
-                        .child(line(rules::retire_title(&agent.name), 13., p.ink))
-                        .child(wrap(rules::RETIRE_SUMMARY, 12., p.ink_3)),
-                )
-                .children(match super::retire::row_control(s, opened) {
-                    Control::Button { enabled } => Some(
-                        button(
-                            s,
-                            RETIRE,
-                            rules::RETIRE,
-                            Weight::PlainDanger,
-                            enabled,
-                            open_retire,
-                        )
-                        .control
-                        .tab_index(tab),
-                    ),
-                    Control::There(words) => {
-                        Some(super::elsewhere::there(s, "details-retire-there", words))
-                    }
-                    Control::Nothing => None,
-                }),
-        )
-}
-
-/// What the Alfonso is made of, counted from Prefrontal's configuration
-/// read, with Change…, which opens the page that lists it and changes it.
-fn made_of_row(s: &InWindow, opened: &Opened, tab: i32) -> El {
-    use alfonso_core::panes::persona_config as made;
-    let p = &s.palette;
-    let held = s.data.configurations.of(opened.agent());
-    let value = match held.and_then(|held| held.read.as_ref()) {
-        Some(read) => line(
-            made::made_of(read, opened.original.project_id.is_some()),
-            13.,
-            p.ink,
-        ),
-        None => match held.and_then(|held| held.failed.clone()) {
-            Some(reason) => wrap(reason, 12., p.ink_3),
-            None => line(made::READING, 12., p.ink_3),
-        },
-    };
-    base_row(
-        s,
-        "details-made-of-row",
-        made::MADE_OF,
-        value,
-        super::elsewhere::action(
-            s,
-            opened,
-            Change::MadeOf,
-            "details-made-of-there",
-            |enabled| {
-                button(
-                    s,
-                    MADE_OF,
-                    made::CHANGE,
-                    Weight::Plain,
-                    enabled,
-                    open_made_of,
-                )
-                .control
-                .tab_index(tab)
-            },
-        ),
-    )
-    .min_h(58.)
+        .px(S16)
+        .py(13.)
+        .gap(14.)
+        .child(lead)
+        .child(body.grow(1.).shrink().min_w(0.))
 }
 
 /// The Memory row's words for the Alfonso whose details are `opened`, and
@@ -539,103 +139,12 @@ fn chat_pack<'a>(s: &'a App, agent: &str) -> rules::ChatPack<'a> {
     }
 }
 
-/// What the Alfonso is in charge of, with Change…; the field in its place
-/// while it changes.
-fn purpose_row(s: &InWindow, opened: &Opened, tab: i32) -> El {
-    use alfonso_core::panes::hire as hire_rules;
-    let p = &s.palette;
-    if let Page::Purpose(change) = &opened.page {
-        return purpose_editor(s, opened, change);
-    }
-    let details = s.data.details.by_agent.get(opened.agent());
-    // Before Prefrontal's details answer, the purpose isn't known: a dash,
-    // never "none".
-    let value = match details {
-        None => line("—", 13., p.ink_3),
-        Some(details) => match details.purpose.as_deref() {
-            Some(purpose) => wrap(purpose, 13., p.ink),
-            None => line(hire_rules::NO_PURPOSE, 13., p.ink_3),
-        },
-    };
-    base_row(
-        s,
-        "details-purpose-row",
-        hire_rules::PURPOSE,
-        value,
-        super::elsewhere::action(
-            s,
-            opened,
-            Change::Purpose,
-            "details-purpose-there",
-            |enabled| {
-                let drawn = super::drawn(s, s.id(), "");
-                button(
-                    s,
-                    super::PURPOSE_CHANGE,
-                    hire_rules::CHANGE,
-                    Weight::Plain,
-                    enabled && details.is_some(),
-                    move |s, tx| super::open_purpose(s, drawn.as_ref(), tx),
-                )
-                .control
-                .tab_index(tab)
-            },
-        ),
-    )
-    .min_h(58.)
-}
-
-/// The project head a hire reports to, with Open, which shows the head's
-/// page. Only an Alfonso hired into a project under its head has one; a
-/// head's place among the workspace heads is the Place row's.
-fn reports_row(s: &InWindow, opened: &Opened, tab: i32) -> Option<El> {
-    use alfonso_core::panes::hire as hire_rules;
-    let p = &s.palette;
-    let head = super::supervisor(s, opened.agent())?;
-    let held = s.agent(head);
-    let name = held.map(|agent| agent.name.clone()).or_else(|| {
-        s.data
-            .fleet
-            .agents
-            .get(head)
-            .map(|identity| identity.display_name.clone())
-    })?;
-    let project = held
-        .map(|agent| agent.project.as_str())
-        .filter(|project| !project.is_empty());
-    let value = row()
-        .min_w(0.)
-        .gap(S10)
-        .center_y()
-        .children(held.map(|agent| avatar(s, agent, 22.).a11y_hidden()))
-        .child(
-            col()
-                .min_w(0.)
-                .shrink()
-                .child(line(name, 13., p.ink))
-                .children(project.map(|project| line(hire_rules::head_of(project), 12., p.ink_3))),
-        );
-    Some(base_row(
-        s,
-        "details-reports-row",
-        hire_rules::REPORTS_TO,
-        value,
-        held.map(|_| {
-            button(
-                s,
-                super::REPORTS_OPEN,
-                hire_rules::OPEN,
-                Weight::Plain,
-                true,
-                super::open_supervisor,
-            )
-            .control
-            .tab_index(tab)
-        }),
-    ))
-}
-
-fn purpose_editor(s: &InWindow, opened: &Opened, change: &rules::Purpose) -> El {
+pub(super) fn purpose_editor(
+    s: &InWindow,
+    opened: &Opened,
+    change: &rules::Purpose,
+    lead: El,
+) -> El {
     use alfonso_core::panes::hire as hire_rules;
     let window = s.id();
     let p = &s.palette;
@@ -678,58 +187,46 @@ fn purpose_editor(s: &InWindow, opened: &Opened, change: &rules::Purpose) -> El 
         .request(opened.agent(), &opened.edit.text, hire)
         .is_ok();
     let note = change.note(opened.agent(), &opened.edit.text, hire);
-    row()
-        .key("details-purpose-row")
-        .w_full()
-        .min_w(0.)
-        .px(20.)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, hire_rules::PURPOSE).pt(5.))
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
+    open_row(
+        "details-purpose-row",
+        lead,
+        col().gap(S6).child(field).child(
+            row()
                 .min_w(0.)
-                .gap(S6)
-                .child(field)
+                .gap(S8)
+                .center_y()
+                .children(note.map(|(note, refused)| {
+                    wrap(note, 12., if refused { p.danger } else { p.ink_3 })
+                        .key("details-purpose-notice")
+                        .grow(1.)
+                }))
+                .child(el().grow(1.))
                 .child(
-                    row()
-                        .min_w(0.)
-                        .gap(S8)
-                        .center_y()
-                        .children(note.map(|(note, refused)| {
-                            wrap(note, 12., if refused { p.danger } else { p.ink_3 })
-                                .key("details-purpose-notice")
-                                .grow(1.)
-                        }))
-                        .child(el().grow(1.))
-                        .child(
-                            button(
-                                s,
-                                "details-cancel-purpose",
-                                rules::CANCEL,
-                                Weight::Plain,
-                                true,
-                                |s, tx| {
-                                    back(s, tx);
-                                },
-                            )
-                            .control,
-                        )
-                        .child(
-                            button(
-                                s,
-                                super::PURPOSE_SAVE,
-                                change.button(&opened.edit.text),
-                                Weight::Primary,
-                                ready,
-                                move |s, tx| super::save_purpose(s, drawn.as_ref(), tx),
-                            )
-                            .control,
-                        ),
+                    button(
+                        s,
+                        "details-cancel-purpose",
+                        rules::CANCEL,
+                        Weight::Plain,
+                        true,
+                        |s, tx| {
+                            back(s, tx);
+                        },
+                    )
+                    .control,
+                )
+                .child(
+                    button(
+                        s,
+                        super::PURPOSE_SAVE,
+                        change.button(&opened.edit.text),
+                        Weight::Primary,
+                        ready,
+                        move |s, tx| super::save_purpose(s, drawn.as_ref(), tx),
+                    )
+                    .control,
                 ),
-        )
+        ),
+    )
 }
 
 fn field(s: &InWindow, opened: &Opened, key: &'static str, label: &str, placeholder: &str) -> El {
@@ -742,7 +239,7 @@ fn field(s: &InWindow, opened: &Opened, key: &'static str, label: &str, placehol
     .key(key)
     .label(label)
     .single_line()
-    .placeholder(placeholder, p.ink_4)
+    .placeholder(placeholder, p.ink_3)
     .color(p.ink)
     .caret(p.ink, p.text_selection)
     .min_w(0.)
@@ -761,7 +258,9 @@ fn field(s: &InWindow, opened: &Opened, key: &'static str, label: &str, placehol
     })
 }
 
-fn name_editor(s: &InWindow, opened: &Opened, change: &rules::Rename) -> El {
+/// The name's field in its row's place, with the avatar's own Change…, since
+/// the two share the row.
+pub(super) fn name_editor(s: &InWindow, opened: &Opened, change: &rules::Rename, lead: El) -> El {
     let window = s.id();
     let p = &s.palette;
     let field = field(s, opened, NAME, rules::NAME, "")
@@ -782,61 +281,90 @@ fn name_editor(s: &InWindow, opened: &Opened, change: &rules::Rename) -> El {
             }
         });
     let (note, error) = change.note_with_prompt(&opened.edit.text, s.data.operator_prompt());
-    row()
-        .key("details-name-row")
-        .w_full()
-        .min_w(0.)
-        .px(20.)
-        .py(S12)
-        .gap(S16)
-        .child(caption(s, rules::NAME).pt(5.))
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .gap(S6)
-                .child(
-                    row()
-                        .min_w(0.)
-                        .shrink()
-                        .gap(S8)
-                        .center_y()
-                        .child(field)
-                        .child(
-                            button(
-                                s,
-                                "details-cancel-name",
-                                rules::CANCEL,
-                                Weight::Plain,
-                                true,
-                                |s, tx| {
-                                    back(s, tx);
-                                },
-                            )
-                            .control,
-                        )
-                        .child(
-                            button(
-                                s,
-                                SAVE,
-                                change.button(&opened.edit.text),
-                                Weight::Primary,
-                                change.enabled(&opened.edit.text),
-                                rename,
-                            )
-                            .control,
-                        ),
-                )
-                .child(
-                    crate::ui::refusal_text(
-                        &note,
-                        !s.windows.get(window).gate.looks_only(),
-                        |words| wrap(words, 12., if error { p.danger } else { p.ink_3 }),
-                    )
-                    .key("details-name-notice"),
-                ),
+    let offer_line = if change.cannot_ask() {
+        let first = alfonso_core::wire::projects::presence_words(
+            alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
         )
+        .unwrap_or("");
+        crate::ui::setup_offer::cannot_ask(s, first, &note)
+    } else {
+        crate::ui::setup_offer::OfferedLine::unchanged(note.as_ref())
+    };
+    let avatar = button(
+        s,
+        picker::CHANGE,
+        rules::window::CHANGE_AVATAR,
+        Weight::Plain,
+        picker::can_change(s, opened) && !change.sending(),
+        picker::open,
+    )
+    .control;
+    open_row(
+        "details-name-row",
+        lead,
+        col()
+            .gap(S6)
+            .child(
+                row()
+                    .min_w(0.)
+                    .shrink()
+                    .gap(S8)
+                    .center_y()
+                    .child(field)
+                    .child(
+                        button(
+                            s,
+                            "details-cancel-name",
+                            rules::CANCEL,
+                            Weight::Plain,
+                            true,
+                            |s, tx| {
+                                back(s, tx);
+                            },
+                        )
+                        .control,
+                    )
+                    .child(
+                        button(
+                            s,
+                            SAVE,
+                            change.button(&opened.edit.text),
+                            Weight::Primary,
+                            change.enabled(&opened.edit.text),
+                            rename,
+                        )
+                        .control,
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S12)
+                    .center_y()
+                    .child(
+                        crate::ui::setup_offer::element(
+                            s,
+                            "details-rename-setup-operator-prompt",
+                            &offer_line,
+                            |words| {
+                                crate::ui::refusal_text(
+                                    words,
+                                    !s.windows.get(window).gate.looks_only(),
+                                    |words| {
+                                        wrap(words, 12., if error { p.danger } else { p.ink_3 })
+                                    },
+                                )
+                                .key("details-name-notice")
+                            },
+                        )
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink(),
+                    )
+                    .child(avatar),
+            ),
+    )
 }
 
 pub(super) fn apply_key(apply: Apply) -> &'static str {
@@ -884,7 +412,7 @@ fn step_persona(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn personas(s: &InWindow, opened: &Opened, browser: &Browser, name: &str) -> El {
+pub(super) fn personas(s: &InWindow, opened: &Opened, browser: &Browser, name: &str) -> El {
     let p = &s.palette;
     let source = s.data.shown_source(opened.agent());
     let computer = rules::persona_computer(opened.edit_for.as_ref().unwrap_or(&source));
@@ -1067,7 +595,7 @@ fn section(s: &App, title: &str, count: Option<usize>) -> El {
                 .shrink()
                 .wrap_anywhere(),
         )
-        .children(count.map(|n| line(n.to_string(), 11., s.palette.ink_4)))
+        .children(count.map(|n| line(n.to_string(), 11., s.palette.ink_3)))
 }
 
 fn persona_detail(
@@ -1167,7 +695,7 @@ fn persona_detail(
     }))
 }
 
-fn retirement(
+pub(super) fn retirement(
     s: &App,
     which: impl Which,
     opened: &Opened,

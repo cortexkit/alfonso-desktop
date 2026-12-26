@@ -188,7 +188,7 @@ fn money_field(
             inherits
                 .flatten()
                 .map_or_else(|| words::NO_LIMIT.to_owned(), money::typed),
-            p.ink_4,
+            p.ink_3,
         )
         .on_edit(move |s: &mut App| {
             let inputs = &mut s.windows.get_mut(window).panes.budgets.inputs;
@@ -442,7 +442,7 @@ pub(super) fn foot(s: &App, window: WindowId, pane: u64, lay: Layout) -> Option<
             })
             .child(styled(unsaved, TITLE, p.ink).min_w(0.).wrap())
             .child(styled(summary, TEXT, p.ink_3).min_w(0.).wrap())
-            .children(why.map(|why| styled(why, TEXT, p.warn).min_w(0.).wrap()))
+            .children(why.map(|why| styled(why, TEXT, p.page_warning).min_w(0.).wrap()))
     };
     let buttons = row()
         .gap(S8)

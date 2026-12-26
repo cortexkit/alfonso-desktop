@@ -157,7 +157,7 @@ fn connecting(rt: &mut Runtime<App>, seen: &CallsSeen) {
 fn drawn(rt: &Runtime<App>, label: &str) -> Option<bool> {
     rt.elements()
         .into_iter()
-        .find(|e| e.role == "button" && e.label.as_deref() == Some(label) && !e.exiting)
+        .find(|e| e.role == "button" && offers(e, label))
         .map(|e| !e.disabled)
 }
 
@@ -171,7 +171,7 @@ fn whole_way(go: impl Fn(&mut Runtime<App>, &str, Key)) {
     assert_eq!(drawn(&rt, "Pair this app"), None, "two ways to pair");
     assert!(!shows(
         &rt,
-        "This app isn't paired with Test workshop, so its Fonsos don't show here."
+        "This app isn't paired with Test workshop, so it can't show its chats and approvals."
     ));
     go(&mut rt, &format!("Pair with {NAME}"), letter("p"));
     assert_eq!(seen.ops(), [Op::CallosumPairOpen]);

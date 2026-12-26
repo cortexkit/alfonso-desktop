@@ -55,7 +55,7 @@ fn automation_reviews_name_the_allowed_methods_without_inventing_any_for_site_lo
             ("Applies on", "Unknown computer ‹10000000›")
         );
         assert_eq!(
-            row.resource.value,
+            row.resource.as_ref().unwrap().value,
             outer["grant"]["card"]["rows"][0]["subject"]["destination_line"]
                 .as_str()
                 .unwrap()
@@ -108,7 +108,7 @@ fn the_five_record_example_keeps_the_credential_method_and_separate_computers() 
                 assert_eq!(methods, ["GET"]);
                 assert_eq!(row.subject_kind, SubjectKind::Credential);
                 assert_eq!(
-                    row.resource.value,
+                    row.resource.as_ref().unwrap().value,
                     "Sent only to api.appstoreconnect.apple.com/v1"
                 );
                 assert_eq!(
@@ -164,12 +164,16 @@ fn secret_headings_distinguish_worker_coverage_on_every_route() {
         assert!(
             shown
                 .resource
+                .as_ref()
+                .unwrap()
                 .value
                 .contains(facts["subject"]["name"].as_str().unwrap())
         );
         assert!(
             shown
                 .resource
+                .as_ref()
+                .unwrap()
                 .value
                 .contains(facts["subject"]["destination_line"].as_str().unwrap())
         );
@@ -216,7 +220,7 @@ fn keep_existing_lists_all_37_permissions_in_recorded_order() {
         assert_eq!(row.subject_kind, SubjectKind::Bot);
         assert_eq!(row.holder_note, None);
         assert_eq!(
-            fact(&row.resource),
+            fact(row.resource.as_ref().unwrap()),
             (
                 "Repository",
                 recorded["resource"]["label"].as_str().unwrap()
@@ -249,7 +253,10 @@ fn mixed_card_shows_actions_after_groups_and_keeps_actions_only_row() {
         (&view.rows[1], "example-org/repo-01", None),
     ] {
         assert_eq!(row.heading, "agent-example · github_app:20418");
-        assert_eq!(fact(&row.resource), ("Repository", repository));
+        assert_eq!(
+            fact(row.resource.as_ref().unwrap()),
+            ("Repository", repository)
+        );
         assert_eq!(row.action_groups.as_ref().map(fact), groups);
         assert_eq!(
             row.actions.iter().map(fact).collect::<Vec<_>>(),
@@ -284,7 +291,10 @@ fn single_repository_puts_duration_on_the_row_without_empty_action_headings() {
         panic!("expected one repository")
     };
     assert_eq!(row.heading, "agent-example · github_app:20418");
-    assert_eq!(fact(&row.resource), ("Repository", "example-org/repo-00"));
+    assert_eq!(
+        fact(row.resource.as_ref().unwrap()),
+        ("Repository", "example-org/repo-00")
+    );
     assert_eq!(
         row.action_groups.as_ref().map(fact),
         Some(("Action groups", "Read · Change · Send"))
@@ -320,7 +330,10 @@ fn actions_only_v1_shows_the_whole_subject_without_an_action_groups_line() {
     assert_eq!(row.heading, "agent-example · connection:notes");
     assert_eq!(row.subject_kind, SubjectKind::Connection);
     assert_eq!(row.subject_icon(), SubjectIcon::Plug);
-    assert_eq!(fact(&row.resource), ("Scope", "Whole subject"));
+    assert_eq!(
+        fact(row.resource.as_ref().unwrap()),
+        ("Scope", "Whole subject")
+    );
     assert!(row.action_groups.is_none());
     assert_eq!(
         row.actions.iter().map(fact).collect::<Vec<_>>(),
@@ -792,7 +805,10 @@ fn typed_resources_and_subjects_choose_labels_and_decorative_icons() {
         let row = &view.rows[0];
         assert_eq!(row.subject_icon(), icon);
         assert_eq!(row.heading, "agent-example · Subject <Name>");
-        assert_eq!(fact(&row.resource), (label, "<Scope & name>"));
+        assert_eq!(
+            fact(row.resource.as_ref().unwrap()),
+            (label, "<Scope & name>")
+        );
         assert_eq!(
             view.details().row(0).unwrap().resource_label,
             "<Scope & name>"

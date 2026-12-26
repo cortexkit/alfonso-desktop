@@ -1,4 +1,4 @@
-//! Allowing a vault card: a secret-use, flow-install or bot-binding approval.
+//! Allowing a vault card: a secret-use or flow-install approval, or vault access.
 //!
 //! Two modules take part, in a fixed order. The vault (Claustrum) makes the
 //! grant from an envelope that names each statement the person allowed; then
@@ -14,9 +14,13 @@
 //! again, with the same bytes from that step. The vault can return the stored
 //! result for an exact resend, and Cingulate takes a repeated answer as already given. A new
 //! envelope is built only when nothing was granted.
+//!
+//! What was sent and not yet finished is also kept in a file
+//! ([`crate::approvals_under_way`]), so that a start of the app finds it again
+//! ([`VaultAnswer::continued`]).
 
 use serde_json::Value;
-use subc_client_rs::{CallError, SubcConsumer};
+use subc_client_rs::{CallError, CallOptions, SubcConsumer};
 
 use super::Op;
 use super::consent::{Answered, Card};
@@ -24,6 +28,7 @@ use super::vault_approval::{self, Authority, Duration};
 use super::vault_cards::{
     ApprovalOutcome, ApprovalReply, ApprovalRequest, ConfirmationRefusal, VaultCard,
 };
+use crate::approvals_under_way::{self, Entry, Stage, UnderWay};
 use crate::vault_access_view;
 
 /// Where an allowed card has got to.
@@ -70,19 +75,21 @@ impl Stopped {
                  it. Nothing is sent again by itself."
                     .into()
             }
-            Self::Unanswered(why) => {
-                format!(
-                    "The vault holds the approval, but the request isn\u{2019}t answered yet. {why}"
-                )
-            }
+            Self::Unanswered(why) => format!(
+                "The vault holds the approval, but the request isn\u{2019}t answered yet. {why}"
+            )
+            .trim_end()
+            .into(),
             Self::Stale => STALE.into(),
         }
     }
 
-    /// While the vault may hold a grant, declining the card would answer it
-    /// against a grant that exists, so the card offers no decline then.
+    /// While the vault holds a grant or may hold one, declining the card
+    /// would say "no access" while the access exists, and allowing it anew
+    /// would ask the person for what they already gave. The card then offers
+    /// only the button that goes on from here.
     pub fn hides_decline(&self) -> bool {
-        matches!(self, Self::Unconfirmed)
+        matches!(self, Self::Unconfirmed | Self::Unanswered(_))
     }
 }
 
@@ -98,14 +105,19 @@ pub struct VaultAnswer {
     vault_body: Vec<u8>,
     answer: Vec<u8>,
     step: Step,
+    /// The vault may have had this request before, so nothing short of its
+    /// own reply to it proves that it granted nothing.
+    again: bool,
+    /// What the file keeps of this press, with the entries it stands among.
+    entry: Entry,
+    under_way: UnderWay,
 }
 
 impl VaultAnswer {
     /// Builds both requests for allowing `card` with its option `choice`.
     /// `included` names the requests of a secret-use card the person left
     /// switched on, and `duration` the one they picked; a flow ignores both
-    /// (it is all its secrets, until its next version), and a binding has
-    /// neither. `now_ms` is when the envelope is issued, and `authority` is
+    /// (it is all its secrets, until its next version). `now_ms` is when the envelope is issued, and `authority` is
     /// what the vault said about approvals from this computer: unless it asks
     /// the person here to confirm, nothing is built.
     pub fn new(
@@ -184,21 +196,6 @@ impl VaultAnswer {
                 let request = super::vault_cards::secret_batch_request(&envelopes, &card.id)?;
                 (request, true)
             }
-            VaultCard::ManifestBinding {
-                statement_b64url,
-                statement,
-            } => {
-                let envelope = vault_approval::binding_envelope(
-                    &statement.proposal_id,
-                    statement_b64url,
-                    now_ms,
-                    authority,
-                )?;
-                // The vault takes no card reference here: the envelope names
-                // the proposal itself, and the vault refuses any other member.
-                let request = super::vault_cards::manifest_approve_request(&envelope)?;
-                (request, false)
-            }
             VaultCard::Access(access) => {
                 if choice != "allow" || card.state != "pending" || now_ms >= access.expires_at_ms {
                     return Err(vault_access_view::EXPIRED.into());
@@ -222,6 +219,21 @@ impl VaultAnswer {
         };
         let (_, _, answer) = super::request(Op::ConsentAnswer, &params);
         let (_, _, vault_body) = super::request(vault_request.op, &vault_request.params);
+        let entry = Entry {
+            answer: approvals_under_way::Answer::Vault {
+                choice: choice.to_owned(),
+                duration: duration.map(|duration| duration.as_str().to_owned()),
+            },
+            computer: None,
+            card: card.id.clone(),
+            round: Some(card.round),
+            digest: digest(card, vault),
+            stage: Stage::Asked,
+            operation: approvals_under_way::Operation::of(vault_request.op)
+                .expect("a vault card's own operation"),
+            request: String::from_utf8(vault_body.clone()).expect("a request is JSON"),
+            until: approvals_under_way::until(deadline(card, vault).unwrap_or(now_ms)),
+        };
         Ok(Self {
             card: card.id.clone(),
             round: card.round,
@@ -231,7 +243,68 @@ impl VaultAnswer {
             vault_body,
             answer,
             step: Step::Vault,
+            again: false,
+            entry,
+            under_way: UnderWay::default(),
         })
+    }
+
+    /// The press `kept` before the app started, taken up where it stopped. It
+    /// is built from `card` as it is served now, exactly as the press built
+    /// it, and none when that doesn't give the kept request byte for byte:
+    /// the card changed, or the entry was never this app's.
+    pub fn continued(card: &Card, kept: &Entry) -> Option<Self> {
+        let Some(Ok(vault)) = &card.vault else {
+            return None;
+        };
+        let approvals_under_way::Answer::Vault { choice, duration } = &kept.answer else {
+            return None;
+        };
+        if kept.computer.is_some()
+            || kept.card != card.id
+            || kept.round != Some(card.round)
+            || kept.digest != digest(card, vault)
+        {
+            return None;
+        }
+        let duration = match duration {
+            Some(duration) => Some(Duration::parse(duration)?),
+            None => None,
+        };
+        let envelopes = kept.envelopes()?;
+        let included: Vec<String> = envelopes
+            .iter()
+            .filter_map(|envelope| envelope["items"].as_array())
+            .flatten()
+            .filter_map(|item| Some(item["request_id"].as_str()?.to_owned()))
+            .collect();
+        let first = envelopes.first()?;
+        let authority = Authority::Confirm(first["device_fingerprint"].as_str()?.to_owned());
+        let issued_at_ms = first["issued_at_ms"].as_i64()?;
+        let mut answer =
+            Self::new(card, choice, &included, duration, issued_at_ms, &authority).ok()?;
+        if answer.entry.request != kept.request || answer.entry.operation != kept.operation {
+            return None;
+        }
+        answer.again = true;
+        answer.step = match kept.stage {
+            Stage::Asked => Step::Vault,
+            Stage::Granted => Step::Answer,
+        };
+        answer.entry = kept.clone();
+        Some(answer)
+    }
+
+    /// Keeps this press in `under_way` from here on.
+    pub fn kept_in(mut self, under_way: &UnderWay) -> Self {
+        self.under_way = under_way.clone();
+        self
+    }
+
+    /// The task that sent this ended without a word: its request may have
+    /// arrived.
+    pub fn may_have_gone(&mut self) {
+        self.again = true;
     }
 
     pub fn card(&self) -> &str {
@@ -270,15 +343,9 @@ impl VaultAnswer {
     /// Runs the grant over a connection, from the vault request or card
     /// answer it last reached, without rebuilding either request.
     pub async fn send_to(&mut self, consumer: &SubcConsumer) -> Result<Answered, Stopped> {
-        let waits_for_confirmation = self.waits_for_confirmation();
         self.send_wire(|op, body| async move {
             let (target, identity, _) = super::request(op, &Value::Null);
-            let options = if waits_for_confirmation && op != Op::ConsentAnswer {
-                super::full_read_options()
-            } else {
-                super::call_options()
-            };
-            super::call(consumer, target, identity, body, options).await
+            super::call(consumer, target, identity, body, options(op)).await
         })
         .await
     }
@@ -306,8 +373,23 @@ impl VaultAnswer {
         AF: std::future::Future<Output = Result<Vec<u8>, CallError>>,
     {
         if self.step == Step::Vault {
+            // On disk before it leaves, so that a start of the app knows of it.
+            self.under_way.asked(self.entry.clone());
+            self.under_way.written().await;
             let reply = vault(self.vault.op, self.vault.params.clone()).await;
-            self.step = self.granted(reply)?;
+            match self.granted(reply) {
+                Ok(step) => self.step = step,
+                Err(stopped) => {
+                    if stopped == Stopped::Unconfirmed {
+                        self.again = true;
+                    } else {
+                        self.under_way.over(&self.entry.key());
+                    }
+                    return Err(stopped);
+                }
+            }
+            self.under_way.granted(&self.entry.key());
+            self.under_way.written().await;
         }
         if self.step == Step::Answer {
             let reply = answer(self.answer.clone()).await;
@@ -322,6 +404,7 @@ impl VaultAnswer {
                 }
             };
             self.step = Step::Done;
+            self.under_way.over(&self.entry.key());
             return Ok(outcome);
         }
         Err(Stopped::NothingAllowed(
@@ -371,6 +454,16 @@ impl VaultAnswer {
         let body = match reply {
             Ok(body) => body,
             Err(error) if super::maybe_sent(&error) => return Err(Stopped::Unconfirmed),
+            // Busy, or a retry that never left: neither says anything of the
+            // time before.
+            Err(CallError::Module(refusal))
+                if self.again && super::transient_refusal(refusal.detail.as_ref()) =>
+            {
+                return Err(Stopped::Unconfirmed);
+            }
+            Err(CallError::Module(refusal)) if self.again && refusal.code == TOO_LATE => {
+                return Err(Stopped::NothingAllowed(ALLOW_AGAIN.into()));
+            }
             Err(CallError::Module(refusal)) => {
                 if self.vault.op == Op::VaultSecretApproveBatch {
                     if super::transient_refusal(refusal.detail.as_ref()) {
@@ -393,6 +486,7 @@ impl VaultAnswer {
                 return Err(self.confirmed_refusal(error));
             }
             // Proven never to have left: nothing can have been granted.
+            Err(_) if self.again => return Err(Stopped::Unconfirmed),
             Err(_) => {
                 if let Some(stopped) = self.access_refusal("") {
                     return Err(stopped);
@@ -401,8 +495,9 @@ impl VaultAnswer {
             }
         };
         match self.vault.reply(&body) {
-            Ok(ApprovalReply::Manifest { .. } | ApprovalReply::Access | ApprovalReply::Batch) => {
-                Ok(Step::Answer)
+            Ok(ApprovalReply::Access | ApprovalReply::Batch) => Ok(Step::Answer),
+            Ok(ApprovalReply::Secrets(results)) if self.again && too_late(&results) => {
+                Err(Stopped::NothingAllowed(ALLOW_AGAIN.into()))
             }
             Ok(ApprovalReply::Secrets(results)) => {
                 let granted = results
@@ -420,6 +515,12 @@ impl VaultAnswer {
                 } else {
                     Ok(Step::Answer)
                 }
+            }
+            Err(_) if self.again && super::vault_cards::says_transient(&body) => {
+                Err(Stopped::Unconfirmed)
+            }
+            Err(error) if self.again && error.code.as_deref() == Some(TOO_LATE) => {
+                Err(Stopped::NothingAllowed(ALLOW_AGAIN.into()))
             }
             Err(error) if self.vault.op == Op::VaultSecretApproveBatch => {
                 Err(self.batch_refusal(error))
@@ -464,6 +565,64 @@ impl VaultAnswer {
             .access_kind()
             .map(|kind| Stopped::AccessRefused(vault_access_view::refusal(code, kind)))
     }
+}
+
+/// The facts of a vault card that tell it from a changed one: its round, its
+/// answers and the statements its request is made of.
+fn digest(card: &Card, vault: &VaultCard) -> String {
+    let secrets = |items: &[super::vault_cards::Statement]| -> Vec<Value> {
+        items
+            .iter()
+            .map(|item| serde_json::json!([item.request_id, item.statement_b64url]))
+            .collect()
+    };
+    let (kind, statements) = match vault {
+        VaultCard::SecretUse { items } => ("secret_use", secrets(items)),
+        VaultCard::FlowSecrets { items, .. } => ("flow", secrets(items)),
+        VaultCard::Access(access) => (
+            "access",
+            vec![serde_json::json!([
+                access.request_id,
+                access.statement_b64url
+            ])],
+        ),
+        VaultCard::FleetSecretUse(fleet) => ("fleet", secrets(std::slice::from_ref(&fleet.item))),
+    };
+    let options: Vec<_> = card
+        .options
+        .iter()
+        .map(|option| (&option.id, &option.effect))
+        .collect();
+    approvals_under_way::digest(&serde_json::json!([
+        card.id, card.round, kind, options, statements
+    ]))
+}
+
+/// When the card ends, or else the last of what it asks for.
+fn deadline(card: &Card, vault: &VaultCard) -> Option<i64> {
+    let last = |items: &[super::vault_cards::Statement]| {
+        let ends = items.iter().map(|item| item.decoded.request_expires_at_ms);
+        ends.max()
+    };
+    card.expires_at.or_else(|| match vault {
+        VaultCard::SecretUse { items } | VaultCard::FlowSecrets { items, .. } => last(items),
+        VaultCard::Access(access) => Some(access.expires_at_ms),
+        VaultCard::FleetSecretUse(fleet) => last(std::slice::from_ref(&fleet.item)),
+    })
+}
+
+/// How the vault refuses a request it is given more than two minutes after
+/// `issued_at_ms`. It looks for its earlier reply to the same bytes first, and
+/// keeps that for a day after the request's end. So on a request sent again
+/// this proves that nothing was granted the first time.
+pub(crate) const TOO_LATE: &str = "approval_invalid";
+
+/// Whether the vault refused every request of a resend as [`TOO_LATE`].
+pub(crate) fn too_late(results: &[super::vault_cards::ApprovalResult]) -> bool {
+    !results.is_empty()
+        && results.iter().all(|result| {
+            matches!(&result.outcome, ApprovalOutcome::Refused { code } if code == TOO_LATE)
+        })
 }
 
 /// The vault request that allows a fleet card filed on this computer: one
@@ -526,6 +685,17 @@ pub fn envelopes_built() -> usize {
     ENVELOPES.with(std::cell::Cell::get)
 }
 
+/// How long the step `op` of an allowed card waits. The vault answers only
+/// once the person has confirmed on this computer; recording the card's answer
+/// after it asks nobody.
+fn options(op: Op) -> CallOptions {
+    if op == Op::ConsentAnswer {
+        super::call_options()
+    } else {
+        super::confirmation_options()
+    }
+}
+
 pub fn vault_refusal(op: Op, refusal: &subc_protocol::ErrorBody) -> String {
     super::log_write_refusal(op.module(), op.name(), refusal);
     if super::transient_refusal(refusal.detail.as_ref()) {
@@ -553,6 +723,9 @@ pub const BATCH_REFUSED: &str = "Nothing was approved. The vault refused it.";
 /// The vault's request was proven never to have left this computer.
 pub const NEVER_REACHED: &str =
     "The approval never reached the vault, so nothing was allowed. You can allow again.";
+/// The first request turned out to have granted nothing, and the same one can
+/// no longer be granted. A new Allow makes a new one.
+pub const ALLOW_AGAIN: &str = "Nothing was allowed. Allow it again.";
 /// The vault refused every request the person allowed.
 pub const NONE_ALLOWED: &str = "The vault didn\u{2019}t allow any of them, so the request \
      wasn\u{2019}t answered. You can decline it.";
@@ -562,7 +735,6 @@ fn nothing_allowed(code: &str) -> String {
     let why = match code {
         "superseded" => "A newer request has replaced this one.",
         "expired" => "This request has expired.",
-        "already_bound" => "The bot is already approved for this Fonso on this repository.",
         // How the vault answers once approving here was switched off.
         "not_found" => crate::vault_view::APPROVING_OFF,
         other => {
@@ -602,6 +774,8 @@ pub fn answer_refusal(error: &CallError) -> String {
 
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod continued_tests;
 
 #[cfg(test)]
 mod tests {
@@ -620,20 +794,11 @@ mod tests {
             "flow-install-allow" => {
                 &fixture_bytes!("desktop-dev-cards-v1/flow-install-allow.json")[..]
             }
-            "manifest-binding-list" => {
-                &fixture_bytes!("desktop-dev-cards-v1/manifest-binding-list.json")[..]
-            }
-            "manifest-binding-allow" => {
-                &fixture_bytes!("desktop-dev-cards-v1/manifest-binding-allow.json")[..]
-            }
             "secret-use-decline" => {
                 &fixture_bytes!("desktop-dev-cards-v1/secret-use-decline.json")[..]
             }
             "flow-install-decline" => {
                 &fixture_bytes!("desktop-dev-cards-v1/flow-install-decline.json")[..]
-            }
-            "manifest-binding-decline" => {
-                &fixture_bytes!("desktop-dev-cards-v1/manifest-binding-decline.json")[..]
             }
             _ => unreachable!("{name}"),
         };
@@ -665,6 +830,21 @@ mod tests {
         Ok(serde_json::to_vec(&value).unwrap())
     }
 
+    /// The vault may hold its answer for 290 seconds while it asks the
+    /// person. Giving up sooner says "couldn't confirm" beside a question
+    /// that is still open.
+    #[test]
+    fn every_vault_step_waits_for_the_person_and_the_cards_answer_does_not() {
+        for op in [
+            Op::VaultSecretApprove,
+            Op::VaultSecretApproveBatch,
+            Op::VaultAccessApprove,
+        ] {
+            assert_eq!(options(op).timeout.as_secs(), 300, "{op:?}");
+        }
+        assert_eq!(options(Op::ConsentAnswer).timeout.as_secs(), 20);
+    }
+
     /// Allowing each kind sends the vault the envelope Cingulate's earlier
     /// samples recorded, but for its fingerprint ([`naming`]), and Cingulate
     /// only the choice: the card, the option and the card's feature. Cingulate's development route once took the
@@ -686,13 +866,6 @@ mod tests {
                 "install",
                 None,
                 "secret-use-approval",
-            ),
-            (
-                "manifest-binding-list",
-                "manifest-binding-allow",
-                "allow",
-                None,
-                "manifest-binding-approval",
             ),
         ] {
             let card = listed(list);
@@ -771,13 +944,6 @@ mod tests {
                 2,
             ),
             (
-                listed("manifest-binding-list"),
-                vec![],
-                None,
-                Op::VaultManifestApprove,
-                1,
-            ),
-            (
                 card(&access).unwrap(),
                 vec![],
                 None,
@@ -819,7 +985,6 @@ mod tests {
         for (list, decline) in [
             ("secret-use-list", "secret-use-decline"),
             ("flow-install-list", "flow-install-decline"),
-            ("manifest-binding-list", "manifest-binding-decline"),
         ] {
             let card = listed(list);
             let recorded = sample(decline)["params"].clone();

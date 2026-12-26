@@ -8,7 +8,7 @@ use crate::{
     dialog::Dialog,
     holder::pane_key,
     magic_context::notes::{
-        dialog::{BODY, DELETE, DISMISS, shown as note_dialog},
+        dialog::{BODY, DELETE, DISMISS, SHOW, shown as note_dialog},
         head_key, preview,
     },
     source::magic_context as source,
@@ -467,6 +467,55 @@ fn notes_dismiss_runs_once_for_the_open_id_and_refreshes() {
     );
 }
 
+/// The answer to a Dismiss was lost. Its note sends the same request once
+/// more; another note's Dismiss waits, says so, and leads there.
+#[test]
+fn a_lost_dismiss_goes_out_again_from_its_note_and_the_others_lead_to_it() {
+    use alfonso_core::magic_context::dispatch::{EARLIER_CHANGE_WAITS, TRY_AGAIN};
+
+    let (mut rt, calls, pane) = window(notes(2), None, false);
+    let out = calls.clone();
+    rt.update(move |s, _| {
+        let mut lost = true;
+        source::record_window(
+            s,
+            Box::new(move |op, params| {
+                out.borrow_mut().push((op, params.clone()));
+                match op {
+                    Op::McNotesPage => Some(serde_json::to_vec(&notes(2)).unwrap()),
+                    Op::OccipitalCommandsRun if std::mem::take(&mut lost) => {
+                        let lost = json!({"code": "command_outcome_unknown", "message": "lost"});
+                        Some(serde_json::to_vec(&lost).unwrap())
+                    }
+                    _ => source::recorded_call(op, &params),
+                }
+            }),
+        );
+        source::notes_home(s, crate::state::FIRST);
+    });
+    open(&mut rt, pane);
+    tab_to(&mut rt, DISMISS);
+    tap(&mut rt, Key::Enter);
+    until(&mut rt, |rt| text(rt, TRY_AGAIN));
+    tap(&mut rt, Key::Down);
+    until(&mut rt, |rt| {
+        in_dialog(rt) == Some(1) && text(rt, EARLIER_CHANGE_WAITS)
+    });
+    assert!(!ready(&rt, DISMISS) && !text(&rt, TRY_AGAIN));
+    tab_to(&mut rt, SHOW);
+    tap(&mut rt, Key::Enter);
+    until(&mut rt, |rt| {
+        in_dialog(rt) == Some(2) && text(rt, TRY_AGAIN)
+    });
+    assert_eq!(runs(&calls).len(), 1, "nothing goes out by itself");
+    tab_to(&mut rt, DISMISS);
+    tap(&mut rt, Key::Enter);
+    until(&mut rt, |rt| !text(rt, TRY_AGAIN));
+    let runs = runs(&calls);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0], runs[1], "the very same request");
+}
+
 /// A title that wraps to a second line grows the dialog's head by that line,
 /// so the title keeps the head's usual room above it instead of touching the
 /// dialog's top edge.
@@ -586,6 +635,9 @@ fn notes_unknown_project_is_empty_but_other_refusals_are_failures() {
 fn notes_refused_refresh_keeps_the_last_good_rows_and_hides_module_words() {
     let refusal = json!({"error":{"code":"store_unavailable","message":"SQLITE_BUSY"}});
     let (mut rt, calls, pane) = window(notes(2), Some(refusal), false);
+    until(&mut rt, |rt| text(rt, "Note 1"));
+    let place = |rt: &Runtime<App>| rect_of(rt, &format!("notes-{pane}-row-1"));
+    let before = place(&rt).expect("the note's row");
     open(&mut rt, pane);
     tab_to(&mut rt, DISMISS);
     tap(&mut rt, Key::Enter);
@@ -593,6 +645,15 @@ fn notes_refused_refresh_keeps_the_last_good_rows_and_hides_module_words() {
         text(rt, alfonso_core::magic_context::READ_FAILED)
     });
     assert!(text(&rt, "Note 1"));
+    assert_eq!(place(&rt), Some(before), "the notes moved");
+    let line = rt.elements().into_iter().find(|e| {
+        e.text.as_deref() == Some(alfonso_core::magic_context::READ_FAILED) && !e.exiting
+    });
+    let under = line.expect("the line of the failed read").rect[1];
+    assert!(
+        under >= before[1] + before[3],
+        "the line stands over the notes"
+    );
     assert!(!text(&rt, "SQLITE_BUSY"));
     assert_eq!(reads(&calls), 2);
 }

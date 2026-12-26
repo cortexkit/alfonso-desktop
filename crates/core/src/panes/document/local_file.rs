@@ -24,6 +24,9 @@ pub async fn prepare_local_file(
     if let Document::File { path, .. } = document {
         return Ok(path.into());
     }
+    if let Document::Elsewhere { .. } = document {
+        return Err("This file is on another computer.".into());
+    }
     let document = match document {
         Document::Changes { media } => match media.artifact {
             Some(id) => Document::Artifact { id },
@@ -38,7 +41,9 @@ pub async fn prepare_local_file(
     };
     let cache = || cache.ok_or_else(|| "A local copy cannot be saved here.".to_string());
     match document {
-        Document::File { .. } | Document::Changes { .. } => unreachable!(),
+        Document::File { .. } | Document::Elsewhere { .. } | Document::Changes { .. } => {
+            unreachable!()
+        }
         Document::Artifact { id } => {
             let consumer = consumer()?;
             let described = artifacts::fetch_described(&consumer, &id).await?;

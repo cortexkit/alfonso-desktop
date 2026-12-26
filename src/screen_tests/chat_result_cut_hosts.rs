@@ -5,13 +5,12 @@
 //! must show that whole text, note included, with nothing cut again by this
 //! app.
 
-use super::{click, paired_reads::window_with_recorder, press_key, rect_of};
-use crate::{
-    chat::{call_row, levels::Level},
-    panes::step_log,
-    state::FIRST,
-    views::Component,
+use super::{
+    chat_result_cut::listed, click, paired_reads::window_with_recorder, press_key, rect_of,
 };
+use crate::chat::served;
+use crate::{chat::levels::Level, panes::step_log, state::FIRST, views::Component};
+use alfonso_chat::list::shared::Kind;
 use alfonso_core::step_log::laid_out;
 use rune::Key;
 use serde_json::{Value, json};
@@ -99,12 +98,13 @@ fn replay(pane: Component, case: &Case) {
             case.exact.to_vec(),
         )
         .reply(PAGE, case.page.to_vec())
-        .events("session.transcript_watch", vec![])
-        .events("session.display_watch", vec![])
-        .events("session.notices_watch", vec![]);
+        .events("session.chat_watch", vec![listed(case.page)]);
     });
     let row = if pane == Component::Chat {
-        format!("row-{}", call_row::id(id, call_id))
+        match part["order"].as_u64() {
+            Some(order) => format!("row-{}", served::numbered(id, order, Kind::Call)),
+            None => format!("row-{}", served::call(id, call_id)),
+        }
     } else {
         step_log::head_key(2, id)
     };

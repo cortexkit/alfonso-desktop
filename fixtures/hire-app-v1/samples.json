@@ -22,7 +22,7 @@
             "provider": "anthropic"
           },
           "name": "partial-alfonso",
-          "persona": "swe-head",
+          "persona": "@cortexkit/persona-swe-head",
           "placement": {
             "hire": true,
             "project_id": "project-reef"
@@ -42,7 +42,7 @@
           }
         ],
         "purpose": "hire_decision",
-        "question": "Hire a new Alfonso named Issue Triage?",
+        "question": "Hire a new Fonso named Issue Triage?",
         "recipientKind": "user",
         "renudgeAttempts": 0,
         "requestID": "ask-hire-partial",
@@ -82,7 +82,7 @@
             "provider": "anthropic"
           },
           "name": "proposed-alfonso",
-          "persona": "swe-head",
+          "persona": "@cortexkit/persona-swe-head",
           "placement": {
             "hire": true,
             "project_id": "project-reef"
@@ -102,7 +102,7 @@
           }
         ],
         "purpose": "hire_decision",
-        "question": "Hire a new Alfonso named Issue Triage?",
+        "question": "Hire a new Fonso named Issue Triage?",
         "recipientKind": "user",
         "renudgeAttempts": 0,
         "requestID": "ask-hire-started",
@@ -149,7 +149,7 @@
           }
         ],
         "purpose": "hire_decision",
-        "question": "Hire a new Alfonso named Issue Triage?",
+        "question": "Hire a new Fonso named Issue Triage?",
         "recipientKind": "user",
         "renudgeAttempts": 0,
         "requestID": "ask-retire",
@@ -196,7 +196,7 @@
           }
         ],
         "purpose": "hire_decision",
-        "question": "Hire a new Alfonso named Issue Triage?",
+        "question": "Hire a new Fonso named Issue Triage?",
         "recipientKind": "user",
         "renudgeAttempts": 0,
         "requestID": "ask-retire-merged",
@@ -251,7 +251,7 @@
             "provider": "anthropic"
           },
           "name": "paired-desktop-change-fi",
-          "persona": "swe-head",
+          "persona": "@cortexkit/persona-swe-head",
           "placement": {
             "hire": true,
             "project_id": "project-reef"
@@ -271,7 +271,7 @@
           }
         ],
         "purpose": "hire_decision",
-        "question": "Hire a new Alfonso named Issue Triage?",
+        "question": "Hire a new Fonso named Issue Triage?",
         "recipientKind": "user",
         "renudgeAttempts": 0,
         "requestID": "ask-paired-desktop-change-first",
@@ -314,7 +314,7 @@
               "provider": "anthropic"
             },
             "name": "proposed-alfonso",
-            "persona": "swe-head",
+            "persona": "@cortexkit/persona-swe-head",
             "placement": {
               "hire": true,
               "project_id": "project-reef"
@@ -334,7 +334,7 @@
             }
           ],
           "purpose": "hire_decision",
-          "question": "Hire a new Alfonso named Issue Triage?",
+          "question": "Hire a new Fonso named Issue Triage?",
           "recipientKind": "user",
           "renudgeAttempts": 0,
           "requestID": "ask-hire-declined-with-reply",
@@ -379,7 +379,7 @@
               "provider": "anthropic"
             },
             "name": "proposed-alfonso",
-            "persona": "swe-head",
+            "persona": "@cortexkit/persona-swe-head",
             "placement": {
               "hire": true,
               "project_id": "project-reef"
@@ -398,7 +398,7 @@
             }
           ],
           "purpose": "hire_decision",
-          "question": "Hire a new Alfonso named Issue Triage?",
+          "question": "Hire a new Fonso named Issue Triage?",
           "recipientKind": "user",
           "renudgeAttempts": 0,
           "requestID": "ask-hire-declined-without-reply",
@@ -424,7 +424,7 @@
           "answerPhotos": true,
           "asOf": {
             "incarnation": "abababababababababababababababab",
-            "seq": 212
+            "seq": 224
           },
           "askedAt": 1700000000000,
           "askerAgentID": "agent_00000002",
@@ -440,7 +440,7 @@
               "provider": "anthropic"
             },
             "name": "proposed-alfonso",
-            "persona": "swe-head",
+            "persona": "@cortexkit/persona-swe-head",
             "placement": {
               "hire": true,
               "project_id": "project-reef"
@@ -459,7 +459,7 @@
             }
           ],
           "purpose": "hire_decision",
-          "question": "Hire a new Alfonso named Issue Triage?",
+          "question": "Hire a new Fonso named Issue Triage?",
           "recipientKind": "user",
           "requestID": "ask-hire-started",
           "urgency": "normal",
@@ -470,7 +470,7 @@
           "answerPhotos": true,
           "asOf": {
             "incarnation": "abababababababababababababababab",
-            "seq": 212
+            "seq": 224
           },
           "askedAt": 1700000000000,
           "askerAgentID": "agent_00000002",
@@ -493,7 +493,7 @@
             }
           ],
           "purpose": "hire_decision",
-          "question": "Hire a new Alfonso named Issue Triage?",
+          "question": "Hire a new Fonso named Issue Triage?",
           "recipientKind": "user",
           "requestID": "ask-retire",
           "urgency": "normal",
@@ -536,7 +536,7 @@
     "reply": {
       "asOf": {
         "incarnation": "abababababababababababababababab",
-        "seq": 211
+        "seq": 223
       },
       "changed": [
         {
@@ -557,7 +557,7 @@
                 "provider": "anthropic"
               },
               "name": "proposed-alfonso",
-              "persona": "swe-head",
+              "persona": "@cortexkit/persona-swe-head",
               "placement": {
                 "hire": true,
                 "project_id": "project-reef"
@@ -576,19 +576,19 @@
               }
             ],
             "purpose": "hire_decision",
-            "question": "Hire a new Alfonso named Issue Triage?",
+            "question": "Hire a new Fonso named Issue Triage?",
             "recipientKind": "user",
             "requestID": "ask-hire-started",
             "urgency": "normal",
             "whyItMatters": "New issues wait days for a first reply."
           },
-          "version": 211
+          "version": 223
         }
       ],
       "cursor": {
         "incarnation": "abababababababababababababababab",
         "scope": "b540e1325e216f16d3a5cdb3afee60adba54934bc402ecb05c711774efb5f5c8",
-        "seq": 210
+        "seq": 222
       },
       "ids": [
         "ask-hire-started"
@@ -598,6 +598,103 @@
     "request": {
       "method": "ask.watch_pending_for_user",
       "params": {}
+    }
+  },
+  "catalog-app-review": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_5f00000000000001",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "catalog-app-review",
+        "persona": {
+          "package": "@cortexkit/hire-persona"
+        },
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "catalog-app-review",
+        "tag": "catalog-app-review"
+      }
+    }
+  },
+  "catalog-workspace-head-install-pending": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_5f00000000000001",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "avatar": {
+          "genome": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+          "type": "creature.classic",
+          "version": 1
+        },
+        "harness": "broca",
+        "model": {
+          "model": "example-model",
+          "provider": "example"
+        },
+        "name": "Example Head",
+        "persona": {
+          "package": "@example/persona-cto"
+        },
+        "placement": {
+          "role": "workspace_head",
+          "workspace_id": "workspace-ocean"
+        },
+        "purpose": "Coordinate workspace engineering.",
+        "request_key": "workspace-catalog-app",
+        "tag": "Example Head"
+      }
+    }
+  },
+  "catalog-workspace-head-install-started": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_5f00000000000001",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "avatar": {
+          "genome": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+          "type": "creature.classic",
+          "version": 1
+        },
+        "harness": "broca",
+        "model": {
+          "model": "example-model",
+          "provider": "example"
+        },
+        "name": "Example Head",
+        "persona": {
+          "package": "@example/persona-cto"
+        },
+        "placement": {
+          "role": "workspace_head",
+          "workspace_id": "workspace-ocean"
+        },
+        "purpose": "Coordinate workspace engineering.",
+        "request_key": "workspace-catalog-app",
+        "tag": "Example Head"
+      }
     }
   },
   "clear-purpose": {
@@ -615,96 +712,511 @@
       }
     }
   },
+  "configuration-new-persona-paired-desktop": {
+    "reply": {
+      "result": {
+        "capabilities": [],
+        "flows": [],
+        "options": [],
+        "other": {
+          "capabilities": [
+            {
+              "candidate_tools": {
+                "fixture-conflict": [
+                  {
+                    "name": "web",
+                    "unticked": false
+                  }
+                ],
+                "fixture-read": [
+                  {
+                    "name": "read",
+                    "unticked": false
+                  },
+                  {
+                    "name": "outline",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-conflict",
+                "fixture-read"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-read",
+              "state": "served",
+              "summary": "Reads file contents, whole or by line range.",
+              "tag": "code.read/v1",
+              "title": "Code reading",
+              "tools": [
+                {
+                  "name": "read",
+                  "unticked": false
+                },
+                {
+                  "name": "outline",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidate_tools": {
+                "fixture-search": [
+                  {
+                    "name": "search",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidate_tools": {
+                "fixture-shell": [
+                  {
+                    "name": "shell",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-shell"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-shell",
+              "state": "served",
+              "summary": "Runs a command in the project and returns its output and exit status.",
+              "tag": "shell.exec/v1",
+              "title": "Shell commands",
+              "tools": [
+                {
+                  "name": "shell",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidate_tools": {
+                "fixture-web": [
+                  {
+                    "name": "web",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-web",
+                "fixture-web-unreadable"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-web",
+              "state": "served",
+              "summary": "Searches the web and returns results.",
+              "tag": "web.search/v1",
+              "title": "Web search",
+              "tools": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [
+            {
+              "can_turn_off": false,
+              "can_turn_on": true,
+              "checked": false,
+              "locked": false,
+              "need": "optional",
+              "package": "@cortexkit/flow-memory-keeper-list",
+              "pin": {
+                "version": "2.0.0"
+              },
+              "requires": {
+                "modules": []
+              },
+              "runs": "automatic",
+              "state": "needs_setup",
+              "template_id": "cortexkit--flow-memory-keeper-list",
+              "title": "@cortexkit/flow-memory-keeper-list"
+            }
+          ],
+          "skills": []
+        },
+        "skills": []
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "newPersona": true
+      }
+    }
+  },
+  "configuration-preview-catalog-persona-paired-desktop": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidate_tools": {
+              "fixture-conflict": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ],
+              "fixture-read": [
+                {
+                  "name": "read",
+                  "unticked": false
+                },
+                {
+                  "name": "outline",
+                  "unticked": false
+                }
+              ]
+            },
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidate_tools": {
+              "colliculus": [
+                {
+                  "name": "generate_image",
+                  "unticked": false
+                },
+                {
+                  "name": "generate_video",
+                  "unticked": false
+                }
+              ]
+            },
+            "candidates": [
+              "colliculus"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "colliculus",
+            "state": "served",
+            "summary": "Make images or video.",
+            "tag": "colliculus:media/v1",
+            "title": "Make media",
+            "tools": [
+              {
+                "name": "generate_image",
+                "unticked": false
+              },
+              {
+                "name": "generate_video",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidate_tools": {
+              "prefrontal": [
+                {
+                  "name": "inbox",
+                  "unticked": false
+                }
+              ]
+            },
+            "candidates": [
+              "prefrontal"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "prefrontal",
+            "state": "served",
+            "summary": "Reads and manages what's waiting for the Fonso: messages, results and notices.",
+            "tag": "prefrontal:inbox/v1",
+            "title": "Inbox",
+            "tools": [
+              {
+                "name": "inbox",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [],
+        "options": [],
+        "other": {
+          "capabilities": [
+            {
+              "candidate_tools": {
+                "fixture-search": [
+                  {
+                    "name": "search",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidate_tools": {
+                "fixture-shell": [
+                  {
+                    "name": "shell",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-shell"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-shell",
+              "state": "served",
+              "summary": "Runs a command in the project and returns its output and exit status.",
+              "tag": "shell.exec/v1",
+              "title": "Shell commands",
+              "tools": [
+                {
+                  "name": "shell",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidate_tools": {
+                "fixture-web": [
+                  {
+                    "name": "web",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-web",
+                "fixture-web-unreadable"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-web",
+              "state": "served",
+              "summary": "Searches the web and returns results.",
+              "tag": "web.search/v1",
+              "title": "Web search",
+              "tools": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [
+            {
+              "can_turn_off": false,
+              "can_turn_on": true,
+              "checked": false,
+              "locked": false,
+              "need": "optional",
+              "package": "phone-template",
+              "requires": {
+                "modules": [
+                  "mock",
+                  "plexus"
+                ]
+              },
+              "runs": "on_demand",
+              "state": "served",
+              "title": "Fixture flow"
+            }
+          ],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "@example/configuration-checked-served",
+          "title": "Engineering lead",
+          "version": "1.0.0"
+        },
+        "skills": []
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "personaId": "@example/configuration-checked-served"
+      }
+    }
+  },
   "configuration-preview-paired-desktop": {
     "reply": {
       "result": {
         "capabilities": [
           {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "aft:code.ast_grep/v1",
-            "title": "aft:code.ast_grep/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "aft:git.conflicts/v1",
-            "title": "aft:git.conflicts/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "basal:codemode/v1",
-            "title": "basal:codemode/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "basal:flow.manage/v1",
-            "title": "basal:flow.manage/v1",
-            "tools": []
-          },
-          {
+            "candidate_tools": {},
             "candidates": [],
             "checked": true,
             "deliveries": [
               "direct"
             ],
             "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
+            "locked": true,
+            "need": "mandatory",
             "served_by": null,
             "state": "provider_missing",
-            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
-            "tag": "browser.use/v1",
-            "title": "Browser automation",
+            "tag": "board/v1",
+            "title": "board/v1",
             "tools": []
           },
           {
-            "candidates": [],
+            "candidate_tools": {
+              "fixture-conflict": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ],
+              "fixture-read": [
+                {
+                  "name": "read",
+                  "unticked": false
+                },
+                {
+                  "name": "outline",
+                  "unticked": false
+                }
+              ]
+            },
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
             "checked": true,
             "deliveries": [
               "direct",
@@ -714,140 +1226,67 @@
             "delivery": "direct",
             "locked": false,
             "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Answers who calls what, and what a change affects.",
-            "tag": "code.callgraph/v1",
-            "title": "Call graph",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Returns compiler and linter errors and warnings.",
-            "tag": "code.diagnostics/v1",
-            "title": "Code diagnostics",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Changes files in the project.",
-            "tag": "code.edit/v1",
-            "title": "Code editing",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Lists or finds files by path pattern.",
-            "tag": "code.files/v1",
-            "title": "File finding",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Shows the structure of a file or folder: symbols and headings.",
-            "tag": "code.outline/v1",
-            "title": "Code outline",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
+            "served_by": "fixture-read",
+            "state": "served",
             "summary": "Reads file contents, whole or by line range.",
             "tag": "code.read/v1",
             "title": "Code reading",
-            "tools": []
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": false
+              }
+            ]
           },
           {
-            "candidates": [],
-            "checked": true,
+            "candidate_tools": {
+              "fixture-shell": [
+                {
+                  "name": "shell",
+                  "unticked": false
+                }
+              ]
+            },
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": false,
             "deliveries": [
               "direct"
             ],
             "delivery": "direct",
             "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Searches code on public code hosts outside the project.",
-            "tag": "code.search.public/v1",
-            "title": "Public code search",
-            "tools": []
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
           },
           {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
+            "candidate_tools": {
+              "fixture-web": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ]
+            },
+            "candidates": [
+              "fixture-web",
+              "fixture-web-unreadable"
             ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Finds code in the project by text, pattern or meaning.",
-            "tag": "code.search/v1",
-            "title": "Code search",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
+            "checked": false,
             "deliveries": [
               "direct",
               "pinned",
@@ -855,252 +1294,37 @@
             ],
             "delivery": "search",
             "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_down",
-            "tag": "colliculus:image.generate/v1",
-            "title": "colliculus:image.generate/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Drives desktop apps: reads what they show and acts on them.",
-            "tag": "computer.use/v1",
-            "title": "Computer use",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": true,
-            "need": "mandatory",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "magic-context:archive.search/v1",
-            "title": "magic-context:archive.search/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": true,
-            "need": "mandatory",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "magic-context:context.reduce/v1",
-            "title": "magic-context:context.reduce/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": true,
-            "need": "mandatory",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "magic-context:history.expand/v1",
-            "title": "magic-context:history.expand/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": true,
-            "need": "mandatory",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "magic-context:memory.write/v1",
-            "title": "magic-context:memory.write/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": true,
-            "need": "mandatory",
-            "served_by": null,
-            "state": "provider_missing",
-            "tag": "magic-context:notes/v1",
-            "title": "magic-context:notes/v1",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct",
-              "pinned",
-              "search"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
-            "summary": "Runs a command in the project and returns its output and exit status.",
-            "tag": "shell.exec/v1",
-            "title": "Shell commands",
-            "tools": []
-          },
-          {
-            "candidates": [],
-            "checked": true,
-            "deliveries": [
-              "direct"
-            ],
-            "delivery": "direct",
-            "locked": false,
-            "need": "recommended",
-            "served_by": null,
-            "state": "provider_missing",
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
             "summary": "Searches the web and returns results.",
             "tag": "web.search/v1",
             "title": "Web search",
-            "tools": []
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
           }
         ],
         "flows": [
           {
-            "checked": true,
-            "flow_ids": [],
-            "locked": true,
-            "need": "mandatory",
-            "package": "board-tidy",
+            "can_turn_off": false,
+            "can_turn_on": true,
+            "checked": false,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
             "requires": {
-              "modules": []
+              "modules": [
+                "mock",
+                "plexus"
+              ]
             },
-            "state": "catalog_unavailable",
-            "title": "board-tidy"
-          },
-          {
-            "checked": true,
-            "flow_ids": [],
-            "locked": true,
-            "need": "mandatory",
-            "package": "docs-proposals",
-            "requires": {
-              "modules": []
-            },
-            "runs": "automatic",
-            "state": "catalog_unavailable",
-            "title": "docs-proposals"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "github-ci-watch",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "github-ci-watch"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "github-commit-ci",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "github-commit-ci"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "github-repo-events",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "github-repo-events"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "remind-at",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "remind-at"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "review-findings",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "review-findings"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "watch-file",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "watch-file"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "watch-git",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "watch-git"
-          },
-          {
-            "checked": true,
-            "locked": true,
-            "need": "mandatory",
-            "package": "watch-github",
-            "requires": {
-              "modules": []
-            },
-            "state": "catalog_unavailable",
-            "title": "watch-github"
+            "runs": "on_demand",
+            "state": "served",
+            "title": "Fixture flow"
           }
         ],
         "options": [
@@ -1122,21 +1346,927 @@
           }
         ],
         "other": {
-          "capabilities": [],
+          "capabilities": [
+            {
+              "candidate_tools": {
+                "fixture-search": [
+                  {
+                    "name": "search",
+                    "unticked": false
+                  }
+                ]
+              },
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
           "flows": [],
-          "skills": []
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
         },
         "persona": {
-          "id": "swe-head",
-          "version": "2"
+          "id": "@cortexkit/persona-swe-head",
+          "title": "SWE head",
+          "version": "42.0.0"
         },
-        "skills": []
+        "skills": [
+          {
+            "checked": false,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
       }
     },
     "request": {
       "method": "agent.configuration",
       "params": {
-        "personaId": "swe-head"
+        "personaId": "@cortexkit/persona-swe-head"
+      }
+    }
+  },
+  "configuration-titles-answered-desktop": {
+    "reply": {
+      "result": {
+        "answer": "Decline",
+        "answerKind": "single",
+        "answerPhotos": true,
+        "answeredAt": 1700000000001,
+        "answeredAtMs": 1700000000001,
+        "answeredBy": "operator:local-direct",
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability",
+              "title": "Code reading"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow",
+              "title": "Fixture flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill",
+              "title": "Workspace review notes"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "clientFeatures": [
+          "hire-change-titles"
+        ],
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-titles-answered-phone": {
+    "reply": {
+      "result": {
+        "answer": "Decline",
+        "answerKind": "single",
+        "answerPhotos": true,
+        "answeredAt": 1700000000001,
+        "answeredAtMs": 1700000000001,
+        "answeredBy": "operator:local-direct",
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability",
+              "title": "Code reading"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow",
+              "title": "Fixture flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill",
+              "title": "Workspace review notes"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "clientFeatures": [
+          "hire-change-titles"
+        ],
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-titles-legacy-ask": {
+    "reply": {
+      "result": {
+        "answerKind": "single",
+        "answerPhotos": true,
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: issue-triage.",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "legacy-titles",
+          "persona": "@cortexkit/persona-swe-head",
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "tag": "legacy-titles"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named Issue Triage?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titles-legacy",
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "clientFeatures": [
+          "hire-change-titles"
+        ],
+        "requestID": "ask-titles-legacy"
+      }
+    }
+  },
+  "configuration-titles-pending-desktop": {
+    "reply": {
+      "result": {
+        "answerKind": "single",
+        "answerPhotos": true,
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability",
+              "title": "Code reading"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow",
+              "title": "Fixture flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill",
+              "title": "Workspace review notes"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "clientFeatures": [
+          "hire-change-titles"
+        ],
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-titles-pending-phone": {
+    "reply": {
+      "result": {
+        "answerKind": "single",
+        "answerPhotos": true,
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability",
+              "title": "Code reading"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow",
+              "title": "Fixture flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill",
+              "title": "Workspace review notes"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "clientFeatures": [
+          "hire-change-titles"
+        ],
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-titles-proposal": {
+    "reply": {
+      "result": {
+        "ok": true,
+        "request": {
+          "answerKind": "single",
+          "askedAt": 1700000000000,
+          "askerSessionID": "ses_titled_configuration",
+          "blocking": false,
+          "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+          "materialDamage": false,
+          "options": [
+            {
+              "label": "Approve"
+            },
+            {
+              "label": "Decline"
+            }
+          ],
+          "purpose": "hire_decision",
+          "question": "Hire a new Fonso named titled-config?",
+          "recipientKind": "user",
+          "renudgeAttempts": 0,
+          "requestID": "ask-titled-configuration-sample",
+          "urgency": "normal",
+          "whyItMatters": "New issues wait days for a first reply."
+        },
+        "requestID": "ask-titled-configuration-sample"
+      }
+    },
+    "request": {
+      "method": "hire",
+      "params": {
+        "action": "propose",
+        "configuration": [
+          {
+            "checked": false,
+            "id": "code.read/v1",
+            "kind": "capability"
+          },
+          {
+            "checked": false,
+            "id": "phone-template",
+            "kind": "flow"
+          },
+          {
+            "checked": false,
+            "id": "fixture-notes",
+            "kind": "skill"
+          },
+          {
+            "checked": true,
+            "id": "unknown-plugin:missing-tool/v1",
+            "kind": "capability"
+          }
+        ],
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "titled-config",
+        "persona": {
+          "package": "@cortexkit/persona-swe-head"
+        },
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "reason": "New issues wait days for a first reply.",
+        "start_folder": "/work/hire-app/project",
+        "tag": "titled-config"
+      }
+    }
+  },
+  "configuration-untitled-answered-desktop": {
+    "reply": {
+      "result": {
+        "answer": "Decline",
+        "answerKind": "single",
+        "answerPhotos": true,
+        "answeredAt": 1700000000001,
+        "answeredAtMs": 1700000000001,
+        "answeredBy": "operator:local-direct",
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-untitled-answered-phone": {
+    "reply": {
+      "result": {
+        "answer": "Decline",
+        "answerKind": "single",
+        "answerPhotos": true,
+        "answeredAt": 1700000000001,
+        "answeredAtMs": 1700000000001,
+        "answeredBy": "operator:local-direct",
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-untitled-pending-desktop": {
+    "reply": {
+      "result": {
+        "answerKind": "single",
+        "answerPhotos": true,
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "requestID": "ask-titled-configuration-sample"
+      }
+    }
+  },
+  "configuration-untitled-pending-phone": {
+    "reply": {
+      "result": {
+        "answerKind": "single",
+        "answerPhotos": true,
+        "askedAt": 1700000000000,
+        "askerAgentID": "agent_00000002",
+        "askerSessionID": "ses_titled_configuration",
+        "blocking": false,
+        "context": "Purpose: Triage new GitHub issues for this project. Tag: titled-config. Persona: @cortexkit/persona-swe-head 1.2.3 from the catalog. Harness: opencode2. Model: anthropic/claude-opus-4-7.\nStarts in the folder /work/hire-app/project.\nChanges from the persona's defaults: [{\"checked\":false,\"id\":\"code.read/v1\",\"kind\":\"capability\"},{\"checked\":false,\"id\":\"phone-template\",\"kind\":\"flow\"},{\"checked\":false,\"id\":\"fixture-notes\",\"kind\":\"skill\"},{\"checked\":true,\"id\":\"unknown-plugin:missing-tool/v1\",\"kind\":\"capability\"}]",
+        "deliver": "phone",
+        "hireDecision": {
+          "action": "hire",
+          "configuration": [
+            {
+              "checked": false,
+              "id": "code.read/v1",
+              "kind": "capability"
+            },
+            {
+              "checked": false,
+              "id": "phone-template",
+              "kind": "flow"
+            },
+            {
+              "checked": false,
+              "id": "fixture-notes",
+              "kind": "skill"
+            },
+            {
+              "checked": true,
+              "id": "unknown-plugin:missing-tool/v1",
+              "kind": "capability"
+            }
+          ],
+          "harness": "opencode2",
+          "model": {
+            "model": "claude-opus-4-7",
+            "provider": "anthropic"
+          },
+          "name": "titled-config",
+          "persona": {
+            "package": "@cortexkit/persona-swe-head",
+            "version": "1.2.3"
+          },
+          "placement": {
+            "hire": true,
+            "project_id": "project-reef"
+          },
+          "purpose": "Triage new GitHub issues for this project.",
+          "start_folder": "/work/hire-app/project",
+          "tag": "titled-config"
+        },
+        "materialDamage": false,
+        "options": [
+          {
+            "label": "Approve"
+          },
+          {
+            "label": "Decline"
+          }
+        ],
+        "purpose": "hire_decision",
+        "question": "Hire a new Fonso named titled-config?",
+        "recipientKind": "user",
+        "renudgeAttempts": 0,
+        "requestID": "ask-titled-configuration-sample",
+        "revisionDeliver": {
+          "deliver": "phone",
+          "revision": 1
+        },
+        "urgency": "normal",
+        "whyItMatters": "New issues wait days for a first reply."
+      }
+    },
+    "request": {
+      "method": "ask.get",
+      "params": {
+        "requestID": "ask-titled-configuration-sample"
       }
     }
   },
@@ -1149,9 +2279,11 @@
         "pausedCounts": {},
         "pendingPlanChanges": 0,
         "persona": {
-          "id": "swe-head",
+          "id": "@cortexkit/persona-swe-head",
           "source": {
-            "kind": "builtin"
+            "kind": "catalog",
+            "package": "@cortexkit/persona-swe-head",
+            "version": "42.0.0"
           },
           "title": "SWE head"
         },
@@ -1198,9 +2330,11 @@
         "pausedCounts": {},
         "pendingPlanChanges": 0,
         "persona": {
-          "id": "swe-head",
+          "id": "@cortexkit/persona-swe-head",
           "source": {
-            "kind": "builtin"
+            "kind": "catalog",
+            "package": "@cortexkit/persona-swe-head",
+            "version": "42.0.0"
           },
           "title": "SWE head"
         },
@@ -1246,9 +2380,11 @@
         "pausedCounts": {},
         "pendingPlanChanges": 0,
         "persona": {
-          "id": "swe-head",
+          "id": "@cortexkit/persona-swe-head",
           "source": {
-            "kind": "builtin"
+            "kind": "catalog",
+            "package": "@cortexkit/persona-swe-head",
+            "version": "42.0.0"
           },
           "title": "SWE head"
         },
@@ -1312,6 +2448,7 @@
               "state": "active"
             },
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1334,6 +2471,7 @@
             },
             "seat": "workspace_head",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1367,6 +2505,7 @@
             },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1395,6 +2534,7 @@
             },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1424,6 +2564,7 @@
             },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1450,8 +2591,15 @@
               "harness": "opencode2",
               "state": "active"
             },
+            "status": {
+              "code": "folder_missing",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the start folder no longer exists. Retire this Fonso and hire it again."
+            },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1478,8 +2626,15 @@
               "harness": "opencode2",
               "state": "active"
             },
+            "status": {
+              "code": "folder_not_approved",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the start folder isn't approved for this project. Retire this Fonso and hire it again."
+            },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1506,8 +2661,15 @@
               "harness": "opencode2",
               "state": "active"
             },
+            "status": {
+              "code": "placement_root_changed",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the start folder no longer belongs to the project. Retire this Fonso and hire it again."
+            },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1534,8 +2696,15 @@
               "harness": "opencode2",
               "state": "active"
             },
+            "status": {
+              "code": "model_not_offered",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the model isn't offered on this computer any more. Retire this Fonso and hire it again."
+            },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1555,7 +2724,14 @@
               "state": "active"
             },
             "seat": "workspace_head",
+            "status": {
+              "code": "workspace_root_unset",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the workspace has no folder yet. Retire this Fonso and hire it again."
+            },
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1579,7 +2755,14 @@
               "state": "active"
             },
             "seat": "workspace_head",
+            "status": {
+              "code": "workspace_root_not_approved",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the workspace's folder isn't approved yet. Retire this Fonso and hire it again."
+            },
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1603,7 +2786,14 @@
               "state": "active"
             },
             "seat": "workspace_head",
+            "status": {
+              "code": "workspace_root_not_on_this_computer",
+              "retrying": false,
+              "state": "failed",
+              "text": "Couldn't start its chat: the workspace's folder isn't on this computer. Retire this Fonso and hire it again."
+            },
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1637,6 +2827,7 @@
             },
             "supervisorAgentId": "agent_00000002",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1663,6 +2854,7 @@
             },
             "seat": "workspace_head",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1687,6 +2879,7 @@
             },
             "seat": "workspace_head",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1711,6 +2904,7 @@
             },
             "seat": "workspace_head",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1735,6 +2929,7 @@
             },
             "seat": "workspace_head",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1759,6 +2954,7 @@
             },
             "seat": "workspace_head",
             "unreadNoticeCount": 0,
+            "waitingModulesKnown": false,
             "work": {
               "campaigns": 0,
               "consults": 0,
@@ -1798,7 +2994,7 @@
           "provider": "anthropic"
         },
         "name": "unsupported",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -1830,7 +3026,7 @@
           "provider": "anthropic"
         },
         "name": "avatar-classic",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "workspace-ocean"
@@ -1862,7 +3058,7 @@
           "provider": "anthropic"
         },
         "name": "avatar-sprouts",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "workspace-ocean"
@@ -1893,7 +3089,7 @@
           "provider": "anthropic"
         },
         "name": "avatar-wild",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "workspace-ocean"
@@ -1924,7 +3120,7 @@
           "provider": "anthropic"
         },
         "name": "hire-avatar-wrong-length",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "workspace-ocean"
@@ -1951,13 +3147,44 @@
           "provider": "anthropic"
         },
         "name": "head",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-reef"
         },
         "purpose": "Triage new GitHub issues for this project.",
         "request_key": "head",
         "tag": "head"
+      }
+    }
+  },
+  "hire-catalog-change-first-paired-desktop": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_5f00000000000002",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "catalog-triage",
+        "persona": {
+          "package": "@cortexkit/persona-swe-head"
+        },
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "proposal": "ask-paired-desktop-catalog",
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "paired-desktop-catalog",
+        "start_folder": "/work/hire-app/project",
+        "tag": "catalog-triage"
       }
     }
   },
@@ -1977,7 +3204,7 @@
           "provider": "anthropic"
         },
         "name": "paired-triage",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2006,7 +3233,7 @@
           "provider": "anthropic"
         },
         "name": "paired-triage",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2035,7 +3262,7 @@
           "provider": "anthropic"
         },
         "name": "hiree",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2065,7 +3292,38 @@
           "provider": "anthropic"
         },
         "name": "hiree",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "hiree",
+        "start_folder": "/work/hire-app/project",
+        "tag": "hiree"
+      }
+    }
+  },
+  "hire-first-note-waits-for-module": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_00000004",
+        "code": "note_failed",
+        "detail": "The team-rules module didn't answer in time.",
+        "state": "failed",
+        "step": "e"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "hiree",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2093,7 +3351,7 @@
           "provider": "anthropic"
         },
         "name": "missing",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "absent"
         },
@@ -2119,7 +3377,7 @@
           "provider": "anthropic"
         },
         "name": "no-approval",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2146,7 +3404,7 @@
           "provider": "anthropic"
         },
         "name": "hire-harness-not-support",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2173,7 +3431,7 @@
           "provider": "anthropic"
         },
         "name": "identity-key-conflict",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2201,7 +3459,7 @@
           "provider": "anthropic"
         },
         "name": "identity-pending",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2229,7 +3487,7 @@
           "provider": "anthropic"
         },
         "name": "identity-refused",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2256,7 +3514,7 @@
           "provider": "anthropic"
         },
         "name": "invalid",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-reef",
           "workspace_id": "workspace-ocean"
@@ -2283,7 +3541,7 @@
           "provider": "anthropic"
         },
         "name": "hire-model-not-offered",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2298,7 +3556,7 @@
     "reply": {
       "result": {
         "code": "folder_not_on_this_computer",
-        "detail": "/work/hire-app/checkout-on-another-computer isn't one of this project's folders on this computer. Pick a folder of the project on this computer, or hire on the computer that has this folder.",
+        "detail": "/work/hire-app/checkout-on-another-computer isn't one of this project's folders on this computer. Pick a folder of the project on this computer, or choose the computer that has this folder as the hire's computer.",
         "state": "refused"
       }
     },
@@ -2311,7 +3569,7 @@
           "provider": "anthropic"
         },
         "name": "app-nonlocal-folder",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2323,11 +3581,41 @@
       }
     }
   },
+  "hire-paired-desktop": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_5f00000000000003",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "paired-desktop-direct",
+        "persona": {
+          "package": "@cortexkit/persona-swe-head"
+        },
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "paired-desktop-direct",
+        "start_folder": "/work/hire-app/project",
+        "tag": "paired-desktop-direct"
+      }
+    }
+  },
   "hire-persona-failed": {
     "reply": {
       "result": {
         "agent_id": "agent_00000005",
-        "code": "persona_failed",
+        "code": "hire_catalog_activation_pending",
         "state": "failed",
         "step": "c"
       }
@@ -2341,7 +3629,7 @@
           "provider": "anthropic"
         },
         "name": "persona-failed",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2356,6 +3644,7 @@
     "reply": {
       "result": {
         "code": "persona_not_head_persona",
+        "detail": "That isn't a persona name. Give an installed catalog persona's package name, such as @cortexkit/persona-swe-head, or leave persona out for the default.",
         "state": "refused"
       }
     },
@@ -2383,6 +3672,7 @@
     "reply": {
       "result": {
         "code": "placement_taken",
+        "detail": "The project already has its first Fonso, head. Hire this one as a Fonso that reports to head.",
         "state": "refused"
       }
     },
@@ -2395,13 +3685,40 @@
           "provider": "anthropic"
         },
         "name": "taken",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-reef"
         },
         "purpose": "Triage new GitHub issues for this project.",
         "request_key": "taken",
         "tag": "taken"
+      }
+    }
+  },
+  "hire-placement-taken-by-unfinished-hire": {
+    "reply": {
+      "result": {
+        "code": "placement_taken",
+        "detail": "The project already has a Fonso, needs-team-rules, whose hire didn't finish. Try that hire again, or retire needs-team-rules first.",
+        "state": "refused"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "second-head",
+        "persona": "@cortexkit/persona-swe-head",
+        "placement": {
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "second-head",
+        "tag": "second-head"
       }
     }
   },
@@ -2421,7 +3738,7 @@
           "provider": "anthropic"
         },
         "name": "no-supervisor",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-lagoon"
@@ -2448,7 +3765,7 @@
           "provider": "anthropic"
         },
         "name": "head",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-reef"
         },
@@ -2462,7 +3779,7 @@
     "reply": {
       "result": {
         "code": "folder_not_on_this_computer",
-        "detail": "Project project-reef has no folder on this computer. Add one of its folders on this computer first, or hire on a computer that has one.",
+        "detail": "Project project-reef has no folder on this computer. Add one of its folders on this computer first, or choose a computer that has one as the hire's computer.",
         "state": "refused"
       }
     },
@@ -2475,7 +3792,7 @@
           "provider": "anthropic"
         },
         "name": "app-no-local-folders",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-reef"
         },
@@ -2502,7 +3819,7 @@
           "provider": "anthropic"
         },
         "name": "hire-proposal-not-open",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2530,7 +3847,7 @@
           "provider": "anthropic"
         },
         "name": "hire-purpose-required",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2557,7 +3874,7 @@
           "provider": "anthropic"
         },
         "name": "hire-purpose-too-long",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2584,7 +3901,7 @@
           "provider": "anthropic"
         },
         "name": "another-name",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2612,7 +3929,7 @@
           "provider": "anthropic"
         },
         "name": "hire-ask:test",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2639,7 +3956,7 @@
           "provider": "anthropic"
         },
         "name": "rootless-head",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-cove"
         },
@@ -2667,7 +3984,7 @@
           "provider": "anthropic"
         },
         "name": "rootless-blocked",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "project_id": "project-islet"
         },
@@ -2695,7 +4012,7 @@
           "provider": "anthropic"
         },
         "name": "unsupported",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2724,7 +4041,7 @@
           "provider": "anthropic"
         },
         "name": "start-failed",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2732,6 +4049,35 @@
         "purpose": "Triage new GitHub issues for this project.",
         "request_key": "start-failed",
         "tag": "start-failed"
+      }
+    }
+  },
+  "hire-start-persona-capability-unserved": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_00000002",
+        "code": "start_failed",
+        "detail": "A capability this Fonso's persona requires isn't served by any module on this computer, so its plan can't be built. The team-rules module offers it but doesn't answer right now.",
+        "state": "failed",
+        "step": "d"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "needs-team-rules",
+        "persona": "@cortexkit/persona-swe-head",
+        "placement": {
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "needs-team-rules",
+        "tag": "needs-team-rules"
       }
     }
   },
@@ -2751,7 +4097,7 @@
           "provider": "anthropic"
         },
         "name": "store-error",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2778,7 +4124,7 @@
           "provider": "anthropic"
         },
         "name": "hiree",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2808,7 +4154,7 @@
           "provider": "anthropic"
         },
         "name": "notice-failed",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -2835,7 +4181,7 @@
           "provider": "anthropic"
         },
         "name": "workspace-head",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "workspace-ocean"
@@ -2850,7 +4196,7 @@
     "reply": {
       "result": {
         "code": "invalid_supervisor",
-        "detail": "Entorhinal refused to set who the new Alfonso reports to. Change Reports to on its details page, or ask for help if it refuses again.",
+        "detail": "Who the new Fonso reports to couldn't be set. Change Reports to on its details page.",
         "state": "refused"
       }
     },
@@ -2863,7 +4209,7 @@
           "provider": "anthropic"
         },
         "name": "cross-workspace",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "reports_to": "agent_00000003",
           "role": "workspace_head",
@@ -2879,7 +4225,7 @@
     "reply": {
       "result": {
         "code": "workspace_head_hierarchy_unavailable",
-        "detail": "A head reporting to another head needs a newer Entorhinal on this computer. Hire it without Reports to, or try again after Entorhinal is updated.",
+        "detail": "A Fonso that reports to another one needs a newer version of CortexKit on this computer. Hire it without Reports to, or update CortexKit and try again.",
         "state": "refused"
       }
     },
@@ -2892,7 +4238,7 @@
           "provider": "anthropic"
         },
         "name": "reports-to",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "reports_to": "agent_00000003",
           "role": "workspace_head",
@@ -2908,7 +4254,7 @@
     "reply": {
       "result": {
         "code": "invalid_supervisor",
-        "detail": "Entorhinal refused to set who the new Alfonso reports to. Change Reports to on its details page, or ask for help if it refuses again.",
+        "detail": "Who the new Fonso reports to couldn't be set. Change Reports to on its details page.",
         "state": "refused"
       }
     },
@@ -2921,7 +4267,7 @@
           "provider": "anthropic"
         },
         "name": "invalid-supervisor",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "reports_to": "agent_00000002",
           "role": "workspace_head",
@@ -2937,7 +4283,7 @@
     "reply": {
       "result": {
         "code": "unknown_op",
-        "detail": "Entorhinal refused to set who the new Alfonso reports to. Change Reports to on its details page, or ask for help if it refuses again.",
+        "detail": "Who the new Fonso reports to couldn't be set. Change Reports to on its details page.",
         "state": "refused"
       }
     },
@@ -2950,7 +4296,7 @@
           "provider": "anthropic"
         },
         "name": "missing-op",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "reports_to": "agent_00000003",
           "role": "workspace_head",
@@ -2966,7 +4312,7 @@
     "reply": {
       "result": {
         "code": "supervisor_cycle",
-        "detail": "Entorhinal refused to set who the new Alfonso reports to. Change Reports to on its details page, or ask for help if it refuses again.",
+        "detail": "Who the new Fonso reports to couldn't be set. Change Reports to on its details page.",
         "state": "refused"
       }
     },
@@ -2979,7 +4325,7 @@
           "provider": "anthropic"
         },
         "name": "cycle",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "reports_to": "agent_00000003",
           "role": "workspace_head",
@@ -3007,7 +4353,7 @@
           "provider": "anthropic"
         },
         "name": "reports-to",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "reports_to": "agent_00000003",
           "role": "workspace_head",
@@ -3035,7 +4381,7 @@
           "provider": "anthropic"
         },
         "name": "unapproved",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "unapproved"
@@ -3062,7 +4408,7 @@
           "provider": "anthropic"
         },
         "name": "remote",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "remote"
@@ -3089,7 +4435,7 @@
           "provider": "anthropic"
         },
         "name": "unset",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "unset"
@@ -3106,11 +4452,13 @@
         "choices": [
           {
             "default": true,
-            "description": "Your engineering partner: plans, delegates and reviews work in your projects.",
-            "id": "swe-head",
+            "description": "A persona from the CortexKit catalog.",
+            "id": "@cortexkit/persona-swe-head",
             "selectable": true,
             "source": {
-              "kind": "builtin"
+              "kind": "catalog",
+              "package": "@cortexkit/persona-swe-head",
+              "version": "42.0.0"
             },
             "title": "SWE head"
           }
@@ -3128,11 +4476,13 @@
         "choices": [
           {
             "default": true,
-            "description": "Your engineering partner: plans, delegates and reviews work in your projects.",
-            "id": "swe-head",
+            "description": "A persona from the CortexKit catalog.",
+            "id": "@cortexkit/persona-swe-head",
             "selectable": true,
             "source": {
-              "kind": "builtin"
+              "kind": "catalog",
+              "package": "@cortexkit/persona-swe-head",
+              "version": "42.0.0"
             },
             "title": "SWE head"
           }
@@ -3162,7 +4512,7 @@
           "provider": "anthropic"
         },
         "name": "folder-missing",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -3191,7 +4541,7 @@
           "provider": "anthropic"
         },
         "name": "folder-not-approved",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -3220,7 +4570,7 @@
           "provider": "anthropic"
         },
         "name": "model-not-offered",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -3249,7 +4599,7 @@
           "provider": "anthropic"
         },
         "name": "placement-root-changed",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "hire": true,
           "project_id": "project-reef"
@@ -3278,7 +4628,7 @@
           "provider": "anthropic"
         },
         "name": "workspace-remote",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "recheck-remote"
@@ -3307,7 +4657,7 @@
           "provider": "anthropic"
         },
         "name": "workspace-unapproved",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "recheck-unapproved"
@@ -3336,7 +4686,7 @@
           "provider": "anthropic"
         },
         "name": "workspace-unset",
-        "persona": "swe-head",
+        "persona": "@cortexkit/persona-swe-head",
         "placement": {
           "role": "workspace_head",
           "workspace_id": "recheck-unset"

@@ -21,6 +21,7 @@ mod card_personal;
 mod cost;
 mod gateway;
 mod github;
+pub(crate) mod goes_on;
 mod media;
 pub(in crate::panes::sign_ins) mod names;
 pub(in crate::panes::sign_ins) mod other_account;
@@ -229,6 +230,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("sign-ins-other-account", other_account::short),
     ("sign-ins-other-account-long", other_account::long),
     ("sign-ins-other-account-unnamed", other_account::unnamed),
+    // A sign-in that failed, and one that goes on, with the person elsewhere.
+    ("sign-ins-failed-elsewhere", goes_on::failed),
+    ("sign-ins-add-put-away", goes_on::added),
     ("10-key", |s| show(s, Preview::Key)),
     ("11-key-refused", |s| show(s, Preview::KeyRefused)),
     ("12-add", |s| show(s, Preview::Add)),

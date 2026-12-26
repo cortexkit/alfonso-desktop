@@ -221,7 +221,7 @@ impl View<'_> {
         // page's authority, and neither draft of a project's page changes
         // while the other claims it.
         let page = match personal::press(self.s, self.window, self.key) {
-            Some(press) => personal::holds(self.s, self.window, &press),
+            Some(press) => personal::stands(self.s, self.window, &press),
             None => !matches!(self.key.part, DraftPart::PersonalProject(_)),
         };
         page && !self.frozen()

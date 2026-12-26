@@ -61,21 +61,12 @@ fn a_read_of_a_programs_result_is_worded_as_a_read_and_a_large_program_as_done()
         .collect();
 
     let mut display = ToolDisplay::default();
-    display.shown(&session, calls.clone());
-    let read = display
-        .due(0)
-        .into_iter()
-        .find(|read| matches!(read, Read::Views(..)))
-        .expect("the calls' views are asked for");
+    let read = Read::Views(views.keys().cloned().collect(), Default::default());
     let reply = serde_json::to_vec(&json!({"result": {"views": views}})).unwrap();
     assert_eq!(display.landed(&read, Ok(reply)), Vec::<String>::new());
-    let read = Read::Records(
-        session.clone(),
-        calls.iter().map(|call| call.key.clone()).collect(),
-    );
     let reply = serde_json::to_vec(&json!({"result": {"calls": records, "loadingWindowMs": 5000}}))
         .unwrap();
-    assert_eq!(display.landed(&read, Ok(reply)), Vec::<String>::new());
+    assert_eq!(display.land_records(&session, &reply), Vec::<String>::new());
 
     let mut said = Vec::new();
     for (call, write) in calls.iter().zip(&writes) {

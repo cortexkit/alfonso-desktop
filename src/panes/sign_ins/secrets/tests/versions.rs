@@ -11,7 +11,7 @@ use crate::panes::sign_ins::versions::{CANCEL, KEEP, choice_key};
 const LISTING: &str = include_str!("../../../../../fixtures/sync-conflict-listing-v1.2/cases.json");
 const LAPTOP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const STUDIO: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const CHOOSE: &str = "Choose version\u{2026} 2 versions";
+const CHOOSE: &str = "Choose version: 2 versions of";
 
 fn cases() -> Value {
     serde_json::from_str(LISTING).unwrap()
@@ -70,9 +70,9 @@ fn chosen() -> Runtime<App> {
         &cases()["duplicates"][0]["response"],
     );
     wait(&mut rt, "the secret offers its choice", |rt| {
-        labelled(rt, CHOOSE).is_some()
+        offered(rt, CHOOSE).is_some()
     });
-    let button = labelled(&rt, CHOOSE).unwrap();
+    let button = offered(&rt, CHOOSE).unwrap();
     click(&mut rt, button);
     wait(&mut rt, "the dialog opened", |rt| {
         has_words(rt, "Choose a version of sync-listing-secret")
@@ -113,7 +113,7 @@ fn closing_and_opening_a_secrets_chooser_again_sends_nothing_more_until_the_answ
     wait(&mut rt, "the dialog closed", |rt| {
         !has_words(rt, "Choose a version of sync-listing-secret")
     });
-    let button = labelled(&rt, CHOOSE).unwrap();
+    let button = offered(&rt, CHOOSE).unwrap();
     click(&mut rt, button);
     wait(&mut rt, "the dialog opened again", |rt| {
         has_words(rt, "Choose a version of sync-listing-secret")

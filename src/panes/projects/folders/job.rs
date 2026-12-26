@@ -318,7 +318,11 @@ fn cancel_clone(s: &InWindow, pane: u64) -> El {
         .child(words(
             progress::CANCEL_CLONE,
             LABEL,
-            if target.is_some() { p.ink } else { p.ink_4 },
+            if target.is_some() {
+                p.ink
+            } else {
+                p.faint_words()
+            },
         ));
     let Some(target) = target else {
         return shown.disabled(true);

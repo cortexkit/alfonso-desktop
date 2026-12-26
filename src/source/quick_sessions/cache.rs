@@ -18,8 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use alfonso_core::panes::quick_sessions::{ConsumerId, OwnerKey, ScopeStatus, Sessions};
 use alfonso_core::wire::bindings::{BindingState, Computer};
-use alfonso_core::wire::quick_chat::QuickChatKey;
+use alfonso_core::wire::quick_chat::{QuickChatKey, listed_computer, listed_session};
 use alfonso_core::wire::steps::history::Session;
+use alfonso_core::wire::transcript::Key;
 
 use super::adapter::On;
 use super::area::visit::CachePanes;
@@ -226,11 +227,26 @@ fn known_elsewhere(s: &App, shown: &ShownChat) -> bool {
     let Some(stored) = stored_as(&shown.chat) else {
         return true;
     };
-    let copies = s.data.quick_sessions.chats.transcripts.keys();
-    copies
-        .filter(|chat| **chat != shown.chat && chat.computer() == shown.chat.computer())
-        .any(|chat| same_steps(chat.harness(), chat.session(), &stored))
+    let own = shown.chat.listed();
+    let there = |chat: &Key| listed_computer(chat) == Some(shown.chat.computer());
+    // Another one whose harness goes by the same name where the steps are stored.
+    s.data
+        .held_chat_lists()
+        .filter(|chat| **chat != own && there(chat))
+        .any(|chat| same_steps(&chat.0, listed_session(chat), &stored))
+        || known_beside(s, shown, &stored)
         || lives_there(s, &shown.row.owner, &stored)
+}
+
+/// Whether another program's session on that computer has the same names. Its
+/// list goes by the same name as this one's, so only the whole key tells it.
+fn known_beside(s: &App, shown: &ShownChat, stored: &Session) -> bool {
+    let mut others = s.data.quick_sessions.chats.shown();
+    others.any(|chat| {
+        *chat != shown.chat
+            && chat.computer() == shown.chat.computer()
+            && same_steps(chat.harness(), chat.session(), stored)
+    })
 }
 
 /// Whether an Alfonso living on computer `owner` has the session `stored`,

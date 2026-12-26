@@ -1,11 +1,9 @@
 //! The round button over a conversation that jumps to its newest message.
 
-use alfonso_core::wire::transcript;
 use rune::{ElementInfo, Runtime};
 
 use super::{rect_of, settle, window_of};
 use crate::chat::levels::Level;
-use crate::chat::pane::Chat;
 use crate::panes::newest::RESERVED;
 use crate::state::{App, FIRST};
 
@@ -19,15 +17,11 @@ fn near(a: f32, b: f32) -> bool {
 /// Shows the first Alfonso's recorded chat alone in the first window.
 fn show_chat(s: &mut App) {
     let agent = crate::rail::order(&s.model, None)[0].id.clone();
-    let messages = transcript::page(include_bytes!(
+    let page = crate::chat::scenes::reply(include_bytes!(
         "../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-    ))
-    .unwrap()
-    .messages;
+    ));
     s.show_alone(agent.clone());
-    let name = &s.agent(&agent).unwrap().name;
-    let chat = Chat::from_messages(&messages, name, Level::Conversation, s.zone());
-    s.put_chat(&agent, chat);
+    crate::chat::scenes::give_page(s, &agent, &page, Level::Conversation);
 }
 
 /// A chat told it stands above its end without being scrolled, so the

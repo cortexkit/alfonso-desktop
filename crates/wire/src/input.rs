@@ -73,6 +73,25 @@ impl KeyChoice {
     }
 }
 
+/// The name printed on the key that sends or presses: Return on a Mac's
+/// keyboard, Enter on every other.
+pub const RETURN: &str = return_name(cfg!(target_os = "macos"));
+
+const fn return_name(mac: bool) -> &'static str {
+    if mac { "Return" } else { "Enter" }
+}
+
+/// The name of a key to show, such as "Shift+Return", with Return or Enter
+/// in it replaced by the one this system's keyboards print. The app's lists
+/// of keys hold either name.
+pub fn key_name(key: &str) -> String {
+    key_name_on(key, cfg!(target_os = "macos"))
+}
+
+fn key_name_on(key: &str, mac: bool) -> String {
+    key.replace(return_name(!mac), return_name(mac))
+}
+
 /// One of the three keys that send from the message box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendKey {

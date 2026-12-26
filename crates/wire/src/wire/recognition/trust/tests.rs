@@ -356,7 +356,7 @@ fn each_end_has_its_words_its_button_and_its_command() {
         (
             after(CannotConfirm),
             UNTRUSTED,
-            "This computer can’t confirm it’s you right now. Try again, or run the command below.",
+            "This computer can’t verify it’s you right now. Try again, or run the command below.",
             Some("Trust this build"),
             true,
         ),

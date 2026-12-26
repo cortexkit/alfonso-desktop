@@ -33,12 +33,14 @@ mod place;
 pub use place::*;
 mod reads;
 pub use reads::{HeldKey, ReadFrom, ToggleRead};
+mod there;
+pub use there::*;
 mod toggle;
 pub use toggle::{
     AllowedActions, TOGGLE_WAIT, Toggle, ToggleAttempt, ToggleFollowup, ToggleReply, follow_toggle,
 };
 mod watch;
-pub use watch::{Refused, watch_list, watch_params};
+pub use watch::{Refused, watch_list, watch_list_there, watch_params};
 mod when;
 pub use when::{Ends, Event, Schedule, When};
 #[cfg(test)]
@@ -432,6 +434,10 @@ pub struct Flows {
     pub details: HashMap<String, Result<Details, String>>,
     /// The flow explicitly picked in the place, by id.
     pub picked: Option<String>,
+    /// The paired computer that flow is on, by its pairing's fingerprint;
+    /// none for a flow of this computer. Two computers can hold flows of one
+    /// id, so the id alone names none.
+    pub picked_on: Option<String>,
     pub scope: Scope,
     pub tab: Tab,
     pub filter: StateFilter,
@@ -615,7 +621,9 @@ impl Flows {
                     log_line!("flows: the overview watch ended: {reason}");
                 }
             }
-            SnapshotEvent::Stopped | SnapshotEvent::WatchStopped(_) => {
+            SnapshotEvent::Stopped
+            | SnapshotEvent::WatchStopped(_)
+            | SnapshotEvent::WatchNotOffered(_) => {
                 self.watch_down.remove(&scope);
                 self.watch_closed(&scope);
             }
@@ -1040,20 +1048,22 @@ pub async fn fetch_removed(
     cursor: Option<&str>,
 ) -> Result<(Overview, Vec<String>), String> {
     let link = consumer.current_epoch();
-    removed_page(refused, link, scope, cursor, |params| {
+    let answer = removed_page(refused, link, scope, cursor, |params| {
         call_overview(consumer, params)
     })
-    .await
+    .await;
+    overview_answer(answer)
 }
 
-/// [`fetch_removed`] with `read` in place of the connection numbered `link`.
+/// What [`fetch_removed`] is answered, with `read` in place of the connection
+/// numbered `link`.
 async fn removed_page<F: Future<Output = Result<Vec<u8>, CallError>>>(
     refused: &Refused,
     link: u64,
     scope: &Scope,
     cursor: Option<&str>,
     read: impl Fn(Value) -> F,
-) -> Result<(Overview, Vec<String>), String> {
+) -> Result<Vec<u8>, CallError> {
     let only = !refused.only_removed.holds(link);
     let mut answer = read(removed_params(scope, cursor, only)).await;
     if only && matches!(&answer, Err(error) if watch::refuses_params(error)) {
@@ -1062,7 +1072,7 @@ async fn removed_page<F: Future<Output = Result<Vec<u8>, CallError>>>(
             refused.only_removed.note(link);
         }
     }
-    overview_answer(answer)
+    answer
 }
 
 async fn call_overview(consumer: &SubcConsumer, params: Value) -> Result<Vec<u8>, CallError> {

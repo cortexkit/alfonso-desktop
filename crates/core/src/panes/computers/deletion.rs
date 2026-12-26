@@ -307,6 +307,8 @@ pub fn sign_in_operation(action: super::desktop::Action) -> Option<Operation> {
         Action::Way(way) => ("account.delete_sign_in", way.name()),
         Action::Submit(Asks::Address) => ("account.delete_email_code", ""),
         Action::Submit(Asks::Code) => ("account.delete_verify", ""),
+        // A deletion's sign-in never opens a second account.
+        Action::SecondAccount => return None,
         other => return other.operation(""),
     };
     Some(Operation {
@@ -414,7 +416,7 @@ fn retry_words(retry: Retry, now_ms: i64) -> Option<String> {
         Retry::NoAnswer => {
             "No answer came back, so it isn’t known whether deletion started. Try again to check."
         }
-        Retry::ComputerDeclined => "You didn’t confirm on this computer. Nothing was deleted.",
+        Retry::ComputerDeclined => "Verifying it’s you didn’t complete. Nothing was deleted.",
         Retry::ComputerBackoff { until_ms, wait_ms } => {
             let left = until_ms.saturating_sub(now_ms).min(wait_ms);
             if left <= 0 {
@@ -426,7 +428,7 @@ fn retry_words(retry: Retry, now_ms: i64) -> Option<String> {
             ));
         }
         Retry::ComputerUnavailable => {
-            "This computer couldn’t ask you to confirm right now. Nothing was deleted."
+            "This computer couldn’t ask you to verify it’s you right now. Nothing was deleted."
         }
     };
     Some(words.into())

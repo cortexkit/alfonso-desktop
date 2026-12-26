@@ -435,7 +435,7 @@ fn a_notifications_click_opens_nothing_behind_the_page_nor_after_it() {
     let clicked = |rt: &mut Runtime<App>| {
         rt.update(move |s, _| {
             let opens = ask(s);
-            s.windows.first_mut().notice_clicks.push(opens);
+            s.windows.first_mut().notice_clicks.push(opens.into());
         });
         settle(rt, 3);
         assert!(rt.state.windows.first().notice_clicks.is_empty());
@@ -453,7 +453,7 @@ fn a_notifications_click_opens_nothing_behind_the_page_nor_after_it() {
     // One already waits for the window as the page appears.
     rt.update(move |s, _| {
         let opens = ask(s);
-        s.windows.first_mut().notice_clicks.push(opens);
+        s.windows.first_mut().notice_clicks.push(opens.into());
         *s.data.link = Link::Recovery(untrusted());
     });
     settle(&mut rt, 3);

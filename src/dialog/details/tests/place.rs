@@ -93,12 +93,12 @@ fn a_heads_place_runs_from_you_down_to_its_reports_and_open_shows_a_heads_page()
     assert!(change.focusable);
     assert!(element(&rt, |e| e.key.as_deref() == Some("details-reports-row")).is_none());
 
-    // ↓ from the purpose's Change… reaches each of them, then the persona's
-    // Change…: a workspace head's persona can change.
-    rt.update(|_, tx| tx.focus(PURPOSE_CHANGE, true));
+    // The tree ends About: ↓ from Open beside the project reaches each of
+    // them in turn.
+    rt.update(|_, tx| tx.focus(super::super::window::PROJECT, true));
     settle(&mut rt, 2);
     let mut reached = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..4 {
         key(&mut rt, Key::Down);
         reached.extend(focused(&rt));
     }
@@ -115,7 +115,6 @@ fn a_heads_place_runs_from_you_down_to_its_reports_and_open_shows_a_heads_page()
             tree::CHANGE.to_owned(),
             tree::open_key(&first.0),
             tree::open_key(&second.0),
-            PERSONA.to_owned(),
         ]
     );
 
@@ -244,7 +243,7 @@ fn change_on_place_sends_the_change_once_and_says_how_it_ended() {
     assert_eq!(authorized[0].kind, "agent.set_supervisor");
     let body: Value = serde_json::from_str(&authorized[0].choice).unwrap();
     assert_eq!(body["params"], first[0], "the press authorised what went");
-    assert!(text(&rt, "Confirm on this computer to continue."));
+    assert!(text(&rt, "Verify it\u{2019}s you to continue."));
     let change = element(&rt, |e| e.key.as_deref() == Some(tree::CHANGE)).unwrap();
     assert!(!change.focusable, "one change at a time");
 
@@ -253,7 +252,10 @@ fn change_on_place_sends_the_change_once_and_says_how_it_ended() {
         s.data.agent_dialogs.replies.append(&mut replies);
     });
     settle(&mut rt, 4);
-    assert!(text(&rt, "Not confirmed, so nothing was changed."));
+    assert!(text(
+        &rt,
+        "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed."
+    ));
     for _ in 0..40 {
         rt.frame(0.05);
     }
@@ -269,7 +271,10 @@ fn change_on_place_sends_the_change_once_and_says_how_it_ended() {
     assert_eq!(both.len(), 2);
     assert_eq!(both[1]["supervisor_agent_id"], Value::Null);
     assert_ne!(both[1]["request_key"], both[0]["request_key"]);
-    assert!(!text(&rt, "Not confirmed, so nothing was changed."));
+    assert!(!text(
+        &rt,
+        "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed."
+    ));
 
     // A window drawn for a picture sends nothing.
     let (mut rt, id, calls) = window();

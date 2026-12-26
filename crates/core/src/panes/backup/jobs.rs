@@ -315,6 +315,8 @@ pub enum Action {
     Limit,
     /// Moving the recovery copy to the vault's recovery key.
     Move,
+    /// Finishing the removal of a computer from the backup.
+    Remove,
 }
 
 impl Action {
@@ -329,6 +331,7 @@ impl Action {
             Self::Delete => "nothing was deleted",
             Self::Limit => "the limit wasn\u{2019}t changed",
             Self::Move => "nothing moved",
+            Self::Remove => "nothing changed",
         }
     }
 }

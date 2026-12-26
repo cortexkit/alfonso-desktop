@@ -25,6 +25,7 @@ pub(super) enum ChatWrite {
 
 pub(super) struct Waiting {
     agent: String,
+    from: Option<String>,
     until: Instant,
     reply: Receiver<WakeReply>,
     message: ChatWrite,
@@ -32,10 +33,8 @@ pub(super) struct Waiting {
 
 impl App {
     pub(crate) fn person_sleeping(&self, agent: &str) -> bool {
-        !self.data.elsewhere(agent)
-            && self
-                .agent(agent)
-                .is_some_and(|agent| HoldKind::Sleep.personal(&agent.dnd))
+        self.agent(agent)
+            .is_some_and(|agent| HoldKind::Sleep.personal(&agent.dnd))
     }
 
     /// How long a send that first wakes its Alfonso (`wake_shown`) waits
@@ -51,9 +50,11 @@ impl App {
         message: ChatWrite,
     ) {
         if let Some(until) = until {
+            let from = self.data.write_place(agent).computer().map(str::to_owned);
             if let Some(reply) = wake_for_send(self, agent, until) {
                 self.chat_wakes.push(Waiting {
                     agent: agent.into(),
+                    from,
                     until,
                     reply,
                     message,
@@ -61,7 +62,7 @@ impl App {
                 return;
             }
             self.data
-                .finish_dnd(agent, Change::Wake, Err(Failure::Unanswered));
+                .finish_dnd_from(agent, Change::Wake, from, Err(Failure::Unanswered));
         }
         self.dispatch_chat_write(message);
     }
@@ -83,7 +84,8 @@ impl App {
                 Err(_) => Err(Failure::Unanswered),
             };
             let waiting = self.chat_wakes.remove(at);
-            self.data.finish_dnd(&waiting.agent, Change::Wake, answer);
+            self.data
+                .finish_dnd_from(&waiting.agent, Change::Wake, waiting.from, answer);
             self.dispatch_chat_write(waiting.message);
             changed = true;
         }

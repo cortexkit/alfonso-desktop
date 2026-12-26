@@ -24,7 +24,7 @@ pub const APPLY: &str = "Apply";
 pub const BACK: &str = "Back";
 /// A review with a media rule whose plan the daemon says saves without
 /// this computer's check.
-pub const NO_CONFIRMATION: &str = "These changes don\u{2019}t need confirmation.";
+pub const NO_CONFIRMATION: &str = "These changes don\u{2019}t need you to verify it\u{2019}s you.";
 /// A row's control that opens its editor.
 pub const EDIT_BUDGET: &str = "Edit budget";
 /// The control that opens the dialog of the two rules.
@@ -335,7 +335,7 @@ pub fn note(saving: &Saving, changes: &[Change], media: usize) -> Option<String>
         } => "This computer\u{2019}s settings aren\u{2019}t protected yet, so it is saved at once."
             .into(),
         Saving::Ready { .. } if limits && media == 0 => {
-            "Raising the limit requires confirmation on this computer.".into()
+            "Raising the limit asks you to verify it\u{2019}s you on this computer.".into()
         }
         Saving::Ready { .. } => format!(
             "Saving it asks you to {}.",

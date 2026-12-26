@@ -104,6 +104,7 @@ impl Sessions {
         {
             owner.withdraw_watch();
             owner.offer_subscribe(tick(&mut self.serial));
+            self.writes.reads_ended(&id.owner);
         }
     }
 

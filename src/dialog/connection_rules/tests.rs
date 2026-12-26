@@ -2,7 +2,8 @@
 //! recorded stand-in for Service Connections: what it reads, each write
 //! sent once at a press the input gate lets through (and never from a
 //! look-only window), a declined check that leaves the row as it was, Show
-//! older, and the keys.
+//! older, and the keys. An "Allow" that counts on all of the person's computers
+//! is in [`for_all`].
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -20,6 +21,8 @@ use super::{
 };
 use crate::screen_tests::{click, rect_of, window_of};
 use crate::state::App;
+
+mod for_all;
 
 const OPS: &[u8] = include_bytes!("../../../fixtures/person-action-rules-v1.10/app-ops.json");
 const CONNECTION: &str = "shared";
@@ -256,7 +259,10 @@ fn a_mail_send_refresh_removes_general_allow_and_cannot_spend_an_old_press() {
     settle(&mut rt);
     assert_eq!(writes(), 0);
     assert!(crate::gate::take_authorized().is_empty());
-    assert!(shows(&rt, "Manage email rules in Permissions."));
+    assert!(shows(
+        &rt,
+        "Allowed by address, on an email\u{2019}s card. Permissions lists them."
+    ));
     press(&mut rt, &setting_key("send_message"));
     assert!(rect_of(&rt, "menu-item-1").is_some());
     assert!(rect_of(&rt, "menu-item-2").is_none());
@@ -623,7 +629,12 @@ fn the_dialogs_commands_are_compact_and_outlined() {
             .iter()
             .find(|e| !e.exiting && e.path.starts_with(&inside) && e.text.is_some())
             .unwrap_or_else(|| panic!("{control} draws its words"));
-        assert_eq!(words.text, button.label, "{control}");
+        let shown = words.text.as_deref().unwrap_or_default();
+        assert!(
+            crate::screen_tests::offers(button, shown),
+            "{control}: {:?}",
+            button.label
+        );
         assert!(!words.text_cut, "{control}");
     }
 }

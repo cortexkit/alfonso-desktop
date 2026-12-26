@@ -10,7 +10,7 @@ pub fn control(c: char) -> bool {
 
 /// Whether `c` draws as itself: neither a control character, an invisible
 /// one, nor one that reorders the text around it.
-pub(crate) fn shows(c: char) -> bool {
+pub fn shows(c: char) -> bool {
     !control(c)
         && !matches!(c, '\u{00ad}' | '\u{034f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200d}' | '\u{2060}'..='\u{2065}'

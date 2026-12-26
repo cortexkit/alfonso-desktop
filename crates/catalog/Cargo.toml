@@ -9,6 +9,7 @@ publish = false
 alfonso-analytics = { path = "../analytics" }
 alfonso-settings = { path = "../settings" }
 alfonso-wire = { path = "../wire" }
+# Only the sample data that `test-support` adds uses it.
 base64.workspace = true
 chrono.workspace = true
 hex.workspace = true
@@ -16,7 +17,6 @@ hex.workspace = true
 hpke = { version = "0.11", default-features = false, features = ["alloc", "x25519"] }
 zeroize = "1"
 serde.workspace = true
-regex.workspace = true
 url.workspace = true
 # preserve_order: a tool's parameters show in the order its schema lists
 # them, as the model reads them. Naming it here keeps that order when this
@@ -46,3 +46,4 @@ test-support = ["alfonso-analytics/test-support", "alfonso-settings/test-support
 alfonso-wire = { path = "../wire", features = ["test-support"] }
 alfonso-analytics = { path = "../analytics", features = ["test-support"] }
 alfonso-settings = { path = "../settings", features = ["test-support"] }
+regex.workspace = true

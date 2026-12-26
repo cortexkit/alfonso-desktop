@@ -13,8 +13,8 @@ fn a_replaced_link_cannot_finish_the_new_links_first_artifacts_read() {
     let start = |data: &mut Data| {
         data.scene_paired(computer);
         let binding = data.computer_bindings.get(computer).unwrap().number;
-        // A new connection gets a fresh store, so its first ticket can be
-        // the same as the last connection's. Only the binding differs.
+        // Each connection gets a fresh store here, so that both first tickets
+        // are the same. Only the binding differs.
         let stores = Shown::quiet(&mut data.remote_artifacts);
         stores.remove(computer);
         let lists = stores.entry(computer.into()).or_default();

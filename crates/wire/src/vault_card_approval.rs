@@ -209,10 +209,7 @@ impl Rules {
         now_ms: i64,
     ) -> Result<PreparedAllow, AllowError> {
         let access = access_grant(current, choice, now_ms)?;
-        let issued_at_ms = current.clock.issued_at(now_ms);
-        if issued_at_ms >= access.expires_at_ms {
-            return Err(AllowError::NotPending);
-        }
+        let issued_at_ms = current.clock.vault_issued_at(now_ms);
         let binding = registration
             .vault_binding(current.computer)
             .ok_or(AllowError::NotReady)?;
@@ -229,12 +226,8 @@ impl Rules {
             request_id: access.request_id.clone(),
             statement_b64url: access.statement_b64url.clone(),
         };
-        let envelope = paired::prepare(
-            paired::Form::Access(&statement),
-            &binding.presence.facts,
-            issued_at_ms,
-        )
-        .map_err(AllowError::Envelope)?;
+        let envelope = paired::prepare(&statement, &binding.presence.facts, issued_at_ms)
+            .map_err(AllowError::Envelope)?;
         Ok(PreparedAllow {
             round,
             access: access.clone(),
@@ -297,10 +290,7 @@ impl Rules {
         {
             return Err(AllowError::SignatureDoesNotVerify);
         }
-        let body = prepared
-            .envelope
-            .request(&signature)
-            .ok_or(AllowError::Unsupported)?;
+        let body = prepared.envelope.request(&signature);
         self.rounds
             .insert(prepared.round.clone(), Phase::Vault(attempt.clone()));
         Ok(VaultRequest {

@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/chat-list-changed-by-v1/full.json",
+    "category": "execution-id",
+    "sha256": "58eca63e9e270e537e2f46472584600748dc15d9a10a6fe48d94feba12d8bbc4",
+    "reason": "Ids of the chat and its turns that Chat Views' sample records, with invented words. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/chat-list-changed-by-v1/simple.json",
+    "category": "execution-id",
+    "sha256": "11d235b2d06e5deb3d1b693f27bd78c5362994c7be4234d4bc98fddfd74561ba",
+    "reason": "Ids of the chat and its turns that Chat Views' sample records, with invented words. They open nothing outside the computer they were recorded on."
+  }
+]

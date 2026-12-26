@@ -18,7 +18,7 @@ use rune::{
 use crate::dialog::one_holder::By;
 use crate::dialog::{Dialog, Foot, Frame, Ground, Head, Hint};
 use crate::state::{App, InWindow, Which};
-use crate::ui::scale::{GROUP_ABOVE, GROUP_BELOW, S4, S10};
+use crate::ui::scale::{self, GROUP_ABOVE, GROUP_BELOW, S4, S10};
 use crate::ui::{MEDIUM, MOD, REGULAR, avatar, icon, label};
 use crate::views::{self, NodeView as _, Reach};
 use crate::{icons, rail, shell};
@@ -124,6 +124,8 @@ pub(crate) enum Pending {
     Doctor,
     TryConnecting,
     BringBackFile,
+    /// Open the dialog that makes a room.
+    NewRoom,
     /// Open a window beside the one the list was opened in.
     NewWindow,
     /// Start a quick session, or show the other of the rail's two lists.
@@ -342,6 +344,11 @@ fn opened(s: &App, which: impl Which) -> Option<&Opened> {
     }
 }
 
+/// Whether window `which` shows the command list.
+pub(crate) fn is_open(s: &App, which: impl Which) -> bool {
+    opened(s, which).is_some()
+}
+
 fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     match &mut *s.windows.get_mut(which).dialog {
         Some(Dialog::Commands(list)) => Some(list),
@@ -453,7 +460,7 @@ pub fn open(s: &mut App, which: impl Which) {
     }
     let agent = &*s.windows.get(which).focus;
     let mut transcript = Vec::new();
-    let can_act = !s.data.waiting_to_write(agent);
+    let can_act = !s.data.out_of_hand(agent);
     if let Some(words) =
         alfonso_core::panes::model_dialog::command(&s.model, &s.data.details, agent)
             .filter(|_| can_act)
@@ -496,6 +503,17 @@ pub fn open(s: &mut App, which: impl Which) {
             .find(|section| section.title == Some("App"))
     {
         app.entries.push(rail_choice(lists));
+    }
+    // As the Rooms list draws its button once a read has answered.
+    if s.data.rooms.read
+        && let Some(app) = sections
+            .iter_mut()
+            .find(|section| section.title == Some("App"))
+    {
+        app.entries.push(agent_command(
+            alfonso_core::panes::rooms::NEW_ROOM_COMMAND.into(),
+            Pending::NewRoom,
+        ));
     }
     if offers_try
         && let Some(app) = sections
@@ -596,7 +614,7 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
         .chat_of(&s.windows.get(which).focus)
         .filter(|_| !page_hidden(s, which))
         .and_then(|chat| {
-            if s.data.waiting_to_write(&s.windows.get(which).focus) {
+            if s.data.out_of_hand(&s.windows.get(which).focus) {
                 return None;
             }
             let (_, listed) = crate::source::command_reads::known(s, &chat)?;
@@ -698,8 +716,8 @@ fn settings_inputs(s: &App) -> [u64; 4] {
     ]
 }
 
-/// The App section's Settings rows: Open settings, then Settings' own pages
-/// as its list down the left has them now, then one for each module
+/// The App section's Settings rows: Settings' own pages as its list down the
+/// left has them now, then one for each module
 /// Subconscious lists, except one the Remote Builds rule hides or leaves
 /// with nothing to show ([`crate::panes::settings::command_offers`]).
 fn settings_choices(s: &App) -> Vec<Choice> {
@@ -712,12 +730,10 @@ fn settings_choices(s: &App) -> Vec<Choice> {
         action: Pending::Settings(page, None),
     };
     let shows = |module: &str| crate::panes::settings::command_offers(s, module);
-    let mut entries = vec![setting("Open settings".into(), Page::Appearance)];
-    entries.extend(
-        crate::panes::settings::own_commands(s)
-            .into_iter()
-            .map(|(page, title)| setting(title, page)),
-    );
+    let mut entries: Vec<Choice> = crate::panes::settings::own_commands(s)
+        .into_iter()
+        .map(|(page, title)| setting(title, page))
+        .collect();
     entries.extend(
         settings::listed(Some(&s.data.settings))
             .iter()
@@ -1102,12 +1118,15 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
         tx.wake_after(Duration::ZERO);
         return false;
     }
+    // Asked while the command is still there: one that is picked keeps the page
+    // of a copy about to open itself again away, so that a form can open.
+    let hidden = crate::module_health::takes_window(s);
     let Some((action, _)) = s.windows.get_mut(tx.window_key()).pending_command.take() else {
         return false;
     };
     // A command picked just before the page that hides the workspace came up
     // would act behind it. Only the doctor opens over that page.
-    if crate::module_health::recovery::shows(s).is_some() && !matches!(action, Pending::Doctor) {
+    if hidden && !matches!(action, Pending::Doctor) {
         return false;
     }
     tx.instant();
@@ -1176,11 +1195,11 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
             return true;
         }
         Pending::Doctor => {
-            s.open_doctor(
-                tx.window_key(),
+            s.press_doctor(
                 alfonso_core::panes::doctor::CalledFrom::CommandList,
                 None,
                 None,
+                tx,
             );
             return true;
         }
@@ -1190,6 +1209,10 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
         }
         Pending::BringBackFile => {
             crate::source::archive_fleet::pick(s, tx);
+            return true;
+        }
+        Pending::NewRoom => {
+            crate::dialog::new_room::open(s, tx.window_key());
             return true;
         }
         Pending::NewWindow => {
@@ -1224,7 +1247,7 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
                     .into_iter()
                     .find(|(_, component)| component.is_chat())
             {
-                crate::ui::focus(tx, crate::chat::composer::words_key(pane, &id));
+                crate::ui::focus(tx, crate::chat::moved_away::keyboard_key(s, pane, &id));
             }
         }
         Action::View(id) | Action::Needs(id) => s.open_view_keyed(&id, tx),
@@ -1376,6 +1399,7 @@ pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
                 .map(|flow| new_alfonso::crumbs(s, &flow.rules.crumbs())),
         )
         .child(field);
+    let question = list.flow.as_ref().and_then(|flow| flow.rules.question());
     let tallest = (height * 0.72).clamp(260., 640.);
     let viewport = cx.layout(LIST);
     let visible: Vec<_> = list
@@ -1417,7 +1441,7 @@ pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
         col()
             .key(LIST)
             .role("listbox")
-            .label(list.name)
+            .label(question.clone().unwrap_or_else(|| list.name.into()))
             .w_full()
             .h(list.height.min(tallest))
             .min_h(0.)
@@ -1472,6 +1496,17 @@ pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
         .w_full()
         .shrink()
         .min_h(0.)
+        .children(question.map(|words| {
+            rune::text(words)
+                .key("command-question")
+                .font(scale::LABEL)
+                .color(p.ink_2)
+                .w_full()
+                .min_w(0.)
+                .wrap_anywhere()
+                .px(INSET + S10)
+                .pt(S10)
+        }))
         .child(rows)
         .children(list.picker_problem.map(|words| {
             rune::text(words)

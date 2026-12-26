@@ -7,7 +7,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::*;
-use crate::{ApprovalKey, sign_desktop_approval_bytes};
+use crate::{ApprovalKey, sign_desktop_approval_bytes, sign_desktop_approval_texts};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const NO_COMPLETION: Duration = Duration::from_millis(100);
@@ -436,4 +436,35 @@ fn synthetic_absence_of_a_store_makes_no_key() {
         store.find_approval(&slot),
         Err(KeyError::Gone(KeyKind::Approval))
     );
+}
+
+/// One check covers a second text, but on a system that asks at every
+/// signature, where that text comes back unsigned rather than asked about.
+#[test]
+fn one_check_covers_two_texts_or_leaves_the_second_unsigned() {
+    let slot = Slot::new("approval-key-test", "two-texts", None);
+    for (form, guard, both) in [
+        (KeyForm::P256, GuardKind::BiometryOrPassword, true),
+        (KeyForm::P256, GuardKind::PasswordOnly, true),
+        (KeyForm::Rsa2048, GuardKind::WindowsHello, false),
+    ] {
+        let store = MemoryStore::default().open(form, guard);
+        let key = store.make_approval_if_absent(&slot).unwrap();
+        let mut asked = 0;
+        let (own, second) =
+            sign_desktop_approval_texts(&store, &key, b"one", Some(b"two"), "both", |_| {
+                asked += 1;
+                CheckOutcome::Approved
+            })
+            .unwrap();
+        assert_eq!(asked, 1);
+        assert!(key.public().verify(b"one", &own));
+        assert_eq!(second.is_some(), both, "{guard:?}");
+        assert!(second.is_none_or(|second| key.public().verify(b"two", &second)));
+        let declined =
+            sign_desktop_approval_texts(&store, &key, b"one", Some(b"two"), "both", |_| {
+                CheckOutcome::CancelledOrDeclined
+            });
+        assert_eq!(declined, Err(KeyError::CancelledOrDeclined));
+    }
 }

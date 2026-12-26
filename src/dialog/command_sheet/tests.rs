@@ -21,6 +21,7 @@ enum Answer {
     Refused,
     Uncertain,
     Stale,
+    WrapupUnavailable,
 }
 
 #[derive(Clone, Default)]
@@ -54,6 +55,10 @@ struct Window {
 }
 
 fn window(list: impl FnOnce(&mut commands::ListReply), answer: Answer) -> Window {
+    window_on("Focus", list, answer)
+}
+
+fn window_on(page: &str, list: impl FnOnce(&mut commands::ListReply), answer: Answer) -> Window {
     let mut rt = window_of((1200., 820.));
     let mut installed = None;
     let calls = Calls::default();
@@ -62,6 +67,7 @@ fn window(list: impl FnOnce(&mut commands::ListReply), answer: Answer) -> Window
     let next = answers.clone();
     rt.window_focus(true);
     rt.update(|s, _| {
+        s.show_page(page);
         installed = Some(chat(s));
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
         s.chat_sends = Some(Vec::new());
@@ -85,6 +91,11 @@ fn window(list: impl FnOnce(&mut commands::ListReply), answer: Answer) -> Window
                         preview["result"]["version"] = json!("b".repeat(64));
                         return Some(Ok(serde_json::to_vec(&preview).unwrap()));
                     }
+                    ("magic-context", "wrapup")
+                        if matches!(next.get(), Answer::WrapupUnavailable) =>
+                    {
+                        br#"{"result":{"available":false,"version":"unavailable"}}"#
+                    }
                     ("magic-context", "wrapup") => WRAPUP,
                     other => panic!("unexpected preview {other:?}"),
                 },
@@ -104,6 +115,7 @@ fn window(list: impl FnOnce(&mut commands::ListReply), answer: Answer) -> Window
                         ))));
                     }
                     Answer::Stale => STALE,
+                    Answer::WrapupUnavailable => panic!("the unavailable command ran"),
                 },
                 other => panic!("unexpected call {other:?}"),
             };
@@ -297,6 +309,131 @@ fn return_with_the_slash_list_open_never_sends_a_message() {
     assert!(w.focused(&w.field()));
 }
 
+#[test]
+fn slash_argument_opens_the_sheet_with_two_and_sends_nothing() {
+    let mut w = window(|_| {}, Answer::Done);
+    w.focus();
+    w.type_text("/ctx-wrapup 2");
+    assert!(w.words("Summarize history"));
+    assert!(!w.has("chat-slash-row-1"));
+    w.key(Key::Enter);
+    let opened = opened(&w.rt.state, w.rt.state.windows.first_id()).expect("the opened sheet");
+    assert_eq!(opened.fields[0].given(), Given::Typed("2".into()));
+    assert_eq!(opened.params.as_ref().unwrap().args["messages_to_keep"], 2);
+    assert_eq!(w.draft(), "");
+    assert_eq!(w.sent(), 0);
+    assert!(w.calls.runs().is_empty());
+}
+
+#[test]
+fn slash_argument_sends_as_written_after_escape() {
+    let mut w = window(|_| {}, Answer::Done);
+    w.focus();
+    w.type_text("/ctx-wrapup 2");
+    w.key(Key::Escape);
+    assert!(!w.has(SLASH));
+    crate::screen_tests::physical_return(&mut w.rt);
+    assert_eq!(w.sent(), 1);
+    assert_eq!(
+        w.rt.state.chat_sends.as_ref().unwrap()[0].text,
+        "/ctx-wrapup 2"
+    );
+}
+
+#[test]
+fn slash_unknown_without_the_context_prefix_sends_as_written() {
+    let mut w = window(|_| {}, Answer::Done);
+    w.focus();
+    w.type_text("/unknown 2");
+    assert!(!w.has(SLASH));
+    crate::screen_tests::physical_return(&mut w.rt);
+    assert_eq!(w.sent(), 1);
+    assert_eq!(
+        w.rt.state.chat_sends.as_ref().unwrap()[0].text,
+        "/unknown 2"
+    );
+}
+
+#[test]
+fn slash_context_status_opens_focus_at_this_fonso() {
+    let mut w = window_on("Fleet", |_| {}, Answer::Done);
+    assert_eq!(w.rt.state.windows.first().view.template_name(), "Fleet");
+    w.focus();
+    w.type_text("/ctx-status");
+    assert!(w.words("What this chat's Fonso has in mind, and its notes"));
+    assert!(!w.has("chat-slash-row-1"));
+    w.key(Key::Enter);
+    let window = w.rt.state.windows.first();
+    assert_eq!(window.view.template_name(), "Focus");
+    assert_eq!(window.focus.as_str(), w.agent);
+    assert_eq!(w.draft(), "");
+    assert_eq!(w.sent(), 0);
+    assert!(window.dialog.is_none());
+    assert!(w.calls.runs().is_empty());
+}
+
+#[test]
+fn slash_unknown_context_word_never_sends_even_after_escape() {
+    let mut w = window(|_| {}, Answer::Done);
+    w.focus();
+    w.type_text("/ctx-recomp");
+    assert!(!w.has(SLASH));
+    crate::screen_tests::physical_return(&mut w.rt);
+    settle(&mut w.rt, 3);
+    assert!(w.words("Magic Context in CortexKit has no such command."));
+    crate::screen_tests::physical_return(&mut w.rt);
+    assert_eq!(w.draft(), "/ctx-recomp");
+    assert_eq!(w.sent(), 0);
+    w.key(Key::Escape);
+    assert!(!w.has(SLASH));
+    crate::screen_tests::physical_return(&mut w.rt);
+    settle(&mut w.rt, 3);
+    assert!(w.words("Magic Context in CortexKit has no such command."));
+    assert_eq!(w.draft(), "/ctx-recomp");
+    assert_eq!(w.sent(), 0);
+}
+
+#[test]
+fn slash_reopening_refreshes_an_unavailable_preview_once() {
+    let mut w = window(|_| {}, Answer::WrapupUnavailable);
+    w.focus();
+    w.type_text("/wr");
+    assert!(w.words("Not available right now."));
+    assert_eq!(w.calls.previews().len(), 1);
+    w.key(Key::Escape);
+    w.answer.set(Answer::Done);
+    w.type_text("a");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while w.words("Not available right now.") && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        w.time(0.01);
+    }
+    assert!(!w.words("Not available right now."));
+    assert_eq!(w.calls.previews().len(), 2);
+    std::thread::sleep(commands::PREVIEW_INTERVAL);
+    w.type_text("p");
+    assert_eq!(w.calls.previews().len(), 2);
+}
+
+#[test]
+fn no_summary_model_button_opens_ai_model_routing_settings() {
+    let mut w = window(|_| {}, Answer::Done);
+    w.rt.update(|s, _| hold_story(s, &w.key, Story::NoModel));
+    w.sheet("wrapup");
+    assert!(w.words("No model for summaries"));
+    w.click("summarizer-model-routing");
+    let window = w.rt.state.windows.first();
+    assert_eq!(window.view.template_name(), "Settings");
+    assert_eq!(
+        window.panes.settings.page,
+        alfonso_core::panes::settings::Page::Module(
+            alfonso_core::panes::settings::models::ROUTING_MODULE.into()
+        )
+    );
+    assert!(window.dialog.is_none());
+    assert!(w.calls.runs().is_empty());
+}
+
 /// A command runs on the computer that holds the chat's Alfonso. A sheet
 /// left open when the Alfonso moves to another computer would run it on this
 /// one, so the sheet closes, as it never opens for such an Alfonso.
@@ -359,7 +496,10 @@ fn a_chat_with_no_commands_keeps_sending_slash_words_as_messages() {
 #[test]
 fn a_recorded_chat_does_not_offer_commands_for_its_read_only_transcript() {
     let mut w = window(|_| {}, Answer::Done);
-    w.rt.update(|s, _| s.chats.get_mut(&w.agent).unwrap().recorded = true);
+    w.rt.update(|s, _| {
+        let chat = s.data.chat_of(&w.agent).unwrap();
+        crate::shown::Shown::apply(&mut s.chats_beside.recorded, |held| held.insert(chat));
+    });
     w.focus();
     w.type_text("/");
     assert!(!w.has(SLASH));

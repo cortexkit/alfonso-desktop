@@ -128,7 +128,15 @@ impl Held {
             assert!(
                 operations.iter().all(|op| matches!(
                     op.as_str(),
-                    LOCAL | GET | "route.open" | "server.describe" | DEVICES
+                    LOCAL
+                        | GET
+                        | "route.open"
+                        | "server.describe"
+                        | DEVICES
+                        | COMPUTERS
+                        // What a connected window reads for its list of devices.
+                        | "callosum.device_approvals_watch"
+                        | "callosum.device_approvals_read"
                 )),
                 "{operations:?}"
             );
@@ -778,6 +786,13 @@ fn the_deadline_passing_marks_each_use_by_its_own_deadline_without_a_new_deliver
             s.test_clock.as_ref().unwrap().set(deadline + 1);
             Shown::touch(&s.data.approvals);
         });
+        // No connection was said, so that only the card's own requests leave.
+        // The page for that would cover the card within this minute.
+        w.rt.update(|s, _| {
+            *s.outage = crate::module_health::no_link::Absence::fixed(
+                alfonso_core::wire::reconnect::outage::Stage::Kept,
+            );
+        });
         // The model's clock moves once a minute on the window's own clock.
         w.rt.frame(61.);
         w.until("the model's clock past the deadline", |s| {
@@ -902,6 +917,43 @@ struct RelistSnapshot {
     unreadable_notice: bool,
 }
 
+/// What the check of a card's uses goes by here, and what the window shows.
+fn seen(w: &Window) -> String {
+    let s = w.state();
+    let keys = keys(s);
+    let target = keys.here_target.as_ref();
+    let mut words = texts(&words_in(&w.rt, crate::dialog::SURFACE));
+    if words.is_empty() {
+        words = (w.rt.elements().into_iter())
+            .filter(|element| element.text.is_some() || element.key.is_some())
+            .map(|element| {
+                let going = if element.exiting { " (going)" } else { "" };
+                format!("{:?}/{:?}{going}", element.key, element.text)
+            })
+            .collect();
+    }
+    let filing = FilingRoute {
+        fingerprint: target.map(|target| target.computer.as_str()),
+        machine_id: keys.shared_reviews.machine().map(|(_, id)| id),
+    };
+    let checked = (s.data.approvals.cards.get(CARD))
+        .map(|card| CheckedFlowKeys::check(card, filing).map(|_| ()));
+    format!(
+        "opening {}, clock {}, uses {checked:?}, route {:?}, connection {:?}, machine {:?}, inventory {:?}, card {}, words {words:?}",
+        opened_serial(s),
+        s.model.now,
+        target.map(|target| (target.epoch, target.computer.as_str())),
+        s.data.sign_ins_transport_epoch,
+        keys.shared_reviews.machine(),
+        s.data
+            .computers
+            .inventory
+            .as_ref()
+            .map(|held| &held.fingerprint),
+        s.data.approvals.cards.contains_key(CARD),
+    )
+}
+
 fn check_relist(mut held: Held, target: Value, fingerprint: &str, headings: &[&str]) {
     let original_round = target["round"].as_u64().unwrap_or_default();
     let same_target = target.to_string();
@@ -912,10 +964,8 @@ fn check_relist(mut held: Held, target: Value, fingerprint: &str, headings: &[&s
     let first = relist_body(&same_target, 0);
     assert!(deliver_relist(&mut held, &first, None));
     held.w.open(CARD);
-    assert!(
-        settles_listed(&mut held.w),
-        "the initial list shows key uses"
-    );
+    let listed = settles_listed(&mut held.w);
+    assert!(listed, "no key uses on the initial list: {}", seen(&held.w));
     let signed = held.route == Route::Paired;
     let answers = |held: &mut Held| {
         if signed {
@@ -1028,9 +1078,15 @@ fn freshly_decoded_relist_keeps_the_local_home_flow_review() {
     described(&mut held.w, epoch, MACHINE);
     let target = home_relist_target();
     let now = target["createdAtMs"].as_i64().unwrap();
-    held.w
-        .rt
-        .update(|s, _| s.test_clock.as_ref().unwrap().set(now));
+    held.w.rt.update(|s, _| {
+        s.test_clock.as_ref().unwrap().set(now);
+        // The computer it reads from is there. After a minute without a
+        // connection a page would take the window, and the card with it.
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 1,
+            ready: 1,
+        };
+    });
     held.w.rt.frame(61.);
     held.w
         .until("the home recording's clock", |s| s.model.now == now);

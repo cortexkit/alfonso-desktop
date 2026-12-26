@@ -1,6 +1,8 @@
 //! A computer for tests, reached through core's `PairedLink`: it records
 //! every operation it is asked and answers each from a pinned reply.
 
+pub(crate) mod chats;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -62,6 +64,10 @@ struct Held {
     subscribe_errors: HashMap<String, PairedError>,
     watch_ends: HashMap<String, Result<(), PairedError>>,
     end_holds: HashMap<String, (oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// What the lists of all chats say of calls: the records of their makers.
+    records: Vec<Value>,
+    /// The chats that were asked for as lists.
+    chats: Vec<chats::Chat>,
 }
 
 type Reply = (Value, Result<Vec<u8>, PairedError>);
@@ -86,6 +92,11 @@ pub(crate) struct Recorder {
     /// While false, a reviewed change waits before its last checks, as one
     /// held up on its way to the coordinator would.
     changes_open: watch::Sender<bool>,
+    /// While set, every read and every new watch fails as one to a computer
+    /// that can't be reached does.
+    failing: AtomicBool,
+    /// Counts the times every open watch was ended at once.
+    ended: watch::Sender<u64>,
     /// Itself, for the catalog views that send through it.
     this: Weak<Recorder>,
 }
@@ -102,6 +113,8 @@ impl Default for Recorder {
             catalog: Mutex::default(),
             catalog_changes: watch::Sender::new(0),
             changes_open: watch::Sender::new(true),
+            failing: AtomicBool::default(),
+            ended: watch::Sender::new(0),
             this: Weak::new(),
         }
     }
@@ -131,7 +144,7 @@ impl Recorder {
 
     /// Stands in for this computer in `live`. The reads and watches the app
     /// makes here come to this recorder, and so does every call it sends
-    /// over this computer's own client, as Made of's Save does: the real
+    /// over this computer's own client, as the details' Save does: the real
     /// client takes those to a private daemon, which asks the recorder and
     /// answers as it does. Nothing outside the test is reached. The daemon
     /// ends when what this returns is dropped.
@@ -156,6 +169,13 @@ impl Recorder {
 
     pub(crate) fn reply(&self, method: &str, reply: impl Into<Vec<u8>>) -> &Self {
         self.reply_when(method, Value::Object(Default::default()), reply)
+    }
+
+    /// The chats' lists have these records on their calls.
+    pub(crate) fn records(&self, records: &[u8]) -> &Self {
+        let records = serde_json::from_slice(records).expect("records are JSON");
+        self.held.lock().unwrap().records.push(records);
+        self
     }
 
     /// Replies to a read of `method` whose parameters hold every member of
@@ -297,6 +317,17 @@ impl Recorder {
 
     pub(crate) fn answer(&self) {
         self.open.send_replace(true);
+    }
+
+    /// Makes every read and new watch from now on fail, or answer again.
+    pub(crate) fn fail(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// Ends every watch open now, as a module that restarts does. A watch
+    /// opened after it starts over with the events its method has.
+    pub(crate) fn end_watches(&self) {
+        self.ended.send_modify(|times| *times += 1);
     }
 
     /// Pause the next reply to this method after recording the request.
@@ -464,12 +495,15 @@ impl Recorder {
         let mut held = self.held.lock().unwrap();
         held.asked.push(Asked {
             method: method.into(),
-            params,
+            params: params.clone(),
             watch: true,
             write: false,
         });
         if let Some(error) = held.subscribe_errors.remove(method) {
             return Err(error);
+        }
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(PairedError::Failed(PairedFailure::CannotBeReached));
         }
         let live = held
             .live_events
@@ -479,11 +513,17 @@ impl Recorder {
             held.watch_ends.remove(method),
             held.end_holds.remove(method),
         );
-        let events = held
-            .events
-            .get(method)
-            .cloned()
-            .ok_or(PairedError::Failed(PairedFailure::CannotBeReached))?;
+        let mut events = held.events.get(method).cloned();
+        let (mut live, mut end) = (live, end);
+        if method == chats::WATCH && events.is_none() {
+            match chats::open(&mut held, &params) {
+                Some(Ok((opening, rest))) => (events, live) = (Some(vec![opening]), Some(rest)),
+                // A refusal is how a watch ends.
+                Some(Err(refused)) => (events, end) = (Some(Vec::new()), Some(Err(refused))),
+                None => {}
+            }
+        }
+        let events = events.ok_or(PairedError::Failed(PairedFailure::CannotBeReached))?;
         self.watching.fetch_add(1, Ordering::SeqCst);
         Ok(Events {
             events,
@@ -494,6 +534,7 @@ impl Recorder {
             method: method.into(),
             gave: false,
             handled: self.handled.clone(),
+            ended: self.ended.subscribe(),
         })
     }
 
@@ -519,11 +560,21 @@ impl Recorder {
                     .find(|(pattern, _)| fits(params, pattern))
                     .map(|(_, reply)| reply.clone())
             });
+            let reply = match reply {
+                None if method == chats::READ => chats::read(&mut held, params),
+                pinned => pinned,
+            };
+            if method == chats::SEND
+                && let Some(Ok(reply)) = &reply
+            {
+                chats::takes(&mut held, params, reply);
+            }
             (reply, held.pause.remove(&method))
         };
         let mut open = self.open.subscribe();
         let mut held_back = self.held_back.subscribe();
         let answered = self.answered.clone();
+        let failing = self.failing.load(Ordering::SeqCst);
         Box::pin(async move {
             let _ = open.wait_for(|open| *open).await;
             let _ = held_back.wait_for(|held| !held.contains(&method)).await;
@@ -531,6 +582,9 @@ impl Recorder {
                 let _ = resume.await;
             }
             *answered.lock().unwrap().entry(method.clone()).or_default() += 1;
+            if failing {
+                return Err(PairedError::Failed(PairedFailure::CannotBeReached));
+            }
             reply.unwrap_or_else(|| {
                 Err(PairedError::Refused {
                     code: "not_here".into(),
@@ -559,6 +613,10 @@ impl PairedLink for Recorder {
     }
 
     fn history_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        self.details_catalog()
+    }
+
+    fn second_key_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
         self.details_catalog()
     }
 
@@ -599,7 +657,7 @@ impl PairedLink for Recorder {
     }
 }
 
-fn refusal(frame: &[u8]) -> PairedError {
+pub(crate) fn refusal(frame: &[u8]) -> PairedError {
     let body: Value = serde_json::from_slice(frame).unwrap();
     PairedError::Refused {
         code: body["code"].as_str().unwrap().into(),
@@ -628,6 +686,8 @@ struct Events {
     /// It gave an event and hasn't been asked for another since.
     gave: bool,
     handled: Arc<Mutex<HashMap<String, usize>>>,
+    /// Changes once every watch open then is to end.
+    ended: watch::Receiver<u64>,
 }
 
 impl PairedStream for Events {
@@ -643,10 +703,15 @@ impl PairedStream for Events {
             *handled.entry(self.method.clone()).or_default() += 1;
         }
         if self.events.is_empty() {
+            let ended = &mut self.ended;
             if let Some(live) = &mut self.live {
                 let (end, gave) = (&mut self.end, &mut self.gave);
                 return Box::pin(async move {
-                    match live.recv().await {
+                    let event = tokio::select! {
+                        event = live.recv() => event,
+                        Ok(()) = ended.changed() => None,
+                    };
+                    match event {
                         Some(event) => {
                             *gave = true;
                             Ok(Some(event))
@@ -658,7 +723,12 @@ impl PairedStream for Events {
             if let Some(result) = self.end.take() {
                 return Box::pin(async move { result.map(|()| None) });
             }
-            return Box::pin(std::future::pending());
+            return Box::pin(async move {
+                if ended.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                Ok(None)
+            });
         }
         let event = self.events.remove(0);
         self.gave = true;
@@ -841,6 +911,7 @@ fn catalog_op(op: Op) -> CatalogOp {
     CatalogOp::details_offers()
         .chain([CatalogOp::checked_dismiss()])
         .chain(CatalogOp::answer_history())
+        .chain(CatalogOp::second_key())
         .find(|offered| offered.method == op.name())
         .unwrap_or_else(|| panic!("{} is not a details operation", op.name()))
 }

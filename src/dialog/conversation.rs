@@ -16,6 +16,9 @@ pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
+/// How wide the dialog is where the window has the room.
+pub(super) const WIDTH: f32 = 720.;
+
 const VIEWPORT: &str = "conversation-viewport";
 const LIST: &str = "conversation-messages";
 

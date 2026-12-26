@@ -102,28 +102,26 @@ fn the_excerpt_is_used_only_without_the_delivery_and_says_it_is_a_preview() {
 
 #[test]
 fn command_words_keep_the_recorded_command_state_output_and_cut_flag() {
-    let records = wake::decode_records(include_bytes!(
+    let records = wake::decode_notices(include_bytes!(
         "../../../../fixtures/phone-reader-notice-records-aft-v6/02-wake-records-with-notices.json"
     ))
-    .unwrap()
-    .notices
     .unwrap();
     let command = |id| Command::from_record(&records[id]).unwrap();
     let failed = command("msg_3");
     assert_eq!(failed.command, "cargo build --release");
-    assert_eq!(failed.standing, "Exit 1 · took 3 m");
+    assert_eq!(failed.standing, "Exit 1 · took 3 m 00 s");
     assert_eq!(failed.output, "Compiling release…\nerror: build failed\n");
     assert_eq!(
         failed.cut_note(),
         Some("The record holds only the end of the output.")
     );
-    assert_eq!(command("msg_2").standing, "Exit 0 · took 22 m");
+    assert_eq!(command("msg_2").standing, "Exit 0 · took 22 m 00 s");
     assert_eq!(command("msg_2").cut_note(), None);
-    assert_eq!(command("msg_4").standing, "Killed after 3 m");
-    assert_eq!(command("msg_5").standing, "Timed out after 30 m");
+    assert_eq!(command("msg_4").standing, "Killed after 3 m 00 s");
+    assert_eq!(command("msg_5").standing, "Timed out after 30 m 00 s");
     assert_eq!(
         command("msg_6").standing,
-        "Watch matched · Still running, 1 m so far"
+        "Watch matched · Still running, 1 m 35 s so far"
     );
 
     let calls = notices::decode(include_bytes!(
@@ -131,6 +129,6 @@ fn command_words_keep_the_recorded_command_state_output_and_cut_flag() {
     ))
     .unwrap();
     let running = Command::from_record(calls["ck_one"][0].notice_record.as_ref().unwrap()).unwrap();
-    assert_eq!(running.standing, "Still running, 20 m so far");
+    assert_eq!(running.standing, "Still running, 20 m 00 s so far");
     assert!(running.output.is_empty());
 }

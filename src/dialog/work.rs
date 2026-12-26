@@ -7,10 +7,9 @@ use alfonso_core::{
     model::Work,
     panes::{
         ask_dialog::{Edge, WidthChange},
-        runs::session_notice,
         work_side::{self as rules, Opening, SideTab, WorkLayout, WorkSession, Worker},
     },
-    wire::transcript::{Key, Readable, Transcript},
+    wire::transcript::Key,
 };
 use rune::{El, KeyEvent, Tx, col, row, text};
 
@@ -64,6 +63,18 @@ impl Opened {
     fn worker(&self) -> Option<Worker> {
         Worker::from_work(&self.work)
     }
+
+    /// Takes the work's row as it is now, and keeps the session being read.
+    fn take_row(&mut self, item: Work) {
+        if let Some(Opening::Transcript(mut work)) = rules::opening(&item) {
+            let read = self.work.session.take();
+            if let Some(read) = read.filter(|key| work.tasks.iter().any(|task| task.key == *key)) {
+                work.session = Some(read);
+            }
+            self.work = *work;
+        }
+        self.snapshot = Some(Rc::new(item));
+    }
 }
 
 pub(crate) fn opened(s: &App, which: impl Which) -> Option<&Opened> {
@@ -103,13 +114,26 @@ pub(crate) fn sides_in_sight(s: &App) -> Vec<(SideTab, Worker)> {
     sides
 }
 
+/// Shows the work in window `which` as its row `item` says now.
+fn show_row(s: &mut App, which: impl Which, item: Work) {
+    if let Some(Dialog::Work(opened)) = &mut *s.windows.get_mut(which).dialog {
+        opened.take_row(item);
+    }
+}
+
 /// Opens only work with a transcript, not a consult or campaign's chart of its run.
 pub(crate) fn open(s: &mut App, which: impl Which, agent: &str, item: &Work) -> bool {
-    let Some(dialog) = transcript_dialog(agent, item, None) else {
+    let Some(dialog) = transcript_dialog(agent, item, snapshot(item)) else {
         return false;
     };
     s.open_dialog(which, dialog);
     true
+}
+
+/// The row a reading keeps for Back: the list may have let go of the page it
+/// stood on by then.
+fn snapshot(item: &Work) -> Option<Rc<Work>> {
+    Some(Rc::new(item.clone()))
 }
 
 fn transcript_dialog(agent: &str, item: &Work, snapshot: Option<Rc<Work>>) -> Option<Dialog> {
@@ -143,7 +167,7 @@ pub(crate) fn can_open_item_over(item: &Work) -> bool {
 
 /// Open the work without discarding the call the reader came from.
 pub(crate) fn open_item_over(s: &mut App, agent: &str, item: &Work, tx: &mut Tx) -> bool {
-    let Some(dialog) = transcript_dialog(agent, item, None) else {
+    let Some(dialog) = transcript_dialog(agent, item, snapshot(item)) else {
         return false;
     };
     cover(s, dialog, tx);
@@ -271,14 +295,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
             .as_ref()
             .and_then(|(subject, _)| chat::reader(s, PANE, subject.clone()))
             .unwrap_or_else(|| {
-                let mut idle = Transcript::default();
-                idle.readable = Readable::Ready;
-                let held = reader.as_ref().and_then(|(_, key)| s.data.transcript(key));
-                let why = session_notice(
-                    held.or_else(|| s.data.link.no_link_reason().map(|_| &idle)),
-                    WorkSession::READING,
-                )
-                .unwrap_or_default();
+                let chat = reader.as_ref().map(|(_, key)| key);
+                let why = s.data.transcript_notice(chat, WorkSession::READING);
                 panes::transcript_notice(s, PANE, &why).body
             })
     };
@@ -410,10 +428,115 @@ fn tasks(work: &WorkSession, p: &crate::palette::Palette) -> El {
 
 #[cfg(test)]
 mod tests {
-    use alfonso_core::wire::Link;
+    use std::time::{Duration, Instant};
+
+    use alfonso_core::{
+        links::WORK_NOT_STARTED,
+        wire::{Link, work_row},
+    };
+    use rune::Runtime;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::screen_tests::{settle, top_of, window_of};
+    use crate::source::reader_reads::TEST_TIME;
+
+    const WORK: &str = "wi_follow";
+
+    /// Presses a link to work that no list holds.
+    fn press(rt: &mut Runtime<App>) {
+        rt.update(|s, tx| {
+            lookup::open(s, None, lookup::Target::Item(WORK), lookup::Place::Link, tx)
+        });
+        settle(rt, 3);
+    }
+
+    /// Answers the oldest read of the work's row: with a session once it
+    /// `started`, and with when it ended, if it did.
+    fn answer(rt: &mut Runtime<App>, status: &str, started: bool, ended: Option<i64>) {
+        let sample = include_str!("../../fixtures/work-row-v1/worker-by-item.json");
+        let mut reply = serde_json::from_str::<Value>(sample).unwrap()["reply"].take();
+        let row = reply["result"].as_object_mut().unwrap();
+        let session = "alfonso:follow-session";
+        row.insert("id".into(), json!(WORK));
+        row.insert("status".into(), json!(status));
+        row.remove("endedAtMs");
+        if let Some(ended) = ended {
+            row.insert("endedAtMs".into(), json!(ended));
+        }
+        row.insert("executions".into(), json!([]));
+        if started {
+            let place = json!({ "runner": "broca", "harness": "broca", "session": session });
+            row.insert("session".into(), place);
+        }
+        let outcome = work_row::reply(Ok(serde_json::to_vec(&reply).unwrap()));
+        rt.update(move |s, _| {
+            let reads = s.work_row_reads.as_mut().unwrap();
+            reads.replies.pop_front().unwrap().send(outcome).unwrap();
+        });
+        settle(rt, 3);
+    }
+
+    fn reads(rt: &Runtime<App>) -> usize {
+        rt.state.work_row_reads.as_ref().unwrap().calls.len()
+    }
+
+    /// Work a link names can start after the first press and end while its
+    /// window is open. What was found first says neither.
+    #[test]
+    fn a_link_to_work_asks_again_until_it_starts_and_its_window_until_it_ends() {
+        let start = Instant::now();
+        TEST_TIME.set(Some(start));
+        let mut rt = window_of((1400., 1000.));
+        rt.update(|s, _| s.work_row_reads = Some(Default::default()));
+        settle(&mut rt, 3);
+        press(&mut rt);
+        answer(&mut rt, "queued", false, None);
+        assert!(opened(&rt.state, crate::state::FIRST).is_none());
+        assert!(top_of(&rt, WORK_NOT_STARTED).is_some());
+
+        press(&mut rt);
+        assert_eq!(reads(&rt), 2, "a press asks again");
+        answer(&mut rt, "running", true, None);
+        let ended = |rt: &Runtime<App>| {
+            let opened = opened(&rt.state, crate::state::FIRST).expect("its window is open");
+            (opened.work.facts.ended, opened.work.facts.state.clone())
+        };
+        assert_eq!(ended(&rt), (None, "running".into()));
+        assert_eq!(reads(&rt), 2, "it was read just now");
+        TEST_TIME.set(Some(start + Duration::from_secs(30)));
+        settle(&mut rt, 3);
+        assert_eq!(reads(&rt), 3);
+        answer(&mut rt, "done", true, Some(900));
+        assert_eq!(ended(&rt), (Some(900), "done".into()));
+        TEST_TIME.set(Some(start + Duration::from_secs(90)));
+        settle(&mut rt, 3);
+        assert_eq!(reads(&rt), 3, "ended work is read no more");
+        TEST_TIME.set(None);
+    }
+
+    /// A row of the Fonso's own list, which the app follows anyway, is what
+    /// its open window shows.
+    #[test]
+    fn an_open_window_takes_its_works_row_as_the_list_brings_it() {
+        let mut rt = window_of((1400., 1000.));
+        rt.update(|s, _| {
+            let agent = scene::seed(s, false);
+            let item = &mut s.model.work.get_mut(&agent).unwrap()[0];
+            item.state = "running".into();
+            item.ended_at = None;
+            item.run_state = None;
+            let item = item.clone();
+            assert!(open(s, crate::state::FIRST, &agent, &item));
+            let row = &mut s.model.work.get_mut(&agent).unwrap()[0];
+            row.state = "done".into();
+            row.ended_at = Some(900);
+        });
+        settle(&mut rt, 3);
+        let work = &opened(&rt.state, crate::state::FIRST).unwrap().work;
+        assert_eq!(work.facts.ended, Some(900));
+        assert_eq!(work.facts.state, "done");
+    }
 
     #[test]
     fn a_chat_never_read_waits_or_says_that_there_is_no_link() {

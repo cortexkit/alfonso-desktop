@@ -8,7 +8,7 @@ mkdir -p "$dir/script/release" "$dir/bin"
 cp "$(dirname "$0")"/{gate,windows-graphics.py} "$dir/script/"
 cd "$dir"
 export PATH="$dir/bin:$PATH" TMPDIR="$dir"
-for tool in bin/{git,cargo,sleep} script/{file-sizes,source-checks,cortexkit-layout,test-cortexkit-layout.sh,test-gate-output.sh,test-gate-queue.sh} script/release/test-{entitlements,macos-sign-notarize,package-archives,version}.sh; do
+for tool in bin/{git,cargo,sleep} script/{file-sizes,source-checks,cortexkit-layout,test-cortexkit-layout.sh,test-gate-output.sh,test-gate-queue.sh} script/release/test-{entitlements,macos-sign-notarize,package-archives,version,publish}.sh; do
     printf '#!/bin/bash\nexit 0\n' > "$tool"
     chmod +x "$tool"
 done
@@ -34,7 +34,7 @@ if [[ $3 == --platform ]]; then
         echo 'macOS needs a two-hour job that includes the PDF checks' > macos-error
         exit 1
     fi
-    if [[ $4 == windows && ( $7 != --memory || $8 != 8 || $9 != --timeout || ${10} != 7200 || ${11} != -- || ${12} != 'export CARGO_BUILD_JOBS=2 && cargo clippy '*" && export CARGO_BUILD_JOBS=1 && { bash script/gate-tests.sh; } && { bash script/gate-tests.sh --renderer; }" ) ]]; then
+    if [[ $4 == windows && ( $7 != --memory || $8 != 12 || $9 != --timeout || ${10} != 7200 || ${11} != -- || ${12} != 'export CARGO_BUILD_JOBS=3 && cargo clippy '*" && export CARGO_BUILD_JOBS=2 && { bash script/gate-tests.sh; } && { bash script/gate-tests.sh --renderer; }" ) ]]; then
         echo 'Windows needs an 8 GiB, two-hour job with one compiler for the tests and PDF checks' > windows-error
         exit 1
     fi

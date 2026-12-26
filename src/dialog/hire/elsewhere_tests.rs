@@ -33,14 +33,17 @@ const OTHER: (&str, &str) = ("other-fingerprint", "ccccccccccccccccccccccccccccc
 
 type Paired<'a> = ((&'a str, &'a str), &'a str, Option<&'a Arc<Recorder>>);
 
-/// A list of projects holding reef with `folders`, each approved.
+/// A list of projects holding reef with `folders`, each approved. Reef is in
+/// a workspace: a hire into a project in none asks for one first, and stays
+/// on this computer.
 fn listing(folders: &[&str]) -> Value {
     let records: Vec<Value> = folders
         .iter()
         .map(|root| json!({"root": root, "approval": {"state": "approved"}}))
         .collect();
     json!({"result": {"workspaces": [], "projects": [{
-        "projectId": REEF, "name": "reef", "roots": folders, "rootRecords": records,
+        "projectId": REEF, "name": "reef", "workspaceId": "wk-coast", "roots": folders,
+        "rootRecords": records,
     }]}})
 }
 
@@ -278,7 +281,7 @@ impl Window {
     /// The request a press on Hire sends for the sample's hire, in
     /// `folder`, with the avatar the form shows.
     fn expected(&self, folder: &str) -> Value {
-        let mut params = sample("hire-project-head")["request"]["params"].clone();
+        let mut params = super::tests::sent_for(&sample("hire-project-head"));
         params["avatar"] = shown_avatar(&self.rt.state).wire();
         params["start_folder"] = json!(folder);
         params.sort_all_objects();
@@ -798,5 +801,73 @@ fn new_fonso_opens_the_chat_once_the_fleet_lists_it() {
         opened(&rt.state, FIRST).is_none()
             && rt.state.windows.get(FIRST).focus.as_str() == "agent_00000002"
     });
+    assert_eq!(*w.here.borrow(), []);
+}
+
+/// Prefrontal there carries a failed hire on by itself. Its fleet watch is
+/// opened for the hire, since this computer's leaves its Fonsos out, and
+/// closed again once the hire went through.
+#[test]
+fn a_hire_that_failed_there_is_followed_on_that_computers_own_watch() {
+    const WATCH: &str = "fleet.status_watch";
+    let agent = "agent_00000002";
+    let server = server(&["/srv/reef"]);
+    let events = server.live_events(WATCH);
+    server.replace_answer(
+        "agent.hire",
+        json!({}),
+        Ok(bytes(&json!({"result": {
+            "state": "failed", "step": "e", "code": "note_failed", "agent_id": agent,
+            "detail": "The word-guard module didn't answer in time.",
+        }}))),
+    );
+    let mut w = window(&[], &[(UBUNTU, "ubuntu", Some(&server))]);
+    w.open();
+    w.can_hire();
+    assert!(!server.watching_method(WATCH), "nothing to follow yet");
+    w.press(HIRE);
+    let stands = "head has its chat, but doesn't know yet who hired it.";
+    w.until("the failed step", |rt| {
+        says(rt, stands) && enabled(rt, RETRY)
+    });
+    assert!(says(&w.rt, "Its first note didn't arrive."));
+    assert!(says(&w.rt, "The word-guard module didn't answer in time."));
+    w.until("the watch there", |_| server.watching_method(WATCH));
+
+    let send = |kind: &str, status: Value| {
+        let notice = json!({"kind": kind, "cursor": "u:1", "final": true, "agents": [
+            {"agentId": agent, "activity": "idle", "residence": null, "status": status},
+        ]});
+        events.send(bytes(&notice)).unwrap();
+    };
+    // This computer's own fleet says nothing of a Fonso there.
+    w.rt.update(|s, _| {
+        use alfonso_core::wire::residence::{Update, notice_for_tests};
+        for status in [json!({"state": "waiting"}), Value::Null] {
+            let here = json!({"kind": "resync", "cursor": "h:1", "final": true, "agents": [
+                {"agentId": agent, "activity": "idle", "status": status},
+            ]});
+            s.data.apply_residences(Update::Notice(notice_for_tests(
+                here.to_string().as_bytes(),
+            )));
+        }
+        s.wake_for_poll();
+    });
+    w.idle();
+    assert!(says(&w.rt, stands));
+    send(
+        "resync",
+        json!({"state": "failed", "code": "note_failed", "text": "It didn't arrive.",
+            "retrying": true}),
+    );
+    w.until("that it is tried again", |rt| {
+        says(rt, &format!("{stands} It's tried again by itself."))
+    });
+    send("changes", Value::Null);
+    w.until("the hire went through", |rt| says(rt, "head is hired."));
+    w.until("the watch's end", |rt| {
+        rt.state.data.paired_plan_watches() == 0
+    });
+    assert_eq!(asked(&server, "agent.hire").len(), 1);
     assert_eq!(*w.here.borrow(), []);
 }

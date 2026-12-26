@@ -8,11 +8,22 @@ use crate::wire::connections::Overview;
 #[derive(Default)]
 pub struct Connections<'a> {
     computer: Option<&'a str>,
+    /// Nothing is said of a rule's connection.
+    unsaid: bool,
     names: HashMap<&'a str, Option<&'a str>>,
     counts: HashMap<String, usize>,
 }
 
 impl<'a> Connections<'a> {
+    /// For the rules of another computer, whose connections this one knows
+    /// nothing of: naming each by its id would tell the person nothing.
+    pub fn unsaid() -> Self {
+        Self {
+            unsaid: true,
+            ..Self::default()
+        }
+    }
+
     pub fn from_overview(computer: &'a str, overview: &'a Overview) -> Self {
         let mut labels = Self::default();
         if !overview.connections_complete {
@@ -38,7 +49,9 @@ impl<'a> Connections<'a> {
     }
 
     pub fn label(&self, grant: &Grant) -> Option<String> {
-        let Some(ScopeKind::Email(Some(scope))) = &grant.scope_kind else {
+        let Some(ScopeKind::Email(Some(scope))) =
+            grant.scope_kind.as_ref().filter(|_| !self.unsaid)
+        else {
             return None;
         };
         let EmailAccount::Gmail { connection_id, .. } = &scope.account else {

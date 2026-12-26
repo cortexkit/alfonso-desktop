@@ -142,7 +142,7 @@ fn every_recorded_key_change_is_the_request_its_press_sends_and_its_answer_reads
         let id = press_key(&mut route, &case, true, Press::Direct)
             .unwrap_or_else(|| panic!("{name}: the press sends"));
         let (_, kind, body) = route.writes.last().unwrap().clone();
-        assert_eq!(kind, WriteKind::Operator, "{name}");
+        assert_eq!(kind, WriteKind::Mark, "{name}");
         assert_eq!(body["method"], "operator.op", "{name}");
         assert_eq!(body["params"], case["params"], "{name}");
         assert_eq!(route.writes.len(), 1, "{name}: sent once");

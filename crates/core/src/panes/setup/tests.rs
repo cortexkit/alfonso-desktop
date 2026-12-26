@@ -314,6 +314,9 @@ fn setup_sheet_lines_say_what_each_part_is_doing() {
         "Downloading, 0 B of 13 MB"
     );
     assert_eq!(part_progress(&moving.parts[0]), Some(0.));
+    let mut here = moving.parts[0].clone();
+    here.done_bytes = here.total_bytes;
+    assert_eq!(part_line(&here, true), "Downloaded");
     let done = replay(FULL, 20);
     assert_eq!(
         part_line(&done.parts[0], under_way(&done)),
@@ -823,3 +826,5 @@ fn the_last_page_names_the_parts_that_are_not_ready_and_what_is_missing() {
     );
     assert!(not_ready(&replay(FULL, 10)).is_empty());
 }
+
+mod service_0_25_37;

@@ -132,6 +132,7 @@ fn window(window: Owner, shown: bool, looks_only: bool) -> WindowDemand {
         checking: false,
         budgets: false,
         budgets_key: None,
+        level_key: None,
         account_order: None,
     }
 }
@@ -141,7 +142,7 @@ fn only_native_settings_visits_count_not_budgets_sign_ins_or_checking() {
     let mut elsewhere = window(FIRST, false, false).with_budgets(true, None);
     elsewhere.checking = true;
     let picture = window(SECOND, true, true).with_check(true);
-    let demand = Demand::of(vec![elsewhere, picture]).with_sign_ins(true);
+    let demand = Demand::of(vec![elsewhere, picture]).with_watch_alone(true);
     assert!(owners_in_settings(&demand).is_empty());
 
     let demand = Demand::of(vec![

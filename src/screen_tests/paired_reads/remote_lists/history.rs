@@ -14,9 +14,9 @@ use crate::views::Component;
 
 const READ: &str = "consent.history";
 const DELETE: &str = "consent.history_delete";
-const PAGES: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/pages.json");
-const REMOVED: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/removed.json");
-const DELETED: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/deleted.json");
+const PAGES: &str = include_str!("../../../../fixtures/answer-history-v1.1/pages.json");
+const REMOVED: &str = include_str!("../../../../fixtures/answer-history-v1.1/removed.json");
+const DELETED: &str = include_str!("../../../../fixtures/answer-history-v1.1/deleted.json");
 
 /// The reply recorded as `story`.
 fn reply(file: &str, story: &str) -> Value {
@@ -185,7 +185,9 @@ fn a_declined_deletion_deletes_nothing_and_says_so_and_a_new_press_sends_again()
     ask_to_delete_on_shed(&mut w);
     assert!(asked(&shed, DELETE).is_empty(), "opening it sends nothing");
     confirm(&mut w);
-    w.until("what became of it", |rt| drawn(rt, "Nothing was deleted"));
+    w.until("what became of it", |rt| {
+        drawn(rt, "so nothing was deleted.")
+    });
     w.idle();
     assert_eq!(asked(&shed, DELETE), [json!({})], "once, for one press");
     assert!(asked(&w.here, DELETE).is_empty(), "only the computer named");

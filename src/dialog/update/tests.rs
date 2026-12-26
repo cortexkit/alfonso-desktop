@@ -6,7 +6,9 @@ use alfonso_core::wire::update_restart::RESTARTING as RESTARTS;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use subc_client_rs::ConnectionState;
 
-use super::scenes::{DIGEST, PLAN, RESTARTING, RUN, SCENES, newer, plan, review, run, stale};
+use super::scenes::{
+    DIGEST, PLAN, RESTARTING, RUN, SCENES, current, failed, newer, plan, review, run, stale,
+};
 use super::*;
 use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{click, rect_of, settle, window_of};
@@ -135,7 +137,7 @@ fn every_update_scene_says_its_words() {
         ("update-too-old", &["too old to update", "ck upgrade"]),
         (
             "update-prompt",
-            &["Confirm on this computer", "Verify it's you to update"],
+            &["Verify it\u{2019}s you", "Verify it's you to update"],
         ),
         (
             "update-downloading",
@@ -247,6 +249,26 @@ fn every_update_scene_says_its_words() {
                 "Installing 1 of 4",
                 "Show",
             ],
+        ),
+        (
+            "settings-updates-failed",
+            &[
+                "The update failed",
+                "CortexKit couldn't install the update. Everything runs as it did before.",
+                "Show",
+            ],
+        ),
+        (
+            "settings-updates-partly",
+            &[
+                "Some parts weren’t updated",
+                "Credential Vault · Couldn't be updated; version 0.6.0 runs again",
+                "Show",
+            ],
+        ),
+        (
+            "settings-updates-unseen",
+            &["Alfonso couldn’t see how the update ended", "Show"],
         ),
         ("update-outside-restarting", &[RESTARTS]),
         ("no-link-restarting", &[RESTARTS, "when it’s back"]),
@@ -433,6 +455,87 @@ fn closing_the_dialog_leaves_the_run_alone() {
     assert!(shows(&rt, "Installing."));
     assert_eq!(asked(&rt), before);
     assert!(authorized().is_empty(), "showing a run authorizes nothing");
+}
+
+/// The key of the Updates page's Show, while it is there.
+fn show_row(rt: &Runtime<App>) -> Option<String> {
+    (rt.elements().into_iter())
+        .filter(|el| !el.exiting)
+        .filter_map(|el| el.key)
+        .find(|key| key.starts_with("settings-updates-running-"))
+}
+
+/// The dialog says that it can be closed. An update that then fails says so
+/// on the Updates page, above what a check found, until the person has looked
+/// at it. One that ended well leaves nothing.
+#[test]
+fn an_update_that_failed_while_nobody_looked_waits_on_the_updates_page() {
+    let mut rt = with(|s| run(s, failed(), 19, None, &[]));
+    let before = asked(&rt);
+    rt.update(open);
+    settle(&mut rt, 3);
+    tap(&mut rt, CLOSE);
+    rt.update(|s, _| s.update_run.play(failed(), 19, usize::MAX, Some(1)));
+    settle(&mut rt, 5);
+    let why = "CortexKit couldn't install the update. Everything runs as it did before.";
+    assert!(shows(&rt, "The update failed") && shows(&rt, why));
+    assert!(!shows(&rt, "Updating"));
+
+    let show = show_row(&rt).expect("the row's Show");
+    tap(&mut rt, &show);
+    assert!(open_here(&rt) && shows(&rt, "Show details"));
+    assert_eq!(asked(&rt), before, "a new plan took the end's place");
+    tap(&mut rt, CLOSE);
+    assert_eq!(show_row(&rt), None, "it stayed after the person saw it");
+    assert!(!shows(&rt, "The update failed"));
+
+    for (stdout, from) in [(RUN, 20), (current(), 1)] {
+        let mut rt = with(|s| run(s, stdout, from, None, &[]));
+        assert!(show_row(&rt).is_some());
+        rt.update(|s, _| s.update_run.play(stdout, from, usize::MAX, Some(0)));
+        settle(&mut rt, 5);
+        assert_eq!(show_row(&rt), None, "a good end leaves a row");
+        assert!(rt.state.data.update.run.is_none());
+    }
+}
+
+/// A plan refused while the dialog was closed changed nothing. Its row says
+/// why, and the new plan is read when the person opens it.
+#[test]
+fn a_plan_refused_while_nobody_looked_is_read_again_on_show() {
+    let mut rt = with(|s| run(s, stale(), 1, None, &[newer()]));
+    rt.update(|s, _| s.update_run.play(stale(), 1, usize::MAX, Some(2)));
+    settle(&mut rt, 5);
+    assert!(shows(&rt, "Nothing was changed") && shows(&rt, rules::NEWER));
+    assert_eq!(asked(&rt).len(), 2, "nobody asked for the new plan yet");
+    let show = show_row(&rt).expect("the row's Show");
+    tap(&mut rt, &show);
+    settle(&mut rt, 3);
+    assert!(shows(&rt, rules::NEWER) && shows(&rt, "0.50.1"));
+    assert_eq!(asked(&rt)[2], READ);
+}
+
+/// An update whose lines were lost twice goes on by itself, and nothing says
+/// "Updating" of it for hours. Its row leads to the dialog's Try again.
+#[test]
+fn an_update_out_of_sight_says_so_and_leads_to_try_again() {
+    let running = r#"{"schema":"ck.upgrade.last/v1","run":{"run_id":"20261222T160000Z-4f9a","state":"running","plan_digest":null,"error":null},"app_placement":null}"#;
+    let mut rt = with(|s| run(s, RUN, 20, None, &[running.into(), running.into()]));
+    for _ in 0..2 {
+        rt.update(|s, _| s.update_run.play(RUN, 20, 20, Some(0)));
+        settle(&mut rt, 5);
+    }
+    assert!(shows(&rt, rules::UNSEEN));
+    assert!(!shows(&rt, "Updating"));
+    let show = show_row(&rt).expect("the row's Show");
+    tap(&mut rt, &show);
+    assert!(shows(&rt, rules::LOST_SIGHT));
+    let commands = asked(&rt).len();
+    tap(&mut rt, "update-try-again");
+    assert_eq!(
+        asked(&rt)[commands..],
+        ["upgrade --follow 20261222T160000Z-4f9a".to_owned()]
+    );
 }
 
 #[test]

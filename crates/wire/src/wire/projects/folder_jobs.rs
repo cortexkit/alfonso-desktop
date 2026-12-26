@@ -16,17 +16,22 @@ mod watch;
 pub use status::{Added, Contents, Counts, FailReason, JobState, JobStatus, job_status};
 pub use watch::{Cursor, JobsWatch, WatchEnd, resync};
 
+use std::borrow::Cow;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subc_client_rs::{CallError, SubcConsumer, SubscribeOptions};
 
-use super::{Request, WRITE_WAIT};
+use super::{
+    PRESENCE_UNAVAILABLE, Request, WRITE_WAIT, cannot_ask, cannot_ask_words, presence_words,
+};
 use crate::wire::{
     self, Op,
     bindings::Binding,
     call_options,
     conn::{CancelWrite, DetailsCatalog, PairedError, Watch},
     decode, maybe_sent,
+    settings::lifecycle::OperatorPrompt,
 };
 
 /// What a new folder holds.
@@ -136,12 +141,62 @@ pub enum AddRefusal {
     /// `request_key_reused`: the request's key was already used for a
     /// request with other parameters.
     KeyReused,
+    /// The computer asks the person before it writes a job down, and nobody
+    /// confirmed this one: nothing was started and the key wasn't used.
+    NotConfirmed(Unconfirmed),
     /// Another code. Whether a job was started is not known from it.
     Other(String),
 }
 
+/// Why nobody confirmed the start of a job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unconfirmed {
+    /// The person said no, or nobody answered in time.
+    Declined,
+    /// The computer has no way to ask anybody.
+    CannotAsk,
+    /// The computer has no approval key set up to ask with.
+    NoKey,
+    /// Another confirmation is still open there.
+    Busy,
+}
+
+impl Unconfirmed {
+    fn of(code: &str, detail: Option<&Value>) -> Option<Self> {
+        let reason = detail.and_then(|detail| detail.get("reason")?.as_str());
+        Some(match code {
+            "operator_declined" => Self::Declined,
+            "operator_confirmation_busy" => Self::Busy,
+            PRESENCE_UNAVAILABLE if cannot_ask(code, detail) => Self::CannotAsk,
+            PRESENCE_UNAVAILABLE if reason == Some("no_key") => Self::NoKey,
+            // It asked, and the check wasn't finished in time.
+            PRESENCE_UNAVAILABLE => Self::Declined,
+            _ => return None,
+        })
+    }
+
+    /// The words for a job on this computer: the sentence every change of
+    /// Entorhinal's has for it, with the service's own advice `prompt` after
+    /// it when this computer can't ask.
+    pub fn words(self, prompt: Option<&OperatorPrompt>) -> Cow<'static, str> {
+        let code = match self {
+            Self::Declined => "operator_declined",
+            Self::CannotAsk | Self::NoKey => PRESENCE_UNAVAILABLE,
+            Self::Busy => "operator_confirmation_busy",
+        };
+        let first = presence_words(code).unwrap_or_default();
+        match self {
+            Self::CannotAsk => cannot_ask_words(first, prompt),
+            Self::Declined | Self::NoKey | Self::Busy => first.into(),
+        }
+    }
+}
+
 impl AddRefusal {
-    fn of(code: String) -> Self {
+    fn of(code: String, detail: Option<&Value>) -> Self {
+        if let Some(why) = Unconfirmed::of(&code, detail) {
+            return Self::NotConfirmed(why);
+        }
         match code.as_str() {
             "folder_exists" => Self::FolderExists,
             "git_missing" => Self::GitMissing,
@@ -245,7 +300,7 @@ impl Route<'_> {
         answer(
             request.op(),
             result,
-            |code| code,
+            |code, _| code,
             |body| job_status(body, job_id),
         )
     }
@@ -270,9 +325,12 @@ impl Route<'_> {
                     .await,
             ),
         };
-        answer(request.op(), result, CancelRefusal::of, |body| {
-            job_status(body, job_id)
-        })
+        answer(
+            request.op(),
+            result,
+            |code, _| CancelRefusal::of(code),
+            |body| job_status(body, job_id),
+        )
     }
 
     /// Opens the notices once. A refusal may only come at the watch's end
@@ -301,18 +359,18 @@ impl Route<'_> {
     }
 }
 
-/// A call's result, with a refusal's code and an unsent request told apart
-/// from one that may have arrived.
+/// A call's result, with a refusal's code and detail, and an unsent request
+/// told apart from one that may have arrived.
 type Sent = Result<Vec<u8>, Unanswered>;
 
 enum Unanswered {
-    Refused(String),
+    Refused(String, Option<Value>),
     Lost(Lost),
 }
 
 fn here(result: Result<Vec<u8>, CallError>) -> Sent {
     result.map_err(|error| match error {
-        CallError::Module(refusal) => Unanswered::Refused(refusal.code),
+        CallError::Module(refusal) => Unanswered::Refused(refusal.code, refusal.detail),
         error if maybe_sent(&error) => {
             log_line!("project folder job: {error}");
             Unanswered::Lost(Lost::Unknown)
@@ -326,7 +384,7 @@ fn here(result: Result<Vec<u8>, CallError>) -> Sent {
 
 fn paired(result: Result<Vec<u8>, PairedError>) -> Sent {
     result.map_err(|error| match error {
-        PairedError::Refused { code, .. } => Unanswered::Refused(code),
+        PairedError::Refused { code, detail, .. } => Unanswered::Refused(code, detail),
         PairedError::Failed(reason) => {
             log_line!("project folder job: paired: {reason}");
             Unanswered::Lost(Lost::Unknown)
@@ -345,7 +403,7 @@ fn paired(result: Result<Vec<u8>, PairedError>) -> Sent {
 fn answer<T, R>(
     op: Op,
     result: Sent,
-    refusal: impl FnOnce(String) -> R,
+    refusal: impl FnOnce(String, Option<&Value>) -> R,
     reply: impl FnOnce(&[u8]) -> Option<T>,
 ) -> Answer<T, R> {
     match result {
@@ -356,9 +414,9 @@ fn answer<T, R>(
             },
             Answer::Reply,
         ),
-        Err(Unanswered::Refused(code)) => {
+        Err(Unanswered::Refused(code, detail)) => {
             log_line!("{}: refused: {code}", op.name());
-            Answer::Refused(refusal(code))
+            Answer::Refused(refusal(code, detail.as_ref()))
         }
         Err(Unanswered::Lost(lost)) => Answer::Lost(lost),
     }

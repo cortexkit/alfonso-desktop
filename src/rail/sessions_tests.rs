@@ -27,12 +27,14 @@ fn line(owner: &str, id: &str, computer: &str, folder: &str, at: u64) -> Line {
         computer: computer.to_owned(),
         here: false,
         created_at_ms: at,
+        activity: None,
+        last_activity_at_ms: None,
     }
 }
 
 /// The ids of `rows` in the order `sort` draws them, with each heading.
 fn drawn(rows: &[Line], sort: Sort) -> Vec<String> {
-    items(rows, sort)
+    items(rows, sort, &activity::order(rows, &Default::default()))
         .into_iter()
         .map(|item| match item {
             Item::Heading(words) => format!("# {words}"),
@@ -70,6 +72,51 @@ fn most_recent_keeps_the_engines_order_under_one_heading() {
             "a/a-p",
             "b/b-old",
             "a/a-slash",
+        ]
+    );
+}
+
+#[test]
+fn activity_order_falls_back_to_creation_and_keeps_folder_groups() {
+    let mut rows = mixed();
+    rows[5].last_activity_at_ms = Some(100);
+    rows[4].last_activity_at_ms = Some(90);
+    let order = activity::order(&rows, &Default::default());
+    assert_eq!(
+        order.iter().map(|key| key.id.as_str()).collect::<Vec<_>>(),
+        [
+            "b-old", "b-new", "a-p", "a-upper", "b-slash", "a-lower", "a-slash"
+        ],
+    );
+    let grouped = items(&rows, Sort::Folder, &order);
+    let grouped: Vec<_> = grouped
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Row(at) => Some(rows[at].key.id.as_str()),
+            Item::Heading(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        grouped,
+        [
+            "a-upper", "a-lower", "a-p", "b-old", "b-new", "b-slash", "a-slash"
+        ]
+    );
+}
+
+#[test]
+fn activity_order_breaks_exact_ties_by_computer_then_id() {
+    let rows = [
+        line(B, "a", "Desk", "/p", 20),
+        line(A, "b", "Desk", "/p", 20),
+        line(A, "a", "Desk", "/p", 20),
+    ];
+    assert_eq!(
+        activity::order(&rows, &Default::default()),
+        [
+            rows[2].key.clone(),
+            rows[1].key.clone(),
+            rows[0].key.clone(),
         ]
     );
 }

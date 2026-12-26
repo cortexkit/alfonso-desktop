@@ -172,7 +172,7 @@ pub(crate) fn changed_file(key: &str, prepared: &PreparedFile, s: &App) -> El {
     );
     let tone = match file.confidence.as_str() {
         "low" => p.danger,
-        "medium" => p.warn,
+        "medium" => p.page_warning,
         _ => p.ink_3,
     };
     let path = match &file.old_path {
@@ -348,11 +348,12 @@ pub(crate) fn whole(diff_line: &DiffLine, p: &Palette, mut spans: Vec<Span>, num
         ),
     };
     let number = |n: Option<u32>| {
-        row()
-            .w(NUMBER)
-            .pr(S6)
-            .justify_end()
-            .children(n.map(|n| text(n.to_string()).font(mono(11.5)).color(p.ink_4).nowrap()))
+        row().w(NUMBER).pr(S6).justify_end().children(n.map(|n| {
+            text(n.to_string())
+                .font(mono(11.5))
+                .color(p.faint_words())
+                .nowrap()
+        }))
     };
     // A range that doesn't fall on a character boundary is left unmarked
     // rather than marked wrong; an empty line keeps its height.

@@ -18,6 +18,7 @@ pub const STATE_FILTERS: [(StateFilter, &str); 4] = [
 pub fn change_scope(held: &mut Flows, scope: Scope) {
     held.move_scope(scope);
     held.picked = None;
+    held.picked_on = None;
     held.armed = None;
     held.show_removed = false;
 }
@@ -332,37 +333,62 @@ pub struct Selection<'a> {
 
 /// A details pane on its own still offers a first installed flow on arrival.
 pub fn picked<'a>(held: &'a Flows, model: &Model, selection: Selection<'_>) -> Option<&'a Flow> {
-    let list = overview(held, &held.scope).ok()?;
-    let id = held.picked.as_deref();
+    picked_over(held, &Sources::here(held), model, selection).map(|(_, flow)| flow)
+}
+
+/// The picked flow among those of `sources`, with its computer. `place` is
+/// this computer's store, which holds the scope and the pick.
+pub fn picked_over<'a>(
+    place: &Flows,
+    sources: &Sources<'a>,
+    model: &Model,
+    selection: Selection<'_>,
+) -> Option<(Source<'a>, &'a Flow)> {
+    let read = sources.read(&place.scope);
+    let on = sources.of(place.picked_on.as_deref());
+    let listed = on.and_then(|on| {
+        let mut read = read.iter();
+        read.find(|(source, _)| source.computer == on.computer)
+    });
+    let id = place.picked.as_deref();
     if selection.alone {
-        return list
-            .flows
-            .iter()
-            .find(|flow| flow.state != "removed" && Some(flow.id.as_str()) == id)
-            .or_else(|| {
-                list.flows
+        let picked = listed.and_then(|(source, list)| {
+            let mut flows = list.flows.iter();
+            let flow =
+                flows.find(|flow| flow.state != "removed" && Some(flow.id.as_str()) == id)?;
+            Some((*source, flow))
+        });
+        // The first computer that has a flow offers it: another one that
+        // answers later never takes the place of what is being read.
+        return picked.or_else(|| {
+            read.iter().find_map(|(source, list)| {
+                let flow = list
+                    .flows
                     .iter()
                     .filter(|flow| flow.state != "removed")
                     .min_by_key(|flow| {
                         let title = projected_heading(flow)
                             .map_or(flow.title.as_str(), |heading| heading.words);
                         (title.to_lowercase(), &flow.id)
-                    })
-            });
+                    })?;
+                Some((*source, flow))
+            })
+        });
     }
-    let id = id?;
+    let (id, (source, list)) = (id?, listed?);
     let query = selection.query.trim().to_lowercase();
+    let held = source.held;
     list.flows
         .iter()
         .find(|flow| {
             flow.id == id
                 && flow.state != "removed"
-                && matches_flow(held, held.filter, flow, model, &query, selection.clock)
+                && matches_flow(held, place.filter, flow, model, &query, selection.clock)
         })
         .or_else(|| {
-            if held.show_removed && shows_removed(held.filter, &query) {
+            if place.show_removed && shows_removed(place.filter, &query) {
                 held.removed
-                    .get(&held.scope)?
+                    .get(&place.scope)?
                     .rows
                     .iter()
                     .find(|flow| flow.id == id)
@@ -370,6 +396,7 @@ pub fn picked<'a>(held: &'a Flows, model: &Model, selection: Selection<'_>) -> O
                 None
             }
         })
+        .map(|flow| (*source, flow))
 }
 
 pub struct PersonaSwitch {
@@ -450,12 +477,16 @@ pub fn declaration_switch(
 }
 
 pub struct Card {
+    /// The paired computer the flow runs on; none for this one.
+    pub computer: Option<String>,
     pub id: String,
     pub title: String,
     pub small_title: bool,
     pub purpose: Option<String>,
     pub status: String,
-    pub hold: Option<&'static str>,
+    /// Where it runs, "on Reef", once more than one computer is paired.
+    pub place: Option<String>,
+    pub hold: Option<String>,
     /// How an update stands beside the version the status is about, on a
     /// line of its own under it.
     pub update: Option<String>,
@@ -474,7 +505,8 @@ impl Card {
             self.chip.as_ref().map(|chip| chip.label.as_str()),
             self.purpose.as_deref(),
             Some(self.status.as_str()),
-            self.hold,
+            self.place.as_deref(),
+            self.hold.as_deref(),
             self.update.as_deref(),
         ]
         .into_iter()
@@ -482,16 +514,27 @@ impl Card {
         .collect::<Vec<_>>()
         .join(". ")
     }
+
+    /// The row's quiet line: how the flow stands, and last where it runs.
+    pub fn quiet(&self) -> Cow<'_, str> {
+        match &self.place {
+            None => self.status.as_str().into(),
+            Some(on) => format!("{} · {}", self.status, row_place(on)).into(),
+        }
+    }
 }
 
-fn card(
-    held: &Flows,
-    flow: &Flow,
-    model: &Model,
-    modules: &ModuleNames,
+/// What every row of one list is made with.
+struct Rows<'r> {
+    place: &'r Flows,
+    named: bool,
+    model: &'r Model,
+    modules: &'r ModuleNames,
     at: NameClock,
-    nested: bool,
-) -> Card {
+}
+
+fn card(rows: &Rows<'_>, source: &Source<'_>, flow: &Flow, nested: bool) -> Card {
+    let (held, model, modules, at) = (source.held, rows.model, rows.modules, rows.at);
     let (title, small_title) = flow_title(held, flow, at);
     let state = display_state(flow, model);
     let mut status = vec![state.clone()];
@@ -520,12 +563,14 @@ fn card(
         }
     };
     Card {
+        computer: source.computer.map(str::to_owned),
+        place: rows.named.then(|| source.on()),
         id: flow.id.clone(),
         title: title.into_owned(),
         small_title,
         purpose: purpose_below(flow).map(str::to_owned),
         status: status.join(" · "),
-        hold: hold.map(held_words),
+        hold: hold.map(|hold| held_words(hold, source.place())),
         update: update_words(flow).map(|update| update.line),
         tone,
         chip: origin(flow, model, modules, nested).filter(|_| flow.stored()),
@@ -533,7 +578,8 @@ fn card(
             .then(|| reaches_agent(flow))
             .flatten()
             .map(str::to_owned),
-        picked: held.picked.as_deref() == Some(&flow.id),
+        picked: rows.place.picked.as_deref() == Some(&flow.id)
+            && rows.place.picked_on.as_deref() == source.computer,
         nested,
     }
 }
@@ -549,6 +595,9 @@ pub struct Group {
     pub can_toggle: bool,
     pub count: String,
     pub failed: Option<String>,
+    /// Where all its flows run, "on Reef", once more than one computer is
+    /// paired: none while they run on several, as each row then says.
+    pub place: Option<String>,
 }
 
 pub enum ListItem {
@@ -563,25 +612,66 @@ pub enum ListItem {
     Note(String),
     /// No flow is installed on this computer at all.
     Empty(Empty),
+    /// A computer whose flows aren't all here, and why.
+    Behind {
+        computer: Option<String>,
+        words: String,
+    },
 }
 
 impl ListItem {
     pub fn key(&self) -> String {
         match self {
             Self::Warning(_) => "warning".into(),
-            Self::Flow(card) => format!("flow-{}", card.id),
+            Self::Flow(card) => format!("flow{}", flow_key(card.computer.as_deref(), &card.id)),
             Self::Group(group) => format!("group-{}", group.key.0),
             Self::Removed { .. } => "removed".into(),
             Self::RemovedEnd(_) => "removed-end".into(),
             Self::Note(_) | Self::Empty(_) => "note".into(),
+            Self::Behind { computer, .. } => {
+                format!("behind {}", computer.as_deref().unwrap_or("here"))
+            }
         }
+    }
+}
+
+/// How the flow `id` of `computer` is told from every other in a key: two
+/// computers can hold the same id. The name of a paired one stands before
+/// the id with its length, so no id can be read as another computer's.
+pub fn flow_key(computer: Option<&str>, id: &str) -> String {
+    match computer {
+        None => format!("-{id}"),
+        Some(computer) => format!(" {}:{computer}-{id}", computer.len()),
     }
 }
 
 struct Members<'a> {
     key: GroupKey,
-    flows: Vec<&'a Flow>,
+    flows: Vec<(Source<'a>, &'a Flow)>,
     chip: Chip,
+}
+
+impl<'a> Members<'a> {
+    /// The template these flows are made from, as the first of their
+    /// computers that names it does. A paired computer can have one this
+    /// computer doesn't.
+    fn named_by(&self) -> Source<'a> {
+        let package = self.key.0.as_str();
+        let mut sources = self.flows.iter().map(|(source, _)| *source);
+        let first = self.flows[0].0;
+        sources
+            .find(|source| !template_title(source.held, package).1)
+            .unwrap_or(first)
+    }
+
+    /// Where they all run, if that is one computer.
+    fn place(&self) -> Option<String> {
+        let first = self.flows[0].0;
+        let mut sources = self.flows.iter();
+        sources
+            .all(|(source, _)| source.computer == first.computer)
+            .then(|| first.on())
+    }
 }
 
 /// Where a group's flows come from, for its chip, which also decides its
@@ -599,11 +689,26 @@ pub(super) fn group_origin(flows: &[&Flow], modules: &ModuleNames) -> Chip {
 
 /// Keep Basal's order on both sides of each disclosure, even with a filter,
 /// with the groups a persona keeps before the others.
-fn groups<'a>(overview: &'a Overview, modules: &ModuleNames) -> (Vec<Members<'a>>, Vec<&'a Flow>) {
+///
+/// The flows of several computers are one list in the same order, which is
+/// by id: Basal lists each computer's that way.
+#[allow(clippy::type_complexity)]
+fn groups<'a>(
+    read: &[(Source<'a>, &'a Overview)],
+    modules: &ModuleNames,
+) -> (Vec<Members<'a>>, Vec<(Source<'a>, &'a Flow)>) {
+    let mut flows: Vec<(Source<'_>, &Flow)> = Vec::new();
+    for (source, overview) in read {
+        let listed = overview.flows.iter().filter(|flow| flow.state != "removed");
+        flows.extend(listed.map(|flow| (*source, flow)));
+    }
+    if read.len() > 1 {
+        flows.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
+    }
     let mut slots = HashMap::new();
     let mut groups: Vec<Members<'_>> = Vec::new();
     let mut singles = Vec::new();
-    for flow in overview.flows.iter().filter(|flow| flow.state != "removed") {
+    for (source, flow) in flows {
         if let Some(key) = group_key(flow) {
             let slot = slots.entry(key.clone()).or_insert_with(|| {
                 groups.push(Members {
@@ -613,28 +718,17 @@ fn groups<'a>(overview: &'a Overview, modules: &ModuleNames) -> (Vec<Members<'a>
                 });
                 groups.len() - 1
             });
-            groups[*slot].flows.push(flow);
+            groups[*slot].flows.push((source, flow));
         } else {
-            singles.push(flow);
+            singles.push((source, flow));
         }
     }
     for group in &mut groups {
-        group.chip = group_origin(&group.flows, modules);
+        let flows: Vec<&Flow> = group.flows.iter().map(|(_, flow)| *flow).collect();
+        group.chip = group_origin(&flows, modules);
     }
     groups.sort_by_key(|group| group.chip.kind != OriginKind::Persona);
     (groups, singles)
-}
-
-/// Every flow `overview` holds but the removed ones, in the order the list
-/// shows them with every group open: the groups a persona keeps, then the
-/// other groups, each in Basal's order, then the flows outside a group.
-pub fn place_order<'a>(overview: &'a Overview, modules: &ModuleNames) -> Vec<&'a Flow> {
-    let (groups, singles) = groups(overview, modules);
-    groups
-        .into_iter()
-        .flat_map(|group| group.flows)
-        .chain(singles)
-        .collect()
 }
 
 pub struct List {
@@ -652,13 +746,26 @@ pub fn list<'a>(
     query: &str,
     at: NameClock,
 ) -> Result<List, Notice<'a>> {
+    list_over(held, &Sources::here(held), model, modules, query, at)
+}
+
+/// [`list`] over the flows of `sources`. `place` is this computer's store,
+/// which holds the scope, the state filter, the pick and the open groups.
+pub fn list_over<'a>(
+    place: &Flows,
+    sources: &Sources<'a>,
+    model: &Model,
+    modules: &ModuleNames,
+    query: &str,
+    at: NameClock,
+) -> Result<List, Notice<'a>> {
     let listed = Listed {
-        scope: &held.scope,
+        scope: &place.scope,
         group: None,
         query,
-        filter: held.filter,
+        filter: place.filter,
     };
-    list_of(held, listed, model, modules, at)
+    list_of(place, sources, listed, model, modules, at)
 }
 
 /// Which overview a list shows, and what narrows it.
@@ -674,7 +781,8 @@ pub(super) struct Listed<'q> {
 }
 
 pub(super) fn list_of<'a>(
-    held: &'a Flows,
+    place: &Flows,
+    sources: &Sources<'a>,
     listed: Listed<'_>,
     model: &Model,
     modules: &ModuleNames,
@@ -686,14 +794,24 @@ pub(super) fn list_of<'a>(
         query,
         filter,
     } = listed;
-    let overview = overview(held, scope)?;
+    let read = sources.read(scope);
+    if read.is_empty() {
+        first_notice(sources, scope)?;
+    }
     let query = query.trim().to_lowercase();
     let filtered = !query.is_empty() || filter != StateFilter::All;
+    let rows = Rows {
+        place,
+        named: sources.named,
+        model,
+        modules,
+        at,
+    };
     let mut items = Vec::new();
-    if overview.membership_unknown {
+    if read.iter().any(|(_, overview)| overview.membership_unknown) {
         items.push(ListItem::Warning(concat!(crate::module_name!(BASAL), " couldn’t read which workspaces Fonsos belong to, so flows for a workspace may be missing.")));
     }
-    let (groups, singles) = groups(overview, modules);
+    let (groups, singles) = groups(&read, modules);
     let count = singles.len() + groups.iter().map(|group| group.flows.len()).sum::<usize>();
     let before = items.len();
     for members in groups {
@@ -702,30 +820,31 @@ pub(super) fn list_of<'a>(
         // catalog words. Where a persona's flow came from is its chip's
         // job: one persona gives its Alfonsos several packages, so a
         // heading of the persona's title would read the same over each.
+        let named_by = members.named_by().held;
         let (title, small_title) = {
-            let (title, small) = template_title(held, package);
+            let (title, small) = template_title(named_by, package);
             (title.to_owned(), small)
         };
-        let catalog = template(held, package);
+        let catalog = template(named_by, package);
         let purpose = catalog.and_then(|entry| entry.purpose.as_deref());
         let shown = members
             .flows
             .iter()
             .copied()
-            .filter(|flow| matches_flow(held, filter, flow, model, &query, at))
+            .filter(|(source, flow)| matches_flow(source.held, filter, flow, model, &query, at))
             .collect::<Vec<_>>();
         if shown.is_empty() {
             continue;
         }
         let all = members.flows.len();
-        let failed = shown.iter().filter(|flow| failed(flow)).count();
+        let failed = shown.iter().filter(|(_, flow)| failed(flow)).count();
         // A group a persona keeps counts the Alfonsos it serves; any other
         // group counts its copies.
         let is_persona = members.chip.kind == OriginKind::Persona;
         let count = if is_persona {
             let count = shown
                 .iter()
-                .filter_map(|flow| flow.owner.as_deref())
+                .filter_map(|(_, flow)| flow.owner.as_deref())
                 .collect::<HashSet<_>>()
                 .len();
             if count == 1 {
@@ -736,7 +855,7 @@ pub(super) fn list_of<'a>(
         } else {
             shown.len().to_string()
         };
-        let open = filtered || held.opened.contains(&members.key);
+        let open = filtered || place.opened.contains(&members.key);
         let purpose = if filtered {
             let suffix = if filter == StateFilter::Failed {
                 "failed"
@@ -749,6 +868,7 @@ pub(super) fn list_of<'a>(
         };
         items.push(ListItem::Group(Group {
             title,
+            place: members.place().filter(|_| sources.named),
             key: members.key,
             small_title,
             purpose,
@@ -763,79 +883,140 @@ pub(super) fn list_of<'a>(
             items.extend(
                 shown
                     .into_iter()
-                    .map(|flow| ListItem::Flow(card(held, flow, model, modules, at, true))),
+                    .map(|(source, flow)| ListItem::Flow(card(&rows, &source, flow, true))),
             );
         }
     }
     items.extend(
         singles
             .into_iter()
-            .filter(|flow| matches_flow(held, filter, flow, model, &query, at))
-            .map(|flow| ListItem::Flow(card(held, flow, model, modules, at, false))),
+            .filter(|(source, flow)| matches_flow(source.held, filter, flow, model, &query, at))
+            .map(|(source, flow)| ListItem::Flow(card(&rows, &source, flow, false))),
     );
+    let behind = behind(sources, scope, at);
     if items.len() == before {
         // A search or a scope that leaves nothing keeps one line: flows may
         // still be installed. A pane in an Alfonso's group shows the empty
         // look when Basal lists that Alfonso no flow at all.
-        items.push(if filtered {
-            ListItem::Note("No matching flows.".into())
+        items.extend(if read.is_empty() {
+            None
+        } else if filtered {
+            Some(ListItem::Note("No matching flows.".into()))
+        } else if !behind.is_empty() {
+            // A computer's flows are missing, so there may be some: only its
+            // own line says so.
+            None
         } else if let Some(agent) = group {
-            ListItem::Empty(no_flows(&agent_name(model, agent)))
+            Some(ListItem::Empty(no_flows(&agent_name(model, agent))))
         } else if let Some(agent) = scope {
-            ListItem::Note(format!("No flows reach {}.", agent_name(model, agent)))
+            let name = agent_name(model, agent);
+            Some(ListItem::Note(format!("No flows reach {name}.")))
+        } else if sources.named {
+            Some(ListItem::Empty(Empty::new(
+                "No flows installed",
+                "Flows installed on your computers show here.",
+                "No flows are installed on your computers.",
+            )))
         } else {
-            ListItem::Empty(Empty::new(
+            Some(ListItem::Empty(Empty::new(
                 "No flows installed",
                 "Flows installed on this computer show here.",
                 "No flows are installed on this computer.",
-            ))
+            )))
         });
     }
-    if shows_removed(filter, &query)
-        && let Some(count) = overview.removed_count.filter(|count| *count > 0)
-    {
-        items.push(ListItem::Removed {
-            count,
-            open: held.show_removed,
-        });
-        if held.show_removed {
-            let pages = held.removed.get(scope);
-            if let Some(pages) = pages {
-                items.extend(
-                    pages
-                        .rows
-                        .iter()
-                        .map(|flow| ListItem::Flow(card(held, flow, model, modules, at, false))),
-                );
-            }
-            let end = match pages {
-                Some(pages) if pages.error.is_some() => pages.error.clone(),
-                Some(pages) if pages.cursor.is_some() => Some(format!(
-                    "Showing the newest {} of {count}. Scroll for more.",
-                    pages.rows.len()
-                )),
-                Some(pages) if pages.loaded() => None,
-                _ => Some("Reading…".into()),
-            };
-            if let Some(end) = end {
-                items.push(ListItem::RemovedEnd(end));
-            }
+    if shows_removed(filter, &query) {
+        items.extend(removed(&rows, &read, scope));
+    }
+    items.extend(behind);
+    Ok(List { count, items })
+}
+
+/// The removed flows of every computer read, under one switch.
+fn removed(rows: &Rows<'_>, read: &[(Source<'_>, &Overview)], scope: &Scope) -> Vec<ListItem> {
+    let with: Vec<&(Source<'_>, &Overview)> = read
+        .iter()
+        .filter(|(_, overview)| overview.removed_count.is_some_and(|count| count > 0))
+        .collect();
+    let count: u64 = with.iter().filter_map(|(_, list)| list.removed_count).sum();
+    if count == 0 {
+        return Vec::new();
+    }
+    let open = rows.place.show_removed;
+    let mut items = vec![ListItem::Removed { count, open }];
+    if !open {
+        return items;
+    }
+    let mut shown = 0;
+    let (mut error, mut more, mut reading) = (None, false, false);
+    for (source, _) in with {
+        let Some(pages) = source.held.removed.get(scope) else {
+            reading = true;
+            continue;
+        };
+        shown += pages.rows.len();
+        let cards = pages.rows.iter();
+        items.extend(cards.map(|flow| ListItem::Flow(card(rows, source, flow, false))));
+        if pages.error.is_some() {
+            error = error.or_else(|| pages.error.clone());
+        } else if pages.cursor.is_some() {
+            more = true;
+        } else if !pages.loaded() {
+            reading = true;
         }
     }
-    Ok(List { count, items })
+    let end = if error.is_some() {
+        error
+    } else if more {
+        Some(format!(
+            "Showing the newest {shown} of {count}. Scroll for more."
+        ))
+    } else {
+        reading.then(|| "Reading…".into())
+    };
+    items.extend(end.map(ListItem::RemovedEnd));
+    items
+}
+
+/// One line for each computer whose flows of `scope` aren't all in the list,
+/// or aren't what it would say now.
+fn behind(sources: &Sources<'_>, scope: &Scope, at: NameClock) -> Vec<ListItem> {
+    if !sources.named {
+        return Vec::new();
+    }
+    let line = |source: &Source<'_>| match source.computer {
+        Some(_) => standing_line(source.name, source.standing, at),
+        None => match source.held.lists.get(scope) {
+            Some(Ok(_)) => None,
+            Some(Err(reason)) => Some(reason.clone()),
+            None => standing_line(source.name, Standing::Reading, at),
+        },
+    };
+    let lines = sources.list.iter().filter_map(|source| {
+        Some(ListItem::Behind {
+            computer: source.computer.map(str::to_owned),
+            words: line(source)?,
+        })
+    });
+    lines.collect()
 }
 
 /// Readies the place to show `flow` picked, as a link from elsewhere in the
 /// app opens it: every Alfonso's flows on the Flows tab, no state filter,
 /// and the flow's group open, so its row is in the list beside its details.
 pub fn show_flow(held: &mut Flows, flow: &Flow) {
+    show_flow_on(held, None, flow);
+}
+
+/// [`show_flow`] for a flow of the paired computer `computer`, or of this one.
+pub fn show_flow_on(held: &mut Flows, computer: Option<&str>, flow: &Flow) {
     change_scope(held, None);
     held.tab = Tab::Flows;
     held.filter = StateFilter::All;
     if let Some(key) = group_key(flow) {
         held.opened.insert(key);
     }
-    pick(held, flow.id.clone());
+    pick_on(held, computer, flow.id.clone());
 }
 
 pub fn show_template_flows(held: &mut Flows, id: &str) -> String {

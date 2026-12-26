@@ -3,13 +3,15 @@ name: Release Alfonso Desktop
 # A version is built once. Pushing a commit to `release/vX.Y.Z` makes its final
 # files, signed and with Apple's ticket, and publishes nothing: people install
 # and test those files. Pushing the tag `vX.Y.Z` on the same commit builds
-# nothing and publishes exactly them.
+# nothing and publishes exactly them. Pushing `rehearse/vX.Y.Z` on that commit
+# goes through the same steps with a draft that nobody sees and that is deleted
+# again.
 #
 # A run started by hand is a rehearsal: its files are labelled as one and carry
 # no ticket.
 on:
   push:
-    branches: ['release/v[0-9]*']
+    branches: ['release/v[0-9]*', 'rehearse/v[0-9]*']
     tags: ['v[0-9]*']
   workflow_dispatch:
 
@@ -23,7 +25,7 @@ concurrency:
 jobs:
   archives:
     name: Build and package (${{ matrix.platform }})
-    if: github.ref_type == 'branch'
+    if: github.ref_type == 'branch' && !startsWith(github.ref_name, 'rehearse/')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -47,6 +49,7 @@ jobs:
               crates/pdf-renderer/Cargo.toml
               crates/page-view/Cargo.toml
               crates/bus-helper/Cargo.toml
+              crates/launcher/Cargo.toml
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
@@ -166,8 +169,9 @@ jobs:
       - name: Build the Linux bus helper
         if: runner.os == 'Linux'
         run: cargo build --locked --release -p alfonso-bus-helper --bin alfonso-desktop-bus --target ${{ matrix.target }}
-      - name: Build the Windows launcher
-        if: runner.os == 'Windows'
+      # Opens the app from the Start menu and from Linux's applications menu.
+      - name: Build the launcher
+        if: runner.os == 'Windows' || runner.os == 'Linux'
         run: cargo build --locked --release -p alfonso-launcher --bin alfonso-launcher --target ${{ matrix.target }}
 
       # The license texts of everything in the archive. The packaging steps take
@@ -347,7 +351,7 @@ jobs:
 
   candidate:
     name: Check the five finished systems together
-    if: github.event_name == 'push' && github.ref_type == 'branch'
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'release/')
     needs: archives
     runs-on: ubuntu-24.04
     steps:
@@ -370,12 +374,14 @@ jobs:
 
   publish:
     name: Publish all five archives
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref_name, 'rehearse/'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: write
     steps:
+      - name: Name the version
+        run: echo "VERSION=${GITHUB_REF_NAME#rehearse/}" >> "$GITHUB_ENV"
       # First, since a checkout empties the folder: the release's text is in it.
       - uses: actions/checkout@v5
         with:
@@ -390,9 +396,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&per_page=100" \
-            --jq "[.workflow_runs[] | select(.head_branch == \"release/$GITHUB_REF_NAME\")] | first | .id // empty")
+            --jq "[.workflow_runs[] | select(.head_branch == \"release/$VERSION\")] | first | .id // empty")
           if [[ -z "$run" ]]; then
-            echo "No green run on release/$GITHUB_REF_NAME made files from $GITHUB_SHA. Push that branch first." >&2
+            echo "No green run on release/$VERSION made files from $GITHUB_SHA. Push that branch first." >&2
             exit 1
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -404,49 +410,9 @@ jobs:
           merge-multiple: true
           run-id: ${{ steps.candidate.outputs.run }}
           github-token: ${{ github.token }}
-      - name: Verify the assets and publish the GitHub release
-        shell: bash
+      - name: Verify the files and publish the GitHub release, or rehearse it
         env:
           GH_TOKEN: ${{ github.token }}
+          REHEARSE: ${{ github.ref_type == 'branch' && '--rehearse' || '' }}
         working-directory: dist
-        run: |
-          bash ../script/release/check-finished.sh .
-          assets=()
-          for platform in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
-            archive="alfonso-desktop-$platform.zip"
-            assets+=("$archive" "$archive.sha256")
-          done
-          x64=$(<glibc-linux-x64.txt)
-          arm64=$(<glibc-linux-arm64.txt)
-          floor=$(printf '%s\n' "$x64" "$arm64" | sort -V | tail -n 1)
-          # What the version brings, written by hand, then what each system's
-          # files are. A version without its text isn't released.
-          text="../.cortexkit/release-notes/$GITHUB_REF_NAME.md"
-          test -s "$text"
-          # Its links lead to pages that must be online already.
-          grep -o 'https://docs.cortexkit.io/[^)]*' "$text" | sort -u | while read -r page; do
-            code=$(curl --silent --location --output /dev/null --write-out '%{http_code}' "$page")
-            [[ "$code" == 200 ]] || { echo "$page answers $code" >&2; exit 1; }
-          done
-          cp "$text" notes.md
-          cat >> notes.md <<EOF
-
-          ## The files
-
-          - macOS: Developer ID signed, notarized and stapled.
-          - Linux: needs glibc $floor or newer, as in Ubuntu 22.04, Debian 12 and Red Hat Enterprise Linux 9, or later ones.
-          - Windows: Alfonso, its PDF reader and its launcher are unsigned. CortexKit does not yet have a Windows code-signing certificate.
-          EOF
-          # Keep the release as a draft until all ten files are attached.
-          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [[ "$draft" != true ]]; then
-              echo 'Refusing to overwrite an already published release.' >&2
-              exit 1
-            fi
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
-          else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --draft --title "Alfonso ${GITHUB_REF_NAME#v}" --notes-file notes.md
-          fi
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: bash ../script/release/publish.sh "$VERSION" $REHEARSE

@@ -6,13 +6,11 @@ use super::*;
 
 use alfonso_core::wire::details::Details;
 use alfonso_core::wire::head_model::Selection;
-use alfonso_core::wire::transcript::Role;
 use rune::PhysicalKeyCode;
 
 use super::chat_keys::{promotions, waiting};
 use super::chat_quotes::chat_window;
-use crate::chat::pane::Chat;
-use crate::chat::scenes::quote_page;
+use crate::chat::scenes::{give_page, quote_page};
 use crate::dialog::Dialog;
 use alfonso_core::drafts::Draft;
 
@@ -110,14 +108,10 @@ pub(super) fn give_a_model(rt: &mut Runtime<App>, agent: &str) {
 pub(super) fn only_mine(rt: &mut Runtime<App>, agent: &str) {
     let agent = agent.to_owned();
     rt.update(move |s, _| {
-        let mine: Vec<_> = quote_page()
-            .messages
-            .into_iter()
-            .filter(|message| message.role == Role::User)
-            .collect();
-        let name = &s.agent(&agent).unwrap().name;
-        let chat = Chat::from_messages(&mine, name, Level::Conversation, s.zone());
-        s.put_chat(&agent, chat);
+        let mut page = quote_page();
+        let rows = page["messages"].as_array_mut().unwrap();
+        rows.retain(|message| message["role"] == "user");
+        give_page(s, &agent, &page, Level::Conversation);
     });
     settle(rt, 3);
 }

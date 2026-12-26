@@ -168,7 +168,7 @@ fn tap(rt: &mut Runtime<App>, which: Key) {
     rt.frame(0.);
 }
 
-fn physical(rt: &mut Runtime<App>, letter: char, pressed: bool, repeat: bool) {
+pub(super) fn physical(rt: &mut Runtime<App>, letter: char, pressed: bool, repeat: bool) {
     let code = match letter {
         'x' => PhysicalKeyCode::KeyX,
         '\n' => PhysicalKeyCode::Enter,

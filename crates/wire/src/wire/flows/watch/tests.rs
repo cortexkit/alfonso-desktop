@@ -456,7 +456,8 @@ async fn removed(
         std::future::ready(answers.borrow_mut().pop_front().expect("an answer"))
     })
     .await;
-    if let Ok((page, unreadable)) = &result {
+    if let Ok(answer) = &result {
+        let (page, unreadable) = super::super::overview_reply(answer).unwrap();
         assert!(unreadable.is_empty());
         assert_eq!(page.flows[0].state, "removed");
         assert_eq!(page.removed_count, Some(2));

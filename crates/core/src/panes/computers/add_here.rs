@@ -8,16 +8,22 @@
 //! the card says at each point of the run, and what a press of it means. It
 //! starts nothing.
 
-use crate::account_login::{Event, Line as Said, Method, Refusal, Secret, Standing, Wait};
+use crate::account_login::{
+    Event, JoinRequest, JoinState, Line as Said, Method, Refusal, Secret, Standing, Wait,
+};
 use crate::gate::Operation;
 
 use super::desktop::{Joining, LEAVE, Way, grouped};
 use super::remote::{Line, Tone};
 
+mod waiting;
 pub mod with_sign_in;
+pub use waiting::WaitingWords;
 
 /// Clears what a deleted account left on this computer.
 pub const FORGET: &str = "ck account forget";
+/// Connects another sign-in to an account that was made with an emailed code.
+pub const LINK: &str = "ck account link --primary email --secondary github";
 /// The line in place of "This app is in your account…" while the two are in
 /// different ones.
 pub const OTHER_ACCOUNT: &str = "This computer is in another CortexKit account than this app.";
@@ -70,10 +76,11 @@ pub enum Place<'a> {
     /// Not known, so nothing may be said of it.
     Unknown,
     /// Nothing to do: both are in the same account, or the app itself is in
-    /// none.
+    /// none and this computer didn't ask to join one.
     Fine,
     /// The app is in the account with this id and this computer in none.
     Missing(&'a str),
+    Joining(&'a JoinRequest),
     OtherAccount,
     /// The account this computer was in was deleted.
     AccountDeleted,
@@ -81,11 +88,23 @@ pub enum Place<'a> {
 
 /// Compares the two. `here` is none while it isn't known, which never reads
 /// as "in no account".
-pub fn place<'a>(app: App<'a>, here: Option<&Standing>) -> Place<'a> {
+pub fn place<'a>(app: App<'a>, here: Option<&'a Standing>) -> Place<'a> {
     match (app, here) {
         (_, Some(Standing::AccountDeleted)) => Place::AccountDeleted,
         (_, None) | (App::In(None), _) => Place::Unknown,
         (App::In(Some(account)), Some(Standing::NotIn)) => Place::Missing(account),
+        (App::In(Some(account)), Some(Standing::Joining(request))) => {
+            if request.account_id == account && request.state != JoinState::Cancelled {
+                Place::Joining(request)
+            } else {
+                Place::Missing(account)
+            }
+        }
+        // Whoever asked in a terminal has an app that is in no account, and
+        // would ask a second time if nothing told of the first.
+        (App::Out, Some(Standing::Joining(request))) if request.state != JoinState::Cancelled => {
+            Place::Joining(request)
+        }
         (App::In(Some(account)), Some(Standing::In(here))) if here != account => {
             Place::OtherAccount
         }
@@ -97,7 +116,7 @@ impl Place<'_> {
     /// Whether adding this computer is still to do before a phone or another
     /// computer can reach it.
     pub fn to_do(self) -> bool {
-        matches!(self, Self::Missing(_))
+        matches!(self, Self::Missing(_) | Self::Joining(_))
     }
 }
 
@@ -126,13 +145,18 @@ pub enum Next {
     Open(Secret),
     /// End the program: it named a page that isn't the account service's.
     End,
+    /// End the resume and let a fresh status read decide what stands.
+    ReadStatus {
+        busy: bool,
+    },
 }
 
 /// One run of `ck account login`, shown in every window alike.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     account: String,
-    way: Way,
+    /// A resume needs no sign-in method and may open no browser page.
+    way: Option<Way>,
     step: Step,
     resumed: bool,
     heard: bool,
@@ -153,6 +177,14 @@ pub struct Run {
 
 impl Run {
     pub fn new(account: &str, way: Way) -> Self {
+        Self::with_way(account, Some(way))
+    }
+
+    pub fn resume(account: &str) -> Self {
+        Self::with_way(account, None)
+    }
+
+    fn with_way(account: &str, way: Option<Way>) -> Self {
         Self {
             account: account.into(),
             way,
@@ -185,6 +217,10 @@ impl Run {
     /// The account the run adds this computer to.
     pub fn account(&self) -> &str {
         &self.account
+    }
+
+    pub fn is_resume(&self) -> bool {
+        self.way.is_none()
     }
 
     /// Whether the program still works or waits.
@@ -226,7 +262,8 @@ impl Run {
     /// the person.
     pub fn over_again(&self) -> Option<(Way, Method, &str)> {
         self.page()?;
-        Some((self.way, self.way.method()?, &self.account))
+        let way = self.way?;
+        Some((way, way.method()?, &self.account))
     }
 
     /// Takes one line of the program. Only the first link of a run is to be
@@ -243,6 +280,7 @@ impl Run {
         }
         match event {
             Event::Resumed => self.resumed = true,
+            Event::Link { .. } if self.is_resume() => return Next::ReadStatus { busy: false },
             Event::Link { url, phrase } => {
                 if crate::account_login::account_page(&url).is_none() {
                     self.step = Step::Refused(Refusal {
@@ -274,6 +312,13 @@ impl Run {
             Event::Waiting(Wait::Approval) => self.step = Step::Approval,
             Event::Waiting(Wait::SignIn) => {}
             Event::Done { .. } => self.step = Step::Done,
+            Event::Refused(refusal) if self.is_resume() => match refusal.code.as_str() {
+                "enrollment_cancelled" | "nothing_to_resume" => {
+                    return Next::ReadStatus { busy: false };
+                }
+                "enrollment_busy" => return Next::ReadStatus { busy: true },
+                _ => self.step = Step::Refused(refusal),
+            },
             Event::Refused(refusal) => self.step = Step::Refused(refusal),
         }
         Next::Nothing
@@ -283,7 +328,10 @@ impl Run {
     /// What it said before it ended stands.
     pub fn ended(&mut self, exit: Option<i32>) {
         if self.running() {
-            self.step = if exit == Some(crate::account_login::UNKNOWN_ARGUMENTS) && !self.heard {
+            self.step = if !self.is_resume()
+                && exit == Some(crate::account_login::UNKNOWN_ARGUMENTS)
+                && !self.heard
+            {
                 Step::Outdated
             } else {
                 Step::Stopped
@@ -346,7 +394,8 @@ pub enum Act {
     CopyLink,
     Cancel,
     CopyDetails,
-    CopyForget,
+    /// Copies a command the card names.
+    CopyCommand(&'static str),
     Updates,
 }
 
@@ -360,7 +409,7 @@ impl Act {
             Self::NotNow => Some("n"),
             // Only one of them stands at a time.
             Self::OpenPage | Self::StartOver => Some("b"),
-            Self::CopyLink | Self::CopyDetails | Self::CopyForget => Some("l"),
+            Self::CopyLink | Self::CopyDetails | Self::CopyCommand(_) => Some("l"),
             Self::Cancel => Some("Esc"),
             // Without the emailed code the ways are counted anew, so that no
             // number is left out.
@@ -381,10 +430,18 @@ impl Act {
 /// The one operation a press that starts the program authorises: this
 /// computer into the account with this id, by this way of signing in.
 pub fn add(account: &str, method: Method) -> Operation {
+    add_operation(account, method.argument())
+}
+
+pub fn show_code(account: &str) -> Operation {
+    add_operation(account, "resume")
+}
+
+fn add_operation(account: &str, choice: &str) -> Operation {
     Operation {
         kind: "account.add_computer",
         target: account.into(),
-        choice: method.argument().into(),
+        choice: choice.into(),
     }
 }
 
@@ -410,6 +467,7 @@ pub struct Button {
     pub label: &'static str,
     pub strong: bool,
     pub act: Act,
+    pub enabled: bool,
 }
 
 const fn button(id: &'static str, label: &'static str, strong: bool, act: Act) -> Button {
@@ -418,6 +476,7 @@ const fn button(id: &'static str, label: &'static str, strong: bool, act: Act) -
         label,
         strong,
         act,
+        enabled: true,
     }
 }
 
@@ -469,12 +528,20 @@ impl Shown {
 
     /// Whether the card offers `act` now.
     pub fn offers(&self, act: Act) -> bool {
-        self.buttons().any(|button| button.act == act)
+        self.buttons()
+            .any(|button| button.enabled && button.act == act)
+    }
+
+    /// A pointer press must still refer to the button that was drawn.
+    pub fn offers_button(&self, act: Act, id: &str) -> bool {
+        self.buttons()
+            .any(|button| button.enabled && button.act == act && button.id == id)
     }
 
     /// The press the pane key `name` stands for.
     pub fn key(&self, name: &str) -> Option<Act> {
         self.buttons()
+            .filter(|button| button.enabled)
             .map(|button| button.act)
             .find(|act| act.answers(name))
     }
@@ -496,6 +563,7 @@ pub struct Facts<'a> {
     pub choosing: bool,
     /// The person pressed Not now.
     pub folded: bool,
+    pub waiting: WaitingWords,
 }
 
 /// The ways to sign in, and `last` after them.
@@ -520,27 +588,33 @@ pub fn shown(facts: &Facts<'_>) -> Option<Shown> {
         && !run.done_with_sign_in()
         && (run.running()
             || run.done()
-            || matches!(facts.place, Place::Missing(_) | Place::Unknown))
+            || if run.is_resume() {
+                matches!(facts.place, Place::Joining(request) if request.state == JoinState::Waiting)
+            } else {
+                matches!(facts.place, Place::Missing(_) | Place::Unknown)
+            })
     {
         return Some(run_card(run, facts));
     }
     match facts.place {
         Place::Unknown | Place::Fine | Place::OtherAccount => None,
+        Place::Joining(request) => Some(waiting::card(request, facts.waiting)),
         Place::AccountDeleted => Some(Shown::Card {
             title: "The account of this computer was deleted.".into(),
             parts: vec![
                 line(format!("Run `{FORGET}`, then add it again."), Tone::Soft),
-                Part::Buttons(vec![button(
-                    "here-copy-forget",
-                    "Copy",
-                    false,
-                    Act::CopyForget,
-                )]),
+                copy_command("here-copy-forget", FORGET),
             ],
         }),
         Place::Missing(_) if facts.signed_in_by == Some(Way::Email) => Some(Shown::Card {
             title: "This computer can\u{2019}t be added yet".into(),
-            parts: vec![line(EMAILED_CODE, Tone::Soft)],
+            parts: facts
+                .waiting
+                .called_off()
+                .into_iter()
+                .chain(emailed_code())
+                .chain([copy_command("here-copy-link-command", LINK)])
+                .collect(),
         }),
         Place::Missing(_) if facts.folded => Some(Shown::Folded(
             "This computer isn\u{2019}t in your account.",
@@ -551,28 +625,54 @@ pub fn shown(facts: &Facts<'_>) -> Option<Shown> {
                 "Add {} to your account",
                 facts.name.unwrap_or("this computer")
             ),
-            parts: std::iter::once(line(
-                "Alfonso is signed in. This computer isn\u{2019}t yet, so your phone and your \
+            parts: facts
+                .waiting
+                .called_off()
+                .into_iter()
+                .chain([line(
+                    "Alfonso is signed in. This computer isn\u{2019}t yet, so your phone and your \
                  other computers can\u{2019}t reach the Fonsos here. Confirm once more in your \
                  browser.",
-                Tone::Soft,
-            ))
-            .chain(if facts.choosing {
-                vec![ways(Some(CANCEL))]
-            } else {
-                vec![Part::Buttons(vec![
-                    button(ADD_ID, "Add this computer\u{2026}", true, Act::Add),
-                    NOT_NOW,
-                ])]
-            })
-            .collect(),
+                    Tone::Soft,
+                )])
+                .chain(if facts.choosing {
+                    vec![ways(Some(CANCEL))]
+                } else {
+                    vec![Part::Buttons(vec![
+                        button(ADD_ID, "Add this computer\u{2026}", true, Act::Add),
+                        NOT_NOW,
+                    ])]
+                })
+                .collect(),
         }),
     }
 }
 
 const EMAILED_CODE: &str = "You signed in with an emailed code, and a computer needs GitHub, \
-                            Google, Apple or a passkey on the same account. An update that takes \
-                            the code is on its way.";
+                            Google, Apple or a passkey on the same account.";
+
+/// Why an emailed code isn't enough, and the way there: the account gets
+/// another sign-in, and the app then uses that one, too.
+fn emailed_code() -> Vec<Part> {
+    let connect = format!(
+        "Connect GitHub to your account: run `{LINK}` in a terminal. If your account has a \
+         computer already, this takes 48 hours, because CortexKit warns your devices first."
+    );
+    vec![
+        line(EMAILED_CODE, Tone::Soft),
+        line(connect, Tone::Soft),
+        line(
+            "Then leave your account in Alfonso, and sign in again with GitHub.",
+            Tone::Soft,
+        ),
+    ]
+}
+
+/// The button that copies `command`, which the line above it names.
+fn copy_command(id: &'static str, command: &'static str) -> Part {
+    Part::Buttons(vec![button(id, "Copy", false, Act::CopyCommand(command))])
+}
+
 const ONCE_MORE: &str = "This computer gets a new key, so please sign in once more.";
 const NOT_THE_FIRST: &str = "Your account has had a computer before, so this one needs a \
                              confirmation in the browser.";
@@ -581,18 +681,18 @@ const NOT_THE_FIRST: &str = "Your account has had a computer before, so this one
 /// Trying again by itself would need another way to sign in. Signing in anew
 /// does work, since the account still has no computer; the card says so while
 /// the button it names is there and the new sign-in would add this computer.
-/// Otherwise it says why an emailed code isn't enough.
-fn after_emailed_code(facts: &Facts<'_>) -> Part {
+/// Otherwise it says why an emailed code isn't enough, and what is.
+fn after_emailed_code(facts: &Facts<'_>) -> Vec<Part> {
     if matches!(facts.place, Place::Missing(_)) {
-        line(
+        vec![line(
             format!(
                 "To try again, choose \u{201c}{}\u{201d} and sign in with a new code.",
                 LEAVE.label
             ),
             Tone::Main,
-        )
+        )]
     } else {
-        line(EMAILED_CODE, Tone::Soft)
+        emailed_code()
     }
 }
 
@@ -612,7 +712,9 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
         Step::Asking => card(
             // With the app's own sign-in there is no page to confirm on yet,
             // and mostly there will be none.
-            if run.with_sign_in {
+            if run.is_resume() {
+                "Waiting for approval"
+            } else if run.with_sign_in {
                 "Adding this computer\u{2026}"
             } else {
                 "Confirm in your browser"
@@ -659,12 +761,11 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
                 .collect(),
         ),
         Step::Approval => {
-            const WHERE: &str =
-                "Approve this computer on your phone, or below under Device approvals";
+            let approve = facts.waiting.approve();
             let words = if run.code.is_some() {
-                format!("{WHERE}, and type this code there:")
+                format!("{approve}, and type this code there:")
             } else {
-                format!("{WHERE}.")
+                format!("{approve}.")
             };
             card(
                 "Waiting for approval",
@@ -676,6 +777,7 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
                             .as_ref()
                             .map(|code| Part::Large(grouped(code.expose()))),
                     )
+                    .chain(waiting::deadline(facts.place, facts.waiting))
                     .chain([Part::Buttons(vec![CANCEL])])
                     .collect(),
             )
@@ -687,9 +789,7 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
             ),
             Vec::new(),
         ),
-        Step::Stopped if run.way.method().is_none() => {
-            card(STOPPED, vec![after_emailed_code(facts)])
-        }
+        Step::Stopped if run.way == Some(Way::Email) => card(STOPPED, after_emailed_code(facts)),
         Step::Stopped => card(STOPPED, vec![Part::Buttons(vec![AGAIN])]),
         Step::Outdated => card(
             "Update CortexKit first, then add this computer.",
@@ -700,9 +800,10 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
                 Act::Updates,
             )])],
         ),
-        Step::Refused(refusal) if run.way.method().is_none() => card(
+        Step::Refused(refusal) if run.way == Some(Way::Email) => card(
             &refusal.message,
-            std::iter::once(after_emailed_code(facts))
+            after_emailed_code(facts)
+                .into_iter()
                 .chain(
                     (help(&refusal.code) == Help::Details)
                         .then(|| Part::Buttons(vec![COPY_DETAILS])),
@@ -724,7 +825,8 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
                     Help::Declined => again("It was declined on another device."),
                     Help::Busy => again("Another program is adding this computer already."),
                     Help::Again => vec![Part::Buttons(vec![AGAIN])],
-                    Help::Ways => vec![ways(None)],
+                    Help::Ways if !run.is_resume() => vec![ways(None)],
+                    Help::Ways => vec![Part::Buttons(vec![AGAIN, COPY_DETAILS])],
                     Help::Details => vec![Part::Buttons(vec![AGAIN, COPY_DETAILS])],
                 },
             )
@@ -738,7 +840,7 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
 pub fn known_way(run: Option<&Run>, signed_in_by: Option<Way>) -> Option<(Way, Method)> {
     let way = match run {
         Some(run) if refused_the_way(run) => None,
-        Some(run) => Some(run.way),
+        Some(run) => run.way,
         None => signed_in_by,
     }?;
     way.method().map(|method| (way, method))

@@ -4,11 +4,13 @@ use chrono::TimeZone;
 
 use super::chats::{self, GroupKey, Picks};
 use super::found::{self, Off};
+use super::setup::Listing as ModelList;
 use super::setup::{self, Alfonso, Models, Setup, Workspace};
 use super::*;
-use crate::panes::details_dialog::harness::{Listing as ModelList, Offered};
+use crate::panes::details_dialog::harness::Offered;
 use crate::wire::harness_switch::ModelRef;
 use crate::wire::head_model::Billing;
+use crate::wire::head_model::Selection;
 use crate::wire::import_run::NewAvatar;
 use crate::wire::mc_import::{
     Chat, Failure, History, Imported, Listing as ScanListing, Listings, Reason, Scan, Store,
@@ -18,8 +20,11 @@ use crate::wire::mc_import::{
 mod counts_tests;
 mod launch_tests;
 mod memories_tests;
+mod model_tests;
+mod places_tests;
 mod program_tests;
 mod run_tests;
+mod together_tests;
 mod walk_tests;
 
 const HOUR: i64 = 3_600_000;
@@ -51,6 +56,8 @@ pub(super) fn chat(harness: &str, title: &str, folder: &str, ago: i64) -> Chat {
         reason: None,
         code: None,
         imported: None,
+        writer_version: None,
+        old_projects: Vec::new(),
     }
 }
 
@@ -215,14 +222,14 @@ pub(super) fn models() -> Models {
     Models::from([
         (
             "opencode2".into(),
-            ModelList::Read(vec![
+            ModelList::plain(&[
                 model("openai", "gpt-paid", true),
                 model("anthropic", "claude-opus-4-7", false),
             ]),
         ),
         (
             "pi".into(),
-            ModelList::Read(vec![model("openai", "gpt-6.2", false)]),
+            ModelList::plain(&[model("openai", "gpt-6.2", false)]),
         ),
     ])
 }
@@ -697,15 +704,12 @@ fn each_alfonso_starts_on_the_hire_forms_first_model() {
         setup::model(&models, &alfonso).unwrap().model,
         "claude-opus-4-7"
     );
-    let paid = setup::offers(&models, &alfonso)[0].model.clone();
     assert_eq!(setup::runs_on(&alfonso), Some("opencode2"));
-    assert!(setup::pick_named(&models, &mut alfonso, &paid));
+    let paid = Selection::plain("openai", "gpt-paid");
+    assert!(setup::pick(&models, &mut alfonso, &paid));
     assert_eq!(setup::model(&models, &alfonso).unwrap().model, "gpt-paid");
-    let unknown = ModelRef {
-        provider: "nobody".into(),
-        ..paid
-    };
-    assert!(!setup::pick_named(&models, &mut alfonso, &unknown));
+    let unknown = Selection::plain("nobody", "gpt-paid");
+    assert!(!setup::pick(&models, &mut alfonso, &unknown));
     assert_eq!(setup::model(&models, &alfonso).unwrap().model, "gpt-paid");
     assert_eq!(runner_of("oh-my-pi"), Some(("broca", "broca")));
     assert_eq!(runner_of("pi"), Some(("thalamus-harness", "pi")));
@@ -759,7 +763,7 @@ fn billing_models() -> Models {
         }});
         let choices =
             crate::wire::head_model::choices(&serde_json::to_vec(&body).unwrap()).unwrap();
-        ModelList::Read(crate::panes::details_dialog::harness::offered(choices))
+        ModelList::read(choices, false)
     };
     let both = |model: &str, plan: &str, platform: &str| {
         serde_json::json!([
@@ -798,10 +802,7 @@ fn import_reviews_the_selected_provider_in_both_recorded_platform_lists() {
         assert_eq!(pair["request"]["params"]["harness"], runner);
         let choices =
             crate::wire::head_model::choices(&serde_json::to_vec(&pair["reply"]).unwrap()).unwrap();
-        models.insert(
-            runner.into(),
-            ModelList::Read(crate::panes::details_dialog::harness::offered(choices)),
-        );
+        models.insert(runner.into(), ModelList::read(choices, false));
     }
     let (scan, known) = (scan(), known());
     let mut setup = set_up(&scan, &known);
@@ -830,14 +831,11 @@ fn import_reviews_the_selected_provider_in_both_recorded_platform_lists() {
         ),
     ] {
         let selected = &mut setup.projects[0].alfonsos[index];
-        assert!(setup::pick_model(&models, selected, at));
-        assert_eq!(
-            setup::model(&models, selected),
-            Some(&ModelRef {
-                provider: provider.into(),
-                model: model.into()
-            })
-        );
+        let choice = &setup::offers(&models, selected).unwrap().models[at];
+        assert_eq!((&*choice.provider, &*choice.model), (provider, model));
+        let wanted = Selection::plain(provider, model);
+        assert!(setup::pick(&models, selected, &wanted));
+        assert_eq!(setup::model(&models, selected), Some(wanted));
         let label = setup::model_label(&models, selected, &names).unwrap();
         assert_eq!(label.detail.as_deref(), Some(detail));
         let cards = review::cards(
@@ -872,20 +870,19 @@ fn the_model_field_and_the_review_keep_each_models_provider_and_billing() {
         ("GPT-6 Luna".into(), detail("OpenAI"))
     );
 
-    // Each paid model is picked by its place in routing's list.
-    for (one, at) in [(hook, 1), (load, 1)] {
-        assert!(setup::pick_model(
+    for (one, provider, model) in [
+        (hook, "openai-platform", "gpt-6-luna"),
+        (load, "anthropic-platform", "claude-opus-5-5"),
+    ] {
+        assert!(setup::pick(
             &models,
             &mut setup.projects[0].alfonsos[one],
-            at
+            &Selection::plain(provider, model)
         ));
     }
     assert_eq!(
         setup::model(&models, &setup.projects[0].alfonsos[hook]),
-        Some(&ModelRef {
-            provider: "openai-platform".into(),
-            model: "gpt-6-luna".into(),
-        })
+        Some(Selection::plain("openai-platform", "gpt-6-luna"))
     );
     assert_eq!(
         setup::model_label(&models, &setup.projects[0].alfonsos[hook], &names)
@@ -1189,6 +1186,63 @@ fn an_unknown_conversion_count_is_neither_a_number_nor_a_conversion_prompt() {
     scan.listings.thalamus = ScanListing::Ok;
     scan.opencode1_chats = Some(0);
     assert!(found::cards(&scan).is_empty());
+    assert!(!found::offered(Some(&Ok(scan)), false));
+}
+
+/// Once the listing names OpenCode 1's chats, they come like any others, under
+/// the program the person knows them from. Nobody is told to convert them
+/// first, even while they are still counted as not converted.
+#[test]
+fn chats_of_opencode_1_come_without_being_converted_first() {
+    let mut scan = scan();
+    let old = |title: &str, version: Option<&str>| {
+        let mut one = chat("opencode2", title, "/home/ada/Work/old-notes", DAY);
+        one.writer_version = version.map(str::to_owned);
+        one
+    };
+    let refused = off(old("Lost files", Some("1.2.0")), Reason::Unsupported, None);
+    scan.chats = vec![
+        old("Garden plan", Some("1.19.6")),
+        refused,
+        old("Recipes", Some("2.4.5")),
+        old("Letters", None),
+    ];
+    for counted in [Some(2), Some(0), None] {
+        scan.opencode1_chats = counted;
+        let cards = found::cards(&scan);
+        let of = |name: &str| cards.iter().find(|card| card.name == name).unwrap();
+        assert_eq!(of("OpenCode 2").count.as_deref(), Some("2 chats"));
+        let older = of(found::OPENCODE1);
+        assert_eq!(older.count.as_deref(), Some("2 chats"));
+        assert_eq!(older.lines, ["1 can come now.", "1 can't come yet."]);
+        assert!(!older.quiet);
+        assert_eq!(
+            cards
+                .iter()
+                .filter(|card| card.name == found::OPENCODE1)
+                .count(),
+            1
+        );
+    }
+
+    let known = known();
+    let groups = chats::groups(&scan, &known);
+    let rows = chats::rows(&groups[0], &known, &Picks::default(), now(), Zone::Utc);
+    let program = |title: &str| {
+        let row = rows.iter().find(|row| row.title == title).unwrap();
+        row.harness.clone()
+    };
+    assert_eq!(program("Garden plan"), "OpenCode 1");
+    assert_eq!(program("Recipes"), "OpenCode 2");
+    assert_eq!(program("Letters"), "OpenCode 2");
+
+    // All of them imported: nothing is left to offer, whatever is counted.
+    for chat in &mut scan.chats {
+        chat.importable = false;
+        chat.reason = Some(Reason::Imported);
+    }
+    scan.opencode1_chats = Some(2);
+    scan.listings.model_runner = ScanListing::Ok;
     assert!(!found::offered(Some(&Ok(scan)), false));
 }
 

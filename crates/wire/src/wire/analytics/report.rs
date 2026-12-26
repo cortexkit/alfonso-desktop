@@ -105,6 +105,11 @@ impl Request {
         self.grain
     }
 
+    /// Which computers' figures the request asks for.
+    pub fn scope(&self) -> Computers {
+        self.computers
+    }
+
     pub fn by_day(mut self) -> Self {
         self.grain = Grain::Day;
         self

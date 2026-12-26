@@ -39,11 +39,12 @@ pub(super) fn recording(name: &str) -> Value {
 /// What the card says once the vault holds the grant and no answer from
 /// the press is known to have reached the card, with `why` after it.
 pub(super) fn holds(why: &str) -> String {
-    Stopped::Unanswered(why.to_owned())
-        .message()
-        .trim_end()
-        .to_owned()
+    Stopped::Unanswered(why.to_owned()).message()
 }
+
+/// The one button's words after a lost reply of the vault, and after its yes.
+pub(super) const AGAIN: Option<&str> = Some("Try again");
+pub(super) const ANSWER_AGAIN: Option<&str> = Some("Send the answer again");
 
 impl Fleet {
     pub(super) fn calls(&self, op: Op) -> Vec<Value> {
@@ -100,6 +101,31 @@ impl Fleet {
         }
     }
 
+    /// Whether the window shows `words`.
+    pub(super) fn reads(&self, words: &str) -> bool {
+        self.rt
+            .elements()
+            .into_iter()
+            .any(|node| !node.exiting && node.text.as_deref() == Some(words))
+    }
+
+    /// What the card says once it is over.
+    pub(super) fn over(&self) -> Option<String> {
+        match &*self.rt.state.windows.first().dialog {
+            Some(Dialog::Ask(opened)) => opened.exchange.over.clone(),
+            _ => None,
+        }
+    }
+
+    /// The card's list drops it, as the list's watch tells.
+    pub(super) fn leaves_its_list(&mut self) {
+        let id = self.id.clone();
+        self.update(move |s| {
+            s.data.approvals.apply(Update::All(vec![]));
+            s.model.asks.retain(|ask| ask.id != id);
+        });
+    }
+
     pub(super) fn decline_drawn(&self) -> bool {
         self.drawn("option-2")
     }
@@ -127,9 +153,9 @@ impl Fleet {
 /// statement's request, the duration, F as the approving device and the
 /// grant's end worked out from the app's clock. A grant, bare or inside
 /// `result`, then takes the one choice, which is exactly the recorded
-/// choice-only Allow. An answer that looks taken proves nothing yet: the
-/// card offers nothing more and says nothing new, and once its list drops
-/// it, it is over as any answered card is. Nothing is ever sent again.
+/// choice-only Allow. Approvals tells its list's watch of the answer before
+/// it replies, so the card is gone from the list by then: the window says
+/// nothing of that, and the reply closes it. Nothing is ever sent again.
 #[test]
 fn a_grant_takes_the_one_recorded_choice_and_nothing_follows_it() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -186,32 +212,45 @@ fn a_grant_takes_the_one_recorded_choice_and_nothing_follows_it() {
         let choices = w.choices();
         assert_eq!(choices.len(), 1, "{name} {duration}: the one choice");
         assert_eq!(choices[0]["params"], recording(allow)["params"], "{allow}");
+        w.leaves_its_list();
+        assert_eq!((w.says(), w.over()), (None, None), "{name}: its own answer");
         w.answer(Ok(recording(allow)["reply"].clone()));
-        assert_eq!(w.says(), None, "{name}: nothing claimed either way");
-        assert!(!w.allow_drawn() && !w.decline_drawn(), "{name}");
-        w.sends_nothing_more(name);
-        let id = w.id.clone();
-        w.update(move |s| {
-            s.data.approvals.apply(Update::All(vec![]));
-            s.model.asks.retain(|ask| ask.id != id);
-        });
         assert!(
-            matches!(&*w.rt.state.windows.first().dialog,
-                Some(Dialog::Ask(opened)) if opened.exchange.over.is_some()),
-            "{name}: over once its list dropped it"
+            w.rt.state.windows.first().dialog.is_none(),
+            "{name}: closed by the reply"
         );
         assert_eq!((w.commits(), w.choices().len()), (1, 1), "{name}");
         assert!(w.sent().is_empty());
     }
 }
 
-/// The one choice goes only while the press's window still shows the very
-/// review the grant was made from, on the clock at that moment: when the
-/// card changed, the dialog closed, the deadline passed or the connection
-/// was replaced meanwhile, no choice goes (the vault then withdraws the
-/// card it holds open), and the card says the vault holds the approval.
-/// Only on the filing that was granted, unchanged, one fresh Decline may
-/// still go, and nothing after it; never a second commit.
+/// When the choice's reply is lost, the card offers only to send the answer
+/// again. Once its list drops it, it says that the person allowed it: the
+/// vault had granted before the choice went, so nobody else did.
+#[test]
+fn a_card_that_leaves_after_a_lost_reply_says_who_allowed_it() {
+    let _on = fleet_secret_card::allow_for_tests();
+    let mut w = Fleet::open(&card_of(&served(V4)), Some(fleet_home(F)), trusted);
+    w.press("1");
+    w.answer(Ok(granted(V4_REQUEST)));
+    assert_eq!(w.choices().len(), 1);
+    w.lose();
+    assert_eq!((w.says(), w.over()), (None, None));
+    assert!(!w.allow_drawn() && !w.decline_drawn());
+    assert_eq!(w.goes_on_with().as_deref(), ANSWER_AGAIN);
+    w.sends_nothing_more("a lost reply");
+    w.leaves_its_list();
+    assert_eq!(w.over().as_deref(), Some("You allowed this."));
+    assert_eq!((w.commits(), w.choices().len()), (1, 1));
+}
+
+/// The one choice goes by itself only while the press's window still shows
+/// the very review the grant was made from, on the clock at that moment: when
+/// the card changed, the dialog closed, the deadline passed or the connection
+/// was replaced meanwhile, no choice goes, and the card says the vault holds
+/// the approval. On the filing that was granted, unchanged, a press then sends
+/// that same choice. No Decline is offered, which would say "no access"
+/// beside the grant, and never a second commit.
 #[test]
 fn no_choice_goes_unless_the_granted_review_is_still_shown() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -251,7 +290,7 @@ fn no_choice_goes_unless_the_granted_review_is_still_shown() {
             true,
         ),
     ];
-    for (why, change, declines) in changes {
+    for (why, change, unchanged) in changes {
         let mut w = Fleet::open(&card, Some(fleet_home(F)), trusted);
         w.press("1");
         w.update(change);
@@ -260,18 +299,27 @@ fn no_choice_goes_unless_the_granted_review_is_still_shown() {
         if w.rt.state.windows.first().dialog.is_some() {
             assert_eq!(w.says().as_deref(), Some(&*holds("")), "{why}");
         }
-        if declines {
+        if unchanged {
             w.update(|s| *s.windows.first_mut().dialog = None);
             w.reopen();
             assert!(!w.allow_drawn(), "{why}: never a second commit");
-            assert!(w.decline_drawn(), "{why}: the granted filing, unchanged");
-            w.declines();
+            assert!(!w.decline_drawn(), "{why}: the grant stands");
+            assert_eq!(w.goes_on_with().as_deref(), ANSWER_AGAIN, "{why}");
             w.sends_nothing_more(why);
+            w.go_on();
+            assert_eq!(
+                w.choices()[0]["params"],
+                recording("local-desktop-v4-allow.json")["params"]
+            );
+            assert_eq!(w.goes_on_with(), None, "{why}: on its way");
+            w.answer(Ok(recording("local-desktop-v4-allow.json")["reply"].clone()));
+            assert!(w.rt.state.windows.first().dialog.is_none(), "{why}");
         } else {
             assert!(!w.allow_drawn(), "{why}");
             w.press("1");
+            assert!(w.choices().is_empty(), "{why}");
         }
-        assert_eq!((w.commits(), w.choices().len()), (1, 0), "{why}");
+        assert_eq!(w.commits(), 1, "{why}");
     }
 }
 
@@ -371,14 +419,15 @@ fn a_check_turned_down_frees_the_filing_for_a_new_press_after_its_wait() {
     }
 }
 
-/// Every other outcome of the commit holds the filing for good: another
-/// refusal the vault words, recognized or not, a reply that mixes a result
-/// with an error at the top or inside it, rows too many or for another
+/// After every other outcome of the commit the vault may hold a grant:
+/// another refusal the vault words, recognized or not, a reply that mixes a
+/// result with an error at the top or inside it, rows too many or for another
 /// request, and a lost reply. No choice goes, the card says the vault may
-/// hold the approval, and no press in a fresh opening sends anything,
-/// Decline included.
+/// hold the approval, and in any opening it offers only to try again, which
+/// sends the very same commit: the vault answers that as it did before. A
+/// Decline would say "no access" beside a grant that may exist.
 #[test]
-fn other_refusals_and_doubtful_replies_hold_the_filing_for_good() {
+fn after_a_doubtful_reply_only_the_same_commit_goes_again() {
     let _on = fleet_secret_card::allow_for_tests();
     let card = card_of(&served(V4));
     let row = json!({"request_id": V4_REQUEST, "outcome": "granted"});
@@ -438,7 +487,43 @@ fn other_refusals_and_doubtful_replies_hold_the_filing_for_good() {
         assert!(!w.allow_drawn() && !w.decline_drawn(), "{why}");
         w.sends_nothing_more(why);
         assert_eq!(w.commits(), 1, "{why}");
+        assert_eq!(w.goes_on_with().as_deref(), AGAIN, "{why}");
+        w.go_on();
+        let commits = w.calls(Op::VaultSecretApprove);
+        assert_eq!(commits.len(), 2, "{why}");
+        assert_eq!(commits[0], commits[1], "{why}: the same request");
+        assert_eq!(w.goes_on_with(), None, "{why}: one question at a time");
+        w.answer(Ok(granted(V4_REQUEST)));
+        assert_eq!(w.goes_on_with().as_deref(), ANSWER_AGAIN, "{why}");
+        w.go_on();
+        assert_eq!((w.commits(), w.choices().len()), (2, 1), "{why}");
     }
+}
+
+/// The vault takes a commit for two minutes. Sent again later, one it never
+/// granted comes back refused as invalid, which proves that nothing stands:
+/// the card says so and is as before the first press.
+#[test]
+fn a_commit_the_vault_never_granted_leaves_a_fresh_card() {
+    let _on = fleet_secret_card::allow_for_tests();
+    let card = card_of(&served(V4));
+    let mut w = Fleet::open(&card, Some(fleet_home(F)), trusted);
+    w.press("1");
+    w.lose();
+    w.go_on();
+    w.answer(Ok(json!({"result": {"results": [
+        {"request_id": V4_REQUEST, "outcome": "refused", "code": "approval_invalid"}
+    ]}})));
+    assert_eq!(
+        w.says().as_deref(),
+        Some("Nothing was allowed. Allow it again.")
+    );
+    assert!(w.allow_drawn() && w.decline_drawn() && w.goes_on_with().is_none());
+    w.set_clock(card.created_at + 90_000);
+    w.press("1");
+    let commits = w.calls(Op::VaultSecretApprove);
+    assert_eq!(commits.len(), 3);
+    assert_ne!(commits[1], commits[2], "a new envelope");
 }
 
 /// The client can send a commit again after an attempt that may have
@@ -464,8 +549,9 @@ fn a_commit_with_no_proof_that_it_never_left_offers_no_second_allow() {
 /// What the transport proves never left frees only what it may, for a new
 /// press only. A commit never sent, or never handed to a connection at
 /// all, lets a fresh press commit again, or decline. A choice never sent
-/// after a grant leaves one fresh Decline and never a second commit. A
-/// Decline that went, whatever came back, leaves nothing further.
+/// after a grant leaves only that choice: never a second commit, and no
+/// Decline beside the grant. A Decline that went, whatever came back, leaves
+/// nothing further.
 #[test]
 fn unsent_steps_free_only_what_they_may_for_a_new_press() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -509,10 +595,13 @@ fn unsent_steps_free_only_what_they_may_for_a_new_press() {
     crate::gate::take_authorized();
     w.press("1");
     assert_eq!(w.commits(), 1);
-    assert!(w.decline_drawn());
-    w.declines();
-    w.sends_nothing_more("after the Decline");
-    assert_eq!(w.choices().len(), 1);
+    assert!(!w.decline_drawn(), "the grant stands");
+    w.sends_nothing_more("after an unsent answer");
+    assert_eq!(w.goes_on_with().as_deref(), ANSWER_AGAIN);
+    w.go_on();
+    let choices = w.choices();
+    assert_eq!((w.commits(), choices.len()), (1, 2));
+    assert_eq!(choices[0], choices[1]);
 
     let mut w = Fleet::open(&card, Some(fleet_home(F)), trusted);
     w.declines();
@@ -568,8 +657,10 @@ fn a_decline_without_m_holds_against_any_allow_of_its_filing() {
     let _on = fleet_secret_card::allow_for_tests();
     let card = card_of(&served(V4));
     let mut w = Fleet::open(&card, Some(fleet_home(F)), |s| connected(s, EPOCH, None));
-    assert!(!w.allow_drawn() && w.decline_drawn());
+    w.allow_quiet("M has not answered yet");
+    assert!(w.decline_drawn());
     w.declines();
+    assert!(!w.allow_drawn(), "the Decline holds without M");
     w.update(|s| {
         s.data
             .approval_keys
@@ -599,7 +690,7 @@ fn a_decline_without_m_holds_against_any_allow_of_its_filing() {
 /// files none) takes one check from the vault for the commit and leaves the
 /// second to Approvals, inside the one choice: the app asks nothing more of
 /// the person. Approvals then refusing for want of that check doesn't undo
-/// the grant, which the card still says, and nothing more goes.
+/// the grant, which the card still says, and only that answer goes again.
 #[test]
 fn a_card_asking_for_presence_leaves_the_second_check_to_approvals() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -632,5 +723,6 @@ fn a_card_asking_for_presence_leaves_the_second_check_to_approvals() {
     assert!(!w.allow_drawn() && !w.decline_drawn());
     w.reopen();
     w.sends_nothing_more("after the refused choice");
+    assert_eq!(w.goes_on_with().as_deref(), ANSWER_AGAIN);
     assert_eq!((w.commits(), w.choices().len()), (1, 1));
 }

@@ -3,7 +3,7 @@
 use alfonso_core::analytics::{Notice, Place, Shortcut, Tab, spend};
 use rune::{Color, Cursor, El, LineCap, Shape, canvas, col, el, row};
 
-use super::{change, line, target_key};
+use super::{change, immediate_help, line, target_key};
 use crate::ui::scale::{META, S2, S4, S6, S8, S10, S12, S24};
 use crate::{
     palette::Palette,
@@ -14,6 +14,8 @@ use crate::{
 const CARD_GAP: f32 = 12.;
 const PLOT_H: f32 = 200.;
 const AXIS_W: f32 = 48.;
+/// The type size of the lines under a card's figure.
+const UNDER_FIGURE: f32 = 11.;
 
 pub(super) fn computers(note: alfonso_core::analytics::coverage::Line, p: &Palette) -> El {
     let ink = if note.warning {
@@ -71,7 +73,7 @@ pub(super) fn body(
                 .role("label")
                 .label(words)
         }))
-        .child(chart(pane, model.chart, hovered, ring, p))
+        .child(chart(s, pane, model.chart, hovered, ring, p))
         .children(
             model
                 .grain_note
@@ -105,6 +107,7 @@ fn metric(pane: u64, model: spend::MetricCard, p: &Palette) -> El {
         value,
         valued,
         bound,
+        until,
         label,
         comparison,
     } = model;
@@ -142,7 +145,10 @@ fn metric(pane: u64, model: spend::MetricCard, p: &Palette) -> El {
                 .center_y()
                 .child(line(value, 14., REGULAR, p.ink_3))
         })
-        .children(comparison.map(|(words, style)| line(words, 11., REGULAR, tone(style, p))))
+        .children(until.map(|words| line(words, UNDER_FIGURE, REGULAR, p.ink_3)))
+        .children(
+            comparison.map(|(words, style)| line(words, UNDER_FIGURE, REGULAR, tone(style, p))),
+        )
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
             s.data.analytics.metric = metric;
             crate::ui::focus(tx, crate::holder::pane_key(pane));
@@ -395,7 +401,14 @@ fn changes(s: &App, pane: u64, model: spend::Changes<'_>, ring: bool, p: &Palett
         .child(contents)
 }
 
-fn chart(pane: u64, model: spend::Chart, hovered: Option<usize>, ring: bool, p: &Palette) -> El {
+fn chart(
+    s: &App,
+    pane: u64,
+    model: spend::Chart,
+    hovered: Option<usize>,
+    ring: bool,
+    p: &Palette,
+) -> El {
     let model_key = format!("analytics-{pane}-plot");
     let width = rune::memo::layout_size(&model_key).map_or(0., |[w, _]| w);
     let comparison = previous_line(&model.previous, width, p);
@@ -507,7 +520,7 @@ fn chart(pane: u64, model: spend::Chart, hovered: Option<usize>, ring: bool, p: 
         .child(line(model.split_prefix, 12., REGULAR, p.ink_3))
         .child(stepper(pane, "split", model.split, Shortcut::Split, p))
         .child(el().grow(1.).min_w(0.))
-        .child(comparison_control(pane, model.compare, p));
+        .child(comparison_control(s, pane, model.compare, p));
     surface(p)
         .w_full()
         .min_w(0.)
@@ -544,7 +557,7 @@ pub(super) fn stepper(
         .on_press(move |s: &mut App, tx: &mut rune::Tx| change(s, pane, tx, shortcut))
 }
 
-fn comparison_control(pane: u64, model: spend::CompareSwitch, p: &Palette) -> El {
+fn comparison_control(s: &App, pane: u64, model: spend::CompareSwitch, p: &Palette) -> El {
     let knob = row()
         .w(26.)
         .h(15.)
@@ -553,10 +566,14 @@ fn comparison_control(pane: u64, model: spend::CompareSwitch, p: &Palette) -> El
         .fill(if model.on { p.ink_2 } else { p.rule_2 })
         .child(el().size(11., 11.).radius(6.).fill(p.sheet));
     let knob = if model.on { knob.justify_end() } else { knob };
-    row()
-        .key(format!("analytics-{pane}-compare"))
+    let key = format!("analytics-{pane}-compare");
+    let label = match model.why_not {
+        Some(why) => format!("{}. {why}", model.words),
+        None => model.words.into(),
+    };
+    let control = row()
         .role("switch")
-        .label(model.words)
+        .label(label)
         .focusable(false)
         .focus_selected(model.on)
         .cursor(Cursor::Pointer)
@@ -565,7 +582,11 @@ fn comparison_control(pane: u64, model: spend::CompareSwitch, p: &Palette) -> El
         .child(knob)
         .child(line(model.words, 12., REGULAR, p.ink_2))
         .child(small_mark(model.key, 4., 3., p))
-        .on_press(move |s: &mut App, tx: &mut rune::Tx| change(s, pane, tx, Shortcut::Compare))
+        .on_press(move |s: &mut App, tx: &mut rune::Tx| change(s, pane, tx, Shortcut::Compare));
+    match model.why_not {
+        Some(why) => immediate_help(control, s, key, why.into()),
+        None => control.key(key),
+    }
 }
 
 fn previous_line(points: &[(f32, f32)], width: f32, p: &Palette) -> Option<El> {

@@ -145,7 +145,7 @@ fn index_from<'a>(
             hidden: rows::LevelRows::new(sources.state, sources.reads, &key, &[])
                 .map(|rows| rows.hidden()),
             routing: sources.names.routing() == Some(id.as_str()),
-            guarded: rules::routing::Role::of(sources.names, id).guards_fallback(),
+            guarded: rules::routing::Role::drawn(sources.names, id).guards_fallback(),
             names: &names,
             entries: &mut index.entries,
             keys_unread: false,

@@ -1,20 +1,8 @@
-use std::fs;
-use std::path::PathBuf;
-
 use serde_json::{Value, json};
 
 use super::super::levels::{Half, Read, Reads, test_data};
 use super::*;
 use crate::wire::settings::{Schema, decode_schema, decode_show};
-
-fn aft() -> Schema {
-    let body = fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/aft-config-schema/config.schema.aft.json"),
-    )
-    .unwrap();
-    decode_schema(&body).unwrap()
-}
 
 fn schema(properties: Value) -> Schema {
     schema_for("demo", properties)
@@ -44,72 +32,6 @@ fn find<'a>(fields: &'a [Field], pointer: &str) -> &'a Field {
             }
         })
         .unwrap_or_else(|| panic!("no field {pointer}"))
-}
-
-/// The first sentence shows and the rest waits under More. A full stop
-/// after an abbreviation, or before a word in small letters, ends nothing.
-#[test]
-fn a_description_splits_after_its_first_sentence_and_keeps_every_word() {
-    assert_eq!(
-        first_sentence(
-            "OpenCode only: auto-refresh the cached package when a newer version is published. User-scoped only."
-        ),
-        (
-            "OpenCode only: auto-refresh the cached package when a newer version is published.",
-            Some("User-scoped only.")
-        )
-    );
-    assert_eq!(
-        first_sentence(
-            "Per-language type checker overrides keyed by language (e.g. 'typescript', 'python', 'rust', 'go')."
-        ),
-        (
-            "Per-language type checker overrides keyed by language (e.g. 'typescript', 'python', 'rust', 'go').",
-            None
-        )
-    );
-    assert_eq!(
-        first_sentence("Use a short name, i.e. One word. Then save it."),
-        ("Use a short name, i.e. One word.", Some("Then save it."))
-    );
-    assert_eq!(
-        first_sentence("Applies to storage.cache_dir only. Raise it for slow disks!  Really?"),
-        (
-            "Applies to storage.cache_dir only.",
-            Some("Raise it for slow disks!  Really?")
-        )
-    );
-    assert_eq!(
-        first_sentence("Set \"auto\". 'toast' (default) uses a toast."),
-        ("Set \"auto\".", Some("'toast' (default) uses a toast."))
-    );
-    assert_eq!(first_sentence("  One sentence.  "), ("One sentence.", None));
-    assert_eq!(first_sentence("No full stop"), ("No full stop", None));
-    assert_eq!(
-        first_sentence("Version 1.5 is out. Next."),
-        ("Version 1.5 is out.", Some("Next."))
-    );
-
-    // Every description AFT declares keeps every word between its two parts.
-    fn all(fields: &[Field], out: &mut Vec<String>) {
-        for field in fields {
-            out.extend(field.description.clone());
-            all(&field.children, out);
-        }
-    }
-    let mut descriptions = Vec::new();
-    all(&aft().fields, &mut descriptions);
-    let mut split = 0;
-    for text in &descriptions {
-        let (first, rest) = first_sentence(text);
-        let joined: String = [first, rest.unwrap_or_default()].concat();
-        let squeeze = |text: &str| text.split_whitespace().collect::<String>();
-        assert_eq!(squeeze(&joined), squeeze(text));
-        split += usize::from(rest.is_some());
-    }
-    // Most of AFT's descriptions are one sentence; the few with a second one
-    // open it under More.
-    assert!(split > 0, "AFT's longer descriptions open under More");
 }
 
 /// A choice shows a name, not the module's id.
@@ -657,35 +579,6 @@ fn an_unknown_apply_class_makes_no_claim() {
     assert!(first_unknown_apply("logged-once-too", "later"));
 }
 
-/// Options side by side that are wider than the control column become a
-/// menu, as AFT's four embedding providers do; a narrow pane uses a menu
-/// for more than three options.
-#[test]
-fn a_choice_too_wide_for_the_column_becomes_a_menu() {
-    // About seven points a character, as the window's small text measures.
-    let measure = |text: &str| text.chars().count() as f32 * 7.;
-    let schema = aft();
-    let names = |pointer: &str| -> Vec<String> {
-        find(&schema.fields, pointer)
-            .choices
-            .iter()
-            .map(choice_name)
-            .collect()
-    };
-    let providers = names("/semantic/backend");
-    assert_eq!(
-        providers,
-        ["Fastembed", "Openai compatible", "Ollama", "Synapse"]
-    );
-    assert!(choice_as_menu(&providers, 260., false, measure));
-    let warnings = names("/configure_warnings_delivery");
-    assert!(!choice_as_menu(&warnings, 260., false, measure));
-    assert!(!choice_as_menu(&warnings, 260., true, measure));
-    let four: Vec<String> = ["Off", "On", "A", "B"].map(String::from).into();
-    assert!(!choice_as_menu(&four, 260., false, measure));
-    assert!(choice_as_menu(&four, 260., true, measure));
-}
-
 /// One key's line on a map's page: its schema is the one every key shares.
 fn key_line(state: &SettingsState, reads: &Reads, key: &DraftKey, path: &str) -> LevelLine {
     let schema = state.schemas[&key.module_id].as_ref().unwrap();
@@ -1167,7 +1060,14 @@ fn optional_panel_defaults_only_apply_inside_a_configured_panel() {
     let mut form = state.draft_forms(key).unwrap();
     assert!(form.type_value("/panels/audit/top_k", "3"));
     assert!(form.stage("/panels/audit/by", EditAction::Set(json!("iq"))));
-    assert_eq!(state.draft_plan_inputs(key).unwrap().1.len(), 3);
+    // The service checks the panel after each single change, so the three
+    // that it needs together go as one.
+    let sent = state.draft_plan_inputs(key).unwrap().1;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&sent[0]).unwrap()["set"],
+        json!({"extra": 2, "top_k": 3, "by": "iq"})
+    );
 
     let (state, reads, read) = read_page(
         properties,

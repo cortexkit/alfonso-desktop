@@ -142,7 +142,6 @@ fn entry(s: &InWindow, id: &str, at: usize, width: f32, closed: bool) -> El {
             // change to it build the row again.
             let model = &*s.model;
             let _ = drawn(s, window, id);
-            let _ = &*s.data.closed_ask;
             let ask = opened.held.borrow();
             #[cfg(test)]
             {

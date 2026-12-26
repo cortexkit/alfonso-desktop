@@ -41,7 +41,14 @@ fn add(rt: &mut Runtime<App>, url: &'static str, picks: Vec<String>) {
 fn an_add_marks_every_access_list_stale_and_reads_again_only_the_one_in_sight() {
     let (mut rt, id, calls) = details::window();
     details::show(&mut rt, &id);
-    rt.update(|s, tx| crate::dialog::persona_config::open(s, &id, "details-back", tx));
+    rt.update(|s, tx| {
+        crate::dialog::persona_config::scenes::on_tab(
+            s,
+            &id,
+            alfonso_core::panes::persona_config::Tab::Tools,
+            tx,
+        )
+    });
     settle(&mut rt);
     SENT.with_borrow_mut(Vec::clear);
     rt.update(|s, _| {
@@ -76,7 +83,14 @@ fn an_add_marks_every_access_list_stale_and_reads_again_only_the_one_in_sight() 
 fn a_refused_add_leaves_the_access_lists_as_they_are() {
     let (mut rt, id, calls) = details::window();
     details::show(&mut rt, &id);
-    rt.update(|s, tx| crate::dialog::persona_config::open(s, &id, "details-back", tx));
+    rt.update(|s, tx| {
+        crate::dialog::persona_config::scenes::on_tab(
+            s,
+            &id,
+            alfonso_core::panes::persona_config::Tab::Tools,
+            tx,
+        )
+    });
     settle(&mut rt);
     SENT.with_borrow_mut(Vec::clear);
     rt.update(|s, _| stand_in(s));

@@ -348,3 +348,37 @@ fn an_update_nobody_took_loses_its_link_and_a_bad_link_is_never_offered() {
         serde_json::from_str(r#"{"version": "0.1.1", "first_ran_at_ms": 5}"#).unwrap();
     assert_eq!(bare.news(5), None);
 }
+
+/// A file the person picked is replaced whole or not at all. A second name for
+/// the earlier one still reads as it did, which it wouldn't had the write
+/// emptied it first.
+#[test]
+fn a_picked_file_is_replaced_whole_and_leaves_no_half() {
+    let dir = std::env::temp_dir().join(format!("alfonso-picked-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let names = || {
+        let mut names: Vec<_> = (fs::read_dir(&dir).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let (file, before) = (dir.join("key.ckrec"), dir.join("before.ckrec"));
+    write_picked(&file, b"first").unwrap();
+    fs::hard_link(&file, &before).unwrap();
+    write_picked(&file, b"second").unwrap();
+    assert_eq!(fs::read(&before).unwrap(), b"first", "it was emptied");
+    assert_eq!(fs::read(&file).unwrap(), b"second");
+    assert_eq!(names(), ["before.ckrec", "key.ckrec"]);
+
+    // A folder of that name can't be replaced by a file.
+    let taken = dir.join("taken");
+    fs::create_dir(&taken).unwrap();
+    assert!(write_picked(&taken, b"third").is_err());
+    assert_eq!(names(), ["before.ckrec", "key.ckrec", "taken"]);
+    let gone = dir.join("gone");
+    assert!(write_picked(&gone.join("key.ckrec"), b"third").is_err());
+    assert!(!gone.exists(), "it made a folder nobody picked");
+    fs::remove_dir_all(&dir).unwrap();
+}

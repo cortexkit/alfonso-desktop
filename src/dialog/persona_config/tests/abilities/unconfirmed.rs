@@ -60,7 +60,7 @@ fn after_the_revoke(answered: bool) -> (Runtime<App>, String, Calls, Listing) {
     });
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     space(&mut rt, ability_key(CALENDAR, "check"));
     wait_for(&mut rt, "one change", |rt| {
@@ -113,6 +113,7 @@ fn the_row_shows_off_with_the_services_words_and_the_page_stays_open() {
     // Turning it on again reads its choices, as for any ability that is
     // off, and the line stays until the list says it is on.
     space(&mut rt, ability_key(CALENDAR, "check"));
+    open_row(&mut rt, CALENDAR);
     wait_for(&mut rt, "Calendar's list", |rt| {
         text(rt, "Calendars it may read")
     });
@@ -160,7 +161,9 @@ fn the_line_goes_by_itself_once_a_later_list_no_longer_has_it() {
     assert_eq!(lists_read(&calls), 3);
     assert!(text(&rt, WORDS));
 
-    press(&mut rt, &tab_key(Tab::Plugins));
+    // The details show the plugins above the abilities, so there it is the
+    // skills that take them out of sight.
+    press(&mut rt, &tab_key(Tab::Skills));
     rt.frame(40.);
     settle(&mut rt, 3);
     assert_eq!(lists_read(&calls), 3, "read out of sight");

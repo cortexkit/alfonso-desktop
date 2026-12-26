@@ -73,36 +73,53 @@ pub const DECLINED_CHECK: &str = concat!(
     "."
 );
 /// The daemon's check, where it is this computer's check (Linux), was declined.
-pub const DECLINED_APPROVAL: &str = "You didn\u{2019}t confirm on this computer. Nothing was sent.";
+pub const DECLINED_APPROVAL: &str =
+    "Verifying it\u{2019}s you didn\u{2019}t complete. Nothing was sent.";
 /// No check of the person can be shown here now, so nothing is signed.
-pub const CHECK_UNAVAILABLE: &str = "This computer can\u{2019}t confirm approvals here yet.";
+pub const CHECK_UNAVAILABLE: &str =
+    "This computer can\u{2019}t ask you to verify it\u{2019}s you yet.";
 
 /// A Computers row's state while no read has answered over the current link
 /// or connection, or while a press's own read is out.
 pub const READING: &str = "Checking approval setup\u{2026}";
 /// A Computers row's state while set-up waits on this computer's check of
 /// the person.
-pub const FINISH_SETUP: &str = "Confirm on this computer to finish setup.";
+pub const FINISH_SETUP: &str = "Verify it\u{2019}s you to finish setup.";
 pub const TURNING_OFF_APPROVALS: &str = "Turning off approvals\u{2026}";
 /// Ready, with a key guarded by a fingerprint, face or Windows Hello.
-pub const READY: &str = "On. Confirm on this computer when you approve.";
+pub const READY: &str = "On. This computer asks you to verify it\u{2019}s you when you approve.";
 /// Ready, with a key guarded by a password alone, on any system.
 pub const PASSWORD_ONLY: &str =
     "On with your password. This is weaker than a fingerprint or face check.";
-pub const HERE_OFF: &str = "Off. Set up once to approve permission requests here.";
+pub const HERE_OFF: &str =
+    "Off. Only requests that count on all your computers, and changes to settings, need it.";
 /// This computer's registration or removal went out, or may have, and the
 /// read after it didn't answer.
 pub const HERE_UNCONFIRMED: &str = "This computer hasn\u{2019}t confirmed the change yet.";
 pub const CHECK_FAILED: &str = "Couldn\u{2019}t check approval setup.";
 /// This computer can't check the person now, so its approvals can't be
 /// relied on.
-pub const CANT_CONFIRM_NOW: &str = "This computer can\u{2019}t confirm approvals right now.";
-pub const DIFFERENT_KEY: &str = "This computer has a different approval key.";
-/// This desktop's approval key is missing, locked, half-made or protected.
+pub const CANT_CONFIRM_NOW: &str =
+    "This computer can\u{2019}t ask you to verify it\u{2019}s you right now.";
+/// A key is registered that this computer's key store, once looked at,
+/// doesn't hold, and the store holds none. Why isn't known: Windows Hello may
+/// have been set up again, a keyring made anew, or the files moved here from
+/// another computer.
+pub const KEY_GONE: &str = "Needs setting up again: this computer\u{2019}s saved key is gone.";
+/// A key is registered, and this computer's key store holds another one.
+pub const DIFFERENT_KEY: &str =
+    "Needs setting up again: this computer has a different approval key.";
+/// Under a row that offers to put a new key in the place of the registered
+/// one. Another computer checks who signed a permission only when it first
+/// gets it.
+pub const STAYS_ALLOWED: &str = "What you allowed before stays allowed. A computer that was off \
+                                 then may ask you again.";
+/// This desktop's approval key is locked, half-made or protected, or a paired
+/// computer relies on one that is.
 pub const KEY_UNAVAILABLE: &str = "This computer\u{2019}s approval key is unavailable.";
 /// Set up again's confirmation is out.
 pub const SETTING_UP_AGAIN: &str =
-    "On for other approvals. Confirm on this computer to finish setup.";
+    "On for other approvals. Verify it\u{2019}s you to finish setup.";
 /// The note under a row whose set-up ended without registering the key.
 pub const NOT_CONFIRMED: &str = "Approval setup wasn\u{2019}t confirmed.";
 /// The note under a row whose press found Connected Devices busy.
@@ -247,18 +264,13 @@ impl Facts<'_> {
 
     /// Why this desktop needs setting up again, if a key is registered
     /// there that it can no longer use.
-    fn again(&self) -> Option<String> {
-        let changed = match self.system {
-            System::Mac => "Needs setting up again: the fingerprints on this computer changed.",
-            System::Windows => "Needs setting up again: Windows Hello on this computer changed.",
-            System::Linux => "Needs setting up again: this computer\u{2019}s saved key is gone.",
-        };
+    fn again(&self) -> Option<&'static str> {
         match (&self.devices, self.key, self.remote) {
             (Some(ConnectedDevices::RegisteredElsewhere(_)), KeyState::Found { .. }, _)
             | (_, KeyState::Found { .. }, Remote::Registered { ours: false }) => {
-                Some(holds_another_key(self.other))
+                Some(DIFFERENT_KEY)
             }
-            (_, KeyState::Missing, Remote::Registered { .. }) => Some(changed.into()),
+            (_, KeyState::Missing, Remote::Registered { .. }) => Some(KEY_GONE),
             _ => None,
         }
     }
@@ -304,7 +316,9 @@ impl Refusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowAction {
     SetUp,
-    /// Renew permission approval on a paired computer with the existing key.
+    /// On a paired computer's row, renew permission approval there with the
+    /// existing key. On this computer's own, register a key in the place of
+    /// one that is gone.
     SetUpAgain,
     /// Read the current status without repeating a change.
     CheckAgain,
@@ -388,6 +402,15 @@ impl Row {
             Self::plain(PASSWORD_ONLY, Tone::Warn, TURN_OFF, RowAction::TurnOff)
         } else {
             Self::plain(READY, Tone::On, TURN_OFF, RowAction::TurnOff)
+        }
+    }
+
+    /// Set up again, for a registered key that this computer doesn't have:
+    /// `status` says which. `action` registers the one it has, or a new one.
+    fn again(status: &str, action: RowAction) -> Self {
+        Self {
+            scope: Some(STAYS_ALLOWED),
+            ..Self::plain(status, Tone::Warn, SET_UP_AGAIN, action)
         }
     }
 
@@ -501,10 +524,7 @@ pub fn paired_row(f: &Facts, p: &Permit) -> Row {
         // Another key, or none where one was registered: set-up as before
         // makes and registers a new one, never vouching again for the old.
         Permission::RegisteredElsewhere => match f.again() {
-            Some(again) => (
-                Row::plain(again, Tone::Warn, SET_UP, RowAction::SetUp),
-                false,
-            ),
+            Some(again) => (Row::again(again, RowAction::SetUp), false),
             // The key store hasn't been looked at yet.
             None => return Row::reading(),
         },
@@ -560,7 +580,8 @@ pub fn here_row(h: &Here) -> Row {
             _ => return Row::reading(),
         },
         LocalState::DifferentKey if h.vault => vault_kept::another_key(),
-        LocalState::DifferentKey => Row::check_again(DIFFERENT_KEY, Tone::Warn, false),
+        LocalState::DifferentKey => Row::again(DIFFERENT_KEY, RowAction::SetUpAgain),
+        LocalState::KeyGone => Row::again(KEY_GONE, RowAction::SetUpAgain),
         LocalState::KeyUnavailable => Row::check_again(KEY_UNAVAILABLE, Tone::Warn, false),
         LocalState::CheckUnavailable => {
             Row::check_again(CANT_CONFIRM_NOW, Tone::Warn, h.registered)
@@ -593,10 +614,11 @@ pub fn change_unconfirmed(other: &str) -> String {
     format!("{other} hasn\u{2019}t confirmed the change yet.")
 }
 
-/// A paired computer holds a key for this desktop other than the one this
-/// desktop holds.
-pub fn holds_another_key(other: &str) -> String {
-    format!("Needs setting up again: {other} holds another key for this computer.")
+/// On a request, where to go when the registered key isn't this computer's
+/// (`why`, [`KEY_GONE`] or [`DIFFERENT_KEY`]): the row in Computers has the
+/// button.
+pub fn again_in_computers(why: &str) -> String {
+    format!("{why} Set up again in Computers.")
 }
 
 fn permission_note(note: &PermissionNote, other: &str) -> String {
@@ -652,6 +674,9 @@ pub fn refusal(f: &Facts) -> Option<Refusal> {
         Some(ConnectedDevices::Failed(DeviceFailure::ReadStatus(failure))) => {
             return Some(match failure {
                 Failure::Unreachable => unreachable(f.other),
+                Failure::Refused(StatusRefusal::VaultHeld) => {
+                    Refusal::plain(held_back_setup(f.other, f.app))
+                }
                 Failure::Refused(code) => Refusal::coded(generic(f.other), status_code(code)),
                 Failure::Malformed => Refusal::coded(generic(f.other), "unreadable reply"),
                 Failure::Cancelled => Refusal::plain(generic(f.other)),
@@ -660,7 +685,7 @@ pub fn refusal(f: &Facts) -> Option<Refusal> {
         _ => {}
     }
     match f.vault? {
-        Vault::Held => Some(Refusal::plain(held_back(f.other, f.app))),
+        Vault::Held => Some(Refusal::plain(held_back_setup(f.other, f.app))),
         Vault::Conflict => Some(Refusal::plain(format!(
             "{}\u{2019}s vault already holds other keys for this computer. Unpair and pair again to set up.",
             f.other
@@ -676,15 +701,30 @@ pub fn refusal(f: &Facts) -> Option<Refusal> {
 
 /// A computer keeps its vault from an app that another computer added, until
 /// a person there says yes. Only an app added within ten minutes of pairing
-/// the two computers has that yes already.
-fn held_back(other: &str, app: Option<&str>) -> String {
+/// the two computers has that yes already. Set-up of approvals says the
+/// person is to set up again once that computer allows the app.
+pub fn held_back_setup(other: &str, app: Option<&str>) -> String {
+    held_back(other, app, "set up again")
+}
+
+/// The same hold met while using an already set-up computer's vault, such as
+/// allowing a card's access: after it is allowed there the person tries that
+/// thing again rather than setting approvals up again.
+pub fn held_back_try_again(other: &str, app: Option<&str>) -> String {
+    held_back(other, app, "try again")
+}
+
+/// Both places name the same hold and command; only the last step differs.
+/// Without this app's fingerprint as the other computer knows it, the
+/// command cannot be given and the line says to allow it there instead.
+fn held_back(other: &str, app: Option<&str>, then: &str) -> String {
     let first =
         format!("Alfonso on this computer may not use {other}\u{2019}s sign-ins and keys yet.");
     match app {
         Some(app) => format!(
-            "{first} On {other}, run `ck callosum vault-hold clear {app}`, then set up again here."
+            "{first} On {other}, run `ck callosum vault-hold clear {app}`, then {then} here."
         ),
-        None => format!("{first} Allow it on {other}, then set up again here."),
+        None => format!("{first} Allow it on {other}, then {then} here."),
     }
 }
 
@@ -785,7 +825,7 @@ fn confirm_code(reason: &ConfirmReason) -> String {
 
 fn status_code(refusal: &StatusRefusal) -> String {
     match refusal {
-        StatusRefusal::NotExposed => "fed_not_exposed".into(),
+        StatusRefusal::NotExposed | StatusRefusal::VaultHeld => "fed_not_exposed".into(),
         StatusRefusal::Invalid => "consent_key_invalid".into(),
         StatusRefusal::Unavailable => "consent_key_unavailable".into(),
         StatusRefusal::Unknown(code) => code.clone(),
@@ -800,7 +840,7 @@ fn vault_code(refusal: &PhoneKeysRefusal) -> String {
         PhoneKeysRefusal::PhoneNotRegistered => "phone_not_registered".into(),
         PhoneKeysRefusal::InvalidParams => "invalid_params".into(),
         PhoneKeysRefusal::OutcomeUnknown => "fed_outcome_unknown".into(),
-        PhoneKeysRefusal::NotExposed => "fed_not_exposed".into(),
+        PhoneKeysRefusal::NotExposed | PhoneKeysRefusal::VaultHeld => "fed_not_exposed".into(),
         PhoneKeysRefusal::Unknown(code) => code.clone(),
     }
 }
@@ -907,10 +947,7 @@ pub fn card(f: &Facts, stage: CardStage, presence: bool) -> CardFace {
             check_badge: false,
             notice: match refusal(f) {
                 Some(refusal) => Some((refusal.words, Line::Refusal)),
-                None => guidance(format!(
-                    "This computer isn\u{2019}t set up to approve on {}.",
-                    f.other
-                )),
+                None => guidance(not_set_up_on(f.other)),
             },
         },
         CardStage::SettingUp => CardFace {
@@ -1000,6 +1037,11 @@ pub fn card_here(h: &Here, stage: CardStage) -> CardFace {
         check_badge: stage == CardStage::Ready,
         notice,
     }
+}
+
+/// This desktop's key isn't registered on the paired computer `other`.
+pub fn not_set_up_on(other: &str) -> String {
+    format!("This computer isn\u{2019}t set up to approve on {other}.")
 }
 
 /// "Fonsos and Projects on Test VM asks:"

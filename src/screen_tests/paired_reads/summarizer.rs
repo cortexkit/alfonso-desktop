@@ -71,16 +71,12 @@ fn summarizing(component: Component, first: &str) -> Summarizing {
         let session = s.data.runners.context_ref(home).expect("a named home");
         // The chat reads as it does on any computer, so its message box,
         // and the line above it, stand.
-        recorder
-            .reply(
-                "session.transcript_page",
-                include_str!(
-                    "../../../fixtures/phone-reader-broca-renumber-v1/02-after-newest-page.json"
-                ),
-            )
-            .events("session.transcript_watch", Vec::new())
-            .events("session.display_watch", Vec::new())
-            .events("session.notices_watch", Vec::new());
+        recorder.reply(
+            "session.transcript_page",
+            include_str!(
+                "../../../fixtures/phone-reader-broca-renumber-v1/02-after-newest-page.json"
+            ),
+        );
         recorder
             .reply("session.details", DETAILS)
             .reply("commands.list", LIST)
@@ -214,11 +210,8 @@ fn open_summarize_history(w: &mut Paired) {
     w.rt.window_focus(true);
     let home = w.rt.state.data.chat_of(&w.agent).unwrap();
     w.until("the chat read", |rt| {
-        rt.state
-            .data
-            .transcripts
-            .of(&home)
-            .is_some_and(|chat| !chat.messages.is_empty())
+        let chat = rt.state.data.held_chat_list(&home);
+        chat.is_some_and(|chat| chat.held().chat().is_some())
     });
     w.idle();
     w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));

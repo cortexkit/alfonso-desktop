@@ -74,8 +74,9 @@ fn no_call(_: Op) -> Result<Vec<u8>, CallError> {
     panic!("nothing should be sent")
 }
 
-const LIST_HUB: &str = "This computer has no hub set up yet. Shared rooms wait for one.";
-const ROOM_HUB: &str = "This computer can't reach the hub. Shared rooms wait until it can.";
+const LIST_HUB: &str = "No main computer is set up yet. Shared rooms wait for one.";
+const ROOM_HUB: &str =
+    "This computer can’t reach your main computer. Shared rooms wait until it can.";
 
 fn room_pane(rt: &Runtime<App>) -> u64 {
     rt.state
@@ -92,7 +93,7 @@ fn room_pane(rt: &Runtime<App>) -> u64 {
 fn hub_list_sentence_sits_above_pending_creations_and_shows_for_an_empty_list() {
     let mut rt = window(scenes::hub_list, no_call);
     assert!(top_of(&rt, LIST_HUB).unwrap() < top_of(&rt, "Hub move plan").unwrap());
-    assert!(count(&rt, "Waiting for the hub") > 0);
+    assert!(count(&rt, "Waiting for your main computer") > 0);
     let mut blank = vector(scenes::HUB_LIST);
     let body = &mut blank["reply"]["result"];
     body["rooms"] = json!([]);
@@ -158,7 +159,7 @@ fn hub_local_room_does_not_inherit_the_lists_outage() {
     assert_eq!(count(&rt, ROOM_HUB), 0);
     assert_eq!(count(&rt, "Sending…"), 1);
     assert_eq!(
-        count(&rt, "Waiting for the hub"),
+        count(&rt, "Waiting for your main computer"),
         1,
         "only the list's pending create waits"
     );
@@ -173,7 +174,7 @@ fn hub_sentence_sits_directly_above_the_box_and_one_press_sends_once() {
     let pane = room_pane(&rt);
     let box_top = rect_of(&rt, &box_key(pane)).unwrap()[1];
     assert!(top_of(&rt, ROOM_HUB).unwrap() < box_top);
-    assert_eq!(count(&rt, "Waiting for the hub"), 2);
+    assert_eq!(count(&rt, "Waiting for your main computer"), 2);
     let words = "The review notes are ready";
     press(&mut rt, &words_key(pane, ROOM));
     rt.key(rune::KeyEvent {
@@ -189,7 +190,7 @@ fn hub_sentence_sits_directly_above_the_box_and_one_press_sends_once() {
     assert_eq!(sends.post_authorizations, [posting::post(ROOM, words)]);
     assert_eq!(sends.sent.len(), 1, "one press admitted exactly one post");
     assert_eq!(crate::gate::take_authorized(), [posting::post(ROOM, words)]);
-    assert_eq!(count(&rt, "Waiting for the hub"), 3);
+    assert_eq!(count(&rt, "Waiting for your main computer"), 3);
     assert_eq!(count(&rt, ROOM_HUB), 1);
 }
 

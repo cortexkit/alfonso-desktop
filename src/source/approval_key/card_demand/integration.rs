@@ -48,6 +48,8 @@ const PAIRING: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0:1";
 const LOCAL: &str = "callosum.local_approval_key_status";
 /// Which computer this is: an open card asks for it when nothing else has.
 const DEVICES: &str = "callosum.devices_watch";
+/// Says how this computer is called.
+const COMPUTERS: &str = "callosum.computers_read";
 const PAIRED: &str = "callosum.consent_key_status";
 const WATCH: &str = "callosum.presence_watch";
 const CONSENT_WATCH: &str = "consent.watch_pending";
@@ -229,7 +231,6 @@ fn list_params(continuation: Option<Value>) -> Value {
         json!([
             "option-group",
             "secret-use-approval",
-            "manifest-binding-approval",
             "sandbox-escape-approval",
             "vault-access-approval",
             "sandbox-escape-always",
@@ -253,7 +254,6 @@ fn list_params(continuation: Option<Value>) -> Value {
         json!([
             "option-group",
             "secret-use-approval",
-            "manifest-binding-approval",
             "sandbox-escape-approval",
             "vault-access-approval",
             "sandbox-escape-always",
@@ -405,6 +405,19 @@ impl Window {
         (w, a, b)
     }
 
+    /// The window has its connection. Without one the page that says so takes
+    /// the whole window once two seconds of its clock have passed. With one it
+    /// also makes all its ordinary reads, so a test that counts those can't
+    /// use this.
+    fn linked(&mut self) {
+        self.rt.update(|s, _| {
+            *s.data.link = alfonso_core::wire::Link::Connected {
+                modules: 2,
+                ready: 2,
+            };
+        });
+    }
+
     fn state(&self) -> &App {
         &self.rt.state
     }
@@ -548,7 +561,7 @@ fn local_status_only(daemon: &StatusService, count: usize) {
     assert!(
         operations.iter().all(|op| matches!(
             op.as_str(),
-            LOCAL | "route.open" | "server.describe" | DEVICES
+            LOCAL | "route.open" | "server.describe" | DEVICES | COMPUTERS
         )),
         "unexpected local operations: {operations:?}"
     );
@@ -1159,7 +1172,7 @@ fn only_visible_observed_reviews_share_a_read_and_registration_does_not_make_the
     let mut draw = rune::App::new(draw).headless_runtime((1200., 900.), rune::Env::new(false, 1.));
     std::mem::swap(&mut draw.state, &mut w.rt.state);
     draw.frame(0.);
-    let drew_review = rect_of(&draw, "permission-status").is_some();
+    let drew_review = rect_of(&draw, "permission-body").is_some();
     std::mem::swap(&mut draw.state, &mut w.rt.state);
     assert!(drew_review, "the draw-only runtime rendered the review");
     assert!(!keys(w.state()).card_read_out(A));
@@ -1217,7 +1230,12 @@ fn only_visible_observed_reviews_share_a_read_and_registration_does_not_make_the
             );
         }
         assert!(rect_of(&w.rt, "permission-answer-2").is_some(), "Decline");
-        assert_eq!(rect_of(&w.rt, "permission-answer-1").is_some(), both);
+        let allow =
+            w.rt.elements()
+                .into_iter()
+                .find(|row| !row.exiting && row.key.as_deref() == Some("permission-answer-1"))
+                .expect("Allow keeps its place while registration is read");
+        assert_eq!((allow.disabled, allow.focusable), (!both, both));
         assert!(rect_of(&w.rt, "option-1").is_none());
         assert!(rect_of(&w.rt, "option-2").is_none());
         let shown = &w.state().data.approvals.cards[ID];

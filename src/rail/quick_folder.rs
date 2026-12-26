@@ -230,7 +230,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         current: stands(s, s.id(), opened),
     };
     let buttons = Buttons {
-        cancel: (CANCEL, crate::dialog::close),
+        cancel: (CANCEL, crate::dialog::close_pressed),
         choose: (CHOOSE, choose),
         again: (AGAIN, retry),
     };

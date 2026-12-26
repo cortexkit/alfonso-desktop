@@ -553,7 +553,7 @@ impl Review {
                 };
                 if self.approval {
                     format!(
-                        "This computer will ask you to confirm. The server will then restart {with}."
+                        "This computer asks you to verify it\u{2019}s you. The server will then restart {with}."
                     )
                 } else {
                     format!("The server will restart {with}.")
@@ -598,6 +598,8 @@ impl Review {
     /// computer would then apply it without asking.
     fn admits(&self, plan: &PlanView) -> bool {
         if !plan.can_apply()
+            || plan.nothing_to_approve
+            || !plan.waiting_modules.is_empty()
             || (self.direction == Direction::Change && !plan.unstamped && plan.tightening_only)
         {
             return false;

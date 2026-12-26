@@ -23,6 +23,7 @@ use alfonso_core::panes::connections::tools::write::Action;
 use alfonso_core::panes::connections::tools::{
     self as rules, CHOICES, Choice, Face, Offer, StateControl,
 };
+use alfonso_core::spoken;
 use alfonso_core::wire::connections::tools::Tool;
 use rune::{Cursor, El, Key, KeyEvent, Tx, col, el, row, text};
 
@@ -258,15 +259,18 @@ pub(super) fn footer(s: &App, at: &At, tool: &Tool, face: &Face) -> El {
         controls.push(opener(s, at, tool, DraftKind::Label(None), live));
     }
     if face.turn_off_in_details() {
-        controls.push(write_button(
-            s,
-            at.pane,
-            control_key(at.pane, at.id, "turn-off"),
-            rules::TURN_OFF,
-            (Weight::Plain, Size::Compact),
-            live,
-            view.press(tool, Action::TurnOff, local),
-        ));
+        controls.push(
+            write_button(
+                s,
+                at.pane,
+                control_key(at.pane, at.id, "turn-off"),
+                rules::TURN_OFF,
+                (Weight::Plain, Size::Compact),
+                live,
+                view.press(tool, Action::TurnOff, local),
+            )
+            .label(spoken::about(rules::TURN_OFF, &tool.title)),
+        );
     }
     if controls.is_empty() {
         return line;
@@ -361,6 +365,7 @@ fn opener(s: &App, at: &At, tool: &Tool, kind: DraftKind, live: bool) -> El {
         live,
         move |s, tx| open(s, pane, &target, &row, kind, tx),
     )
+    .label(spoken::about(words, &tool.title))
 }
 
 /// A line across the row, over its open draft.

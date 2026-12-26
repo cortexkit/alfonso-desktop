@@ -3,7 +3,7 @@
 
 use super::*;
 use alfonso_core::model::Source;
-use alfonso_core::wire::transcript::{Readable, State, Transcript};
+use alfonso_core::wire::transcript::Readable;
 use rune::{KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
 
 use crate::screen_tests::physical_return;
@@ -27,22 +27,22 @@ fn first(folder: &Config) -> (Runtime<App>, String) {
 }
 
 fn session(s: &mut App, agent: &str, readable: Readable) {
+    session_named(s, agent, "first-session", readable);
+}
+
+fn session_named(s: &mut App, agent: &str, session: &str, readable: Readable) {
     let row = serde_json::from_value(json!({
         "agentId": agent, "activity": "idle",
-        "residence": {"harness":"opencode2", "session":"first-session", "state":"active"}
+        "residence": {"harness":"opencode2", "session":session, "state":"active"}
     }))
     .unwrap();
     s.data.residences.rows.insert(agent.to_owned(), row);
-    let mut chat = Transcript::default();
-    chat.readable = readable;
-    chat.state = if readable == Readable::Ready {
-        State::Empty(None)
-    } else {
-        State::Loading
-    };
-    s.data
-        .transcripts
-        .hold_for_test(("opencode2".into(), "first-session".into()), chat);
+    // A chat without a runner has no list yet: nobody can say how it stands.
+    let chat = ("opencode2".into(), session.into());
+    if readable == Readable::Ready {
+        let page = crate::chat::served::page(&[]);
+        crate::chat::scenes::hold_page(s, &chat, &page);
+    }
 }
 
 fn send(rt: &Runtime<App>, disabled: bool) -> [f32; 4] {
@@ -107,7 +107,7 @@ fn a_first_draft_survives_no_session_and_no_runner_until_a_fresh_send() {
     assert_eq!(agent, reopened);
     rt.update(|s, _| session(s, &agent, Readable::Unrecorded));
     settle(&mut rt, 3);
-    assert!(top_of(&rt, "Waiting for a runner to start this chat.").is_some());
+    assert!(top_of(&rt, "This chat hasn’t started yet.").is_some());
     assert!(top_of(&rt, "Reading the chat…").is_none());
     let button = send(&rt, true);
     super::super::click(&mut rt, button);
@@ -129,8 +129,12 @@ fn a_first_draft_survives_no_session_and_no_runner_until_a_fresh_send() {
     assert_eq!(sent[0].harness, "opencode2");
 }
 
+/// The Fonso gets another session, which no runner has yet, between the drawing
+/// of Send and its press. A chat that was read once stays readable without its
+/// runner, so only a new session's chat can wait for one.
 #[test]
 fn a_runner_lost_before_the_drawn_button_acts_does_not_consume_the_draft() {
+    const NEXT: &str = "second-session";
     let folder = Config::new();
     let (mut rt, agent) = first(&folder);
     rt.update(|s, _| session(s, &agent, Readable::Ready));
@@ -140,13 +144,13 @@ fn a_runner_lost_before_the_drawn_button_acts_does_not_consume_the_draft() {
     send(&rt, false);
     rt.update(|s, tx| {
         let shown = s.data.chat_at(&agent);
-        session(s, &agent, Readable::Unrecorded);
+        session_named(s, &agent, NEXT, Readable::Unrecorded);
         assert!(!s.chat_send_bound(&agent, true, ("send", 2), (false, &shown), tx, |_, _| {}));
     });
     settle(&mut rt, 2);
     untouched(&rt, &agent);
     send(&rt, true);
-    rt.update(|s, _| session(s, &agent, Readable::Ready));
+    rt.update(|s, _| session_named(s, &agent, NEXT, Readable::Ready));
     settle(&mut rt, 3);
     untouched(&rt, &agent);
     focus(&mut rt, &chat_box());
@@ -154,4 +158,5 @@ fn a_runner_lost_before_the_drawn_button_acts_does_not_consume_the_draft() {
     let sent = rt.state.chat_sends.as_ref().unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].text, WORDS);
+    assert_eq!(sent[0].session, NEXT);
 }

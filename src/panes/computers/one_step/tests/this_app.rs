@@ -178,7 +178,7 @@ fn this_apps_card_opens_with_a_fresh_id_and_names_computers_from_the_account() {
         Some(BATCH)
     );
     assert!(rt.state.panes.computers.account.batch.failed.is_none());
-    assert!(shows(&rt, "Confirm on mac-garden"));
+    assert!(shows(&rt, "Verify it\u{2019}s you on mac-garden"));
     assert!(shows(&rt, "Test VM"));
     assert!(!shows(&rt, "sent by Callosum"));
     // The third key isn't in this app's list: no name, only its key.

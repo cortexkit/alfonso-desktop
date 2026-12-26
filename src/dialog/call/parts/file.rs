@@ -92,11 +92,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, props: &Props, part: &[usize])
     // Both faces take their height from layout; the same number of source
     // lines can produce a heading, a table, or several paragraphs.
     let content = if formatted {
-        let from = opened.chat.clone();
-        document::markdown(s, shown.to_owned(), move |s, link, tx| {
-            document::open_link(s, link, from.clone(), None, tx);
-        })
-        .key(format!("{key}-formatted"))
+        document::markdown(s, shown.to_owned(), crate::dialog::call::open_link)
+            .key(format!("{key}-formatted"))
     } else {
         let syntax = if markdown {
             Vec::new()

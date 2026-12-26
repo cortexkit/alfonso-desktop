@@ -1,9 +1,10 @@
-//! The page's tabs in a window: switching changes and sends nothing; each
-//! tab keeps its changes and where it was scrolled, and Save sends the
-//! changes of every tab as one batch, a flow's as its check alone; the strip
-//! takes the arrows, Home and End, and Tab goes on into the shown panel
-//! alone; a newer read lands under the tab shown; the hire form's preview
-//! has three tabs; and each window keeps its own tab and keyboard.
+//! The tabs in a window, as pages of the details and, before a hire, in a
+//! strip: switching changes and sends nothing; each tab keeps its changes and
+//! where it was scrolled, and Save sends the changes of every tab as one
+//! batch, a flow's as its check alone; the strip takes the arrows, Home and
+//! End, and Tab goes on into the shown panel alone; a newer read lands under
+//! the tab shown; the hire form's preview has three tabs; and each window
+//! keeps its own tab and keyboard.
 
 use alfonso_core::panes::persona_config::Tab;
 use alfonso_core::wire::Op;
@@ -69,15 +70,14 @@ fn switching_tabs_changes_and_sends_nothing() {
     let (mut rt, _, calls) = window("configure");
     open_page(&mut rt);
     let _ = crate::gate::take_authorized();
-    for tab in Tab::ALL {
-        show_tab(&mut rt, tab);
+    // This Fonso has no page about GitHub.
+    for part in alfonso_core::panes::details_dialog::window::parts(false) {
+        crate::dialog::details::tests::turn_to(&mut rt, part);
     }
-    for _ in Tab::ALL {
-        tap(&mut rt, Key::Left);
+    for _ in Part::ALL {
+        tap(&mut rt, Key::Up);
     }
-    assert_eq!(shown_tab(&rt), Tab::Memory, "seven steps go round once");
-    tap(&mut rt, Key::Home);
-    assert_eq!(shown_tab(&rt), Tab::Tools);
+    assert!(!page_open(&rt), "the arrows went up to About");
     settle(&mut rt, 10);
     assert_eq!(note(&rt), None, "no change to count");
     let page = opened(&rt.state, crate::state::FIRST).unwrap();
@@ -85,8 +85,7 @@ fn switching_tabs_changes_and_sends_nothing() {
     assert!(page.opened.is_empty(), "no capability opened");
     assert_eq!(writes(&calls), 0);
     assert!(crate::gate::take_authorized().is_empty());
-    let save = element(&rt, |e| e.key.as_deref() == Some(SAVE)).expect("Save");
-    assert!(save.disabled, "nothing to save");
+    assert!(rect_of(&rt, SAVE).is_none(), "nothing to save");
 }
 
 /// A change made on one tab stays while others are shown, and a tab comes
@@ -136,7 +135,7 @@ fn each_tab_keeps_its_changes_and_scroll_and_save_sends_them_all() {
             "the template's input {input} isn't named"
         );
     }
-    show_tab(&mut rt, Tab::Plugins);
+    show_tab(&mut rt, Tab::Abilities);
     show_tab(&mut rt, Tab::Tools);
     wait_for(&mut rt, "the Tools panel where it was", |rt| {
         rect_of(rt, section).is_some_and(|at| (at[1] - top).abs() < 0.5)
@@ -172,16 +171,17 @@ fn each_tab_keeps_its_changes_and_scroll_and_save_sends_them_all() {
 #[test]
 fn the_strip_takes_arrows_home_and_end_and_tab_enters_the_panel() {
     let (mut rt, _, _) = window("configure");
-    open_page(&mut rt);
+    rt.update(cover_preview);
+    settle(&mut rt, 4);
     rt.update(|_, tx| crate::ui::focus(tx, tab_key(Tab::Tools)));
     settle(&mut rt, 3);
     for (key, tab) in [
         (Key::Right, Tab::Flows),
         (Key::Right, Tab::Skills),
         (Key::Left, Tab::Flows),
-        (Key::End, Tab::Memory),
+        (Key::End, Tab::Skills),
         (Key::Right, Tab::Tools),
-        (Key::Left, Tab::Memory),
+        (Key::Left, Tab::Skills),
         (Key::Home, Tab::Tools),
         (Key::Right, Tab::Flows),
     ] {
@@ -209,9 +209,9 @@ fn the_strip_takes_arrows_home_and_end_and_tab_enters_the_panel() {
 }
 
 #[test]
-fn tools_and_plugins_tab_through_the_rows_before_cancel_and_save() {
+fn tools_and_plugins_tab_through_the_rows_before_discard_and_save() {
     let scene = crate::screen_tests::buttons::scene;
-    let mut rt = scene("persona-config-change", (1440., 900.));
+    let mut rt = scene("details-rest", (1440., 900.));
     let tool = Item::capability("code.read/v1");
     rt.update(|s, _| {
         let mut read = scenes::sample("fresh");
@@ -230,7 +230,7 @@ fn tools_and_plugins_tab_through_the_rows_before_cancel_and_save() {
         control_key(&tool, "check"),
         control_key(&tool, "delivery"),
         control_key(&tool, "open"),
-        CANCEL.into(),
+        "details-discard".into(),
         SAVE.into(),
     ];
     tab_through(&mut rt, Tab::Tools, &tool_stops);
@@ -238,15 +238,15 @@ fn tools_and_plugins_tab_through_the_rows_before_cancel_and_save() {
     let mut rt = scene("persona-config-plugins-on", (1440., 900.));
     let drive = "@cortexkit/plugin-drive";
     let notion = "@cortexkit/plugin-notion";
+    // Those that are on when the page opens stand first, and keep their place.
     let plugin_stops = [
-        plugin_key(drive, "check"),
-        plugin_key(drive, "open"),
+        one_list::ADD.to_owned(),
         plugin_key(notion, "check"),
-        plugin_key(notion, "open"),
-        CANCEL.into(),
-        SAVE.into(),
+        plugin_key(notion, "more"),
+        plugin_key(drive, "check"),
+        plugin_key(drive, "more"),
     ];
-    tab_through(&mut rt, Tab::Plugins, &plugin_stops);
+    tab_through(&mut rt, Tab::Abilities, &plugin_stops);
 }
 
 fn tab_through(rt: &mut Runtime<App>, tab: Tab, stops: &[String]) {
@@ -257,9 +257,11 @@ fn tab_through(rt: &mut Runtime<App>, tab: Tab, stops: &[String]) {
             })
             .is_some()
     });
-    rt.update(move |_, tx| crate::ui::focus(tx, tab_key(tab)));
+    let shows = control_of(rt, tab);
+    let to = shows.clone();
+    rt.update(move |_, tx| crate::ui::focus(tx, to));
     settle(rt, 1);
-    assert_eq!(focused(rt), Some(tab_key(tab)));
+    assert_eq!(focused(rt), Some(shows));
     for stop in stops {
         tap(rt, Key::Tab);
         let held = element(rt, |e| e.focused && !e.exiting).expect("a Tab stop");
@@ -445,7 +447,7 @@ fn cover_preview(s: &mut App, tx: &mut rune::Tx) {
         Some("Synthetic".into()),
         scenes::sample("fresh"),
     );
-    cover(s, page, crate::dialog::details::MADE_OF, tx);
+    cover(s, page, "back", tx);
 }
 
 /// The hire form's preview has only Tools, Flows and Skills, and the keys
@@ -583,20 +585,26 @@ fn the_tools_controls_act_only_while_tools_is_shown() {
     });
 }
 
-/// A plugin's switch and its way to the Catalog, and an ability's check,
-/// act only while their own tab is shown.
+/// A plugin's switch and its way to the Catalog, and an ability's switch,
+/// act only while their page is shown.
 #[test]
-fn the_plugin_and_ability_controls_act_only_while_their_tab_is_shown() {
+fn the_plugin_and_ability_controls_act_only_while_their_page_is_shown() {
     const DRIVE: &str = "@cortexkit/plugin-drive";
     const NOTION: &str = "@cortexkit/plugin-notion";
     let (mut rt, _, calls) = window("configure");
     open_page(&mut rt);
+    show_tab(&mut rt, Tab::Abilities);
+    wait_for(&mut rt, "the plugins' rows", |rt| {
+        rect_of(rt, &plugin_key(NOTION, "more")).is_some()
+    });
+    press(&mut rt, &plugin_key(NOTION, "more"));
     for key in [plugin_key(DRIVE, "check"), plugin_key(NOTION, "open")] {
-        show_tab(&mut rt, Tab::Plugins);
+        show_tab(&mut rt, Tab::Abilities);
         wait_for(&mut rt, "the plugins' rows", |rt| {
             rect_of(rt, &key).is_some()
         });
-        click_after_picking(&mut rt, &key, Tab::Abilities);
+        reveal(&mut rt, &key);
+        click_after_picking(&mut rt, &key, Tab::Skills);
         assert_eq!(note(&rt), None, "{key} changed a hidden tab");
         assert!(page_open(&rt), "{key} left the page for the Catalog");
     }
@@ -605,12 +613,13 @@ fn the_plugin_and_ability_controls_act_only_while_their_tab_is_shown() {
     wait_for(&mut rt, "the abilities' rows", |rt| {
         rect_of(rt, &calendar).is_some()
     });
-    click_after_picking(&mut rt, &calendar, Tab::Memory);
+    reveal(&mut rt, &calendar);
+    click_after_picking(&mut rt, &calendar, Tab::Skills);
     assert_eq!(note(&rt), None, "the hidden ability was ticked");
     settle(&mut rt, 5);
     assert_eq!(writes(&calls), 0, "nothing read or sent for it");
-    show_tab(&mut rt, Tab::Plugins);
-    press(&mut rt, &plugin_key(DRIVE, "check"));
+    show_tab(&mut rt, Tab::Abilities);
+    press_row(&mut rt, &plugin_key(DRIVE, "check"));
     wait_for(&mut rt, "the switched plugin", |rt| {
         note(rt).as_deref() == Some("1 change")
     });
@@ -641,14 +650,14 @@ fn page_height(rt: &Runtime<App>) -> f32 {
     .rect[3]
 }
 
-/// On a large display the page stands no taller than its height bound, on every
-/// tab; in a short window it keeps the frame's own smaller bound. Either way
+/// Before a hire, on a large display the page stands no taller than its height
+/// bound, on every tab; in a short window it keeps the frame's own smaller bound. Either way
 /// the long list scrolls in its panel while the head, the tabs and the foot
 /// stay where they are.
 #[test]
 fn the_page_keeps_its_height_bound_and_its_long_list_scrolls() {
     for (size, capped) in [((1728., 1080.), true), ((980., 640.), false)] {
-        let mut rt = scene_window("persona-config-long", size);
+        let mut rt = scene_window("persona-config-new", size);
         let tall = page_height(&rt);
         if capped {
             assert!((tall - 820.).abs() < 1., "{size:?}: {tall} pt tall");
@@ -658,7 +667,7 @@ fn the_page_keeps_its_height_bound_and_its_long_list_scrolls() {
                 "{size:?}: {tall}"
             );
         }
-        rt.update(|s, tx| pick_tab(s, Tab::Workers, tx));
+        rt.update(|s, tx| pick_tab(s, Tab::Skills, tx));
         settle(&mut rt, 3);
         assert!(
             (page_height(&rt) - tall).abs() < 0.5,

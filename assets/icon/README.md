@@ -14,6 +14,10 @@ The source files aren't in this repository.
 - `macos/colors/`: the icon in each color a person can pick, with a note of their own.
 - `Alfonso.ico`: Windows.
 - `linux/`: the PNG sizes a Linux desktop entry names.
+- `windows/colors/` and `linux/colors/`: the finished color icons,
+  kept byte for byte with their `SHA256SUMS`. Each program embeds only its own
+  set: 513,046 bytes of Windows ICOs or 206,220 bytes of Linux 256-pixel PNGs.
+  The ICOs include the separately drawn Windows small sizes.
 - `alfonso.svg`: the source of the light icon.
 - `colors/`: the small pictures of the icon's colors that Settings shows, with a note of
   their own.

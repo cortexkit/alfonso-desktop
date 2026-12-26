@@ -92,11 +92,6 @@ fn the_section_shows_each_ability_its_line_and_what_an_on_one_reads() {
     let draft = Abilities::default();
     let shown = section(&read(&list, &held), &draft);
     assert_eq!(shown.count.as_deref(), Some("1 of 3 on"));
-    assert_eq!(
-        shown.about,
-        "Choose what Clio may read here. Turning an ability on requires confirmation on this \
-         computer."
-    );
     let rows = rows(&shown);
     let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
     assert_eq!(titles, ["Calendar", "Contacts", "Reminders"]);
@@ -107,7 +102,7 @@ fn the_section_shows_each_ability_its_line_and_what_an_on_one_reads() {
     );
     assert_eq!(calendar.check, Check::On);
     assert_eq!(calendar.reads.as_deref(), Some("Reads: Work \u{b7} 1"));
-    assert!(calendar.opens && calendar.lists.is_none() && !calendar.changed);
+    assert!(calendar.lists.is_none() && !calendar.changed);
     // An off row's line comes from the list alone: opening the page reads
     // no off ability's choices, which could ask this computer's person.
     assert_eq!(
@@ -212,12 +207,12 @@ fn unticking_an_on_ability_revokes_it_with_no_check() {
 }
 
 #[test]
-fn the_reads_line_opens_the_lists_and_a_changed_pick_is_a_grant() {
+fn the_lists_show_what_it_reaches_and_a_changed_pick_is_a_grant() {
     let list = list(true);
     let choices = choices("granted");
     let held = BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Read(choices.clone()))]);
     let mut draft = Abilities::default();
-    assert!(draft.open(&list, CALENDAR));
+    assert!(draft.show_lists(&list, CALENDAR));
     let calendar = rows(&section(&read(&list, &held), &draft))[0].clone();
     let ticks: Vec<bool> = calendar.lists.as_ref().unwrap()[0]
         .options
@@ -248,14 +243,6 @@ fn the_reads_line_opens_the_lists_and_a_changed_pick_is_a_grant() {
         )])
     );
     assert!(draft.pending(&read(&list, &held)).checks);
-    // Opening it again folds it, with no change.
-    assert!(draft.open(&list, CALENDAR));
-    assert!(draft.changes(&read(&list, &held)).is_empty());
-    assert!(
-        rows(&section(&read(&list, &held), &draft))[0]
-            .lists
-            .is_none()
-    );
 }
 
 /// The calendar choices with a list that picks Work · 1 at first, can be
@@ -337,7 +324,7 @@ fn only_a_fresh_grant_starts_from_what_its_lists_pick_at_first() {
     stale.picks = None;
     let held = BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Read(stale))]);
     let mut draft = Abilities::default();
-    assert!(draft.open(&on, CALENDAR));
+    assert!(draft.show_lists(&on, CALENDAR));
     let calendar = rows(&section(&read(&on, &held), &draft))[0].clone();
     assert!(
         calendar.lists.unwrap()[0]
@@ -592,6 +579,7 @@ fn saves_operation_names_every_call_abilities_last() {
         package: "@cortexkit/plugin-notion".into(),
         on: true,
         server: plugins::ServerDigest::None,
+        signed: None,
     };
     assert_eq!(
         save_operation(
@@ -724,7 +712,7 @@ fn an_unusable_ability_keeps_its_grant_checked_and_may_only_be_turned_off() {
     let revoked = row_of(&shown, REVOKED);
     assert_eq!(revoked.check, Check::On, "the saved grant shows");
     assert!(revoked.checkable && !revoked.changed);
-    assert_eq!((&revoked.reads, revoked.opens), (&None, false));
+    assert_eq!(revoked.reads, None);
     assert_eq!((&revoked.lists, &revoked.note), (&None, &None));
     assert_eq!(
         revoked.unusable,
@@ -733,7 +721,7 @@ fn an_unusable_ability_keeps_its_grant_checked_and_may_only_be_turned_off() {
             remedy: Some("Remove it, or install a fixed version from the Catalog page."),
         })
     );
-    assert!(!draft.open(&list, REVOKED), "its lists don't open");
+    assert!(!draft.show_lists(&list, REVOKED), "its lists don't open");
     assert!(
         !draft.pick(&list, REVOKED, &before, "calendar", WORK_2),
         "nothing is picked for it"
@@ -866,7 +854,7 @@ fn staged_grants_are_forgotten_when_an_ability_becomes_unusable_and_a_turn_off_s
     let mut draft = Abilities::default();
     // Calendar's picks changed, Contacts ticked on and picked, Reminders
     // turned off.
-    assert!(draft.open(&base, CALENDAR));
+    assert!(draft.show_lists(&base, CALENDAR));
     assert!(draft.pick(&base, CALENDAR, &granted, "calendar", WORK_2));
     assert!(draft.toggle(&base, CONTACTS));
     assert!(draft.pick(&base, CONTACTS, &ungranted, "calendar", WORK_1));
@@ -972,7 +960,7 @@ fn a_row_the_list_no_longer_names_loses_everything_staged_for_it() {
         (CONTACTS.to_owned(), ChoicesRead::Read(ungranted.clone())),
     ]);
     let mut draft = Abilities::default();
-    assert!(draft.open(&base, CALENDAR));
+    assert!(draft.show_lists(&base, CALENDAR));
     assert!(draft.pick(&base, CALENDAR, &granted, "calendar", WORK_2));
     assert!(draft.toggle(&base, CONTACTS));
     assert!(draft.pick(&base, CONTACTS, &ungranted, "calendar", WORK_1));
@@ -1045,7 +1033,7 @@ fn a_replaced_row_loses_everything_staged_for_it_and_sends_nothing_from_before()
         (CONTACTS.to_owned(), ChoicesRead::Read(ungranted.clone())),
     ]);
     let mut draft = Abilities::default();
-    assert!(draft.open(&base, CALENDAR));
+    assert!(draft.show_lists(&base, CALENDAR));
     assert!(draft.pick(&base, CALENDAR, &granted, "calendar", WORK_2));
     assert!(draft.toggle(&base, CONTACTS));
     assert!(draft.pick(&base, CONTACTS, &ungranted, "calendar", WORK_1));
@@ -1070,10 +1058,10 @@ fn a_replaced_row_loses_everything_staged_for_it_and_sends_nothing_from_before()
         let row = row_of(&shown, id);
         assert_eq!((row.check, row.changed), (Check::On, false), "{id}");
         assert_eq!((&row.lists, &row.refused), (&None, &None), "{id}");
-        assert!(!row.checkable && !row.opens, "{id}");
+        assert!(!row.checkable, "{id}");
     }
     assert!(!draft.toggle(&now, REMINDERS), "a press on the old row");
-    assert!(!draft.open(&now, CALENDAR));
+    assert!(!draft.show_lists(&now, CALENDAR));
     assert!(!draft.pick(&now, CALENDAR, &granted, "calendar", WORK_1));
 
     assert!(draft.holds_stale(&now));
@@ -1112,7 +1100,7 @@ fn choices_for_another_version_say_it_changed_and_a_grant_may_still_be_turned_of
     let calendar = row_of(&shown, CALENDAR);
     assert_eq!((calendar.check, calendar.checkable), (Check::On, true));
     assert_eq!(calendar.refused.as_deref(), Some(changed));
-    assert_eq!((&calendar.reads, calendar.opens), (&None, false));
+    assert_eq!(calendar.reads, None);
     assert_eq!(draft.pending(&read(&on, &held)), AbilitySave::default());
     assert!(draft.toggle(&on, CALENDAR));
     assert_eq!(
@@ -1213,7 +1201,7 @@ fn a_paired_list_whose_changes_are_not_shared_stays_in_sight_and_changes_nothing
     let draft = Abilities::new();
     let shown = section(&paired(&granted, &held, Some("Workshop"), false), &draft);
     for row in rows(&shown) {
-        assert!(!row.checkable && !row.opens, "{}", row.ability);
+        assert!(!row.checkable, "{}", row.ability);
         assert_eq!(row.lists, None);
     }
     let calendar = row_of(&shown, CALENDAR);
@@ -1221,7 +1209,7 @@ fn a_paired_list_whose_changes_are_not_shared_stays_in_sight_and_changes_nothing
     assert_eq!(calendar.reads.as_deref(), Some("Reads: Work \u{b7} 1"));
     let shown = section(&paired(&granted, &held, Some("Workshop"), true), &draft);
     let calendar = row_of(&shown, CALENDAR);
-    assert!(calendar.checkable && calendar.opens);
+    assert!(calendar.checkable);
 }
 
 /// A paired computer's row says why an ability can't run there by that
@@ -1374,10 +1362,7 @@ fn a_paired_ability_that_needs_setup_there_offers_nothing_to_pick() {
         calendar.refused.as_deref(),
         Some("Calendar needs access on Workshop first.")
     );
-    assert_eq!(
-        (&calendar.reads, calendar.opens, &calendar.lists),
-        (&None, false, &None)
-    );
+    assert_eq!((&calendar.reads, &calendar.lists), (&None, &None));
     let here = section(&read(&granted, &held), &draft);
     assert_eq!(row_of(&here, CALENDAR).refused, None);
 

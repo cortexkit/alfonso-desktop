@@ -166,9 +166,120 @@ fn right_clicking_a_markdown_link_leaves_the_menu_to_the_app() {
     let mut reader = reader(LINK, false);
     select(&mut reader, WORDS, 0..WORDS.len());
     let at = hit(paragraph(&reader, WORDS));
-    secondary(&mut reader, at);
-    assert_eq!(labels(&reader), ["Copy"]);
+    right_click(&mut reader, at);
+    assert_eq!(labels(&reader), ["Open Link", "Copy Link", "Copy"]);
     assert!(reader.popup_menu().is_none());
+}
+
+/// A right click as a pointer makes it, which comes to the place first.
+fn right_click(rt: &mut Runtime<App>, at: [f32; 4]) {
+    rt.pointer_move(at[0] + at[2] / 2., at[1] + at[3] / 2.);
+    settle(rt, 1);
+    secondary(rt, at);
+}
+
+/// The line of the document that says `words`, where its first word is.
+fn at_words(rt: &Runtime<App>, words: &str) -> [f32; 4] {
+    let line = paragraph(rt, words);
+    [line.rect[0], line.rect[1], 40., line.rect[3]]
+}
+
+/// A window that notes what would leave it for the system.
+fn noting(markdown: &str) -> Runtime<App> {
+    let mut rt = reader(markdown, false);
+    rt.update(|s, _| {
+        s.model.source = alfonso_core::model::Source::Live;
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+        s.documents.outside = Some(Vec::new());
+    });
+    settle(&mut rt, 2);
+    rt
+}
+
+fn left_for(rt: &Runtime<App>) -> Vec<super::outside::Action> {
+    rt.state.documents.outside.clone().unwrap()
+}
+
+#[test]
+fn a_right_click_on_a_link_opens_it_or_copies_its_address() {
+    const ADDRESS: &str = "https://example.com/notes?of=may";
+    let mut rt = noting(&format!("[Release notes]({ADDRESS}) of May"));
+    let words = "Release notes of May";
+    super::outside::start_recording_copies();
+    let at = at_words(&rt, words);
+    right_click(&mut rt, at);
+    assert_eq!(labels(&rt), ["Open Link", "Copy Link"]);
+    pick(&mut rt, "Copy Link");
+    assert_eq!(super::outside::finish_recording_copies(), [ADDRESS]);
+    assert!(left_for(&rt).is_empty());
+    right_click(&mut rt, at);
+    pick(&mut rt, "Open Link");
+    assert_eq!(left_for(&rt), [super::outside::Action::Web(ADDRESS.into())]);
+}
+
+#[test]
+fn a_link_shows_its_whole_address_while_the_pointer_rests_on_it() {
+    let mut rt = noting("[Release notes](https://example.com/a/\u{202e}b) of May");
+    let [x, y, w, h] = at_words(&rt, "Release notes of May");
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    for _ in 0..60 {
+        rt.frame(0.05);
+    }
+    let (tip, _) = rt.help_tooltip().expect("the link has a tip");
+    assert_eq!(
+        tip.replace('\u{200b}', ""),
+        r"https://example.com/a/\u{202E}b"
+    );
+}
+
+/// Asked by a press, by the keyboard and from the menu alike; only the
+/// question's own button opens the link.
+#[test]
+fn a_link_that_names_another_site_opens_only_after_its_question() {
+    use crate::dialog::link_question::{CANCEL, OPEN};
+    const WORDS: &str = "github.com/login to sign in";
+    let web = super::outside::Action::Web("https://evil.example/login".into());
+    let mut rt = noting("[github.com/login](https://evil.example/login) to sign in");
+    let at = at_words(&rt, WORDS);
+    let asked = |rt: &Runtime<App>| rect_of(rt, OPEN).is_some();
+    let enter = |rt: &mut Runtime<App>| {
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        settle(rt, 3);
+    };
+
+    crate::screen_tests::click(&mut rt, at);
+    settle(&mut rt, 3);
+    assert!(asked(&rt));
+    for words in [
+        "This link says github.com, but it leads to evil.example.",
+        "https://evil.example/login",
+        "Open evil.example",
+        "Cancel",
+    ] {
+        assert!(top_of(&rt, words).is_some(), "{words}");
+    }
+    // Return on the question itself opens nothing.
+    enter(&mut rt);
+    assert!(!asked(&rt) && active(&rt.state, crate::state::FIRST).is_some());
+
+    right_click(&mut rt, at);
+    pick(&mut rt, "Open Link");
+    assert!(asked(&rt));
+    let cancel = rect_of(&rt, CANCEL).unwrap();
+    crate::screen_tests::click(&mut rt, cancel);
+    settle(&mut rt, 3);
+    assert!(!asked(&rt) && left_for(&rt).is_empty());
+
+    crate::screen_tests::click(&mut rt, at);
+    settle(&mut rt, 3);
+    let open = rect_of(&rt, OPEN).unwrap();
+    crate::screen_tests::click(&mut rt, open);
+    settle(&mut rt, 3);
+    assert!(!asked(&rt) && active(&rt.state, crate::state::FIRST).is_some());
+    assert_eq!(left_for(&rt), [web]);
 }
 
 #[test]

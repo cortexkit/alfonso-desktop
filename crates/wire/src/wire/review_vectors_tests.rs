@@ -65,7 +65,7 @@ fn read(at: &str, exchange: &Value) -> Option<String> {
         NotSent::Refused(_) => "refused".to_owned(),
         NotSent::RefusedItem { part, index, .. } => format!("refused for {part} {index}"),
         NotSent::NotNow(_) => "not now".into(),
-        NotSent::Moved(_) => "moved".into(),
+        NotSent::Moved(_) | NotSent::MoveRefusal(..) => "moved".into(),
         NotSent::NoReview(_) => "no such review".into(),
         NotSent::Unknown(_) => "unknown".into(),
     };
@@ -91,7 +91,7 @@ fn read(at: &str, exchange: &Value) -> Option<String> {
         "review.get" => match &error {
             Some(error) => match unread(error) {
                 Unread::NoReview(_) => "no such review".into(),
-                Unread::Failed(_) => "unread".into(),
+                _ => "unread".into(),
             },
             None => {
                 let (detail, skipped) = decode_detail(&body(reply)).unwrap();

@@ -358,30 +358,33 @@ fn one_folder_no_folder_and_folders_not_read() {
 }
 
 /// A form opened before the registry answered reads its folders once it
-/// does, and starts on the first.
+/// does, and starts on the first. One that opened after a read failed, and
+/// says so, goes on asking and takes them the same way.
 #[test]
 fn a_form_waiting_on_the_registry_takes_its_folders_when_they_come() {
-    let (mut rt, calls) = window(&["hire-supervised-resumed"]);
-    rt.update(|s, tx| {
-        s.data.projects.registry = None;
-        s.data.projects.failed = false;
-        let place = Place::project("project-reef", "reef", None, Folders::Reading);
-        let mut opened = Opened::new(s, place, 0, None);
-        opened.purpose = TextEdit::new(PURPOSE);
-        show(s, opened, tx);
-    });
-    until(&mut rt, "the form is read", form_ready);
-    assert!(wants_registry(&rt.state), "the form asks for the registry");
-    list_reef(&mut rt, &THREE);
-    until_drawn(&mut rt, "the first folder", |rt| {
-        shown(rt, "/work/phrasebook")
-    });
-    assert!(!wants_registry(&rt.state));
-    press(&mut rt, HIRE);
-    assert_eq!(
-        sent(&calls, Op::CoreAgentHire)[0]["start_folder"],
-        "/work/phrasebook"
-    );
+    for (failed, folders) in [(false, Folders::Reading), (true, Folders::Unread)] {
+        let (mut rt, calls) = window(&["hire-supervised-resumed"]);
+        rt.update(move |s, tx| {
+            s.data.projects.registry = None;
+            s.data.projects.failed = failed;
+            let place = Place::project("project-reef", "reef", None, folders);
+            let mut opened = Opened::new(s, place, 0, None);
+            opened.purpose = TextEdit::new(PURPOSE);
+            show(s, opened, tx);
+        });
+        until(&mut rt, "the form is read", form_ready);
+        assert!(wants_registry(&rt.state), "the form asks for the registry");
+        list_reef(&mut rt, &THREE);
+        until_drawn(&mut rt, "the first folder", |rt| {
+            shown(rt, "/work/phrasebook")
+        });
+        assert!(!wants_registry(&rt.state));
+        press(&mut rt, HIRE);
+        assert_eq!(
+            sent(&calls, Op::CoreAgentHire)[0]["start_folder"],
+            "/work/phrasebook"
+        );
+    }
 }
 
 /// The card shows the folder the proposal froze under In, and Hire on it

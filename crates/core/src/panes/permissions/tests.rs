@@ -12,10 +12,18 @@ fn everyone(names: &ModuleNames) -> Shown<'_> {
         alfonso: None,
         names,
         computers: None,
+        called: nobody(),
         connections: Connections::default(),
         computer: None,
         zone: Zone::Utc,
     }
+}
+
+/// The app knows no computer by name.
+fn nobody() -> &'static computer_labels::Machines<'static> {
+    static NOBODY: std::sync::LazyLock<computer_labels::Machines<'static>> =
+        std::sync::LazyLock::new(Default::default);
+    &NOBODY
 }
 
 #[test]
@@ -313,6 +321,62 @@ fn gmail_rules_name_only_connections_on_the_sender_and_keep_distinct_revokes() {
     }
 }
 
+/// Service Connections' recorded list with permissions for one tool and for one
+/// address that count on two computers. The one for email has no scope of a
+/// sign-in here, so the row says it in Service Connections' words. While this
+/// computer catches up with the others, each says that it doesn't count yet;
+/// the "no" beside them does. The recording names the computers by their ids
+/// alone; Approvals, which the app asks, says of each how it stands there.
+#[test]
+fn a_permission_for_a_tool_or_an_address_on_several_computers_says_what_it_allows() {
+    let served = |mut grant: serde_json::Value| {
+        if let Some(ids) = grant["fleet"]["computers"].as_array() {
+            let states = ids
+                .iter()
+                .map(|id| serde_json::json!({"machine_id": id, "name": null, "state": "applied"}));
+            grant["fleet"]["computers"] = states.collect();
+        }
+        grant
+    };
+    let rows = |source: &str| {
+        let recorded: serde_json::Value = serde_json::from_str(source).unwrap();
+        let grants = recorded["reply"]["result"]["grants"].as_array().unwrap();
+        let grants: Vec<_> = grants.iter().cloned().map(served).collect();
+        let reply = serde_json::json!({
+            "modules": [{"module": "plexus", "status": "ok", "grants": grants}],
+            "version": "v",
+        });
+        let mut held = Permissions::default();
+        held.inventory = Some(permissions::tests::inventory_of_reply(&reply));
+        assert!(
+            held.inventory.as_ref().unwrap().grants.iter().all(|grant| {
+                let shared = grant.shared.as_ref();
+                shared.is_some_and(|shared| shared.flaw.is_none())
+            }),
+            "each is read whole"
+        );
+        let list = list_of(&held, None);
+        let of = list.given.into_iter().flat_map(|holder| holder.rows);
+        of.map(|row| (row.scope, row.problem)).collect::<Vec<_>>()
+    };
+    let words = [
+        "Cedar may use \u{201c}Mail\u{201d} for Save note",
+        "Cedar may send email from me@example.com to anna@example.com",
+    ];
+    let here = rows(fixture!("shared-always-allow-v1.1/permissions-list.json"));
+    assert_eq!(here.len(), 2);
+    let behind = rows(fixture!(
+        "shared-always-allow-v1.1/permissions-list-catching-up.json"
+    ));
+    for said in words {
+        let one = here.iter().find(|(scope, _)| scope == said);
+        assert_eq!(one.expect(said).1, None);
+        let one = behind.iter().find(|(scope, _)| scope == said);
+        let problem = one.expect(said).1.as_deref().expect("why it doesn't count");
+        assert!(problem.starts_with("Doesn't count yet: "), "{problem}");
+    }
+}
+
 #[test]
 fn email_rules_distinguish_the_account_senders_and_every_recipient_scope() {
     let rows = |source: &str| {
@@ -602,6 +666,7 @@ fn a_group_lists_only_its_alfonsos_permissions_and_its_workers() {
             alfonso: Some(alfonso),
             names: &names,
             computers: None,
+            called: &Default::default(),
             connections: Connections::default(),
             computer: None,
             zone: Zone::Utc,
@@ -708,12 +773,13 @@ fn waiting() -> Permissions {
     held
 }
 
-fn list_of(held: &Permissions, alfonso: Option<&str>) -> List {
+pub(super) fn list_of(held: &Permissions, alfonso: Option<&str>) -> List {
     let names = ModuleNames::default();
     let shown = Shown {
         alfonso,
         names: &names,
         computers: None,
+        called: &Default::default(),
         connections: Connections::default(),
         computer: None,
         zone: Zone::Utc,
@@ -1003,7 +1069,7 @@ fn email_replies_rows_name_the_inbox_and_keep_the_account_separate() {
 /// The recorded shared row, `provider-row` in `plexus`, beside `rows`.
 fn shared_list(rows: Vec<serde_json::Value>) -> Permissions {
     let recorded: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap();
     let mut reply = recorded["reply"].clone();
@@ -1111,7 +1177,7 @@ fn an_aliased_row_offers_no_revoke_even_from_an_earlier_drawing() {
 #[test]
 fn flagged_and_marked_shared_rows_offer_no_revoke() {
     let recorded: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap();
     let mut damaged = recorded["reply"]["modules"][0]["grants"][0].clone();
@@ -1204,11 +1270,11 @@ fn a_shared_row_carries_its_card_and_an_ordinary_row_none() {
 #[test]
 fn a_notice_is_not_counted_and_hides_the_empty_sentence() {
     let in_progress = serde_json::from_str::<serde_json::Value>(include_str!(
-        "../../../../../fixtures/permissions-fleet-v1.6/served-list-kept-removal-in-progress.json"
+        "../../../../../fixtures/permissions-fleet-v1.7/served-list-kept-removal-in-progress.json"
     ))
     .unwrap();
     let expired = serde_json::from_str::<serde_json::Value>(include_str!(
-        "../../../../../fixtures/permissions-fleet-v1.6/served-list-removal-retention-expired.json"
+        "../../../../../fixtures/permissions-fleet-v1.7/served-list-removal-retention-expired.json"
     ))
     .unwrap();
     let mut held = Permissions::default();
@@ -1251,7 +1317,7 @@ fn a_notice_is_not_counted_and_hides_the_empty_sentence() {
 #[test]
 fn a_module_that_cant_be_read_lists_no_rows_and_keeps_its_notices() {
     let in_progress = serde_json::from_str::<serde_json::Value>(include_str!(
-        "../../../../../fixtures/permissions-fleet-v1.6/served-list-kept-removal-in-progress.json"
+        "../../../../../fixtures/permissions-fleet-v1.7/served-list-kept-removal-in-progress.json"
     ))
     .unwrap();
     let mut held = Permissions::default();
@@ -1289,6 +1355,7 @@ fn the_review_names_the_holder_as_the_list_heads_its_group() {
         &held,
         &removals,
         &Model::sample(0),
+        &Default::default(),
         &grant,
         RemovalScope::AllComputers,
         true,
@@ -1307,6 +1374,7 @@ fn the_review_names_the_holder_as_the_list_heads_its_group() {
             &held,
             &removals,
             &Model::sample(0),
+            &Default::default(),
             &ordinary,
             RemovalScope::AllComputers,
             true,
@@ -1379,6 +1447,7 @@ fn a_permission_for_an_alfonso_and_its_workers_has_a_heading_of_its_own() {
                 &held,
                 &Removals::default(),
                 &model,
+                &Default::default(),
                 &grant,
                 RemovalScope::ThisComputer,
                 false,

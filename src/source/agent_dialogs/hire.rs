@@ -185,7 +185,9 @@ impl Call {
     }
 }
 
-fn receive(data: &mut crate::source::Data, reply: Reply) {
+/// Queues `reply`, from the computer at `at`, for its dialog.
+fn receive(data: &mut crate::source::Data, at: &WritePlace, reply: Reply) {
+    data.follow_hire(&reply, at.computer());
     // A later listing in this same drain may now retire the operation, even
     // if the answering dialog has already closed.
     crate::panes::ask_dialog::proposal::answer_received(data, &reply);
@@ -220,6 +222,7 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
     if matches!(call, Call::Enumerate) && at == WritePlace::Here {
         return receive(
             &mut s.data,
+            &at,
             reply(call.answer(Err(withheld(
                 "a paired listing needs the reviewed computer",
             )))),
@@ -227,12 +230,11 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
     }
     if let Call::PlaceThenHire(place, request) = call {
         if at == WritePlace::Here {
-            return place_then_hire(s, *place, request, move |answer| {
-                super::Reply::Hire(Box::new(reply(answer)))
-            });
+            return place_then_hire(s, *place, request, reply);
         }
         return receive(
             &mut s.data,
+            &at,
             reply(Answer::Placed(place, Err(projects::Failure::Unanswered))),
         );
     }
@@ -241,10 +243,10 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
         && let Some(calls) = &mut s.data.agent_dialogs.calls
     {
         let result = call.recorded(calls);
-        return receive(&mut s.data, reply(call.answer(result)));
+        return receive(&mut s.data, &at, reply(call.answer(result)));
     }
     let Some(live) = s.live.as_ref() else {
-        return receive(&mut s.data, reply(call.answer(Err(no_link()))));
+        return receive(&mut s.data, &at, reply(call.answer(Err(no_link()))));
     };
     let out = live.out.clone();
     if at != WritePlace::Here || matches!(&call, Call::Answer(..) | Call::Outcome { .. }) {
@@ -254,7 +256,7 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
             } else {
                 no_paired_link()
             };
-            return receive(&mut s.data, reply(call.answer(Err(error))));
+            return receive(&mut s.data, &at, reply(call.answer(Err(error))));
         };
         live.runtime.spawn(async move {
             let result = call.on_bound_link(&write).await;
@@ -264,14 +266,14 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
                 // A read already in flight can finish after the link went.
                 // Unlike a write receipt, it is no longer useful then.
                 if !choices || at.link_current(data) {
-                    receive(data, reply);
+                    receive(data, &at, reply);
                 }
             });
         });
         return;
     }
     let Some(consumer) = live.consumer.get().map(Arc::clone) else {
-        return receive(&mut s.data, reply(call.answer(Err(no_link()))));
+        return receive(&mut s.data, &at, reply(call.answer(Err(no_link()))));
     };
     live.runtime.spawn(async move {
         let result = match &call {
@@ -289,7 +291,7 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
             }
         };
         let reply = reply(call.answer(result));
-        out.change(move |data| receive(data, reply));
+        out.change(move |data| receive(data, &at, reply));
     });
 }
 
@@ -307,7 +309,7 @@ fn place_then_hire(
     s: &mut App,
     mut place: Pending,
     request: Request,
-    reply: impl Fn(Answer) -> super::Reply + Send + 'static,
+    reply: impl Fn(Answer) -> Reply + Send + 'static,
 ) {
     #[cfg(test)]
     if let Some(calls) = s.data.agent_dialogs.calls.take() {
@@ -323,10 +325,9 @@ fn place_then_hire(
             answers.push(Answer::Hired(request, wire::hire_reply(hired)));
         }
         s.data.agent_dialogs.calls = Some(calls.into_inner());
-        s.data
-            .agent_dialogs
-            .replies
-            .extend(answers.into_iter().map(reply));
+        for answer in answers {
+            receive(&mut s.data, &WritePlace::Here, reply(answer));
+        }
         return;
     }
     let Some(consumer) = s
@@ -337,7 +338,7 @@ fn place_then_hire(
         // With no link nothing left the app, and a hire with no answer is
         // one whose outcome isn't known: the same words cover both.
         let answer = Answer::Placed(Box::new(place), Err(projects::Failure::Unanswered));
-        s.data.agent_dialogs.replies.push(reply(answer));
+        receive(&mut s.data, &WritePlace::Here, reply(answer));
         return;
     };
     let live = s.live.as_ref().expect("a link is held");
@@ -346,11 +347,11 @@ fn place_then_hire(
         let placed = place.send(&consumer).await;
         let follows = hire_follows(&placed);
         let made = reply(Answer::Placed(Box::new(place), placed));
-        out.change(move |data| data.agent_dialogs.replies.push(made));
+        out.change(move |data| receive(data, &WritePlace::Here, made));
         if follows {
             let hired = wire::send_hire(&request, &consumer).await;
             let answer = reply(Answer::Hired(request, wire::hire_reply(hired)));
-            out.change(move |data| data.agent_dialogs.replies.push(answer));
+            out.change(move |data| receive(data, &WritePlace::Here, answer));
         }
     });
 }
@@ -426,7 +427,7 @@ mod paired_hire_source {
             &wire::Hire {
                 name: "paired-triage".into(),
                 tag: "paired-triage".into(),
-                persona: wire::HirePersona::ById("swe-head".into()),
+                persona: wire::HirePersona::ById("@cortexkit/persona-swe-head".into()),
                 configuration: Vec::new(),
                 purpose: Some("Triage new GitHub issues for this project.".into()),
                 harness: "opencode2".into(),

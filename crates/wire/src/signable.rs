@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use cortexkit_fleet_records::{Record, Signer, list_signing_input, signing_input};
+use cortexkit_fleet_records::{
+    Record, Signer, encode_container, encode_list_container, list_signing_input, signing_input,
+};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -41,7 +43,7 @@ pub(crate) fn takes_list(outer: &Value) -> bool {
 
 /// One checked permission record with the exact bytes it was served as, their
 /// digest and the bytes of its permissions.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SignedRecord {
     record: Record,
     digest: String,
@@ -74,9 +76,33 @@ impl SignedRecord {
         &self.record
     }
 
-    /// The digest of the record's own bytes, in hex.
+    /// The SHA-256 digest of its bytes, in hex.
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// The record as it is sent on, with `signature` over `unsigned`, whose
+    /// text covers it, and its payload where it has one.
+    pub(crate) fn container(&self, unsigned: &Unsigned, signature: &[u8]) -> Option<Vec<u8>> {
+        let signer = Signer::Device {
+            fingerprint: unsigned.fingerprint.clone(),
+        };
+        let payload = (!self.payload.is_empty()).then_some(self.payload.as_slice());
+        match &unsigned.digests {
+            None => encode_container(&self.record, &signer, signature, payload),
+            Some(digests) => {
+                encode_list_container(&self.record, &signer, digests, signature, payload)
+            }
+        }
+        .ok()
     }
 }
 
@@ -299,43 +325,21 @@ impl Signable {
 
     /// The text `key` signs for the whole card: a single thing's own text, or
     /// the list of the digests of all of them. None when the card can't be
-    /// signed as a whole. An envelope for the vault is issued at
-    /// `issued_at_ms`.
-    pub(crate) fn unsigned(&self, key: &ApprovalKey, issued_at_ms: i64) -> Option<Unsigned> {
+    /// signed as a whole. The envelope uses its vault's clock, while the
+    /// shared records keep the exact timestamps they were prepared with.
+    pub(crate) fn unsigned(
+        &self,
+        key: &ApprovalKey,
+        envelope_issued_at_ms: i64,
+    ) -> Option<Unsigned> {
         let fingerprint = hex::encode(key.fingerprint());
-        let signer = Signer::Device {
-            fingerprint: fingerprint.clone(),
-        };
         let envelope = match self.statements() {
             [] => None,
-            statements => Some(prepare_shared(statements, &fingerprint, issued_at_ms).ok()?),
+            statements => {
+                Some(prepare_shared(statements, &fingerprint, envelope_issued_at_ms).ok()?)
+            }
         };
-        let records = self.records();
-        let alone = match (records.as_slice(), &envelope) {
-            ([one], None) => Some(signing_input(&one.record, &signer)),
-            ([], Some(envelope)) => Some(envelope.bytes().to_vec()),
-            _ => None,
-        };
-        if let Some(text) = alone {
-            return Some(Unsigned {
-                text,
-                fingerprint,
-                digests: None,
-                envelope,
-            });
-        }
-        let mut digests: Vec<_> = records.iter().map(|one| one.digest.clone()).collect();
-        digests.extend(envelope.as_ref().map(|one| hex::encode(one.sha256())));
-        digests.sort_unstable();
-        // The library refuses what a list may not be: a digest that occurs
-        // twice, or more of them than one signature may cover.
-        let text = list_signing_input(&digests, &signer).ok()?;
-        Some(Unsigned {
-            text,
-            fingerprint,
-            digests: Some(digests),
-            envelope,
-        })
+        unsigned_over(&self.records(), envelope, fingerprint)
     }
 
     /// Has the Credential Vault sign `unsigned`, the text this card gave: the
@@ -368,8 +372,48 @@ impl Signable {
                 bytes: one.bytes(),
                 statements: &statements,
             }),
+            denies: &[],
+            second_key: None,
         }))
     }
+}
+
+/// The one text that the key `fingerprint` signs for `records` and `envelope`:
+/// a single thing's own text, or the list of the digests of all of them. None
+/// when one signature can't cover them.
+pub(crate) fn unsigned_over(
+    records: &[&SignedRecord],
+    envelope: Option<Envelope>,
+    fingerprint: String,
+) -> Option<Unsigned> {
+    let signer = Signer::Device {
+        fingerprint: fingerprint.clone(),
+    };
+    let alone = match (records, &envelope) {
+        ([one], None) => Some(signing_input(&one.record, &signer)),
+        ([], Some(envelope)) => Some(envelope.bytes().to_vec()),
+        _ => None,
+    };
+    if let Some(text) = alone {
+        return Some(Unsigned {
+            text,
+            fingerprint,
+            digests: None,
+            envelope,
+        });
+    }
+    let mut digests: Vec<_> = records.iter().map(|one| one.digest.clone()).collect();
+    digests.extend(envelope.as_ref().map(|one| hex::encode(one.sha256())));
+    digests.sort_unstable();
+    // The library refuses what a list may not be: a digest that occurs
+    // twice, or more of them than one signature may cover.
+    let text = list_signing_input(&digests, &signer).ok()?;
+    Some(Unsigned {
+        text,
+        fingerprint,
+        digests: Some(digests),
+        envelope,
+    })
 }
 
 /// The one choice that allows on the automation card `outer`, when it offers

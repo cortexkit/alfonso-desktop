@@ -321,11 +321,7 @@ fn write(s: &mut App, window: WindowId, path: PathBuf) {
         .unwrap_or_default();
     // "Saved" is said once the disk has it: the person may pull the drive out
     // or move the only copy right after.
-    let saved = std::fs::File::create(&path).and_then(|mut file| {
-        std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()
-    });
-    let written = match saved {
+    let written = match alfonso_core::saved_copies::write_picked(&path, bytes) {
         Ok(()) => true,
         Err(error) => {
             alfonso_core::log_line!("passkey file: the file couldn't be saved: {error}");

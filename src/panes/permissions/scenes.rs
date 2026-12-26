@@ -25,6 +25,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-email-replies", email_replies),
     ("permission-removal-note", removal_note),
     ("permission-installed-module", installed_module),
+    ("permission-module-problem", module_problem),
     (
         "permission-installed-module-denial",
         installed_module_denial,
@@ -370,7 +371,7 @@ fn show(s: &mut App, reply: &Value, look: Look) {
         }
         Look::Review | Look::ReviewHere => {
             let identity = first_identity(s);
-            crate::dialog::permission_review::open(s, PANE, &identity, &mut tx);
+            crate::dialog::permission_review::open(s, PANE, None, &identity, &mut tx);
             if look == Look::ReviewHere {
                 crate::dialog::permission_review::scene_choose_here(s, &mut tx);
             }
@@ -441,6 +442,30 @@ pub(super) fn installed_module_list() -> Value {
     ))
     .expect("the installed-module permissions recording");
     recorded["reply"].clone()
+}
+
+/// The recorded rows of an allowed module that doesn't work in the chats and
+/// of a blocked one, in the list that Approvals makes of every module's.
+pub(super) fn module_problem_list() -> Value {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/module-hooks-permission-v1/permissions-list-problem.json"
+    ))
+    .expect("the recording of a module with a problem");
+    let grants = &recorded["reply"]["result"]["grants"];
+    json!({
+        "modules": [{"module": "prefrontal", "status": "ok", "grants": grants}],
+        "version": "sample",
+    })
+}
+
+fn module_problem(s: &mut App) {
+    crate::pane_outside(s, Component::Permissions);
+    if !s.sample() {
+        return;
+    }
+    s.pin_sample_time(1_000_000 + MINUTE);
+    name_modules(s);
+    land(s, &module_problem_list());
 }
 
 fn installed_module(s: &mut App) {

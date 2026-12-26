@@ -58,6 +58,7 @@ fn list(held: &Permissions, removals: &Removals, alfonso: Option<&str>, open: bo
         alfonso,
         names: &names,
         computers: None,
+        called: &Default::default(),
         connections: Connections::default(),
         computer: None,
         zone: Zone::Utc,
@@ -118,6 +119,7 @@ fn line_of(
         alfonso,
         names: &names,
         computers: None,
+        called: &Default::default(),
         connections: Connections::default(),
         computer,
         zone: Zone::Utc,
@@ -310,10 +312,28 @@ fn a_shared_row_can_be_reviewed_and_removed() {
     assert_eq!(grant, recorded::first(&there));
     let model = Model::sample(0);
     for scope in [RemovalScope::AllComputers, RemovalScope::ThisComputer] {
-        let review = review_of(&held, &removals, &model, &grant, scope, true).expect("a review");
+        let review = review_of(
+            &held,
+            &removals,
+            &model,
+            &Default::default(),
+            &grant,
+            scope,
+            true,
+        )
+        .expect("a review");
         assert_eq!(
             Some(&review),
-            review_of(&there, &removals, &model, &grant, scope, true).as_ref()
+            review_of(
+                &there,
+                &removals,
+                &model,
+                &Default::default(),
+                &grant,
+                scope,
+                true
+            )
+            .as_ref()
         );
         assert!(review.operation().is_some());
         assert_eq!(
@@ -444,6 +464,7 @@ fn a_row_from_a_last_read_says_since_when_it_was_not_checked() {
             alfonso: None,
             names: &names,
             computers: None,
+            called: &Default::default(),
             connections: Connections::default(),
             computer: None,
             zone: Zone::Utc,

@@ -13,6 +13,8 @@ subc-client-rs.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Keeps the program startable on systems with an older glibc.
+alfonso-older-glibc = { path = "../older-glibc" }
 # The desktop's notifications, over the session bus as the app posts its own.
 zbus = "5"
 

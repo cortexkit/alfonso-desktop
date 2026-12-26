@@ -57,6 +57,21 @@ pub fn login_args(method: Method, account: &str) -> Vec<String> {
     .into()
 }
 
+/// Goes on with a saved request without starting a new one or signing in again.
+pub fn resume_args(account: &str) -> Vec<String> {
+    [
+        "account",
+        "login",
+        "--pair",
+        "--json",
+        "--resume",
+        "--account",
+        account,
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
 /// The arguments that put this computer into the account a person has just
 /// signed in to in the app. Which account and the sign-in itself go to the
 /// program's input, as [`signed_in_line`]: other programs can read arguments.
@@ -266,6 +281,8 @@ pub fn account_page(url: &Secret) -> Option<&str> {
 pub enum Standing {
     /// It is in none.
     NotIn,
+    /// There is a saved request, but this computer isn't in the account yet.
+    Joining(JoinRequest),
     /// It is in the account with this id.
     In(String),
     /// The account it was in was deleted, and it still holds that account's
@@ -273,12 +290,62 @@ pub enum Standing {
     AccountDeleted,
 }
 
+impl Standing {
+    /// Whether a new sign-in can offer to add this computer as well.
+    pub fn can_join(&self) -> bool {
+        matches!(
+            self,
+            Self::NotIn
+                | Self::Joining(JoinRequest {
+                    state: JoinState::Cancelled,
+                    ..
+                })
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct JoinRequest {
+    pub state: JoinState,
+    pub account_id: String,
+    pub by_itself_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinState {
+    Waiting,
+    Approved,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Deserialize)]
-struct RawStatus {
+struct RawStatus<'a> {
     signed_in: bool,
     account_id: Option<String>,
     computer: Option<RawComputer>,
     error: Option<serde::de::IgnoredAny>,
+    // Keep an unreadable request from making the outer status unreadable.
+    #[serde(borrow, default, deserialize_with = "joining_field")]
+    joining: Option<&'a serde_json::value::RawValue>,
+}
+
+fn joining_field<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<&'de serde_json::value::RawValue>, D::Error> {
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+fn joining(raw: &serde_json::value::RawValue) -> Standing {
+    match serde_json::from_str::<JoinRequest>(raw.get()) {
+        Ok(request) if !request.account_id.is_empty() => Standing::Joining(request),
+        _ => {
+            crate::log_line!("account status: skipped an unreadable joining request");
+            Standing::NotIn
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -292,7 +359,7 @@ struct RawComputer {
 /// A computer that was removed from its account counts as unknown: `ck`
 /// answers with an error, and the app has nothing to offer there.
 pub fn status(exit: Option<i32>, stdout: &[u8]) -> Option<Standing> {
-    let status: RawStatus = serde_json::from_slice(stdout).ok()?;
+    let status: RawStatus<'_> = serde_json::from_slice(stdout).ok()?;
     if exit == Some(ACCOUNT_DELETED) {
         return (!status.signed_in).then_some(Standing::AccountDeleted);
     }
@@ -303,6 +370,9 @@ pub fn status(exit: Option<i32>, stdout: &[u8]) -> Option<Standing> {
         return None;
     }
     if !status.signed_in {
+        if let Some(raw) = status.joining {
+            return Some(joining(raw));
+        }
         return Some(Standing::NotIn);
     }
     status

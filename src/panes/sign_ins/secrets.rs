@@ -8,7 +8,7 @@ use crate::{shown::Shown, state::App};
 mod detail;
 mod draw;
 mod driver;
-mod fleet;
+pub(super) mod fleet;
 mod fleet_scenes;
 mod form;
 mod scenes;
@@ -42,7 +42,10 @@ pub(super) struct Page {
     /// The secret whose change to being kept on this computer alone the
     /// vault refused, and the sentence under its row.
     mark_refused: Option<(String, std::borrow::Cow<'static, str>)>,
+    /// A write is on its way.
     busy: bool,
+    /// The vault may ask the person about that write before it answers.
+    asks_person: bool,
     preview: Option<scenes::Preview>,
 }
 
@@ -50,6 +53,11 @@ impl Page {
     /// The page is drawn for a picture, not read from the vault.
     pub(super) fn pictured(&self) -> bool {
         self.preview.is_some()
+    }
+
+    /// Whether the form for a new secret is open.
+    pub(super) fn fills_in(&self) -> bool {
+        self.add.is_some()
     }
 
     pub(super) fn is_passive(&self) -> bool {
@@ -73,13 +81,18 @@ enum Question {
 
 pub(super) fn leave(s: &mut App) {
     let page = &Shown::peek(&s.panes.sign_ins).secrets;
-    if page.driver.is_open() || page.add.is_some() || page.question.is_some() {
+    if page.driver.is_open()
+        || page.add.is_some()
+        || page.question.is_some()
+        || page.notice.is_some()
+    {
         let page = &mut s.panes.sign_ins.secrets;
         page.driver = Default::default();
         page.add = None;
         page.question = None;
         page.busy = false;
         page.book = Default::default();
+        page.notice = None;
         page.mark_refused = None;
     }
 }
@@ -105,14 +118,13 @@ pub(super) fn select(s: &mut App, selected: bool, tx: &mut Tx) {
 pub(super) fn keep_version(
     s: &mut App,
     control: &str,
-    names: &std::collections::HashMap<String, String>,
+    names: &dyn Fn(&str) -> Option<String>,
     zone: alfonso_core::clock::Zone,
     drawn: &alfonso_core::sign_ins::versions::Face,
     tx: &mut Tx,
 ) {
     let request = driver::control(s, control, tx, |page, input| {
-        page.book
-            .keep_version(&|owner| names.get(owner).cloned(), zone, drawn, input)
+        page.book.keep_version(names, zone, drawn, input)
     })
     .flatten();
     if let Some(request) = request {
@@ -137,6 +149,7 @@ fn cancel(s: &mut App, tx: &mut Tx) {
             },
         );
     } else if page.add.take().is_some() {
+        page.driver.forget_doubt();
         crate::ui::focus(tx, draw::ADD_KEY);
     }
 }

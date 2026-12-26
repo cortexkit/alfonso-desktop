@@ -9,7 +9,8 @@ use rune::{Color, El, ScrollFade, ScrollSpec, col, row};
 
 use super::{
     About, Drawn, END, FADE, GUTTER, MEDIUM, Palette, REGULAR, ROW_GAP, STRIP_GAP, accent,
-    figure_value, heading, meter, room, summarizer_bar, summarizer_mark, usage_line, words,
+    figure_value, heading, meter, no_summary_model, room, summarizer_bar, summarizer_mark,
+    usage_line, words,
 };
 use crate::source::Data;
 use crate::source::quick_sessions::readers::Reading;
@@ -38,7 +39,11 @@ fn figure(f: Figure, p: &Palette) -> El {
 /// has got, and a quieter second line, set off from the figures below.
 fn summarizer_line(line: PaneLine, p: &Palette) -> El {
     let (glyph, ink) = summarizer_mark(line.tone, p);
-    let words_ink = if line.tone == Phase::Run { p.ink } else { ink };
+    let words_ink = if line.tone == Phase::Run {
+        p.ink
+    } else {
+        p.in_words(ink)
+    };
     // The bar and the second line start under the words, past the mark.
     let under = 22.;
     col()
@@ -75,6 +80,10 @@ fn summarizer_line(line: PaneLine, p: &Palette) -> El {
                 .min_w(0.)
                 .wrap()
         }))
+        .children(
+            line.no_model
+                .map(|cause| no_summary_model(p, cause, false).pl(under)),
+        )
 }
 
 /// What was read of a quick session, `held`, as the ordinary panes take an
@@ -103,7 +112,14 @@ pub(super) fn status(s: &App, pane: u64, agent: &Agent) -> Drawn {
     // paused, or has just finished a "Summarize history" run.
     let summarizing = rules::live_answer(&session, |session| s.data.summarizer(session))
         .ok()
-        .and_then(|read| summarizer::pane_line(read, s.fleet_model().now, s.zone()));
+        .and_then(|read| {
+            summarizer::pane_line(
+                read,
+                s.fleet_model().now,
+                s.zone(),
+                *s.data.sample_context_commands,
+            )
+        });
     let status = rules::live_status(breakdown, meta, s.fleet_model().now, room(pane));
     match status {
         Ok(status) => {

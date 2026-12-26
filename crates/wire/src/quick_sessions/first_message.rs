@@ -7,6 +7,7 @@ use subc_client_rs::CallError;
 
 mod delete;
 mod draft;
+mod model;
 mod open;
 
 pub use delete::{DeleteBlock, DeleteOutcome, DeletePress, DeleteState, DeleteTicket};
@@ -14,22 +15,30 @@ pub use draft::{
     FolderSnapshot, ModelRead, ModelSnapshot, OpenDraft, OpenDraftId, OpenPicks, OpenPlace,
     OpenSnapshots,
 };
+pub use model::{ModelBlock, ModelState, ModelTicket};
 pub use open::{CheckBlock, OpenBlock, OpenPress, OpenState, OpenTicket, VersionNotice};
 
 #[derive(Debug, Default)]
 pub(super) struct Writes {
     opens: open::Opens,
     deletes: delete::Deletes,
+    models: model::Models,
 }
 
 impl Writes {
     pub(super) fn withdraw(&mut self, owner: &OwnerKey) {
         self.opens.withdraw(owner);
         self.deletes.withdraw(owner);
+        self.models.withdraw(owner);
+    }
+
+    pub(super) fn reads_ended(&mut self, owner: &OwnerKey) {
+        self.models.reads_ended(owner);
     }
 
     pub(super) fn retire(&mut self, key: &RowKey) {
         self.deletes.retire(key);
+        self.models.retire(key);
     }
 
     pub(super) fn settle(&mut self, draft: OpenDraftId, rows: Vec<Row>) {

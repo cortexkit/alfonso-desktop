@@ -306,6 +306,7 @@ fn check_again(s: &mut App, seat: &Seat, row: &str, binding: u64, press: Press) 
     if let Some(route) = route {
         let pairing = pairing.as_ref().map(|(stamp, losses)| (stamp, *losses));
         if live.read_review_status(&mut s.data, &route, pairing, true) {
+            s.data.approval_keys.retry_unavailable_key();
             setup::retire_control(s, seat.window, binding);
             s.wake_for_poll();
         }

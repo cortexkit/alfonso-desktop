@@ -17,8 +17,8 @@ use crate::{
 };
 use std::{error::Error, fmt, future::Future, sync::Arc, time::Duration};
 
-mod email;
-pub use email::PairedEmail;
+mod permissions;
+pub use permissions::PairedPermissions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CatalogKind {
@@ -199,7 +199,7 @@ impl CatalogOp {
         DETAILS_OFFERS
             .iter()
             .filter_map(|&op| operation(op))
-            .chain(email::offers())
+            .chain(permissions::offers())
     }
 
     /// Prefrontal's checked Dismiss as a paired computer's catalog lists
@@ -224,6 +224,20 @@ impl CatalogOp {
         ]
         .map(|(op, kind)| Self {
             module: paired_module(op).expect("a history is read on the computer that keeps it"),
+            method: op.name(),
+            kind,
+        })
+    }
+
+    /// Reading and making the registration of this desktop's second key, as a
+    /// computer lists them whose Connected Devices takes one.
+    pub fn second_key() -> [Self; 2] {
+        [
+            (Op::CallosumTapKeyStatus, CatalogKind::Query),
+            (Op::CallosumTapKeyRegister, CatalogKind::Mutate),
+        ]
+        .map(|(op, kind)| Self {
+            module: paired_module(op).expect("a key is registered on the computer it counts on"),
             method: op.name(),
             kind,
         })
@@ -564,7 +578,7 @@ impl Conn {
     ) -> Result<Vec<u8>, CallError> {
         // These reads have their own typed paths; their catalog offers do
         // not let a caller provide parameters through Details.
-        if op == Op::AbilityAccessChoices || email::contains(op) {
+        if op == Op::AbilityAccessChoices || permissions::contains(op) {
             return Err(PairedError::OperationNotShared.into());
         }
         let view = self.details_view(binding, catalog)?;
@@ -606,7 +620,7 @@ impl Conn {
         params: &impl serde::Serialize,
         options: SubscribeOptions,
     ) -> Result<Watch, CallError> {
-        if email::contains(op) {
+        if permissions::contains(op) {
             return Err(PairedError::OperationNotShared.into());
         }
         let view = self.details_view(binding, catalog)?;
@@ -687,14 +701,17 @@ impl Write {
         if !required.iter().all(|&op| view.offers(op)) {
             return Err(PairedError::OperationNotShared.into());
         }
+        let body = request.body();
+        let timeout = request.options().timeout;
+        if self.retry_paired_move && op == Op::CoreAgentConfigure {
+            return super::super::change_move::retry(timeout, Some(&self.cancel), |left| {
+                let attempt = view.change(change, &required, body.clone(), left, &self.cancel);
+                async move { Ok(attempt.await?) }
+            })
+            .await;
+        }
         Ok(view
-            .change(
-                change,
-                &required,
-                request.body(),
-                request.options().timeout,
-                &self.cancel,
-            )
+            .change(change, &required, body, timeout, &self.cancel)
             .await?)
     }
 

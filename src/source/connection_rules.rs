@@ -1,14 +1,17 @@
 //! The calls of the dialog for one of Service Connections' connections
 //! (`alfonso_core::wire::connection_rules`): its settings and rules, its
-//! history a page at a time, and the three writes, each sent once at a
+//! history a page at a time, what the person would sign for a rule that
+//! counts on all of their computers, and the three writes, each sent once at a
 //! press the input gate let through and never again by itself. What each
 //! call came to waits here for the window whose dialog sent it
 //! (`crate::dialog::connection_rules::poll`).
 
 use std::sync::Arc;
 
+use alfonso_core::permission_sign::publish::Publication;
+use alfonso_core::permission_sign::rules::{self as signed, Wanted};
 use alfonso_core::wire::connection_rules::{
-    self as wire, Added, Effect, Listed, NewRule, Page, Refusal,
+    self as wire, Added, Effect, Listed, NewRule, NotTaken, Page, Refusal,
 };
 use alfonso_core::wire::{Op, Request, call};
 use serde_json::Value;
@@ -36,6 +39,20 @@ pub(crate) enum Event {
         id: u64,
         answer: Result<Added, Refusal>,
     },
+    /// What would be signed for the form's rule, by the question numbered
+    /// `number`.
+    Prepared {
+        connection: String,
+        number: u64,
+        answer: signed::Answer,
+    },
+    /// The rule numbered `id`, sent with what the person `signed` for it.
+    SignedAdded {
+        wanted: Box<Wanted>,
+        id: u64,
+        signed: Arc<Publication>,
+        answer: Result<Added, NotTaken>,
+    },
     /// The removal numbered `id` of `rule`.
     Revoked {
         connection: String,
@@ -50,7 +67,9 @@ impl Event {
     pub(crate) fn connection(&self) -> &str {
         match self {
             Self::Listed(connection, _) | Self::Page(connection, _, _) => connection,
+            Self::SignedAdded { wanted, .. } => &wanted.connection,
             Self::Set { connection, .. }
+            | Self::Prepared { connection, .. }
             | Self::Added { connection, .. }
             | Self::Revoked { connection, .. } => connection,
         }
@@ -177,6 +196,53 @@ pub(crate) fn send_rule(s: &mut App, connection: &str, rule: &NewRule, id: u64) 
             answer: wire::add_reply(reply),
         },
     )
+}
+
+/// Asks what the person would sign for `wanted`, as the question numbered
+/// `number`. What comes back counts only over the connection it went over.
+pub(crate) fn prepare_rule(s: &mut App, wanted: Wanted, number: u64) -> bool {
+    let live = consumer(s).map(|consumer| consumer.current_epoch());
+    let Some(epoch) = live.or(s.data.page_epoch()) else {
+        return false;
+    };
+    let named = wanted.connection.clone();
+    send(
+        s,
+        wire::prepare_rule(&wanted.connection, &wanted.rule),
+        Op::ConnectionRulePrepare,
+        move |reply| Event::Prepared {
+            connection: named,
+            number,
+            answer: signed::read(&wanted, epoch, reply.as_deref()),
+        },
+    )
+}
+
+/// Sends the rule of `wanted` with what the person `signed` for it as the
+/// write numbered `id`, after a press the gate let through. Without a link
+/// the answer is there at once: none came.
+pub(crate) fn send_signed_rule(s: &mut App, wanted: Wanted, signed: Arc<Publication>, id: u64) {
+    let [container] = signed.containers() else {
+        return;
+    };
+    let request = wire::add_signed_rule(&wanted.connection, &wanted.rule, container);
+    let event = {
+        let (wanted, signed) = (Box::new(wanted), Arc::clone(&signed));
+        move |answer| Event::SignedAdded {
+            wanted,
+            id,
+            signed,
+            answer,
+        }
+    };
+    let unsent = event.clone();
+    let sent = send(s, request, Op::ConnectionRuleAdd, move |reply| {
+        event(wire::signed_add_reply(reply))
+    });
+    if !sent {
+        put_back(s, vec![unsent(Err(NotTaken::Unanswered))]);
+        s.wake_for_poll();
+    }
 }
 
 /// Removes the rule `rule` as the write numbered `id`, after a press the

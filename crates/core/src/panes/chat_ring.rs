@@ -30,6 +30,8 @@ pub enum Kind<Id> {
     Arrival(Arrival),
     Ask,
     AskReply,
+    /// The card of a voice call that ended.
+    VoiceCall,
     Changes,
     File,
     Picture,
@@ -157,6 +159,7 @@ impl<Id> Kind<Id> {
             },
             Self::Ask => "Open the ask",
             Self::AskReply => "Open the reply",
+            Self::VoiceCall => "Open the conversation",
             Self::Changes => "Open the changes",
             Self::File => "Open the file",
             Self::Picture => "Open the picture",

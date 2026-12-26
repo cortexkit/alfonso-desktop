@@ -11,6 +11,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::phrases::and_list;
 use crate::wire::cloud_catalog::browse::Package;
 use crate::wire::projects::kinds::Kind;
 use crate::wire::projects::kinds::kind_title;
@@ -84,15 +85,14 @@ impl Uses {
     /// The side's "Here" fact: the count, and whose default the pack is
     /// when some project uses it by default.
     pub fn fact(&self) -> String {
-        let Some((last, rest)) = self.defaults.split_last() else {
+        if self.defaults.is_empty() {
             return self.count();
-        };
-        let kinds = if rest.is_empty() {
-            last.clone()
-        } else {
-            format!("{} and {last}", rest.join(", "))
-        };
-        format!("{} (default for {kinds})", self.count())
+        }
+        format!(
+            "{} (default for {})",
+            self.count(),
+            and_list(&self.defaults)
+        )
     }
 }
 

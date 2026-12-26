@@ -2702,3 +2702,65 @@ fn a_disagreement_outside_the_reached_workspace_leaves_the_review_standing() {
             .is_some()
     );
 }
+
+#[test]
+fn a_plan_that_says_nothing_to_approve_or_leaves_a_part_out_is_never_admitted() {
+    let make_case = || {
+        Case::new("demo", Level::User, rules()).read(
+            0,
+            (
+                json!({"rules": {"a/b~c": {"hosts": ["x", "y"]}}}),
+                json!({"/rules/a~1b~0c/hosts": "user"}),
+            ),
+            (json!({}), json!({})),
+        )
+    };
+    let path = "/rules/a~1b~0c/hosts";
+    let base = make_case();
+    let edits = [base.set(path, json!(["y", "x"]))];
+    let plan = base.plan(json!([user_row(
+        "demo",
+        path,
+        (json!(["x", "y"]), "user"),
+        (json!(["y", "x"]), "user")
+    )]));
+    assert_eq!(
+        base.admit(&edits, &plan),
+        Verdict::Admitted,
+        "the unmodified plan is the edit's own"
+    );
+
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut other = plan.clone();
+        if kind == "nothing_to_approve" {
+            other.nothing_to_approve = true;
+        } else {
+            other.waiting_modules = vec![crate::wire::settings::WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: "Chat Views is off, so its changed settings wait until it runs again."
+                    .into(),
+            }]
+            .into();
+        }
+        assert_eq!(base.admit(&edits, &other), Verdict::Mismatch, "{kind}");
+
+        // Through the editor's review: set aside as not matching, with no
+        // card, no open plan and no approval operation to apply.
+        let mut case = make_case();
+        let (mut review, id) = case.review(&[(path, json!(["y", "x"]))]);
+        review.receive_plan(&case.state, &case.reads, &id, PlanAnswer::Plan(other));
+        assert!(
+            review
+                .card(&case.state, &case.reads, &case.key, HERE)
+                .is_none()
+        );
+        assert!(
+            review
+                .open_plan(&case.state, &case.reads, &case.key, HERE)
+                .is_none()
+        );
+        assert!(case.approve(&review).is_none());
+        assert_eq!(review.set_aside(&case.key), Some(words::PLAN_MISMATCH));
+    }
+}

@@ -8,12 +8,13 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::panes::settings::state::SettingsState;
+use crate::phrases::capitalized;
 use crate::wire::projects::Workspace;
 use crate::wire::settings::{DraftKey, EditAction, Field, Level, Schema, Show, ShowPair};
 
 use super::editing::{Draft, allowed_field, permitted, personal, split, validate};
 use super::forms::{self, Form, Position};
-use super::{NOT_SET, Section, text_of};
+use super::{NOT_SET, text_of};
 use super::{levels, project_rows, words};
 
 mod placement;
@@ -23,80 +24,13 @@ pub use placement::{
     outside_project, project_only, single_control, single_control_help, trimmed_rows,
 };
 
-/// Words that end with a full stop without ending a sentence. Each is
-/// written without its last full stop and compared without regard to case.
-const ABBREVIATIONS: [&str; 12] = [
-    "e.g", "i.e", "etc", "vs", "cf", "approx", "incl", "esp", "no", "mr", "mrs", "dr",
-];
-
-/// A module's description cut after its first sentence, and the rest, if
-/// there is any. A sentence ends at `.`, `!` or `?` (with any closing quote
-/// or bracket after it) followed by a space, when the next word does not
-/// start with a small letter and the word before is not an abbreviation
-/// such as "e.g." or "i.e.". Nothing the module wrote is dropped: the two
-/// parts hold every word, with the spaces between them trimmed.
-pub fn first_sentence(text: &str) -> (&str, Option<&str>) {
-    let text = text.trim();
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        if !matches!(c, '.' | '!' | '?') {
-            continue;
-        }
-        let mut end = at + c.len_utf8();
-        while let Some(&(next, close)) = chars.peek() {
-            if matches!(close, '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}') {
-                end = next + close.len_utf8();
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        let rest = &text[end..];
-        if !rest.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        if rest.starts_with(char::is_lowercase) {
-            continue;
-        }
-        if c == '.' && abbreviated(&text[..at]) {
-            continue;
-        }
-        return (&text[..end], Some(rest));
-    }
-    (text, None)
-}
-
-/// Whether the word just before a full stop is an abbreviation: one of
-/// [`ABBREVIATIONS`], or a word with a full stop inside it ("U.S").
-fn abbreviated(before: &str) -> bool {
-    let word = before
-        .rsplit(|c: char| c.is_whitespace() || c == '(' || c == '[')
-        .next()
-        .unwrap_or_default();
-    word.contains('.')
-        || ABBREVIATIONS
-            .iter()
-            .any(|short| word.eq_ignore_ascii_case(short))
-}
-
 /// An option as the person reads it. The settings format gives no option
 /// names, so a word the module uses as an id shows with a capital and its
 /// hyphens and underscores as spaces ("openai_compatible" reads "Openai
 /// compatible"); a number or a switch's value shows as written.
 pub fn choice_name(value: &Value) -> String {
     match value {
-        Value::String(id) => {
-            let spaced = id.replace(['-', '_'], " ");
-            let mut letters = spaced.chars();
-            match letters.next() {
-                Some(first) => first.to_uppercase().chain(letters).collect(),
-                None => spaced,
-            }
-        }
+        Value::String(id) => capitalized(&id.replace(['-', '_'], " ")),
         other => text_of(other),
     }
 }
@@ -1224,57 +1158,6 @@ fn first_unknown_apply(module: &str, apply: &str) -> bool {
         .lock()
         .map(|mut seen| seen.insert((module.to_owned(), apply.to_owned())))
         .unwrap_or(false)
-}
-
-/// Pane widths below this many points put each control under its words.
-pub const NARROW: f32 = 600.;
-/// How many options a narrow pane shows side by side before using a menu.
-pub const NARROW_CHOICES: usize = 3;
-/// The room a segmented choice gives each option besides its words.
-pub const SEGMENT_PADDING: f32 = 22.;
-
-/// Whether a choice's options become a menu: in a narrow pane when there
-/// are more than three, and in any pane when the options side by side are
-/// wider than `column`. `measure` gives a label's width in points.
-pub fn choice_as_menu(
-    labels: &[String],
-    column: f32,
-    narrow: bool,
-    measure: impl Fn(&str) -> f32,
-) -> bool {
-    if narrow && labels.len() > NARROW_CHOICES {
-        return true;
-    }
-    let width: f32 = labels
-        .iter()
-        .map(|label| measure(label) + SEGMENT_PADDING)
-        .sum();
-    width > column
-}
-
-/// One group of a module's page, as the list down the left names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
-    /// The group's key: its path, or "" for General.
-    pub key: String,
-    /// The name the list shows.
-    pub label: String,
-}
-
-/// Pages in the new module navigation: General first if loose settings
-/// exist, then each group declared by the shape rule.
-pub fn form_groups(fields: &[Field]) -> Vec<Group> {
-    group_names(super::form_sections(fields))
-}
-
-fn group_names(sections: Vec<Section<'_>>) -> Vec<Group> {
-    sections
-        .into_iter()
-        .map(|section| Group {
-            key: section.key,
-            label: section.title,
-        })
-        .collect()
 }
 
 /// A setting's description and, for a map whose values share one schema

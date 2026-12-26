@@ -1,6 +1,6 @@
 //! Orders authorized sends while Occipital is moving an Alfonso.
 
-use super::{Key, Outbox, Readable, SendState, Sent, Transcripts};
+use super::{Key, Outbox, Readable, SendState, Sent, Stands};
 use crate::wire::{residence, sessions};
 
 pub(super) mod file;
@@ -160,12 +160,13 @@ impl Outbox {
     /// Starts a ready ordinary send, or advances the oldest send deferred by
     /// a move. Earlier enqueues already on the wire get their own answer
     /// first, so a refusal that arrives out of order cannot reorder the queue.
+    /// `stands` says how a chat stands, if the app knows that.
     pub fn advance(
         &mut self,
         agent: &str,
         now: f64,
         readers: MoveReaders,
-        all: &Transcripts,
+        stands: impl Fn(&Key) -> Option<Stands>,
     ) -> Advance {
         let mut next = Advance::default();
         let moving = self.has_move_queue(agent);
@@ -214,14 +215,8 @@ impl Outbox {
                 } if wait.refused.as_ref() != Some(key) => {
                     if (&sent.harness, &sent.session) != (&key.0, &key.1) {
                         (sent.harness, sent.session) = key.clone();
-                        let chat = all.of(key);
-                        sent.after = chat.and_then(|chat| {
-                            chat.messages
-                                .iter()
-                                .rev()
-                                .find_map(|message| message.ordinal)
-                        });
-                        sent.into_turn = sent.steer && chat.is_some_and(|chat| chat.in_turn());
+                        let chat = stands(key);
+                        sent.into_turn = sent.steer && chat.is_some_and(|chat| chat.in_turn);
                     }
                     sent.runner.clone_from(runner);
                     sent.readable = Readable::Ready;

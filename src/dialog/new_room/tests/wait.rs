@@ -120,7 +120,7 @@ fn a_creation_turned_away_for_a_wait_twice_goes_again_only_on_a_fresh_press_with
                 (
                     TITLE.to_owned(),
                     true,
-                    "2 agents".to_owned(),
+                    "2 Fonsos".to_owned(),
                     id.clone(),
                     Some(NOT_READY.to_owned()),
                     false

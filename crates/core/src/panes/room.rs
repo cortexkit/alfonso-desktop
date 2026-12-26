@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::panes::empty::Empty;
+use crate::spoken;
 use crate::wire::rooms::{EventMember, Happening, Room, RoomEvent, RoomFeed, RoomRead, Rooms};
 
 mod text;
@@ -22,6 +23,16 @@ pub mod posting;
 /// The writing and quoted passages held in a message box.
 pub mod quote_box;
 pub mod shared;
+
+/// The name of a room's list of posts. A room without a title has its id in the
+/// title's place, which nobody wants read out.
+pub fn list_name(room: &Room) -> String {
+    if room.title == room.id {
+        "Messages in this room".into()
+    } else {
+        format!("Messages in {}", room.title)
+    }
+}
 
 /// The heading shown while the room list itself is being read in the desktop app.
 pub const READING_ROOMS: &str = "Reading the rooms…";
@@ -40,7 +51,11 @@ pub const ROOM_ACTIONS: (&str, &str) = ("Room actions", "Join, leave or adjourn 
 /// The label of the post button, and its tooltip.
 pub const SEND: (&str, &str) = (
     "Post",
-    "Post as you · Enter. Shift+Enter starts a new line.",
+    if cfg!(target_os = "macos") {
+        "Post as you · Return. Shift+Return starts a new line."
+    } else {
+        "Post as you · Enter. Shift+Enter starts a new line."
+    },
 );
 /// The label of a post's Agree button, and of the command in its menu.
 pub const AGREE_LABEL: &str = "Agree";
@@ -346,6 +361,22 @@ impl Post {
         self.who == *who && matches!((self.at, at), (Some(a), Some(b)) if b - a <= RUN_GAP_MS)
     }
 
+    /// The name of the post's row, as a conversation between two Fonsos names
+    /// its messages: who, when, and the first line of what was said. A post on
+    /// its way has no time yet.
+    pub fn spoken(&self, zone: Zone) -> String {
+        let mut spoken = self.who.name.clone();
+        if let Some(at) = self.at.filter(|_| self.sending.is_none()) {
+            spoken.push_str(", ");
+            spoken.push_str(&crate::model::clock(at, zone));
+        }
+        if self.urgent {
+            spoken.push_str(", ");
+            spoken.push_str(URGENT);
+        }
+        spoken::about_text(&spoken, &excerpt(&self.text, &[]))
+    }
+
     /// The post's row key: its sequence, or the request of a post on its way.
     pub fn key(&self) -> String {
         match &self.sending {
@@ -402,15 +433,6 @@ impl Post {
         project: Option<&'a crate::references::Project>,
     ) -> Option<&'a crate::references::Project> {
         if self.who.mine { None } else { project }
-    }
-
-    /// A post can link only to a smaller number, or to anything held if it is still on its way.
-    pub fn links_below(&self, head: u64) -> u64 {
-        if self.sending.is_some() {
-            head.saturating_add(1)
-        } else {
-            self.seq
-        }
     }
 
     /// The sentences printed underneath the reaction chips.

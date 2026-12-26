@@ -5,7 +5,7 @@ use crate::wire::flows::{Flow, body, details, overview_reply};
 
 const FOLDER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../fixtures/flows-phone-v1.13-pretag"
+    "/../../fixtures/flows-phone-v1.13"
 );
 
 fn sample(name: &str) -> Value {

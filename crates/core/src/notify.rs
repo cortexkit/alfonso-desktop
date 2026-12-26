@@ -231,12 +231,15 @@ fn cut_at_word(text: &str, most: usize) -> String {
 }
 
 /// What Prefrontal pushed of one ask that this app has learned: by the entry's
-/// place in the thread, the replies whose push was decided, and the
-/// revisions whose push was decided.
+/// place in the thread, the replies whose push was decided, and by revision
+/// where the newest push of each went. A push that went to a phone can go to
+/// the desktop later, as when no phone can ring.
 #[derive(Default)]
 struct Pushed {
     replies: HashSet<usize>,
-    revisions: HashSet<u64>,
+    revisions: HashMap<u64, Deliver>,
+    /// Where the ask itself went when this app first saw it.
+    arrived: Option<Deliver>,
 }
 
 /// What the app has seen and shown.
@@ -306,9 +309,8 @@ impl Notifier {
         for pending in waiting {
             self.asks.ids.insert(pending.ask.id.clone());
             let pushed = self.pushed.entry(pending.ask.id.clone()).or_default();
-            if let Some((revision, _)) = pending.revision_deliver {
-                pushed.revisions.insert(revision);
-            }
+            pushed.arrived = pending.deliver_on_arrival();
+            pushed.revisions.extend(pending.revision_deliver);
             for (at, deliver) in pending.reply_deliver.iter().enumerate() {
                 if deliver.is_some() {
                     pushed.replies.insert(at);
@@ -336,16 +338,27 @@ impl Notifier {
             let fresh = !primed || new.contains(id);
             let pushed = self.pushed.entry(id.clone()).or_default();
             let mut why = None;
-            if fresh && pending.deliver_on_arrival() == Some(Deliver::Desktop) {
-                why = Some(Why::Asked);
+            if fresh {
+                pushed.arrived = pending.deliver_on_arrival();
+                if pushed.arrived == Some(Deliver::Desktop) {
+                    why = Some(Why::Asked);
+                }
             }
-            if let Some((revision, deliver)) = pending.revision_deliver
-                && pushed.revisions.insert(revision)
-                && !fresh
-                && revision > 1
-                && deliver == Deliver::Desktop
-            {
-                why = Some(Why::AskedMore);
+            if let Some((revision, deliver)) = pending.revision_deliver {
+                let before = pushed.revisions.insert(revision, deliver);
+                // Further questions, or a push that had gone elsewhere, or
+                // nowhere yet, when the app last looked.
+                let news = match before {
+                    None => revision > 1 || pushed.arrived != Some(Deliver::Desktop),
+                    Some(before) => before != Deliver::Desktop,
+                };
+                if news && !fresh && deliver == Deliver::Desktop {
+                    why = Some(if revision > 1 {
+                        Why::AskedMore
+                    } else {
+                        Why::Asked
+                    });
+                }
             }
             for (at, deliver) in pending.reply_deliver.iter().enumerate() {
                 let Some(deliver) = deliver else { continue };
@@ -730,6 +743,51 @@ mod tests {
         assert!(notifier.asks(&[edited]).is_empty());
     }
 
+    /// A new question can go to a phone for a moment and to the desktop right
+    /// after, when no phone can ring. It raises then, once, and never when it
+    /// goes the other way.
+    #[test]
+    fn a_question_sent_here_after_all_raises_then() {
+        let sent = |deliver: Option<Deliver>| {
+            let mut ask = pending("late", deliver, false);
+            ask.revision_deliver = deliver.map(|deliver| (1, deliver));
+            ask
+        };
+        for first in [None, Some(Deliver::Phone), Some(Deliver::Nowhere)] {
+            let mut notifier = Notifier::default();
+            notifier.asks(&[]);
+            assert!(notifier.asks(&[sent(first)]).is_empty(), "{first:?}");
+            let here = [sent(Some(Deliver::Desktop))];
+            assert_eq!(
+                notifier.asks(&here),
+                [(Opens::Ask("late".into()), Why::Asked)],
+                "{first:?}"
+            );
+            assert!(notifier.asks(&here).is_empty(), "once, {first:?}");
+            assert!(notifier.asks(&[sent(Some(Deliver::Phone))]).is_empty());
+        }
+        // The first look had its word only on the ask, not by revision.
+        let mut notifier = Notifier::default();
+        notifier.asks(&[]);
+        assert!(
+            notifier
+                .asks(&[pending("late", Some(Deliver::Phone), false)])
+                .is_empty()
+        );
+        assert_eq!(notifier.asks(&[sent(Some(Deliver::Desktop))]).len(), 1);
+        // One that raised as it arrived says nothing more when the same push
+        // is told by revision.
+        let mut notifier = Notifier::default();
+        notifier.asks(&[]);
+        assert_eq!(
+            notifier
+                .asks(&[pending("late", Some(Deliver::Desktop), false)])
+                .len(),
+            1
+        );
+        assert!(notifier.asks(&[sent(Some(Deliver::Desktop))]).is_empty());
+    }
+
     /// A card stays followed until Prefrontal decides it or it stops waiting,
     /// and one watch follows at most as many as one lookup may name.
     #[test]
@@ -799,8 +857,7 @@ mod tests {
     fn a_card_that_replaces_a_raised_one_raises_nothing() {
         use crate::wire::consent::{self, Item, Update};
         let sample: serde_json::Value =
-            serde_json::from_str(fixture!("config-plan-waiting-v1-pretag/replaced-card.json"))
-                .unwrap();
+            serde_json::from_str(fixture!("config-plan-waiting-v1/replaced-card.json")).unwrap();
         let sent = |at: usize| {
             let item = serde_json::to_vec(&sample["open_page"]["items"][at]).unwrap();
             match consent::item(&item).unwrap() {

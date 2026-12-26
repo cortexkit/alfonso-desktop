@@ -232,7 +232,7 @@ fn a_stop_held_in_a_pane_since_replaced_stops_nothing_and_a_fresh_one_does() {
     for by_key in [false, true] {
         let (mut rig, a) = listed_with_fonsos();
         let chat = open(&mut rig, &a, "qs_a");
-        running(&mut rig, &chat, "run-quick");
+        running(&mut rig, &a, &chat, "run-quick");
         rig.until("Stop offered", |rig| element(&rig.rt, STOP).is_some());
         rig.rt.update(|s, _| {
             let visit = area::visit(s, FIRST).unwrap();

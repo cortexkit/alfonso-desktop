@@ -4,14 +4,11 @@ use crate::wire::connections::coverage::{Coverage, Reason};
 /// What `state` says on the page of a project whose repository is not
 /// covered for `reason`, with a GitHub key in the vault or none.
 fn project(state: &State, reason: Reason, key: bool, others: &[&str]) -> Option<ProjectLine> {
-    state.project(
-        true,
-        About {
-            coverage: &Coverage::NotCovered(reason),
-            key,
-            others,
-        },
-    )
+    state.project(About {
+        coverage: &Coverage::NotCovered(reason),
+        key,
+        others,
+    })
 }
 
 fn refused(code: &str) -> State {
@@ -33,26 +30,9 @@ fn states() -> [State; 6] {
 }
 
 #[test]
-fn connect_github_switch_off_adds_nothing_in_all_three_places() {
-    for (state, opened) in states()
-        .iter()
-        .flat_map(|state| [(state, false), (state, true)])
-    {
-        assert!(state.sign_ins(false, opened, opened).is_none());
-        assert!(state.new_project(false).is_none());
-        let about = About {
-            coverage: &Coverage::NotCovered(Reason::NoSignIn),
-            key: false,
-            others: &[],
-        };
-        assert!(state.project(false, about).is_none());
-    }
-}
-
-#[test]
 fn connect_github_sign_ins_words_and_controls() {
     let [unknown, not_connected, waiting, connected, offline, sign_in] = states();
-    assert!(unknown.sign_ins(true, false, false).is_none());
+    assert!(unknown.sign_ins(false, false).is_none());
     for (state, words, dot, closed_button, buttons) in [
         (
             not_connected,
@@ -90,13 +70,13 @@ fn connect_github_sign_ins_words_and_controls() {
             &[SignIn][..],
         ),
     ] {
-        let closed = state.sign_ins(true, false, false).unwrap();
+        let closed = state.sign_ins(false, false).unwrap();
         assert_eq!(
             (closed.status.as_str(), closed.dot, closed.button),
             (words, dot, closed_button)
         );
         assert!(closed.opened.is_none());
-        let opened = state.sign_ins(true, true, false).unwrap();
+        let opened = state.sign_ins(true, false).unwrap();
         assert_eq!(opened.button, None);
         let body = opened.opened.unwrap();
         assert_eq!(body.buttons, buttons);
@@ -122,7 +102,7 @@ fn connect_github_sign_ins_words_and_controls() {
         assert_eq!((body.line, body.quiet), (line, quiet));
     }
     let one = State::Connected { repositories: 1 };
-    let confirming = one.sign_ins(true, true, true).unwrap();
+    let confirming = one.sign_ins(true, true).unwrap();
     assert_eq!(confirming.status, "1 repository");
     let question = confirming.opened.unwrap();
     assert_eq!(
@@ -135,8 +115,8 @@ fn connect_github_sign_ins_words_and_controls() {
 #[test]
 fn connect_github_new_project_words_and_controls() {
     let [unknown, not_connected, waiting, connected, offline, sign_in] = states();
-    assert!(unknown.new_project(true).is_none());
-    assert!(connected.new_project(true).is_none());
+    assert!(unknown.new_project().is_none());
+    assert!(connected.new_project().is_none());
     for (state, title, line, action, quiet) in [
         (
             not_connected,
@@ -167,7 +147,7 @@ fn connect_github_new_project_words_and_controls() {
             None,
         ),
     ] {
-        let words = state.new_project(true).unwrap();
+        let words = state.new_project().unwrap();
         assert_eq!(
             (words.title, words.line, words.quiet),
             (Some(title), Some(line), quiet)
@@ -213,7 +193,7 @@ fn connect_github_project_line_requires_a_known_unwatched_repository() {
                 key: true,
                 others: &[],
             };
-            assert_eq!(state.project(true, about), None);
+            assert_eq!(state.project(about), None);
         }
         let line = project(state, Reason::Other, true, &[]);
         assert_eq!(
@@ -329,7 +309,7 @@ fn connect_github_a_connection_with_something_to_say_keeps_its_own_words() {
             &[TryAgain][..],
         ),
     ] {
-        let row = state.sign_ins(true, true, false).unwrap();
+        let row = state.sign_ins(true, false).unwrap();
         assert_eq!((row.status.as_str(), row.dot), (words, dot));
         assert_eq!(row.button, None);
         let opened = row.opened.unwrap();
@@ -341,9 +321,9 @@ fn connect_github_a_connection_with_something_to_say_keeps_its_own_words() {
     let state = State::NotWorking {
         sentence: broken.into(),
     };
-    let asked = state.sign_ins(true, true, true).unwrap().opened.unwrap();
+    let asked = state.sign_ins(true, true).unwrap().opened.unwrap();
     assert_eq!(asked.buttons, &[Disconnect, Keep]);
-    assert_eq!(state.new_project(true).unwrap().buttons, &[ConnectAgain]);
+    assert_eq!(state.new_project().unwrap().buttons, &[ConnectAgain]);
     assert_eq!(project(&state, Reason::NoSignIn, false, &[]), None);
 }
 
@@ -351,16 +331,14 @@ fn connect_github_a_connection_with_something_to_say_keeps_its_own_words() {
 fn connect_github_every_button_shown_is_taken_and_none_of_another_state() {
     for state in states() {
         let shown = [
-            state
-                .sign_ins(true, false, false)
-                .and_then(|row| row.button),
+            state.sign_ins(false, false).and_then(|row| row.button),
             project(&state, Reason::NoSignIn, false, &[]).and_then(|line| line.button),
             project(&state, Reason::NotReadable, true, &[]).and_then(|line| line.button),
         ];
         let opened = [false, true]
             .into_iter()
-            .filter_map(|asking| state.sign_ins(true, true, asking)?.opened)
-            .chain(state.new_project(true))
+            .filter_map(|asking| state.sign_ins(true, asking)?.opened)
+            .chain(state.new_project())
             .flat_map(|words| words.buttons);
         for button in shown.iter().flatten().chain(opened) {
             assert!(state.takes(*button), "{state:?} takes {button:?}");

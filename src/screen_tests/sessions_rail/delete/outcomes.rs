@@ -96,6 +96,42 @@ fn a_refused_delete_ends_and_the_next_one_is_a_new_request() {
     assert_eq!(sent(&a), [json!({"id": ROW, "request_key": "fresh-key"})]);
 }
 
+/// The program that runs the chat doesn't answer, so the computer finishes the
+/// delete by itself: the sheet says so and offers no second press. Once its
+/// watch says that the session is gone, the window that asked goes Back.
+#[test]
+fn a_delete_the_computer_finishes_by_itself_needs_no_second_press() {
+    let Chat { mut rig, a, chat } = showing_chat();
+    a.script
+        .queue_refusal("session.delete", "session_delete_waiting");
+    ask(&mut rig.rt);
+    confirm(&mut rig.rt);
+    until_stage(&mut rig, Stage::Continues);
+    settle(&mut rig.rt, 2);
+    assert!(says(&rig, quick_delete::CONTINUES));
+    assert!(element(&rig.rt, CONFIRM).is_none());
+    assert_eq!(sent(&a).len(), 1);
+
+    // Asked for again, it is still that delete.
+    click_key(&mut rig.rt, CANCEL);
+    assert_eq!(shown(&rig).as_ref(), Some(&chat));
+    click_key(&mut rig.rt, MORE);
+    click_key(&mut rig.rt, FIRST_LINE);
+    settle(&mut rig.rt, 2);
+    assert_eq!(stage(&rig), Some(Stage::Continues));
+    assert!(
+        element(&rig.rt, CONFIRM).is_none(),
+        "nothing to press again"
+    );
+    assert!(sent(&a).is_empty());
+
+    deleted_elsewhere(&a);
+    rig.until("the session gone", |rig| !is_listed(rig));
+    rig.settle();
+    back_on_the_page(&rig);
+    nothing_stored(&mut rig, &chat);
+}
+
 /// While its request is out the sheet takes no second press; Cancel closes
 /// it, and the receipt then takes the window Back only where it still shows
 /// that session, once.

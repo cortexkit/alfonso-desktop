@@ -6,8 +6,11 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::dialog::Dialog;
-use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::screen_tests::{click, keyboard_at, rect_of, settle, window_of};
 use crate::ui::secret_words::field_key;
+
+mod operator_prompt;
+mod service_0_25_37;
 
 const SIZE: (f32, f32) = (1400., 1000.);
 
@@ -116,7 +119,7 @@ fn setup_sheet_scenes_show_their_words() {
                 "Waiting to install",
             ],
         ),
-        ("setup-prompt", &["Confirm on this computer", "Touch ID"]),
+        ("setup-prompt", &["Verify it\u{2019}s you", "Touch ID"]),
         (
             "setup-search-models",
             &["Search by meaning", "about 1.2 GB"],
@@ -144,6 +147,50 @@ fn setup_sheet_scenes_show_their_words() {
         (
             "setup-live",
             &["21 PARTS", "14 of 21 parts done.", "Agent Coordination"],
+        ),
+        (
+            "setup-headings",
+            &[
+                "Three things that only an administrator can allow",
+                "1. Ask whether it's you",
+                "2. Let Alfonso work",
+                "3. Keep commands within their limits",
+                "Do it now",
+                "Not now",
+            ],
+        ),
+        (
+            "setup-update-first",
+            &["Install CortexKit?", "Setup updates it to 0.8.0 first"],
+        ),
+        (
+            "setup-update-first-failed",
+            &[
+                "Credential Vault wasn't updated",
+                "so nothing was changed. Check the network connection",
+                "Try again",
+            ],
+        ),
+        (
+            "setup-protection-on",
+            &["CortexKit is set up", "Settings protection is on: changes"],
+        ),
+        (
+            "setup-protection-off",
+            &[
+                "CortexKit is set up",
+                "Verify it's you · This Linux has no polkit",
+                "Settings protection is off. Nobody can be asked on this computer yet.",
+            ],
+        ),
+        (
+            "setup-unfinished",
+            &[
+                "CortexKit is set up",
+                "NOT READY YET",
+                "Verify it's you · CortexKit can't ask whether it's you",
+                "Saved keys · Your Fonsos' commands can't use your saved keys.",
+            ],
         ),
         (
             "setup-no-result",
@@ -322,6 +369,27 @@ fn closing_the_setup_sheet_drops_a_start_waiting_for_the_previous_child() {
     assert!(!sheet_open(&rt));
     assert_eq!(rt.state.data.setup.as_ref().unwrap().run, previous);
     assert!(authorized().is_empty());
+}
+
+/// Two windows show the same run. Closing it in one leaves the other on how
+/// it ended, with its own way out.
+#[test]
+fn a_run_shown_in_two_windows_stays_in_one_while_the_other_closes() {
+    use crate::screen_tests::window_draws::{in_window, two_windows};
+    let (mut rt, b) = two_windows();
+    rt.update(|s, _| scenes::show(s, "setup-progress"));
+    in_window(&mut rt, &b, |s, tx| start(s, Entry::RunAgain, "", tx));
+    advance(&mut rt, scenes::FULL, 18, usize::MAX, Some(0));
+    settle(&mut rt, 3);
+    let ended = |rt: &Runtime<App>| step(&rt.state) == Step::Done;
+    assert!(ended(&rt));
+    rt.update(crate::dialog::close);
+    assert!(!sheet_open(&rt));
+    assert!(ended(&rt), "the other window lost the run it shows");
+    in_window(&mut rt, &b, |s, tx| act(s, Act::Close, "", tx));
+    let window = *rt.state.windows.ids().last().unwrap();
+    assert!(!shows_sheet(&rt.state, window));
+    assert!(rt.state.data.setup.is_none(), "nobody shows it any more");
 }
 
 fn choose(stdout: &'static str) -> Runtime<App> {
@@ -661,6 +729,37 @@ fn setup_recovery_words_go_to_setups_input_and_never_to_the_log() {
     assert_eq!(typed, 0, "the fields kept the words");
 }
 
+/// Typed one after the other with Tab behind each, as a person does: the
+/// first word needs no click, and after the last one Tab and Return send
+/// them. Tab must not lead to the button that skips them all.
+#[test]
+fn recovery_words_typed_with_tab_after_each_are_sent() {
+    let mut rt = open("setup-words");
+    admit(&mut rt);
+    let words: Vec<String> = (0..24).map(|i| format!("word{i:02}")).collect();
+    for word in &words {
+        press(&mut rt, Key::Text(word.clone()));
+        press(&mut rt, Key::Tab);
+    }
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        inputs(&mut rt),
+        [json!({"type": "secret", "id": 2, "words": words.join(" ")})]
+    );
+}
+
+/// With a word missing, Tab goes its ordinary way, and Return on Skip skips.
+#[test]
+fn tab_after_an_incomplete_set_of_words_reaches_skip() {
+    let mut rt = open("setup-words");
+    admit(&mut rt);
+    rt.update(|_, tx| tx.focus(field_key(WORDS, 23), false));
+    settle(&mut rt, 2);
+    press(&mut rt, Key::Text("last".into()));
+    press(&mut rt, Key::Tab);
+    assert_eq!(keyboard_at(&rt).as_deref(), Some("setup-skip"));
+}
+
 #[test]
 fn setup_stop_needs_a_hold_and_a_click_stops_nothing() {
     let mut rt = open("setup-progress");
@@ -708,7 +807,7 @@ fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     let _ = authorized();
     let mut rt = with(scenes::not_running);
     assert!(shows(&rt, "CortexKit isn't running"));
-    assert!(shows(&rt, "Start CortexKit") && shows(&rt, "Open the doctor"));
+    assert!(shows(&rt, "Start CortexKit") && shows(&rt, "Check this computer"));
     tap(&mut rt, START_BUTTON);
     assert!(
         shows(&rt, "CortexKit isn't running"),
@@ -772,7 +871,7 @@ fn a_computer_with_nothing_set_up_is_never_offered_a_start() {
         }
     });
     settle(&mut rt, 3);
-    // The welcome takes the whole window in place of the usual notice.
+    // The welcome takes the window in place of the usual page.
     assert!(rect_of(&rt, crate::module_health::welcome::WELCOME).is_some());
     assert!(!shows(&rt, "Start CortexKit") && !shows(&rt, "isn't running"));
     assert!(rect_of(&rt, START_BUTTON).is_none());

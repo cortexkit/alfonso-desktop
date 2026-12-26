@@ -138,6 +138,10 @@ pub(crate) fn kept_for_later(mark: &Value) -> Option<KeptForLater> {
 /// the person.
 pub fn refusal(keep: &Keep, code: &str, detail: Option<&Value>) -> Refused {
     match code {
+        code if super::change_move::record_missing(code) => Refused {
+            missing: true,
+            ..Refused::new(super::refusal_words(detail, "This computer refused it."))
+        },
         // The question was answered or ended: the dialog says so and offers
         // nothing more.
         "ask_not_open" => Refused {
@@ -148,7 +152,10 @@ pub fn refusal(keep: &Keep, code: &str, detail: Option<&Value>) -> Refused {
             })
         },
         "ask_not_user_ask" => Refused::new(NOT_USER),
-        _ => Refused::new(super::refusal_words(detail, "This computer refused it.")),
+        _ => Refused {
+            move_refusal: super::change_move::Refusal::from_code(code, detail).map(Box::new),
+            ..Refused::new(super::refusal_words(detail, "This computer refused it."))
+        },
     }
 }
 

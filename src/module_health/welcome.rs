@@ -7,7 +7,6 @@
 use alfonso_core::panes::welcome::{self as rules, Welcome};
 use rune::{Align, Color, Cx, El, Icon, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 
-use super::recovery;
 use crate::palette::Palette;
 use crate::shell::TITLE_BAR;
 use crate::state::{App, InWindow, Which};
@@ -23,8 +22,7 @@ pub(crate) const SET_UP_BUTTON: &str = "welcome-set-up";
 pub(crate) const WELCOME: &str = "welcome";
 
 // Sizes of the screens that stand alone in the window, larger than the rest
-// of the app's: the welcome, and the page for a copy Subconscious doesn't
-// recognise (`recovery.rs`).
+// of the app's: the welcome, and the pages drawn by `whole.rs`.
 const TITLE_SIZE: f32 = 26.;
 pub(super) const REASON_SIZE: f32 = 15.;
 /// These lines stand closer than the app's usual line height.
@@ -43,28 +41,21 @@ pub(crate) fn shows(s: &App) -> Option<Welcome> {
     rules::welcome(super::unlinked(s), *s.data.stack_hint, s.data.stack.here)
 }
 
-/// Whether the window `which` stands without its frame: the welcome, the
-/// setup it opened, which stays until it closes, or the page for a copy
-/// Subconscious doesn't recognise.
+/// Whether the window `which` stands without its frame: setup as the whole
+/// window, which stays until it closes, or a page that takes every window.
 pub(crate) fn covers(s: &App, which: impl Which) -> bool {
-    crate::dialog::setup::full(s, which) || recovery::shows(s).is_some() || shows(s).is_some()
+    crate::dialog::setup::full(s, which) || super::takes_window(s)
 }
 
 /// The whole window when it stands without its frame, or none. Setup in
 /// place of the window comes first, and closes before anything else shows.
-/// Then comes the page for a copy Subconscious doesn't recognise, then the
-/// welcome. A dialog open over the welcome goes into `layer`, over it, as
-/// over the frame; setup is itself the window's dialog, drawn in place of its
-/// sheet.
+/// Then comes the page that takes every window ([`super::page`]), with the
+/// dialog that may stand over it in `layer`. Setup is itself the window's
+/// dialog, drawn in place of its sheet.
 pub(crate) fn window(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) -> Option<El> {
-    let whole = if let Some(setup) = crate::dialog::setup::full::draw(s, cx) {
-        setup
-    } else if let Some(state) = recovery::shows(s) {
-        recovery::draw(s, cx, state, layer)
-    } else {
-        let welcome = shows(s)?;
-        crate::dialog::draw(s, cx, layer);
-        draw(s, welcome)
+    let whole = match crate::dialog::setup::full::draw(s, cx) {
+        Some(setup) => setup,
+        None => super::draw(s, cx, super::page(s)?, layer),
     };
     Some(stand_alone(s, whole))
 }
@@ -79,7 +70,7 @@ pub(crate) fn stand_alone(s: &InWindow, whole: El) -> El {
     whole.on_screen_layout(move |s: &mut App, rect| crate::gate::placed(s, which, rect))
 }
 
-fn draw(s: &InWindow, welcome: Welcome) -> El {
+pub(super) fn draw(s: &InWindow, welcome: Welcome) -> El {
     let note = if s.run().is_setup() && !welcome.can_set_up() {
         // The setup program carries its own `ck`, so only a damaged
         // download is without one.
@@ -236,8 +227,8 @@ fn centered_in(line: &str, style: TextStyle, ink: Color) -> El {
 
 /// The room the system's window buttons take at the top of such a screen,
 /// which moves the window as a title bar would.
-pub(super) fn drag_bar(key: &'static str) -> El {
-    el().key(key)
+pub(super) fn drag_bar(key: impl Into<String>) -> El {
+    el().key(key.into())
         .absolute(0., 0.)
         .w_full()
         .h(TITLE_BAR)

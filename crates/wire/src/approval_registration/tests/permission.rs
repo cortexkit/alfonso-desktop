@@ -1280,6 +1280,44 @@ fn a_status_naming_another_key_is_registered_elsewhere_and_writes_nothing() {
     }
 }
 
+/// A paired computer that names a key this computer no longer has is set up
+/// as the first time: with a key made here, registered there. This
+/// computer's own registration is another matter, with a press of its own.
+#[test]
+fn a_paired_registration_of_a_key_that_is_gone_is_set_up_with_a_new_one() {
+    let now = Instant::now();
+    let mut other = revouch()["status_before"].clone();
+    other["fingerprint"] = json!("ab".repeat(32));
+    let gone = Keys {
+        approval: Slot::Missing,
+        ..found()
+    };
+    let mut rules = linked(vm(), gone.clone());
+    rules.observe_keys(gone);
+    let check = read(rules.check_again(VM));
+    assert!(rules.status_finished(&check, decoded(&other)).is_none());
+    assert_eq!(rules.permission(VM), Some(Permission::RegisteredElsewhere));
+    assert!(rules.no_approval_key());
+    let prepared = rules.prepare_setup(VM).unwrap();
+    let mut gate = Gate::settled(now);
+    gate.authorize(prepared.operation(), Press::Direct, now)
+        .unwrap();
+    let ticket = key(
+        rules.start_setup(prepared, &mut gate, now).unwrap(),
+        KeyKind::Approval,
+        KeyAction::MakeIfAbsent,
+    );
+    assert!(rules.begin_key(&ticket, [VM]));
+    rules.observe_keys(found());
+    let (ticket, plan) = confirm(rules.key_finished(&ticket, Ok(MadeKey::Approval(approval()))));
+    assert_eq!(ticket.computer(), VM);
+    let (op, params) = plan.for_test_connection(None).unwrap();
+    assert_eq!(op, Op::CallosumApprovalKeyConfirm);
+    assert_eq!(params["computer"], VM);
+    assert_eq!(params["approval_key"], STANDARD.encode(approval().public()));
+    assert!(rules.prepare_local_replace().is_none());
+}
+
 /// Constructed: a typed confirmation for the first set-up whose summary
 /// can't be shown whole counts as a refused set-up.
 #[test]

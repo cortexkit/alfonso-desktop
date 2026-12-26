@@ -510,6 +510,74 @@ fn a_level_stop_changes_this_pane_and_not_another_reading_the_same_alfonso() {
     }
 }
 
+/// Two panes on one chat, neither with a level the person chose, so both
+/// follow the default. What is done in one stays in that one.
+#[test]
+fn two_panes_without_a_chosen_level_keep_their_own_folds_ring_and_place() {
+    use crate::chat::{pane::Chat, pane::PaneChat, sample};
+    use alfonso_core::panes::chat_ring::Kind as Stop;
+    const OTHER: u64 = 3;
+
+    fn shown<'a>(rt: &'a Runtime<App>, pane: u64, agent: &str) -> &'a PaneChat {
+        rt.state
+            .chat_reader(crate::state::FIRST, pane, agent)
+            .expect("the pane has a reader of its own")
+    }
+
+    let mut rt = window_of((1728., 700.));
+    let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
+    rt.update(|s, tx| {
+        s.show_alone(agent.clone());
+        let chats = row(vec![
+            (Node::pane(PANE, Component::Chat), views::Extent::Fr(1.)),
+            (Node::pane(OTHER, Component::Chat), views::Extent::Fr(1.)),
+        ]);
+        s.edit_shown(|page| page.edit_root(|root| *root.group_mut(1).unwrap().1 = chats));
+        let items = sample::named("whole").unwrap().items;
+        let chat = Chat::new(items, false, String::new(), Level::Activity);
+        s.put_chat(&agent, chat);
+        tx.focus(pane_key(PANE), false);
+    });
+    settle(&mut rt, 8);
+    for pane in [PANE, OTHER] {
+        let root = &rt.state.view_of(crate::state::FIRST).root;
+        assert_eq!(root.chat_detail(pane).unwrap_or_default().level, None);
+        assert_eq!(shown(&rt, pane, &agent).level, Level::Activity);
+    }
+
+    let stretch = shown(&rt, PANE, &agent)
+        .last_stop(|kind| matches!(kind, Stop::Stretch { .. }))
+        .expect("the chat has a stretch of work")
+        .to_owned();
+    let open = shown(&rt, PANE, &agent).stretch_open(&stretch).unwrap();
+    let rows = shown(&rt, OTHER, &agent).row_keys();
+    let place = shown(&rt, OTHER, &agent).in_sight();
+    assert_eq!(shown(&rt, PANE, &agent).in_sight(), place);
+
+    // The person opens a stretch in one pane, and the other keeps its rows.
+    rt.update(|s, _| s.chat_toggle_stretch(crate::state::FIRST, PANE, &agent, &stretch));
+    settle(&mut rt, 4);
+    let own = shown(&rt, PANE, &agent);
+    assert_eq!(own.stretch_open(&stretch), Some(!open));
+    assert_ne!(own.row_keys(), rows);
+    let other = shown(&rt, OTHER, &agent);
+    assert_eq!(other.stretch_open(&stretch), Some(open));
+    assert_eq!(other.row_keys(), rows);
+
+    // The keyboard's ring is on a stop in one pane alone.
+    rt.update(|s, _| s.pick_chat_ring(crate::state::FIRST, PANE, &agent, Some(stretch.clone())));
+    settle(&mut rt, 4);
+    assert_eq!(shown(&rt, PANE, &agent).ringed(), Some(stretch.as_str()));
+    assert_eq!(shown(&rt, OTHER, &agent).ringed(), None);
+
+    // One pane goes to the chat's start, and the other stays at its end.
+    rt.update(|_, tx| tx.scroll_to_y(format!("chat-{PANE}"), 0.));
+    settle(&mut rt, 4);
+    assert_eq!(shown(&rt, PANE, &agent).in_sight().start, 0);
+    assert_eq!(shown(&rt, OTHER, &agent).in_sight(), place);
+    assert!(place.start > 0, "the chat is longer than a pane: {place:?}");
+}
+
 #[test]
 fn a_groups_next_alfonso_inherits_the_panes_level_not_its_own() {
     let mut rt = window();
@@ -535,49 +603,34 @@ fn a_groups_next_alfonso_inherits_the_panes_level_not_its_own() {
     );
 }
 
+/// A pane that shows no work reads the conversation alone, which is short however long
+/// the Fonso worked. What it shows decides that, and not the name of its level.
 #[test]
-fn simple_history_requires_every_shown_pane_to_show_no_work() {
-    let mut rt = window();
-    let agent = one_or_two(&mut rt, Level::Conversation, None);
-    assert!(rt.state.all_chat_panes_show_no_work(&agent));
-    one_or_two(&mut rt, Level::Everything, None);
-    assert!(!rt.state.all_chat_panes_show_no_work(&agent));
-    one_or_two(&mut rt, Level::Conversation, Some(Level::Everything));
-    assert!(!rt.state.all_chat_panes_show_no_work(&agent));
-    let shown = rt
-        .state
-        .chat_reader(crate::state::FIRST, 2, &agent)
-        .unwrap()
-        .row_keys();
-    assert!(
-        !shown
-            .iter()
-            .any(|row| row.starts_with("s:") || row.starts_with("run:"))
-    );
-    assert!(
-        rt.state
-            .chat_reader(crate::state::FIRST, 3, &agent)
-            .unwrap()
-            .row_keys()
-            .len()
-            > shown.len()
-    );
-}
+fn a_level_tuned_to_show_commands_reads_the_whole_chat() {
+    use alfonso_chat::list::shared::View;
 
-#[test]
-fn tuning_conversation_to_show_commands_requires_the_full_read() {
     let mut rt = window();
     let agent = one_or_two(&mut rt, Level::Conversation, None);
-    assert!(rt.state.all_chat_panes_show_no_work(&agent));
+    let page = serde_json::json!({"messages": [{"messageId": "m1", "ordinal": 1, "role": "user",
+        "parts": [{"type": "text", "text": "Is it ready?"}]}]});
     rt.update(|s, _| {
-        let mut view = Level::Conversation.view();
-        view.kind_mut(Kind::Shell).show = true;
-        s.chat_levels.set(Level::Conversation, view);
+        let chat = ("broca".into(), "s".into());
+        crate::chat::served::lives_in(s, &agent, &chat);
+        s.data.hold_chat_page(&chat, &page);
     });
-    assert!(
-        !rt.state.all_chat_panes_show_no_work(&agent),
-        "the read depends on the effective values, not the level name"
-    );
+    let view = |rt: &Runtime<App>| {
+        let reader = rt.state.chat_reader(crate::state::FIRST, PANE, &agent);
+        reader.unwrap().listed().unwrap().draws.view
+    };
+    settle(&mut rt, 3);
+    assert_eq!(view(&rt), View::Simple);
+    rt.update(|s, _| {
+        let mut tuned = Level::Conversation.view();
+        tuned.kind_mut(Kind::Shell).show = true;
+        s.chat_levels.set(Level::Conversation, tuned);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(view(&rt), View::Full);
 }
 
 #[test]

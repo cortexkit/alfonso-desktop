@@ -216,22 +216,9 @@ impl Owners {
 }
 
 /// Reads the fleet, then follows its changes through entorhinal's identity
-/// watch, sending the full agent list to the window each time it changes.
-/// While the watch is closed, waiting to open again, each request on
-/// `reread` reads the fleet again with its token.
-pub async fn follow_identity(
-    consumer: Arc<SubcConsumer>,
-    reread: mpsc::UnboundedReceiver<()>,
-    tx: mpsc::UnboundedSender<Vec<FleetAgentIdentity>>,
-) {
-    follow(consumer, reread, |update| match update {
-        IdentityUpdate::Listed(agents) => tx.send(agents).is_ok(),
-        _ => !tx.is_closed(),
-    })
-    .await;
-}
-
-/// Follows fleet identities and reports when an identity read fails.
+/// watch, sending the full agent list to the window each time it changes, and
+/// why when a read fails. While the watch is closed, waiting to open again,
+/// each request on `reread` reads the fleet again with its token.
 pub async fn follow_identity_with_status(
     consumer: Arc<SubcConsumer>,
     reread: mpsc::UnboundedReceiver<()>,

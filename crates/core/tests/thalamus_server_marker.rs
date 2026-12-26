@@ -12,7 +12,7 @@
 //! page, and the app keeps only the model's thinking and its reply.
 
 use alfonso_core::wire::model_names::{Names, fallback_note};
-use alfonso_core::wire::transcript::{Message, Part, page};
+use alfonso_core::wire::transcript::{Message, Part, page_messages};
 use serde_json::Value;
 
 /// One host's recorded pair from Thalamus, Chat Views' page of the same
@@ -103,14 +103,9 @@ fn the_page_the_app_reads_names_both_models_as_thalamus_recorded_them() {
     for profile in &PROFILES {
         let name = profile.name;
         let read = json(profile.read);
-        let served = page(profile.served).unwrap();
-        assert!(
-            served.unreadable.is_empty(),
-            "{name}: {:?}",
-            served.unreadable
-        );
-        let [message] = &served.messages[..] else {
-            panic!("{name}: one message, read {:?}", served.messages);
+        let served = page_messages(profile.served);
+        let [message] = &served[..] else {
+            panic!("{name}: one message, read {served:?}");
         };
         assert_eq!(message.message_id, read["mid"].as_str().unwrap(), "{name}");
         assert_eq!(message.ordinal, read["ordinal"].as_u64(), "{name}");
@@ -154,8 +149,8 @@ fn the_page_keeps_the_thinking_and_the_reply_and_leaves_out_the_host_blocks() {
             .iter()
             .filter(|part| part["host"] != true)
             .collect();
-        let served = page(profile.served).unwrap();
-        let message = &served.messages[0];
+        let served = page_messages(profile.served);
+        let message = &served[0];
         assert_eq!(
             message.parts,
             [

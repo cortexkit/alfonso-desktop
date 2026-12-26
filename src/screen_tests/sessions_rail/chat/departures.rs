@@ -3,8 +3,7 @@
 //! out by then ever does, though the window comes back to the very same
 //! showing of it; what had gone out settles by its own answer.
 
-use alfonso_core::wire::transcript::cache;
-
+use super::super::delete::{copy_of, saved_copy};
 use super::super::rect_of;
 use super::files::put_recorded_picture;
 use super::sends::next_id;
@@ -88,7 +87,10 @@ fn no_step_of_a_message_goes_once_its_window_showed_something_else() {
         rig.settle();
         assert_eq!(methods(&writes(&a)), ["upload.begin"], "form {form}");
         assert_eq!(box_words(&rig, &chat).as_deref(), Some(WORDS));
-        assert_eq!(rig.host().chats.draft(1, &chat).unwrap().files.len(), 1);
+        assert_eq!(
+            rig.host().chats.draft(1, &chat).unwrap().files.staged.len(),
+            1
+        );
 
         queue_chat(&a, Runner::ModelRunner, Archive::ChatV2);
         rig.rt.update(|s, _| chats::check_again(s, FIRST));
@@ -139,7 +141,7 @@ fn a_message_goes_on_when_escape_ends_moving_between_the_panes() {
 #[test]
 fn a_hold_on_stop_ends_with_the_showing_it_began_in() {
     let (mut rig, a, chat) = beside();
-    running(&mut rig, &chat, "run-quick");
+    running(&mut rig, &a, &chat, "run-quick");
     rig.until("Stop offered", |rig| element(&rig.rt, STOP).is_some());
     a.take_captured();
     a.script
@@ -213,9 +215,7 @@ fn a_session_that_is_gone_takes_its_copy_and_leaves_the_words() {
         let case = format!("named by the watch {named}, behind Back {behind}");
         let (mut rig, a, chat) = beside();
         type_words(&mut rig.rt, &chat, "the first window's");
-        rig.rt.update(|s, _| chats::save(s));
-        let folder = cache::quick_dir(rig.interaction_cache().unwrap());
-        let copy = folder.join(cache::quick_file_name(&chat));
+        assert!(saved_copy(&mut rig, &chat).exists());
         let mut pressed = None;
         if behind {
             open(&mut rig, &a, "qs_b");
@@ -251,7 +251,10 @@ fn a_session_that_is_gone_takes_its_copy_and_leaves_the_words() {
             version += 1;
             rig.settle();
         }
-        assert!(!copy.exists(), "{case}: the saved copy stayed");
+        assert!(
+            !copy_of(&rig, &chat).exists(),
+            "{case}: the saved copy stayed"
+        );
         assert!(rig.host().chats.pending(&chat).next().is_none(), "{case}");
         if let Some((out, unsent)) = &pressed {
             rig.rt.update(|s, _| {
@@ -293,8 +296,10 @@ fn a_session_that_is_gone_takes_its_copy_and_leaves_the_words() {
         return_in_box(&mut rig.rt, &chat);
         rig.settle();
         assert_eq!(chat_requests(&a), Vec::<String>::new(), "{case}");
-        rig.rt.update(|s, _| chats::save(s));
-        assert!(!copy.exists(), "{case}: saved again");
+        // A chat is saved when it is left.
+        back(&mut rig.rt);
+        rig.settle();
+        assert!(!copy_of(&rig, &chat).exists(), "{case}: saved again");
     }
 }
 

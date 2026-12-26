@@ -54,6 +54,8 @@ pub(crate) const SHOW_WORDS: &str = "Show folder";
 pub(crate) const DELETE: &str = "Delete session";
 pub(crate) const DELETING: &str = "Deleting\u{2026}";
 pub(crate) const TRY_AGAIN: &str = "Try again";
+/// Said once the session's computer finishes the delete by itself.
+pub(crate) const CONTINUES: &str = "The program that runs this chat doesn\u{2019}t answer. The session is deleted as soon as it does. You don\u{2019}t need to delete it again.";
 const CANCEL_WORDS: &str = "Cancel";
 const CLOSE_WORDS: &str = "Close";
 
@@ -124,9 +126,10 @@ pub struct Opened {
 
 impl Opened {
     /// What Escape, and the button that leaves things as they are, do: end
-    /// the question, or, once the computer refused, close what it said.
+    /// the question, or, once the computer refused or goes on by itself, close
+    /// what the sheet says of that.
     pub(crate) fn leaves(&self) -> &'static str {
-        if self.stage == Stage::Refused {
+        if matches!(self.stage, Stage::Refused | Stage::Continues) {
             CLOSE_WORDS
         } else {
             CANCEL_WORDS
@@ -155,7 +158,8 @@ pub(crate) fn open(s: &mut App, asked: &Asked, tx: &mut Tx) {
     let Some(head) = chats::head(s, shown) else {
         return;
     };
-    let owner = deletes::owner_name(s, &shown.row.owner, &head.computer);
+    let computer = head.computer(s);
+    let owner = deletes::owner_name(s, &shown.row.owner, &computer);
     let here = s.data.project_computers.this_computer() == Some(shown.row.owner.as_str());
     let (stage, review) = deletes::standing(s, shown);
     s.open_dialog(
@@ -164,7 +168,7 @@ pub(crate) fn open(s: &mut App, asked: &Asked, tx: &mut Tx) {
             asked: asked.clone(),
             about: format!(
                 "{} \u{b7} {} \u{b7} {}",
-                head.computer,
+                computer,
                 head.place_name(),
                 head.persona
             ),
@@ -205,6 +209,7 @@ fn outcome(opened: &Opened, away: bool) -> Option<String> {
         Stage::Ambiguous => Some(format!(
             "{owner} didn\u{2019}t answer. The session may already be deleted."
         )),
+        Stage::Continues => Some(CONTINUES.to_owned()),
         Stage::Refused => Some(format!("{owner} didn\u{2019}t delete this session.")),
     }
 }
@@ -271,7 +276,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Surface {
             CLOSE_WORDS,
             &icons::X,
             false,
-            dialog::close,
+            dialog::close_pressed,
         ));
     let body = col()
         .w_full()
@@ -350,7 +355,8 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Surface {
 }
 
 /// Cancel, which only closes the sheet, and the red button, which deletes.
-/// Once the computer refused there is nothing left to press but Close. Show
+/// Once the computer refused, or goes on by itself, there is nothing left to
+/// press but Close. Show
 /// folder stands apart from both, at the other end.
 fn foot(s: &InWindow, opened: &Opened) -> El {
     let p = &s.palette;
@@ -363,7 +369,7 @@ fn foot(s: &InWindow, opened: &Opened) -> El {
     };
     let close = button(opened.leaves(), Weight::Plain, true, CANCEL_WIDTH)
         .key(CANCEL)
-        .on_press(dialog::close);
+        .on_press(dialog::close_pressed);
     let foot = row()
         .key(dialog::FOOT)
         .w_full()
@@ -374,13 +380,13 @@ fn foot(s: &InWindow, opened: &Opened) -> El {
         .justify_end()
         .border_sides([1., 0., 0., 0.], p.rule)
         .border_layout();
-    if opened.stage == Stage::Refused {
+    if matches!(opened.stage, Stage::Refused | Stage::Continues) {
         return foot.child(close);
     }
     let words = match opened.stage {
         Stage::Deleting => DELETING,
         Stage::NotSent | Stage::Ambiguous => TRY_AGAIN,
-        Stage::Asking | Stage::Refused => DELETE,
+        Stage::Asking | Stage::Refused | Stage::Continues => DELETE,
     };
     let confirm = button(
         words,

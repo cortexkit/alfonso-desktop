@@ -124,6 +124,10 @@ impl Artwork {
         self.ready.extend(ready);
     }
 
+    pub(in crate::dialog) fn has(&self, avatar: &Avatar, size: PickerSize) -> bool {
+        self.image(avatar, size).is_some()
+    }
+
     fn image(&self, avatar: &Avatar, size: PickerSize) -> Option<&Image> {
         self.ready
             .iter()

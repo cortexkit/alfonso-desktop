@@ -30,6 +30,7 @@ use std::ops::Range;
 
 use super::condition::{END_IF, Inserted, Instructions, Refused};
 use super::options::Options;
+use crate::phrases::capitalized;
 use crate::wire::persona_authoring::preview::{
     ContextKeys, Preview, Target, Vocabulary, VocabularyEntry,
 };
@@ -120,12 +121,7 @@ pub fn type_words(offer: &Offer) -> String {
 
 /// A served key as words: `web_search` reads "Web search".
 pub fn key_words(key: &str) -> String {
-    let spaced = key.replace(['_', '-'], " ");
-    let mut chars = spaced.chars();
-    match chars.next() {
-        Some(c) => c.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+    capitalized(&key.replace(['_', '-'], " "))
 }
 
 // --- What a preview served --------------------------------------------------------

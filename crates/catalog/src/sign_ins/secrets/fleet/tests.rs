@@ -57,7 +57,7 @@ fn a_forwarded_list_has_no_fleet_members_and_keeps_todays_words() {
     assert!(!state.catching_up());
     let entry = state.entry("deploy-key").unwrap();
     assert_eq!(
-        state.summary(entry, NOW).as_deref(),
+        state.summary(entry, NOW, false).as_deref(),
         Some("A Fonso may use it")
     );
     assert_eq!(state.own_grants(entry), None);
@@ -119,7 +119,7 @@ fn this_computers_fleet_grants_read_with_their_holders_and_times() {
     );
     let state = state(list.clone());
     assert_eq!(
-        state.summary(sudo, NOW).as_deref(),
+        state.summary(sudo, NOW, false).as_deref(),
         Some("A Fonso may use it")
     );
     let grants = state.own_grants(&list.secrets[0]).unwrap();
@@ -148,7 +148,7 @@ fn this_computers_fleet_grants_read_with_their_holders_and_times() {
     );
     assert!(grants.iter().all(|grant| own_state(grant.state).is_none()));
     assert_eq!(
-        state.summary(&list.secrets[0], NOW).as_deref(),
+        state.summary(&list.secrets[0], NOW, false).as_deref(),
         Some("5 may use it")
     );
     assert!(grants[..5].iter().all(|grant| revocable(grant, NOW)));
@@ -169,8 +169,13 @@ fn held_and_removed_grants_say_so_and_count_as_not_serving() {
     assert_eq!(own_state(grants[1].state), Some("Removing…"));
     assert!(revocable(&grants[0], NOW) && !revocable(&grants[1], NOW));
     assert_eq!(
-        state.summary(entry, NOW).as_deref(),
+        state.summary(entry, NOW, false).as_deref(),
         Some(crate::sign_ins::secrets::NO_ACCESS)
+    );
+    assert_eq!(
+        state.summary(entry, NOW, true).as_deref(),
+        Some(crate::sign_ins::secrets::NO_ACCESS_HERE),
+        "a paired computer may know of one that this one doesn't"
     );
 }
 
@@ -257,7 +262,7 @@ fn while_catching_up_no_permission_is_listed_or_summed_up() {
     assert!(state.catching_up());
     let entry = state.entry("deploy-key").unwrap();
     assert_eq!(state.own_grants(entry), None);
-    assert_eq!(state.summary(entry, NOW), None);
+    assert_eq!(state.summary(entry, NOW, false), None);
     // Copies a vault listed anyway stay hidden until it has caught up.
     let mut reply = case("copy_live");
     reply["result"]["catch_up"]["complete"] = Value::Bool(false);

@@ -10,7 +10,7 @@
 
 use alfonso_core::panes::persona_config::Check;
 
-use super::unavailable::{granted, pick_of, reads_of, refresh, relist, row, shows};
+use super::unavailable::{granted, pick_of, picked, reads_of, refresh, relist, row, shows};
 use super::*;
 use crate::dialog::details::tests::press;
 
@@ -37,12 +37,10 @@ fn lists_read(calls: &Calls) -> usize {
     sent(calls, Op::AbilityAccessList).len()
 }
 
-/// Closes the page with Cancel, back to the Alfonso's details.
+/// Closes the details.
 fn close_page(rt: &mut Runtime<App>) {
-    press(rt, CANCEL);
-    wait_for(rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    rt.update(|s, tx| s.close_dialog(tx.window_key()));
+    settle(rt, 3);
 }
 
 /// The page under the dialog that covers it, in the first window.
@@ -52,10 +50,7 @@ fn covered(rt: &Runtime<App>) -> &Opened {
         .first()
         .covered_dialogs
         .iter()
-        .find_map(|(dialog, _)| match dialog {
-            Dialog::PersonaConfig(page) => Some(&**page),
-            _ => None,
-        })
+        .find_map(|(dialog, _)| page_in(dialog))
         .expect("the page is covered")
 }
 
@@ -74,12 +69,13 @@ fn a_direct_replacement_drops_its_staged_edits_on_a_covered_page_and_reads_the_g
     relist(&listing, &[REMINDERS], granted);
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     // Contacts first: once Calendar's list opens it pushes Contacts' row
     // further down the panel, possibly out of sight, where a click would
     // miss it.
     press(&mut rt, &ability_key(CONTACTS, "check"));
+    open_row(&mut rt, CONTACTS);
     wait_for(&mut rt, "Contacts' list", |rt| {
         shows(rt, &ability_key(CONTACTS, "lists"))
     });
@@ -134,12 +130,12 @@ fn a_direct_replacement_drops_its_staged_edits_on_a_covered_page_and_reads_the_g
 
     rt.update(|s, tx| s.close_dialog(tx.window_key()));
     wait_for(&mut rt, "what the new Calendar reads", |rt| {
-        page_open(rt) && text(rt, "Reads: Work \u{b7} 1")
+        page_open(rt) && text(rt, "Work \u{b7} 1")
     });
     settle(&mut rt, 10);
     assert_eq!(reads_of(&calls, all), [2, 1, 1], "after");
     assert_eq!(note(&rt).as_deref(), Some("1 change"));
-    assert!(!shows(&rt, &ability_key(CALENDAR, "lists")));
+    assert!(!picked(&rt, CALENDAR, WORK_2), "the staged pick is gone");
     assert_eq!(row(&rt, CALENDAR).check, Check::On);
     assert!(!row(&rt, CALENDAR).changed);
     assert_eq!(row(&rt, REMINDERS).check, Check::Off);
@@ -180,7 +176,7 @@ fn a_mismatch_the_refresh_doesnt_settle_says_it_changed_until_the_page_opens_aga
     let calendar = row(&rt, CALENDAR);
     assert_eq!((calendar.check, calendar.checkable), (Check::On, true));
     assert_eq!((&calendar.reads, &calendar.lists), (&None, &None));
-    assert!(!text(&rt, "Reads: Work \u{b7} 1"));
+    assert!(!text(&rt, "Work \u{b7} 1"));
     space(&mut rt, ability_key(CALENDAR, "check"));
     wait_for(&mut rt, "one change", |rt| {
         note(rt).as_deref() == Some("1 change")
@@ -215,7 +211,7 @@ fn a_mismatch_the_refresh_doesnt_settle_says_it_changed_until_the_page_opens_aga
     close_page(&mut rt);
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     settle(&mut rt, 10);
     assert!(!text(&rt, CHANGED));

@@ -165,6 +165,7 @@ pub(super) fn peer(
             Tone::Plain,
             true,
         )
+        .label(format!("Change folder, {}", peer.label))
     });
     let change = match super::paired_approval::workspace(s, machine, workspace) {
         Some(approve) => Some(
@@ -606,6 +607,7 @@ pub(super) fn send(s: &mut App, pane: u64, drawn: u64, tx: &mut Tx) {
             Feedback {
                 words: said::folder_changed(&label),
                 retry: None,
+                cannot_ask_first: None,
             },
         );
         return;
@@ -674,6 +676,7 @@ pub(super) fn written(s: &mut App, out: &Out, pending: &Pending, result: &Result
         Feedback {
             words: said,
             retry: None,
+            cannot_ask_first: None,
         },
     );
 }

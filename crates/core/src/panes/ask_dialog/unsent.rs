@@ -27,6 +27,9 @@ pub const MAY_HAVE_BEEN_SENT: &str = "No answer came back, so it may have been s
 /// What the small line under the question box says while a question above it
 /// waits, in place of what the box is for.
 pub const NOT_SENT_ABOVE: &str = "Your question above hasn\u{2019}t been sent yet.";
+/// What that small line says instead when the question went out and no answer
+/// came back, so that it may have arrived.
+pub const UNCLEAR_ABOVE: &str = "It isn\u{2019}t clear whether your question above was sent.";
 
 /// Why a question can't leave: the app has no connection to this computer's
 /// services at all.
@@ -115,10 +118,17 @@ impl Unsent {
         self.trying == Some(By::Press)
     }
 
-    /// Whether a try came back without it being taken, so that it waits
-    /// above the box, also while another try is on its way.
-    pub fn waits_above(&self) -> bool {
-        self.why.is_some()
+    /// What the small line under the box says of it. None until a try came
+    /// back without it being taken; from then on it waits above the box,
+    /// also while another try is on its way.
+    pub fn above(&self) -> Option<&'static str> {
+        self.why.as_ref().map(|_| {
+            if self.certainly_not_taken() {
+                NOT_SENT_ABOVE
+            } else {
+                UNCLEAR_ABOVE
+            }
+        })
     }
 
     /// Whether every try so far certainly took nothing.

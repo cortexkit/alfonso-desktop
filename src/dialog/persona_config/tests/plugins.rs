@@ -70,27 +70,17 @@ fn wait_for(rt: &mut Runtime<App>, what: &str, done: impl Fn(&Runtime<App>) -> b
 }
 
 fn page_open(rt: &Runtime<App>) -> bool {
-    matches!(
-        &*rt.state.windows.first().dialog,
-        Some(Dialog::PersonaConfig(_))
-    )
+    super::page_open(rt)
 }
 
-/// Opens the page from the Made of row, once the row has counted the read,
-/// shows its Plugins tab and waits for the plugins' rows.
+/// Shows the details' page with the plugins and waits for their rows.
 fn open_page(rt: &mut Runtime<App>) {
-    wait_for(rt, "the Made of row's count", |rt| {
-        text(rt, super::FRESH_MADE_OF)
-    });
-    crate::dialog::details::tests::press(rt, crate::dialog::details::MADE_OF);
-    wait_for(rt, "the page's tabs", |rt| {
-        page_open(rt)
-            && element(rt, |e| {
-                e.key.as_deref() == Some(tab_key(Tab::Plugins).as_str())
-            })
-            .is_some()
-    });
-    crate::dialog::details::tests::press(rt, &tab_key(Tab::Plugins));
+    crate::dialog::details::tests::turn_to(
+        rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
+    wait_for(rt, "the page's tabs", page_open);
+    crate::dialog::details::tests::press(rt, &tab_key(Tab::Abilities));
     wait_for(rt, "the page's plugins", |rt| {
         element(rt, |e| e.key.as_deref() == Some("persona-config-plugins")).is_some()
     });
@@ -139,7 +129,7 @@ fn opening_the_page_lists_the_installed_plugins() {
         e.key.as_deref() == Some(plugin_key(NOTION, "check").as_str())
     })
     .expect("Notion's switch");
-    assert_eq!(check.role, "checkbox");
+    assert_eq!(check.role, "switch");
     assert_eq!(check.label.as_deref(), Some("plugin-notion"));
     assert!(check.focusable, "Tab reaches a switch");
 }
@@ -164,9 +154,7 @@ fn save_grants_a_plugin_switched_on_once() {
     assert_eq!(switches_sent(&calls), 0, "switching sends nothing");
     let _ = crate::gate::take_authorized();
     crate::dialog::details::tests::press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(&mut rt, "the details again", super::page_done);
     assert_eq!(
         sent(&calls, Op::PluginAccessGrant),
         [json!({"agent_id": id, "package": DRIVE})]
@@ -195,7 +183,10 @@ fn a_declined_check_leaves_the_plugin_off_and_says_so() {
     switch(&mut rt, DRIVE);
     crate::dialog::details::tests::press(&mut rt, SAVE);
     wait_for(&mut rt, "the row's refusal", |rt| {
-        text(rt, "Not confirmed, so plugin-drive stays off.")
+        text(
+            rt,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so plugin-drive stays off.",
+        )
     });
     settle(&mut rt, 30);
     assert!(page_open(&rt), "a refusal leaves the page open");
@@ -225,7 +216,7 @@ fn a_declined_plugin_leaves_the_rest_of_the_save_standing() {
         &mut rt,
         &control_key(&Item::capability("shell.exec/v1"), "check"),
     );
-    super::show_tab(&mut rt, Tab::Plugins);
+    super::show_tab(&mut rt, Tab::Abilities);
     switch(&mut rt, DRIVE);
     wait_for(&mut rt, "two changes", |rt| {
         note(rt).as_deref() == Some("2 changes")
@@ -234,7 +225,10 @@ fn a_declined_plugin_leaves_the_rest_of_the_save_standing() {
     let reads = sent(&calls, Op::CoreAgentConfiguration).len();
     crate::dialog::details::tests::press(&mut rt, SAVE);
     wait_for(&mut rt, "the row's refusal", |rt| {
-        text(rt, "Not confirmed, so plugin-drive stays off.")
+        text(
+            rt,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so plugin-drive stays off.",
+        )
     });
     assert_eq!(sent(&calls, Op::CoreAgentConfigure).len(), 1);
     assert_eq!(switches_sent(&calls), 1);
@@ -267,7 +261,7 @@ fn save_revokes_a_plugin_switched_off() {
     });
     assert!(!text(&rt, &plugin_rules::confirm_note("plugin-notion")));
     crate::dialog::details::tests::press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| !page_open(rt));
+    wait_for(&mut rt, "the details again", super::page_done);
     assert_eq!(
         sent(&calls, Op::PluginAccessRevoke),
         [json!({"agent_id": id, "package": NOTION})]
@@ -292,8 +286,8 @@ fn a_look_only_window_sends_no_switch() {
     assert!(page_open(&rt));
 }
 
-/// With no plugin installed, the tab says so beside the button that opens
-/// the Catalog, with no heading or count.
+/// With no service installed the list says so, and Add an ability… beside the
+/// page's title opens the Catalog.
 #[test]
 fn with_none_installed_the_section_opens_the_catalog() {
     let (mut rt, _, _) = window(
@@ -303,13 +297,12 @@ fn with_none_installed_the_section_opens_the_catalog() {
     );
     open_page(&mut rt);
     wait_for(&mut rt, "the empty list's words", |rt| {
-        text(rt, plugin_rules::NONE_INSTALLED)
+        text(
+            rt,
+            &alfonso_core::panes::details_dialog::window::no_services(None),
+        )
     });
-    assert!(
-        !text(&rt, rules::ON_THIS_COMPUTER),
-        "no heading without plugins"
-    );
-    key_on(&mut rt, PLUGINS_CATALOG.into(), Key::Enter);
+    key_on(&mut rt, one_list::ADD.into(), Key::Enter);
     wait_for(&mut rt, "the Catalog", |rt| {
         rt.state.windows.first().dialog.is_none()
             && rt
@@ -320,19 +313,21 @@ fn with_none_installed_the_section_opens_the_catalog() {
     });
 }
 
-/// A plugin's arrow opens it in the Catalog, picked, from the keyboard too.
+/// A plugin's opened row leads to it in the Catalog, picked, from the keyboard
+/// too.
 #[test]
-fn a_plugins_arrow_opens_it_in_the_catalog() {
+fn a_plugins_row_opens_it_in_the_catalog() {
     let (mut rt, _, _) = window(
         "configure",
         scenes::plugins_reply("granted"),
         sample("switch", "grant"),
     );
     open_page(&mut rt);
+    key_on(&mut rt, plugin_key(NOTION, "more"), Key::Enter);
     let arrow = element(&rt, |e| {
         e.key.as_deref() == Some(plugin_key(NOTION, "open").as_str())
     })
-    .expect("Notion's arrow");
+    .expect("the way to Notion there");
     assert_eq!(arrow.role, "button");
     assert_eq!(
         arrow.label.as_deref(),
@@ -427,8 +422,16 @@ fn the_open_page_reads_the_catalog_for_its_rows_words() {
             }));
     });
     open_page(&mut rt);
+    wait_for(&mut rt, "what the catalog says it does", |rt| {
+        text(rt, "A plugin with a connector.")
+    });
+    key_on(
+        &mut rt,
+        plugin_key("@cortexkit/plugin-sample", "more"),
+        Key::Enter,
+    );
     wait_for(&mut rt, "the catalog's words for the plugin", |rt| {
-        text(rt, "A plugin with a connector. Reads 2 \u{b7} Changes 0")
+        text(rt, "Reads 2 \u{b7} Changes 0")
     });
     assert!(text(&rt, "plugin-sample"), "the title is its short name");
     assert!(
@@ -439,152 +442,4 @@ fn the_open_page_reads_the_catalog_for_its_rows_words() {
             .any(|path| path == "/v1/browse"),
         "the catalog's list was read"
     );
-}
-
-/// Open the Catalog is a compact plain command in the Ask dialog's flat
-/// style, whole and in sight beside its words at every reference window
-/// size. Under the pointer and while held only its fill changes; a click
-/// opens the Catalog, as Return does, and leaves the keyboard where it was.
-#[test]
-fn open_the_catalog_is_a_compact_plain_command_a_click_presses() {
-    use crate::screen_tests::buttons::{COMPACT, assert_flat, command, scene, words_of};
-    use crate::ui::action::{self, Size, Weight};
-
-    let width = |rt: &Runtime<App>| {
-        let palette = &rt.state.palette;
-        let words = plugin_rules::OPEN_CATALOG;
-        let max = crate::ui::scale::ACTION_MAX_WIDTH;
-        action::draw(palette, words, Weight::Plain, Size::Compact, None, max).1
-    };
-    for size in [(980., 640.), (1280., 800.), (1728., 1080.)] {
-        let mut rt = scene("persona-config-plugins-none", size);
-        assert_flat(&mut rt, PLUGINS_CATALOG, Weight::Plain, COMPACT);
-        let button = command(&mut rt, PLUGINS_CATALOG);
-        assert_eq!(button.rect[2], width(&rt), "{size:?}: width");
-        assert_eq!(button.label.as_deref(), Some(plugin_rules::OPEN_CATALOG));
-        assert_eq!(
-            words_of(&rt, PLUGINS_CATALOG).text.as_deref(),
-            Some(plugin_rules::OPEN_CATALOG)
-        );
-    }
-
-    let (mut rt, _, _) = window(
-        "configure",
-        scenes::plugins_reply("empty"),
-        sample("switch", "grant"),
-    );
-    open_page(&mut rt);
-    wait_for(&mut rt, "the empty list's words", |rt| {
-        text(rt, plugin_rules::NONE_INSTALLED)
-    });
-    let [x, y, w, h] = command(&mut rt, PLUGINS_CATALOG).rect;
-    let (cx, cy) = (x + w / 2., y + h / 2.);
-    rt.pointer_move(cx, cy);
-    rt.pointer_down(cx, cy);
-    settle(&mut rt, 2);
-    assert!(
-        !command(&mut rt, PLUGINS_CATALOG).focused,
-        "a click took the keyboard"
-    );
-    rt.pointer_up(cx, cy);
-    wait_for(&mut rt, "the Catalog", |rt| {
-        rt.state.windows.first().dialog.is_none()
-            && rt
-                .state
-                .shown_panes(crate::state::FIRST)
-                .iter()
-                .any(|(_, component)| matches!(component, crate::views::Component::Catalog))
-    });
-}
-
-/// The page with the scene `name` in a window `size` points big.
-fn scene_window(name: &str, size: (f32, f32)) -> Runtime<App> {
-    let mut rt = crate::screen_tests::window_of(size);
-    let show = crate::scene_table::picture_scenes()
-        .iter()
-        .find(|(scene, _)| *scene == name)
-        .unwrap_or_else(|| panic!("no scene {name}"))
-        .1;
-    rt.update(|s, _| show(s));
-    settle(&mut rt, 8);
-    rt
-}
-
-/// Where Drive's row, its switch and its title, which reads `title`, are
-/// drawn, on this computer's list or a paired computer's.
-fn drive_row(rt: &Runtime<App>, title: &str) -> [[f32; 4]; 3] {
-    let part = |part: &str| {
-        let end = format!("{DRIVE}-{part}");
-        element(rt, |e| {
-            e.key
-                .as_deref()
-                .is_some_and(|key| key.starts_with("persona-config-plugin-") && key.ends_with(&end))
-        })
-        .unwrap_or_else(|| panic!("Drive's {part}"))
-        .rect
-    };
-    let title = element(rt, |e| e.text.as_deref() == Some(title))
-        .unwrap_or_else(|| panic!("the title {title}"))
-        .rect;
-    [part("row"), part("check"), title]
-}
-
-/// A paired computer's rows keep this computer's switch, padding and title
-/// at each reference window size. Only the catalog's line and the Catalog
-/// arrow are left out, so each row is one text line shorter. This
-/// computer's rows keep their arrow and line.
-#[test]
-fn paired_rows_keep_the_switch_padding_and_title_of_this_computers_rows() {
-    use crate::ui::scale::{S2, S12};
-    for size in [(980., 640.), (1280., 800.), (1728., 1080.)] {
-        let local = scene_window("persona-config-plugins", size);
-        let paired = scene_window("persona-config-plugins-paired", size);
-        let [row, check, title] = drive_row(&local, "Google Drive");
-        let [there, there_check, there_title] = drive_row(&paired, "plugin-drive");
-        eprintln!(
-            "{size:?}: this computer's row {row:?}, switch {check:?}, title {title:?}; \
-             the paired computer's row {there:?}, switch {there_check:?}, title {there_title:?}"
-        );
-        let offset = |of: [f32; 4], row: [f32; 4]| (of[0] - row[0], of[1] - row[1]);
-        assert_eq!(
-            (there[0], there[2]),
-            (row[0], row[2]),
-            "{size:?}: row width"
-        );
-        assert_eq!(
-            (offset(there_check, there), there_check[2], there_check[3]),
-            (offset(check, row), check[2], check[3]),
-            "{size:?}: switch"
-        );
-        assert_eq!(
-            (offset(there_title, there), there_title[3]),
-            (offset(title, row), title[3]),
-            "{size:?}: title"
-        );
-        // The switch, one point lower than the title, is the paired row's
-        // tallest part; this computer's row has its line under the title.
-        assert_eq!(
-            there[1] + there[3],
-            there_check[1] + there_check[3] + S12,
-            "{size:?}: one line"
-        );
-        assert!(
-            row[3] >= title[1] - row[1] + title[3] + S2 + 17. + S12,
-            "{size:?}: this computer's row keeps its line"
-        );
-        assert!(
-            element(&local, |e| e.key.as_deref()
-                == Some(plugin_key(DRIVE, "open").as_str()))
-            .is_some()
-        );
-        assert!(
-            element(&paired, |e| e
-                .key
-                .as_deref()
-                .is_some_and(|key| key.ends_with(&format!("{DRIVE}-open"))))
-            .is_none(),
-            "{size:?}: a Catalog arrow on a paired computer's row"
-        );
-        assert!(text(&paired, "Plugins on Studio") && text(&local, rules::ON_THIS_COMPUTER));
-    }
 }

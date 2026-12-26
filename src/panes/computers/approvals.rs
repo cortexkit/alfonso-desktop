@@ -16,6 +16,7 @@ use std::rc::Rc;
 use alfonso_core::approval_registration::Ticket;
 use alfonso_core::panes::approval_key::{self as words, Row, RowAction, Tone};
 use alfonso_core::panes::computers::LOCAL_ROW;
+use alfonso_core::spoken;
 use rune::{El, TextStyle, Tx, col, row, text};
 
 use super::{Control, control, control_if};
@@ -300,7 +301,7 @@ fn draw(
     let tone = match shown.tone {
         Tone::Off => p.ink_3,
         Tone::On => p.ok,
-        Tone::Warn => p.warn,
+        Tone::Warn => p.page_warning,
     };
     let typed = is_typed(&shown);
     let (Bound { revision, whole }, captured) = hold(s, pane, computer, &shown, room)?;
@@ -321,6 +322,12 @@ fn draw(
             &captured,
             |captured| Some(&captured.button),
         )),
+    };
+    // The switches above have the same words, so a button that turns this on or
+    // off says what it is for. A typed confirmation's own buttons don't repeat.
+    let button = match shown.action {
+        RowAction::Confirm => button,
+        _ => button.map(|button| button.label(spoken::about(&shown.button, label))),
     };
     let cancel = shown.cancel.then(|| {
         live(
@@ -345,6 +352,7 @@ fn draw(
             &captured,
             |captured| captured.turn_off.as_ref(),
         )
+        .label(spoken::about(words::TURN_OFF, label))
     });
     let controls = (button.is_some() || cancel.is_some() || turn_off.is_some()).then(|| {
         row()
@@ -404,7 +412,7 @@ fn draw(
             .children(
                 shown
                     .note
-                    .map(|note| styled(note, META, p.warn).wrap_anywhere()),
+                    .map(|note| styled(note, META, p.page_warning).wrap_anywhere()),
             ),
     )
 }

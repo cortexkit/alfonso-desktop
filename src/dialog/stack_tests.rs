@@ -153,7 +153,7 @@ fn a_step_over_the_run_chart_leaves_the_chart_drawn_inert_where_it_stood() {
     near(step[1], WINDOW.1 / 10. + INSET, "the step's top edge");
     assert!(step[1] + step[3] < chart[1] + chart[3]);
     inert(&rt, 0);
-    let picked = rt.state.data.run_chart.as_ref().unwrap().runs.step.clone();
+    let picked = rt.state.data.run_charts.first().unwrap().runs.step.clone();
 
     // Escape closes the step and gives the keyboard back to the chart's
     // step it opened from.
@@ -178,7 +178,7 @@ fn a_step_over_the_run_chart_leaves_the_chart_drawn_inert_where_it_stood() {
     );
     chart_back(&mut rt, row.as_deref(), "a press on the chart");
     assert_eq!(
-        rt.state.data.run_chart.as_ref().unwrap().runs.step,
+        rt.state.data.run_charts.first().unwrap().runs.step,
         picked,
         "the press picked a step in the chart"
     );

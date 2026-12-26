@@ -2,6 +2,10 @@
 
 What isn't obvious about single pages and windows.
 
+## A Fonso's details
+
+A Fonso's details are one window with a list of pages at the left (`src/dialog/details/window/`). Everything in the app that opens a Fonso's details opens this window at About, or at the page for retiring where the person pressed Retire. The rows of About, its folders and its own GitHub bot are saved at once, each by its own press. Abilities, Skills, Automations and Tools share one draft and one Save, which `src/dialog/persona_config.rs` holds inside the window; the bar at the foot shows it on every page while something isn't saved, and closing the window, or leaving it for another place, asks first. A larger change, such as another persona, a move or a retirement, is a page inside a page, with a way back; a change that has started goes on after the person leaves that page. For a Fonso on another computer the same window reads and writes through that computer, and where a change can only be made at that computer, a line saying so stands in the button's place. Before a hire there is no Fonso to show: the tools, flows and skills its persona would give it are a page of their own over the hire form.
+
 ## The start page
 
 A person without an active Fonso sees one page in place of the title bar's pages: connect an AI plan, then make a Fonso (`src/panes/start.rs`, its rules in `crates/core/src/panes/start.rs`). It must never greet somebody who has Fonsos, so `page` in core asks for proof: the list of Fonsos was read whole and its last read didn't fail, this computer is connected, and every paired computer answers. While the account is still opening, or can't be opened, the page stays away too, since other computers may exist. A Fonso counts as archived only when Entorhinal says so now. The views, which say themselves what they wait for, stand in every other case. A Fonso just hired takes the page away before the list names it (`Held::hired` in `src/source/start.rs`).

@@ -3,15 +3,16 @@ use std::rc::Rc;
 use alfonso_core::{panes::details_dialog::folders as rules, wire::projects::Write};
 use rune::{El, FileDialogOptions, FileDialogResult, GrowthSpec, Tx, col, el, row};
 
+use super::window::cards::{card, glyph, listed, title, under};
 use super::{Call, Opened, Reading, draw, opened, opened_mut, send};
-use crate::state::WindowId;
-use crate::ui::scale::{S4, S6, S8, S10, S12, S16};
+use crate::state::{InWindow, WindowId};
+use crate::ui::scale::{BODY, DETAILS_ROW_GAP, DETAILS_ROW_PAD, S4, S6, S8, S10, S16};
 use crate::{dialog::Weight, icons, state::App, ui::icon};
 
 mod there;
 pub(super) use there::{
     begin_reads as begin_reads_there, changed as changed_there, listed as listed_there,
-    reads_due as reads_due_there, resolved, section as section_there, shown as shown_there,
+    reads_due as reads_due_there, resolved, shown as shown_there,
 };
 #[cfg(test)]
 pub(crate) use there::{press_remove, resolve_request};
@@ -161,6 +162,11 @@ fn change(s: &mut App, path: Option<&str>, tx: &mut Tx) {
     send(s, Call::FolderWrite(write), tx);
 }
 
+/// Whether `key` is the button that adds a folder.
+pub(super) fn adds(key: &str) -> bool {
+    key == PICK || key == super::browse::OPEN
+}
+
 pub(super) fn keys(s: &App, held: &Opened) -> Vec<String> {
     if there::shown(s, held) {
         return there::keys(s, held);
@@ -184,69 +190,191 @@ pub(super) fn keys(s: &App, held: &Opened) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn section(s: &crate::state::InWindow, opened: &Opened, tab: i32) -> El {
-    let p = &s.palette;
+/// What is known of the project's folders on this computer: why there are
+/// none to show, or the project's name with its folders.
+fn local<'a>(
+    s: &App,
+    opened: &'a Opened,
+) -> Result<(&'a str, &'a str, &'a [String]), &'static str> {
     let held = &opened.folders;
-    let base = || {
-        row()
-            .key("details-folders-row")
-            .w_full()
-            .min_w(0.)
-            .gap(S16)
-            .px(20.)
-            .py(S12)
-            .child(draw::caption(s, rules::LABEL))
-    };
-    let placeholder = |notice| base().child(draw::wrap(notice, 12., p.ink_3).grow(1.).shrink());
-    let Some(id) = project_id(s, opened) else {
-        return placeholder(if opened.original.project_id.is_none() {
-            rules::NO_PROJECT
-        } else {
-            rules::FAILED
-        });
-    };
-    let Some(project) = held.project(id) else {
-        return placeholder(match held.listing {
-            Reading::Queued | Reading::InFlight => rules::READING,
-            _ => rules::FAILED,
-        });
-    };
-    let Some(roots) = project.roots.as_deref() else {
-        return placeholder(rules::FAILED);
-    };
-    let mut list = col().min_w(0.).grow(1.).shrink().gap(S8);
-    if roots.is_empty() {
-        list = list.child(draw::wrap(rules::EMPTY, 12., p.ink_3));
+    let id = project_id(s, opened).ok_or(if opened.original.project_id.is_none() {
+        rules::NO_PROJECT
+    } else {
+        rules::FAILED
+    })?;
+    let project = held.project(id).ok_or(match held.listing {
+        Reading::Queued | Reading::InFlight => rules::READING,
+        _ => rules::FAILED,
+    })?;
+    let roots = project.roots.as_deref().ok_or(rules::FAILED)?;
+    Ok((id, project.name.as_str(), roots))
+}
+
+/// How many folders the project has where the Alfonso works; none while that
+/// isn't known.
+pub(super) fn count(s: &App, opened: &Opened) -> Option<usize> {
+    if there::shown(s, opened) {
+        there::count(s, opened)
+    } else {
+        local(s, opened).ok().map(|(_, _, roots)| roots.len())
     }
+}
+
+/// Add a folder…, beside the page's title.
+pub(super) fn head_action(s: &InWindow, opened: &Opened, tab: i32) -> Option<El> {
+    if super::elsewhere::folders(s, opened).is_some() {
+        return None;
+    }
+    if there::shown(s, opened) {
+        return there::add_control(s, opened, tab);
+    }
+    let (id, ..) = local(s, opened).ok()?;
+    opened
+        .folders
+        .picked()
+        .is_none()
+        .then(|| pick_control(s, opened.folders.can_pick(id), tab))
+}
+
+fn pick_control(s: &App, enabled: bool, tab: i32) -> El {
+    draw::button(s, PICK, rules::PICK, Weight::Plain, enabled, choose)
+        .control
+        .tab_index(tab)
+}
+
+/// The cards of the Folders page: every folder on a row of its own with its
+/// whole path, then a folder picked and waiting to be added, and what the
+/// last change came to.
+pub(super) fn cards(s: &InWindow, opened: &Opened, tab: i32) -> Vec<El> {
+    if let Some((words, control)) = super::elsewhere::folders(s, opened) {
+        return vec![said(
+            s,
+            &words,
+            super::elsewhere::in_place(s, "details-folders-there", control),
+        )];
+    }
+    if there::shown(s, opened) {
+        return there::cards(s, opened, tab);
+    }
+    let (id, name, roots) = match local(s, opened) {
+        Ok(known) => known,
+        Err(notice) => return vec![said(s, notice, None)],
+    };
+    let held = &opened.folders;
     let can_pick = held.can_pick(id);
     let starting = rules::StartingFolder::find(roots, working_root(s, opened, id));
-    list = if roots.len() > 8 {
-        list.child(folder_list(roots, starting, &project.name, can_pick, tab))
+    let list = if roots.is_empty() {
+        said(s, rules::EMPTY, None)
+    } else if roots.len() > 8 {
+        card(s)
+            .key("details-folders-row")
+            .child(folder_list(roots, starting, name, can_pick, tab))
     } else {
-        list.children(starting.rows(roots).map(|folder| {
-            let remove = local_remove(&folder, can_pick);
-            folder_row(s, folder, &project.name, remove, tab)
-        }))
-    };
-    list = if let Some(path) = held.picked() {
-        list.child(preview(s, path, &project.name, held.available(id), tab))
-    } else {
-        list.child(
-            draw::button(s, PICK, rules::PICK, Weight::Plain, can_pick, choose)
-                .control
-                .tab_index(tab),
+        listed(
+            s,
+            starting.rows(roots).map(|folder| {
+                let remove = local_remove(&folder, can_pick);
+                folder_card(s, folder, name, remove, tab)
+            }),
         )
+        .key("details-folders-row")
     };
-    if let Some(notice) = held.notice_with_prompt(s.data.operator_prompt()) {
-        let ink = if held.refused() { p.danger } else { p.ink_3 };
-        list = list.child(
-            crate::ui::refusal_text(&notice, !s.windows.get(s.id()).gate.looks_only(), |words| {
-                draw::wrap(words, 12., ink)
-            })
-            .key("details-folder-notice"),
-        );
-    }
-    base().child(list)
+    let picked = held
+        .picked()
+        .map(|path| card(s).child(preview(s, path, name, held.available(id), tab)));
+    let notice = held
+        .notice_with_prompt(s.data.operator_prompt())
+        .map(|notice| {
+            if held.cannot_ask() {
+                let first = held.cannot_ask_first().unwrap_or_default();
+                let line = crate::ui::setup_offer::cannot_ask(s, &first, &notice);
+                crate::ui::setup_offer::element(
+                    s,
+                    "details-folders-setup-operator-prompt",
+                    &line,
+                    |words| local_notice(s, held, words),
+                )
+            } else {
+                local_notice(s, held, &notice)
+            }
+        });
+    [list].into_iter().chain(picked).chain(notice).collect()
+}
+
+fn local_notice(s: &InWindow, held: &rules::Folders, notice: &str) -> El {
+    let p = &s.palette;
+    let ink = if held.refused() { p.danger } else { p.ink_3 };
+    crate::ui::refusal_text(notice, !s.windows.get(s.id()).gate.looks_only(), |words| {
+        draw::wrap(words, 12., ink)
+    })
+    .key("details-folder-notice")
+}
+
+/// The page's one card while there are no folders to list: why, in words.
+fn said(s: &App, words: &str, action: Option<El>) -> El {
+    card(s)
+        .key("details-folders-row")
+        .child(fact_of(s, words, action))
+}
+
+fn fact_of(s: &App, words: &str, action: Option<El>) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .px(S16)
+        .py(DETAILS_ROW_PAD)
+        .gap(DETAILS_ROW_GAP)
+        .center_y()
+        .child(glyph(s, &icons::FOLDER))
+        .child(draw::wrap(words, 12., s.palette.ink_2).grow(1.).shrink())
+        .children(action)
+}
+
+/// A folder's row on the page, with room for its whole path.
+fn folder_card(
+    s: &App,
+    folder: rules::Folder<'_>,
+    project: &str,
+    remove: Option<RemoveButton>,
+    tab: i32,
+) -> El {
+    let shown = alfonso_core::visible_text::folder(folder.path);
+    let spoken = alfonso_core::visible_text::spoken(&shown);
+    // The folder it starts in can't be removed: the words stand in the
+    // button's place.
+    let starts = folder.starts().then(|| {
+        rune::text(alfonso_core::panes::details_dialog::window::STARTS)
+            .font(BODY)
+            .color(s.palette.ink_3)
+            .nowrap()
+            .shrink_by(0.)
+    });
+    row()
+        .key(format!("details-folder-{}", folder.path))
+        .w_full()
+        .min_w(0.)
+        .px(S16)
+        .py(DETAILS_ROW_PAD)
+        .gap(DETAILS_ROW_GAP)
+        .center_y()
+        .child(glyph(s, &icons::FOLDER))
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .gap(1.)
+                .child(
+                    title(s, shown.to_string())
+                        .wrap()
+                        .wrap_anywhere()
+                        .max_lines(3)
+                        .label(spoken),
+                )
+                .child(under(s, folder.detail(project))),
+        )
+        .children(starts)
+        .children(remove.map(|remove| remove_control(s, folder.path, remove, tab)))
 }
 
 fn folder_list(
@@ -266,18 +394,36 @@ fn folder_list(
         .growth(GrowthSpec::default())
         .virtual_rows(
             roots.len(),
-            40.,
+            LONG_ROW,
             move |_: &App, i| keys[i].clone().into(),
             move |s: &App, i| {
                 let folder = starting.row(&roots, i);
                 let remove = local_remove(&folder, enabled);
                 col()
                     .w_full()
-                    .h(40.)
+                    .h(LONG_ROW)
                     .center_y()
-                    .child(folder_row(s, folder, &name, remove, tab))
+                    .child(long_folder(s, folder, &name, remove, tab))
             },
         )
+}
+
+/// The height of each row of a long list, which is the same for all.
+const LONG_ROW: f32 = 52.;
+
+/// One row of a long list. All are of one height, so a long path is cut here
+/// and said in full by its help.
+fn long_folder(
+    s: &App,
+    folder: rules::Folder<'_>,
+    project: &str,
+    remove: Option<RemoveButton>,
+    tab: i32,
+) -> El {
+    let whole = alfonso_core::visible_text::folder(folder.path).to_string();
+    folder_row(s, folder, project, remove, tab)
+        .px(S16)
+        .help(whole)
 }
 
 /// The Remove of a folder on this computer: on every folder but the one
@@ -313,16 +459,7 @@ fn folder_row(
         ));
     }
     let detail = folder.detail(project);
-    let remove = remove.map(|(enabled, press)| {
-        let path = folder.path;
-        draw::button(s, REMOVE, rules::REMOVE, Weight::Plain, enabled, press)
-            .control
-            .key(remove_key(path))
-            .label(rules::remove_label(&alfonso_core::visible_text::spoken(
-                &alfonso_core::visible_text::folder(path),
-            )))
-            .tab_index(tab)
-    });
+    let remove = remove.map(|remove| remove_control(s, folder.path, remove, tab));
     row()
         .key(format!("details-folder-{}", folder.path))
         .min_w(0.)
@@ -339,6 +476,16 @@ fn folder_row(
                 .child(draw::line(detail, 12., p.ink_3)),
         )
         .children(remove)
+}
+
+fn remove_control(s: &App, path: &str, (enabled, press): RemoveButton, tab: i32) -> El {
+    draw::button(s, REMOVE, rules::REMOVE, Weight::Plain, enabled, press)
+        .control
+        .key(remove_key(path))
+        .label(rules::remove_label(&alfonso_core::visible_text::spoken(
+            &alfonso_core::visible_text::folder(path),
+        )))
+        .tab_index(tab)
 }
 
 fn folder_line(path: &str, size: f32, ink: rune::Color) -> El {

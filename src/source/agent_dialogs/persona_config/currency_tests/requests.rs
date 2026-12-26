@@ -20,8 +20,8 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;
+use crate::dialog::details;
 use crate::dialog::persona_config::{self as page, KeptPress};
-use crate::dialog::{Dialog, details};
 use crate::gate::take_authorized;
 use crate::screen_tests::{click, rect_of};
 use crate::source::reach::fake::Daemon;
@@ -254,6 +254,14 @@ impl Page {
         holder
             .reply(READ, json!({"result": made_of}).to_string())
             .answer_when(CONFIGURE, json!({}), saved());
+        // No plugin has a permission to sign, so each goes as the press on Save
+        // let it through.
+        let only_here: Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/shared-permissions-writing-v1.1-pretag/switch-prepare-only-this-computer.json"
+        ))
+        .unwrap();
+        let prepare = Op::PluginAccessPrepare.name();
+        holder.reply(prepare, only_here["reply"].to_string());
         for (op, reply) in lists {
             holder.reply(op.name(), reply.to_string());
         }
@@ -298,9 +306,24 @@ impl Page {
         page
     }
 
+    /// Opens the details again, which reads what the Fonso is made of afresh,
+    /// and shows its tools.
+    fn reopen(&mut self) {
+        let agent = self.agent.clone();
+        self.update(|s, tx| details::open(s, &agent, tx));
+        self.open_made_of();
+    }
+
     fn open_made_of(&mut self) {
         let agent = self.agent.clone();
-        self.update(|s, tx| page::open(s, &agent, details::MADE_OF, tx));
+        self.update(|s, tx| {
+            crate::dialog::persona_config::scenes::on_tab(
+                s,
+                &agent,
+                alfonso_core::panes::persona_config::Tab::Tools,
+                tx,
+            )
+        });
     }
 
     /// Opens Made of on the same Fonso in a second window, for the test to
@@ -492,13 +515,12 @@ impl Page {
         inventory.as_ref().unwrap().revision.clone()
     }
 
+    /// Whether the details still have something of the last Save or of the
+    /// draft to settle, rather than say that everything is saved.
     fn page_open(&mut self) -> bool {
         self.with(|rt| {
             let window = rt.state.windows.id_of(rt.window_key());
-            matches!(
-                &*rt.state.windows.get(window).dialog,
-                Some(Dialog::PersonaConfig(_))
-            )
+            page::waits_for_test(&rt.state, window)
         })
     }
 
@@ -530,6 +552,18 @@ impl Page {
         let control = key.to_owned();
         self.update(|s, tx| page::pick_tab(s, tab, tx));
         self.frame();
+        // Only the rows near sight are built: scroll until its own is.
+        for _ in 0..20 {
+            if self.element(&control).is_some() {
+                break;
+            }
+            self.with(|rt| {
+                let [x, y, w, h] = rect_of(rt, &page::list_key(tab)).expect("the tab's list");
+                rt.wheel(x + w / 2., y + h / 2., -h / 2.);
+            });
+            self.frame();
+            self.frame();
+        }
         self.update(move |_, tx| tx.scroll_into_view_in(page::list_key(tab), control));
         self.frame();
         self.frame();
@@ -692,13 +726,15 @@ impl Page {
     }
 
     fn save_on(&mut self) -> bool {
-        !self.element(page::SAVE).expect("Save").disabled
+        // There is no Save while nothing waits for it.
+        self.element(page::SAVE).is_some_and(|save| !save.disabled)
     }
 
     fn click_save(&mut self) {
         self.with(|rt| {
-            let save = rect_of(rt, page::SAVE).expect("Save");
-            click(rt, save);
+            if let Some(save) = rect_of(rt, page::SAVE) {
+                click(rt, save);
+            }
         });
     }
 

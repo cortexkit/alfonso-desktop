@@ -29,6 +29,7 @@ use std::ops::Range;
 
 use super::options::{Options, valid_id};
 use crate::panes::persona_editor::Start;
+use crate::phrases::and_list;
 use crate::wire::persona_authoring::{Choice, OptionDef};
 
 // --- Words ----------------------------------------------------------------------
@@ -87,15 +88,12 @@ pub fn persona_title(start: &Start) -> Option<&str> {
 /// choice ("For Brief and Short, …", "For A, B and C, …"). `None` when no
 /// other choice is given.
 pub fn skipped_words(others: &[&str]) -> Option<String> {
-    let (last, rest) = others.split_last()?;
-    let named = if rest.is_empty() {
-        (*last).to_owned()
-    } else {
-        format!("{} and {last}", rest.join(", "))
-    };
-    Some(format!(
-        "For {named}, the instructions will skip this sentence."
-    ))
+    (!others.is_empty()).then(|| {
+        format!(
+            "For {}, the instructions will skip this sentence.",
+            and_list(others)
+        )
+    })
 }
 
 // --- The instructions -----------------------------------------------------------

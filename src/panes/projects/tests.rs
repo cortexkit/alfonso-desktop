@@ -25,6 +25,7 @@ mod folders;
 mod heads;
 mod keys;
 mod kind_review;
+mod list_again;
 mod new_menu;
 mod no_folder;
 mod pack;
@@ -267,7 +268,7 @@ fn projects_folder_refusal_refreshes_operator_prompt_for_the_next_press() {
     let ready = decode(include_str!(
         "../../../fixtures/server-describe-operator-prompt-v1/ready.json"
     ));
-    let first = "This computer can't confirm that it is you, so nothing was changed.";
+    let first = "This computer can’t ask you to verify it’s you, so nothing was changed.";
     let longer = format!(
         "{first} {}",
         setup.as_ref().unwrap().message.replace('`', "")
@@ -499,6 +500,35 @@ fn choose(rt: &mut Runtime<App>, button: &str, path: &str, workspace: bool) {
     });
 }
 
+/// The form opens with the keyboard in the name, so a name can be there
+/// before a folder is. A folder names the project only while the person hasn't,
+/// and another folder picked instead takes the first one's name with it.
+#[test]
+fn projects_a_typed_name_outlives_the_folder_and_a_suggested_one_follows_it() {
+    let calls = Calls::default();
+    let mut rt = window((1400., 1000.), &calls, |_, _| None);
+    press(&mut rt, "projects-workspace:wk-studio");
+    press(&mut rt, "projects-button-project-add");
+    let name = |rt: &Runtime<App>| {
+        let form = rt.state.panes.projects.form.as_ref().unwrap();
+        form.project_name.text.clone()
+    };
+    choose(&mut rt, "projects-button-choose", "/fixture/alpha", false);
+    assert_eq!(name(&rt), "alpha");
+    choose(&mut rt, "projects-button-choose", "/fixture/beta", false);
+    assert_eq!(name(&rt), "beta", "the name is still the first folder's");
+    type_name(&mut rt, forms::PROJECT_NAME, " site");
+    choose(&mut rt, "projects-button-choose", "/fixture/alpha", false);
+    assert_eq!(name(&rt), "beta site");
+
+    key(&mut rt, Key::Escape);
+    until(&mut rt, |rt| rt.state.panes.projects.form.is_none());
+    press(&mut rt, "projects-button-project-add");
+    type_name(&mut rt, forms::PROJECT_NAME, "Bakery site");
+    choose(&mut rt, "projects-button-choose", "/fixture/site-v2", false);
+    assert_eq!(name(&rt), "Bakery site", "the typed name was replaced");
+}
+
 fn added(p: &Value) -> Value {
     json!({"result":{"projectId":p["projectId"],"name":p["name"],"roots":p["roots"],"generation":20,"noop":false}})
 }
@@ -654,7 +684,11 @@ fn projects_workspace_cancelled_register_keeps_the_form_and_sends_no_later_step(
     workspace_form(&mut rt, true);
     press(&mut rt, "projects-button-add");
     until(&mut rt, |rt| {
-        top_of(rt, "Not confirmed, so nothing was changed.").is_some()
+        top_of(
+            rt,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        )
+        .is_some()
     });
     assert_eq!(calls.writes().len(), 1);
     let form = rt.state.panes.projects.form.as_ref().unwrap();
@@ -1152,4 +1186,28 @@ fn projects_kind_menu_names_each_kind_by_its_title_with_its_summary() {
     assert!(top_of(&rt, "Software engineering").is_some());
     assert!(top_of(&rt, "Research").is_some());
     assert!(top_of(&rt, rules::KINDS_NOT_YET).is_none());
+}
+
+/// Two projects of one name keep their places however the registry lists
+/// them, so nothing moves when it is read again.
+#[test]
+fn projects_of_one_name_keep_their_order() {
+    let mut s = App::new();
+    let mut ids = |order: [&str; 3]| {
+        let rows = order.map(|id| {
+            let name = if id == "pj-c" {
+                "Almanac"
+            } else {
+                "Field notes"
+            };
+            json!({"projectId": id, "name": name, "workspaceId": null})
+        });
+        let list = json!({"workspaces": [], "projects": rows});
+        s.data.projects.registry = Some(serde_json::from_value(list).unwrap());
+        let listed = projects(&s).unwrap().into_iter();
+        listed.map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let first = ids(["pj-a", "pj-b", "pj-c"]);
+    assert_eq!(first, ["pj-c", "pj-a", "pj-b"]);
+    assert_eq!(ids(["pj-b", "pj-c", "pj-a"]), first);
 }

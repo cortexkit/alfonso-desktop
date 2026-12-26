@@ -163,6 +163,33 @@ fn backup_setup_every_recorded_reply_of_turning_on_reads_as_it_means() {
                 )),
             ),
             (
+                "failed_cloud_proxy_refused",
+                None,
+                Some((
+                    State::Failed,
+                    Some(Reason::CloudProxyRefused),
+                    Some("example-setup"),
+                )),
+            ),
+            (
+                "failed_cloud_proxy_sign_in",
+                None,
+                Some((
+                    State::Failed,
+                    Some(Reason::CloudProxySignIn),
+                    Some("example-setup"),
+                )),
+            ),
+            (
+                "failed_cloud_proxy_unreachable",
+                None,
+                Some((
+                    State::Failed,
+                    Some(Reason::CloudProxyUnreachable),
+                    Some("example-setup"),
+                )),
+            ),
+            (
                 "failed_cloud_unavailable",
                 None,
                 Some((
@@ -476,6 +503,33 @@ fn backup_setup_every_recorded_reply_of_joining_reads_as_it_means() {
                 Some((
                     State::NeedsApproval,
                     Some(Reason::TimedOut),
+                    Some("approved-request"),
+                )),
+            ),
+            (
+                "overview_setting_up_cloud_proxy_refused",
+                None,
+                Some((
+                    State::SettingUp,
+                    Some(Reason::CloudProxyRefused),
+                    Some("approved-request"),
+                )),
+            ),
+            (
+                "overview_setting_up_cloud_proxy_sign_in",
+                None,
+                Some((
+                    State::SettingUp,
+                    Some(Reason::CloudProxySignIn),
+                    Some("approved-request"),
+                )),
+            ),
+            (
+                "overview_setting_up_cloud_proxy_unreachable",
+                None,
+                Some((
+                    State::SettingUp,
+                    Some(Reason::CloudProxyUnreachable),
                     Some("approved-request"),
                 )),
             ),
@@ -912,4 +966,313 @@ fn checking_is_read_only_where_it_is_said() {
     assert!(read(json!({"state": "off", "checking": true})));
     assert!(!read(json!({"state": "off", "checking": false})));
     assert!(!read(json!({"state": "off"})));
+}
+
+/// The other computer takes no request for a while: this one waits by
+/// itself, says until when, and can be called off.
+#[test]
+fn backup_setup_waits_when_it_asked_too_often() {
+    let samples: Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-join-v1/asked-too-often.json"
+    ))
+    .unwrap();
+    check(
+        &samples,
+        &[
+            (
+                "cancel_asked_too_often",
+                None,
+                Some((State::Removed, Some(Reason::Cancelled), Some("request"))),
+            ),
+            (
+                "overview_asked_too_often",
+                None,
+                Some((
+                    State::SettingUp,
+                    Some(Reason::AskedTooOften),
+                    Some("request"),
+                )),
+            ),
+        ],
+    );
+    let waits = read(&samples, "overview_asked_too_often").1.unwrap();
+    assert_eq!(waits.retry_at_ms, Some(1_790_003_600_000));
+}
+
+fn copied_samples() -> Value {
+    serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-join-v1/copied.json"
+    ))
+    .unwrap()
+}
+
+/// Every recorded reply of a computer that shares its backup entry with a
+/// copied one, from engram's `copied.json` (`engram-backup-join-v1.3`).
+#[test]
+fn backup_setup_every_recorded_reply_of_a_copied_computer_reads_as_it_means() {
+    let samples = copied_samples();
+    check(
+        &samples,
+        &[
+            (
+                "cancel_copied",
+                None,
+                Some((State::Copied, Some(Reason::Cancelled), Some("request"))),
+            ),
+            (
+                "join_copied",
+                None,
+                Some((State::SettingUp, None, Some("request"))),
+            ),
+            (
+                "join_copied_other_key",
+                Some("already_running"),
+                Some((State::WaitingForPerson, None, Some("request"))),
+            ),
+            (
+                "join_copied_twice",
+                None,
+                Some((State::WaitingForPerson, None, Some("request"))),
+            ),
+            ("overview_copied", None, Some((State::Copied, None, None))),
+            (
+                "overview_copied_cancelled",
+                None,
+                Some((State::Copied, Some(Reason::Cancelled), Some("request"))),
+            ),
+            (
+                "overview_copied_declined",
+                None,
+                Some((State::Copied, Some(Reason::Declined), Some("request"))),
+            ),
+            (
+                "overview_copied_internal",
+                None,
+                Some((State::Copied, Some(Reason::Internal), Some("request"))),
+            ),
+            (
+                "overview_copied_interrupted",
+                None,
+                Some((State::Copied, Some(Reason::Interrupted), Some("request"))),
+            ),
+            (
+                "overview_copied_nobody_can_confirm",
+                None,
+                Some((
+                    State::Copied,
+                    Some(Reason::NobodyCanConfirm),
+                    Some("request"),
+                )),
+            ),
+            (
+                "overview_copied_question",
+                None,
+                Some((State::WaitingForPerson, None, Some("request"))),
+            ),
+            (
+                "overview_copied_timed_out",
+                None,
+                Some((State::Copied, Some(Reason::TimedOut), Some("request"))),
+            ),
+        ],
+    );
+    let setup = |name| read(&samples, name).1.unwrap();
+    // The question is asked on this computer alone: no other computer, no
+    // phone, and no deadline to count down to.
+    for name in [
+        "overview_copied_question",
+        "join_copied_twice",
+        "join_copied_other_key",
+    ] {
+        let question = setup(name);
+        assert!(question.only_here, "{name}");
+        assert_eq!(question.waiting_for, None, "{name}");
+        assert_eq!(question.confirm_by_ms, None, "{name}");
+    }
+    for name in [
+        "overview_copied",
+        "overview_copied_declined",
+        "overview_copied_timed_out",
+        "overview_copied_cancelled",
+        "overview_copied_interrupted",
+        "overview_copied_nobody_can_confirm",
+        "overview_copied_internal",
+    ] {
+        assert!(!setup(name).only_here, "{name}");
+    }
+
+    let sentence = "Another computer is backing up as this one. This happens after moving to a new computer or restoring a copy of the disk.";
+    let bytes = serde_json::to_vec(&samples["overview_copied"]["reply"]).unwrap();
+    let overview: Overview = body(&bytes, "overview").unwrap();
+    assert_eq!(overview.state, super::State::Failing);
+    assert_eq!(
+        overview.code.as_deref(),
+        Some("publish_cloud_equivocation_detected")
+    );
+    assert_eq!(overview.sentence.as_deref(), Some(sentence));
+    assert_eq!(overview.setup.as_ref().unwrap().state, State::Copied);
+
+    // A watch event carries the overview bare, without the `result` envelope.
+    let bare = samples["overview_copied"]["reply"]["result"].clone();
+    let watched: Overview = body(&serde_json::to_vec(&bare).unwrap(), "overview").unwrap();
+    assert_eq!(watched, overview);
+}
+
+/// The person deleted the account that this computer backed up to. Until they
+/// say yes to a new setup, the overview says so beside what they can do.
+#[test]
+fn backup_setup_starts_again_where_the_account_was_deleted() {
+    let enable: Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-enable-v1/account-gone.json"
+    ))
+    .unwrap();
+    let enable = &enable["replies"];
+    check(
+        enable,
+        &[
+            (
+                "enable",
+                None,
+                Some((State::SettingUp, None, Some("example-setup"))),
+            ),
+            ("overview_checking", None, Some((State::Off, None, None))),
+            (
+                "overview_cloud_unavailable",
+                None,
+                Some((
+                    State::Failed,
+                    Some(Reason::CloudUnavailable),
+                    Some("example-setup"),
+                )),
+            ),
+            (
+                "overview_declined",
+                None,
+                Some((State::Off, Some(Reason::Declined), Some("example-setup"))),
+            ),
+            (
+                "overview_interrupted_after_yes",
+                None,
+                Some((State::Off, Some(Reason::Interrupted), Some("example-setup"))),
+            ),
+            (
+                "overview_needs_account",
+                None,
+                Some((State::NeedsAccount, None, None)),
+            ),
+            (
+                "overview_needs_approval",
+                None,
+                Some((State::NeedsApproval, None, None)),
+            ),
+            (
+                "overview_needs_credit",
+                None,
+                Some((State::NeedsCredit, None, None)),
+            ),
+            (
+                "overview_needs_recovery_key",
+                None,
+                Some((State::NeedsRecoveryKey, None, None)),
+            ),
+            ("overview_off", None, Some((State::Off, None, None))),
+            (
+                "overview_old_backup_cleanup",
+                None,
+                Some((State::Failed, Some(Reason::OldBackupCleanup), None)),
+            ),
+            (
+                "overview_setting_up",
+                None,
+                Some((State::SettingUp, None, Some("example-setup"))),
+            ),
+            (
+                "overview_setting_up_after_yes",
+                None,
+                Some((State::SettingUp, None, Some("example-setup"))),
+            ),
+            (
+                "overview_waiting_for_person",
+                None,
+                Some((State::WaitingForPerson, None, Some("example-setup"))),
+            ),
+        ],
+    );
+    let join: Value = serde_json::from_slice(include_bytes!(
+        "../../../../../fixtures/engram-backup-join-v1/account-gone.json"
+    ))
+    .unwrap();
+    check(
+        &join,
+        &[
+            (
+                "join",
+                None,
+                Some((State::SettingUp, None, Some("request"))),
+            ),
+            (
+                "overview_computers",
+                None,
+                Some((State::NeedsApproval, None, None)),
+            ),
+            (
+                "overview_declined",
+                None,
+                Some((
+                    State::NeedsApproval,
+                    Some(Reason::Declined),
+                    Some("request"),
+                )),
+            ),
+            (
+                "overview_vault_unavailable",
+                None,
+                Some((
+                    State::SettingUp,
+                    Some(Reason::VaultUnavailable),
+                    Some("request"),
+                )),
+            ),
+            (
+                "overview_waiting",
+                None,
+                Some((State::WaitingForPerson, None, Some("request"))),
+            ),
+        ],
+    );
+
+    let overview =
+        |samples: &Value, name| -> Overview { answer(replied(samples, name), name).unwrap() };
+    let gone = overview(enable, "overview_off");
+    assert_eq!(gone.state, super::State::Failing);
+    assert_eq!(gone.code.as_deref(), Some("account_gone"));
+    assert!(
+        gone.sentence
+            .unwrap()
+            .contains("Turn on backup to start again.")
+    );
+    let agreed = overview(enable, "overview_setting_up_after_yes");
+    assert_eq!((agreed.state, agreed.code), (super::State::Unknown, None));
+    assert_eq!(
+        overview(&join, "overview_waiting").state,
+        super::State::Unknown
+    );
+}
+
+/// Giving a computer of its own to a copied computer calls `backup_join`
+/// with only the request key, and authorises exactly that at the gate.
+#[test]
+fn backup_setup_own_backup_join_carries_no_computer() {
+    assert_eq!(
+        setup_start(Start::Own, "key"),
+        (Op::BackupJoin, json!({"requestKey": "key"}))
+    );
+    assert_eq!(
+        setup_start_operation(Start::Own, THIS_COMPUTER),
+        Operation {
+            kind: Op::BackupJoin.name(),
+            target: THIS_COMPUTER.into(),
+            choice: String::new(),
+        }
+    );
 }

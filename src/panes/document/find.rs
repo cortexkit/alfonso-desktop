@@ -9,7 +9,7 @@ use rune_kit::{
     markdown::{Case, Highlight, Rendered},
 };
 
-use super::{Body, Opened, active, active_mut, draw};
+use super::{Body, Opened, active, active_mut};
 use crate::state::{InWindow, Which};
 use crate::ui::scale::S2;
 use crate::{
@@ -162,7 +162,10 @@ impl Opened {
         };
         let mark = mark_key(at);
         if let Some(hit) = find.source.get(at) {
-            let block = hit.line / draw::SOURCE_BLOCK;
+            let Body::Source { rows, .. } = &self.body else {
+                return;
+            };
+            let block = rows.row_of(hit.line, hit.bytes.start);
             // A row/mark path tells Rune to mount the virtual block first, then reveal
             // the mark itself (which may sit on a wrapped line inside the block).
             tx.scroll_into_view_in(
@@ -237,26 +240,37 @@ pub(super) struct SourceMarks {
 }
 
 impl SourceMarks {
-    pub(super) fn line<'a>(
+    /// The marks in `part` of `line`, counted from where that part starts.
+    /// A mark over the end of one part goes on in the next, and is known by
+    /// its key in the first.
+    pub(super) fn within<'a>(
         &'a self,
         s: &'a App,
         line: usize,
+        part: Range<usize>,
     ) -> impl Iterator<Item = TextHighlight> + 'a {
         let hits = &self.hits[self.marked.clone()];
-        let start = hits.partition_point(|hit| hit.line < line);
+        let start = hits.partition_point(|hit| (hit.line, hit.bytes.end) <= (line, part.start));
+        let end = part.end;
         hits[start..]
             .iter()
-            .take_while(move |hit| hit.line == line)
+            .take_while(move |hit| hit.line == line && hit.bytes.start < end)
             .enumerate()
             .map(move |(i, hit)| {
                 let at = self.marked.start + start + i;
                 let p = &s.palette;
+                let from = hit.bytes.start.max(part.start) - part.start;
+                let bytes = from..hit.bytes.end.min(part.end) - part.start;
                 let mark = if self.current == Some(at) {
-                    TextHighlight::new(hit.bytes.clone(), p.found_current).ring(p.ink, 1.)
+                    TextHighlight::new(bytes, p.found_current).ring(p.ink, 1.)
                 } else {
-                    TextHighlight::new(hit.bytes.clone(), p.found_text)
+                    TextHighlight::new(bytes, p.found_text)
                 };
-                mark.key(mark_key(at))
+                if hit.bytes.start < part.start {
+                    mark
+                } else {
+                    mark.key(mark_key(at))
+                }
             })
     }
 }

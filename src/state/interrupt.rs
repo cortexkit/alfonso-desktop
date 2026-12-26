@@ -50,11 +50,11 @@ impl App {
     /// this app stop it and no stop of it is on its way or answered. None means the key
     /// queues the message instead.
     pub(crate) fn interruptible(&self, agent: &str) -> Option<(Key, String)> {
-        if self.data.waiting_to_write(agent) {
+        if self.data.out_of_hand(agent) {
             return None;
         }
         let key = self.data.chat_of(agent)?;
-        let run = stop::stoppable_run(true, self.data.transcripts.of(&key))?.to_owned();
+        let run = self.data.chat_stoppable(&key)?;
         self.data
             .stops
             .get(&key)
@@ -183,13 +183,9 @@ impl App {
         let wake = self.wake_until(wake_shown);
         // Queued, not steered: the message is the next turn, which the stop
         // lets start.
-        let Some(Some(sent)) = self.send_draft(
-            &turn.agent,
-            revision,
-            (text, false, wake),
-            &format!("chat-{pane}"),
-            tx,
-        ) else {
+        let Some(Some(sent)) =
+            self.send_draft(&turn.agent, revision, (text, false, wake), pane, tx)
+        else {
             return;
         };
         self.interrupts.push(Pending {
@@ -210,13 +206,8 @@ impl App {
         }
         let mut changed = false;
         for pending in std::mem::take(&mut self.interrupts) {
-            let state = self
-                .data
-                .outbox
-                .sent
-                .iter()
-                .find(|sent| sent.id == pending.sent)
-                .map(|sent| sent.state.clone());
+            let sent = self.data.outbox.sent_as(&pending.sent);
+            let state = sent.map(|sent| sent.state.clone());
             match state {
                 // Still on its way, or waiting for its chat to settle on a
                 // computer after a move.
@@ -227,8 +218,7 @@ impl App {
                     // The person may have stopped the run meanwhile, or it
                     // may have ended: then there is nothing left to stop.
                     let stoppable =
-                        stop::stoppable_run(true, self.data.transcripts.of(&pending.key))
-                            == Some(pending.run.as_str());
+                        self.data.chat_stoppable(&pending.key).as_ref() == Some(&pending.run);
                     let free = self
                         .data
                         .stops

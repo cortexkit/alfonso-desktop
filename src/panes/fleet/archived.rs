@@ -9,6 +9,7 @@ use rune::{
 };
 
 use crate::dialog::{Weight, foot_action};
+use crate::panes::stops::Stop;
 use crate::source::{archive, archive_fleet as source};
 use crate::state::{App, InWindow, Which};
 use crate::ui::scale::{S6, S8, S10, S12, TEXT};
@@ -28,6 +29,12 @@ pub(super) struct Card {
     name: Option<String>,
     subtitle: String,
     here: bool,
+}
+
+impl Card {
+    fn title(&self) -> &str {
+        self.name.as_deref().unwrap_or(rules::FILE)
+    }
 }
 
 pub(crate) fn date(s: &App, created_at: i64, long: bool) -> String {
@@ -68,10 +75,14 @@ pub(super) fn cards(s: &App, which: impl Which) -> Vec<Card> {
             let label = file
                 .filter(|file| !file.locked)
                 .and_then(|file| file.label.as_ref());
-            let source = if let Some(place) = item.location {
-                place.archived_on_name.as_deref()
-            } else {
-                label.map(|label| label.computer_name.as_str())
+            // The model's places carry what every page calls a computer. A file
+            // alone has only the name its computer had then, without its id.
+            let source = match item.location {
+                Some(place) => place.archived_on_name.clone(),
+                None => {
+                    let sent = label.map(|label| label.computer_name.as_str());
+                    s.data.machines().label("", sent)
+                }
             };
             let when = file.map(|file| date(s, file.created_at, false));
             Some(Card {
@@ -80,7 +91,7 @@ pub(super) fn cards(s: &App, which: impl Which) -> Vec<Card> {
                 name: agent
                     .map(|agent| agent.name.clone())
                     .or_else(|| label.map(|label| label.name.clone())),
-                subtitle: rules::archive_age(when.as_deref(), source),
+                subtitle: rules::archive_age(when.as_deref(), source.as_deref()),
                 here: file.is_some(),
             })
         })
@@ -96,6 +107,63 @@ fn row_key(pane: u64, file: &str) -> String {
 }
 pub(crate) fn delete_key(pane: u64, file: &str) -> String {
     format!("fleet-{pane}-delete-{file}")
+}
+
+fn again_key(pane: u64) -> String {
+    format!("fleet-{pane}-archive-again")
+}
+
+fn bring_key(pane: u64, file: &str) -> String {
+    format!("fleet-{pane}-bring-{file}")
+}
+
+fn save_key(pane: u64, file: &str) -> String {
+    format!("fleet-{pane}-save-{file}")
+}
+
+fn retire_key(pane: u64, file: &str) -> String {
+    format!("fleet-{pane}-retire-{file}")
+}
+
+/// The controls Tab stops at under the fleet, in the order drawn: Try again
+/// while the files are `unread`, one of the `cards`, and what the picked card
+/// offers. The cards themselves are one stop, the picked one or the first;
+/// the arrows go from there to the others.
+pub(super) fn stops(s: &InWindow, pane: u64, cards: &[Card], unread: bool) -> Vec<Stop> {
+    let mut stops: Vec<Stop> = unread
+        .then(|| Stop::new(again_key(pane)))
+        .into_iter()
+        .collect();
+    let picked = cards
+        .iter()
+        .position(|card| picked(s, s.id(), pane, &card.id));
+    let at = picked.unwrap_or(0);
+    let Some(card) = cards.get(at) else {
+        return stops;
+    };
+    let columns = columns(s, s.id(), pane);
+    let row = row_key(pane, &cards[at / columns * columns].id);
+    let mut stop = |key| stops.push(Stop::in_row(key, row.clone()));
+    stop(card_key(pane, &card.id));
+    let file = card.here.then(|| source::local_file(s, &card.id)).flatten();
+    if picked.is_some() && file.is_some() {
+        stop(bring_key(pane, &card.id));
+        stop(save_key(pane, &card.id));
+        if card.agent.is_some() {
+            stop(retire_key(pane, &card.id));
+        }
+        if deletable(s, s.id(), pane, &card.id).is_some() {
+            stop(delete_key(pane, &card.id));
+        }
+    }
+    stops
+}
+
+/// How many cards stand in a row, as last drawn.
+fn columns(s: &App, which: impl Which, pane: u64) -> usize {
+    let own = &s.windows.get(which).panes.fleet;
+    let columns = own.archived_columns.borrow().get(&pane).copied();
+    columns.unwrap_or(1)
 }
 
 fn picked(s: &App, which: impl Which, pane: u64, file: &str) -> bool {
@@ -151,16 +219,7 @@ pub(super) fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
         .unwrap_or(0);
     let next = at.saturating_add_signed(by).min(cards.len() - 1);
     let key = card_key(pane, &cards[next].id);
-    let columns = s
-        .windows
-        .get(tx.window_key())
-        .panes
-        .fleet
-        .archived_columns
-        .borrow()
-        .get(&pane)
-        .copied()
-        .unwrap_or(1);
+    let columns = columns(s, tx.window_key(), pane);
     select(s, pane, &cards[next].id, tx);
     tx.scroll_into_view(row_key(pane, &cards[next / columns * columns].id));
     crate::ui::focus_when_shown(tx, key);
@@ -204,7 +263,7 @@ fn unread_line(s: &InWindow, pane: u64) -> El {
             crate::ui::action::compact(s, rules::TRY_AGAIN, None, true, |s, _| {
                 source::try_list_again(s);
             })
-            .key(format!("fleet-{pane}-archive-again")),
+            .key(again_key(pane)),
         )
 }
 
@@ -268,11 +327,17 @@ pub(super) fn group(
                             // Rune builds the rows in sight later, handing each the app.
                             let s = &InWindow::new(s, window);
                             let start = r * columns;
-                            row().role("listitem").w_full().gap(gap).pb(gap).children(
-                                order[start..(start + columns).min(count)]
-                                    .iter()
-                                    .map(|card| draw(s, pane, card, cw, ch)),
-                            )
+                            // A line of the list holds the cards that stand
+                            // side by side.
+                            let cards = &order[start..(start + columns).min(count)];
+                            let names: Vec<&str> = cards.iter().map(Card::title).collect();
+                            row()
+                                .role("listitem")
+                                .label(names.join(", "))
+                                .w_full()
+                                .gap(gap)
+                                .pb(gap)
+                                .children(cards.iter().map(|card| draw(s, pane, card, cw, ch)))
                         },
                     )
                     .virtual_overscan(0., 0.),
@@ -284,7 +349,7 @@ fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
     let p = &s.palette;
     let id = &card.id;
     let reached = picked(s, s.id(), pane, id);
-    let name = card.name.as_deref().unwrap_or(rules::FILE);
+    let name = card.title();
     let mut tile = col()
         .size(w, h)
         .min_w(0.)
@@ -333,7 +398,7 @@ fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
         });
     tile = tile.child(header);
     let file = card.here.then(|| source::local_file(s, id)).flatten();
-    let location = match (file, s.data.this_computer.as_deref()) {
+    let location = match (file, s.data.this_label()) {
         (Some(file), _) if card.name.is_none() && file.locked => {
             Some(rules::locked_row_words(file.reason.unwrap_or(LockReason::Password)).to_owned())
         }
@@ -396,12 +461,10 @@ fn words(_s: &App, line: impl AsRef<str>, ink: rune::Color) -> El {
 }
 
 fn actions(s: &App, pane: u64, file: &str, agent: Option<&str>, width: f32) -> El {
-    let bring_key = format!("fleet-{pane}-bring-{file}");
-    let save_key = format!("fleet-{pane}-save-{file}");
     let id = file.to_owned();
     let bring = foot_action(s, "fleet-archive-bring", rules::BRING_BACK, Weight::Primary)
         .into_control()
-        .key(bring_key)
+        .key(bring_key(pane, file))
         .focusable(true)
         .min_w(0.)
         .shrink()
@@ -422,7 +485,7 @@ fn actions(s: &App, pane: u64, file: &str, agent: Option<&str>, width: f32) -> E
     };
     let save = foot_action(s, "fleet-archive-save", save_label, Weight::Plain)
         .into_control()
-        .key(save_key)
+        .key(save_key(pane, file))
         .focusable(true)
         .min_w(0.)
         .shrink()
@@ -439,7 +502,7 @@ fn actions(s: &App, pane: u64, file: &str, agent: Option<&str>, width: f32) -> E
         let file = file.to_owned();
         foot_action(s, "fleet-archive-retire", rules::RETIRE, Weight::Plain)
             .into_control()
-            .key(format!("fleet-{pane}-retire-{file}"))
+            .key(retire_key(pane, &file))
             .focusable(true)
             .min_w(0.)
             .shrink()

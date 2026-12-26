@@ -87,6 +87,8 @@ fn two_windows_ask_apart() {
         "one request of a window is out at a time"
     );
     job_answered(&mut rt, (b, first), &sample(SIMULATE));
+    rt.update(|s, _| wire::rested(s));
+    settle(&mut rt, 3);
     let (window, second, asked) = one_job(&mut rt);
     assert_eq!(window, b);
     assert_eq!(

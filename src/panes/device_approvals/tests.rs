@@ -56,7 +56,7 @@ fn device_approvals_draws_only_the_public_parts_of_the_pinned_cards() {
             .find(|e| {
                 e.key.as_deref() == Some(&key)
                     && e.role == "button"
-                    && e.label.as_deref() == Some(label)
+                    && crate::screen_tests::offers(e, label)
             })
             .unwrap()
             .rect

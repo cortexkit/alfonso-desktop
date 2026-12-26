@@ -20,11 +20,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
+use alfonso_chat::list::shared::{Kind, State};
 use alfonso_core::attachments::Staged;
 use alfonso_core::dnd::Sleep;
 use alfonso_core::gate::{Operation, Press};
 use alfonso_core::model::DndLayer;
-use alfonso_core::panes::chat_files::{send_operation, send_with_wake};
+use alfonso_core::panes::chat_files::{
+    send_in_place_operation, send_operation, send_with_wake, take_back_operation,
+};
 use alfonso_core::wire::outbox::{self, SendState};
 use alfonso_core::wire::transcript::Key;
 use rune::Tx;
@@ -100,9 +103,16 @@ fn held<'a>(data: &'a Data, id: &str) -> Option<&'a outbox::Sent> {
 /// Whether the session's transcript names Send as going into the running
 /// turn, and whether it takes a message into a turn at all: what decides
 /// Send's label and the clock beside it.
-fn modes(data: &Data, key: Option<&Key>) -> Option<(bool, bool)> {
-    let chat = data.transcripts.of(key?)?;
-    Some((chat.steers(), chat.takes_steer()))
+///
+/// Where a message can go into the turn, it is that turn it goes into: with
+/// them stands which one, so that a check whose turn ended doesn't send into the
+/// next.
+fn modes(data: &Data, key: Option<&Key>) -> Option<(bool, bool, u64)> {
+    let key = key?;
+    let chat = data.chat_now(key)?;
+    let (steers, takes) = (chat.steers(), chat.takes_steer());
+    let turn = (steers || takes).then(|| data.chat_turns(key));
+    Some((steers, takes, turn.unwrap_or(0)))
 }
 
 /// One press on Send, or the key that sends: the draft as the window
@@ -119,7 +129,7 @@ struct DraftSend {
     /// Send's label and the clock beside it, as the chat's look showed them.
     look: Option<(bool, bool)>,
     /// The same, as the session's transcript said them at the press.
-    modes: Option<(bool, bool)>,
+    modes: Option<(bool, bool, u64)>,
 }
 
 impl DraftSend {
@@ -192,10 +202,79 @@ fn offers_send_now(data: &Data, agent: &str, sent: &outbox::Sent, key: Option<&K
     else {
         return false;
     };
-    data.transcripts
-        .of(key)
-        .and_then(|chat| outbox::behind(sent, chat, ""))
-        .is_some_and(|behind| outbox::offers_send_now(sent, &behind))
+    let entry = data
+        .chat_list(key)
+        .and_then(|follow| follow.held().entry(&sent.id));
+    let may_move = data
+        .chat_now(key)
+        .is_some_and(|now| now.in_turn() && now.promotable_ids(entry.into_iter()).next().is_some());
+    let waits = !sent.steer && sent.state == SendState::Taken;
+    let behind = outbox::Behind {
+        name: String::new(),
+        send_now: may_move,
+    };
+    waits && outbox::offers_send_now(sent, &behind)
+}
+
+/// The chat of `agent` that has message `id` as refused, or as one that nobody
+/// can say arrived.
+fn refused_in_chat(data: &Data, agent: &str, id: &str) -> Option<Key> {
+    let chat = data.chat_of(agent)?;
+    let entry = data.chat_list(&chat)?.held().entry(id)?;
+    let is_over = matches!(entry.state, State::Refused | State::Unknown);
+    (is_over && entry.kind == Kind::Person).then_some(chat)
+}
+
+/// One press on Delete or Edit under a message that the chat has as refused.
+struct TakeBack {
+    agent: String,
+    to: Destination,
+    chat: Key,
+    message: String,
+}
+
+impl TakeBack {
+    fn holds(&self, data: &Data) -> bool {
+        Destination::of(data, &self.agent) == self.to
+            && refused_in_chat(data, &self.agent, &self.message).as_ref() == Some(&self.chat)
+    }
+}
+
+/// One press on Send again under a message that the chat has as refused and that
+/// this app didn't send.
+struct WordsAgain {
+    pane: u64,
+    refused: TakeBack,
+    words: String,
+    wake: Wake,
+}
+
+impl WordsAgain {
+    fn holds(&self, s: &App, window: WindowId) -> bool {
+        shows(s, window, self.pane, &self.refused.agent)
+            && self.wake.holds(s, &self.refused.agent)
+            && self.arrived(&s.data)
+    }
+
+    fn arrived(&self, data: &Data) -> bool {
+        let agent = &self.refused.agent;
+        self.refused.holds(data)
+            && refused_words(data, &self.refused.chat, &self.refused.message)
+                == Some(self.words.as_str())
+            && Wake::of(data, agent, self.wake.shown) == self.wake
+    }
+}
+
+/// The words of message `id`, which `chat` has as refused. None for one that may
+/// have arrived and for one whose words went again already: they could stand in the
+/// chat twice.
+fn refused_words<'a>(data: &'a Data, chat: &Key, id: &str) -> Option<&'a str> {
+    if data.chat_words_went.contains(id) {
+        return None;
+    }
+    let entry = data.chat_list(chat)?.held().entry(id)?;
+    let words = entry.text().filter(|_| entry.state == State::Refused)?;
+    (!words.trim().is_empty()).then_some(words)
 }
 
 /// One press on Send now: the waiting message exactly as it stood, moved
@@ -252,7 +331,7 @@ impl App {
     /// on screen, so a chat nothing has read is judged by the runner that
     /// holds it.
     pub(crate) fn chat_withholds(&self, agent: &str, files: &[Staged]) -> Option<String> {
-        use alfonso_core::wire::transcript::{Readable, State, readable_for};
+        use alfonso_core::wire::transcript::{Readable, readable_for};
 
         if self.sample() {
             return None;
@@ -260,6 +339,9 @@ impl App {
         let Some(row) = self.agent(agent) else {
             return Some(NO_SESSION.into());
         };
+        if let Some(away) = self.data.moved_away(agent) {
+            return Some(away.title(&row.name));
+        }
         if self.data.waiting_to_write(agent) {
             return crate::chat::pane::away_line(self, row);
         }
@@ -267,22 +349,15 @@ impl App {
             // A chat on the move takes messages that wait for its new place.
             return (!self.data.outbox.has_move_queue(agent)).then(|| NO_SESSION.into());
         };
-        if let Some(words) = self.data.transcripts.refusal_words(&key, &row.name) {
+        if let Some(words) = self.data.refusals.words(&key, &row.name) {
             return Some(words);
         }
         if !self.held_chat(agent).is_some_and(|chat| chat.has_items()) {
-            let words = match self.data.transcripts.of(&key) {
-                Some(chat) => match (chat.readable, &chat.state) {
-                    (Readable::Ready, State::Unlocking(cause)) => Some(cause.words().to_owned()),
-                    (Readable::Ready, _) => None,
-                    (Readable::Unrecorded, _) => Some(NOT_READY.into()),
-                    (other, _) => other.waiting().map(str::to_owned),
-                },
-                None => match readable_for(&key.0, self.data.chat_runner(agent, &key).as_deref()) {
-                    Readable::Ready => None,
-                    Readable::Unrecorded => Some(NOT_READY.into()),
-                    other => other.waiting().map(str::to_owned),
-                },
+            let runner = self.data.chat_runner(agent, &key);
+            let words = match readable_for(&key.0, runner.as_deref()) {
+                Readable::Ready => None,
+                Readable::Unrecorded => Some(NOT_READY.into()),
+                other => other.waiting().map(str::to_owned),
             };
             if words.is_some() {
                 return words;
@@ -421,6 +496,9 @@ impl App {
         if self.data.chat_at(agent) != *shown || !self.can_send_draft(agent, shown) {
             return false;
         }
+        if crate::chat::slash::unknown_context_command(self, agent) {
+            return false;
+        }
         let Some(chat) = self.composer(agent) else {
             return false;
         };
@@ -466,7 +544,7 @@ impl App {
         };
         let went = Rc::new(Cell::new(false));
         let (current, arrival, done) = (checked.clone(), checked, went.clone());
-        let (agent, list) = (agent.to_owned(), format!("chat-{pane}"));
+        let agent = agent.to_owned();
         #[cfg(test)]
         let recorded = operation.clone();
         screen_reader::perform(
@@ -485,7 +563,7 @@ impl App {
                 let wake = s.wake_until(wake_shown);
                 #[cfg(test)]
                 s.chat_send_operations.push(recorded);
-                if s.send_draft(&agent, revision, (text, steer, wake), &list, tx)
+                if s.send_draft(&agent, revision, (text, steer, wake), pane, tx)
                     .is_some()
                 {
                     done.set(true);
@@ -499,16 +577,16 @@ impl App {
     /// Sends the words `text` of `agent`'s message box, with its files,
     /// once the press that asked for it has passed the input gate. The
     /// message leaves the box by `sent`, the draft's revision that press
-    /// saw, and shows at the end of the chat, whose list `list` goes to its
-    /// end. None when the box is gone and nothing was sent; otherwise the
-    /// id the message goes out under, when it goes out (a message there is
-    /// nowhere to send shows as not sent, with no id to follow).
+    /// saw, and shows at the end of the chat, where pane `pane` goes. None
+    /// when the box is gone and nothing was sent; otherwise the id the message
+    /// goes out under, when it goes out (a message there is nowhere to send
+    /// shows as not sent, with no id to follow).
     pub(super) fn send_draft(
         &mut self,
         agent: &str,
         sent: u64,
         (text, steer, wake): (String, bool, Option<Instant>),
-        list: &str,
+        pane: u64,
         tx: &mut Tx,
     ) -> Option<Option<String>> {
         let key = self.data.chat_of(agent);
@@ -525,10 +603,15 @@ impl App {
         // input gate, so its window isn't one a script drives.
         self.keep_chat_sent();
         crate::shown::Shown::quiet(&mut self.drafts).flush_pending(false);
+        // A search that still looks for a message would take the pane away from
+        // the one just sent. A pane that stands at an old place, with more of the
+        // chat below it, doesn't have the chat's end among its rows.
+        crate::chat::going::scrolled(self, tx.window_key(), pane);
+        self.turn_to_chat_end(tx.window_key(), pane, agent);
         // Shown now, in the frame this press draws: the window may draw no
         // other frame for a while, and the words have left the message box.
         self.show_sent();
-        tx.scroll_to_bottom_instant(list);
+        tx.scroll_to_bottom_instant(format!("chat-{pane}"));
         Some(id)
     }
 
@@ -597,11 +680,18 @@ impl App {
         let runner = self.data.chat_runner(agent, &key);
         // A receipt on one runner does not deduplicate an uncertain send on
         // a different runner, even under the same session id.
-        if matches!(sent.state, SendState::Unknown(_)) && sent.runner() != runner.as_deref() {
+        if self.data.out_of_reach(&sent) {
             return;
         }
-        let operation =
-            place.operation(Some(&key), send_operation(&key.1, &sent.text, &sent.files));
+        let send = send_operation(&key.1, &sent.text, &sent.files);
+        // One that is over for good goes again as another message. The chat still
+        // has the refused one, and the same press takes that back.
+        let old = refused_in_chat(&self.data, agent, &sent.id).filter(|_| sent.goes_as_new());
+        let operation = match &old {
+            Some(_) => send_in_place_operation(send, &sent.id),
+            None => send,
+        };
+        let operation = place.operation(Some(&key), operation);
         let Some(operation) = self.chat_write(operation, agent, wake_shown) else {
             return;
         };
@@ -647,11 +737,203 @@ impl App {
                 if let Some(retry) = retry {
                     #[cfg(test)]
                     s.chat_send_operations.push(recorded);
+                    let is_new = retry != id;
+                    if is_new {
+                        // On disk under its new name before anything leaves.
+                        s.keep_chat_sent();
+                        crate::shown::Shown::quiet(&mut s.drafts).flush_pending(false);
+                    }
                     s.dispatch_after_wake(&agent, wake, ChatWrite::Send(retry));
+                    if let Some(chat) = old.filter(|_| is_new) {
+                        s.send_take_back(&chat, &id);
+                    }
                 }
                 s.show_sent();
             },
         );
+    }
+
+    /// Whether the chat of `agent` has message `id` as one that was refused, or
+    /// that nobody can say arrived. Chat Views takes only such a message back.
+    pub(super) fn chat_has_refused(&self, agent: &str, id: &str) -> bool {
+        refused_in_chat(&self.data, agent, id).is_some()
+    }
+
+    /// Takes message `id` out of the outbox, and with `edit` its words back into
+    /// the message box, after what that holds.
+    pub(super) fn put_away(&mut self, agent: &str, id: &str, edit: bool, tx: &mut Tx) {
+        if !edit {
+            self.data.outbox.discard(id);
+            return;
+        }
+        self.data.outbox.edit(id);
+        let taken = self.data.outbox.take_editing(agent);
+        if let Some(chat) = ShownBy::quiet(&mut self.chat_composers).get_mut(agent) {
+            let mut draft = chat.draft.draft().clone();
+            for sent in taken {
+                // The outbox keeps the composed Markdown, not the fields
+                // that made it. Edit appends it as text below any new quotes.
+                draft.text = chat.files_mut().restore_editing(&draft.text, &sent);
+            }
+            self.set_chat_draft(agent, draft);
+            // The words came back to be edited: the caret of the
+            // window that asked stands after them.
+            let field = self.chat_draft_field(tx.window_key(), agent, None);
+            let end = field.text.len();
+            field.set_selection(end, end);
+        }
+        self.save_chat_draft(agent);
+        // The words are back in the box and the message no longer
+        // waits beside it: the file takes both at once.
+        self.keep_chat_sent();
+        let looks_only = self.windows.get(tx.window_key()).gate.looks_only();
+        crate::shown::Shown::quiet(&mut self.drafts).flush_pending(looks_only);
+    }
+
+    /// Delete, or with `edit` Edit, on message `id` that the chat of `agent` has
+    /// as refused: it is taken back from the chat, for every device that shows
+    /// it. This app lets go of its own copy at once, and the row goes when the
+    /// chat's list says that the message is withdrawn.
+    pub(super) fn take_back(
+        &mut self,
+        agent: &str,
+        id: &str,
+        edit: bool,
+        control: &str,
+        tx: &mut Tx,
+    ) {
+        let Some(chat) = refused_in_chat(&self.data, agent, id) else {
+            return;
+        };
+        let place = self.data.write_place(agent);
+        let operation = place.operation(Some(&chat), take_back_operation(&chat.1, id));
+        let press = self.press_kind(control, tx);
+        let checked = Rc::new(TakeBack {
+            agent: agent.to_owned(),
+            to: Destination::of(&self.data, agent),
+            chat: chat.clone(),
+            message: id.to_owned(),
+        });
+        let (current, arrival) = (checked.clone(), checked);
+        let (agent, id) = (agent.to_owned(), id.to_owned());
+        #[cfg(test)]
+        let recorded = operation.clone();
+        screen_reader::perform(
+            self,
+            tx,
+            "chat-take-back",
+            "Delete the selected chat message".to_owned(),
+            press,
+            Target::new(
+                move |s, _| current.holds(&s.data).then(|| operation.clone()),
+                move |data, _| arrival.holds(data),
+            ),
+            move |s, tx| {
+                #[cfg(test)]
+                s.chat_send_operations.push(recorded);
+                s.put_away(&agent, &id, edit, tx);
+                s.send_take_back(&chat, &id);
+                s.show_sent();
+            },
+        );
+    }
+
+    /// Send again on message `id`, which the chat of `agent` has as refused and which
+    /// this app doesn't hold: another device sent it, or the drafts file is gone.
+    /// Its words go as a new message, and the refused one is taken back. Its files
+    /// don't go: only the device that sent it had them.
+    pub(super) fn send_words_again(
+        &mut self,
+        pane: u64,
+        agent: &str,
+        id: &str,
+        (wake_shown, shown): (bool, &ChatAt),
+        control: &str,
+        tx: &mut Tx,
+    ) {
+        if self.data.chat_at(agent) != *shown || self.data.waiting_to_write(agent) {
+            return;
+        }
+        let Some(chat) = refused_in_chat(&self.data, agent, id) else {
+            return;
+        };
+        let Some(words) = refused_words(&self.data, &chat, id).map(str::to_owned) else {
+            return;
+        };
+        let send = send_in_place_operation(send_operation(&chat.1, &words, &[]), id);
+        let operation = shown.place.operation(Some(&chat), send);
+        let Some(operation) = self.chat_write(operation, agent, wake_shown) else {
+            return;
+        };
+        let press = self.press_kind(control, tx);
+        let checked = Rc::new(WordsAgain {
+            pane,
+            refused: TakeBack {
+                agent: agent.to_owned(),
+                to: Destination::of(&self.data, agent),
+                chat: chat.clone(),
+                message: id.to_owned(),
+            },
+            words: words.clone(),
+            wake: Wake::of(&self.data, agent, wake_shown),
+        });
+        let (current, arrival) = (checked.clone(), checked);
+        let (agent, id) = (agent.to_owned(), id.to_owned());
+        #[cfg(test)]
+        let recorded = operation.clone();
+        screen_reader::perform(
+            self,
+            tx,
+            "chat-words-again",
+            summary("Send the selected chat message again", wake_shown),
+            press,
+            Target::new(
+                move |s, window| current.holds(s, window).then(|| operation.clone()),
+                move |data, _| arrival.arrived(data),
+            ),
+            move |s, _| {
+                let wake = s.wake_until(wake_shown);
+                #[cfg(test)]
+                s.chat_send_operations.push(recorded);
+                let went = s.send_words(&agent, Some(chat.clone()), words, Vec::new(), false, wake);
+                // On disk before it leaves, as any message.
+                s.keep_chat_sent();
+                crate::shown::Shown::quiet(&mut s.drafts).flush_pending(false);
+                if went.is_some() {
+                    s.data.chat_words_went.insert(id.clone());
+                    s.send_take_back(&chat, &id);
+                }
+                s.show_sent();
+            },
+        );
+    }
+
+    /// Asks the chat to let go of message `id`. If that fails, the message says
+    /// so, and only another press asks again.
+    fn send_take_back(&mut self, chat: &Key, id: &str) {
+        self.data.chat_not_deleted.remove(id);
+        let Some(live) = crate::shown::Shown::quiet(&mut self.live).as_ref() else {
+            return;
+        };
+        let message = id.to_owned();
+        let (of, name) = (chat.clone(), message.clone());
+        let went = live.take_back_in_chat_list(
+            &mut self.data,
+            chat,
+            vec![message.clone()],
+            move |data, taken| {
+                if let Err(failure) = taken {
+                    let why = data.chat_failure_words(&of, &failure);
+                    data.chat_not_deleted.insert(name, why);
+                }
+            },
+        );
+        if !went {
+            let why = self
+                .data
+                .chat_failure_words(chat, &alfonso_chat::list::follow::Failure::RouteDead);
+            self.data.chat_not_deleted.insert(message, why);
+        }
     }
 
     /// Send now on message `sent`, waiting behind the running turn, which

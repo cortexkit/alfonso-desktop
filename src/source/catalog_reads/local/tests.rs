@@ -838,13 +838,19 @@ mod update_polls {
         assert!(!catalog::refresh_updates(&mut d.app));
         assert_eq!(d.held().public_check.checked_at, Some(700_000_000));
         assert_eq!(d.held().installed_check.checked_at, Some(800_000_000));
-        let Section::Known(list) = catalog::update_page::packages(d.held()) else {
-            panic!("lost the checked package lists before Updates opened");
-        };
+        // Both checked lists are still held, though no page has shown them.
+        assert_eq!(d.held().public_check.state, CheckState::Checked);
+        assert_eq!(d.held().installed_check.state, CheckState::Checked);
+        let public = d.held().packages.as_ref().expect("the public list");
         assert_eq!(
-            list.iter().map(|p| p.package.as_str()).collect::<Vec<_>>(),
-            ["@cortexkit/a-root", "@cortexkit/b-shared"]
+            public.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            [
+                "@cortexkit/a-root",
+                "@cortexkit/c-leaf",
+                "@cortexkit/b-shared"
+            ]
         );
+        assert!(d.held().installed.as_ref().unwrap().read().is_some());
 
         clock.set(1_200_000_000);
         *d.app.data.updates = Some(crate::panes::settings::UpdatesSource {
@@ -891,10 +897,12 @@ mod update_polls {
             "the software update is still available"
         );
         d.app.data.software.0 = Report::Unavailable;
-        assert!(catalog::refresh_updates(&mut d.app));
+        // The reports' watch ended: what the last report said still stands.
+        assert!(!catalog::refresh_updates(&mut d.app));
         let facts = &d.app.data.updates.as_ref().unwrap().facts;
         assert_eq!(facts.checked_at, None);
-        assert_eq!(facts.computer, Section::Unavailable);
+        assert!(matches!(facts.computer, Section::Known(_)));
+        assert!(facts.title_entry());
         d.counts(1, 1);
     }
 

@@ -4,9 +4,13 @@ Alfonso is the desktop app of [CortexKit](https://github.com/cortexkit/subconsci
 Windows, Linux and macOS. It shows your Fonsos, the AI partners you work with for weeks
 and months: what each one is doing, what it needs from you, and your chats with it.
 
-> [!WARNING]
-> **Alpha.** Alfonso Desktop is in early development. Breaking changes will happen between
-> versions, including changes to its settings and stored data.
+> [!NOTE]
+> **Alpha.** Alfonso is part of the CortexKit alpha, which is open to everybody. It works,
+> but expect rough edges and changes between versions.
+
+**Install:** it comes with CortexKit. On macOS and Linux:
+`curl -fsSL https://cortexkit.io/install | bash`. On Windows, in PowerShell:
+`irm https://cortexkit.io/install/win | iex`.
 
 Alfonso is a window onto the CortexKit service on your computer. It holds no AI model and
 no Fonsos itself, so it needs CortexKit installed and running to show anything of yours.

@@ -1,4 +1,6 @@
 use super::*;
+use alfonso_chat::list::shared::{Entry, Held as List};
+use alfonso_core::wire::quick_chat::listed_session;
 
 type Permit = tokio::sync::OwnedSemaphorePermit;
 
@@ -6,15 +8,15 @@ pub(super) struct Driver<'a> {
     pub now: f64,
     pub live: Option<&'a Live>,
     pub reached: Option<&'a Reached>,
+    /// Whether the call is a quick session's.
+    pub quick: bool,
     /// Each Alfonso's command rows, which an open shell call picks its own
     /// row from.
     pub shells: &'a crate::source::shells::Held,
-    /// The live watches the open calls share, with what each said.
-    pub watches: &'a mut live::Watches,
     /// The link the reads sent now go over.
     pub route: super::Route,
-    /// Whether the call the window shows asks for a live watch now.
-    pub asked: bool,
+    /// Whether the window shows the call's page, and it can still change.
+    pub in_sight: bool,
     #[cfg(test)]
     pub calls: Option<&'a mut Vec<Recorded>>,
 }
@@ -23,6 +25,22 @@ pub(super) struct Input<'a> {
     pub id: &'a CallId,
     pub ordinal: Option<u64>,
     pub part: &'a transcript::Part,
+    pub runs: bool,
+    /// The call's entry in the chat's list, which has what is recorded of it.
+    pub entry: Option<&'a Entry>,
+}
+
+impl<'a> Input<'a> {
+    /// `list` is the list of the chat that `held` is in.
+    pub fn of(held: &'a call::Held<'a>, list: Option<&'a List>) -> Self {
+        Self {
+            entry: list.and_then(|list| list.entry(held.entry)),
+            id: &held.id,
+            ordinal: held.message.ordinal,
+            part: held.part,
+            runs: held.runs,
+        }
+    }
 }
 
 pub(super) enum Demand<'a> {
@@ -52,7 +70,11 @@ impl Driver<'_> {
         F: std::future::Future<Output = Answer<(T, usize), E>> + Send + 'static,
     {
         let (Some(live), Some(reached)) = (self.live, self.reached) else {
-            return Pending::Answer(Err(alfonso_core::wire::reconnect::THERE_IS_NO_LINK.into()));
+            let why = match self.quick {
+                true => crate::source::quick_sessions::look::UNAVAILABLE,
+                false => alfonso_core::wire::reconnect::THERE_IS_NO_LINK,
+            };
+            return Pending::Answer(Err(why.into()));
         };
         let future = read(reached.conn.clone());
         let (send, receive) = mpsc::channel();
@@ -128,7 +150,7 @@ impl Driver<'_> {
         }
         let key = chat.clone();
         self.start(None, move |conn| async move {
-            plan_view::fetch_sized(&conn, &key.0, &key.1, Row::ToolDefinitions)
+            plan_view::fetch_sized(&conn, &key.0, listed_session(&key), Row::ToolDefinitions)
                 .await
                 .map(|(part, bytes)| (Arc::new(part), bytes))
         })
@@ -196,7 +218,15 @@ impl Driver<'_> {
         demand: Demand<'_>,
     ) -> Result<bool, transcript::NotReadable> {
         let mut changed = false;
-        let Input { id, ordinal, part } = input;
+        let Input {
+            id,
+            ordinal,
+            part,
+            runs,
+            entry,
+        } = input;
+        changed |= entry.is_some_and(|entry| reads.take_entry(chat, entry));
+        reads.unstored = ordinal.is_none();
         let (ahead, launch, read_message, shown) = match demand {
             Demand::Foreground { shown } => (None, true, true, Some(shown)),
             Demand::Ahead {
@@ -205,25 +235,21 @@ impl Driver<'_> {
                 read_message,
             } => (Some(budget), launch, read_message, None),
         };
-        if launch && read_message && reads.exact.is_none() {
-            match ordinal {
-                Some(ordinal) => {
-                    let permit = ahead.and_then(ReadAhead::try_start);
-                    if ahead.is_none() || permit.is_some() {
-                        reads.exact = Some(ExactRead::Reading);
-                        reads.exact_job = Some(self.exact(chat, &id.message, ordinal, permit));
-                        reads
-                            .measurements
-                            .set(Op::OccipitalTranscriptPage, Cost::Pending);
-                        changed = true;
-                    }
-                }
-                None => {
-                    reads.exact = Some(ExactRead::answered(Err(
-                        "This message has no number for a full call read.".into(),
-                    )));
-                    changed = true;
-                }
+        // Without a number the message isn't stored, and there is nothing to
+        // read until it is.
+        if launch
+            && read_message
+            && reads.exact.is_none()
+            && let Some(ordinal) = ordinal
+        {
+            let permit = ahead.and_then(ReadAhead::try_start);
+            if ahead.is_none() || permit.is_some() {
+                reads.exact = Some(ExactRead::Reading);
+                reads.exact_job = Some(self.exact(chat, &id.message, ordinal, permit));
+                reads
+                    .measurements
+                    .set(Op::OccipitalTranscriptPage, Cost::Pending);
+                changed = true;
             }
         }
         if let Some(job) = reads.exact_job.as_mut() {
@@ -271,7 +297,7 @@ impl Driver<'_> {
         }
         for (read, cost) in finished {
             if let Some(Pending::Answer(answer)) = reads.pages.remove(&read) {
-                reads.measurements.set(read.op(), cost);
+                reads.measurements.page(&read, cost);
                 reads.land_page(cache, chat, &read, answer.map(Arc::from));
                 changed = true;
             }
@@ -287,7 +313,7 @@ impl Driver<'_> {
                 }
                 if let Some(bytes) = cache.page(chat, &read) {
                     reads.land_page(cache, chat, &read, Ok(bytes));
-                    reads.measurements.set(read.op(), Cost::Cache);
+                    reads.measurements.page(&read, Cost::Cache);
                 } else {
                     let permit = ahead.and_then(ReadAhead::try_start);
                     if ahead.is_some() && permit.is_none() {
@@ -297,18 +323,18 @@ impl Driver<'_> {
                     // A missing connection answers immediately, with no waker.
                     if let Pending::Answer(answer) = &mut job {
                         let answer = std::mem::replace(answer, Ok(Vec::new()));
-                        reads.measurements.set(read.op(), Cost::Read(0.));
+                        reads.measurements.page(&read, Cost::Read(0.));
                         reads.land_page(cache, chat, &read, answer.map(Arc::from));
                     } else {
                         reads.pages.insert(read.clone(), job);
-                        reads.measurements.set(read.op(), Cost::Pending);
+                        reads.measurements.page(&read, Cost::Pending);
                     }
                 }
                 reads.attempted.insert(read);
                 changed = true;
             }
         }
-        reads.publish(cache, chat, id, part);
+        reads.publish(cache, chat, (id, part, runs));
         Ok(changed)
     }
 
@@ -320,7 +346,9 @@ impl Driver<'_> {
         local: bool,
         agent: Option<&str>,
     ) -> bool {
-        let Input { id, ordinal, part } = input;
+        let Input {
+            id, ordinal, part, ..
+        } = input;
         // A bash call that AFT moved to the background has a result text (the
         // hand-off) while its shell still runs: its state comes from AFT's
         // record and the live shell, never from the runner's status. Any

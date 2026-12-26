@@ -245,14 +245,22 @@ pub enum Failure {
     Unknown,
 }
 
+const UNREAD: &str = "Couldn't read what this device may use.";
+
+/// The page says [`UNREAD`] whatever the reason was. Only the log says which.
+fn unread(error: &CallError) -> String {
+    let op = Op::CallosumDeviceAccessWatch;
+    if let CallError::Module(refusal) = error {
+        super::log_write_refusal("callosum", op.name(), refusal);
+    } else {
+        crate::log_line!("callosum {} ended: {error}", op.name());
+    }
+    UNREAD.into()
+}
+
 fn failure(op: Op, error: &CallError) -> Failure {
     if let CallError::Module(refusal) = error {
-        if matches!(
-            op,
-            Op::CallosumDeviceAccessSave | Op::CallosumDeviceAccessReset
-        ) {
-            super::log_write_refusal("callosum", op.name(), refusal);
-        }
+        super::log_write_refusal("callosum", op.name(), refusal);
         if refusal.code == "fed_conflict" {
             Failure::Conflict
         } else {
@@ -316,9 +324,13 @@ pub fn decode_write(op: Op, reply: Result<Vec<u8>, CallError>) -> Result<Saved, 
 }
 
 fn watch_body(bytes: &[u8]) -> Result<(Access, Vec<String>), String> {
-    bare(bytes)
-        .map(|body| (body, Vec::new()))
-        .map_err(|_| "Couldn't read what this device may use.".to_owned())
+    bare(bytes).map(|body| (body, Vec::new())).map_err(|_| {
+        crate::log_line!(
+            "callosum {}: an answer this app can't read",
+            Op::CallosumDeviceAccessWatch.name()
+        );
+        UNREAD.to_owned()
+    })
 }
 
 pub async fn watch(
@@ -334,7 +346,7 @@ pub async fn watch(
         wanted,
         tx,
         watch_body,
-        |_| "Couldn't read what this device may use.".to_owned(),
+        unread,
     )
     .await;
 }

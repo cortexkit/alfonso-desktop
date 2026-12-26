@@ -1,7 +1,8 @@
 //! Pictures of a Fonso's own GitHub bot: the row in its details in each of
 //! its states, the question, the steps, and the ends without a bot. Each
-//! fills what the app holds and opens the sheet as a press on the row does.
+//! fills what the app holds and opens the page as a press on the row does.
 
+use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::panes::own_bot::{Accounts, Bot, End, Pick, Run, Standing, Step};
 use rune::Tx;
 
@@ -141,7 +142,7 @@ fn accounts(s: &mut App, organizations: &[&str]) {
     };
 }
 
-/// Mira's details, with the row standing so.
+/// Mira's details at GitHub, with the row standing so.
 fn row(s: &mut App, standing: Standing) {
     details::scenes::start(s, false, false);
     let id = agent(s);
@@ -153,6 +154,7 @@ fn row(s: &mut App, standing: Standing) {
         bot.standing = Some(standing);
         bot.login = Some(BOT.into());
     });
+    details::window::show(s, Part::GitHub, &mut Tx::default());
 }
 
 /// The details of a Fonso whose names are as long as they can be.
@@ -164,11 +166,12 @@ fn long(s: &mut App, change: impl FnOnce(&mut Bot)) {
         bot.login = Some(LONG_BOT.into());
         change(bot);
     });
+    details::window::show(s, Part::GitHub, &mut Tx::default());
 }
 
 pub(super) fn open(s: &mut App) {
-    let agent = agent(s);
-    super::open(s, &agent, details::own_bot::BUTTON, &mut Tx::default());
+    details::window::show(s, Part::GitHub, &mut Tx::default());
+    details::window::open_bot(s, &mut Tx::default());
 }
 
 fn question(s: &mut App, organizations: &[&str], change: impl FnOnce(&mut Bot)) {

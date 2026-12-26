@@ -593,3 +593,77 @@ fn an_apply_that_may_have_arrived_is_lost_and_one_that_never_left_failed() {
     let never = crate::wire::no_link();
     assert!(matches!(apply_answer(Err(&never)), Answer::Failed(_)));
 }
+
+#[test]
+fn plans_that_leave_out_a_part_or_say_nothing_to_approve_apply_nothing() {
+    let mut control = page(balanced());
+    let control_id = press(&mut control, SafetyLevel::Locked);
+    let sent = control.planned(
+        control_id,
+        Planned::Plans(plans("plan-level-unstamped.json")),
+    );
+    assert!(
+        sent.iter()
+            .any(|request| matches!(request, Request::Apply { .. }))
+    );
+
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut page = page(balanced());
+        let id = press(&mut page, SafetyLevel::Locked);
+        let mut plans = plans("plan-level-unstamped.json");
+        if kind == "nothing_to_approve" {
+            plans[0].nothing_to_approve = true;
+        } else {
+            plans[0].waiting_modules = vec![crate::wire::settings::WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: "Chat Views is off, so its changed settings wait until it runs again."
+                    .into(),
+            }]
+            .into();
+        }
+        let discards = page.planned(id, Planned::Plans(plans));
+        assert!(discards.len() > 1, "{kind}");
+        assert!(
+            discards
+                .iter()
+                .all(|request| matches!(request, Request::Discard(_))),
+            "{kind}: nothing is applied, only discarded: {discards:?}"
+        );
+        assert!(!page.busy(), "{kind}");
+    }
+}
+
+#[test]
+fn an_undo_plan_that_leaves_out_a_part_or_says_nothing_to_approve_is_not_applied() {
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut page = applied_sealed();
+        let operation = page.undo_operation().unwrap();
+        let Some(Request::Shows { serial, .. }) = page.send_undo(&operation) else {
+            panic!("no read of the bases");
+        };
+        let Some(Request::UndoPlan { press, .. }) = page.shown(serial, Ok(left())) else {
+            panic!("no plan");
+        };
+        let mut plan = plans("plan-level-stamped.json").remove(0);
+        if kind == "nothing_to_approve" {
+            plan.nothing_to_approve = true;
+        } else {
+            plan.waiting_modules = vec![crate::wire::settings::WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: "Chat Views is off, so its changed settings wait until it runs again."
+                    .into(),
+            }]
+            .into();
+        }
+        let digest = plan.digest.clone();
+        let next = page.planned(press, Planned::Plans(vec![plan]));
+        assert_eq!(next, [Request::Discard(digest)], "{kind}");
+        assert!(!page.busy(), "{kind}");
+        assert!(
+            page.undo().is_some_and(|view| view.said.is_some()),
+            "{kind}"
+        );
+    }
+}

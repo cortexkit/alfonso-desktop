@@ -42,7 +42,6 @@ use super::{
 };
 use crate::shown::Shown;
 use crate::source::Data;
-use crate::source::reach::shown_computer_name;
 use crate::state::App;
 
 /// Where a configuration page's plugins and abilities are read and changed.
@@ -128,7 +127,7 @@ fn find<const N: usize>(data: &Data, agent: &str, ops: [Op; N]) -> Option<Found<
     let offers = &data.details_actions.offers;
     let receipt = offers.receipt(&holder.fingerprint, link)?;
     Some(Found {
-        name: shown_computer_name(holder.name.as_deref(), &holder.fingerprint).map(str::to_owned),
+        name: holder.name,
         shared: ops.map(|op| offers.offer(&holder.fingerprint, Some(link), op) == Offer::Shared),
         at: AccessAt::Paired(PairedAccess {
             link: link.number,
@@ -228,10 +227,8 @@ pub(crate) fn not_shared(data: &Data, agent: &str) -> Option<String> {
     let ShownSource::Paired(holder) = data.shown_source(agent) else {
         return None;
     };
-    (!changes_configuration(data, agent)).then(|| {
-        let name = shown_computer_name(holder.name.as_deref(), &holder.fingerprint);
-        alfonso_core::wire::not_shared(name)
-    })
+    (!changes_configuration(data, agent))
+        .then(|| alfonso_core::wire::not_shared(holder.name.as_deref()))
 }
 
 /// The link and offers `at` names, while they are still the computer's.
@@ -457,6 +454,7 @@ pub(super) fn configure(s: &mut App, agent: &str, serial: u64, request: Request,
     let (out, opening, agent) = (live.out.clone(), opening.to_owned(), agent.to_owned());
     live.runtime.spawn(async move {
         let sent = write
+            .with_move_retry()
             .send_configuration_change(&link, &catalog, &request)
             .await;
         let result = wire::configure_reply(sent);

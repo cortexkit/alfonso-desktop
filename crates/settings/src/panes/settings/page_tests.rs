@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::forms::{self, Form, Position, Scalar};
 use super::rows::{choice_label, number_text, spoken_value};
 use super::*;
-use crate::wire::settings::{FieldKind, decode_modules, decode_schema};
+use crate::wire::settings::{FieldKind, Level, decode_modules, decode_schema};
 
 fn schema(id: &str, properties: Value) -> Schema {
     decode_schema(
@@ -298,6 +298,46 @@ fn refused_row(project: &str, code: &str, pointer: &str, path: Option<&str>, lay
         "module_id": "prefrontal", "project_id": project, "status": "adopted", "gated": true,
         "file_error": {"code": code, "message": "refused", "pointer": pointer, "layer": layer, "path": path}
     })
+}
+
+/// A project's settings file that waits for approval is said on the page of
+/// that project and on the one that counts everywhere, and on no other.
+#[test]
+fn a_projects_waiting_settings_file_is_said_on_its_page_and_everywhere() {
+    use crate::panes::settings::file_change::{
+        OF_PROJECTS_BODY, PROJECT_BODY, PROJECT_TITLE, project_note,
+    };
+    let row = |module: &str, project: &str, status: &str| json!({"module_id": module, "project_id": project, "status": status, "gated": true});
+    let state = refused(json!([
+        row("prefrontal", "garden", "pending_proposal"),
+        row("prefrontal", "shop", "adopted"),
+        row("aft", "shop", "pending_proposal"),
+    ]));
+    let named = |project: &str| Some(format!("{project}-site"));
+    let note = |level: Level| project_note(&state, "prefrontal", &level, &named);
+    assert_eq!(
+        note(Level::Project("garden".into())),
+        Some((PROJECT_TITLE.to_owned(), PROJECT_BODY))
+    );
+    assert_eq!(note(Level::Project("shop".into())), None);
+    assert_eq!(note(Level::Workspace("garden".into())), None);
+    assert_eq!(
+        note(Level::User),
+        Some((
+            "The settings file for garden-site has a change that waits for approval".to_owned(),
+            OF_PROJECTS_BODY
+        ))
+    );
+    let both = refused(json!([
+        row("prefrontal", "garden", "pending_proposal"),
+        row("prefrontal", "shop", "pending_proposal"),
+    ]));
+    assert_eq!(
+        project_note(&both, "prefrontal", &Level::User, &named)
+            .unwrap()
+            .0,
+        "The settings files for garden-site, shop-site have changes that wait for approval"
+    );
 }
 
 /// The notice of a refused project file names the project by its

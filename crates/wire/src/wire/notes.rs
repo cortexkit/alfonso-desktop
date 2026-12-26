@@ -605,6 +605,13 @@ impl Notes {
         Some(round)
     }
 
+    /// Takes back a round that was built and never left this computer, so
+    /// that its drafts can be changed again. Never one kept from an earlier
+    /// try, which may have arrived.
+    pub fn take_back_round(&mut self) {
+        self.round = None;
+    }
+
     /// Whether the round kept here was refused because the Fonso moved, or
     /// was moving: it goes to the computer the Fonso lives on. Any other
     /// answer that refuses it gives the drafts back. A round kept from a lost
@@ -639,7 +646,7 @@ impl Notes {
             Err(NotSent::Refused(reason) | NotSent::NotNow(reason) | NotSent::NoReview(reason)) => {
                 Last::Refused(reason)
             }
-            Err(NotSent::Moved(reason)) => {
+            Err(NotSent::Moved(reason) | NotSent::MoveRefusal(_, reason)) => {
                 self.round = Some(round);
                 Last::Refused(reason)
             }

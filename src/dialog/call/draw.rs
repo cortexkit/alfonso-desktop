@@ -3,7 +3,7 @@
 use alfonso_core::{
     panes::{
         call_dialog::{self as rules, LaidOut, Piece, Raw, RawValue, Tab, Tone, page},
-        call_view::{Body, Head, Part, is_codemode},
+        call_view::{Body, Head, Part, aft::is_bash, is_codemode},
     },
     step_log::Syntax,
     wire::tool_display::PinView,
@@ -39,6 +39,8 @@ const INSET: f32 = 20.;
 /// Stop in the head, for a command that runs: as on its Shells row.
 const STOP_SIZE: f32 = 24.;
 const STOP_KEY: &str = "call-stop";
+/// What the head says of a call that runs, until its time is worth a number.
+const RUNNING: &str = "Running";
 
 /// Stop for the command a bash call runs, while the dialog follows the
 /// command's row on this computer: whom it stops, and the row's words,
@@ -67,7 +69,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32;
         let body_height = (height - head.height(WIDTH.min(available)) - FOOT_HEIGHT).max(0.);
         return Frame {
             width: WIDTH.min(available),
-            label: words.into(),
+            label: words.to_string(),
             ground: Ground::Flat(p.sheet_2),
             scroll: false,
             focus_surface: true,
@@ -77,7 +79,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32;
                 .h(body_height)
                 .min_h(0.)
                 .padding(INSET)
-                .child(notice(s, words, false)),
+                .child(notice(s, &words, false)),
             foot: Foot::new([]),
         };
     }
@@ -124,7 +126,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32;
         Tab::Raw => raw_body(s, opened, raw),
         Tab::Tool => tool(s, opened),
     };
-    let scroll_key = format!("call-scroll-{:?}-{tab:?}", opened.id);
+    let scroll_key = format!("call-scroll-{:?}-{tab:?}", opened.call);
     let following =
         tab == Tab::View && matches!(&selected, Body::Built(_)) && opened.follows_output();
     let mut viewport = col()
@@ -196,6 +198,11 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32;
                     .as_ref()
                     .map(|message| notice(s, message, true).px(INSET).py(S8)),
             )
+            .children(
+                opened
+                    .note()
+                    .map(|words| notice(s, words, false).px(INSET).py(S8)),
+            )
             // Why the person's stop of the command didn't go through, or
             // that its end wasn't confirmed.
             .children(
@@ -206,6 +213,15 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32;
             .child(body),
         foot,
     }
+}
+
+/// What is being loaded, for the turning mark beside the call's place.
+fn progress(opened: &Opened, position: &rules::Position) -> Option<&'static str> {
+    let loads = opened.visit.as_ref().is_some_and(|visit| visit.progress());
+    if loads {
+        return Some("Loading call");
+    }
+    position.reads_on.then_some("Reading more calls")
 }
 
 fn header(
@@ -219,13 +235,18 @@ fn header(
     let window = s.id();
     let p = &s.palette;
     let heading = &opened.heading;
+    let title = head.map_or(heading.title.as_str(), |head| &head.title);
+    // A view of its own is titled with the command's name once the answer gave
+    // it.
+    let command = opened.command_name(s).filter(|name| *name != title);
+    let beside = head.map_or(heading.subtitle.as_str(), |head| {
+        head.beside.as_deref().unwrap_or_default()
+    });
     let mut h = rules::header(
-        head.map_or(heading.title.as_str(), |head| &head.title),
-        head.map_or(heading.subtitle.as_str(), |head| {
-            head.beside.as_deref().unwrap_or_default()
-        }),
+        title,
+        command.unwrap_or(beside),
         &opened.author,
-        opened.view_part(s),
+        (opened.view_part(s), opened.shows_running(s)),
         now(s),
         s.zone(),
     );
@@ -279,7 +300,7 @@ fn header(
     if !waiting {
         frame
             .commands
-            .extend(outcome(opened, &h, p, shaped_outcome.is_some() || from_row));
+            .extend(outcome(s, opened, &h, shaped_outcome.is_some() || from_row));
     }
     if let Some((target, line)) = &stop
         && let Some(control) = line.stop
@@ -321,18 +342,15 @@ fn header(
                 |s, tx| step(s, tx, true),
             ))
             .child(
-                row().w(16.).center_y().children(
-                    opened
-                        .visit
-                        .as_ref()
-                        .filter(|visit| visit.progress())
-                        .map(|_| {
-                            icon(&icons::LOADER_CIRCLE, 12., p.ink_3)
-                                .key("call-progress")
-                                .role("status")
-                                .label("Loading call")
-                        }),
-                ),
+                row()
+                    .w(16.)
+                    .center_y()
+                    .children(progress(opened, &position).map(|label| {
+                        icon(&icons::LOADER_CIRCLE, 12., p.ink_3)
+                            .key("call-progress")
+                            .role("status")
+                            .label(label)
+                    })),
             ),
     );
     // Who made the call, when and how long it took stand at the end of the
@@ -441,7 +459,8 @@ fn header(
     )
 }
 
-fn outcome(opened: &Opened, h: &rules::Header<'_>, p: &Palette, shaped: bool) -> Option<El> {
+fn outcome(s: &InWindow, opened: &Opened, h: &rules::Header<'_>, shaped: bool) -> Option<El> {
+    let p = &s.palette;
     let danger = h
         .outcome
         .as_ref()
@@ -465,7 +484,7 @@ fn outcome(opened: &Opened, h: &rules::Header<'_>, p: &Palette, shaped: bool) ->
                 note.text.as_str(),
                 match note.tone {
                     RowTone::Danger => p.danger,
-                    RowTone::Warning => p.warn,
+                    RowTone::Warning => p.page_warning,
                     RowTone::Success => p.ok,
                     RowTone::Plain => p.ink,
                     RowTone::Muted => p.ink_3,
@@ -482,23 +501,25 @@ fn outcome(opened: &Opened, h: &rules::Header<'_>, p: &Palette, shaped: bool) ->
             Tone::Danger => p.danger,
             Tone::Success => p.ok,
             Tone::Muted => p.ink_3,
-            Tone::Warning => p.warn,
+            Tone::Warning => p.page_warning,
+        };
+        // Words of a view's own, such as "Gathering evidence", say more than a
+        // number would.
+        let counts = ended.running && (ended.label == RUNNING || is_bash(opened.tool_name(s)));
+        let time = opened.counts_since(s).filter(|_| counts);
+        let time = time.and_then(|began| s.dialogs_running_time(began, RUNNING));
+        let says = |says: &str| words(says, 13., 18., MEDIUM, colour);
+        let words = match time {
+            Some(time) => says("").nowrap().live_text_reflow(&time).label(RUNNING),
+            None => says(h.elapsed.as_deref().unwrap_or(ended.label.as_ref()))
+                .label(ended.label.as_ref()),
         };
         return Some(
             row()
                 .gap(S6)
                 .center_y()
                 .children(ended.running.then(|| icon(&icons::CLOCK, 12., p.ink_4)))
-                .child(
-                    words(
-                        h.elapsed.as_deref().unwrap_or(ended.label.as_ref()),
-                        13.,
-                        18.,
-                        MEDIUM,
-                        colour,
-                    )
-                    .label(ended.label.as_ref()),
-                ),
+                .child(words),
         );
     }
     None
@@ -698,7 +719,7 @@ fn raw_section(
                                                 Syntax::Key => p.ink,
                                                 Syntax::String => p.ok,
                                                 Syntax::Number => p.ink,
-                                                Syntax::Boolean => p.warn,
+                                                Syntax::Boolean => p.page_warning,
                                             },
                                         )
                                     })
@@ -822,9 +843,9 @@ fn tool(s: &InWindow, opened: &Opened) -> El {
             let may_fold = !opened.all_description && characters > 900;
             let folded = may_fold && opened.description_height.is_none_or(|h| h > PREVIEW_HEIGHT);
             let painted = if may_fold {
-                let id = opened.id.clone();
+                let call = opened.call.clone();
                 painted.on_layout_tx(move |s, [_, _, _, height], tx| {
-                    report_description_height(s, &id, height, tx);
+                    report_description_height(s, &call, height, tx);
                 })
             } else {
                 painted
@@ -1111,7 +1132,7 @@ pub(super) fn rule(p: &Palette) -> El {
 }
 
 fn dot(p: &Palette) -> El {
-    words("·", 12., 16., REGULAR, p.ink_4)
+    words("·", 12., 16., REGULAR, p.faint_words())
 }
 
 pub(super) fn markdown(s: &InWindow, words: &str) -> El {
@@ -1122,16 +1143,13 @@ pub(super) fn markdown(s: &InWindow, words: &str) -> El {
     )
     .text(s.palette.ink)
     .selection(s.palette.text_selection);
-    rune_kit::markdown::Markdown::new(words.to_owned())
+    let markdown = rune_kit::markdown::Markdown::new(words.to_owned())
         .html_as_text(true)
         .style(style)
-        .link_menu(false)
         .tasks_read_only()
         .wrap_anywhere(true)
-        .selectable(!s.windows.get(window).gate.looks_only())
-        .on_link_tx(move |s: &mut App, href, tx| {
-            crate::panes::document::open_link(s, href, None, None, tx)
-        })
+        .selectable(!s.windows.get(window).gate.looks_only());
+    crate::ui::links::linked_alone(s, markdown, words, None, super::open_link)
         .build(&s.kit)
         .w_full()
         .min_w(0.)

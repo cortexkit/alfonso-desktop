@@ -193,13 +193,13 @@ impl Around<'_> {
         let refused = s.data.routing_page.draft();
         let refused = refused.refusal(&control(target, &served.task)).is_some();
         // A rule the person set, or a plan's, stands out from the many that
-        // only follow their plan. One that can't be changed is faint.
+        // only follow their plan, and from one that can't be changed.
         let ink = match view.press {
-            Press::None if waiting.is_none() => p.ink_4,
+            Press::None if waiting.is_none() => p.ink_3,
             Press::OpenTask if view.why.is_some() => p.ink_3,
             Press::OpenTask => p.ink,
             _ if view.own || !model => p.ink,
-            _ => p.ink_4,
+            _ => p.ink_3,
         };
         let here = self.at == Some(&at);
         let open = self.menu == Some(&at);

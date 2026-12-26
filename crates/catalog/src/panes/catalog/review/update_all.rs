@@ -66,7 +66,7 @@ pub const UPDATING: &str = "Updating\u{2026}";
 /// The line under the packages once the update was saved.
 pub const OTHERS: &str = "Your other computers update when they\u{2019}re on.";
 /// What the dialog says when nobody answered the confirmation.
-pub const TIMED_OUT: &str = "The confirmation timed out.";
+pub const TIMED_OUT: &str = "Verifying it\u{2019}s you took too long.";
 
 /// The dialog's heading, by how many packages the button updates.
 pub fn heading(count: usize) -> String {
@@ -508,6 +508,10 @@ impl Updates {
                     self.set_stage(Stage::Ended(Ending::Unsupported));
                     None
                 }
+                Code::AppTooOld => {
+                    self.set_stage(Stage::Ended(Ending::AppTooOld));
+                    None
+                }
                 // The review named as replaced can't be replaced any more:
                 // the same set is asked for without naming one.
                 Code::ReviewChanged
@@ -851,9 +855,13 @@ impl Updates {
 
     /// Check status: the read of how the approval sent ended, by its own
     /// key, when its ending isn't known.
-    pub fn check_status(&self, attempts: &mut Attempts) -> Option<Sent> {
+    pub fn check_status(
+        &self,
+        attempts: &mut Attempts,
+        origin: Option<&AttemptOrigin>,
+    ) -> Option<Sent> {
         let key = self.attempt_key()?;
-        let (route, request) = attempts.check_status(key)?;
+        let (route, request) = attempts.check_status_on(key, origin)?;
         Some(Sent {
             route,
             key: key.to_owned(),
@@ -931,6 +939,11 @@ impl Updates {
             State::StatusRefused(code) => {
                 let notice = refused(&Refusal::Code(code.clone()));
                 (code, notice)
+            }
+            State::NeverArrived => {
+                self.last = None;
+                self.notice = Some(never_arrived());
+                return self.begin();
             }
         };
         if matches!(
@@ -1123,6 +1136,10 @@ impl Updates {
                 view.notice = Some(refused(&Refusal::Code(code.clone())));
                 None
             }
+            Some(State::NeverArrived) => {
+                view.notice = Some(never_arrived());
+                None
+            }
             Some(State::Conflict) => Some(Point {
                 busy: false,
                 label: words::CONFLICT.into(),
@@ -1134,6 +1151,13 @@ impl Updates {
                 None
             }
         };
+    }
+}
+
+fn never_arrived() -> Notice {
+    Notice {
+        words: words::NOT_SAVED.into(),
+        cannot_ask: false,
     }
 }
 

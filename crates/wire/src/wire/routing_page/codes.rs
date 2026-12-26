@@ -205,6 +205,8 @@ codes! {
         /// Other models could run, but aren't good enough for this panel.
         BelowFloor = "floor_unmeetable",
         CatalogWithdrawn = "catalog_withdrawn",
+        /// Routing has no list of models yet, as right after a start.
+        CatalogNotLoaded = "catalog_not_loaded",
     }
 
     /// Why routing picked a model.

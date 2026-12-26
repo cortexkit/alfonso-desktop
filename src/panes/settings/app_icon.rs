@@ -71,7 +71,6 @@ pub(super) fn card(s: &InWindow, pane: u64) -> El {
         .motion(Spring::NONE)
         .px(across)
         .py(down)
-        .fill(p.sheet)
         .child(
             col().w_full().min_w(0.).child(title).child(
                 line(words::DESCRIPTION, WORDS_SIZE, REGULAR, p.ink_3)

@@ -17,6 +17,7 @@ use super::{autonomy, forms, schedule, words};
 use crate::panes::autonomy_level;
 use crate::panes::spending::media::{self, record::Record as MediaRecord};
 use crate::panes::spending::{named_maps, settings as budgets};
+use crate::typed_number::{pointed, ungrouped, write_with_point};
 
 /// Schema ownership of settings keyed by project in the user's file.
 pub mod personal;
@@ -983,9 +984,9 @@ impl SettingsState {
         key: &DraftKey,
     ) -> Option<(BTreeMap<String, u64>, Vec<ConfigEdit>)> {
         let draft = self.drafts.get(key)?;
-        if !self.show_pairs.contains_key(key)
-            || (!draft.named_maps.is_empty()
-                && !self.schemas.get(&key.module_id).is_some_and(Result::is_ok))
+        let pair = self.show_pairs.get(key)?;
+        if (!draft.named_maps.is_empty()
+            && !self.schemas.get(&key.module_id).is_some_and(Result::is_ok))
             || !draft.checked
             || !draft.issues.is_empty()
             || draft.held.is_empty()
@@ -994,7 +995,13 @@ impl SettingsState {
         }
         Some((
             BTreeMap::from([(key.module_id.clone(), draft.base_generation)]),
-            draft.held.iter().map(Edit::config_edit).collect(),
+            match self.schemas.get(&key.module_id) {
+                Some(Ok(schema)) => together(schema, pair, &draft.held),
+                _ => draft.held.clone(),
+            }
+            .iter()
+            .map(Edit::config_edit)
+            .collect(),
         ))
     }
 
@@ -1413,28 +1420,6 @@ impl DraftForms<'_> {
         map_name_rule(self.preview(map).as_ref(), self.pair, map, form)
     }
 
-    /// A table row only joins columns on screen. Its values are separate edits.
-    pub fn add_table_key(&mut self, columns: &[String], name: &str) -> Result<String, AddRefusal> {
-        if columns
-            .iter()
-            .any(|column| self.preview(&join(column, name)).is_some())
-        {
-            return Err(AddRefusal::Duplicate);
-        }
-        let mut first = None;
-        let mut refusal = AddRefusal::Unavailable;
-        for column in columns {
-            match self.add_key(column, name) {
-                Ok(path) => {
-                    first.get_or_insert(path);
-                }
-                Err(AddRefusal::Unavailable) => {}
-                Err(why) => refusal = why,
-            }
-        }
-        first.ok_or(refusal)
-    }
-
     pub fn list_edit(&mut self, path: &str, edit: ListEdit<'_>) -> bool {
         let Some(field) = allowed_field(self.schema, &self.key.level, path) else {
             return false;
@@ -1740,6 +1725,58 @@ pub fn covers(parent: &str, path: &str) -> bool {
         .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
 }
 
+/// `held` as a plan takes them. Subconscious up to 0.25.42 checks the user's
+/// own settings after every single edit, so members that an object can't be
+/// without (quiet hours need a start and an end) were refused, each for want
+/// of the other. While such an object doesn't exist yet, its members go as
+/// one value, which writes the same settings.
+fn together(schema: &Schema, pair: &ShowPair, held: &[Edit]) -> Vec<Edit> {
+    let group = |edit: &Edit| {
+        if edit.action == EditAction::Remove {
+            return None;
+        }
+        edit.path
+            .match_indices('/')
+            .skip(1)
+            .map(|(cut, _)| &edit.path[..cut])
+            .find(|path| {
+                pair.shown.value_at(path).is_none_or(Value::is_null)
+                    && known_field(schema, path)
+                        .is_some_and(|field| !field.required_properties.is_empty())
+            })
+            .map(str::to_owned)
+    };
+    let groups: Vec<Option<String>> = held.iter().map(group).collect();
+    let mut sent: Vec<Edit> = Vec::with_capacity(held.len());
+    for (edit, group) in held.iter().zip(&groups) {
+        let Some(path) = group else {
+            sent.push(edit.clone());
+            continue;
+        };
+        if groups.iter().filter(|other| *other == group).count() < 2 {
+            sent.push(edit.clone());
+            continue;
+        }
+        let tail = &edit.path[path.len()..];
+        match sent.iter_mut().find(|sent| sent.path == *path) {
+            Some(Edit {
+                action: EditAction::Set(value),
+                ..
+            }) => change_value(value, tail, edit.action.clone()),
+            _ => {
+                let mut value = Value::Null;
+                change_value(&mut value, tail, edit.action.clone());
+                sent.push(Edit {
+                    path: path.clone(),
+                    action: EditAction::Set(value),
+                    ..edit.clone()
+                });
+            }
+        }
+    }
+    sent
+}
+
 fn change_value(value: &mut Value, path: &str, action: EditAction) {
     let Some((_, name, tail)) = split(path) else {
         *value = match action {
@@ -1795,7 +1832,7 @@ fn above_value(schema: &Schema, pair: &ShowPair, path: &str) -> Option<Value> {
 /// in the middle of a number. Digit groups don't count, so a whole number
 /// still takes its groups as it is typed.
 fn keeps_typing(value: &Value, text: &str) -> bool {
-    ungrouped(text) != super::text_of(value)
+    ungrouped(text).is_none_or(|plain| plain != super::text_of(value))
 }
 
 /// Whether emptying a setting's box takes its value out instead of setting
@@ -2070,8 +2107,8 @@ fn map_name_rule(held: Option<&Value>, pair: &ShowPair, map: &str, form: forms::
 
 fn typed_value(field: &Field, text: &str) -> Result<Value, String> {
     // Only a single integer or number setting has a unit.
-    if let Some(unit) = field.unit {
-        return super::units::read(unit, field.kind == FieldKind::Integer, &ungrouped(text));
+    if field.unit.is_some() {
+        return typed_number(field, text);
     }
     match field.kind {
         FieldKind::String => Ok(Value::String(text.into())),
@@ -2079,34 +2116,35 @@ fn typed_value(field: &Field, text: &str) -> Result<Value, String> {
             .parse::<bool>()
             .map(Value::Bool)
             .map_err(|_| words::BOOLEAN.into()),
-        FieldKind::Integer => {
-            read_typed(&field.kind, &ungrouped(text), None, None).map_err(|_| words::INTEGER.into())
-        }
-        FieldKind::Number => {
-            read_typed(&field.kind, &ungrouped(text), None, None).map_err(|_| words::NUMBER.into())
-        }
+        FieldKind::Integer | FieldKind::Number => typed_number(field, text),
         FieldKind::Scalars(_) => read_typed(&field.kind, text, None, None),
         _ => read_json(text),
     }
 }
 
-/// A typed number without the commas that group its digits: a number field
-/// shows "500,000" as the app's other numbers read, and the person may keep
-/// typing in that form. Only a comma between two digits is a separator, so
-/// any other comma still makes the text unreadable as a number.
-fn ungrouped(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    chars
-        .iter()
-        .enumerate()
-        .filter(|&(at, c)| {
-            *c != ','
-                || !(at > 0
-                    && chars[at - 1].is_ascii_digit()
-                    && chars.get(at + 1).is_some_and(char::is_ascii_digit))
-        })
-        .map(|(_, c)| *c)
-        .collect()
+/// What was typed into a number setting. The field shows "500,000" as the
+/// app's other numbers read, and the person may keep typing in that form, so
+/// commas that group digits in threes are taken out. With any other comma the
+/// text is no number: "0,35" must not become 35. Where the setting would take
+/// it with a point instead, the reason says so.
+fn typed_number(field: &Field, text: &str) -> Result<Value, String> {
+    let read = |text: &str| match field.unit {
+        Some(unit) => super::units::read(unit, field.kind == FieldKind::Integer, text),
+        None => read_typed(&field.kind, text, None, None).map_err(|_| {
+            if field.kind == FieldKind::Integer {
+                words::INTEGER.to_owned()
+            } else {
+                words::NUMBER.to_owned()
+            }
+        }),
+    };
+    if let Some(plain) = ungrouped(text) {
+        return read(&plain);
+    }
+    match pointed(text).filter(|pointed| read(pointed).is_ok()) {
+        Some(pointed) => Err(write_with_point(&pointed)),
+        None => read(text),
+    }
 }
 
 fn checked_json(field: &Field, path: &str, text: &str) -> Result<Value, String> {
@@ -2294,6 +2332,90 @@ mod draft_tests {
 
     fn serialized_edits(draft: &Draft) -> Value {
         plan_request(draft.held(), BTreeMap::new())["edits"].clone()
+    }
+
+    /// Quiet hours need a start and an end. While there are none, the two go
+    /// to the plan as one value, because the user's settings were checked after
+    /// every single edit; the person's draft keeps its two edits.
+    #[test]
+    fn members_that_need_each_other_are_sent_as_one_value() {
+        let schema: Value =
+            serde_json::from_str(fixture!("settings-census/prefrontal.schema.json")).unwrap();
+        let hours = find(&schema, "quiet_hours").expect("the census has quiet hours");
+        let properties = json!({
+            "notices": {"type": "object", "properties": {
+                "quiet_hours": hours, "limit": {"type": "integer"}
+            }}
+        });
+        let start = "/notices/quiet_hours/start";
+        let end = "/notices/quiet_hours/end";
+        let staged = |document: Value, edits: &[(&str, Value)]| {
+            let (mut state, key) = state(
+                properties.clone(),
+                document.clone(),
+                json!({}),
+                document.clone(),
+            );
+            for (path, value) in edits {
+                let action = EditAction::Set(value.clone());
+                assert!(state.draft_forms(&key).unwrap().stage(path, action));
+            }
+            let (_, sent) = state.draft_plan_inputs(&key).expect("a plan can be asked");
+            let sent = serde_json::to_value(sent).unwrap();
+            let sent = sent.as_array().unwrap().iter();
+            let sent: Vec<_> = sent
+                .map(|edit| {
+                    (
+                        edit["path"].as_str().unwrap().to_owned(),
+                        edit["set"].clone(),
+                    )
+                })
+                .collect();
+            (sent, state.drafts[&key].held().len())
+        };
+        let both = [
+            (end, json!("07:00")),
+            ("/notices/limit", json!(3)),
+            (start, json!("22:00")),
+        ];
+        for none_yet in [
+            json!({}),
+            json!({"notices": {}}),
+            json!({"notices": {"quiet_hours": null}}),
+        ] {
+            let (mut sent, held) = staged(none_yet, &both);
+            sent.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(
+                sent,
+                [
+                    ("/notices/limit".to_owned(), json!(3)),
+                    (
+                        "/notices/quiet_hours".to_owned(),
+                        json!({"start": "22:00", "end": "07:00"})
+                    ),
+                ]
+            );
+            assert_eq!(held, 3, "the draft is the person's own edits");
+        }
+        // Where the hours exist, each edit goes alone, so nothing beside it
+        // is written again.
+        let there = json!({"notices": {"quiet_hours": {"start": "21:00", "end": "06:00"}}});
+        let (sent, _) = staged(there.clone(), &both[..1]);
+        assert_eq!(sent, [(end.to_owned(), json!("07:00"))]);
+        let (sent, _) = staged(there, &both);
+        assert_eq!(sent.len(), 3);
+    }
+
+    /// The first member called `name` anywhere in `value`.
+    fn find(value: &Value, name: &str) -> Option<Value> {
+        match value {
+            Value::Object(object) => object
+                .get(name)
+                .cloned()
+                .or_else(|| object.values().find_map(|value| find(value, name))),
+            Value::Array(list) => list.iter().find_map(|value| find(value, name)),
+            _ => None,
+        }
     }
 
     #[test]
@@ -2873,9 +2995,40 @@ mod draft_tests {
         assert_eq!(typed_value(field("/whole"), "500,000"), Ok(json!(500000)));
         assert_eq!(typed_value(field("/whole"), "-1,000"), Ok(json!(-1000)));
         assert_eq!(typed_value(field("/share"), "1,234.5"), Ok(json!(1234.5)));
+        assert_eq!(typed_value(field("/share"), "1,234"), Ok(json!(1234.0)));
         assert!(typed_value(field("/whole"), "5,").is_err());
         assert!(typed_value(field("/whole"), ",5").is_err());
         assert_eq!(typed_value(field("/words"), "a,b"), Ok(json!("a,b")));
+    }
+
+    /// Much of the world writes 0.35 as "0,35". Dropping that comma would
+    /// save 35, so the number is refused and the reason says how to write it.
+    #[test]
+    fn a_decimal_comma_is_refused_and_never_dropped() {
+        let schema = schema(
+            "decimal-comma",
+            json!({
+                "whole": {"type":"integer"},
+                "share": {"type":"number"},
+                "wait": {"type":"integer", "x-ck-kind":"duration", "x-ck-unit":"ms"},
+            }),
+        );
+        let refused = |pointer: &str, text: &str| {
+            let field = schema.fields.iter().find(|field| field.pointer == pointer);
+            typed_value(field.unwrap(), text).unwrap_err()
+        };
+        assert!(schema.fields.iter().any(|field| field.unit.is_some()));
+        for (pointer, text, words) in [
+            ("/share", "0,35", "Write it with a point: 0.35"),
+            ("/share", "0,350", "Write it with a point: 0.350"),
+            ("/share", "2,5", "Write it with a point: 2.5"),
+            ("/share", "12,50", "Write it with a point: 12.50"),
+            ("/wait", "1,5 h", "Write it with a point: 1.5 h"),
+            ("/share", "1.234,5", words::NUMBER),
+            ("/whole", "2,5", words::INTEGER),
+        ] {
+            assert_eq!(refused(pointer, text), words, "{pointer} {text}");
+        }
     }
 
     /// The project is the key of a personal setting. It does not get to

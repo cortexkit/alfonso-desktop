@@ -6,7 +6,7 @@ use alfonso_core::panes::catalog::update::service::Choice;
 use rune::{El, Tx, col, row};
 
 use super::super::{Edge, Page, fields, frame, views};
-use super::{App, discovered_updates, styled};
+use super::{App, drawn_updates, styled};
 use crate::source::catalog_reads::automatic;
 use crate::ui::scale::{S4, S8, S10, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_ROW_START};
 
@@ -18,7 +18,7 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
     let waiting = |control| {
         (
             control,
-            notice.unwrap_or("Waiting for confirmation."),
+            notice.unwrap_or("Waiting for you to verify it\u{2019}s you."),
             notice.is_some(),
         )
     };
@@ -27,14 +27,17 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
             automatic::Waiting::Saving => styled("Saving…", UPDATES_DETAIL, p.ink_3),
             automatic::Waiting::Nothing => row(),
         })
-    } else if let Some(token) = automatic::token(s) {
-        let on = token.setting().on();
-        let (key, press) = press(pane, token);
-        let control = fields::activate(
-            fields::switch(on, p).label(rules::TITLE).focusable(true),
-            key,
-            press,
-        );
+    } else if let Some((on, serial)) = automatic::drawn(s) {
+        // The switch keeps its own key, so the keyboard stays on it while the
+        // value is read again. What it stands in names the value it was
+        // drawn for: a press held while that changed lands on another
+        // control and does nothing.
+        let switch = fields::switch(on, p).label(rules::TITLE).focusable(true);
+        let switch = match automatic::token(s) {
+            Some(token) => fields::activate(switch, switch_key(pane), press(pane, token)),
+            None => fields::activate(switch, switch_key(pane), |_, _| {}),
+        };
+        let control = row().key(drawn_key(pane, serial)).child(switch);
         (
             control,
             notice.unwrap_or_else(|| rules::explanation(on)),
@@ -97,38 +100,46 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
         .child(frame(body, Edge::at(0, 1), p))
 }
 
-/// The switch's key in `pane` and what a press on it does, for the value
-/// `token` stands for. The key names the token, so a press held while the
-/// value or its fleet changed lands on a different control and does nothing.
-fn press(pane: u64, token: Token) -> (String, impl Fn(&mut App, &mut Tx) + 'static) {
-    let key = format!("automatic-{pane}-{}", token.serial());
-    let control = key.clone();
-    let press = move |s: &mut App, tx: &mut Tx| {
+/// The switch's own key in `pane`.
+fn switch_key(pane: u64) -> String {
+    format!("automatic-{pane}")
+}
+
+/// The key of what the switch stands in, drawn for the value at `serial`.
+fn drawn_key(pane: u64, serial: u64) -> String {
+    format!("automatic-{pane}-{serial}")
+}
+
+/// What a press on the switch does, for the value `token` stands for.
+fn press(pane: u64, token: Token) -> impl Fn(&mut App, &mut Tx) + 'static {
+    let control = drawn_key(pane, token.serial());
+    move |s: &mut App, tx: &mut Tx| {
         if s.windows.has(tx.window_key()) && views(s, tx.window_key()).page == Page::Updates {
             automatic::toggle(s, &control, &token, tx);
         }
-    };
-    (key, press)
+    }
 }
 
 /// A press a test keeps to make later.
 #[cfg(test)]
 pub(crate) type KeptPress = Box<dyn Fn(&mut App, &mut Tx)>;
 
-/// The switch's key in `pane` and its press exactly as the card would draw
+/// The key the switch is drawn under in `pane` and its press exactly as the card would draw
 /// them now, for a test to press later, after the value has changed under
 /// it. None while the setting is unavailable.
 #[cfg(test)]
 pub(crate) fn press_as_drawn(s: &App, pane: u64) -> Option<(String, KeptPress)> {
-    let (key, press) = press(pane, automatic::token(s)?);
-    Some((key, Box::new(press)))
+    let token = automatic::token(s)?;
+    let key = drawn_key(pane, token.serial());
+    Some((key, Box::new(press(pane, token))))
 }
 
-/// Only current offers have a choice. Index them once per list, not once
-/// per row, and don't attach a reason to a different version of a package.
+/// Only offers that were current when they were read have a choice. Index
+/// them once per list, not once per row, and don't attach a reason to a
+/// different version of a package.
 pub(super) fn reasons(s: &App) -> std::collections::HashMap<&str, (&Choice, String)> {
-    let on = automatic::token(s).is_some_and(|token| token.setting().on());
-    discovered_updates(s)
+    let on = automatic::drawn(s).is_some_and(|(on, _)| on);
+    drawn_updates(s)
         .into_iter()
         .flat_map(|projection| projection.rows())
         .filter_map(|row| {

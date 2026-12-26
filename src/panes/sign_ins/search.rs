@@ -161,7 +161,7 @@ fn escape(s: &mut App, pane: u64, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// `/` on the list moves the keyboard into the field, as it does on the
 /// other pages with a search field.
 pub(super) fn slash(s: &App, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if !matches!(&event.key, Key::Text(key) if key == "/") || !offered(s) {
+    if crate::ui::typed::sign(event) != Some("/") || !offered(s) {
         return false;
     }
     crate::ui::focus(tx, FIELD);

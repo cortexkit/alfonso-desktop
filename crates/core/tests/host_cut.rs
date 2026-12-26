@@ -1,7 +1,7 @@
 //! The runner may shorten either a successful result or an error. Read
 //! the status independently and keep the exact text, including its notice.
 
-use alfonso_core::wire::transcript::{Part, exact_message, page};
+use alfonso_core::wire::transcript::{Part, exact_message, page_messages};
 use serde_json::Value;
 
 fn record(file: &str) -> Vec<u8> {
@@ -39,10 +39,8 @@ fn replay_each_host_page_and_exact_read() {
             assert_eq!(call["isError"], failed);
             assert_eq!(call["outputBytes"], text.len());
             assert!(!text.is_empty());
-            let rows = page(&short).unwrap();
-            assert!(rows.unreadable.is_empty(), "{prefix}");
+            let rows = page_messages(&short);
             let calls: Vec<_> = rows
-                .messages
                 .iter()
                 .filter(|row| row.parts.iter().any(|p| matches!(p, Part::Tool { .. })))
                 .collect();

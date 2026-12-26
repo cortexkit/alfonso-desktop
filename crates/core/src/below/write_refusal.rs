@@ -200,7 +200,6 @@ fn every_write_refusal_uses_words_chosen_by_the_app() {
         (CoreRoomRemove, REFUSED, BUSY_WRITE, mutate),
         (CoreAskAnswer, ANSWER, BUSY_WRITE, ask),
         (CoreAskClarify, ANSWER, BUSY_WRITE, ask),
-        (CoreAskDismiss, ANSWER, BUSY_WRITE, ask),
         (CoreAskDismissChecked, ANSWER, BUSY_WRITE, ask),
         (CoreAskKeepForLater, REFUSED, BUSY_WRITE, |_, b| {
             only_error(ask_keep::outcome(
@@ -211,12 +210,6 @@ fn every_write_refusal_uses_words_chosen_by_the_app() {
         }),
         (
             VaultSecretApprove,
-            "Nothing was allowed. The vault refused this approval.",
-            BUSY_WRITE,
-            |op, b| vault_answer::vault_refusal(op, &b),
-        ),
-        (
-            VaultManifestApprove,
             "Nothing was allowed. The vault refused this approval.",
             BUSY_WRITE,
             |op, b| vault_answer::vault_refusal(op, &b),

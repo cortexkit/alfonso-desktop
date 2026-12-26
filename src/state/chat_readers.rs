@@ -1,22 +1,57 @@
 //! Each window's readers of the chats its panes show: which chat a pane
 //! reads, the level and width it is drawn at, and what the person opened in
 //! it. Two panes on one chat, or two windows on one page, read it each at
-//! its own place.
+//! its own place, whether or not the person chose a level for either.
 //!
 //! A quick session's Chat pane has a reader like any other, kept under its
-//! visit and the number the pane is drawn under rather than under a page.
+//! visit and the number the pane is drawn under rather than under a page. So
+//! has the transcript a dialog shows over a page (a run's, a chart step's or
+//! a delegated worker's), under the page and the one number every dialog
+//! draws its transcript under.
+
+use alfonso_chat::list::screens::Reading;
+use alfonso_core::wire::quick_chat::QuickChatKey;
+use alfonso_core::wire::quick_chat::listed_computer;
 
 use super::*;
-use crate::chat::pane::Synced;
-use crate::source::quick_sessions::area::{self, visit::Visit};
+use crate::chat::items::Said;
+use crate::chat::pane::PartsNow;
+use crate::chat::rows::{Parts, Thing};
+use crate::source::quick_sessions::area;
 
-/// A quick session's Chat pane, as its reader is kept.
-struct QuickPane {
-    key: (String, u64),
-    subject: String,
-    detail: ResolvedDetail,
-    /// What was open in it when the window last left it.
-    folds: HashMap<String, crate::chat::pane::FoldChoice>,
+/// What a reader is kept under: the page and the pane of its chat, and whose
+/// chat it is. So a pane that shows another chat for a while finds its place
+/// again, and two dialogs one over the other have a reader each.
+pub(crate) type ReaderKey = (String, u64, String);
+
+/// How long after something arrived a chat's rows may still move, in seconds.
+/// Rune lets rows go at a limited speed: a whole pane of them that folds away
+/// takes most of this.
+const GLIDES: f64 = 2.;
+
+/// A pane whose rows still move for something that arrived.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glide {
+    /// How often the person had changed what the pane shows
+    /// ([`PaneChat::turned`]). A change of theirs lands at once.
+    pub(crate) turned: u64,
+    /// Until when, by the window's clock.
+    until: f64,
+}
+
+/// The reply that a part of a chat is, if it is one. Words that the person
+/// stopped the Fonso at aren't: the model doesn't have them.
+fn reply_of(part: &crate::chat::rows::Part) -> Option<&Said> {
+    if part.stopped {
+        return None;
+    }
+    match &part.what {
+        Thing::Item(item) => match &**item {
+            Item::Said(said) | Item::Reply(said) => Some(said),
+            _ => None,
+        },
+        Thing::Entry(_) => None,
+    }
 }
 
 impl App {
@@ -35,6 +70,58 @@ impl App {
         (shown, pane)
     }
 
+    /// The chat that pane `pane` of the window `which` draws from its list while
+    /// it shows `agent`. A Fonso on the move has no session for a while, and its
+    /// pane keeps the chat it had. None for a Fonso that never had one.
+    pub(super) fn chat_in_pane(&self, which: impl Which, pane: u64, agent: &str) -> Option<Key> {
+        #[cfg(test)]
+        if self.draws_samples {
+            return None;
+        }
+        if let Some(chat) = self.data.chat_of(agent) {
+            return Some(chat);
+        }
+        let which = self.windows.id_of(which);
+        let key = self.reader_key(which, pane, agent);
+        let reader = ShownBy::peek(&self.windows.get(which).pane_chats).get(&key)?;
+        let chat = &reader.listed()?.draws.of.chat;
+        self.data.held_chat_list(chat)?;
+        Some(chat.clone())
+    }
+
+    /// What the reader of `subject` in pane `pane` is kept under.
+    pub(crate) fn reader_key(&self, which: impl Which, pane: u64, subject: &str) -> ReaderKey {
+        let (page, pane) = self.pane_chat_key(which, pane);
+        (page, pane, subject.to_owned())
+    }
+
+    /// The parts that the rows of pane `pane` are made from. None while the
+    /// rows are behind the chat, which they are at most until the next poll:
+    /// nothing can be looked up in them, or changed, before that.
+    pub(crate) fn chat_parts(
+        &self,
+        which: impl Which,
+        pane: u64,
+        subject: &str,
+    ) -> Option<PartsNow<'_>> {
+        let window = self.windows.id_of(which);
+        let key = self.reader_key(window, pane, subject);
+        let readers = ShownBy::peek(&self.windows.get(window).pane_chats);
+        let reader = readers.get(&key)?;
+        if reader.listed().is_none() {
+            return Some(reader.own_parts());
+        }
+        let place = chat_screens::SpotPlace::Pane(pane);
+        let screen = self
+            .chat_screens
+            .screen_at(chat_screens::Spot { window, place })?;
+        let drawn = self.data.chat_drawn.of(screen);
+        let drawn = drawn.filter(|drawn| reader.is_of(drawn))?;
+        Some(PartsNow::Listed(drawn.shown().making().parts()))
+    }
+
+    /// The reader of pane `pane` in the window `which`, while the pane shows
+    /// `subject`. None before the poll that first sees the pane there.
     pub(crate) fn chat_of(
         &self,
         which: impl Which,
@@ -50,14 +137,8 @@ impl App {
         pane: u64,
         subject: &str,
     ) -> Option<&PaneChat> {
-        let key = self.pane_chat_key(which, pane);
-        if let Some(reader) = ShownBy::of(&self.windows.get(which).pane_chats, &key)
-            .get(&key)
-            .filter(|reader| reader.subject == subject)
-        {
-            return Some(reader);
-        }
-        self.held_chat(subject).map(|chat| &**chat)
+        let key = self.reader_key(which, pane, subject);
+        ShownBy::of(&self.windows.get(which).pane_chats, &key).get(&key)
     }
 
     /// [`Self::chat_of`] without a read Rune records, for a row of the chat's
@@ -69,45 +150,61 @@ impl App {
         pane: u64,
         subject: &Subject,
     ) -> Option<&PaneChat> {
-        let key = self.pane_chat_key(which, pane);
-        let own = ShownBy::peek(&self.windows.get(which).pane_chats)
-            .get(&key)
-            .filter(|reader| reader.subject == subject.key());
-        let held = || {
-            let chat = ShownBy::peek(&self.chats).get(subject.key())?;
-            Some(&**chat)
-        };
-        own.or_else(held)
+        let key = self.reader_key(which, pane, subject.key());
+        ShownBy::peek(&self.windows.get(which).pane_chats).get(&key)
     }
 
+    /// Changes the reader of pane `pane`, which is handed the parts its rows
+    /// are made from. Nothing happens where the pane doesn't show the chat
+    /// `subject`, or doesn't have its rows yet ([`Self::chat_parts`]).
     pub(crate) fn edit_chat_reader(
         &mut self,
         which: impl Which,
         pane: u64,
-        key: &str,
-        edit: impl FnOnce(&mut PaneChat),
+        subject: &str,
+        edit: impl FnOnce(&mut PaneChat, &Parts),
     ) {
-        let pane_key = self.pane_chat_key(which, pane);
-        if ShownBy::peek(&self.windows.get(which).pane_chats)
-            .get(&pane_key)
-            .is_some_and(|reader| reader.subject == key)
-        {
-            ShownBy::apply_key(
-                &mut self.windows.get_mut(which).pane_chats,
-                &pane_key,
-                |store| {
-                    edit(store.get_mut(&pane_key).unwrap());
-                    true
-                },
-            );
-        } else {
-            ShownBy::apply_key(&mut self.chats, key, |store| {
-                store.get_mut(key).is_some_and(|chat| {
-                    edit(chat);
-                    true
-                })
-            });
+        let window = self.windows.id_of(which);
+        if self.chat_parts(window, pane, subject).is_none() {
+            return;
         }
+        let key = self.reader_key(window, pane, subject);
+        // Taken out for the change, because it reads parts that the app holds.
+        let readers = ShownBy::quiet(&mut self.windows.get_mut(window).pane_chats);
+        let Some(mut reader) = readers.remove(&key) else {
+            return;
+        };
+        if reader.listed().is_some() {
+            let place = chat_screens::SpotPlace::Pane(pane);
+            let spot = chat_screens::Spot { window, place };
+            let screen = self.chat_screens.screen_at(spot);
+            if let Some(drawn) = screen.and_then(|screen| self.data.chat_drawn.of(screen)) {
+                edit(&mut reader, drawn.shown().making().parts());
+            }
+        } else {
+            reader.edit_with_own_parts(edit);
+        }
+        ShownBy::apply_key(
+            &mut self.windows.get_mut(window).pane_chats,
+            &key,
+            |store| store.insert(key.clone(), reader).is_none(),
+        );
+    }
+
+    /// Changes what a pane's reader keeps beside what is drawn, such as the
+    /// rows in sight or the pages it asked for, so nothing is drawn again.
+    /// Returns whether `edit` changed anything.
+    pub(super) fn note_in_chat_reader(
+        &mut self,
+        which: impl Which,
+        pane: u64,
+        subject: &str,
+        edit: impl FnOnce(&mut PaneChat) -> bool,
+    ) -> bool {
+        let key = self.reader_key(which, pane, subject);
+        ShownBy::quiet(&mut self.windows.get_mut(which).pane_chats)
+            .get_mut(&key)
+            .is_some_and(edit)
     }
 
     pub(crate) fn pick_chat_ring(
@@ -117,29 +214,94 @@ impl App {
         agent: &str,
         id: Option<String>,
     ) {
-        let key = self.pane_chat_key(which, pane);
+        let key = self.reader_key(which, pane, agent);
         // The ring writes only the bar's cell and the rows it leaves and enters.
-        if let Some(reader) = ShownBy::quiet(&mut self.windows.get_mut(which).pane_chats)
-            .get_mut(&key)
-            .filter(|reader| reader.subject == agent)
+        if let Some(reader) =
+            ShownBy::quiet(&mut self.windows.get_mut(which).pane_chats).get_mut(&key)
         {
             reader.pick_ring(id);
-        } else if id.is_some()
-            && let Some(chat) = self.held_chat(agent)
-        {
-            // Even a chat pane that has not saved a detail setting owns its ring.
-            let mut reader = PaneChat::for_pane(chat, agent);
-            reader.pick_ring(id);
-            ShownBy::apply_key(&mut self.windows.get_mut(which).pane_chats, &key, |store| {
-                store.insert(key.clone(), reader);
-                true
-            });
         }
+    }
+
+    /// The chat that is read under the subject with this key, for a Fonso's own
+    /// chat or for what a window shows.
+    pub(crate) fn reading_of(&self, subject: &str) -> Option<Reading> {
+        if let Some(chat) = self.data.chat_of(subject) {
+            return Some(Reading::own(&chat));
+        }
+        let quick = self.quick_chats_in_sight().into_iter();
+        let quick = quick.map(|(subject, chat)| (subject, chat.listed()));
+        let mut shown = quick.chain(self.transcripts_in_sight());
+        let (subject, chat) = shown.find(|(shown, _)| shown.key() == subject)?;
+        Some(chat_beside::OnScreen::new(&chat, subject).of)
+    }
+
+    /// Whether something of the chat of `subject` is held: its list, or a chat
+    /// that a sample made.
+    pub(crate) fn holds_chat(&self, subject: &str) -> bool {
+        match self.reading_of(subject) {
+            Some(of) => self.data.chat_list(&of.chat).is_some(),
+            None => ShownBy::of(&self.chats, subject).contains_key(subject),
+        }
+    }
+
+    /// Whether the chat is a recording, which takes no messages and quotes.
+    pub(crate) fn chat_is_recorded(&self, subject: &str) -> bool {
+        match self.reading_of(subject) {
+            Some(of) => self.chats_beside.is_recorded(&of.chat),
+            None => self.held_chat(subject).is_some_and(|chat| chat.recorded),
+        }
+    }
+
+    /// The name of the first row in pane `pane` that shows the stored message
+    /// `message`.
+    pub(crate) fn row_for(
+        &self,
+        which: impl Which,
+        pane: u64,
+        subject: &Subject,
+        message: &str,
+    ) -> Option<String> {
+        let which = self.windows.id_of(which);
+        let parts = self.chat_parts(which, pane, subject.key())?;
+        let reader = self.chat_of(which, pane, subject)?;
+        reader.row_for(message, &parts).map(str::to_owned)
+    }
+
+    /// The words of a wait that counts down at the chat's end. Reading them
+    /// follows this one line alone.
+    pub(crate) fn chat_countdown(&self, subject: &str) -> &str {
+        let listed = self.reading_of(subject);
+        if let Some(beside) = listed.and_then(|of| self.chats_beside.of(&of)) {
+            return beside.countdown.as_str();
+        }
+        ""
+    }
+
+    /// The words of the newest reply that pane `pane` has of its chat.
+    pub(crate) fn newest_reply(
+        &self,
+        which: impl Which,
+        pane: u64,
+        subject: &str,
+    ) -> Option<String> {
+        let parts = self.chat_parts(which, pane, subject)?;
+        parts
+            .iter()
+            .filter_map(reply_of)
+            .last()
+            .map(Said::quote_text)
+    }
+
+    /// Whether pane `pane` has a reply of its chat to quote.
+    pub(crate) fn has_reply(&self, which: impl Which, pane: u64, subject: &str) -> bool {
+        let parts = self.chat_parts(which, pane, subject);
+        parts.is_some_and(|parts| parts.iter().any(|part| reply_of(part).is_some()))
     }
 
     /// The chat panes the window `which` draws, each with its Alfonso and
     /// its detail setting.
-    pub(super) fn shown_chat_panes(&self, which: impl Which) -> Vec<(u64, &str, Option<Detail>)> {
+    pub(crate) fn shown_chat_panes(&self, which: impl Which) -> Vec<(u64, &str, Option<Detail>)> {
         let root = &self.view_of(which).root;
         self.shown_panes(which)
             .into_iter()
@@ -166,30 +328,10 @@ impl App {
         } else if self.model.source == Source::Sample {
             // Disconnected examples already name the level they illustrate.
             self.held_chat(agent)
-                .map_or(*self.opens_at, |chat| chat.level)
+                .map_or(*self.opens_at, |chat| chat.made_at)
         } else {
             *self.opens_at
         }
-    }
-
-    /// Whether every chat pane on `agent` in any window shows no work, and
-    /// some window shows one.
-    pub(crate) fn all_chat_panes_show_no_work(&self, agent: &str) -> bool {
-        let mut panes = self
-            .windows
-            .ids()
-            .into_iter()
-            .flat_map(|window| self.chat_panes_in_sight(window))
-            .filter(|(_, subject, _)| *subject == agent)
-            .peekable();
-        panes.peek().is_some()
-            && panes.all(|(_, _, detail)| {
-                let level = detail
-                    .unwrap_or_default()
-                    .resolve(self.chat_default_for(agent))
-                    .level;
-                self.chat_levels.view(level).shows_no_work()
-            })
     }
 
     /// Whether some chat pane on `agent`, in any window, hides the work, so
@@ -210,276 +352,226 @@ impl App {
             })
     }
 
-    /// Whether a chat pane on `agent` in any window shows its thinking as
-    /// it is written.
-    pub(super) fn shows_live_thinking(&self, agent: &str) -> bool {
-        self.windows
-            .ids()
-            .into_iter()
-            .flat_map(|window| self.chat_panes_in_sight(window))
-            .any(|(_, subject, detail)| {
-                subject == agent
-                    && self
-                        .chat_levels
-                        .view(
-                            detail
-                                .unwrap_or_default()
-                                .resolve(self.chat_default_for(agent))
-                                .level,
-                        )
-                        .kind(Kind::Thinking)
-                        .show
-            })
-    }
-
-    /// The Chat pane of the quick session the window `which` shows, with
-    /// the key its reader is kept under and the chat's own subject.
-    fn quick_chat_pane(&self, which: impl Which) -> Option<QuickPane> {
-        let visit = area::visit(self, which)?;
-        let pane = visit.chat_pane();
-        let chat = &visit.shown.chat;
-        Some(QuickPane {
-            key: self.pane_chat_key(which, pane),
-            subject: Subject::quick(chat).key().to_owned(),
-            detail: ResolvedDetail {
-                level: self.data.quick_sessions.chats.level_of(chat),
-                width: visit.width,
-            },
-            folds: visit
-                .kept(pane)
-                .map(|kept| kept.folds.clone())
-                .unwrap_or_default(),
+    /// Whether the chat of a quick session hides the work, so its line at the end
+    /// names what the session does now.
+    pub(super) fn quick_chat_hides_work(&self, subject: &Subject) -> bool {
+        subject.quick_chat().is_some_and(|chat| {
+            let level = self.data.quick_sessions.chats.level_of(chat);
+            self.chat_levels.view(level).stretches == Stretches::Hidden
         })
     }
 
-    /// The key of the reader of each quick session's Chat pane a window
-    /// shows, and the subject it reads.
-    pub(super) fn quick_reader(&self, which: impl Which) -> Option<((String, u64), String)> {
-        self.quick_chat_pane(which)
-            .map(|pane| (pane.key, pane.subject))
-    }
-
-    /// Whether the Chat of the window `which`'s quick session wants the page
-    /// before its first message, by where its rows were last drawn.
-    pub(crate) fn quick_chat_near_top(&self, which: impl Which) -> bool {
-        self.quick_reader(which)
-            .and_then(|(key, _)| {
-                ShownBy::peek(&self.windows.get(which).pane_chats)
-                    .get(&key)
-                    .map(PaneChat::wants_older)
-            })
-            .unwrap_or(false)
-    }
-
-    /// That page was asked for.
-    pub(crate) fn quick_chat_asked_older(&mut self, which: impl Which) {
-        self.edit_quick_paging(which, PaneChat::asked_older);
-    }
-
-    /// That page was let go of before it came.
-    pub(crate) fn quick_chat_let_older_go(&mut self, which: impl Which) {
-        self.edit_quick_paging(which, PaneChat::older_let_go);
-    }
-
-    /// Changes what the window `which`'s quick Chat remembers of the older
-    /// pages it asked for, which nothing draws.
-    fn edit_quick_paging(&mut self, which: impl Which, edit: fn(&mut PaneChat)) {
-        let Some((key, _)) = self.quick_reader(which) else {
-            return;
+    /// The Chat pane of the quick session the window `which` shows: its number,
+    /// the chat, and how it is shown.
+    pub(super) fn quick_chat_pane(
+        &self,
+        which: impl Which,
+    ) -> Option<(u64, QuickChatKey, ResolvedDetail)> {
+        let visit = area::visit(self, which)?;
+        let chat = visit.shown.chat.clone();
+        let detail = ResolvedDetail {
+            level: self.data.quick_sessions.chats.level_of(&chat),
+            width: visit.width,
         };
-        let readers = &mut self.windows.get_mut(which).pane_chats;
-        if let Some(reader) = ShownBy::quiet(readers).get_mut(&key) {
-            edit(reader);
-        }
+        Some((visit.chat_pane(), chat, detail))
     }
 
-    /// Keeps the reader of every window's quick session to the chat's rows
-    /// and to the level and width it is shown at.
-    pub(crate) fn sync_quick_panes(&mut self) -> bool {
-        self.windows
+    /// Keeps every chat pane of the window `which` to its chat and to how it is
+    /// shown, for a press that changes either.
+    pub(crate) fn sync_chat_panes(&mut self, which: impl Which) -> bool {
+        let (drawn, _) = self.draw_chat_lists();
+        self.sync_held_panes_of(which) || drawn
+    }
+
+    /// The part of [`Self::sync_chat_panes`] for the chats that aren't drawn
+    /// from a list.
+    pub(super) fn sync_held_panes_of(&mut self, which: impl Which) -> bool {
+        self.sync_page_chat_panes(which)
+    }
+
+    /// Drops each window's readers of panes it no longer shows. A dialog's
+    /// transcript keeps its reader while its chat is held, for when the dialog
+    /// over it closes. So does a pane that shows another chat for now and a quick
+    /// session that was left, for as long as the feed holds the chat: it comes back
+    /// to the place it was read at.
+    pub(super) fn drop_unshown_chats(&mut self) -> bool {
+        let panes: Vec<(WindowId, HashSet<ReaderKey>)> = self
+            .windows
             .ids()
             .into_iter()
-            .fold(false, |changed, window| {
-                self.sync_quick_pane(window) | changed
+            .map(|window| {
+                let panes = self
+                    .shown_chat_panes(window)
+                    .into_iter()
+                    .map(|(pane, agent, _)| self.reader_key(window, pane, agent))
+                    .collect();
+                (window, panes)
             })
-    }
-
-    fn sync_quick_pane(&mut self, which: impl Which) -> bool {
-        let Some(QuickPane {
-            key,
-            subject,
-            detail,
-            folds,
-        }) = self.quick_chat_pane(which)
-        else {
-            return false;
-        };
-        if let Some(chat) = ShownBy::quiet(&mut self.chats).get_mut(&subject) {
-            chat.sync_quick_ring_controls();
-        }
-        let chat = ShownBy::peek(&self.chats).get(&subject);
-        let values = Shown::peek(&self.chat_levels).view(detail.level);
-        let mut changed = false;
-        ShownBy::apply_key(&mut self.windows.get_mut(which).pane_chats, &key, |store| {
-            let made = !store.contains_key(&key);
-            let reader = store.entry(key.clone()).or_insert_with(|| {
-                let mut reader = PaneChat::new(subject, detail, values.clone());
-                reader.restore_folds(&folds);
-                reader
-            });
-            let synced = match chat {
-                Some(chat) => reader.sync(chat, detail, values),
-                None => {
-                    let pane = reader.set_detail(detail, values);
-                    Synced { pane, any: pane }
-                }
+            .collect();
+        let mut dropped = false;
+        let views: HashSet<&str> = self
+            .pages
+            .views()
+            .iter()
+            .map(|page| page.id.as_str())
+            .collect();
+        for (window, panes) in panes {
+            let has_dialog = Shown::peek(&self.windows.get(window).dialog).is_some();
+            let stays = |key: &ReaderKey, reader: &PaneChat| {
+                let Some(listed) = reader.listed() else {
+                    return false;
+                };
+                // A page that is gone never shows its panes again, and neither does
+                // a dialog that was closed. One can come back from under another.
+                let of = &listed.draws.of;
+                let may_come_back = if key.1 == crate::dialog::work::PANE {
+                    has_dialog
+                } else {
+                    listed_computer(&of.chat).is_some() || views.contains(key.0.as_str())
+                };
+                may_come_back && self.data.held_chat_list(&of.chat).is_some()
             };
-            changed = synced.any || made;
-            synced.pane || made
-        });
-        changed
-    }
-
-    /// Takes what the person opened and shut in the Chat pane of `left`, a
-    /// visit the window `which` is leaving, into the visit, for Back. The
-    /// chat's rows stay with the chat.
-    pub(crate) fn keep_quick_folds(&mut self, which: impl Which, left: &mut Visit) {
-        let pane = left.chat_pane();
-        let key = (left.readers_key(), pane);
-        if let Some(reader) = ShownBy::peek(&self.windows.get(which).pane_chats).get(&key) {
-            let folds = reader.fold_choices();
-            left.keep(pane, |kept| kept.folds = folds);
+            let unshown: Vec<_> = ShownBy::peek(&self.windows.get(window).pane_chats)
+                .iter()
+                .filter(|(key, reader)| !panes.contains(*key) && !stays(key, reader))
+                .map(|(pane, _)| pane.clone())
+                .collect();
+            let readers = &mut self.windows.get_mut(window).pane_chats;
+            for pane in &unshown {
+                ShownBy::quiet(readers).remove(pane);
+                ShownBy::forget(readers, pane);
+            }
+            dropped |= !unshown.is_empty();
         }
+        dropped
     }
 
-    pub(crate) fn sync_chat_panes(&mut self, which: impl Which) -> bool {
-        self.sync_page_chat_panes(which) | self.sync_quick_pane(which)
-    }
-
-    /// Lets what arrived in the chats on screen glide in at their ends. Rune
+    /// Brings each chat the window `which` began to show back to where it was
+    /// read, and lets what arrived in the others glide in at their ends. Rune
     /// otherwise lands a change nobody pressed for within one frame, and the
     /// words the person is reading hop with every new line. A chat only just
     /// put on screen lands whole, and so does one read further up.
+    ///
+    /// Rows that go away take several draws to close, and a draw that lands its
+    /// changes would drop them at once. So every draw may glide until the rows
+    /// have come to rest, whatever it is for.
     pub(super) fn glide_arrivals(&mut self, which: impl Which, tx: &mut rune::Tx) {
+        let which = self.windows.id_of(which);
+        let quick = self.quick_chat_pane(which);
+        let quick = quick.map(|(pane, chat, _)| (pane, Subject::quick(&chat)));
+        let fonsos = self.shown_chat_panes(which).into_iter();
+        let fonsos = fonsos.map(|(pane, agent, _)| (pane, Subject::Alfonso(agent.to_owned())));
+        let shown = fonsos.chain(quick).chain(self.shown_transcript(which));
+        let readers: Vec<(ReaderKey, String)> = shown
+            .map(|(pane, subject)| {
+                let key = self.reader_key(which, pane, subject.key());
+                (key, subject.viewport(pane))
+            })
+            .collect();
+        let window = self.windows.get_mut(which);
+        let held = ShownBy::quiet(&mut window.pane_chats);
+        let mut panes = HashMap::new();
+        let keys: Vec<ReaderKey> = readers.iter().map(|(key, _)| key.clone()).collect();
+        for (key, viewport) in readers {
+            let Some(reader) = held.get_mut(&key) else {
+                continue;
+            };
+            let pane = key.1;
+            let now = reader.arrivals();
+            let before = window.chat_arrivals.get(&pane).copied();
+            if reader.listed().is_some() {
+                let came = before.is_none_or(|(born, _)| born != now.0);
+                let moves = (came, before.is_some());
+                chat_screens::stand(reader, &key, viewport, moves, which, tx);
+            }
+            panes.insert(pane, now);
+        }
+        let before = std::mem::replace(&mut window.chat_arrivals, panes.clone());
         #[cfg(test)]
         if !crate::chat::pane::ARRIVALS_GLIDE.get() {
             return;
         }
-        let quick = self.quick_reader(which);
-        let quick = quick
-            .iter()
-            .map(|((_, pane), subject)| (*pane, subject.as_str()));
-        let panes: Vec<_> = self
-            .shown_chat_panes(which)
-            .into_iter()
-            .map(|(pane, agent, _)| (pane, agent))
-            .chain(quick)
-            .filter_map(|(pane, subject)| {
-                let own = ShownBy::peek(&self.windows.get(which).pane_chats)
-                    .get(&self.pane_chat_key(which, pane))
-                    .filter(|reader| reader.subject == subject);
-                let held = || ShownBy::peek(&self.chats).get(subject).map(|chat| &**chat);
-                Some((pane, own.or_else(held)?.arrivals()))
-            })
-            .collect();
-        let before = std::mem::replace(
-            &mut self.windows.get_mut(which).chat_arrivals,
-            panes.iter().copied().collect(),
-        );
-        let gliding: HashSet<u64> = panes
-            .into_iter()
-            .filter(|(pane, now)| {
-                before
-                    .get(pane)
-                    .is_some_and(|then| then.0 == now.0 && then.1 < now.1)
-            })
-            .map(|(pane, _)| pane)
-            .collect();
-        for pane in &gliding {
+        let held = ShownBy::peek(&window.pane_chats);
+        let clock = tx.clock();
+        let glide_of = |key: &ReaderKey| {
+            let (pane, turned) = (key.1, held.get(key)?.turned());
+            let (then, now) = before.get(&pane).zip(panes.get(&pane))?;
+            if then.0 != now.0 {
+                return None;
+            }
+            if then.1 < now.1 {
+                let until = clock + GLIDES;
+                return Some((pane, Glide { turned, until }));
+            }
+            let glide = window.chat_gliding.get(&pane)?;
+            let goes_on = glide.turned == turned && clock < glide.until;
+            goes_on.then_some((pane, *glide))
+        };
+        let gliding: HashMap<u64, Glide> = keys.iter().filter_map(glide_of).collect();
+        for (pane, glide) in &gliding {
             tx.grow_visible_tail(crate::chat::pane::rows_key(*pane));
+            // Once they rest, a draw for another reason moves nothing any more.
+            tx.wake_at(glide.until);
         }
-        self.windows.get_mut(which).chat_gliding = gliding;
+        window.chat_gliding = gliding;
     }
 
+    /// Keeps the readers of the chats that a sample handed in whole, for the
+    /// Fonsos that have no session. Those of every other chat take what their
+    /// lists say ([`Self::draw_chat_lists`]).
     fn sync_page_chat_panes(&mut self, which: impl Which) -> bool {
         let page = self.view_of(which).id.clone();
         let shown: Vec<_> = self
             .shown_chat_panes(which)
             .into_iter()
+            .filter(|(pane, agent, _)| self.chat_in_pane(which, *pane, agent).is_none())
             .map(|(pane, agent, detail)| {
                 (
-                    (page.clone(), pane),
-                    agent.to_owned(),
-                    detail,
+                    (page.clone(), pane, agent.to_owned()),
                     detail
                         .unwrap_or_default()
                         .resolve(self.chat_default_for(agent)),
                     self.agent(agent).is_some(),
-                    (!self.windows.get(which).chat_folds.is_empty())
-                        .then(|| self.data.chat_of(agent))
-                        .flatten(),
                 )
             })
             .collect();
         let mut changed = false;
-        // The held reader also serves panes that have not chosen a detail level.
-        // Its stop catalog is used by key handlers, not by any draw.
+        // The keyboard's stops are used by key handlers, not by any draw.
         let held = ShownBy::quiet(&mut self.chats);
-        for (_, agent, _, _, has_alfonso, _) in &shown {
+        for ((_, _, agent), _, has_alfonso) in &shown {
             if let Some(chat) = held.get_mut(agent) {
                 chat.sync_ring_controls(*has_alfonso, &self.data.ask_calls);
             }
         }
-        // Peeking is deliberate: the readers have separate dependencies and
-        // the held chats are implementation inputs for this bookkeeping.
-        let chats = ShownBy::peek(&self.chats);
+        // Quietly: what a pane draws is in its reader, and the chats only
+        // feed the readers here.
+        let chats = ShownBy::quiet(&mut self.chats);
         let levels = Shown::peek(&self.chat_levels);
         let window = self.windows.get_mut(which);
-        let fold_memory = &window.chat_folds;
         ShownBy::apply(&mut window.pane_chats, |store| {
             let mut written = Vec::new();
             let mut words = false;
-            for (key, agent, saved, detail, _, session) in shown {
-                let folds = session.and_then(|session| fold_memory.get(&(key.clone(), session)));
-                if saved.is_none()
-                    && folds.is_none()
-                    && !store
-                        .get(&key)
-                        .is_some_and(|reader| reader.subject == agent)
-                    && chats.get(&agent).is_some_and(|chat| {
-                        chat.level == detail.level
-                            && chat.width == detail.width
-                            && chat.matches_view(&levels.view(detail.level))
-                    })
-                {
-                    continue;
-                }
+            for (key, detail, _) in shown {
+                let agent = &key.2;
                 let values = levels.view(detail.level);
-                let reader = store.entry(key.clone()).or_insert_with(|| {
-                    written.push(key.clone());
-                    let mut reader = PaneChat::new(agent.clone(), detail, values.clone());
-                    if let Some(folds) = folds {
-                        reader.restore_folds(folds);
-                    }
-                    if let Some(chat) = chats.get(&agent) {
-                        reader.copy_read_position(chat);
-                    }
-                    reader
+                // A chat that is gone leaves no rows of it behind.
+                let gone = !chats.contains_key(agent);
+                let made = store.get(&key).is_none_or(|reader| {
+                    reader.listed().is_some() || (gone && reader.holds_anything())
                 });
-                if reader.subject != agent {
-                    *reader = PaneChat::new(agent, detail, values.clone());
-                    if let Some(folds) = folds {
-                        reader.restore_folds(folds);
-                    }
+                if made {
+                    let reader = PaneChat::new(agent.clone(), detail, values.clone());
+                    store.insert(key.clone(), reader);
                     written.push(key.clone());
                 }
-                if let Some(chat) = chats.get(&reader.subject) {
+                let reader = store.get_mut(&key).expect("made above");
+                if let Some(chat) = chats.get_mut(agent) {
                     let synced = reader.sync(chat, detail, values);
                     words |= synced.any;
                     if synced.pane && written.last() != Some(&key) {
                         written.push(key);
                     }
-                } else if reader.set_detail(detail, values) && written.last() != Some(&key) {
+                } else if reader.set_own_detail(detail, values) && written.last() != Some(&key) {
                     written.push(key);
                 }
             }

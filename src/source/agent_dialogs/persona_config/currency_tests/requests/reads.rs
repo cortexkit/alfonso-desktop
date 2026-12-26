@@ -91,7 +91,7 @@ fn a_hint_during_a_read_keeps_that_reads_answer_from_backing_a_save() {
 /// skill to be changed over, and Save is off. A choice for a skill made even
 /// so is dropped, never sent, once the read gives another inventory.
 #[test]
-fn made_of_saves_nothing_over_what_details_read_before_it_opened() {
+fn details_opened_again_save_nothing_over_what_they_read_before() {
     for on in BOTH {
         let case = format!("{on:?}");
         let mut page = Page::details(on, true);
@@ -101,7 +101,7 @@ fn made_of_saves_nothing_over_what_details_read_before_it_opened() {
 
         page.make(|made| made["skillInventory"]["revision"] = json!("B"));
         let answer = page.hold_read();
-        page.open_made_of();
+        page.reopen();
         page.until("the read the opening asks for", |page| page.reads() > reads);
         assert_eq!(page.inventory(), "A", "{case}: shown meanwhile");
         assert_eq!(

@@ -25,6 +25,7 @@ use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{HEADING, LABEL, S2, S4, S8, S10, TEXT};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
+pub(super) mod ask_for_access;
 pub(crate) mod program;
 
 pub(super) fn scroll_key(pane: u64) -> String {
@@ -276,7 +277,7 @@ fn package_side(s: &InWindow, pane: u64, package: &Package) -> El {
     sections()
         .children(top)
         .children(installed.and_then(|selected| {
-            let offers = crate::source::catalog_reads::discovered_updates(s)?;
+            let offers = crate::source::catalog_reads::drawn_updates(s)?;
             rules::update::automatic::installed(offers, selected, s.zone())
                 .map(|words| caption(&words, p).wrap())
         }))

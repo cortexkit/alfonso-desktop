@@ -6,6 +6,7 @@
 //! lands, and what they show is read again from the one that holds it now.
 
 use alfonso_core::gate::Gate;
+use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::agent_configuration::Configuration;
 use rune::{Key, KeyEvent, Mods};
@@ -88,7 +89,7 @@ fn open(w: &mut Paired, computer: &str) {
         );
         details::open(s, &agent, tx);
     });
-    let note = format!("lives on {computer}");
+    let note = format!("on {computer}");
     w.until(&note, |rt| drawn(rt, &note));
 }
 
@@ -130,13 +131,18 @@ fn writes(recorder: &Recorder, method: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Shows the page `part` of the open details.
+fn turn_to(w: &mut Paired, part: Part) {
+    w.rt.update(|s, tx| details::show_page(s, part, tx));
+    crate::screen_tests::settle(&mut w.rt, 3);
+}
+
 #[test]
 fn details_open_for_an_alfonso_on_a_paired_computer_and_read_it_from_there() {
     let agent = focus_agent();
     let workshop = computer(&[&agent]);
     let mut w = on_workshop(&workshop);
     open(&mut w, "Workshop");
-    assert!(drawn(&w.rt, "What you see is read from there."));
 
     w.until("what it is made of, read from the workshop", |rt| {
         configuration(rt, &agent).is_some()
@@ -147,6 +153,15 @@ fn details_open_for_an_alfonso_on_a_paired_computer_and_read_it_from_there() {
             .iter()
             .any(|asked| asked.method == CONFIGURATION && asked.names(&agent))
     );
+    // Workshop hasn't reported whether it supports folder changes yet. Its
+    // folders keep their place without telling the person to edit there
+    // instead, and the reads checked below include those of this page.
+    turn_to(&mut w, Part::Folders);
+    assert!(has_key(&w.rt, "details-folders-row"));
+    assert!(!has_key(&w.rt, "details-folders-there"));
+    assert!(!has_key(&w.rt, "details-folder-pick"));
+    assert!(!drawn(&w.rt, "Its folders are on Workshop."));
+    turn_to(&mut w, Part::About);
     w.idle();
     assert_eq!(w.asked_here_about(&agent), Vec::<String>::new());
     // Workshop doesn't offer these actions. Check both links by method:
@@ -195,7 +210,6 @@ fn details_open_for_an_alfonso_on_a_paired_computer_and_read_it_from_there() {
         );
     }
 
-    assert!(!has_key(&w.rt, "details-folder-pick"));
     // A move, an archive and a retirement are the holder's paired actions,
     // and so are its purpose and persona changes: with no offers known from
     // the workshop, Move…, Archive…, Retire… and both Change… show and
@@ -240,14 +254,7 @@ fn details_open_for_an_alfonso_on_a_paired_computer_and_read_it_from_there() {
         &w.rt,
         "Workshop doesn\u{2019}t share this with this app yet."
     ));
-    // Workshop hasn't reported whether it supports folder changes yet.
-    // Keep its folder row without telling the person to edit there instead.
-    assert!(has_key(&w.rt, "details-folders-row"));
-    assert!(!has_key(&w.rt, "details-folders-there"));
-    assert!(!drawn(&w.rt, "Its folders are on Workshop."));
-    for key in [details::RENAME, details::MADE_OF] {
-        assert!(has_key(&w.rt, key), "{key} is not drawn");
-    }
+    assert!(has_key(&w.rt, details::RENAME));
 }
 
 #[test]
@@ -282,7 +289,7 @@ fn a_change_of_whom_it_reports_to_goes_once_to_the_holding_computer() {
     open(&mut w, "Workshop");
     assert!(drawn(
         &w.rt,
-        "A change of whom it reports to is confirmed on Workshop, not on this computer."
+        "For a change of whom it reports to, you verify it\u{2019}s you on Workshop, not on this computer."
     ));
 
     crate::gate::take_authorized();
@@ -428,7 +435,7 @@ fn a_queued_harness_notice_from_the_previous_computer_is_ignored() {
     let previous = previous.expect("the workshop's connection");
     w.hold_elsewhere(&agent, &computers, (SHED_BOX, "Shed"));
     w.until("following the harness on the shed", |rt| {
-        drawn(rt, "lives on Shed") && rt.state.data.moves.watching(&agent)
+        drawn(rt, "on Shed") && rt.state.data.moves.watching(&agent)
     });
     let sample = json_of(include_str!(
         "../../../fixtures/harness-switch-app-v1/status-check.json"
@@ -505,7 +512,7 @@ fn the_models_a_move_could_pick_are_read_again_from_the_computer_that_holds_it_n
 
     w.hold_elsewhere(&agent, &computers, (SHED_BOX, "Shed"));
     w.until("the note that it lives on the shed", |rt| {
-        drawn(rt, "lives on Shed")
+        drawn(rt, "on Shed")
     });
     assert_eq!(
         w.rt.state.agent(&agent).map(|held| held.harness.as_str()),

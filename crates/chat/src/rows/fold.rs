@@ -451,8 +451,9 @@ pub(super) fn summed_with(atoms: &[Atom], facts: &dyn CallFacts) -> Summary {
     }
 }
 
-/// A length of time in words: "840 ms", "3.2 s", "45 s", "2 m 05 s",
-/// "1 h 20 m".
+/// How long a call or a command took, or may take, in words: "840 ms",
+/// "3.2 s", "45 s", "2 m 05 s", "1 h 20 m". A line of the chat, the page
+/// opened from it and the call's window all say it this way.
 pub fn lasted(ms: i64) -> String {
     if ms < 1_000 {
         format!("{ms} ms")
@@ -466,7 +467,7 @@ pub fn lasted(ms: i64) -> String {
         let seconds = (ms + 500) / 1_000;
         format!("{} m {:02} s", seconds / 60, seconds % 60)
     } else {
-        let minutes = (ms + 30_000) / 60_000;
+        let minutes = ms.saturating_add(30_000) / 60_000;
         format!("{} h {:02} m", minutes / 60, minutes % 60)
     }
 }
@@ -592,6 +593,7 @@ mod tests {
             id: id.into(),
             text: "Hello".into(),
             quote: None,
+            changed_by: Vec::new(),
             about: None,
             photos: 0,
             files: Vec::new(),

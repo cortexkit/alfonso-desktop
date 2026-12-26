@@ -139,7 +139,7 @@ pub enum Disposition {
 /// the answer.
 pub fn disposition(answer: Answer) -> Disposition {
     match answer {
-        Answer::Refused(reason) => Disposition::Stay(reason),
+        Answer::Refused(reason) | Answer::RefusedSetup(reason) => Disposition::Stay(reason),
         _ => Disposition::Close,
     }
 }

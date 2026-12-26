@@ -6,7 +6,6 @@ pub use super::viewport::{STEP, View};
 use crate::clock::Zone;
 use crate::model::written_at;
 use crate::wire::graph::{Graph, Node, Runs, SessionRef};
-use crate::wire::transcript::Transcript;
 
 /// How far the chart may be zoomed out and in.
 const MIN_ZOOM: f32 = 0.25;
@@ -399,15 +398,17 @@ pub fn side(runs: &Runs, now: i64, zone: Zone) -> Side<'_> {
 }
 
 /// What the transcript of the picked step says before it has messages to show.
-pub fn step_notice(step: Option<&Node>, transcript: Option<&Transcript>) -> Option<String> {
+pub fn step_notice(step: Option<&Node>) -> Option<&'static str> {
     let Some(step) = step else {
-        return Some("Pick a step in the run\u{2019}s chart to read what it did.".into());
+        return Some("Pick a step in the run\u{2019}s chart to read what it did.");
     };
-    if step.session.is_none() {
-        return Some("This step ran in no model session, so there is nothing to read.".into());
-    }
-    super::runs::session_notice(transcript, "Reading the step\u{2019}s session\u{2026}")
+    step.session
+        .is_none()
+        .then_some("This step ran in no model session, so there is nothing to read.")
 }
+
+/// What the transcript of a step says while its session is on its way.
+pub const READING: &str = "Reading the step\u{2019}s session\u{2026}";
 
 /// The settings file holding the person's choices of widths for Delegated
 /// work dialogs: one file for the transcript dialog and this one, named once.

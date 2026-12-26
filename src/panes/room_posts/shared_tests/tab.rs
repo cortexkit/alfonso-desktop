@@ -130,6 +130,8 @@ fn tab_reaches_dismiss_in_the_list_and_in_members() {
     let pane = enter(&mut rt, Component::RoomList);
     let refused = crate::panes::room_list::dismissals(&InWindow::new(&rt.state, FIRST), pane);
     assert!(hinted(&rt) && !refused.is_empty());
+    // New room stands in the header, over the cards.
+    assert_eq!(tab(&mut rt, false), format!("new-room-{pane}"));
     for id in &refused {
         let key = stops::remove_key("list-create", pane, id);
         assert_eq!(tab(&mut rt, false), key);

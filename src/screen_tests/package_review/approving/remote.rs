@@ -377,7 +377,7 @@ fn each_computer_reviews_and_approves_on_its_own_link() {
     assert!(shows(&rt, "@example/hello-skill \u{b7} 1.0.0"));
     assert!(shows(
         &rt,
-        "Each approval covers one computer. You can confirm it on this device."
+        "Each approval covers one computer. You verify it\u{2019}s you on this device."
     ));
     assert!(spoken(&rt, "Review for Workshop") && spoken(&rt, "Review for Office"));
     assert!(super::super::control(&rt, &review_key(STUDIO_ROW)).is_none());
@@ -566,10 +566,7 @@ fn the_review_expires_when_its_computer_name_moves_to_another_computer() {
             .number,
         number
     );
-    assert_eq!(
-        rt.state.data.paired_computer_name(WORKSHOP.0),
-        Some("Office")
-    );
+    assert_eq!(rt.state.data.computer_label(WORKSHOP.0), Some("Office"));
     assert_ne!(
         approve(&rt),
         Some(true),
@@ -940,12 +937,12 @@ fn row_labelled(rt: &Runtime<App>, label: &str) -> Option<usize> {
 /// Office is renamed "  workshop " while Workshop's Review… is drawn and
 /// its review is open: the names are the same once trimmed and compared
 /// regardless of case, so each computer now goes by its name and the
-/// shortest start of its machine id, as the Projects place labels them.
+/// shortest start of its pairing id, as on every other page.
 /// The open review ends, a Review… press drawn before the rename opens
 /// nothing, and a fresh review takes the new label and prepares on
 /// Workshop alone.
 #[test]
-fn a_shared_name_labels_each_computer_by_its_machine_id_and_needs_a_fresh_review() {
+fn a_shared_name_labels_each_computer_by_its_pairing_id_and_needs_a_fresh_review() {
     let here = Here::new(list(Vec::new()));
     let fleet = Fleet::default();
     let mut rt = skill_window(&here);
@@ -970,12 +967,12 @@ fn a_shared_name_labels_each_computer_by_its_machine_id_and_needs_a_fresh_review
     });
     assert_eq!(approve(&rt), None);
     press(&mut rt, CANCEL);
-    until(&mut rt, "both labelled by machine id", |rt| {
-        row_labelled(rt, "Workshop \u{b7} b0b0b0b0").is_some()
-            && row_labelled(rt, "workshop \u{b7} 0ff1ce00").is_some()
+    until(&mut rt, "both labelled by pairing id", |rt| {
+        row_labelled(rt, "Workshop \u{b7} test-device-w").is_some()
+            && row_labelled(rt, "workshop \u{b7} test-device-o").is_some()
     });
-    assert!(spoken(&rt, "Review for Workshop \u{b7} b0b0b0b0"));
-    assert!(spoken(&rt, "Review for workshop \u{b7} 0ff1ce00"));
+    assert!(spoken(&rt, "Review for Workshop \u{b7} test-device-w"));
+    assert!(spoken(&rt, "Review for workshop \u{b7} test-device-o"));
 
     // A press drawn while Workshop was called "Workshop" opens nothing.
     let pane = opened(&rt).unwrap().pane;
@@ -995,13 +992,13 @@ fn a_shared_name_labels_each_computer_by_its_machine_id_and_needs_a_fresh_review
     assert_eq!(attempt_key(&rt).as_deref(), Some(saved.as_str()));
     assert_eq!(fleet.reviews_sent(), 1);
 
-    let at = row_labelled(&rt, "Workshop \u{b7} b0b0b0b0").unwrap();
+    let at = row_labelled(&rt, "Workshop \u{b7} test-device-w").unwrap();
     fleet.queue(
         WORKSHOP.0,
         Op::CatalogReviewPrepare,
         answer("remote-desktop-prepare"),
     );
-    review_on(&mut rt, at, "Workshop \u{b7} b0b0b0b0");
+    review_on(&mut rt, at, "Workshop \u{b7} test-device-w");
     assert_eq!(fleet.count(WORKSHOP.0, Op::CatalogReviewPrepare), 2);
     assert_eq!(fleet.count(OFFICE.0, Op::CatalogReviewPrepare), 0);
 
@@ -1014,9 +1011,9 @@ fn a_shared_name_labels_each_computer_by_its_machine_id_and_needs_a_fresh_review
 }
 
 /// A paired computer with no name goes by "Another computer" and the start
-/// of its machine id, in its row, its Review…'s spoken name and its review.
+/// of its pairing id, in its row, its Review…'s spoken name and its review.
 #[test]
-fn a_computer_with_no_name_goes_by_the_start_of_its_machine_id() {
+fn a_computer_with_no_name_goes_by_the_start_of_its_pairing_id() {
     let here = Here::new(list(Vec::new()));
     let fleet = Fleet::default();
     let mut rt = skill_window(&here);
@@ -1028,7 +1025,7 @@ fn a_computer_with_no_name_goes_by_the_start_of_its_machine_id() {
             }
         }
     });
-    let label = "Another computer \u{b7} b0b0b0b0";
+    let label = "Another computer \u{b7} test-device-w";
     until(&mut rt, "the unnamed computer's row", |rt| {
         row_labelled(rt, label).is_some()
     });
@@ -1047,18 +1044,18 @@ fn a_computer_with_no_name_goes_by_the_start_of_its_machine_id() {
     assert!(shows(&rt, &format!("Approve for {label}")));
 }
 
-/// Two computers share a name and the first 8 digits of their machine ids:
+/// Two computers share a name and the first 8 digits of their pairing ids:
 /// each label takes the shortest start that no other id has.
 #[test]
 fn ids_that_share_their_first_digits_take_longer_starts() {
     const FIRST: (&str, &str, &str) = (
-        "test-device-first",
         "abcdef12a0000000000000000000000a",
+        "f1000000000000000000000000000001",
         "Workshop",
     );
     const SECOND: (&str, &str, &str) = (
-        "test-device-second",
         "abcdef12b0000000000000000000000b",
+        "f2000000000000000000000000000002",
         "Workshop",
     );
     let here = Here::new(list(Vec::new()));

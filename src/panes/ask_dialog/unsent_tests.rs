@@ -236,6 +236,10 @@ fn a_question_whose_answer_was_lost_goes_again_only_on_a_press() {
     pass(&mut rt, 6.);
     assert_eq!(sent(&wire).len(), 2, "the wait didn't end in a try");
     assert!(top_of(&rt, rules::MAY_HAVE_BEEN_SENT).is_some());
+    // The question's line says it may have been sent, so the one under the
+    // box mustn't say that it wasn't.
+    assert!(top_of(&rt, rules::UNCLEAR_ABOVE).is_some());
+    assert!(top_of(&rt, rules::NOT_SENT_ABOVE).is_none());
     pass(&mut rt, 120.);
     come_back(&mut rt, 3);
     pass(&mut rt, 10.);
@@ -563,6 +567,48 @@ fn a_screen_reader_hears_the_line() {
         said.contains(&"Not sent: This ask does not take photos."),
         "{said:?}"
     );
+}
+
+/// A window opened later has a younger clock than the first one, whose poll
+/// looks at the waiting questions of all. One sent from the later window
+/// waits its five seconds there too.
+#[test]
+fn a_question_from_a_second_window_waits_before_it_goes_again() {
+    let (mut rt, b) = two_windows();
+    let wire = Shared::default();
+    let id = rt.state.model.asks.iter();
+    let mut id = id.filter(|ask| ask.kind == AskKind::Ask && ask.hire.is_none());
+    let id = id.next().expect("the sample has an ask").id.clone();
+    let calls = wire.clone();
+    rt.update(move |s, _| {
+        list_asks(s);
+        s.model.source = Source::Live;
+        s.panes.ask_dialog.wire = Some(Box::new(move |_, send| {
+            calls.borrow_mut().record(send);
+            Some(no_link())
+        }));
+    });
+    rt.frame(30.);
+    in_window(&mut rt, &b, move |s, tx| {
+        *s.windows.get_mut(tx.window_key()).gate = Gate::settled(crate::gate::now(s));
+        super::open(s, crate::dialog::one_holder::By::Press(tx), &id);
+        super::field_editor(s, tx.window_key(), &id, ASKED)
+            .after
+            .insert(WORDS);
+        super::keep_field(s, tx.window_key(), &id, ASKED);
+    });
+    rt.with_window(&b, |window| {
+        settle(window, 3);
+        press(window, Key::Text("q".into()));
+        physical_return(window);
+        settle(window, 3);
+    })
+    .expect("the second window is open");
+    assert_eq!(sent(&wire).len(), 1);
+    settle(&mut rt, 3);
+    assert_eq!(sent(&wire).len(), 1, "the first window sent it at once");
+    pass(&mut rt, 6.);
+    assert_eq!(sent(&wire).len(), 2, "the wait didn't end in a try");
 }
 
 /// The same question in another window, moved there or opened there afresh,

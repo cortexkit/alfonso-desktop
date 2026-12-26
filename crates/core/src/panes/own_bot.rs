@@ -112,7 +112,7 @@ impl RowButton {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub words: String,
-    /// Quieter words on the same line.
+    /// Quieter words under them.
     pub quiet: Option<String>,
     /// The bot can't work until the person does something.
     pub needs: bool,
@@ -124,12 +124,15 @@ pub struct Row {
 pub fn row(offered: bool, standing: Option<&Standing>) -> Option<Row> {
     let standing = standing.filter(|_| offered)?;
     let (words, quiet, needs, button) = match standing {
-        Standing::NoBot { key: true } => {
-            ("Writes as you".into(), None, false, Some(RowButton::Give))
-        }
+        Standing::NoBot { key: true } => (
+            "Writes as you".into(),
+            Some("Its comments and commits on GitHub carry your name.".into()),
+            false,
+            Some(RowButton::Give),
+        ),
         Standing::NoBot { key: false } => (
             "Doesn’t write on GitHub yet".into(),
-            None,
+            Some("With its own bot it can, under its own name.".into()),
             false,
             Some(RowButton::Give),
         ),

@@ -16,7 +16,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use alfonso_core::computer_labels::Machines;
 use alfonso_core::model::Model;
+use alfonso_core::panes::permissions::elsewhere::{Reach, There};
 use alfonso_core::panes::permissions::{self as rules, Removals, Review, review_of};
 use alfonso_core::wire::permissions::{Grant, Identity, Permissions, RemovalScope};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row, text};
@@ -24,9 +26,10 @@ use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row, text};
 use super::one_holder::{By, Held};
 use super::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::icons;
-use crate::panes::permissions::named_agent;
+use crate::panes::permissions::{elsewhere, named_agent};
 use crate::shown::Shown;
 use crate::source::Data;
+use crate::source::permission_reads::paired::{removal_link, still_listed};
 use crate::source::screen_reader::{self, Target};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
@@ -75,6 +78,9 @@ pub struct Opened {
     pane: u64,
     /// The page the window showed when the review opened.
     view: String,
+    /// The paired computer whose list the permission was reviewed in, by its
+    /// machine id; none for this computer's.
+    machine: Option<String>,
     /// The permission reviewed.
     identity: Identity,
     /// What the review read when it opened, with the wider scope if offered.
@@ -88,9 +94,44 @@ pub struct Opened {
     page: u64,
     /// The connection the review was opened on: a drop or a return since
     /// changes what a press would go out on.
-    link: u64,
+    link: OverLink,
+    /// The paired computer that starts the removal on all computers, where
+    /// this one can't and only it does.
+    through: Option<Through>,
     /// Something the review showed changed: it says so and can only close.
     invalidated: bool,
+}
+
+/// The way of a removal on all computers through a paired one: its machine
+/// id, its own row of the permission and the link it goes over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Through {
+    machine: String,
+    row: Grant,
+    link: (String, u64),
+}
+
+/// The computer through which `identity`, a permission of this computer's
+/// list, can be removed on all computers now; none where this computer starts
+/// that itself, or where the row comes from another computer's list.
+fn through_now(s: &App, machine: Option<&str>, identity: &Identity) -> Option<Through> {
+    if machine.is_some() {
+        return None;
+    }
+    let grant = listed(&s.data.permissions, identity)?;
+    let removals = &s.data.permission_removals;
+    let revoke_all = s.data.module_names.permissions_revoke_all();
+    if rules::scopes(&s.data.permissions, removals, grant, revoke_all)?.all_computers {
+        return None;
+    }
+    let others = elsewhere::Others::of(s);
+    let there = others.there();
+    let (one, row) = rules::elsewhere::through(&there, grant)?;
+    Some(Through {
+        machine: one.machine.to_owned(),
+        row: row.clone(),
+        link: removal_link(&s.data, one.machine)?,
+    })
 }
 
 impl Opened {
@@ -100,6 +141,7 @@ impl Opened {
     /// window.
     pub(super) fn held(&self) -> Option<Held> {
         (!self.invalidated).then(|| Held::Permission {
+            machine: self.machine.clone(),
             module: self.identity.module.clone(),
             id: self.identity.id.clone(),
         })
@@ -121,17 +163,105 @@ impl Opened {
 
 /// The listed row of `identity`, its initial review, and any alternative.
 /// None when a removal is no longer offered.
-fn reviews_now(s: &App, identity: &Identity) -> Option<(Grant, Review, Option<Review>)> {
+fn reviews_now(
+    s: &App,
+    machine: Option<&str>,
+    identity: &Identity,
+) -> Option<(Grant, Review, Option<Review>)> {
+    if let Some(machine) = machine {
+        return elsewhere::with(s, machine, |one| {
+            reviews_there(
+                one,
+                &s.model,
+                &s.data.machines(),
+                s.fleet_model().now,
+                identity,
+            )
+        });
+    }
     let (held, removals) = (&s.data.permissions, &s.data.permission_removals);
     reviews_in(
         held,
         removals,
         &s.model,
+        &s.data.machines(),
         s.fleet_model().now,
         identity,
-        s.data.module_names.permissions_revoke_all(),
+        (
+            s.data.module_names.permissions_revoke_all(),
+            through_now(s, None, identity).is_some(),
+        ),
     )
     .map(|(grant, initial, local)| (grant.clone(), initial, local))
+}
+
+/// [`reviews_now`] for a permission of the paired computer `one`, where the
+/// choice of one computer alone is `one` itself.
+fn reviews_there(
+    one: &There<'_>,
+    model: &Model,
+    called: &Machines<'_>,
+    now: i64,
+    identity: &Identity,
+) -> Option<(Grant, Review, Option<Review>)> {
+    if one.reach != Reach::Ready {
+        return None;
+    }
+    let grant = listed(one.held, identity)?;
+    if grant.expires_at.is_some_and(|at| at <= now) {
+        return None;
+    }
+    let review = |scope| {
+        rules::elsewhere::review(one, model, called, grant, scope)
+            .filter(|review| review.confirm.is_some())
+    };
+    let local = review(RemovalScope::ThisComputer);
+    let (initial, local) = match review(RemovalScope::AllComputers) {
+        Some(all) => (all, local),
+        None => (local?, None),
+    };
+    Some((grant.clone(), initial, local))
+}
+
+/// The connection a review was opened on: this computer's, by the count of
+/// its drops and returns, or a paired computer's link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OverLink {
+    Here(u64),
+    There((String, u64)),
+}
+
+impl OverLink {
+    /// The one a removal of a permission of `machine` goes over now; none
+    /// while none can go to a paired computer.
+    fn now(data: &Data, machine: Option<&str>) -> Option<Self> {
+        match machine {
+            None => Some(Self::Here(data.permission_reads.link())),
+            Some(machine) => removal_link(data, machine).map(Self::There),
+        }
+    }
+}
+
+/// The paired computer a removal for `scope` is sent to; none for this one.
+fn sent_to<'a>(
+    scope: RemovalScope,
+    machine: Option<&'a str>,
+    through: Option<&'a Through>,
+) -> Option<&'a str> {
+    match (scope, through) {
+        (RemovalScope::AllComputers, Some(through)) => Some(&through.machine),
+        _ => machine,
+    }
+}
+
+/// The removal `review`'s press names to the input gate, with the paired
+/// computer it is sent to.
+fn operation(review: &Review, machine: Option<&str>) -> Option<alfonso_core::gate::Operation> {
+    let operation = review.operation()?;
+    Some(match machine {
+        Some(machine) => rules::elsewhere::operation_on(machine, operation),
+        None => operation,
+    })
 }
 
 /// The row of `identity` on the page's list `held`, if it is there, also as
@@ -144,14 +274,17 @@ fn listed<'a>(held: &'a Permissions, identity: &Identity) -> Option<&'a Grant> {
 }
 
 /// [`reviews_now`] over the list `held` and the removals `removals`, the
-/// model's names and the time `now`, without copying the row.
+/// model's names and the time `now`, without copying the row. The removal on
+/// all computers goes by the service here where it takes one (`revoke_all`),
+/// or `through` a paired computer.
 fn reviews_in<'a>(
     held: &'a Permissions,
     removals: &Removals,
     model: &Model,
+    called: &Machines<'_>,
     now: i64,
     identity: &Identity,
-    revoke_all: bool,
+    (revoke_all, through): (bool, bool),
 ) -> Option<(&'a Grant, Review, Option<Review>)> {
     let grant = listed(held, identity)?;
     // A permission that ran out while reviewed has nothing left to remove.
@@ -159,8 +292,12 @@ fn reviews_in<'a>(
         return None;
     }
     let review = |scope| {
-        review_of(held, removals, model, grant, scope, revoke_all)
-            .filter(|review| review.confirm.is_some())
+        if through {
+            rules::elsewhere::review_through(held, removals, model, called, grant, scope)
+        } else {
+            review_of(held, removals, model, called, grant, scope, revoke_all)
+        }
+        .filter(|review| review.confirm.is_some())
     };
     let local = review(RemovalScope::ThisComputer);
     match review(RemovalScope::AllComputers) {
@@ -177,11 +314,12 @@ fn reviews_in<'a>(
 /// doesn't show change nothing here.
 fn holds(s: &App, window: WindowId, opened: &Opened) -> bool {
     !opened.invalidated
-        && s.data.permission_reads.link() == opened.link
+        && OverLink::now(&s.data, opened.machine.as_deref()).as_ref() == Some(&opened.link)
         && s.view_of(window).id == opened.view
         && s.shown_panes(window)
             .contains(&(opened.pane, Component::Permissions))
-        && reviews_now(s, &opened.identity)
+        && through_now(s, opened.machine.as_deref(), &opened.identity) == opened.through
+        && reviews_now(s, opened.machine.as_deref(), &opened.identity)
             .is_some_and(|(_, initial, local)| initial == opened.initial && local == opened.local)
 }
 
@@ -207,7 +345,16 @@ fn top_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
 /// Nothing opens on a key's repeat, under another dialog or menu, or for a
 /// row that offers no review now. Opening sends nothing and spends nothing
 /// at the gate.
-pub(crate) fn open(s: &mut App, pane: u64, identity: &Identity, tx: &mut Tx) {
+///
+/// `machine` is the paired computer whose list the row comes from, or none
+/// for this computer's.
+pub(crate) fn open(
+    s: &mut App,
+    pane: u64,
+    machine: Option<&str>,
+    identity: &Identity,
+    tx: &mut Tx,
+) {
     if tx.key_repeat() {
         return;
     }
@@ -219,10 +366,14 @@ pub(crate) fn open(s: &mut App, pane: u64, identity: &Identity, tx: &mut Tx) {
     // A review elsewhere whose permission changed holds nothing, so settle
     // every review first.
     poll(s);
-    let Some((_, initial, local)) = reviews_now(s, identity) else {
+    let (Some((_, initial, local)), Some(link)) = (
+        reviews_now(s, machine, identity),
+        OverLink::now(&s.data, machine),
+    ) else {
         return;
     };
     let held = Held::Permission {
+        machine: machine.map(str::to_owned),
         module: identity.module.clone(),
         id: identity.id.clone(),
     };
@@ -233,17 +384,28 @@ pub(crate) fn open(s: &mut App, pane: u64, identity: &Identity, tx: &mut Tx) {
         serial: next_opening(),
         pane,
         view: s.view_of(window).id.clone(),
+        machine: machine.map(str::to_owned),
         identity: identity.clone(),
         scope: initial.scope,
         initial,
         local,
         page: 0,
-        link: s.data.permission_reads.link(),
+        link,
+        through: through_now(s, machine, identity),
         invalidated: false,
     };
     // No other window holds it, so this opens here.
     let landed = s.open_held(&held, By::Press(tx), |s| {
         // A new review ends the sentence the row showed about its last send.
+        if let Some(machine) = machine {
+            s.reviewing_paired(machine, identity);
+            return Some(Dialog::PermissionReview(Box::new(opened)));
+        }
+        if let Some(through) = &opened.through
+            && let Some(theirs) = through.row.identity()
+        {
+            s.reviewing_paired(&through.machine, &theirs);
+        }
         Shown::apply(&mut s.data.permission_removals, |removals| {
             let said = removals.message(identity).is_some();
             removals.reviewing(identity);
@@ -371,24 +533,34 @@ fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
         return;
     }
     let review = opened.review().clone();
-    if reviews_now(s, &opened.identity).is_none() || !s.permissions_link() {
-        return;
-    }
-    if review.operation().is_none() {
+    let machine = opened.machine.as_deref();
+    if reviews_now(s, machine, &opened.identity).is_none()
+        || (machine.is_none() && !s.permissions_link())
+        || review.operation().is_none()
+    {
         return;
     }
     let reviewed = Reviewed {
         serial,
         page,
+        machine: opened.machine.clone(),
         identity: opened.identity.clone(),
         initial: opened.initial.clone(),
         local: opened.local.clone(),
-        link: opened.link,
+        link: opened.link.clone(),
+        through: opened.through.clone(),
         review,
     };
-    let summary = match reviewed.review.scope {
-        RemovalScope::ThisComputer => "Revoke the selected permission on this computer",
-        RemovalScope::AllComputers => "Revoke the selected permission on all computers",
+    let summary = match (reviewed.review.scope, machine) {
+        (RemovalScope::ThisComputer, None) => {
+            "Revoke the selected permission on this computer".to_owned()
+        }
+        (RemovalScope::ThisComputer, Some(_)) => {
+            reviewed.review.title.trim_end_matches('?').to_owned()
+        }
+        (RemovalScope::AllComputers, _) => {
+            "Revoke the selected permission on all computers".to_owned()
+        }
     };
     // The run of clicks is counted for this review's button at this scope
     // alone.
@@ -399,21 +571,35 @@ fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
         move |s: &App, owner: WindowId| reviewed.current(s, owner)
     };
     let Reviewed {
-        identity, review, ..
+        machine,
+        identity,
+        through,
+        review,
+        ..
     } = reviewed;
     screen_reader::perform(
         s,
         tx,
         "permission-shared-revoke",
-        summary.into(),
+        summary,
         press,
         Target::new(current, arrival),
         move |s, tx| {
-            let Some((grant, _, _)) = reviews_now(s, &identity) else {
+            let Some((grant, _, _)) = reviews_now(s, machine.as_deref(), &identity) else {
                 return;
             };
             tx.instant();
-            if s.revoke_shared_permission(&grant, review.scope, review.frozen) {
+            let grant = match &through {
+                Some(through) if review.scope == RemovalScope::AllComputers => through.row.clone(),
+                _ => grant,
+            };
+            let sent = match sent_to(review.scope, machine.as_deref(), through.as_ref()) {
+                Some(machine) => {
+                    s.revoke_paired_shared(machine, &grant, review.scope, review.frozen)
+                }
+                None => s.revoke_shared_permission(&grant, review.scope, review.frozen),
+            };
+            if sent {
                 super::close(s, tx);
             }
         },
@@ -428,10 +614,12 @@ fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
 struct Reviewed {
     serial: u64,
     page: u64,
+    machine: Option<String>,
     identity: Identity,
     initial: Review,
     local: Option<Review>,
-    link: u64,
+    link: OverLink,
+    through: Option<Through>,
     review: Review,
 }
 
@@ -441,7 +629,8 @@ impl Reviewed {
     /// window `owner` with no menu over it, everything it showed still
     /// holds, and a removal can go out. None once any of that changed.
     fn current(&self, s: &App, owner: WindowId) -> Option<alfonso_core::gate::Operation> {
-        if s.windows.get(owner).menu.is_some() || !s.permissions_link() {
+        if s.windows.get(owner).menu.is_some() || (self.machine.is_none() && !s.permissions_link())
+        {
             return None;
         }
         let opened = top(s, owner)?;
@@ -452,7 +641,14 @@ impl Reviewed {
             && opened.local == self.local
             && *opened.review() == self.review
             && holds(s, owner, opened))
-        .then(|| self.review.operation())
+        .then(|| {
+            let to = sent_to(
+                self.review.scope,
+                self.machine.as_deref(),
+                self.through.as_ref(),
+            );
+            operation(&self.review, to)
+        })
         .flatten()
     }
 
@@ -483,20 +679,37 @@ impl Reviewed {
             });
         let reviewed = self.clone();
         move |data: &Data, model: &Model| {
+            if let Some(machine) = &reviewed.machine {
+                return OverLink::now(data, Some(machine)).as_ref() == Some(&reviewed.link)
+                    && still_listed(data, machine, &reviewed.identity);
+            }
+            if let Some(through) = &reviewed.through
+                && (removal_link(data, &through.machine).as_ref() != Some(&through.link)
+                    || !through
+                        .row
+                        .identity()
+                        .is_some_and(|theirs| still_listed(data, &through.machine, &theirs)))
+            {
+                return false;
+            }
             let now = versions(data);
             if now == seen {
                 return true;
             }
             seen = now;
             let (held, removals) = (&data.permissions, &data.permission_removals);
-            data.permission_reads.link() == reviewed.link
+            OverLink::now(data, None).as_ref() == Some(&reviewed.link)
                 && reviews_in(
                     held,
                     removals,
                     model,
+                    &data.machines(),
                     model.now,
                     &reviewed.identity,
-                    data.module_names.permissions_revoke_all(),
+                    (
+                        data.module_names.permissions_revoke_all(),
+                        reviewed.through.is_some(),
+                    ),
                 )
                 .is_some_and(|(grant, initial, local)| {
                     let named = named_agent(grant).map(|agent| (agent, data.fleet.name(agent)));
@@ -544,7 +757,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let (serial, page) = (opened.serial, opened.page);
     draw_frame(
         s,
-        review.title,
+        &review.title,
         opened.invalidated,
         Some(review.footer),
         review.confirm.as_ref().map(|words| {
@@ -589,17 +802,12 @@ pub(crate) fn draw_note(
     opened: &crate::panes::permissions::removal_note::Opened,
 ) -> Frame {
     let serial = opened.serial();
-    let (title, action) = if opened.denial() {
-        ("Remove this ‘Don’t allow’ rule?", "Remove rule")
-    } else {
-        (rules::TITLE, "Revoke")
-    };
-    let confirm = confirm_button(s, action, serial, 0, move |s, tx| {
+    let confirm = confirm_button(s, opened.confirm(), serial, 0, move |s, tx| {
         crate::panes::permissions::removal_note::confirm(s, serial, tx);
     });
     draw_frame(
         s,
-        title,
+        opened.title(),
         opened.invalidated(),
         None,
         Some(confirm),
@@ -771,7 +979,7 @@ fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {
             let scope = choice.scope;
             let serial = opened.serial;
             let spoken = if choice.description.is_empty() {
-                choice.title.to_owned()
+                choice.title.clone()
             } else {
                 format!("{}. {}", choice.title, choice.description)
             };
@@ -801,7 +1009,7 @@ fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {
                         .gap(S2)
                         .a11y_hidden()
                         .child(
-                            text(choice.title)
+                            text(choice.title.clone())
                                 .font(TITLE)
                                 .color(p.ink)
                                 .min_w(0.)

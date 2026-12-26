@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::phrases::capitalized;
 use crate::{
     clock::Zone,
     model::{clock, number},
@@ -638,7 +639,7 @@ pub fn refused_words(failure: &FitFailure) -> Option<&'static str> {
     Some(match failure {
         FitFailure::NotReady { .. } | FitFailure::StaleCursor => return None,
         FitFailure::UnknownProject { .. } => {
-            "This project hasn\u{2019}t had a chat yet, so it has no memories to choose from."
+            "Magic Context has no chat in this project here yet, so it can\u{2019}t choose from its memories."
         }
         FitFailure::InvalidBudget { .. } => {
             "Magic Context takes a limit from 500 to 4,294,967,295 tokens."
@@ -890,11 +891,7 @@ pub fn kind_words(category: &str) -> String {
         .unwrap_or(category)
         .replace(['_', '-'], " ")
         .to_lowercase();
-    let mut letters = words.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+    capitalized(&words)
 }
 
 pub fn tokens_words(tokens: u64) -> String {

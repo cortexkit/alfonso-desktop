@@ -507,7 +507,7 @@ impl AnswerRefusal {
 }
 
 /// Only an empty object acknowledges a successful answer, as recorded for the
-/// signed approvals and unsigned decline in `desktop-approver-v2.1`.
+/// signed approvals and unsigned decline in `desktop-approver-v2.6`.
 pub fn decode_answer(bytes: &[u8]) -> Result<(), ReplyError<AnswerRefusal>> {
     let value = reply(bytes, |code, detail| {
         Ok(AnswerRefusal::from_code(code, detail))

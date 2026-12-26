@@ -170,6 +170,9 @@ pub struct State {
     rows: HashMap<Key, KeptRow>,
     complete: bool,
     live: bool,
+    /// The rows came from a complete list once, so they still name the home
+    /// session while the watch is down or another list is on its way.
+    known: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,25 +222,6 @@ fn newest_head<'a>(rows: impl IntoIterator<Item = (&'a Key, &'a KeptRow)>) -> Op
 }
 
 impl State {
-    /// A complete, live list naming one session, `harness`'s `session`,
-    /// held by `runner`. A quick session's chat is told its runner this way,
-    /// the one its row named, since Entorhinal keeps no record of it.
-    pub(crate) fn naming(harness: &str, session: &str, runner: &str) -> Self {
-        Self {
-            rows: HashMap::from([(
-                (harness.to_owned(), session.to_owned()),
-                KeptRow {
-                    runner: Some(runner.to_owned()),
-                    role: None,
-                    registered_at_ms: None,
-                    gone: false,
-                },
-            )]),
-            complete: true,
-            live: true,
-        }
-    }
-
     pub fn runner(&self, harness: &str, session: &str) -> Option<Option<&str>> {
         (self.complete && self.live).then(|| {
             self.rows
@@ -246,13 +230,11 @@ impl State {
         })
     }
 
-    /// The home session on the holder, once the watch has a complete open list.
+    /// The home session on the holder, once the watch has had a complete open
+    /// list. It stays while the watch opens again: everything shown of the
+    /// Alfonso hangs on it, and a watch that ended says nothing of a move.
     pub fn head_session(&self) -> Option<&Key> {
-        if self.complete && self.live {
-            newest_head(&self.rows)
-        } else {
-            None
-        }
+        self.known.then(|| newest_head(&self.rows)).flatten()
     }
 
     pub fn needs_read(notice: &Notice) -> bool {
@@ -277,6 +259,7 @@ impl State {
                     self.rows = rows;
                 }
                 self.complete = true;
+                self.known = true;
                 changed
             }
             Notice::Changes { sessions, removed } => {
@@ -397,8 +380,19 @@ impl Sessions {
         self.by_agent.remove(agent);
     }
 
+    /// Starts the agent's watch over on another link to the same computer.
+    /// The open rows stay until the new watch lists them again.
+    pub fn read_over(&mut self, agent: &str) {
+        if let Some(entry) = self.by_agent.get_mut(agent) {
+            entry.watch = SnapshotWatch::default();
+            entry
+                .state
+                .send_if_modified(|state| std::mem::take(&mut state.live));
+        }
+    }
+
     /// The agent's home session on the computer whose Entorhinal the watch
-    /// reads, once the watch holds a complete open list (`State::head_session`).
+    /// reads, once the watch has held a complete open list (`State::head_session`).
     pub fn head_of(&self, agent: &str) -> Option<Key> {
         self.by_agent
             .get(agent)?
@@ -592,6 +586,21 @@ mod tests {
         assert!(other.watch.live());
         assert!(!other.watch.needs_receiver());
         assert!(!other.watch.needs_start());
+    }
+
+    #[test]
+    fn a_watch_that_starts_over_on_another_link_keeps_the_head() {
+        let mut all = Sessions::default();
+        *all.agent("a") = bound();
+        all.agent("a").watch.want();
+        assert!(all.agent("a").watch.start().is_some());
+        let head = all.head_of("a");
+        assert!(head.is_some());
+        all.read_over("a");
+        assert_eq!(all.head_of("a"), head);
+        assert_eq!(all.runner("a", "broca", "sessions-watch-session"), None);
+        assert!(all.agent("a").watch.needs_start());
+        assert!(all.agent("a").watch.needs_receiver());
     }
 
     #[test]
@@ -844,7 +853,7 @@ mod tests {
         );
         entry.apply(SnapshotEvent::Notice(truncated, vec![]));
         assert_eq!(entry.runner("broca", "sessions-watch-session"), None);
-        assert_head(&entry, None);
+        assert_head(&entry, Some(("broca", "sessions-watch-session")));
         let mut calls = Vec::new();
         let answer = read_with("agent_0000000000000001", |params| {
             calls.push(params.clone());
@@ -876,6 +885,35 @@ mod tests {
         );
         assert_head(&entry, Some(("pi", "two")));
         assert_eq!(entry.runner("broca", "sessions-watch-session"), Some(None));
+    }
+
+    /// The chat and everything beside it is drawn for the home session, so a
+    /// watch that ends and opens again must not take it away in between.
+    #[test]
+    fn the_head_stays_while_the_watch_is_down_and_opens_again() {
+        let head = Some(("broca", "sessions-watch-session"));
+        let mut entry = bound();
+        for down in [
+            SnapshotEvent::Down(None),
+            SnapshotEvent::Down(Some("offline".into())),
+            SnapshotEvent::Stopped,
+            SnapshotEvent::Read(Err("offline".into())),
+        ] {
+            entry.apply(down);
+            assert_head(&entry, head);
+            assert_eq!(entry.runner("broca", "sessions-watch-session"), None);
+            apply(&mut entry, json!({"kind":"resync","truncated":true}));
+            assert_head(&entry, head);
+        }
+        // Only a complete list can say that the session is gone.
+        apply(&mut entry, json!({"kind":"resync","sessions":[]}));
+        assert_head(&entry, None);
+
+        // Changes alone never made a complete list.
+        let mut entry = AgentSessions::default();
+        apply(&mut entry, json!({"kind":"resync","truncated":true}));
+        apply(&mut entry, sample_notices()[1].clone());
+        assert_head(&entry, None);
     }
 
     #[test]

@@ -37,10 +37,10 @@ pub(super) fn draw(s: &InWindow, owner: Owner) -> Frame {
             State::Offline(why, _) => {
                 let note = match why {
                     "The hub isn’t available." => Some(
-                        "Your draft stays here. Nothing will be sent automatically when the hub reconnects.",
+                        "Your draft stays here. Nothing will be sent automatically when your main computer reconnects.",
                     ),
                     shared::NOT_SET_UP => Some(
-                        "A limit for all computers is confirmed here. Set that up once in Computers, then review the limit again. Your draft stays here.",
+                        "A limit for all computers asks you to verify it\u{2019}s you here. Set that up once in Computers, then review the limit again. Your draft stays here.",
                     ),
                     _ => None,
                 };
@@ -52,7 +52,7 @@ pub(super) fn draw(s: &InWindow, owner: Owner) -> Frame {
                 } else {
                     status(s, "Check where it applies before making another change.")
                 };
-                body.child(explained(headline(s, "The hub didn’t confirm the change."), [note]))
+                body.child(explained(headline(s, "Your main computer didn’t confirm the change."), [note]))
             }
             _ => {
                 // Only the instruction to confirm stands out; a step still
@@ -62,7 +62,7 @@ pub(super) fn draw(s: &InWindow, owner: Owner) -> Frame {
                     State::First(step) => first_line(s, &step.line()),
                     State::Typed => status(s, &typed(s)),
                     State::Checking | State::RetryChecking => status(s, "Checking the shared budget…"),
-                    State::Signing => status(s, "Confirm on this computer…"),
+                    State::Signing => status(s, "Verify it\u{2019}s you…"),
                     State::Saving => status(s, "Saving the shared budget…"),
                     State::Approvable => confirm(s, approval(draft.change())),
                     _ => unreachable!("handled other shared review frames"),
@@ -284,8 +284,8 @@ fn comparison(s: &App, draft: &StagedEdit) -> El {
 
 fn approval(change: Change) -> &'static str {
     match change {
-        Change::Set(_) => "Confirm on this computer to save the shared limit.",
-        Change::Remove => "Confirm on this computer to remove the shared limit.",
+        Change::Set(_) => "Verify it\u{2019}s you to save the shared limit.",
+        Change::Remove => "Verify it\u{2019}s you to remove the shared limit.",
     }
 }
 
@@ -317,11 +317,11 @@ mod tests {
         assert_eq!(new_value(Change::Remove), "Remove shared limit");
         assert_eq!(
             approval(Change::Set(2_000)),
-            "Confirm on this computer to save the shared limit."
+            "Verify it\u{2019}s you to save the shared limit."
         );
         assert_eq!(
             approval(Change::Remove),
-            "Confirm on this computer to remove the shared limit."
+            "Verify it\u{2019}s you to remove the shared limit."
         );
         assert_eq!(
             offline_detail(Change::Remove),

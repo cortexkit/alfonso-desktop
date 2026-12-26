@@ -71,11 +71,9 @@ pub const HELD_UNDERNEATH: &str =
     "Turning this tool on won\u{2019}t approve it. You\u{2019}ll still need to review it.";
 
 /// The review's sentence for a tool labelled destructive.
-pub const DELETION_SENTENCE: &str =
-    "This computer will ask you to confirm. Each deletion still needs separate approval.";
+pub const DELETION_SENTENCE: &str = "This computer asks you to verify it\u{2019}s you. Each deletion still needs separate approval.";
 /// The review's sentence for every other tool.
-pub const CONFIRM_SENTENCE: &str =
-    "This computer will ask you to confirm. Using the tool may still need separate approval.";
+pub const CONFIRM_SENTENCE: &str = "This computer asks you to verify it\u{2019}s you. Using the tool may still need separate approval.";
 
 /// The controls a row may offer.
 pub const REVIEW: &str = "Review\u{2026}";

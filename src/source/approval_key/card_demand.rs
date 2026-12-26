@@ -608,6 +608,7 @@ impl ApprovalKeys {
                             LocalState::Off
                                 | LocalState::On
                                 | LocalState::DifferentKey
+                                | LocalState::KeyGone
                                 | LocalState::CheckFailed
                                 | LocalState::CheckUnavailable
                         )

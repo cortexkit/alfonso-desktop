@@ -17,11 +17,12 @@
 
 use std::collections::HashMap;
 
-use super::used_by::{Group, all_of, groups, joined, number, sentence, users};
+use super::used_by::{Group, all_of, groups, number, users};
 use crate::gate::Operation;
+use crate::phrases::{and_list, capitalized};
 use crate::wire::Op;
 use crate::wire::cloud_catalog::browse::{Kind, Package};
-use crate::wire::projects::catalog_remove::{Plan, PlanAnswer, RemoveAnswer};
+use crate::wire::projects::catalog_remove::{Leaving, Plan, PlanAnswer, RemoveAnswer};
 use crate::wire::projects::catalog_uses::{Use, User, UserKind};
 
 pub const REMOVE: &str = "Remove\u{2026}";
@@ -83,6 +84,8 @@ pub struct Removing {
     pub write: Option<Write>,
     /// The plan was read again because the one confirmed had changed.
     pub stale: bool,
+    /// The person asked to see every package that goes along.
+    all_leaving: bool,
 }
 
 impl Removing {
@@ -106,6 +109,13 @@ pub struct Removals {
 impl Removals {
     pub fn of(&self, package: &str) -> Option<&Removing> {
         self.packages.get(package)
+    }
+
+    /// Has the box name every package that goes along with `package`.
+    pub fn show_all_leaving(&mut self, package: &str) {
+        if let Some(removing) = self.packages.get_mut(package) {
+            removing.all_leaving = true;
+        }
     }
 
     /// Whether `package`'s removal is out.
@@ -284,6 +294,59 @@ pub fn removal_box(
     built
 }
 
+/// How many packages that go along the box names before it counts the rest.
+const LEAVING_SHOWN: usize = 3;
+
+/// The box's quiet line about the packages that go along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Also {
+    /// All of them by name.
+    Whole(String),
+    /// The first few by name, then a button that shows them all, then the end
+    /// of the sentence.
+    Cut {
+        start: String,
+        more: String,
+        end: &'static str,
+    },
+}
+
+/// What removing `package` uninstalls besides it: the packages it brought
+/// along that nothing else needs, which the plan the person confirms holds as
+/// well. None when only the package itself goes, and before the plan is read.
+/// `title` names a package by its title.
+pub fn also_removed(
+    package: &str,
+    removing: &Removing,
+    title: impl Fn(&Leaving) -> String,
+) -> Option<Also> {
+    const END: &str = "which nothing else uses.";
+    let removed = |write: &Write| write.stage == Stage::Removed;
+    if removing.write.as_ref().is_some_and(removed) {
+        return None;
+    }
+    let names: Vec<String> = removing
+        .plan()?
+        .leaving
+        .iter()
+        .filter(|leaving| leaving.name != package)
+        .map(title)
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let rest = names.len().saturating_sub(LEAVING_SHOWN);
+    Some(if rest == 0 || removing.all_leaving {
+        Also::Whole(format!("Also removes {}, {END}", and_list(&names)))
+    } else {
+        Also::Cut {
+            start: format!("Also removes {}", names[..LEAVING_SHOWN].join(", ")),
+            more: format!("and {rest} more"),
+            end: END,
+        }
+    })
+}
+
 /// The box for a package a use Entorhinal can't detach keeps.
 fn blocked(package: &Package, uses: &[Use], name: &impl Fn(&User) -> String) -> RemoveBox {
     let title = format!("{} can\u{2019}t be removed", package.short_name());
@@ -300,7 +363,7 @@ fn blocked(package: &Package, uses: &[Use], name: &impl Fn(&User) -> String) -> 
                 Tone::Text,
                 format!(
                     "It\u{2019}s the default memory pack for {}, so it can\u{2019}t be removed.",
-                    joined(&kinds)
+                    and_list(&kinds)
                 ),
             )],
             button: None,
@@ -352,7 +415,7 @@ fn planned(
     let one = (names.len() == 1).then(|| names[0].clone());
     // "both", "all three", or the one user's name.
     let all = one.clone().unwrap_or_else(|| all_of(names.len()));
-    let everyone = joined(&names);
+    let everyone = and_list(&names);
     let agents_only = who.iter().all(|user| user.kind == UserKind::Agent);
     let projects_only = who.iter().all(|user| user.kind == UserKind::Project);
     let mut groups = groups(package.kind, &plan.uses);
@@ -419,7 +482,7 @@ fn planned(
         Kind::MemoryProfile if projects_only => {
             // The projects are named in the words, so no row of them.
             groups.clear();
-            let count = sentence(&number(names.len()));
+            let count = capitalized(&number(names.len()));
             let (uses, they, each, their) = match &one {
                 Some(_) => ("project uses", "it does", "the project", "Its"),
                 None => ("projects use", "they do", "each project", "Their"),

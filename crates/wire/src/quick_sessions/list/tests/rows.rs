@@ -223,10 +223,6 @@ fn each_immutable_field_contradiction_keeps_the_known_row_and_navigation() {
         ("/harness", json!("other-harness")),
         ("/project_id", json!("other-project")),
         ("/folder", json!("/Other")),
-        ("/model/provider", json!("other-provider")),
-        ("/model/model", json!("other-model")),
-        ("/model/variant", json!("high")),
-        ("/model/service_tier", json!("fast")),
         ("/open_request_key", json!("other-key")),
         ("/created_at_ms", json!(1)),
         ("/persona", json!("@example/other")),
@@ -246,11 +242,7 @@ fn each_immutable_field_contradiction_keeps_the_known_row_and_navigation() {
         refresh(&mut s, &watch, 1);
         let (current, _) = take(&mut s, &owner, None);
         let mut bad = row(COMPUTER, "P", "keep");
-        if let Some(name) = field.strip_prefix("/model/") {
-            bad["model"][name] = value;
-        } else {
-            *bad.pointer_mut(field).unwrap() = value;
-        }
+        *bad.pointer_mut(field).unwrap() = value;
         let report = end(&mut s, &current, [bad, row(COMPUTER, "Q", "sibling")]);
         assert_eq!(
             report.rejected,
@@ -270,6 +262,37 @@ fn each_immutable_field_contradiction_keeps_the_known_row_and_navigation() {
         assert_eq!(ids(&s, consumer), ["keep", "sibling"]);
         assert_eq!(s.status(consumer), Some(ScopeStatus::IncompleteOrFailed));
         assert!(s.take_retired().is_empty());
+    }
+}
+
+/// The person can change the model of a session, in this app or another, so a
+/// row with another model is the same session: it stays proved, which is what
+/// lets anything be read of the chat or sent to it.
+#[test]
+fn a_changed_model_is_taken_and_leaves_the_row_proved() {
+    use crate::wire::quick_chat::QuickChatKey;
+    for (member, value) in [
+        ("provider", json!("other-provider")),
+        ("model", json!("other-model")),
+        ("variant", json!("high")),
+        ("service_tier", json!("fast")),
+    ] {
+        let (mut s, owner, consumer, watch) = start(None);
+        let selected = selected_row(&mut s, &owner, consumer, None);
+        let chat = QuickChatKey::of_row(s.row(&selected).unwrap());
+        refresh(&mut s, &watch, 1);
+        let (page, _) = take(&mut s, &owner, None);
+        let mut changed = row(COMPUTER, "P", "keep");
+        changed["model"][member] = value;
+        let report = end(&mut s, &page, [changed.clone()]);
+        assert!(report.rejected.is_empty(), "{member}: {report:?}");
+        assert_eq!(
+            serde_json::to_value(&s.row(&selected).unwrap().model).unwrap(),
+            changed["model"],
+            "{member}"
+        );
+        assert!(s.proves(&selected, &chat), "{member}");
+        assert_eq!(s.status(consumer), Some(ScopeStatus::Complete));
     }
 }
 
@@ -353,7 +376,7 @@ fn retired_rows_are_still_checked_against_evidence_and_never_resurrect() {
 
 #[test]
 fn every_malformed_private_row_blocks_absence_without_discarding_siblings() {
-    let private = recording("session-personas-v1", "set-private.json");
+    let private = recording("session-personas-v1.3", "set-private.json");
     let selector = private["request"]["params"]["personas"][0]
         .as_str()
         .unwrap();
@@ -439,6 +462,7 @@ fn rail_orders_by_owner_then_id_on_ties_and_activity_does_not_cross_owners() {
         plain_title(&mut same);
         let mut later = row(owner.as_str(), "P", "later");
         later["created_at_ms"] = json!(20);
+        later.as_object_mut().unwrap().remove("title");
         end(&mut s, &ticket, [same, later]);
     }
     assert!(s.select(view_a, Some(same_a.clone())));

@@ -1,4 +1,4 @@
-//! Made of's Abilities tab for a Fonso held on a paired computer: the
+//! The Abilities page for a Fonso held on a paired computer: the
 //! abilities installed there, read over that computer's own link and the
 //! offers it shares with Details; what each that is on, or that the person
 //! ticks, may reach, read there too; and each grant or revoke Save sends
@@ -116,15 +116,20 @@ fn ability_computer(agent: &str, list: &str, choices: &str) -> Arc<Recorder> {
     recorder
 }
 
-/// Opens Made of on its Abilities tab over the focused Fonso's details.
+/// Opens the focused Fonso's details at Abilities.
 fn open_abilities(w: &mut Paired) {
     let agent = w.agent.clone();
     w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     w.rt.update(|s, tx| {
-        persona_config::open(s, &agent, details::MADE_OF, tx);
+        crate::dialog::persona_config::scenes::on_tab(
+            s,
+            &agent,
+            alfonso_core::panes::persona_config::Tab::Tools,
+            tx,
+        );
         persona_config::pick_tab(s, Tab::Abilities, tx);
     });
-    w.until("Made of's Abilities tab", |rt| {
+    w.until("the Abilities page", |rt| {
         has(rt, "persona-config-abilities")
     });
 }
@@ -206,6 +211,7 @@ fn note(w: &Paired) -> Option<String> {
 /// the keyboard.
 fn key_on(w: &mut Paired, ability: &str, part: &str, key: Key) {
     let control = row_key(w, ability, part);
+    bring_into_sight(w, &control);
     w.rt.update(move |_, tx| crate::ui::focus(tx, control));
     settle(&mut w.rt, 3);
     w.rt.key(KeyEvent::from(key));
@@ -219,7 +225,9 @@ fn space(w: &mut Paired, ability: &str) {
 
 /// A click on the control `part` of `ability`'s row.
 fn click_on(w: &mut Paired, ability: &str, part: &str) {
-    let rect = rect_of(&w.rt, &row_key(w, ability, part)).expect("the control");
+    let key = row_key(w, ability, part);
+    bring_into_sight(w, &key);
+    let rect = rect_of(&w.rt, &key).expect("the control");
     click(&mut w.rt, rect);
     settle(&mut w.rt, 3);
 }
@@ -289,9 +297,28 @@ fn saves_authorized() -> usize {
         .count()
 }
 
-/// Whether the page has closed back to the details.
-fn closed(rt: &Runtime<App>) -> bool {
-    matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+/// Whether everything of the last Save landed.
+fn all_saved(rt: &Runtime<App>) -> bool {
+    persona_config::saved_for_test(&rt.state, rt.state.windows.first_id())
+}
+
+/// Opens the lists of `ability`, which is on, from the line that says what to
+/// choose or what is chosen, once it is there, and waits for `pick` in them.
+fn open_lists(w: &mut Paired, ability: &str, pick: &str) {
+    w.until("the way to its choices", |rt| shows(rt, ability, "reads"));
+    if !shows(&w.rt, ability, pick) {
+        key_on(w, ability, "reads", Key::Enter);
+    }
+    w.until("its lists", |rt| shows(rt, ability, pick));
+}
+
+/// Scrolls the page to the control `key`, as a person does before a press.
+fn bring_into_sight(w: &mut Paired, key: &str) {
+    let key = key.to_owned();
+    w.rt.update(move |_, tx| {
+        tx.scroll_into_view_in(persona_config::list_key(Tab::Abilities), key);
+    });
+    settle(&mut w.rt, 3);
 }
 
 /// The workshop's abilities are read from it over its own link, under a
@@ -306,9 +333,7 @@ fn the_workshops_abilities_and_the_choices_of_one_on_are_read_there() {
     w.until("the workshop's abilities", |rt| {
         drawn(rt, "Abilities on Workshop") && changeable(rt)
     });
-    w.until("what Calendar reads there", |rt| {
-        drawn(rt, "Reads: Work \u{b7} 1")
-    });
+    w.until("what Calendar reads there", |rt| drawn(rt, "Work \u{b7} 1"));
     w.idle();
     assert_eq!(
         reads(&workshop, LIST),
@@ -321,7 +346,7 @@ fn the_workshops_abilities_and_the_choices_of_one_on_are_read_there() {
     );
     assert!(drawn(&w.rt, "1 of 3 on"));
     assert!(!drawn(&w.rt, ON_THIS_COMPUTER));
-    assert!(!drawn(&w.rt, rules::NOT_READ_YET));
+    assert!(!has(&w.rt, "persona-config-abilities-unread"));
     assert!(!drawn(&w.rt, WORKSHOP), "the device id stood in for a name");
     assert!(writes(&workshop, GRANT).is_empty() && writes(&workshop, REVOKE).is_empty());
     nothing_here(&w);
@@ -386,17 +411,11 @@ fn without_the_changes_shared_the_list_stays_in_sight_and_changes_nothing() {
     assert_eq!(saves_authorized(), 0);
 
     workshop.offer(&[Op::AbilityAccessList, Op::AbilityAccessChoices]);
-    w.until("what Calendar reads", |rt| {
-        drawn(rt, "Reads: Work \u{b7} 1")
-    });
+    w.until("what Calendar reads", |rt| drawn(rt, "Work \u{b7} 1"));
     assert!(!changeable(&w.rt));
-    let reads_line = row_key(&w, CALENDAR, "reads");
-    let opener =
-        w.rt.elements()
-            .into_iter()
-            .find(|node| !node.exiting && node.key.as_deref() == Some(reads_line.as_str()))
-            .expect("the reads line");
-    assert!(!opener.focusable, "the reads line opens lists");
+    key_on(&mut w, CALENDAR, "reads", Key::Enter);
+    assert!(shows(&w.rt, CALENDAR, "opened"));
+    assert!(!shows(&w.rt, CALENDAR, "lists"), "lists nobody can change");
 
     let listed = reads(&workshop, LIST).len();
     workshop.offer(&[

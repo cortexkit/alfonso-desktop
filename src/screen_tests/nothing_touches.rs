@@ -429,7 +429,7 @@ fn the_package_review_headings_keep_clear_of_their_rows_at_its_picture_sizes() {
     );
 }
 
-/// The words of the headings Made of's Flows tab draws now, with the box
+/// The words of the headings the details' Automations page draws now, with the box
 /// each is drawn in: everything a section's or a kind group's heading says
 /// inside the control that opens and closes it.
 fn flows_tab_headings(elements: &[ElementInfo]) -> Vec<(String, [f32; 4])> {
@@ -457,7 +457,7 @@ fn flows_tab_headings(elements: &[ElementInfo]) -> Vec<(String, [f32; 4])> {
         .collect()
 }
 
-/// Made of's Flows tab draws its section headings ("Active for …",
+/// the details' Automations page draws its section headings ("Active for …",
 /// "Paused", "Needs attention", "Available to …", "Other choices",
 /// "Unavailable") and Available's group headings ("Automatic", "On
 /// demand") as buttons that open and close, which a screen reader doesn't

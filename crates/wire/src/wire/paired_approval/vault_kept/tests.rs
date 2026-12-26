@@ -97,6 +97,8 @@ fn every_recorded_call_is_built_as_it_was_made() {
                     envelope: enveloped
                         .as_ref()
                         .map(|(bytes, statements)| Envelope { bytes, statements }),
+                    denies: &[],
+                    second_key: None,
                 })
             }
             other => panic!("an unknown call {other}"),

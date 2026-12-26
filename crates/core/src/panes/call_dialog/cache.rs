@@ -12,7 +12,7 @@ use crate::{
     },
 };
 
-use super::{CallId, outcome};
+use super::{CallId, has_ended};
 
 // Keep a long stretch of nearby calls, but let unusually large outputs crowd
 // out old calls instead of letting an afternoon of browsing grow without bound.
@@ -52,9 +52,8 @@ pub struct CallAnswer {
     /// failed. Its successful page replies can still be reused.
     pub ended: bool,
     /// The call's page was last seen while what it showed could still
-    /// change: the call still ran, or the page held a start record or live
-    /// output. The next open of the call checks its view past this cache
-    /// once, and reads its records and detail again.
+    /// change: the call still ran, or the page held a start record. The next open
+    /// of the call checks its view past this cache once, and reads its detail again.
     pub provisional: bool,
     /// The pin of the call's view, for a provisional call: when the call is
     /// dropped from the cache, the views kept for this pin go with it, so
@@ -81,8 +80,8 @@ impl CallAnswer {
     ///   say none can be read;
     /// - an ended call's message is not replaced by a running one;
     /// - only a publication whose reads all answered can say the call no
-    ///   longer changes; once its records and detail are both kept (only
-    ///   settled ones are), it is not provisional at all.
+    ///   longer changes; once its records are kept, and its detail if they say
+    ///   there is one (only settled ones are), it is not provisional at all.
     fn over(mut self, held: &CallAnswer) -> Self {
         let behind = held.ended && !self.ended;
         if self.exact.is_none() || behind && held.exact.is_some() {
@@ -137,22 +136,18 @@ impl CallAnswer {
         if self.pin.is_none() {
             self.pin.clone_from(&held.pin);
         }
-        let settled = records(&self.pages)
-            && self
-                .pages
-                .iter()
-                .any(|(read, _)| matches!(read, Read::Detail(..)));
+        let has_detail = self
+            .pages
+            .iter()
+            .any(|(read, _)| matches!(read, Read::Detail(..)));
+        let settled = records(&self.pages) && (has_detail || named.is_empty());
         self.provisional = (self.provisional || !clears && held.provisional) && !settled;
         self
     }
 
     pub fn needs_refresh(&self, id: &CallId, part: &Part) -> bool {
         !self.exact.as_ref().map_or(self.ended, |(exact, _)| {
-            exact.unavailable.is_none()
-                && id
-                    .in_whole(part, &exact.message)
-                    .and_then(outcome)
-                    .is_some_and(|outcome| !outcome.running)
+            exact.unavailable.is_none() && id.in_whole(part, &exact.message).is_some_and(has_ended)
         })
     }
 
@@ -500,7 +495,6 @@ fn older_views(new: &[KeptView], kept: &[KeptView]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panes::call_dialog::neighbours;
     use crate::wire::transcript::Message;
     use serde_json::json;
 
@@ -575,17 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn read_ahead_takes_nearest_calls_in_order_and_has_two_wire_permits() {
-        let mut messages: Vec<_> = (0..5)
-            .map(|i| message(&i.to_string(), "completed"))
-            .collect();
-        messages.insert(2, serde_json::from_value(json!({"messageId":"not-a-call","role":"user","parts":[{"type":"text","text":"hi"}]})).unwrap());
-        let id = |i: u8| CallId {
-            message: i.to_string(),
-            part: 0,
-        };
-        assert_eq!(neighbours(&messages, &id(2)), [id(1), id(3), id(0), id(4)]);
-        assert_eq!(neighbours(&messages, &id(0)), [id(1), id(2)]);
+    fn read_ahead_has_two_wire_permits() {
         let limit = ReadAhead::default();
         let one = limit.try_start().unwrap();
         let _two = limit.try_start().unwrap();

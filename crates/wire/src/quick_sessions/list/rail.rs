@@ -2,6 +2,42 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use super::{ConsumerId, Row, RowKey, Sessions};
 
+/// A session's position when the rail orders by activity, falling back only
+/// when no run time is known. The owner and id break otherwise exact ties.
+pub fn activity_order_key(
+    key: &RowKey,
+    created: u64,
+    activity: Option<u64>,
+) -> (Reverse<u64>, Reverse<u64>, &RowKey) {
+    (Reverse(activity.unwrap_or(created)), Reverse(created), key)
+}
+
+/// Keep the relative order of rows that are still present while the list is
+/// held. Rows that have just appeared follow them in their requested order.
+pub fn held_order<T: Clone + Ord>(previous: &[T], desired: &[T]) -> Vec<T> {
+    let mut remaining: std::collections::BTreeSet<_> = desired.iter().collect();
+    let mut order: Vec<_> = previous
+        .iter()
+        .filter(|key| remaining.remove(key))
+        .cloned()
+        .collect();
+    order.extend(
+        desired
+            .iter()
+            .filter(|key| remaining.contains(key))
+            .cloned(),
+    );
+    order
+}
+
+#[cfg(test)]
+#[test]
+fn held_order_removes_missing_rows_and_keeps_new_rows_after_the_survivors() {
+    let during = held_order(&["a", "b", "c"], &["d", "c", "a", "e"]);
+    assert_eq!(during, ["a", "c", "d", "e"]);
+    assert_eq!(held_order(&during, &["e", "d", "a", "c"]), during);
+}
+
 /// The first available label source. The fallback's fields can be formatted
 /// by the caller without requiring a transcript read.
 #[derive(Debug, PartialEq, Eq)]

@@ -1,10 +1,12 @@
 use super::*;
+use crate::chat::served;
 use crate::screen_tests::arrivals::{Pictures, crop};
 use alfonso_core::wire::{
     Op,
-    transcript::{Message, Part, Role, Update},
+    transcript::{Message, Part, Role},
     upload::sha256,
 };
+use serde_json::json;
 
 const WORDS: &str = "The first map follows the northern ridge and the second follows the observatory trail. Compare both with the small survey marker before we choose the next route in the morning.";
 
@@ -127,17 +129,9 @@ fn record(rt: &mut Runtime<App>, agent: &str, message: Message) {
     let agent = agent.to_owned();
     rt.update(move |s, _| {
         let key = s.data.chat_of(&agent).unwrap();
-        s.data
-            .transcripts
-            .apply_test(&key, Update::Turns(vec![message]));
-        let now = Instant::now();
-        if let Some(wakes) = s.data.transcripts.begin_wakes(&key, now) {
-            s.data
-                .transcripts
-                .apply_wakes(&key, &wakes, Ok(Default::default()), now);
-        }
+        s.data.chat_stores(&key, &[message]);
         s.chat_sends.as_mut().unwrap().clear();
-        s.sync_home_chat_for_test(&agent);
+        s.draw_chat_lists();
     });
     rt.frame(0.);
 }
@@ -193,7 +187,7 @@ fn the_first_frame_of_a_send_draws_pictures_whose_tiles_were_drawn() {
 
 #[test]
 fn the_first_stored_frame_keeps_three_local_pictures_and_sends_no_thumbnail_read() {
-    use crate::{chat::files::Files, shown::Shown};
+    use crate::shown::Shown;
 
     let (mut rt, agent) = chat();
     stage_maps(&mut rt, &agent, 3, 140);
@@ -219,7 +213,7 @@ fn the_first_stored_frame_keeps_three_local_pictures_and_sends_no_thumbnail_read
         "settling pictures did not write chat_files"
     );
     let s = &mut rt.state;
-    Files::settle_arrived(&mut s.chat_files, &mut s.data);
+    s.data.settle_listed(&mut s.chat_files);
     assert_eq!(
         Shown::version(&s.chat_files),
         settled,
@@ -245,6 +239,43 @@ fn the_first_stored_frame_keeps_three_local_pictures_and_sends_no_thumbnail_read
     click(&mut rt, open);
     while_ready(&mut rt, |r| rect_of(r, "reader-image").is_some());
     assert_eq!(thumb_reads(&rt).len(), 0, "it was read back from the chat");
+}
+
+/// While a message waits, the chat's list names its picture and has nothing to
+/// draw it from. The person sent it from here, so it stays the picture they saw.
+#[test]
+fn a_sent_picture_never_becomes_its_name_while_the_message_waits() {
+    let (mut rt, agent) = chat();
+    stage_maps(&mut rt, &agent, 1, 140);
+    send(&mut rt);
+    let mut gpu = Pictures::new();
+    let before = picture_pixels(&mut rt, &mut gpu, 1);
+    let (id, digests) = pending(&rt);
+
+    let (waits, of) = (id.clone(), agent.clone());
+    rt.update(move |s, _| {
+        let key = s.data.chat_of(&of).unwrap();
+        let send = json!({"clientMessageId": waits, "state": "queued"});
+        let send = serde_json::from_value(send).unwrap();
+        let parts = json!([
+            {"type": "text", "text": WORDS},
+            {"type": "file", "name": "Survey map.png", "mime": "image/png"},
+        ]);
+        s.data.chat_waits_with(&key, &[send], &parts);
+        s.chat_sends.as_mut().unwrap().clear();
+        s.draw_chat_lists();
+    });
+    rt.frame(0.);
+    let chat = rt.state.data.chat_of(&agent).unwrap();
+    let held = rt.state.data.held_chat_list(&chat).unwrap().held();
+    assert!(held.entry(&id).is_some(), "the list has the message");
+    let why = "the picture went while its message waited";
+    assert_same_pictures(&picture_pixels(&mut rt, &mut gpu, 1), &before, why);
+
+    let part = file_part("Survey map.png", Some(digests[0].clone()));
+    land(&mut rt, &agent, id, vec![part], 1);
+    let why = "the picture went when its message was stored";
+    assert_same_pictures(&picture_pixels(&mut rt, &mut gpu, 1), &before, why);
 }
 
 #[test]
@@ -351,7 +382,7 @@ fn a_stored_file_without_a_digest_falls_back_to_the_sends_order() {
 }
 
 fn bubble(rt: &Runtime<App>, id: &str) -> [f32; 4] {
-    let suffix = format!("/user-{id}/message-bubble");
+    let suffix = format!("/user-{}/message-bubble", served::person(id));
     let elements = rt.elements();
     elements
         .iter()
@@ -360,7 +391,7 @@ fn bubble(rt: &Runtime<App>, id: &str) -> [f32; 4] {
             || {
                 let parent = elements
                     .iter()
-                    .position(|e| e.key.as_deref() == Some(&format!("user-{id}")))
+                    .position(|e| e.key.as_deref() == Some(&format!("user-{}", served::person(id))))
                     .unwrap();
                 elements
                     .iter()
@@ -461,21 +492,9 @@ fn a_word_wider_than_the_column_breaks_inside_an_alfonsos_reply() {
         1,
     );
     reply.role = Role::Assistant;
+    reply.reply_method = alfonso_core::wire::transcript::ReplyMethod::Text;
     record(&mut rt, &agent, reply);
-    // The text alone can still be a note. Only measure it once the reader
-    // confirms this is the turn's plain answer.
-    rt.update(|s, _| {
-        let key = s.data.chat_of(&agent).unwrap();
-        let chats = &mut s.data.transcripts;
-        let update = chats
-            .of(&key)
-            .unwrap()
-            .speech_report_for_test("reply", false);
-        chats.apply_test(&key, update);
-        assert_eq!(chats.of(&key).unwrap().turn_said("reply"), Some(false));
-        s.sync_home_chat_for_test(&agent);
-    });
-    rt.frame(0.);
+    all_words_out(&mut rt);
     let elements = rt.elements();
     let said = elements
         .iter()
@@ -670,7 +689,8 @@ fn a_digestless_file_does_not_guess_between_two_equal_sends_without_client_ids()
             1,
         ),
     );
-    assert!(rt.state.data.outbox.sent.is_empty());
+    // Only the name a message was sent with tells which it is, so both sends stay.
+    assert_eq!(rt.state.data.outbox.sent.len(), 2);
     assert_eq!(
         at(&rt, "message-file-0")[3],
         28.,

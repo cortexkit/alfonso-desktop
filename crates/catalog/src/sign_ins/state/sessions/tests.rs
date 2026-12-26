@@ -1560,22 +1560,15 @@ fn a_personal_sign_in_that_failed_or_ended_unknown_is_never_retried_in_place() {
         assert_eq!(panel.start_again_label(), None, "{ending}");
 
         // Neither its own retry nor a plain sign-in for the same need
-        // replaces it, and a new personal press waits for its dismissal.
+        // replaces it.
         assert!(vault.start_panel_again(id).is_none(), "{ending}");
         assert!(vault.plain_connect(&card.need).is_none(), "{ending}");
-        let review = vault.review(card.new_account(SLACK_ID)).unwrap();
-        assert_eq!(
-            vault.press(&review, card.new_account(SLACK_ID)),
-            Err(ReviewRefusal::PanelOpen),
-            "{ending}"
-        );
         assert_eq!(vault.state.panel().map(Panel::id), Some(id), "{ending}");
         assert_eq!(vault.sent.len(), 1, "{ending}");
 
-        // Dismissed, it starts again only from a new review and press,
-        // with the app values typed afresh.
-        vault.close_panel();
-        assert!(vault.state.panel().is_none(), "{ending}");
+        // It starts again only from a new review and press, with the app
+        // values typed afresh. That holds up nothing: it needn't be
+        // dismissed first.
         assert_eq!(vault.detached(), None, "{ending}");
         card.field_revision += 1;
         let again = vault.started(card.new_account(SLACK_ID));
@@ -1598,16 +1591,8 @@ fn a_plain_sign_in_and_a_personal_one_never_retry_as_each_other() {
             .is_empty()
     );
     assert!(vault.state.panel().unwrap().start_again_label().is_some());
-    // A personal press doesn't take the failed plain sign-in's place.
-    let review = vault.review(card.new_account(SLACK_ID)).unwrap();
-    assert_eq!(
-        vault.press(&review, card.new_account(SLACK_ID)),
-        Err(ReviewRefusal::PanelOpen)
-    );
-    assert_eq!(vault.state.panel().map(Panel::id), Some(plain));
-    assert!(vault.state.panel().unwrap().opening().is_none());
     assert!(vault.sent.is_empty());
-    // The plain one still retries as it always has.
+    // The plain one retries as a plain one.
     let Some(Effect::Write {
         id: retried,
         kind: WriteKind::Start,
@@ -1618,6 +1603,20 @@ fn a_plain_sign_in_and_a_personal_one_never_retry_as_each_other() {
     };
     assert!(vault.state.panel().unwrap().opening().is_none());
     assert_ne!(retried, plain);
+    // While it runs a personal press waits. Once it failed, a personal one is
+    // a sign-in of its own, and takes its place.
+    let review = vault.review(card.new_account(SLACK_ID)).unwrap();
+    assert_eq!(
+        vault.press(&review, card.new_account(SLACK_ID)),
+        Err(ReviewRefusal::PanelOpen)
+    );
+    assert!(
+        vault
+            .answer_start(retried, &refused("invalid_params"))
+            .is_empty()
+    );
+    vault.started(card.new_account(SLACK_ID));
+    assert!(vault.state.panel().unwrap().opening().is_some());
 }
 
 /// The plain starts for the own-client Google Workspace and Slack entries

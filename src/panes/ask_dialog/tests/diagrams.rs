@@ -1,17 +1,6 @@
 use super::*;
 use crate::screen_tests::menus;
 
-#[test]
-#[ignore = "needs a headless graphics adapter"]
-fn capture_ask_diagrams() {
-    for (width, reply, file) in [(1400, true, "thread.png"), (980, false, "context.png")] {
-        let mut rt = example(width as f32, reply, SEQUENCE);
-        let mut pictures = crate::screen_tests::gpu::Pictures::sized(width, 1200);
-        let rgba = pictures.capture(&mut rt);
-        rune::render::write_png(std::path::Path::new(file), width, 1200, &rgba).unwrap();
-    }
-}
-
 const SEQUENCE: &str = "sequenceDiagram
     participant H as Order page and tills
     participant A as Box

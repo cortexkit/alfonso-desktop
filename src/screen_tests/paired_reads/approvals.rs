@@ -116,6 +116,14 @@ pub(super) fn open_from_the_bar(w: &mut Paired) {
     });
 }
 
+/// Whether Allow is there to be pressed. One that can't be given here may
+/// keep its place, but takes no press.
+pub(super) fn allow_offered(rt: &Runtime<App>) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some("option-1") && !e.disabled)
+}
+
 /// Presses option `index` of the open card twice: the first press readies
 /// it, the second answers.
 pub(super) fn answer(w: &mut Paired, index: usize) {
@@ -188,17 +196,14 @@ fn an_allow_test_vm_refuses_for_the_persons_check_says_where_to_approve_until_th
     w.until("the line saying where to approve", |rt| drawn(rt, line));
     assert_eq!(answers(&vm), [(CARD.to_owned(), "approve".to_owned())]);
     assert!(w.rt.state.data.approvals.cards.contains_key(CARD));
-    assert!(
-        rect_of(&w.rt, "option-1").is_none(),
-        "Allow is offered again"
-    );
+    assert!(!allow_offered(&w.rt), "Allow is offered again");
     assert!(rect_of(&w.rt, "option-2").is_some(), "Decline went too");
     // Closed and opened again, the card still says so.
     w.rt.update(|s, _| s.close_dialog(s.windows.first_id()));
     w.idle();
     open_from_the_bar(&mut w);
     assert!(drawn(&w.rt, line));
-    assert!(rect_of(&w.rt, "option-1").is_none());
+    assert!(!allow_offered(&w.rt));
     // The requester changes the card: Allow is offered again.
     w.rt.update(|s, _| {
         let mut changed = s.data.approvals.cards[CARD].clone();
@@ -207,9 +212,7 @@ fn an_allow_test_vm_refuses_for_the_persons_check_says_where_to_approve_until_th
             .approvals
             .apply_there(WORKSHOP, Update::Changed(Box::new(changed)));
     });
-    w.until("Allow offered on the changed card", |rt| {
-        rect_of(rt, "option-1").is_some()
-    });
+    w.until("Allow offered on the changed card", allow_offered);
     assert!(!drawn(&w.rt, line));
     assert_eq!(answers(&vm).len(), 1, "an answer went again by itself");
 }
@@ -222,7 +225,7 @@ fn a_test_vm_card_that_needs_the_persons_check_offers_only_decline_from_the_star
     w.until("the line saying where to approve", |rt| {
         drawn(rt, "Approve this on your phone or on Test VM.")
     });
-    assert!(rect_of(&w.rt, "option-1").is_none(), "Allow is offered");
+    assert!(!allow_offered(&w.rt), "Allow is offered");
     // Decline still goes to Test VM.
     answer(&mut w, 1);
     w.until("the decline sent to Test VM", |_| !answers(&vm).is_empty());

@@ -1,6 +1,7 @@
 //! Cards of paired computers whose clocks are wrong, among this computer's:
 //! each ends when its own computer says, wherever its end is shown.
 
+use crate::computer_labels::Machines;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -75,7 +76,7 @@ fn model(approvals: &Approvals, now: i64) -> Model {
             approvals,
             module_names: &Default::default(),
             details: &Default::default(),
-            computers: None,
+            machines: &Machines::default(),
             this_computer: None,
             paired_names: &HashMap::new(),
             holder: &|_| None,

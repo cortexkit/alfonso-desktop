@@ -290,10 +290,11 @@ fn an_upload_that_couldnt_reach_occipital_waits() {
     assert_eq!(refused.waits, None);
 }
 
-/// Every message Occipital hasn't taken survives the drafts file with its
+/// Every message its chat doesn't have yet survives the drafts file with its
 /// words, files and how far their uploads got. One on its way when the app
 /// closed comes back as one that may have arrived; one that waited waits
-/// again; a refused one stays refused; a taken one isn't kept.
+/// again; a refused one stays refused; and one that Occipital took is still
+/// taken, since it can be refused later, and never goes again by itself.
 #[test]
 fn kept_messages_come_back_after_a_restart_and_one_cut_off_on_its_way_may_have_arrived() {
     let mut on_its_way = Sent::for_test("With a file", SendState::Sending);
@@ -322,13 +323,13 @@ fn kept_messages_come_back_after_a_restart_and_one_cut_off_on_its_way_may_have_a
     let kept = outbox.kept();
     let text = serde_json::to_string(&kept["a"]).unwrap();
     let read: Vec<super::super::SavedMessage> = serde_json::from_str(&text).unwrap();
-    assert_eq!(read.len(), 3, "the taken message was kept");
+    assert_eq!(read.len(), 4, "a message was lost before its chat had it");
 
     let mut restarted = Outbox::default();
     restarted.restore_kept("a", &read, CLOSED_WHILE_SENDING);
     let ids: Vec<_> = restarted.sent.iter().map(|sent| sent.id.as_str()).collect();
-    assert_eq!(ids, ["on-its-way", "waits", "refused"]);
-    let [cut, waits, refused] = &restarted.sent[..] else {
+    assert_eq!(ids, ["on-its-way", "waits", "refused", "taken"]);
+    let [cut, waits, refused, taken] = &restarted.sent[..] else {
         unreachable!()
     };
     assert_eq!(
@@ -343,6 +344,8 @@ fn kept_messages_come_back_after_a_restart_and_one_cut_off_on_its_way_may_have_a
     assert!(waits.resends(), "one that waited doesn't wait again");
     assert!(matches!(refused.state, SendState::NotSent(_)));
     assert!(!refused.resends());
+    assert_eq!(taken.state, SendState::Taken);
+    assert!(!taken.resends());
     let again = restarted.due_retries_at(0., 0);
     assert!(again.due.is_empty());
     assert_eq!(restarted.due_retries_at(5., 0).due, ["waits"]);

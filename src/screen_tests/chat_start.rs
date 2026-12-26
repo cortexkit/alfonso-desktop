@@ -3,11 +3,7 @@ use rune::Runtime;
 use serde_json::{Value, json};
 
 use super::{rect_of, settle, window_of};
-use crate::chat::{
-    items::{Item, User},
-    levels::Level,
-    pane::Chat,
-};
+use crate::chat::served::Served;
 use crate::{start_scenes as scenes, state::App};
 
 fn watch(s: &mut App, kind: &str, row: Value) {
@@ -86,26 +82,12 @@ fn chat_start_status_keeps_existing_messages_above_the_notice() {
     let headline = "Cedar's chat didn't start";
     rt.update(|s, _| {
         let id = scenes::prepare(s, "Cedar").unwrap();
-        let user = User {
-            id: "earlier".into(),
-            text: old.into(),
-            quote: None,
-            about: None,
-            photos: 0,
-            files: Vec::new(),
-            sending: None,
-            time: String::new(),
-        };
-        s.put_chat(
-            &id,
-            Chat::new(
-                vec![Item::User(user)],
-                false,
-                String::new(),
-                Level::Conversation,
-            ),
-        );
         let mut row = serde_json::from_str::<Value>(scenes::FLEET).unwrap()["agents"][0].clone();
+        let session = row["residence"]["session"].as_str().unwrap();
+        let chat = ("opencode2".to_owned(), session.to_owned());
+        let page = json!({"messages": [{"messageId": "earlier", "ordinal": 1, "role": "user",
+            "parts": [{"type": "text", "text": old}]}]});
+        Served::new(s, &id, &chat, &page);
         row["agentId"] = json!(id);
         watch(s, "resync", row);
     });
@@ -204,4 +186,45 @@ fn chat_start_status_follows_the_watch_in_chat_rail_fleet_and_details() {
     rt.update(|s, _| watch(s, "changes", json!({"agentId":id,"status":null})));
     settle(&mut rt, 3);
     assert!(!text_is_visible(&rt, "Starting…"));
+}
+
+/// The card a Fonso waits for opens from its chat, and only while that card
+/// is one of those that wait here.
+#[test]
+fn chat_start_status_opens_the_card_the_fonso_waits_for() {
+    let mut rt = window_of((1440., 900.));
+    let mut id = String::new();
+    let mut card = String::new();
+    let says = |rt: &Runtime<App>, words: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.role == "button" && el.label.as_deref() == Some(words))
+    };
+    rt.update(|s, _| {
+        id = scenes::prepare(s, "Cedar").unwrap();
+        card = s.model.asks[0].id.clone();
+        let status = scenes::needs_permission("el_of_another_computer");
+        watch(
+            s,
+            "resync",
+            json!({"agentId":id,"activity":"idle","status":status}),
+        );
+    });
+    settle(&mut rt, 3);
+    assert!(text_is_visible(&rt, "Cedar waits for a permission"));
+    assert!(says(&rt, "Open the card").is_none(), "it isn't held here");
+
+    rt.update(|s, _| {
+        let status = scenes::needs_permission(&card);
+        watch(s, "changes", json!({"agentId":id,"status":status}));
+    });
+    settle(&mut rt, 3);
+    let button = says(&rt, "Open the card").expect("the card's button");
+    assert!(rt.accessibility_action(&button.key.unwrap(), rune::accesskit::Action::Click, None));
+    settle(&mut rt, 3);
+    let window = rt.state.windows.first();
+    assert!(matches!(
+        window.dialog.as_ref(),
+        Some(crate::dialog::Dialog::Ask(opened)) if opened.id == card
+    ));
 }

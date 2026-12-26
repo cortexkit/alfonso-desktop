@@ -238,6 +238,12 @@ fn paired_plans_only_yield_requests_for_the_named_computer() {
         local.for_fingerprint(None).unwrap().0,
         Op::CallosumApprovalKeyConfirm
     );
+    // It asks the person here first, which may take 290 seconds.
+    assert_eq!(local.options().timeout.as_secs(), 300);
+    assert_eq!(
+        consent_key_status(FINGERPRINT).options().timeout.as_secs(),
+        20
+    );
 }
 
 /// The confirmation on the person's yes to a pairing names that pairing's

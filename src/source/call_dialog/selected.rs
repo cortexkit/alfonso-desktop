@@ -1,12 +1,10 @@
 use super::driver::Demand;
 use super::*;
 
-use alfonso_core::{
-    step_log::ExactReads,
-    wire::transcript::{Message, NotReadable, Transcript},
-};
+use alfonso_chat::list::shared::Held as List;
+use alfonso_core::{step_log::ExactReads, wire::transcript::NotReadable};
 
-type Stored<'a> = (CallId, &'a Message, &'a transcript::Part);
+use crate::dialog::call::Held;
 
 pub(super) struct Poll<'a, 'b> {
     pub driver: &'a mut Driver<'b>,
@@ -14,7 +12,10 @@ pub(super) struct Poll<'a, 'b> {
     pub ahead: &'a ReadAhead,
     pub exact_steps: &'a ExactReads,
     pub chat: &'a Key,
-    pub held: Option<&'a Transcript>,
+    /// The part of the chat the dialog reads.
+    pub held: Option<&'a Messages>,
+    /// All that is held of the chat.
+    pub list: Option<&'a List>,
     pub local: bool,
     pub agent: Option<&'a str>,
     pub view_clock: (u64, alfonso_core::clock::Zone),
@@ -26,24 +27,25 @@ impl Poll<'_, '_> {
     pub fn opened(
         &mut self,
         opened: &mut call::Opened,
-        found: Option<Stored<'_>>,
+        found: Option<Held<'_>>,
         tx: &mut Tx,
     ) -> Result<bool, NotReadable> {
         let mut changed = false;
         let mut ready = false;
         let (now, zone) = self.view_clock;
         if let Some(step) = &mut opened.pending_step {
-            let (ordinal, part) = self
-                .held
-                .and_then(|held| step.id.find(&held.messages))
-                .map_or((None, &step.part), |(message, part)| {
-                    (message.ordinal, part)
-                });
-            let input = Input {
-                id: &step.id,
-                ordinal,
-                part,
+            let current = self.held.and_then(|held| Held::of(held, &step.entry));
+            let input = match &current {
+                Some(held) => Input::of(held, self.list),
+                None => Input {
+                    id: &step.id,
+                    ordinal: None,
+                    part: &step.part,
+                    runs: step.runs,
+                    entry: None,
+                },
             };
+            let called = (input.id, input.part, input.runs);
             self.driver.call(
                 self.cache,
                 self.chat,
@@ -52,10 +54,9 @@ impl Poll<'_, '_> {
                 Demand::Foreground { shown: false },
             )?;
             let drawable = if step.refresh {
-                step.reads.ready(self.chat, part)
+                step.reads.ready(self.chat, called.1)
             } else {
-                step.reads
-                    .ready_to_draw(self.chat, &step.id, part, now, zone)
+                step.reads.ready_to_draw(self.chat, called, now, zone)
             };
             if drawable {
                 let step = opened.pending_step.take().unwrap();
@@ -70,55 +71,70 @@ impl Poll<'_, '_> {
                 changed = true;
                 ready = true;
             }
-        } else if let Some((id, message, part)) = found.as_ref() {
-            let followed = self
-                .held
-                .and_then(|held| held.messages.last())
-                .is_some_and(|last| last.message_id != message.message_id);
-            if opened.reads.output_may_be_stored(message, followed) {
-                self.driver
-                    .exact_again(self.chat, id, message.ordinal, &mut opened.reads);
+        } else {
+            if let Some(held) = &found {
+                let message = held.message;
+                let followed = self
+                    .held
+                    .and_then(|held| held.all().last())
+                    .is_some_and(|last| last.message_id != message.message_id);
+                if opened.reads.output_may_be_stored(message, followed) {
+                    self.driver.exact_again(
+                        self.chat,
+                        &held.id,
+                        message.ordinal,
+                        &mut opened.reads,
+                    );
+                }
             }
+            let input = match &found {
+                Some(held) => Input::of(held, self.list),
+                // What was asked before the chat lost the call still lands.
+                None => Input {
+                    id: &opened.id,
+                    ordinal: None,
+                    part: &opened.part,
+                    runs: opened.runs,
+                    entry: None,
+                },
+            };
+            let called = (input.id, input.part, input.runs);
             changed |= self.driver.call(
                 self.cache,
                 self.chat,
-                Input {
-                    id,
-                    ordinal: message.ordinal,
-                    part,
-                },
+                input,
                 &mut opened.reads,
                 Demand::Foreground { shown: true },
             )?;
-            ready = opened.reads.ready_to_draw(self.chat, id, part, now, zone);
-        } else if opened.reads.unstored {
-            // A call the chat holds only as it streams in is drawn from
-            // what the stream holds; no read of it is coming to wait for.
-            ready = opened
-                .reads
-                .ready_to_draw(self.chat, &opened.id, &opened.part, now, zone);
+            ready = opened.reads.ready_to_draw(self.chat, called, now, zone);
+            let has_ended = !called.2;
+            if opened.ran && has_ended && !opened.reads.reads_the_result() {
+                opened.ran = false;
+                changed = true;
+            }
         }
         if opened.pending_step.is_none() {
             // Only a call that can be drawn starts a live shell watch. A
             // shell that ends may need one more exact read for its output.
-            let current = self.held.and_then(|held| opened.stored(held));
-            let (id, ordinal, part) = current
-                .as_ref()
-                .map_or((&opened.id, None, &opened.part), |(id, message, part)| {
-                    (id, message.ordinal, *part)
-                });
+            let current = self.held.and_then(|held| opened.held(held));
             if let Some(target) = opened.page_shell() {
                 changed |=
                     self.driver
                         .page_shell(&mut opened.reads, target, self.local, self.agent);
             } else {
-                changed |= self.driver.shell(
-                    Input { id, ordinal, part },
-                    self.chat,
-                    &mut opened.reads,
-                    self.local,
-                    self.agent,
-                );
+                let input = match &current {
+                    Some(held) => Input::of(held, self.list),
+                    None => Input {
+                        id: &opened.id,
+                        ordinal: None,
+                        part: &opened.part,
+                        runs: opened.runs,
+                        entry: None,
+                    },
+                };
+                changed |=
+                    self.driver
+                        .shell(input, self.chat, &mut opened.reads, self.local, self.agent);
             }
         }
         if ready {
@@ -133,8 +149,8 @@ impl Poll<'_, '_> {
         } else if let Some(visit) = &mut opened.visit {
             changed |= visit.wait(tx);
         }
-        // After the reads above landed, and the watch's notices were heard,
-        // so a notice naming the call is answered in this same poll.
+        // After the reads above landed and the call's entry was looked at, so a
+        // change of it is answered in this same poll.
         changed |= self
             .driver
             .named_reads(&mut opened.reads, std::mem::take(&mut self.named), tx);
@@ -153,27 +169,26 @@ impl Poll<'_, '_> {
         let selected = opened
             .pending_step
             .as_ref()
-            .map(|step| step.id.clone())
-            .or_else(|| opened.stored(held).map(|(id, _, _)| id));
-        let Some(selected) = selected else {
+            .map(|step| step.entry.as_str())
+            .or(opened.entry());
+        let Some(selected) = selected.and_then(|entry| held.call(entry)) else {
             return Ok(());
         };
-        let neighbours = rules::neighbours(&held.messages, &selected);
-        opened.ahead.retain(|(id, _)| neighbours.contains(id));
+        let own = selected.message.message_id.as_str();
+        let neighbours = held.neighbours(selected.entry).near;
+        opened
+            .ahead
+            .retain(|(entry, _)| neighbours.contains(&entry.as_str()));
         // Take all available answers before asking for permits, so a later
         // neighbour cannot leave an earlier one waiting on a finished read.
-        for (id, slot) in &mut opened.ahead {
+        for (entry, slot) in &mut opened.ahead {
             if let Some(reads) = slot
-                && let Some((message, part)) = id.find(&held.messages)
+                && let Some(call) = Held::of(held, entry)
             {
                 self.driver.call(
                     self.cache,
                     self.chat,
-                    Input {
-                        id,
-                        ordinal: message.ordinal,
-                        part,
-                    },
+                    Input::of(&call, self.list),
                     reads,
                     Demand::Ahead {
                         budget: self.ahead,
@@ -181,7 +196,7 @@ impl Poll<'_, '_> {
                         read_message: false,
                     },
                 )?;
-                if reads.ready(self.chat, part) {
+                if reads.ready(self.chat, call.part) {
                     *slot = None;
                 }
             }
@@ -189,20 +204,23 @@ impl Poll<'_, '_> {
         if !launch {
             return Ok(());
         }
-        for id in neighbours {
-            let Some((message, part)) = id.find(&held.messages) else {
+        for entry in neighbours {
+            let Some(call) = Held::of(held, entry) else {
                 continue;
             };
+            let (id, part) = (&call.id, call.part);
             let index = match opened
                 .ahead
                 .iter()
-                .position(|(existing, _)| *existing == id)
+                .position(|(existing, _)| existing == entry)
             {
                 Some(index) => index,
                 None => {
                     let exact = self.exact_steps.of(self.chat, &id.message).cloned();
-                    let (reads, _) = Reads::prepare_cached(self.cache, exact, self.chat, &id, part);
-                    opened.ahead.push((id.clone(), Some(reads)));
+                    let listed = self.list.and_then(|list| list.entry(entry));
+                    let call = (id, part, listed);
+                    let (reads, _) = Reads::prepare_cached(self.cache, exact, self.chat, call);
+                    opened.ahead.push((entry.to_owned(), Some(reads)));
                     opened.ahead.len() - 1
                 }
             };
@@ -210,16 +228,12 @@ impl Poll<'_, '_> {
             let Some(reads) = slot else { continue };
             if reads.exact.is_none() && reads.exact_job.is_none() {
                 // A nearer call may just have loaded this same message.
-                reads.seed_whole(self.cache, self.chat, &id, part);
+                reads.seed_whole(self.cache, self.chat, id, part);
             }
             self.driver.call(
                 self.cache,
                 self.chat,
-                Input {
-                    id: &id,
-                    ordinal: message.ordinal,
-                    part,
-                },
+                Input::of(&call, self.list),
                 reads,
                 // The selected call already asks for its whole message.
                 // Neighbours in it can request their own pages, but not a
@@ -227,7 +241,7 @@ impl Poll<'_, '_> {
                 Demand::Ahead {
                     budget: self.ahead,
                     launch: true,
-                    read_message: id.message != selected.message,
+                    read_message: id.message != own,
                 },
             )?;
             if reads.ready(self.chat, part) {

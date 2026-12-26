@@ -167,6 +167,7 @@ fn scroll_to(rt: &mut Runtime<App>, owner: &str, id: &str) {
 #[test]
 fn three_pages_a_computer_cost_nothing_at_rest_and_no_watch_on_a_title_or_an_order() {
     let mut rig = showing((1280., 800.));
+    linked(&mut rig);
     let a = rig.pair("fa", A);
     queue_pages(&a, &sessions_of(&rig, (A, "Studio"), 0, None));
     let b = rig.pair("fb", B);

@@ -207,6 +207,13 @@ fn doesnt_work(what: &str, reason: Option<&str>) -> String {
     }
 }
 
+/// Whether `row` is the OpenCode of before: another program than the one its
+/// row is about, not a copy of that one that broke.
+fn is_opencode_1(row: &Program) -> bool {
+    let version = row.version.as_deref();
+    row.harness == OPENCODE && version.is_some_and(|version| version.starts_with("1."))
+}
+
 /// The line over the question at the end of a sign-in, by the name the
 /// provider gave for the account.
 pub fn signed_in(name: Option<&str>) -> String {
@@ -349,12 +356,22 @@ fn installs(name: &str, row: Option<&Program>) -> Page {
     }
 }
 
+/// A program with its version: "Pi 1.11.0", and "OpenCode 2.5.1" where the name
+/// ends in the number that the version begins with.
+fn with_version(name: &str, version: &str) -> String {
+    let plain = name.rsplit_once(' ').and_then(|(plain, number)| {
+        let rest = version.strip_prefix(number)?;
+        rest.starts_with('.').then_some(plain)
+    });
+    format!("{} {version}", plain.unwrap_or(name))
+}
+
 fn asks(known: &Known, row: Option<&Program>, signed_in: bool) -> Page {
     let name = known.name;
     let size = sized(row);
     if let Some(own) = row.filter(|row| row.own_unused()) {
         let theirs = match &own.version {
-            Some(version) => format!("{name} {version}"),
+            Some(version) => with_version(name, version),
             None => name.to_owned(),
         };
         return Page {
@@ -376,9 +393,14 @@ fn asks(known: &Known, row: Option<&Program>, signed_in: bool) -> Page {
         format!("CortexKit downloads a version it has tested{size} and keeps it for itself.");
     let broken = row.filter(|row| row.state == State::NeedsUpdate);
     let (title, first, second) = match broken {
+        Some(row) if is_opencode_1(row) => (
+            format!("Install {name}?"),
+            format!("This computer has OpenCode 1, and CortexKit needs {name}."),
+            format!("{downloads} Your OpenCode 1 and its chats stay as they are."),
+        ),
         Some(row) => {
             let theirs = match &row.version {
-                Some(version) => format!("Your {name} {version}"),
+                Some(version) => format!("Your {}", with_version(name, version)),
                 None => format!("Your {name}"),
             };
             (
@@ -545,7 +567,7 @@ fn cant_start(name: &str, why: Why, message: &str) -> Page {
             Some(button(CHECK_CORTEXKIT, Act::Doctor)),
         ),
         Why::Declined => (
-            "You didn’t confirm, so nothing was installed.".into(),
+            "Verifying it’s you didn’t complete, so nothing was installed.".into(),
             again,
         ),
         // The title says all there is to say; the service's own words stand
@@ -585,7 +607,9 @@ pub fn remove_page(harness: &str, programs: &Programs) -> Option<Page> {
             Trouble::Refused(refusal) => match refusal.why {
                 Why::Busy => format!("{name} is in use right now. Try again in a moment."),
                 Why::RecordDamaged => RECORD_DAMAGED.into(),
-                Why::Declined => "You didn’t confirm, so nothing was removed.".into(),
+                Why::Declined => {
+                    "Verifying it’s you didn’t complete, so nothing was removed.".into()
+                }
                 _ => refusal.message.trim().to_owned(),
             },
             Trouble::NotSent(words) => words.clone(),

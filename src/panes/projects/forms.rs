@@ -88,6 +88,18 @@ impl Form {
             }
         }
     }
+
+    /// Names the project after its folder, just picked and named `folder`,
+    /// while the name is empty or still the one the last folder gave. A name
+    /// the person typed stays.
+    pub(super) fn name_after(&mut self, folder: &str) {
+        let name = &self.project_name.text;
+        if name.trim().is_empty() || self.suggested.as_deref() == Some(name.as_str()) {
+            self.project_name = TextEdit::new(folder);
+            self.suggested = Some(folder.to_owned());
+        }
+    }
+
     /// Where the form's outcome is said: under its controls, by the form's
     /// number, and for a paired computer by that computer too.
     pub(super) fn target(&self) -> Target {
@@ -352,16 +364,11 @@ pub(super) fn list_failed_row(s: &InWindow, pane: u64) -> El {
         .gap(S8)
         .center_y()
         .child(
-            line(
-                "The list of projects can't be read right now.",
-                12.,
-                REGULAR,
-                p.ink_3,
-            )
-            .min_w(0.)
-            .grow(1.)
-            .shrink()
-            .wrap_anywhere(),
+            line(rules::LIST_UNREAD, 12., REGULAR, p.ink_3)
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .wrap_anywhere(),
         )
         .child(button(
             s,
@@ -532,7 +539,7 @@ fn folder_field(s: &InWindow, pane: u64, form: &Form, workspace: bool, frozen: b
         None if matches!(form.kind, FormKind::Project { .. }) => {
             super::computers::words(CHOOSE_A_FOLDER, CODE, p.ink_3)
         }
-        None => line("None", FIELD_SIZE, REGULAR, p.ink_4),
+        None => line("None", FIELD_SIZE, REGULAR, p.ink_3),
     };
     let chosen = field(
         s,
@@ -556,14 +563,22 @@ fn folder_field(s: &InWindow, pane: u64, form: &Form, workspace: bool, frozen: b
                     .fill(p.paper)
                     .child(words),
             )
-            .child(button(
-                s,
-                pane,
-                "Choose…",
-                Action::ChooseFormFolder { workspace },
-                Tone::Plain,
-                enabled,
-            )),
+            .child(
+                button(
+                    s,
+                    pane,
+                    "Choose…",
+                    Action::ChooseFormFolder { workspace },
+                    Tone::Plain,
+                    enabled,
+                )
+                // The form can ask for both, with one word on both buttons.
+                .label(if workspace {
+                    "Choose the workspace’s folder"
+                } else {
+                    "Choose the project’s folder"
+                }),
+            ),
     );
     match why.filter(|_| !frozen) {
         Some(why) => col().w_full().min_w(0.).gap(S6).child(chosen).child(

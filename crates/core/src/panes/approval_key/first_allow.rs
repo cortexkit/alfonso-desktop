@@ -10,7 +10,8 @@ use crate::{approval_registration::LocalNote, panes::computer_check};
 pub const TWICE: &str = "The first time, this computer asks twice: once to let Alfonso approve \
                          here, once for this request.";
 /// The person said no to one of the two questions.
-pub const NOT_CONFIRMED: &str = "You didn\u{2019}t confirm, so nothing was sent.";
+pub const NOT_CONFIRMED: &str =
+    "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was sent.";
 /// The Credential Vault here doesn't know the new key yet, so an answer
 /// signed with it would lie there unused.
 pub const UNFINISHED: &str = "This computer couldn\u{2019}t finish setting up, so nothing was \

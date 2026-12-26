@@ -8,7 +8,10 @@ use crate::panes::ask_dialog::approval::{
 };
 use crate::panes::settings::approval;
 use crate::panes::settings::file_change::{self, ApprovalRow};
-use crate::wire::{consent::Approvals, device_approvals::Card};
+use crate::wire::{
+    consent::{Approvals, served_time::Clock},
+    device_approvals::Card,
+};
 
 pub const TITLE: &str = "Approvals";
 pub const CAPTION: &str = "APPROVALS";
@@ -44,6 +47,9 @@ pub struct PresenceRow {
     pub who: String,
     pub summary: String,
     pub expires_at_ms: i64,
+    /// Short requests use the filing computer's clock; full reviews keep
+    /// their existing deadline handling.
+    pub clock: Clock,
 }
 
 /// A device never shares a keyboard position with a card from a module,
@@ -115,7 +121,7 @@ impl Approval<'_> {
             Self::Card(ask) => ask.expires,
             Self::Device(card) => card.due_at,
             Self::Settings(_) | Self::ProtectSettings => None,
-            Self::Presence(row) => Some(row.expires_at_ms),
+            Self::Presence(row) => Some(row.clock.our_time(row.expires_at_ms)),
         }
     }
 
@@ -293,7 +299,8 @@ pub fn button_label(count: usize) -> String {
 }
 
 pub fn spoken_label(count: usize, soon: Option<&Time>) -> String {
-    let label = format!("{count} approvals waiting");
+    let approvals = if count == 1 { "approval" } else { "approvals" };
+    let label = format!("{count} {approvals} waiting");
     soon.map_or_else(|| label.clone(), |time| format!("{label}, {}", time.words))
 }
 

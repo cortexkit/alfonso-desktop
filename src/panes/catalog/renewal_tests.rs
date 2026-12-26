@@ -215,3 +215,156 @@ fn a_changed_installed_persona_has_the_list_read_once_more() {
         assert_eq!(lists(&asked), before + 3, "an install");
     });
 }
+
+// --- Renewal pushed by `persona.list_watch` ------------------------------------
+
+fn meal_row(digest: &str, version: u64, latest: bool, renewed: bool) -> serde_json::Value {
+    let name = "local:persona-meal-planner";
+    let mut row = serde_json::json!({
+        "created_at_ms": 0, "updated_at_ms": 0,
+        "description": "Plans the week's meals and writes the shopping list.",
+        "digest": digest, "id": name, "name": name, "latest": latest,
+        "lineage": "meal-lineage", "extends": ASSISTANT, "forked_from": null,
+        "selectable": true, "selector": {"package": name, "version": digest},
+        "slot": format!("{name}@{digest}"), "source": {"digest": digest, "kind": "local"},
+        "title": "Meal planner", "version": version,
+        "used_by": {"agents": [{"agent_id": "mira", "name": "Mira", "version": version}], "slots": []},
+    });
+    if renewed {
+        row["renewed"] = serde_json::json!(true);
+    }
+    row
+}
+
+fn meal_read(digest: &str, version: u64, latest: bool, base: &str, renewed: bool) -> Vec<u8> {
+    let name = "local:persona-meal-planner";
+    let mut body = serde_json::json!({
+        "body": {
+            "capabilities": [], "extends": ASSISTANT, "flows": [], "options": [],
+            "prompt": "prompt.md", "skills": [],
+        },
+        "created_at_ms": 0, "digest": digest, "edited_from": null, "extends": ASSISTANT,
+        "forked_from": null, "latest": latest, "lineage": "meal-lineage",
+        "message_tool_snapshot": {}, "name": name,
+        "prompt": "Plan five dinners for the week.\n",
+        "requires": {"packages": {ASSISTANT: base}},
+        "summary": "Plans the week's meals and writes the shopping list.",
+        "title": "Meal planner", "updated_at_ms": 0, "version": version,
+    });
+    if renewed {
+        body["renewed"] = serde_json::json!(true);
+    }
+    serde_json::to_vec(&serde_json::json!({"result": body})).unwrap()
+}
+
+fn has_fact_label(rt: &Runtime<App>, label: &str) -> bool {
+    rt.elements().iter().any(|element| {
+        element.role == "label" && element.label.as_deref() == Some(label) && !element.exiting
+    })
+}
+
+fn labels(rt: &Runtime<App>) -> Vec<String> {
+    rt.elements()
+        .iter()
+        .filter(|element| element.role == "label")
+        .filter_map(|element| element.label.clone())
+        .collect()
+}
+
+/// Agent Coordination renews a private persona after an update of its base;
+/// the watch's next snapshot brings version 4, and the open page and its
+/// pick move to it without a press and without a new `persona.list` read.
+/// Repeating the same frame writes nothing.
+#[test]
+fn a_watch_snapshot_shows_a_renewal_on_the_open_page_without_a_press() {
+    use alfonso_core::panes::catalog::{Chip, Pick};
+    use alfonso_core::wire::persona_authoring::SlotReference;
+
+    let d3 = "e3".repeat(32);
+    let d4 = "f4".repeat(32);
+    let slot_v3 = SlotReference::parse(&format!("local:persona-meal-planner@{d3}")).unwrap();
+    let slot_v4 = SlotReference::parse(&format!("local:persona-meal-planner@{d4}")).unwrap();
+    let before_rows = vec![meal_row(&d3, 3, true, false)];
+    let after_rows = vec![meal_row(&d3, 3, false, false), meal_row(&d4, 4, true, true)];
+    let v3_read = meal_read(&d3, 3, true, "1.2.0", false);
+    let v4_read = meal_read(&d4, 4, true, "1.3.0", true);
+
+    let mut rt = scene("persona-renewal-updated", SIZE);
+    let asked: Reads = Rc::default();
+    let record = asked.clone();
+    rt.update(move |s, _| {
+        let list_bytes =
+            serde_json::to_vec(&serde_json::json!({"result": {"personas": before_rows}})).unwrap();
+        let held = Shown::quiet(&mut s.data.persona_list);
+        held.renewals = Default::default();
+        held.calls = Some(Box::new(move |op, params| {
+            record.borrow_mut().push(op);
+            match op {
+                Op::CorePersonaList => Ok(list_bytes.clone()),
+                Op::CorePersonaRead => {
+                    let digest = params["digest"].as_str().unwrap_or_default();
+                    if digest == d4 {
+                        Ok(v4_read.clone())
+                    } else if digest == d3 {
+                        Ok(v3_read.clone())
+                    } else {
+                        Err(CallError::OutcomeUnknown("unexpected digest".into()))
+                    }
+                }
+                other => panic!("unexpected read {other:?}"),
+            }
+        }));
+        *s.data.link = Link::Connecting;
+        s.windows.scene_mut().panes.catalog.chip = Chip::Personas;
+        s.windows.scene_mut().panes.catalog.pick = Some(Pick::Private(slot_v3.clone()));
+    });
+    connect(&mut rt);
+    rt.update(|s, _| {
+        crate::source::persona_list::poll(s, true);
+    });
+    settle(&mut rt, 6);
+    assert!(
+        has_fact_label(&rt, "Version: 3"),
+        "open page first shows version 3"
+    );
+
+    let list_reads_before = lists(&asked);
+    let frame = serde_json::json!({
+        "frame": "snapshot",
+        "digest": "aa11bb22cc33",
+        "body": {"personas": after_rows},
+    });
+    rt.update(|s, _| {
+        crate::source::persona_list::watch::play_frame_for_test(s, &frame);
+    });
+    settle(&mut rt, 8);
+
+    assert_eq!(
+        rt.state.windows.scene().panes.catalog.pick,
+        Some(Pick::Private(slot_v4)),
+        "open card's pick followed the renewed latest version"
+    );
+    assert!(
+        has_fact_label(&rt, "Version: 4 · updated with Assistant 1.3.0"),
+        "open card shows the renewed version and its base: labels {:?}",
+        labels(&rt)
+    );
+    assert!(
+        !has_fact_label(&rt, "Version: 3"),
+        "old version gone from card"
+    );
+    assert_eq!(
+        lists(&asked),
+        list_reads_before,
+        "renewal came from the watch, not a new persona.list read"
+    );
+
+    let version_held = Shown::version(&rt.state.data.persona_list);
+    let first_frame = frame.clone();
+    rt.update(move |s, _| {
+        crate::source::persona_list::watch::play_frame_for_test(s, &first_frame);
+    });
+    settle(&mut rt, 4);
+    assert_eq!(Shown::version(&rt.state.data.persona_list), version_held);
+    assert_eq!(lists(&asked), list_reads_before);
+}

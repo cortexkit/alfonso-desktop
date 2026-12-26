@@ -44,7 +44,10 @@ fn ended(record: Value, detail: bool) -> Vec<u8> {
     reply(json!({"calls":{CALL:{"detail":detail,"record":record}},"loadingWindowMs":5000}))
 }
 fn land(state: &mut ToolDisplay, read: &Read, bytes: &[u8]) {
-    let errors = state.land_bytes(read, Ok(bytes));
+    let errors = match read {
+        Read::Records(chat, _) => state.land_records(chat, bytes),
+        _ => state.land_bytes(read, Ok(bytes)),
+    };
     assert!(errors.is_empty(), "{errors:?}");
 }
 
@@ -68,17 +71,16 @@ fn only_what_the_call_settled_on_is_given_back_and_lands_unchanged() {
             .is_none()
     );
 
-    // While the command runs, the start record and live output stand in;
-    // neither is given back.
-    land(&mut state, &records_read(), &sample("05-records-running"));
-    land(&mut state, &detail_read(), &sample("07-detail-live"));
+    // While the command runs, the start record stands in and there is no
+    // detail; neither is given back.
+    state.land_records(&key(), &sample("05-records-running"));
+    land(&mut state, &detail_read(), &reply(json!({})));
     assert!(state.kept_start(&key(), CALL).is_some());
-    assert!(state.kept_live(&key(), CALL).is_some());
     assert_eq!(state.accepted(&records_read()), None);
     assert_eq!(state.accepted(&detail_read()), None);
 
     // The record and the final detail are, and land as they are held.
-    land(&mut state, &records_read(), &sample("09-records-ended"));
+    state.land_records(&key(), &sample("09-records-ended"));
     land(&mut state, &detail_read(), &sample("11-detail"));
     let records = state.accepted(&records_read()).expect("the record");
     let detail = state.accepted(&detail_read()).expect("the final detail");
@@ -90,30 +92,13 @@ fn only_what_the_call_settled_on_is_given_back_and_lands_unchanged() {
         fresh.kept_detail(&key(), CALL),
         state.kept_detail(&key(), CALL)
     );
-    assert_eq!(fresh.kept_live(&key(), CALL), None);
 
-    // Late bodies that still serve the start or the live output, or say no
+    // Late bodies that still serve the start, or say no
     // detail is kept, change nothing given back.
-    land(&mut state, &records_read(), &sample("05-records-running"));
-    land(&mut state, &detail_read(), &sample("07-detail-live"));
+    state.land_records(&key(), &sample("05-records-running"));
     land(&mut state, &detail_read(), &reply(json!({})));
     assert_eq!(state.accepted(&records_read()), Some(records));
     assert_eq!(state.accepted(&detail_read()), Some(detail));
-}
-
-#[test]
-fn a_conflicting_record_is_never_given_back() {
-    let mut state = ToolDisplay::default();
-    land(&mut state, &records_read(), &sample("09-records-ended"));
-    let held = state.accepted(&records_read()).unwrap();
-    state.land_bytes(
-        &records_read(),
-        Ok(&ended(
-            json!({"description":"Run the module tests","exitCode":1,"outcome":"failed"}),
-            true,
-        )),
-    );
-    assert_eq!(state.accepted(&records_read()), Some(held));
 }
 
 #[test]
@@ -123,19 +108,19 @@ fn no_detail_counts_only_beside_a_settled_record_that_names_none() {
 
     // Running, with no record yet: a detail may still come.
     let mut state = ToolDisplay::default();
-    land(&mut state, &records_read(), &sample("05-records-running"));
+    state.land_records(&key(), &sample("05-records-running"));
     land(&mut state, &detail_read(), &empty);
     assert_eq!(state.accepted(&detail_read()), None);
 
     // The record says a detail can be read: the empty answer is behind it.
     let mut state = ToolDisplay::default();
-    land(&mut state, &records_read(), &ended(success.clone(), true));
+    state.land_records(&key(), &ended(success.clone(), true));
     land(&mut state, &detail_read(), &empty);
     assert_eq!(state.accepted(&detail_read()), None);
 
     // The record says none can be: no detail is what the call keeps.
     let mut state = ToolDisplay::default();
-    land(&mut state, &records_read(), &ended(success, false));
+    state.land_records(&key(), &ended(success, false));
     land(&mut state, &detail_read(), &empty);
     let fresh = again(&state, &detail_read()).expect("the settled absence");
     assert_eq!(fresh.kept_detail(&key(), CALL), Some(&Value::Null));
@@ -145,7 +130,7 @@ fn no_detail_counts_only_beside_a_settled_record_that_names_none() {
 fn a_held_outcome_is_settled_only_with_its_completion() {
     let held = json!({"description":"Run the module tests","outcome":"held"});
     let mut state = ToolDisplay::default();
-    land(&mut state, &records_read(), &ended(held.clone(), false));
+    state.land_records(&key(), &ended(held.clone(), false));
     assert_eq!(state.accepted(&records_read()), None);
     land(
         &mut state,
@@ -157,24 +142,6 @@ fn a_held_outcome_is_settled_only_with_its_completion() {
     );
     let fresh = again(&state, &records_read()).expect("the record and its completion");
     assert_eq!(fresh.record(&key(), CALL), state.record(&key(), CALL));
-}
-
-#[test]
-fn a_record_the_view_grew_past_is_settled_again_only_once_read_under_it() {
-    let mut state = ToolDisplay::default();
-    land(&mut state, &records_read(), &sample("09-records-ended"));
-    land(&mut state, &detail_read(), &reply(json!({})));
-    assert!(state.record_settled(&key(), CALL) && state.detail_settled(&key(), CALL));
-    state.reread(&key(), CALL);
-    assert!(!state.record_settled(&key(), CALL));
-    assert!(
-        !state.detail_settled(&key(), CALL),
-        "no detail counts only beside a settled record"
-    );
-    assert_eq!(state.accepted(&records_read()), None);
-    land(&mut state, &records_read(), &sample("09-records-ended"));
-    assert!(state.accepted(&records_read()).is_some());
-    assert!(state.accepted(&detail_read()).is_some());
 }
 
 #[test]

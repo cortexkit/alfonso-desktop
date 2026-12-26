@@ -22,17 +22,17 @@
 //! of it.
 //!
 //! A paired computer's permissions have a schedule of their own, read over
-//! that computer's link ([`paired`]), and each computer, this one included,
-//! keeps the read it owes after an email rule's save ([`pairs`]).
+//! that computer's link ([`paired`]), and what the page draws of it is kept
+//! apart ([`elsewhere`]).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::Duration;
 
 use alfonso_core::panes::permissions::{Machines, Removals, SharedRow, shared_row};
 use alfonso_core::wire::permissions::{
-    self, Grant, Identity, InventoryRead, ListReply, Permissions, REREAD, RemovalScope, Revoke,
+    self, Grant, Identity, InventoryRead, Permissions, REREAD, REREAD_THERE, RemovalScope, Revoke,
     Scoped,
 };
 use alfonso_core::wire::{Op, call, call_options, request};
@@ -44,20 +44,10 @@ use crate::shown::Shown;
 use crate::state::{App, Which};
 use crate::views::Component;
 
+pub(crate) mod elsewhere;
 #[cfg(all(test, tests_in = "source"))]
 mod email_tests;
-// The email rule dialog and the Permissions window will call these
-// modules' reservations, paired reads and paired revoke, and the form's
-// offer, press reads and save; until they do, only tests call part of them.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) mod email_offer;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod paired;
-#[cfg_attr(not(test), allow(dead_code))]
-mod pairs;
-
-#[cfg_attr(not(test), allow(unused_imports))]
-pub(crate) use pairs::{PairTicket, PermissionsAt};
 
 #[derive(Default)]
 pub(super) struct Driver {
@@ -65,9 +55,6 @@ pub(super) struct Driver {
     /// Whether some window wants a paired computer's permissions read,
     /// for that computer's timed read.
     paired: Arc<AtomicBool>,
-    /// When the timer for a computer's owed read, held back after a read
-    /// that didn't pay its debt, wakes the app.
-    owed_wake: Mutex<Option<Instant>>,
 }
 
 /// The active live view, not another tab or the disconnected design sample,
@@ -91,7 +78,6 @@ pub(crate) fn in_sight(s: &App) -> bool {
 pub(crate) fn wants_computer_names(s: &App) -> bool {
     (Shown::peek(&s.data.permissions).needs_computer_names() && in_sight(s))
         || s.data.permission_reads.paired.wanted()
-        || s.data.permission_reads.offers.wanted()
 }
 
 /// Which list read a reply answers: the read's number, as
@@ -116,14 +102,15 @@ impl ListCall {
     /// The parameters the read sends. Every read declares the same features,
     /// so a version it is given back came from a read that asked the same.
     pub(crate) fn params(&self) -> Value {
+        if alfonso_core::permission_sign::offered() {
+            return permissions::list_params_to_sign(self.since.clone());
+        }
         permissions::list_params_with_features(self.since.clone())
     }
 
-    async fn send(self, consumer: &SubcConsumer) -> Result<ListReply, String> {
+    async fn send(self, consumer: &SubcConsumer) -> Result<(InventoryRead, Vec<String>), String> {
         let (target, identity, body) = request(Op::PermissionsList, &self.params());
-        permissions::list_outcome_with_coverage(
-            call(consumer, target, identity, body, self.options).await,
-        )
+        permissions::list_outcome(call(consumer, target, identity, body, self.options).await)
     }
 }
 
@@ -151,23 +138,8 @@ pub(crate) struct Reads {
     /// Only sends on the current connection. A disconnect ends every one
     /// as unknown before a new connection can submit a fresh review.
     shared: BTreeSet<Identity>,
-    /// The read this computer owes after an email rule's save settled,
-    /// until one pays it.
-    debt: Option<pairs::Debt>,
-    /// The computer and Fonso pairs email rule saves hold, on every
-    /// computer.
-    pairs: pairs::Pairs,
     /// Each paired computer's own schedule, by machine id.
     paired: paired::Schedules,
-    /// What each open email rule form offers, and each press's read.
-    pub(super) offers: email_offer::Offers,
-    /// The pin of the module that saves standing rules on this computer,
-    /// on the current daemon connection, as the module catalog lists it:
-    /// an email rule's save here goes only over a route opened to it.
-    pub(super) rules_pin: super::module_catalog::ApprovalCatalog,
-    /// The time a test sets for the schedule, in place of the machine's.
-    #[cfg(test)]
-    clock: Option<Instant>,
 }
 
 impl Reads {
@@ -180,16 +152,6 @@ impl Reads {
     /// Whether the connection is down: a revoke pressed now isn't sent.
     pub(crate) fn down(&self) -> bool {
         self.down
-    }
-
-    /// The time the schedule goes by: the machine's, or one a test set, so
-    /// a test can say when an owed read may go again without waiting.
-    pub(crate) fn now(&self) -> Instant {
-        #[cfg(test)]
-        if let Some(at) = self.clock {
-            return at;
-        }
-        Instant::now()
     }
 }
 
@@ -204,7 +166,8 @@ fn drawn(
     let Some(inventory) = &held.inventory else {
         return Default::default();
     };
-    let machines = Machines::of(inventory);
+    // The pane draws the names itself, so what they are changes nothing here.
+    let machines = Machines::of(inventory, &Default::default());
     let cards = inventory
         .shown()
         .map(|grant| shared_row(held, removals, &machines, grant, revoke_all))
@@ -219,31 +182,16 @@ fn drawn(
 
 impl Data {
     /// Starts the list read due now, if any: the one owed after a revoke
-    /// or a save, or, while a pane shows the list (`shown`), the one core
-    /// says is due. None while a read is on its way or the connection is
-    /// down. Returns the read's ticket, which its reply comes back with,
-    /// and what it sends.
+    /// or, while a pane shows the list (`shown`), the one core says is due.
+    /// None while a read is on its way or the connection is down. Returns
+    /// the read's ticket, which its reply comes back with, and what it
+    /// sends.
     pub(crate) fn begin_permission_read(&mut self, shown: bool) -> Option<(Ticket, ListCall)> {
-        let now = self.permission_reads.now();
-        self.begin_permission_read_at(shown, now)
-    }
-
-    /// As [`Self::begin_permission_read`], at `now`. While this computer
-    /// owes a read after an email rule's save, every read asks for the
-    /// whole list, and none starts before the owed read may go again.
-    pub(crate) fn begin_permission_read_at(
-        &mut self,
-        shown: bool,
-        now: Instant,
-    ) -> Option<(Ticket, ListCall)> {
         let reads = &mut self.permission_reads;
         if reads.out.is_some() || reads.down {
             return None;
         }
-        if reads.debt.is_some_and(|debt| debt.held_back(now)) {
-            return None;
-        }
-        let owed = reads.owed || reads.debt.is_some();
+        let owed = reads.owed;
         if !owed && !(shown && (reads.lost || self.permissions.due())) {
             return None;
         }
@@ -252,9 +200,6 @@ impl Data {
         // Starting a read changes only its number, its time and the version
         // it sends: nothing a pane draws.
         let held = Shown::quiet(&mut self.permissions);
-        if reads.debt.is_some() {
-            held.read_whole_next();
-        }
         let since = held.begin_read();
         let ticket = Ticket {
             sequence: held.read_sequence(),
@@ -270,61 +215,20 @@ impl Data {
         ))
     }
 
-    /// Takes in the reply to the read `ticket` names, as a test or a
-    /// scene hands one in without Plexus's coverage: such a reply never
-    /// pays a debt ([`Self::permission_reply_landed`]).
+    /// Takes in the reply to the read `ticket` names. A reply to any other
+    /// read is dropped: one begun earlier, or one sent over a connection
+    /// that dropped since, whose read already counted as failed then.
     pub(crate) fn permission_read_landed(
         &mut self,
         ticket: Ticket,
         read: Result<(InventoryRead, Vec<String>), String>,
-    ) {
-        let reply = read.map(|(read, diagnostics)| ListReply {
-            read,
-            diagnostics,
-            plexus_covered: false,
-        });
-        self.permission_reply_landed(ticket, reply);
-    }
-
-    /// Takes in the reply to the read `ticket` names. A reply to any other
-    /// read is dropped: one begun earlier, or one sent over a connection
-    /// that dropped since, whose read already counted as failed then.
-    pub(crate) fn permission_reply_landed(
-        &mut self,
-        ticket: Ticket,
-        reply: Result<ListReply, String>,
-    ) {
-        let now = self.permission_reads.now();
-        self.permission_reply_landed_at(ticket, reply, now);
-    }
-
-    /// As [`Self::permission_reply_landed`], at `now`. A whole list with
-    /// Plexus's grants, from a read begun after the latest save settled,
-    /// pays this computer's debt and releases the pairs it held; any other
-    /// end of such a read holds the owed read back for [`REREAD`].
-    pub(crate) fn permission_reply_landed_at(
-        &mut self,
-        ticket: Ticket,
-        reply: Result<ListReply, String>,
-        now: Instant,
     ) {
         if self.permission_reads.out.map(|(out, _)| out) != Some(ticket) {
             alfonso_core::log_line!("permissions: dropped the reply to an earlier list read");
             return;
         }
         self.permission_reads.out = None;
-        let covered = pairs::covers(&reply);
-        self.apply_permission_read(
-            ticket.sequence,
-            reply.map(|reply| (reply.read, reply.diagnostics)),
-        );
-        let reads = &mut self.permission_reads;
-        if let Some(debt) = &mut reads.debt
-            && debt.landed(ticket.sequence, covered, now)
-        {
-            reads.debt = None;
-            reads.pairs.discharge(&PermissionsAt::Here);
-        }
+        self.apply_permission_read(ticket.sequence, read);
     }
 
     /// Applies the reply to the read numbered `sequence`. Only a whole list
@@ -443,20 +347,12 @@ impl Data {
 /// dropped.
 pub(super) fn connection_changed(data: &mut Data, state: &ConnectionState) {
     let reads = &mut data.permission_reads;
-    let now = reads.now();
     reads.link += 1;
     reads.down = matches!(state, ConnectionState::Dropped);
-    email_offer::connection_changed(data);
-    let reads = &mut data.permission_reads;
-    if let Some((ticket, owed)) = reads.out.take() {
+    if let Some((_, owed)) = reads.out.take() {
         // A read owed after a revoke is still owed.
         reads.owed |= owed;
         reads.lost = true;
-        // A read owed after a save that went down with its link didn't pay:
-        // the owed read goes again only after the usual wait.
-        if let Some(debt) = &mut reads.debt {
-            debt.landed(ticket.sequence, false, now);
-        }
         let lost = permissions::list_outcome(Err(CallError::OutcomeUnknown(
             "the connection dropped".into(),
         )));
@@ -520,63 +416,34 @@ impl Live {
         driver
             .paired
             .store(data.permission_reads.paired.interested(), Ordering::Relaxed);
-        let now = data.permission_reads.now();
-        email_offer::poll(self, data);
-        if paired::poll(self, data, now) {
-            self.wake_after_reread(&driver.paired);
+        if paired::poll(self, data) {
+            self.wake_after(REREAD_THERE, &driver.paired);
         }
-        self.wake_for_owed_read(data, now);
         let Some(consumer) = self.consumer.get() else {
             return;
         };
-        let Some((ticket, read)) = data.begin_permission_read_at(shown, now) else {
+        let Some((ticket, read)) = data.begin_permission_read(shown) else {
             return;
         };
         let out = self.out.clone();
         let consumer = consumer.clone();
         self.runtime.spawn(async move {
             let read = read.send(&consumer).await;
-            out.change(move |data| data.permission_reply_landed(ticket, read));
+            out.change(move |data| data.permission_read_landed(ticket, read));
         });
-        self.wake_after_reread(&driver.shown);
+        self.wake_after(REREAD, &driver.shown);
     }
 
-    /// Wakes the app once [`REREAD`] has passed, if `wanted` still holds
-    /// then, for the next timed read.
-    fn wake_after_reread(&self, wanted: &Arc<AtomicBool>) {
+    /// Wakes the app once `wait` has passed, if `wanted` still holds then,
+    /// for the next timed read.
+    fn wake_after(&self, wait: Duration, wanted: &Arc<AtomicBool>) {
         let wanted = wanted.clone();
         let waker = self.out.waker.clone();
         self.runtime.spawn(async move {
-            tokio::time::sleep(REREAD).await;
+            tokio::time::sleep(wait).await;
             if wanted.load(Ordering::Relaxed) {
                 waker();
             }
-        });
-    }
-
-    /// Wakes the app when a computer's owed read, held back after a read
-    /// that didn't pay its debt, may go again: whether or not anything
-    /// shows the permissions, the owed read must go then. `now` is the
-    /// time this poll went by, so a wait that has already ended, as one
-    /// can while its computer is offline or a read is on its way, never
-    /// hides another computer's wait still to come.
-    fn wake_for_owed_read(&self, data: &Data, now: Instant) {
-        let Some(at) = data.owed_read_wake(now) else {
-            return;
-        };
-        let mut armed = self
-            .permission_reads
-            .owed_wake
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if armed.is_some_and(|armed| armed <= at && armed > now) {
-            return;
-        }
-        *armed = Some(at);
-        let waker = self.out.waker.clone();
-        self.runtime.spawn(async move {
-            tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-            waker();
         });
     }
 
@@ -641,7 +508,7 @@ mod tests {
     /// across computers.
     fn served(shared: bool) -> Value {
         let recorded: Value = serde_json::from_str(if shared {
-            include_str!("../../fixtures/permissions-fleet-v1.6/served-list-applied.json")
+            include_str!("../../fixtures/permissions-fleet-v1.7/served-list-applied.json")
         } else {
             include_str!("../../fixtures/permissions-v1/list-all-unreachable.json")
         })

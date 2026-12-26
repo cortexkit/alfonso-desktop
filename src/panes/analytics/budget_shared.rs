@@ -34,7 +34,7 @@ use crate::{
 const SCOPES: [Scope; 2] = [Scope::Overall, Scope::EveryAlfonso];
 const SPANS: [Span; 2] = [Span::Day, Span::Month];
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 mod draft_controls;
 pub(crate) mod restore;
 

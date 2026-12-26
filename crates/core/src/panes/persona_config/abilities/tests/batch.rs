@@ -116,7 +116,7 @@ pub(super) fn edit_calendar(
     list: &[Ability],
     held: &BTreeMap<String, ChoicesRead>,
 ) {
-    assert!(draft.open(list, CALENDAR));
+    assert!(draft.show_lists(list, CALENDAR));
     assert!(draft.pick(list, CALENDAR, read_ref(held, CALENDAR), "calendar", WORK_2));
 }
 

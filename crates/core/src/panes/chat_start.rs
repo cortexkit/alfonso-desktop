@@ -1,5 +1,6 @@
 //! Words for a hired Fonso whose chat has not started yet.
 
+use crate::phrases::capitalized;
 use crate::wire::start_status::StartStatus;
 
 // Keep the notices out of the shipped app until their wording and layout are approved.
@@ -11,6 +12,7 @@ pub fn offered() -> bool {
 }
 
 pub const RETIRE: &str = "Retire…";
+pub const OPEN_CARD: &str = "Open the card";
 
 /// Whether the chat waits because the persona needs a module that the person
 /// hasn't allowed, or has said no to. Its text says which module.
@@ -41,6 +43,14 @@ pub fn can_retire(status: &StartStatus) -> bool {
     )
 }
 
+/// The approval card whose answer lets it start, while that card is open.
+pub fn card(status: &StartStatus) -> Option<&str> {
+    match status {
+        StartStatus::Waiting { card_id, .. } => card_id.as_deref(),
+        StartStatus::Failed { .. } => None,
+    }
+}
+
 pub fn title(status: &StartStatus, name: &str) -> String {
     match status {
         _ if needs_a_permission(status) => format!("{name} waits for a permission"),
@@ -63,9 +73,7 @@ pub fn explanation(status: &StartStatus) -> Option<String> {
             .strip_prefix("Couldn't start its chat: ")
             .or_else(|| words.strip_prefix("Couldn't start its chat. "))
     {
-        let mut letters = rest.chars();
-        let first = letters.next()?;
-        return Some(first.to_uppercase().collect::<String>() + letters.as_str());
+        return (!rest.is_empty()).then(|| capitalized(rest));
     }
     Some(words.to_owned())
 }
@@ -116,6 +124,7 @@ mod tests {
             );
             assert_eq!(explanation(&status).as_deref(), Some(words));
             assert!(!can_retire(&status) && !failed(&status));
+            assert_eq!(card(&status), Some("el_1"));
         }
     }
 

@@ -214,7 +214,12 @@ fn raw_duplicate_malformed_or_mixed_full_notices_never_make_short_authority() {
     mixed["review_digest"] = json!(null);
     assert!(replay.event(&mixed).is_err());
     assert_eq!(replay.rows().count(), 0);
-    assert!(replay.rules.current(&replay.registration, WALL).is_none());
+    assert!(
+        replay
+            .rules
+            .current(&replay.registration, |_| WALL)
+            .is_none()
+    );
 }
 
 #[test]
@@ -408,7 +413,12 @@ fn a_short_full_collision_disarms_a_pending_short_signature_and_rejects_a_short_
         Err(AnswerError::Stale)
     ));
     assert_eq!(replay.rows().count(), 0);
-    assert!(replay.rules.current(&replay.registration, WALL).is_none());
+    assert!(
+        replay
+            .rules
+            .current(&replay.registration, |_| WALL)
+            .is_none()
+    );
     assert!(
         replay
             .event(&json!({"request_id":id,"ended":"answered"}))
@@ -420,7 +430,12 @@ fn a_short_full_collision_disarms_a_pending_short_signature_and_rejects_a_short_
     ));
     replay.event(&vectors["any_approve"]["ended"]).unwrap();
     replay.event(&short).unwrap();
-    assert!(replay.rules.current(&replay.registration, WALL).is_none());
+    assert!(
+        replay
+            .rules
+            .current(&replay.registration, |_| WALL)
+            .is_none()
+    );
     replay.watch = replay
         .rules
         .open_watch_with_mode(A, PresenceWatchMode::Reviews);
@@ -538,7 +553,7 @@ fn receipt_clock_deadline_floor_survives_replay_and_replacement_without_grace() 
     );
     replay.event(sample).unwrap();
     assert_eq!(replay.rows().count(), 0);
-    replay.rules.expire_reviews(WALL, replay.now);
+    replay.rules.expire_reviews(|_| WALL, replay.now);
     replay.event(sample).unwrap();
     assert_eq!(
         replay.rows().count(),
@@ -560,7 +575,7 @@ fn ambiguity_lasts_until_all_contenders_expire_and_a_matching_end_keeps_unresolv
     replay.event(&second).unwrap();
     let short = short_for(&first);
     replay.now += Duration::from_millis(3);
-    replay.rules.expire_reviews(WALL, replay.now);
+    replay.rules.expire_reviews(|_| WALL, replay.now);
     assert!(matches!(
         replay.event(&second).unwrap().review,
         Some(ReviewChange::Replayed)
@@ -588,15 +603,18 @@ fn ambiguity_lasts_until_all_contenders_expire_and_a_matching_end_keeps_unresolv
     ));
     assert!(!replay.actionable(&held));
     replay.now += Duration::from_millis(5);
-    replay.rules.expire_reviews(WALL, replay.now);
+    replay.rules.expire_reviews(|_| WALL, replay.now);
     replay.event(&short).unwrap();
     assert!(
-        replay.rules.current(&replay.registration, WALL).is_none(),
+        replay
+            .rules
+            .current(&replay.registration, |_| WALL)
+            .is_none(),
         "the short claim has not expired"
     );
     replay
         .rules
-        .expire_reviews(short["expires_at_ms"].as_u64().unwrap(), replay.now);
+        .expire_reviews(|_| short["expires_at_ms"].as_u64().unwrap(), replay.now);
     let other = altered_detail(&first, "A different detail");
     replay.event(&other).unwrap();
     assert_eq!(

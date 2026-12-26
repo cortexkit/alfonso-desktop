@@ -212,12 +212,41 @@ fn every_recorded_fleet_case_draws_its_words() {
             "WHO MAY USE IT",
             "No Fonso may use it yet.",
             NO_ACCESS_DETAIL,
+            "No Fonso on this computer may use it yet.",
+            NO_ACCESS_HERE_DETAIL,
         ],
     );
     quiet("reading and opening sends nothing");
 }
 
 const NO_ACCESS_DETAIL: &str = "No Fonso may use it yet. A Fonso asks first, and you approve here.";
+const NO_ACCESS_HERE_DETAIL: &str =
+    "No Fonso on this computer may use it yet. A Fonso asks first, and you approve here.";
+
+/// With a paired computer, "no Fonso" is said of this computer alone: the
+/// other one may hold a permission that this one can't check yet.
+#[test]
+fn that_nobody_may_use_a_key_is_said_of_this_computer_when_there_are_others() {
+    let mut reply = case("fleet_own_grants");
+    reply["result"]["secrets"][0]["fleet_grants"] = Value::Array(Vec::new());
+    let here = [
+        "No Fonso on this computer may use it yet.",
+        NO_ACCESS_HERE_DETAIL,
+    ];
+    let anywhere = ["No Fonso may use it yet.", NO_ACCESS_DETAIL];
+    let mut rt = opened(&reply, DEPLOY);
+    for (paired, shown, absent) in [(false, anywhere, here), (true, here, anywhere)] {
+        rt.update(move |s, _| {
+            if paired {
+                s.data
+                    .links
+                    .stand_in(&[("travel-fingerprint", "travel-box")], []);
+            }
+        });
+        rt.frame(0.);
+        assert_words(&rt, "a key without permissions", &shown, &absent);
+    }
+}
 
 /// The recorded Desktop revoke of a fleet grant, its grant id set to `id`.
 fn recorded_revoke(id: &str) -> Vec<u8> {

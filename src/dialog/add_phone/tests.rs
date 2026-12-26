@@ -17,7 +17,7 @@ use subc_protocol::ErrorBody;
 
 use super::*;
 use crate::dialog::one_holder;
-use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, labelled, offered, rect_of, settle, top_of, window_of};
 use crate::source::computer_actions::TestSubscription;
 use crate::source::phone_code::Event;
 use crate::views::Component;
@@ -215,7 +215,7 @@ fn focused(rt: &Runtime<App>) -> Option<String> {
 /// Clicks the control `label`, later than any double click.
 fn hit(rt: &mut Runtime<App>, label: &str) {
     rt.update(|s, _| s.gate_clock += 1.);
-    let at = labelled(rt, label).unwrap_or_else(|| panic!("no button {label}"));
+    let at = offered(rt, label).unwrap_or_else(|| panic!("no button {label}"));
     click(rt, at);
     settle(rt, 3);
 }
@@ -634,7 +634,7 @@ fn a_phone_that_isnt_confirmed_is_checked_again() {
         );
         shown(&rt, "iPhone is confirmed");
         key(&mut rt, Key::Escape);
-        assert!(labelled(&rt, rules::CHECK_AGAIN).is_none(), "it is proven");
+        assert!(offered(&rt, rules::CHECK_AGAIN).is_none(), "it is proven");
         letter(&mut rt, "r");
         assert_eq!(service.take(), [], "and its key does nothing");
     }
@@ -661,7 +661,7 @@ fn an_older_service_shows_nothing_of_all_this() {
     rt.update(|s, _| *s.data.adds_phones = false);
     settle(&mut rt, 2);
     assert!(labelled(&rt, rules::OPEN).is_none());
-    assert!(labelled(&rt, rules::CHECK_AGAIN).is_none());
+    assert!(offered(&rt, rules::CHECK_AGAIN).is_none());
     assert_eq!(hints(&rt), []);
     letter(&mut rt, "a");
     letter(&mut rt, "r");

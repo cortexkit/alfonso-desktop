@@ -160,6 +160,13 @@ pub fn registrable(name: &str) -> Option<String> {
     psl::domain_str(&name).map(str::to_owned)
 }
 
+/// Whether `name` ends as a site's can: with an ending of the Public Suffix
+/// List, not one that only looks like it (`order.amount`).
+pub fn known_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    psl::suffix(name.as_bytes()).is_some_and(|suffix| suffix.is_known())
+}
+
 /// Whether two names belong to the same registrable domain, as a redirect
 /// must stay within. A name that is a public suffix itself matches only
 /// itself.

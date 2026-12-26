@@ -3,8 +3,6 @@
 use super::*;
 use alfonso_core::drafts::Draft;
 use alfonso_core::panes::chat_files::{send_operation, send_with_wake};
-use alfonso_core::wire::residence::Activity;
-use alfonso_core::wire::transcript::Update;
 
 const NOW: &str = "Send the chat message now";
 
@@ -400,16 +398,8 @@ fn the_turn_ending_and_starting_again_cancels_a_check_to_send_after_it() {
     tap(&mut rt, By::Assistive, "send-after-turn");
     let key = chat_key();
     rt.update(move |s, _| {
-        arrive(s, |s| {
-            s.data
-                .transcripts
-                .apply_test(&key, Update::Activity(Activity::Idle))
-        });
-        arrive(s, |s| {
-            s.data
-                .transcripts
-                .apply_test(&key, Update::Activity(Activity::Busy))
-        });
+        arrive(s, |s| s.data.chat_works(&key, false));
+        arrive(s, |s| s.data.chat_works(&key, true));
     });
     ended_before_the_answer(&mut rt);
     untouched(&rt, &agent, saved.as_ref());
@@ -457,11 +447,9 @@ fn unrelated_or_identical_arrivals_leave_the_check_to_send_once() {
             s.data.residences.rows.insert(id.clone(), row);
         });
         arrive(s, |s| {
-            let mut chat = Transcript::default();
-            chat.readable = Readable::Ready;
+            let another = (HARNESS.into(), "ses_another_chat".into());
             s.data
-                .transcripts
-                .hold_for_test((HARNESS.into(), "ses_another_chat".into()), chat);
+                .hold_chat_page(&another, &serde_json::json!({"messages": []}));
         });
         if let Some(other) = other {
             arrive(s, |s| {

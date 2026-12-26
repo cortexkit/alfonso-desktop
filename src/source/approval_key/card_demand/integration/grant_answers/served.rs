@@ -295,6 +295,9 @@ fn each_served_card_answers_once_to_its_filing_computer_either_way() {
                 json!({}),
                 answered_here(&case.record(), choice, case.at()),
             );
+            if allow {
+                read(&mut w);
+            }
             press(
                 &mut w,
                 if allow {
@@ -358,6 +361,72 @@ fn each_served_card_answers_once_to_its_filing_computer_either_way() {
                 "{what}: one press spent"
             );
         }
+    }
+}
+
+/// The served review of 37 permissions goes on below the edge. Its Allow takes
+/// neither the pointer nor a press that still reaches the driver, asks nobody
+/// and sends nothing before the review's end was in sight; its number key reads
+/// on until then. After that one press asks the person.
+#[test]
+fn a_long_review_is_allowed_only_after_its_end_was_in_sight() {
+    use crate::gate::take_authorized;
+    use crate::source::approval_key::grant::GrantPress;
+    use crate::source::screen_reader::perform_grant;
+    use alfonso_core::gate::Press;
+    use alfonso_core::panes::ask_dialog::approval::sight::READ_FIRST;
+
+    const ALLOW: &str = "permission-answer-1";
+    let label = |w: &Window| {
+        let row = w.rt.elements().into_iter();
+        let mut row = row.filter(|e| !e.exiting && e.key.as_deref() == Some(ALLOW));
+        row.next()
+            .and_then(|row| row.label)
+            .expect("Allow is drawn")
+    };
+    let case = Case::Migration;
+    for size in [(1280., 820.), (1000., 620.)] {
+        let (mut w, a, _) = review_of(case.at(), &case.list_body());
+        w.rt.set_viewport(size, 1.);
+        w.until("both answers", |s| {
+            drawn(s).is_some_and(|d| d.allow.is_some() && d.decline.is_some())
+        });
+        idle(&mut w);
+        // The new size has the gate wait again. It has to take presses here, or
+        // it would refuse them whatever was in sight.
+        settle_gate(&mut w);
+        let prompt = prompt(&mut w);
+        let _ = take_authorized();
+        let nothing = |w: &mut Window, what: &str| {
+            idle(w);
+            assert_eq!(prompt.asked(), 0, "{size:?}, {what}: nobody is asked");
+            assert!(answers(&a).is_empty(), "{size:?}, {what}: nothing is sent");
+            assert!(take_authorized().is_empty(), "{size:?}, {what}");
+        };
+        assert!(label(&w).ends_with(READ_FIRST), "{}", label(&w));
+        press(&mut w, ALLOW);
+        nothing(&mut w, "a click");
+        for press in [Press::Direct, Press::Assistive] {
+            w.rt.update(move |s, tx| {
+                let binding = drawn(s).and_then(|drawn| drawn.allow).unwrap();
+                let window = s.windows.number(s.windows.first_id());
+                perform_grant(s, tx, press, GrantPress { window, binding });
+            });
+            nothing(&mut w, &format!("{press:?}"));
+        }
+        let mut pages = 0;
+        while label(&w).ends_with(READ_FIRST) {
+            super::keys::physical_number(&mut w, '1');
+            nothing(&mut w, "its key");
+            pages += 1;
+            assert!(pages < 60, "{size:?}: the end never came into sight");
+        }
+        assert!(pages > 1, "{size:?}: read page by page");
+        super::keys::physical_number(&mut w, '1');
+        w.until("the key store's check", |_| prompt.asked() == 1);
+        prompt.answer(alfonso_approval_key::CheckOutcome::CancelledOrDeclined);
+        idle(&mut w);
+        assert!(answers(&a).is_empty(), "{size:?}");
     }
 }
 
@@ -654,6 +723,9 @@ fn the_served_migration_on_this_computers_own_list_answers_once_either_way() {
         });
         let prompt = prompt(&mut w);
         let _ = crate::gate::take_authorized();
+        if allow {
+            read(&mut w);
+        }
         press(
             &mut w,
             if allow {
@@ -716,7 +788,13 @@ fn the_served_migration_on_this_computers_own_list_answers_once_either_way() {
         assert!(
             operations.iter().all(|op| matches!(
                 op.as_str(),
-                LOCAL | ANSWER | "consent.get" | "route.open" | "server.describe" | DEVICES
+                LOCAL
+                    | ANSWER
+                    | "consent.get"
+                    | "route.open"
+                    | "server.describe"
+                    | DEVICES
+                    | COMPUTERS
             )),
             "{what}: unexpected local operations: {operations:?}"
         );

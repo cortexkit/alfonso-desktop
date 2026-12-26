@@ -16,7 +16,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use crate::{
     ApprovalPublic, CheckOutcome, DepositPublic, GuardKind, KeyError, KeyForm, KeyKind, KeyStore,
     Slot,
-    store::{Check, Record, SlotId, SystemCalls},
+    store::{Check, Record, Signatures, SlotId, SystemCalls},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -231,9 +231,10 @@ impl SystemCalls for MemoryCalls {
         slot: &SlotId,
         expected: &ApprovalPublic,
         bytes: &[u8],
+        also: Option<&[u8]>,
         reason: &str,
         check: Check<'_>,
-    ) -> Result<Vec<u8>, KeyError> {
+    ) -> Result<Signatures, KeyError> {
         match check(reason) {
             CheckOutcome::Approved => (),
             CheckOutcome::Unavailable => return Err(KeyError::CheckUnavailable),
@@ -242,7 +243,7 @@ impl SystemCalls for MemoryCalls {
         let mut state = self.store.lock()?;
         let wrong_key = state.take_failure(slot, Failure::WrongKeySignature);
         let entry = state.entries.get(slot).ok_or(KeyError::Gone(slot.kind))?;
-        let (Some(Record::Approval { public, .. }), Some(private)) =
+        let (Some(Record::Approval { public, guard }), Some(private)) =
             (&entry.record, &entry.private)
         else {
             return Err(KeyError::HalfMade(slot.kind));
@@ -251,9 +252,13 @@ impl SystemCalls for MemoryCalls {
             return Err(KeyError::Backend);
         }
         if wrong_key {
-            return Private::make_approval(public.form())?.sign_bytes(bytes);
+            let wrong = Private::make_approval(public.form())?;
+            return Ok((wrong.sign_bytes(bytes)?, None));
         }
-        private.sign_bytes(bytes)
+        // As the system it stands for: Windows Hello asks for each one.
+        let also = also.filter(|_| *guard != GuardKind::WindowsHello);
+        let second = also.and_then(|text| private.sign_bytes(text).ok());
+        Ok((private.sign_bytes(bytes)?, second))
     }
 }
 

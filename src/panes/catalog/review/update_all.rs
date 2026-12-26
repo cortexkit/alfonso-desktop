@@ -303,9 +303,10 @@ pub(crate) fn act_pressed(s: &mut App, id: u64, act: Act, tx: &mut Tx) {
     if tx.key_repeat() {
         return;
     }
+    let origin = approval_origin(&s.data);
     let done = with_dialog(s, id, tx, |_, dialog, attempts| match act {
         Act::TryAgain => (dialog.again(), None),
-        Act::CheckStatus => (None, dialog.check_status(attempts)),
+        Act::CheckStatus => (None, dialog.check_status(attempts, origin.as_ref())),
         Act::ReviewAgain => (None, None),
     });
     if let Some((asked, sent)) = done {

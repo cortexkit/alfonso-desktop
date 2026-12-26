@@ -288,6 +288,30 @@ fn the_page_reads_only_when_the_person_comes_to_it_or_asks() {
 
 /// A state is worth no more than the moment it was read: leaving the page
 /// drops it, and an answer for a page that has closed does nothing.
+/// A person who never opened Settings finds its pages by typing their names:
+/// the command list asks what they are, and for nothing more.
+#[test]
+fn the_command_list_finds_the_page_before_settings_was_ever_open() {
+    use rune::{Key, KeyEvent};
+    let mut rt = window((1280., 800.));
+    let demand = |rt: &Runtime<App>| crate::panes::settings::demand(&rt.state).watches_alone();
+    assert!(!demand(&rt));
+    rt.key(KeyEvent::from(Key::Command('k')));
+    settle(&mut rt, 3);
+    assert!(demand(&rt), "the list of modules is followed");
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::List(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(listed())));
+    rt.key(KeyEvent::from(Key::Text("computer permissions".into())));
+    settle(&mut rt, 3);
+    rt.key(KeyEvent::from(Key::Enter));
+    settle(&mut rt, 3);
+    assert!(page::in_sight(&rt.state, rt.state.windows.first_id()));
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    assert!(!demand(&rt));
+}
+
 #[test]
 fn a_page_that_was_left_keeps_no_state_and_takes_no_answer() {
     let mut rt = window((1280., 800.));

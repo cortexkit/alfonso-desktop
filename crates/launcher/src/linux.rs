@@ -1,7 +1,7 @@
 //! Linux has no way to bring another program's window forward that works on
 //! every desktop, so the person is always told, by a desktop notification.
 
-use std::{collections::HashMap, time::Duration};
+use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 use zbus::{Connection, Message, zvariant::Value};
 
@@ -50,8 +50,30 @@ fn bounded_post(send: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// `body` as a notification service reads it that takes a few HTML tags in a
+/// text: without this, what stands between `<` and `>` may not be shown.
+fn as_markup(body: &str) -> String {
+    body.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Whether the service reads a text that way. One that doesn't say shows it
+/// as it is. Asked each time, since another service may have taken over.
+async fn takes_markup(bus: &Connection) -> bool {
+    bus.call_method(Some(SERVICE), PATH, Some(SERVICE), "GetCapabilities", &())
+        .await
+        .is_ok_and(|reply| {
+            reply
+                .body()
+                .deserialize::<Vec<String>>()
+                .is_ok_and(|can| can.iter().any(|name| name == "body-markup"))
+        })
+}
+
 /// Asks the desktop's notification service on `bus` to show a notification,
 /// and returns the service's reply, which holds the notification's number.
+/// `body` is plain text.
 pub async fn notify(
     bus: &Connection,
     program: &str,
@@ -60,14 +82,31 @@ pub async fn notify(
     actions: &[&str],
     hints: HashMap<&str, Value<'_>>,
 ) -> zbus::Result<Message> {
+    // Asked only where the answer makes a difference. A program about to end
+    // has little time, and a service that is slow to answer, or only starts
+    // now, would otherwise never get the notification itself.
+    let body = if body.contains(['&', '<', '>']) && takes_markup(bus).await {
+        Cow::Owned(as_markup(body))
+    } else {
+        Cow::Borrowed(body)
+    };
     bus.call_method(
         Some(SERVICE),
         PATH,
         Some(SERVICE),
         "Notify",
-        &(program, 0u32, "", title, body, actions, hints, -1i32),
+        &(program, 0u32, "", title, &*body, actions, hints, -1i32),
     )
     .await
+}
+
+#[cfg(test)]
+#[test]
+fn a_text_with_signs_of_markup_is_shown_as_it_was_written() {
+    assert_eq!(
+        as_markup("Is Vec<u8> & &str fine?"),
+        "Is Vec&lt;u8&gt; &amp; &amp;str fine?"
+    );
 }
 
 #[cfg(test)]

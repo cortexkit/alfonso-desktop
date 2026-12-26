@@ -12,6 +12,7 @@ use crate::gate::Operation;
 use crate::model::{harness_name, number, until_phrase};
 use crate::module_names;
 use crate::panes::paid_fold::{self, Fold, Line};
+use crate::phrases::and_list;
 use crate::wire::agent_details::{Failure, Request};
 use crate::wire::harness_switch::{
     self as wire, ANTIGRAVITY, CLAUDE_CODE, Figures, FleetSwitch, History, MODEL_RUNNER, ModelRef,
@@ -34,7 +35,6 @@ pub const DIDNT_FINISH: &str = "Didn\u{2019}t finish";
 pub const WAITING: &str = "Waiting";
 /// The model picker's own words while routing's list is read or empty.
 pub const READING_MODELS: &str = "Reading the models it may use…";
-pub const NO_MODELS: &str = "Routing lists no model this Fonso may use.";
 
 /// Whether a move can start from the harness an Alfonso runs on, by the
 /// app's own rule for a Prefrontal older than its list of move targets: only
@@ -196,6 +196,17 @@ fn move_refusal(target: &Target, name: &str) -> String {
     }
 }
 
+/// "OpenCode isn't", "OpenCode and Claude Code aren't": what of `names` isn't
+/// ready for a move. None when there are no names.
+fn not_ready<T: AsRef<str>>(names: &[T]) -> Option<String> {
+    let verb = if names.len() == 1 {
+        "isn\u{2019}t"
+    } else {
+        "aren\u{2019}t"
+    };
+    (!names.is_empty()).then(|| format!("{} {verb}", and_list(names)))
+}
+
 /// "Model Runner isn't ready for it.": the modules a move still needs, by
 /// the names the app gives them. An id the app doesn't know is left out,
 /// and none is named twice.
@@ -211,12 +222,7 @@ fn missing_words(ids: &[String]) -> Option<String> {
             names.push(name);
         }
     }
-    let (last, rest) = names.split_last()?;
-    Some(if rest.is_empty() {
-        format!("{last} isn\u{2019}t ready for it.")
-    } else {
-        format!("{} and {last} aren\u{2019}t ready for it.", rest.join(", "))
-    })
+    Some(format!("{} ready for it.", not_ready(&names)?))
 }
 
 /// What the details know of where a move may go.
@@ -466,6 +472,13 @@ fn titled_sentence(name: &str, harness: &str, title: &str, model: &str) -> Strin
 /// Prefrontal's message is logged where the reply is read, never shown.
 pub fn start_refusal(failure: &StartFailure, name: &str, harness: &str, model: &str) -> String {
     let code = match failure {
+        StartFailure::FonsoMoving => {
+            return crate::panes::change_move::words(
+                name,
+                &crate::wire::change_move::Refusal::Moving,
+                None,
+            );
+        }
         StartFailure::MoveUnavailable { modules, retryable } => {
             if let Some(words) = unavailable_words(modules, *retryable) {
                 return words;
@@ -473,6 +486,7 @@ pub fn start_refusal(failure: &StartFailure, name: &str, harness: &str, model: &
             "move_unavailable"
         }
         StartFailure::Other(Failure::Refused(code)) => code,
+        StartFailure::Other(Failure::CannotAsk) => crate::wire::projects::PRESENCE_UNAVAILABLE,
         StartFailure::Other(Failure::Unanswered) => return super::UNANSWERED.into(),
         StartFailure::Other(Failure::Unsent) => return super::NOT_SENT.into(),
     };
@@ -525,12 +539,7 @@ fn unavailable_words(modules: &[String], retryable: bool) -> Option<String> {
             names.push(name);
         }
     }
-    let (last, rest) = names.split_last()?;
-    let subject = if rest.is_empty() {
-        format!("{last} isn\u{2019}t")
-    } else {
-        format!("{} and {last} aren\u{2019}t", rest.join(", "))
-    };
+    let subject = not_ready(&names)?;
     let retry = if retryable {
         " Try again in a moment."
     } else {
@@ -672,7 +681,7 @@ pub enum Listing {
     #[default]
     Queued,
     InFlight,
-    Read(Vec<Offered>),
+    Read(Vec<Offered>, Option<crate::wire::head_model::EmptyReason>),
     /// Routing's reason, or why it couldn't be reached.
     Failed(String),
 }
@@ -683,6 +692,7 @@ struct Destination {
     runner: String,
     list: Arc<Listing>,
     retried: bool,
+    pending_since: Option<std::time::Instant>,
 }
 
 /// A details dialog reads the model list of each harness a move can go
@@ -703,12 +713,14 @@ impl DestinationLists {
                     to.runner = tile.runner.clone();
                     to.list = Arc::new(Listing::Queued);
                     to.retried = false;
+                    to.pending_since = None;
                 }
                 None => self.lists.push(Destination {
                     harness: tile.harness.clone(),
                     runner: tile.runner.clone(),
                     list: Arc::new(Listing::Queued),
                     retried: false,
+                    pending_since: None,
                 }),
             }
         }
@@ -736,8 +748,11 @@ impl DestinationLists {
             return false;
         };
         let next = match result {
-            Ok(choices) => Listing::Read(offered(choices)),
-            Err(_) if matches!(*to.list, Listing::Read(_)) => return false,
+            Ok(choices) => {
+                let reason = choices.empty_reason;
+                Listing::Read(offered(choices), reason)
+            }
+            Err(_) if matches!(*to.list, Listing::Read(..)) => return false,
             Err(reason) => Listing::Failed(reason),
         };
         if *to.list == next {
@@ -745,6 +760,22 @@ impl DestinationLists {
         }
         to.list = Arc::new(next);
         true
+    }
+
+    pub fn pending_at(&self, harness: &str) -> Option<std::time::Instant> {
+        self.lists
+            .iter()
+            .find(|to| to.harness == harness)?
+            .pending_since
+    }
+
+    pub fn retry_pending(&mut self, harness: &str, at: Option<std::time::Instant>) {
+        if let Some(to) = self.destination_mut(harness) {
+            if at.is_none() && to.pending_since.is_some() {
+                to.list = Arc::new(Listing::Queued);
+            }
+            to.pending_since = at;
+        }
     }
 
     fn destination_mut(&mut self, harness: &str) -> Option<&mut Destination> {
@@ -911,7 +942,7 @@ impl Chooser {
 
     fn models(&self) -> &[Offered] {
         match self.list.as_deref() {
-            Some(Listing::Read(models)) => models,
+            Some(Listing::Read(models, _)) => models,
             _ => &[],
         }
     }
@@ -929,11 +960,28 @@ impl Chooser {
     /// The notice in place of the list, and whether it reads as a failure.
     pub fn notice(&self) -> Option<(&str, bool)> {
         match self.list.as_deref() {
-            Some(Listing::Queued | Listing::InFlight) => Some((READING_MODELS, false)),
+            None | Some(Listing::Queued | Listing::InFlight) => Some((READING_MODELS, false)),
             Some(Listing::Failed(reason)) => Some((reason, true)),
-            Some(Listing::Read(models)) if !models.is_empty() => None,
-            _ => Some((NO_MODELS, false)),
+            Some(Listing::Read(..)) => None,
         }
+    }
+
+    pub fn empty_models(
+        &self,
+        computer: Option<&str>,
+    ) -> Option<crate::panes::empty_models::Notice> {
+        use crate::wire::head_model::EmptyReason;
+        let Listing::Read(models, reason) = self.list.as_deref()? else {
+            return None;
+        };
+        let tile = self.tile()?;
+        models.is_empty().then(|| {
+            crate::panes::empty_models::notice(
+                &harness_name(&tile.harness),
+                reason.unwrap_or(EmptyReason::NoLoginFits),
+                computer,
+            )
+        })
     }
 
     /// The list's lines by each model's place: the plan's models, then the
@@ -1414,13 +1462,21 @@ impl Row<'_> {
             },
             State::Aborted => {
                 let from = record.from.as_ref();
+                let told = told(record);
                 Shown::Stopped {
                     title: self.title(
                         from.map_or(self.harness, |from| from.harness.as_str()),
                         from.and_then(|from| from.model.as_ref()),
                     ),
-                    first: format!("The move stopped. {} carries on as before.", self.name),
-                    second: stopped_line(record, self.name),
+                    first: told.map_or_else(
+                        || format!("The move stopped. {} carries on as before.", self.name),
+                        str::to_owned,
+                    ),
+                    // That sentence says all there is.
+                    second: told
+                        .is_none()
+                        .then(|| stopped_line(record, self.name))
+                        .flatten(),
                 }
             }
             state => {
@@ -1434,7 +1490,7 @@ impl Row<'_> {
                 };
                 Shown::Moving {
                     title: format!("Moving to {}", harness_name(to)),
-                    alert: stuck.then(|| stuck_words(self.name)),
+                    alert: stuck.then(|| stuck_words(told(record), self.name)),
                     steps: step_lines(record, self.name, self.now, self.zone),
                     action,
                     note: match &self.presses.retry_failed {
@@ -1462,8 +1518,13 @@ impl Row<'_> {
     }
 }
 
-fn stuck_words(name: &str) -> String {
-    format!("The move didn\u{2019}t finish. {name} is paused until it does.")
+fn told(record: &Switch) -> Option<&str> {
+    record.stopped.as_ref()?.told()
+}
+
+fn stuck_words(told: Option<&str>, name: &str) -> String {
+    let why = told.unwrap_or("The move didn\u{2019}t finish.");
+    format!("{why} {name} is paused until it does.")
 }
 
 /// What a stopped move's second line adds when its step was given up for

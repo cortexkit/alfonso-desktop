@@ -61,6 +61,7 @@ fn first_over(mut w: Window, record: Value, before: impl FnOnce(&mut App)) -> Fi
     reset_store(&mut w, true);
     let prompt = prompt(&mut w);
     let service = Service::install(&mut w, &runtime, vec![record.clone()]);
+    w.linked();
     w.rt.update(|s, _| before(s));
     let body = list_of(&record);
     let mut id = String::new();
@@ -70,6 +71,7 @@ fn first_over(mut w: Window, record: Value, before: impl FnOnce(&mut App)) -> Fi
         offer(s) == Some((GrantSetupAction::Local, HERE.into()))
     });
     settle_gate(&mut w);
+    crate::screen_tests::read_card(&mut w.rt);
     w.until("the review's own Allow painted", |s| {
         input::button_key(s, Some(RowAction::SetUp)).is_some()
     });

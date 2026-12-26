@@ -289,7 +289,7 @@ fn assert_tabs_and_hints(rt: &Runtime<App>, pane: u64) {
     let shown = hints(rt);
     let pictured = [
         ("\u{2191}\u{2193}", "Run"),
-        ("Return", "Open details"),
+        (alfonso_core::input::RETURN, "Open details"),
         ("f", "Filters"),
         ("1 2 3 4 5 6", "Tab"),
     ];

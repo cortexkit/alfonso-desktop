@@ -63,10 +63,7 @@ impl Shown {
     /// permissions its saved sign-in lacks.
     fn of_plugin(connection: &Connection) -> Option<Self> {
         let shown = Self::of(connection.state)?;
-        if shown != Self::Working
-            || connection.missing_scopes.is_empty()
-            || !add_permission::offered()
-        {
+        if shown != Self::Working || connection.missing_scopes.is_empty() {
             return Some(shown);
         }
         Some(
@@ -118,6 +115,7 @@ impl Shown {
 /// of the server it reaches, if Service Connections gives one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Matched<'a> {
+    pub connection: &'a Connection,
     pub shown: Shown,
     pub credential: Option<&'a str>,
     pub url: Option<&'a str>,
@@ -148,6 +146,7 @@ fn most_urgent<'a>(
         .filter(|connection| matches(connection))
         .filter_map(|connection| {
             shown(connection).map(|shown| Matched {
+                connection,
                 shown,
                 credential: connection.credential.as_deref(),
                 url: connection.url.as_deref(),

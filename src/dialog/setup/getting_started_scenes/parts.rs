@@ -174,7 +174,7 @@ fn field(s: &App, field: &Field) -> El {
             .border(1., p.control_rule)
             .border_layout();
         if field.empty {
-            input.placeholder(field.value, p.ink_4)
+            input.placeholder(field.value, p.ink_3)
         } else {
             input
         }
@@ -218,7 +218,10 @@ fn list_row(s: &App, one: &Row) -> El {
     };
     let end = match one.end {
         End::Nothing => None,
-        End::Button(words) => Some(action::button(p, words, Weight::Plain, Size::Compact, true)),
+        End::Button(words) => Some(
+            action::button(p, words, Weight::Plain, Size::Compact, true)
+                .label(alfonso_core::spoken::about(words, one.name)),
+        ),
         End::Done(words) => Some(tag(
             s,
             words,

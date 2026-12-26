@@ -124,6 +124,49 @@ fn archived_card_only_offers_file_actions_for_a_local_file() {
     }
 }
 
+/// An archived Fonso's card and what it offers, without a mouse: Tab goes to
+/// the card, Return picks it, and Tab goes on through its buttons.
+#[test]
+fn tab_reaches_an_archived_fonso_and_what_its_card_offers() {
+    use crate::screen_tests::keyboard_at;
+
+    let (mut rt, seeds, _) = window(true);
+    let pane = scenes::pane(&rt.state);
+    let key = |rt: &mut Runtime<App>, key: Key| {
+        rt.key(KeyEvent {
+            key,
+            mods: rune::Mods::default(),
+        });
+        settle(rt, 4);
+        keyboard_at(rt).expect("something holds the keyboard")
+    };
+    rt.update(move |_, tx| tx.focus(crate::holder::pane_key(pane), false));
+    settle(&mut rt, 2);
+    assert!(text(&rt, "Reach the buttons"), "the status bar names Tab");
+    let prefix = format!("fleet-{pane}-archive-");
+    let first = key(&mut rt, Key::Tab);
+    let card = format!("{prefix}{}", seeds.account);
+    assert!(first.starts_with(&prefix), "{first}");
+    for _ in 0..8 {
+        if keyboard_at(&rt).as_ref() == Some(&card) {
+            break;
+        }
+        key(&mut rt, Key::Down);
+    }
+    assert_eq!(key(&mut rt, Key::Enter), card);
+    for action in ["bring", "save", "retire", "delete"] {
+        let button = format!("fleet-{pane}-{action}-{}", seeds.account);
+        assert_eq!(key(&mut rt, Key::Tab), button);
+    }
+    // Past the last button Tab goes on to the next pane.
+    let next = key(&mut rt, Key::Tab);
+    let panes = rt.state.view_of(crate::state::FIRST).root.panes();
+    let is_pane = panes
+        .iter()
+        .any(|(id, _)| crate::holder::pane_key(*id) == next);
+    assert!(is_pane, "{next}");
+}
+
 #[test]
 fn restore_starts_once_on_the_bring_back_press() {
     let (mut rt, seeds, calls) = window(true);

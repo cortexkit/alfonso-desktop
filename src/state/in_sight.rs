@@ -126,6 +126,13 @@ impl App {
             .collect()
     }
 
+    /// The quick session's chat that the window `which` shows under this subject.
+    pub(crate) fn quick_chat_of(&self, which: impl Which, subject: &str) -> Option<QuickChatKey> {
+        let mut shown = self.shown_quick_chats(which).into_iter();
+        let (_, chat) = shown.find(|(shown, _)| shown.key() == subject)?;
+        Some(chat)
+    }
+
     pub(crate) fn poll_media_approvals(&mut self) -> bool {
         let live = Shown::peek(&self.live).as_ref();
         let agents = if live.is_some() {
@@ -151,7 +158,7 @@ impl App {
         self.in_sight(|window| self.shown_transcripts(window))
     }
 
-    fn shown_transcripts(&self, which: WindowId) -> Vec<(Subject, Key)> {
+    pub(super) fn shown_transcripts(&self, which: WindowId) -> Vec<(Subject, Key)> {
         self.shown_chart_chat(which)
             .into_iter()
             .chain(self.shown_work_chat(which))
@@ -187,9 +194,11 @@ impl App {
     /// The Alfonsos whose own chat's context is read: those every window
     /// shows ([`Self::agents_in_sight`]), then each one whose details dialog
     /// a window holds, whose Memory row names the memory pack Magic Context
-    /// applies to that chat. Only the context reads take the dialog's
-    /// Alfonso; the other reads of an Alfonso stay with what is shown.
-    pub(super) fn context_agents_in_sight(&self) -> Vec<String> {
+    /// applies to that chat, and the one whose memories a window's Simulator
+    /// chooses: its runner is learned with these reads, and Magic Context
+    /// takes no chat without its runner. Only the context reads take these
+    /// two; the other reads of an Alfonso stay with what is shown.
+    pub(crate) fn context_agents_in_sight(&self) -> Vec<String> {
         let mut agents = self.agents_in_sight();
         add_new(
             &mut agents,
@@ -197,16 +206,13 @@ impl App {
                 crate::dialog::details::held_agents(self, window)
                     .into_iter()
                     .map(str::to_owned)
+                    .chain(crate::source::magic_context::simulator::picked_agent(
+                        self, window,
+                    ))
+                    .collect::<Vec<_>>()
             }),
         );
         agents
-    }
-
-    /// The transcripts the dialogs of every window show over their pages.
-    pub(super) fn modal_transcripts(&self) -> HashSet<Key> {
-        self.in_sight(|window| self.modal_transcript(window))
-            .into_iter()
-            .collect()
     }
 
     /// The Alfonso groups with an Artifacts pane in sight in any window.
@@ -279,9 +285,11 @@ impl App {
             return None;
         };
         opened.shown_chat().filter(|(subject, _)| {
-            !in_sight
-                .iter()
-                .any(|(shown, _)| shown.key() == subject.key())
+            // A quick session's chat is never among the others.
+            !matches!(subject, Subject::Quick(_))
+                && !in_sight
+                    .iter()
+                    .any(|(shown, _)| shown.key() == subject.key())
         })
     }
 
@@ -328,30 +336,6 @@ impl App {
                 };
                 work.reader().filter(|(_, key)| step.log == *key)
             })
-    }
-
-    /// Lets go of transcripts that left every window's sight so their
-    /// scroll state and folds do not accumulate. A transcript one window
-    /// still shows is kept for it.
-    pub(super) fn keep_run_chats(&mut self) -> bool {
-        let next: HashSet<_> = self
-            .transcripts_in_sight()
-            .iter()
-            .filter(|(subject, _)| subject.is_run())
-            .map(|(subject, _)| subject.key().to_owned())
-            .collect();
-        if self.run_chats == next {
-            return false;
-        }
-        let previous = std::mem::replace(&mut self.run_chats, next);
-        let mut released = false;
-        for key in previous.difference(&self.run_chats) {
-            if ShownBy::quiet(&mut self.chats).remove(key).is_some() {
-                ShownBy::forget(&mut self.chats, key);
-                released = true;
-            }
-        }
-        released
     }
 
     /// Whether the window `which` has a live Members pane in sight.
@@ -450,11 +434,18 @@ impl App {
     /// shows and their levels, whichever window's frame runs the poll: a
     /// window at rest draws no frame of its own to do it.
     pub(crate) fn sync_all_chat_panes(&mut self) -> bool {
+        let (drawn, _) = self.draw_chat_lists();
+        self.sync_held_chat_panes() || drawn
+    }
+
+    /// The part of [`Self::sync_all_chat_panes`] for the chats that aren't
+    /// drawn from a list.
+    pub(super) fn sync_held_chat_panes(&mut self) -> bool {
         self.windows
             .ids()
             .into_iter()
             .fold(false, |changed, window| {
-                self.sync_chat_panes(window) | changed
+                self.sync_held_panes_of(window) | changed
             })
     }
 
@@ -470,10 +461,12 @@ impl App {
             .collect()
     }
 
+    /// The Memories and Dreamer panes in sight in the window `which`, each
+    /// with its Alfonso and the Alfonso's project.
     pub(crate) fn magic_context_panes(
         &self,
         which: impl Which,
-    ) -> Vec<(u64, views::Component, &str)> {
+    ) -> Vec<(u64, views::Component, &alfonso_core::model::Agent, &str)> {
         let root = &self.view_of(which).root;
         self.panes_in_sight(which)
             .into_iter()
@@ -485,13 +478,9 @@ impl App {
                     return None;
                 }
                 let (_, agent) = root.pane_subject(pane)?;
-                let project = self
-                    .model
-                    .agent(agent)?
-                    .project_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())?;
-                Some((pane, component, project))
+                let agent = self.model.agent(agent)?;
+                let project = agent.project_id.as_deref().filter(|id| !id.is_empty())?;
+                Some((pane, component, agent, project))
             })
             .collect()
     }
@@ -584,7 +573,8 @@ impl App {
         }
         for window in self.windows.ids() {
             sessions.extend(crate::dialog::step::held_chats(self, window).cloned());
-            sessions.extend(crate::dialog::run_transcript::steps_in_sight(self, window));
+            let run = crate::dialog::run_transcript::steps_in_sight(self, window);
+            sessions.extend(run.map(|(chat, _)| chat));
         }
         crate::panes::step_log::poll_counts(self, sessions)
     }

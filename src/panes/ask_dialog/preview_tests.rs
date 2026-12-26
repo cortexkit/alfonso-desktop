@@ -691,8 +691,8 @@ fn the_text_is_plain_readable_and_scrolls_apart_from_the_card() {
     let words = element(&w.rt, &key);
     assert_eq!(words.text.as_deref(), Some(text.as_str()));
     assert!(
-        w.allow_answerable(),
-        "Allow didn't wait for the end of the text"
+        !w.allow_answerable(),
+        "Allow stood ready before the end of the text was in sight"
     );
     // The wheel over the text scrolls it, not the card.
     let [x, y, width, height] = shown.rect;
@@ -717,6 +717,12 @@ fn the_text_is_plain_readable_and_scrolls_apart_from_the_card() {
         "Page Down didn't scroll the text"
     );
     assert_eq!(element(&w.rt, drawn::BOX).rect[1], y);
+    w.rt.wheel(x + width / 2., y + height / 2., -1_000_000.);
+    settle(&mut w.rt, 3);
+    assert!(
+        w.allow_answerable(),
+        "Allow still waits at the end of the text"
+    );
     // What stands in its place is said too, and Try again is a button.
     let mut w = window(LOCAL, None);
     let status = element(&w.rt, drawn::STATUS);
@@ -742,7 +748,7 @@ fn the_longest_texts_scroll_and_leave_the_buttons_in_reach() {
     // What Service Connections files, among it a line without a space.
     let filed = |name: &str| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/approval-card-previews-v1-pretag")
+            .join("fixtures/approval-card-previews-v1")
             .join(name);
         let filed: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let text = filed["transient_preview"]["text"].as_str().unwrap();
@@ -769,7 +775,10 @@ fn the_longest_texts_scroll_and_leave_the_buttons_in_reach() {
         let began = std::time::Instant::now();
         w.land(open, Ok(read(&w.id, &body).unwrap()));
         eprintln!("{} bytes drawn in {:?}", words.len(), began.elapsed());
-        assert!(w.allow_answerable(), "the whole text was laid out");
+        assert!(
+            !w.allow_answerable(),
+            "most of the text wasn't in sight yet"
+        );
         let shown = |w: &Window, key: &str| {
             let elements = w.rt.elements().into_iter();
             let mut elements = elements.filter(|element| !element.exiting);
@@ -786,6 +795,7 @@ fn the_longest_texts_scroll_and_leave_the_buttons_in_reach() {
         settle(&mut w.rt, 3);
         let end = shown(&w, &key).rect;
         assert!(end[1] + end[3] <= y + height + 1., "the end can be read");
+        assert!(w.allow_answerable(), "the end was in sight");
         // The box took the wheel. Allow stands below it and still answers.
         assert_eq!(shown(&w, drawn::BOX).rect[1], y);
         let allow = top_of(&w.rt, "Create draft once").expect("Allow is drawn");

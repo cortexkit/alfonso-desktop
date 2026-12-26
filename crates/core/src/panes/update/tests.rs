@@ -145,7 +145,7 @@ fn the_outside_line_counts_the_part_at_work() {
         lines,
         [
             "Starting…",
-            "Waiting for you to confirm",
+            "Waiting for you to verify it\u{2019}s you",
             "Downloading 1 of 4",
             "Downloading 2 of 4",
             "Backing up",
@@ -222,6 +222,28 @@ fn only_a_known_success_is_a_success() {
     );
     assert_eq!(shown(&ending(Value::Null)), Page::Failed(why));
     assert_eq!(shown(&ending(json!({"result": "polished"}))), Page::Unseen);
+}
+
+#[test]
+fn an_end_that_wasnt_good_has_a_row_with_the_dialogs_words() {
+    let row = |run: &Run| end_row(run).map(|row| (row.title.unwrap(), row.detail));
+    let said = |title: &str, detail: &str| Some((title.to_owned(), detail.to_owned()));
+    let why = "couldn't be installed; the old version runs";
+    assert_eq!(row(&ending(json!({"result": "failed"}))), said(FAILED, why));
+    assert_eq!(
+        row(&ending(json!({"result": "partly"}))),
+        said(
+            PARTLY,
+            "Credential Vault · Couldn't be installed; the old version runs"
+        )
+    );
+    assert_eq!(
+        row(&ending(json!({"result": "polished"}))),
+        said(UNSEEN, LOOKS_AGAIN)
+    );
+    for well in [run(20), run(usize::MAX)] {
+        assert_eq!(end_row(&well), None);
+    }
 }
 
 #[test]

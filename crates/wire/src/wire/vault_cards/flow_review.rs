@@ -275,7 +275,7 @@ impl FlowKeyReview {
                 review
             }
             Err(_) => {
-                if ["secretUse", "manifestBinding", "vaultAccess"]
+                if ["secretUse", "vaultAccess"]
                     .iter()
                     .any(|key| record.get(*key).is_some())
                 {

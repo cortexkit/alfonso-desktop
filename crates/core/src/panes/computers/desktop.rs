@@ -8,6 +8,7 @@ use crate::wire::computers::{Candidate, Computers};
 
 pub const APP_NAME: &str = "This app";
 pub const LEAVE_ID: &str = "desktop-leave";
+pub const SECOND_ACCOUNT_ID: &str = "desktop-second-account";
 pub const LEAVE_QUESTION: &str = "leave your account";
 pub use super::actions::HOLD;
 
@@ -84,22 +85,62 @@ pub enum Joining {
     /// cancelled then.
     StillSending,
     Failed(String),
+    /// The account service refused to open a second account for the address:
+    /// `ways` are the sign-ins that already reach it, in the order the service
+    /// gave them, and `tried` is the way this sign-in used. The sign-in itself
+    /// has ended and can never be finished.
+    HasAccount {
+        ways: Vec<Way>,
+        tried: Way,
+    },
     Approving {
         code: Option<String>,
         /// The request as Device approvals can know it for certain, when the
         /// account library holds all of it.
         own: Option<OwnRequest>,
     },
+    /// The request was approved, but this computer couldn't check that the
+    /// answer came from CortexKit. It holds the sentence that says so. The
+    /// request stays saved, and the app goes on trying by itself.
+    Unproven(String),
     Installing,
     Joined {
         computers: Option<Result<Vec<String>, String>>,
     },
     CleanupRequired,
+    /// The saved account details couldn't be opened, so it isn't known whether
+    /// the app is in an account. It tries again by itself.
+    NotOpened(NotOpened),
     Unavailable {
         /// A pressed Try again waits for the key store, as in
         /// [`Self::AskingKeyStore`].
         asking: bool,
     },
+}
+
+/// Why the saved account details couldn't be opened, as far as the way out of
+/// it differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotOpened {
+    /// Their file can't be read, or not written, as on a full disk.
+    Unusable,
+    /// A newer version of the app wrote it.
+    Newer,
+}
+
+impl NotOpened {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Unusable => {
+                "Alfonso can't open its saved account details on this computer. Check that the \
+                 disk isn't full, then try again."
+            }
+            Self::Newer => {
+                "A newer version of Alfonso saved your account details. Update Alfonso to use \
+                 them."
+            }
+        }
+    }
 }
 
 /// Why the computer's key store can't keep the sign-in, as far as the way out
@@ -214,7 +255,11 @@ pub enum Action {
     TryKeyStore,
     /// Read the saved account again.
     Reopen,
+    /// Fetch the answer to an approved request again.
+    Collect,
     Way(Way),
+    /// Start the way that was tried again, asking for a second account.
+    SecondAccount,
     Stop,
     Submit(Asks),
     Copy,
@@ -232,11 +277,13 @@ pub enum Action {
 impl Action {
     /// Gate authorization for the operation this press names. Checking reads
     /// the receipt of the existing attempt; it does not start a new one.
-    /// Reopening only reads what is saved here. Trying the key store again
-    /// goes on with an earlier press, whose operation the pane asks for.
+    /// Reopening only reads what is saved here. Collecting makes the app's own
+    /// next try at a request made before come at once, and asks for nothing
+    /// new. Trying the key store again goes on with an earlier press, whose operation the pane asks for.
     pub fn operation(self, target: &str) -> Option<Operation> {
         let (kind, target) = match self {
             Self::Way(way) => ("account.sign_in", way.name()),
+            Self::SecondAccount => ("account.sign_in_second", target),
             Self::Submit(Asks::Address) => ("account.email_code", ""),
             Self::Submit(Asks::Code) => ("account.verify", ""),
             Self::Copy => ("account.copy_code", target),
@@ -261,8 +308,10 @@ impl Action {
             Self::Choose => "i",
             Self::Way(way) => way.key(),
             Self::Stop => "Esc",
-            Self::Submit(_) | Self::Done | Self::TryKeyStore | Self::Reopen => "Enter",
-            Self::Copy | Self::CopyAndOpen | Self::Open => return None,
+            Self::Submit(_) | Self::Done | Self::TryKeyStore | Self::Reopen | Self::Collect => {
+                "Enter"
+            }
+            Self::Copy | Self::CopyAndOpen | Self::Open | Self::SecondAccount => return None,
             Self::CancelJoin => "x",
             Self::Leave => "d",
             Self::Pair => "o",
@@ -296,8 +345,12 @@ pub fn key(key: &str, state: &Joining, can_choose: bool, pair: Option<PairKeys>)
     Some(match (key, state) {
         ("o", Joining::Joined { .. }) => Action::Pair,
         ("i", Joining::NotJoined { .. } | Joining::Failed(_)) if can_choose => Action::Choose,
+        ("i", Joining::HasAccount { ways, .. }) if ways.is_empty() && can_choose => Action::Choose,
         (_, Joining::Choosing) if key != "escape" => {
             Action::Way(*Way::ALL.iter().find(|way| way.key() == key)?)
+        }
+        (_, Joining::HasAccount { ways, .. }) if key != "escape" => {
+            Action::Way(ways.iter().find(|way| way.key() == key).copied()?)
         }
         (
             "escape",
@@ -309,11 +362,13 @@ pub fn key(key: &str, state: &Joining, can_choose: bool, pair: Option<PairKeys>)
             | Joining::TypeCode { .. }
             | Joining::AddingComputer
             | Joining::StillSending
+            | Joining::HasAccount { .. }
             | Joining::Failed(_),
         ) => Action::Stop,
-        ("x", Joining::Approving { .. }) => Action::CancelJoin,
+        ("x", Joining::Approving { .. } | Joining::Unproven(_)) => Action::CancelJoin,
+        ("enter", Joining::Unproven(_)) => Action::Collect,
         ("enter", Joining::NoKeyStore(_)) => Action::TryKeyStore,
-        ("enter", Joining::Unavailable { .. }) => Action::Reopen,
+        ("enter", Joining::NotOpened(_) | Joining::Unavailable { .. }) => Action::Reopen,
         ("d", Joining::Joined { .. } | Joining::CleanupRequired | Joining::Unavailable { .. }) => {
             Action::Leave
         }
@@ -334,6 +389,8 @@ pub enum Look {
     Primary,
     Armed,
     Hold,
+    /// Words only, quiet and link-like, below the card's buttons.
+    Quiet,
 }
 
 #[derive(Clone, Copy)]
@@ -365,6 +422,20 @@ const STOP: Button = button("desktop-signin-cancel", "Cancel", Look::Plain, Acti
 const OPEN_ID: &str = "desktop-open-again";
 const OPEN: Button = button(OPEN_ID, "Open the page again", Look::Plain, Action::Open);
 const JOIN: &str = "Joining your account";
+
+fn cancel_request(busy: bool) -> Button {
+    button(
+        "desktop-approval-cancel",
+        if busy {
+            "Cancelling…"
+        } else {
+            "Cancel the request"
+        },
+        Look::Plain,
+        Action::CancelJoin,
+    )
+}
+
 pub const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 fn browser_steps(
@@ -501,7 +572,7 @@ impl GainAction<'_> {
             Self::SignIn => "Sign in or create an account".into(),
             Self::Join => "Join your account".into(),
             Self::Pair(computer) | Self::PairComputers(computer) => {
-                format!("Pair with {}", super::names::shown(held, &computer.name))
+                format!("Pair with {}", super::called(held, &computer.fingerprint))
             }
         }
     }
@@ -513,6 +584,8 @@ pub const FIRST_ACCOUNT: &str = "With a CortexKit account you can add your phone
 
 pub const MEMBER: &str =
     "This app is in your account, so it can show the Fonsos on your other computers.";
+const UNREADABLE: &str = "Account details can’t be read";
+const REOPEN: Button = button("desktop-reopen", "Try again", Look::Primary, Action::Reopen);
 pub const LEAVE: Button = button(
     LEAVE_ID,
     "Hold to leave your account",
@@ -553,7 +626,7 @@ pub fn gain<'a>(
             [computer] => (
                 Some(format!(
                     "Pair with {} to see the ones there too.",
-                    super::names::shown(held, &computer.name)
+                    super::called(held, &computer.fingerprint)
                 )),
                 Some(GainAction::PairComputers(computer)),
             ),
@@ -566,7 +639,7 @@ pub fn gain<'a>(
             [computer] => (
                 Some(format!(
                     "Pair this app with {} to see the ones there too.",
-                    super::names::shown(held, &computer.name)
+                    super::called(held, &computer.fingerprint)
                 )),
                 Some(GainAction::Pair(computer)),
             ),
@@ -585,8 +658,38 @@ pub fn gain<'a>(
     })
 }
 
-pub fn not_paired(name: &str) -> String {
-    format!("This app isn't paired with {name}, so its Fonsos don't show here.")
+// Keep them out of the shipped app until their wording is approved: the words
+// of a computer's row while this app is in no account, and the newer ones while
+// it isn't paired with that computer.
+const TELLS_WHY: bool = false;
+
+/// Whether a computer's row says what this app can't show of it, and why.
+/// `sample` says the window draws the sample, whose pictures show what isn't
+/// offered yet.
+pub fn tells_why(sample: bool) -> bool {
+    TELLS_WHY || sample || cfg!(any(test, feature = "test-support"))
+}
+
+/// What the row of the computer `name` says while this app is in no account.
+/// None while that isn't known, and none from the first step of joining on,
+/// which the account card shows.
+pub fn outside_account(state: &Joining, local: &str, name: &str) -> Option<String> {
+    matches!(state, Joining::NotJoined { .. }).then(|| {
+        format!(
+            "Alfonso on {local} isn't in your account yet, so it can't show {name}'s chats and \
+             approvals."
+        )
+    })
+}
+
+/// The rail shows the Fonsos of other computers also while this app isn't
+/// paired with them, which the words from before `tells_why` don't know.
+pub fn not_paired(name: &str, tells_why: bool) -> String {
+    if tells_why {
+        format!("This app isn't paired with {name}, so it can't show its chats and approvals.")
+    } else {
+        format!("This app isn't paired with {name}, so its Fonsos don't show here.")
+    }
 }
 
 pub fn pairing_row(name: &str) -> String {
@@ -771,8 +874,7 @@ pub fn pairing(name: &str, state: PairState<'_>) -> Vec<PairPart> {
             ];
             if here.is_some() {
                 parts.push(line(
-                    "After you confirm, this computer asks once more in its own system prompt."
-                        .into(),
+                    "After you confirm, this computer asks you to verify it\u{2019}s you.".into(),
                     Quiet,
                 ));
             }
@@ -854,6 +956,77 @@ pub fn grouped(code: &str) -> String {
         .map(String::from_utf8_lossy)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The words on the quiet button that starts the tried way again for a second
+/// account, for joining's sign-in only.
+pub const SECOND_ACCOUNT_LABEL: &str = "Open a second account anyway";
+
+fn has_account_way_words(way: Way) -> &'static str {
+    match way {
+        Way::GitHub => "GitHub",
+        Way::Google => "Google",
+        Way::Apple => "Apple",
+        Way::Passkey => "a passkey",
+        Way::Email => "a code by email",
+    }
+}
+
+fn has_account_words(ways: &[Way]) -> String {
+    const ALREADY: &str = "This address already has a CortexKit account.";
+    let names: Vec<&str> = ways.iter().map(|way| has_account_way_words(*way)).collect();
+    let list = match names.split_last() {
+        None => return ALREADY.into(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    };
+    format!("{ALREADY} Sign in with {list}, as you did before.")
+}
+
+fn has_account_parts(ways: &[Way], second_account: bool) -> Vec<Part> {
+    let ways_buttons = if ways.is_empty() {
+        vec![button(
+            "desktop-join-again",
+            "Try again",
+            Look::Primary,
+            Action::Choose,
+        )]
+    } else {
+        ways.iter()
+            .map(|way| Button {
+                mark: Some(Mark::Way(*way)),
+                ..button("desktop-way", way.name(), Look::Plain, Action::Way(*way))
+            })
+            .collect()
+    };
+    let buttons = ways_buttons.into_iter().chain([STOP]).collect();
+    let second = second_account.then(|| {
+        Part::Buttons(vec![button(
+            SECOND_ACCOUNT_ID,
+            SECOND_ACCOUNT_LABEL,
+            Look::Quiet,
+            Action::SecondAccount,
+        )])
+    });
+    std::iter::once(line(has_account_words(ways), Tone::Main))
+        .chain([Part::Buttons(buttons)])
+        .chain(second)
+        .collect()
+}
+
+/// The parts inside a deletion card's sign-in step. A refusal because the
+/// address already has an account shows there in the same form as the sign-in's
+/// other refusals, with the ways to try instead and never a second account.
+pub fn deletion_sign_in_steps(
+    joining: &Joining,
+    refusal: Option<&str>,
+    has_page: bool,
+    copied: bool,
+) -> Vec<Part> {
+    match joining {
+        Joining::HasAccount { ways, .. } => has_account_parts(ways, false),
+        other => steps(other, OwnStanding::Absent, false, refusal, has_page, copied).1,
+    }
 }
 
 /// Account steps in reading order. A browser control only appears when the
@@ -1000,6 +1173,7 @@ pub fn steps(
                 ]),
             ],
         ),
+        Joining::HasAccount { ways, .. } => (JOIN, has_account_parts(ways, true)),
         // This computer's approval was taken, and the account library learns
         // of it at its next status read: the card says what it will say then.
         Joining::Approving { .. } if own == OwnStanding::Approved => installing(),
@@ -1018,17 +1192,18 @@ pub fn steps(
                     Soft,
                 )
             }))
-            .chain([Buttons(vec![button(
-                "desktop-approval-cancel",
-                if busy {
-                    "Cancelling…"
-                } else {
-                    "Cancel the request"
-                },
-                Plain,
-                Action::CancelJoin,
-            )])])
+            .chain([Buttons(vec![cancel_request(busy)])])
             .collect(),
+        ),
+        Joining::Unproven(words) => (
+            JOIN,
+            vec![
+                line(words, Danger),
+                Buttons(vec![
+                    button("desktop-collect", "Try again", Primary, Action::Collect),
+                    cancel_request(busy),
+                ]),
+            ],
         ),
         Joining::Installing => installing(),
         Joining::Joined { computers } => (
@@ -1050,8 +1225,12 @@ pub fn steps(
                 leave("Hold to leave again"),
             ],
         ),
+        Joining::NotOpened(why) => (
+            UNREADABLE,
+            vec![line(why.words(), Soft), Buttons(vec![REOPEN])],
+        ),
         Joining::Unavailable { asking } => (
-            "Account details can’t be read",
+            UNREADABLE,
             [
                 line(
                     "Alfonso can't read its saved account details from the system's key store. \
@@ -1059,10 +1238,7 @@ pub fn steps(
                      details, and then this app can join again.",
                     Soft,
                 ),
-                Buttons(vec![
-                    button("desktop-reopen", "Try again", Primary, Action::Reopen),
-                    LEAVE,
-                ]),
+                Buttons(vec![REOPEN, LEAVE]),
             ]
             .into_iter()
             // Below the buttons, so that none of them moves.
@@ -1083,8 +1259,22 @@ mod sign_in_tests;
 mod tests {
     use super::*;
 
+    /// The account's list with exactly these computers.
+    fn listing(computers: &[&Candidate]) -> Computers {
+        let mut held = Computers::default();
+        held.read = Some(Ok(crate::wire::computers::Candidates {
+            registry: "synced".into(),
+            devices: computers.iter().copied().cloned().collect(),
+            automatic_shares: None,
+        }));
+        held
+    }
+
     fn label(action: GainAction<'_>) -> String {
-        action.label(&Computers::default())
+        action.label(&match &action {
+            GainAction::Pair(one) | GainAction::PairComputers(one) => listing(&[one]),
+            GainAction::SignIn | GainAction::Join => Computers::default(),
+        })
     }
 
     fn gain<'a>(
@@ -1102,7 +1292,7 @@ mod tests {
             other_names,
             pairable,
             unpaired,
-            &Computers::default(),
+            &listing(&pairable.iter().chain(unpaired).copied().collect::<Vec<_>>()),
         )
     }
 
@@ -1154,10 +1344,51 @@ mod tests {
     }
 
     #[test]
+    fn a_computers_row_says_why_an_app_outside_the_account_shows_nothing_of_it() {
+        let says = |state: &Joining| outside_account(state, "Willow", "Birch");
+        for ended in [None, Some("The app was removed from your account.")] {
+            assert_eq!(
+                says(&Joining::NotJoined { ended }).as_deref(),
+                Some(
+                    "Alfonso on Willow isn't in your account yet, so it can't show Birch's \
+                     chats and approvals."
+                )
+            );
+        }
+        // The account card shows a joining under way, and what went wrong.
+        for state in [
+            Joining::AskingKeyStore,
+            Joining::Choosing,
+            Joining::EmailAddress,
+            Joining::Sending,
+            Joining::Failed("No answer came.".into()),
+            Joining::Approving {
+                code: None,
+                own: None,
+            },
+            Joining::Unproven("Nothing was saved.".into()),
+            Joining::Installing,
+            Joining::Joined { computers: None },
+            Joining::NotOpened(NotOpened::Newer),
+            Joining::Unavailable { asking: false },
+        ] {
+            assert_eq!(says(&state), None, "{state:?}");
+        }
+        assert_eq!(
+            not_paired("Birch", true),
+            "This app isn't paired with Birch, so it can't show its chats and approvals."
+        );
+        assert_eq!(
+            not_paired("Birch", false),
+            "This app isn't paired with Birch, so its Fonsos don't show here."
+        );
+    }
+
+    #[test]
     fn computers_account_gain_and_membership_after_joining() {
         let candidate = |name: &str| Candidate {
             name: name.into(),
-            fingerprint: name.into(),
+            fingerprint: format!("key of {name}"),
             platform: "macos".into(),
             state: "paired".into(),
             online: None,

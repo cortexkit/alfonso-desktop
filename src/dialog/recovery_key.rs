@@ -36,6 +36,10 @@ pub(crate) const NOTICE: &str = "recovery-notice";
 pub struct Opened {
     pub(crate) step: Step,
     check_line: Option<String>,
+    /// When "I've written them down" last went, by this computer's clock:
+    /// should its answer be lost, only a vault opened after this can say
+    /// whether it kept the words.
+    written_at_ms: i64,
 }
 
 /// Opens the dialog over the window `which` on `step`.
@@ -56,6 +60,7 @@ pub(crate) fn open(s: &mut App, which: impl Which, step: Step) {
         Dialog::RecoveryKey(Box::new(Opened {
             step,
             check_line: None,
+            written_at_ms: 0,
         })),
     );
 }
@@ -73,6 +78,12 @@ fn opened_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
         Dialog::RecoveryKey(opened) => Some(opened),
         _ => None,
     }
+}
+
+/// The connection that the calls of the dialog in `window` went over is gone.
+/// Returns whether the dialog waited for one of them, and so changed.
+pub(crate) fn link_lost(s: &mut App, window: WindowId) -> bool {
+    opened_mut(s, window).is_some_and(|opened| opened.step.link_lost(opened.written_at_ms))
 }
 
 pub(crate) fn check_line(s: &mut App, window: WindowId, line: String) {
@@ -417,11 +428,13 @@ fn written_pressed(s: &mut App, tx: &mut Tx) {
     if !allowed(s, WRITTEN, operation, tx) {
         return;
     }
-    let Some(ids) = step_mut(s, window).and_then(Step::confirm_pressed) else {
+    let Some(opened) = opened_mut(s, window) else {
         return;
     };
-    // When it went, by this computer's clock: should its answer be lost,
-    // only a vault opened after this can say whether it kept the words.
+    let Some(ids) = opened.step.confirm_pressed() else {
+        return;
+    };
+    opened.written_at_ms = sent_at_ms;
     let request = wire::confirm_request(&ids.request_id, &ids.recovery_key_id);
     page::send(
         s,

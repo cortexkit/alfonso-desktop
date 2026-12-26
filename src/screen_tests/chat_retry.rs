@@ -42,7 +42,7 @@ fn chat(shown: bool, elapsed: i64) -> (Runtime<App>, Rc<Cell<i64>>, i64, String)
 
 #[test]
 fn chat_spinner_ticks_without_rebuilding_the_chat_or_hiding_the_retry_deadline() {
-    let (mut rt, _clock, _, _) = chat(true, 0);
+    let (mut rt, _clock, _, agent) = chat(true, 0);
     assert!(
         rt.elements().iter().any(|e| {
             e.role == "progressbar" && e.path.contains("chat-2/") && e.visible[3] > 0.
@@ -52,10 +52,19 @@ fn chat_spinner_ticks_without_rebuilding_the_chat_or_hiding_the_retry_deadline()
     for _ in 0..4 {
         let tick = rt.next_wake().expect("visible spinner").as_secs_f64();
         assert!((tick - 1. / 30.).abs() < 0.000_001, "spinner tick: {tick}");
-        rt.frame(1. / 30.);
+        // A hair more than the tick, whose length isn't a whole number.
+        rt.frame(1. / 30. + 1e-7);
         assert_eq!(rt.stats.commits, before, "spinner tick rebuilt the view");
     }
     super::quiet_motion(&mut rt);
+    // A spinner that turns already goes on until its pane is drawn anew.
+    for shown in [Component::Board, Component::Chat] {
+        rt.update(|s, _| s.show_pane_alone(agent.clone(), shown));
+        settle(&mut rt, 4);
+        // The scrollbar of the pane that came has to rest, too.
+        rt.frame(2.);
+        settle(&mut rt, 4);
+    }
     let retry = rt.next_wake().expect("the countdown is still running");
     assert!(retry.as_secs_f64() > 0.5 && retry.as_secs_f64() <= 1.);
 }
@@ -144,26 +153,18 @@ fn an_unshown_chat_retry_does_not_schedule_a_frame() {
 
 #[test]
 fn a_reasoning_deadline_leaves_the_partial_reply_above_the_stop_line() {
-    use alfonso_core::wire::transcript::{self, Update};
-
     let mut rt = window_of((1100., 900.));
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     rt.update(|s, _| {
         s.show_alone(agent.clone());
         let key = crate::chat::scenes::running_session(s, &agent);
         let mut page = super::recorded_page("error", "idle");
-        page.last_run = Some(
-            serde_json::from_value(serde_json::json!({
-                "runId": "r1", "state": "error", "reason": "error",
-                "awaits": {"party": "nobody", "sinceMs": 710},
-                "error": {"class": "permanent", "providerCode": "reasoning_deadline"}
-            }))
-            .unwrap(),
-        );
-        s.data.transcripts.apply_test(&key, Update::Page(page));
-        s.data
-            .transcripts
-            .apply_test(&key, Update::Readable(transcript::Readable::Ready));
+        page["lastRun"] = serde_json::json!({
+            "runId": "r1", "state": "error", "reason": "error",
+            "awaits": {"party": "nobody", "sinceMs": 710},
+            "error": {"class": "permanent", "providerCode": "reasoning_deadline"}
+        });
+        s.data.hold_chat_page(&key, &page);
         s.project_recorded_chat();
     });
     settle(&mut rt, 4);
@@ -177,8 +178,6 @@ fn a_reasoning_deadline_leaves_the_partial_reply_above_the_stop_line() {
 
 #[test]
 fn chat_account_limit_ending_ticks_at_the_minute_boundary_and_reset() {
-    use alfonso_core::wire::transcript;
-
     const NOW: i64 = 1_799_999_970_000;
     const RESET: i64 = 1_800_000_840_000;
     const INITIAL: &str =
@@ -194,25 +193,20 @@ fn chat_account_limit_ending_ticks_at_the_minute_boundary_and_reset() {
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     rt.update(|s, _| {
         s.show_alone(agent.clone());
-        let key = crate::chat::scenes::running_session(s, &agent);
-        let mut sample: serde_json::Value = serde_json::from_slice(include_bytes!(
+        let key = ("opencode2".to_owned(), "ses_limit".to_owned());
+        crate::chat::served::lives_in(s, &agent, &key);
+        let sample = crate::chat::scenes::reply(include_bytes!(
             "../../fixtures/phone-reader-limit-window-v1/01-last-run-five-hour.json"
-        ))
-        .unwrap();
-        let mut page = transcript::page(include_bytes!(
+        ));
+        let mut page = crate::chat::scenes::reply(include_bytes!(
             "../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-        ))
-        .unwrap();
-        page.last_run = Some(serde_json::from_value(sample["lastRun"].take()).unwrap());
-        page.activity = Some(alfonso_core::wire::residence::Activity::Idle);
-        s.data
-            .transcripts
-            .apply_update(&key, 0, transcript::Update::Page(page));
-        s.data.transcripts.apply_update(
-            &key,
-            0,
-            transcript::Update::Readable(transcript::Readable::Ready),
-        );
+        ));
+        page["lastRun"] = sample["lastRun"].clone();
+        page["activity"] = "idle".into();
+        // A run that is over has no call that still runs.
+        let rows = page["messages"].as_array_mut().unwrap();
+        rows.retain(|row| row["messageId"] != "m7");
+        crate::chat::scenes::hold_page(s, &key, &page);
         s.project_recorded_chat();
     });
     settle(&mut rt, 4);
@@ -222,8 +216,7 @@ fn chat_account_limit_ending_ticks_at_the_minute_boundary_and_reset() {
     let clock = Rc::new(Cell::new(NOW));
     rt.update(|s, _| s.test_clock = Some(clock.clone()));
     rt.frame(0.);
-    let chat = rt.state.held_chat(&agent).expect("the chat is held");
-    assert_eq!(chat.countdown_words.as_str(), INITIAL);
+    assert_eq!(rt.state.chat_countdown(&agent), INITIAL);
     assert!(top_of(&rt, INITIAL).is_some(), "the ending is drawn");
     assert!(rt.wake_deadline().is_some());
 
@@ -245,7 +238,7 @@ fn chat_account_limit_ending_ticks_at_the_minute_boundary_and_reset() {
 
 #[test]
 fn chat_retry_clears_on_the_first_notice_of_a_reopened_watch() {
-    const METHOD: &str = "session.transcript_watch";
+    const METHOD: &str = "session.chat_watch";
     const RETRYING: &str = "Retrying now…";
     let mut w = paired_reads::window();
     let agent = w.agent.clone();
@@ -268,9 +261,9 @@ fn chat_retry_clears_on_the_first_notice_of_a_reopened_watch() {
     page["version"] = opening_claim["answers"]["heldVersion"].clone();
     page["lastRun"] = retry["result"]["lastRun"].clone();
     let page = serde_json::to_vec(&serde_json::json!({"result": page})).unwrap();
-    workshop.replace_reply_when("session.transcript_page", serde_json::json!({}), &page);
-    let first = workshop.live_events(METHOD);
-
+    let session = super::paired_reads::remote_home(&agent).1;
+    let of_chat = serde_json::json!({"session": session});
+    workshop.replace_reply_when("session.transcript_page", of_chat, &page);
     w.rt.update(|s, _| s.show_alone(agent.clone()));
     w.hold_elsewhere(
         &agent,
@@ -284,24 +277,19 @@ fn chat_retry_clears_on_the_first_notice_of_a_reopened_watch() {
     w.until("the retry line and its open watch", |rt| {
         top_of(rt, RETRYING).is_some() && workshop.watching_method(METHOD)
     });
-    workshop.events(METHOD, vec![cleared.to_vec()]);
-    drop(first);
-
-    w.until("the message from the reopened watch", |rt| {
-        rt.state.data.transcripts.of(&home).is_some_and(|chat| {
-            chat.messages
-                .last()
-                .is_some_and(|message| message.message_id == "m22")
-        })
+    // While the watch is gone the Fonso gets through. The next one opens with that.
+    let opens = |workshop: &crate::source::reach::fake::Recorder| {
+        let asked = workshop.asked();
+        let watches = asked.iter().filter(|it| it.watch && it.method == METHOD);
+        watches.count()
+    };
+    let before = opens(&workshop);
+    workshop.chat_watch_drops(&home.1, |chat| {
+        chat.stands(serde_json::json!({"lastRun": opening_claim["lastRun"]}))
     });
-    let asked = workshop.asked();
-    let claims: Vec<_> = asked
-        .iter()
-        .filter(|asked| asked.watch && asked.method == METHOD)
-        .map(|asked| &asked.params["claim"])
-        .collect();
-    assert_eq!(claims, vec![&opening_claim["answers"]; 2]);
-    assert!(w.rt.state.data.transcripts.of(&home).unwrap().in_turn());
+    w.until("the watch open again", |_| opens(&workshop) > before);
+    w.until("the line gone", |rt| top_of(rt, RETRYING).is_none());
+    assert!(w.rt.state.data.chat_now(&home).unwrap().in_turn());
     assert!(
         top_of(&w.rt, RETRYING).is_none(),
         "the reopened watch's active run without a wait must clear ‘Retrying now…’"

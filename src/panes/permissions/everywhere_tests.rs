@@ -105,7 +105,10 @@ fn a_waiting_row_a_no_and_a_stopped_row_say_so_and_offer_their_own_buttons() {
     let fold = element(&rt, &shared::disclosure_key(PANE, &waiting));
     assert_eq!(
         fold.label.as_deref(),
-        Some("Needs your confirmation on this computer, 1 of 2 confirmed, collapsed")
+        Some(
+            "Needs your confirmation on this computer, 1 of 2 confirmed, \
+             Notion for Cedar, collapsed"
+        )
     );
     let line = top_of(&rt, "Needs your confirmation on this computer").unwrap();
     assert!(fold.rect[1] <= line && line < fold.rect[1] + fold.rect[3]);
@@ -125,7 +128,7 @@ fn a_waiting_row_a_no_and_a_stopped_row_say_so_and_offer_their_own_buttons() {
     assert_eq!(ink("Notion"), palette.ink_3, "it doesn't read as in force");
     assert_eq!(
         ink("Needs your confirmation on this computer"),
-        palette.warn
+        palette.page_warning
     );
     // A "no" offers no Revoke…; a permission that waits still does.
     let revoke = |id: &str| {
@@ -210,7 +213,7 @@ fn confirm_opens_by_return_says_every_sentence_and_sends_nothing() {
 }
 
 #[test]
-fn confirm_all_takes_every_waiting_row_and_changed_ones_leave() {
+fn confirm_all_takes_every_waiting_row() {
     let mut rt = page("permission-everywhere-waiting");
     let button = element(&rt, &shared::ask_all_key(PANE)).rect;
     click(&mut rt, button);
@@ -225,31 +228,7 @@ fn confirm_all_takes_every_waiting_row_and_changed_ones_leave() {
             "They then count on all of these computers.",
         ],
     );
-    let rows = waiting_rows();
-    let changed = rows[1..3].to_vec();
-    rt.update(move |s, _| {
-        let window = s.windows.first_id();
-        permission_confirm::leave_out(s, window, &changed);
-    });
-    settle(&mut rt, 2);
-    assert_eq!(title(&rt).as_deref(), Some("Confirm 2 permissions?"));
-    says(
-        &rt,
-        &["2 of them changed meanwhile and aren\u{2019}t in here any more."],
-    );
-    assert!(top_of(&rt, "Cedar may send email with Gmail to zoe@example.org").is_none());
-    rt.update(move |s, _| {
-        let window = s.windows.first_id();
-        permission_confirm::leave_out(s, window, &rows);
-    });
-    settle(&mut rt, 2);
-    says(&rt, &["All of them changed meanwhile. Nothing was signed."]);
-    assert!(
-        !live(&rt)
-            .iter()
-            .any(|e| e.key.as_deref() == Some(permission_confirm::CONFIRM))
-    );
-    let close = element(&rt, permission_confirm::CLOSE).rect;
+    let close = element(&rt, permission_confirm::CANCEL).rect;
     click(&mut rt, close);
     settle(&mut rt, 2);
     assert_eq!(title(&rt), None);
@@ -257,13 +236,29 @@ fn confirm_all_takes_every_waiting_row_and_changed_ones_leave() {
 }
 
 #[test]
+fn the_dialog_says_what_left_it_and_why_a_press_came_to_nothing() {
+    let rt = page("permission-everywhere-confirm-changed");
+    assert_eq!(title(&rt).as_deref(), Some("Confirm 2 permissions?"));
+    says(
+        &rt,
+        &["2 of them changed meanwhile and aren\u{2019}t in here any more."],
+    );
+    let rt = page("permission-everywhere-confirm-declined");
+    says(&rt, &[alfonso_core::panes::approval_key::DECLINED_APPROVAL]);
+    sent_nothing(&rt);
+}
+
+#[test]
 fn a_stopped_row_leads_to_its_no_where_x_does_nothing() {
     let mut rt = page("permission-everywhere-page");
-    let line = shared::stopped_key(PANE, &identity(&rt, "cedar-mail-press"));
+    let line = shared::stopped_key(PANE, &RowId::of(&identity(&rt, "cedar-mail-press")));
     let line = element(&rt, &line);
     assert_eq!(
         line.label.as_deref(),
-        Some(format!("Stopped by \u{201c}{NO_LINE}\u{201d}").as_str())
+        Some(
+            format!("Stopped by \u{201c}{NO_LINE}\u{201d}: Send email with Gmail for Cedar")
+                .as_str()
+        )
     );
     click(&mut rt, line.rect);
     settle(&mut rt, 3);

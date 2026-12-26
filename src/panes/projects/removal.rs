@@ -540,7 +540,7 @@ fn review(s: &App, plan: &Plan) -> El {
         body = body.child(group);
     }
     body.child(
-        text("This computer will ask you to confirm.")
+        text("This computer asks you to verify it\u{2019}s you.")
             .font(TEXT)
             .color(p.ink_2)
             .min_w(0.)
@@ -576,7 +576,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             el.focusable(true)
                 .tab_index(BODY_TAB)
                 .press_on_return()
-                .on_press(dialog::close)
+                .on_press(dialog::close_pressed)
         }),
     );
     let line = |words: &str| {
@@ -602,7 +602,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             );
             review(s, plan)
         }
-        Stage::Sending => line("Waiting for confirmation…"),
+        Stage::Sending => line("Waiting for you to verify it\u{2019}s you…"),
         Stage::Stopped(words) => line(words),
         Stage::ReviewStopped(stop) => line(&stop.text()),
         Stage::Finished => line(if project {

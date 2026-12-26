@@ -200,6 +200,7 @@ fn open_menu(s: &mut App, which: impl Which, anchor: String) {
             let action = action.on_page(page.locked);
             rows.push(crate::menu::Item {
                 label: action.menu_title(page.title(), page.template_name()),
+                whole: None,
                 destructive: false,
                 disabled: false,
                 pick: Box::new({

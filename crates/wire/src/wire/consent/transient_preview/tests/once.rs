@@ -816,19 +816,19 @@ fn malformed_preview_on_a_special_card_leaves_only_the_decline_builder() {
         "desktop-vault-cards-v1/desktop-list-pending-reply.json"
     ))
     .unwrap();
-    let mut raw = list["result"]["records"][1].clone();
+    let mut raw = list["result"]["records"][0].clone();
     let grant = |card: &Card| {
         VaultAnswer::new(
             card,
             "allow",
-            &[],
-            None,
+            &["01HF7YAT000000000000000001".to_owned()],
+            Some(crate::wire::vault_approval::Duration::Once),
             card.created_at,
             &Authority::Confirm("00000000000000000000000000000011".into()),
         )
     };
     let good = card(&raw).unwrap();
-    assert_eq!(good.kind, "manifest_binding");
+    assert_eq!(good.kind, "secret_use");
     assert!(grant(&good).is_ok());
     let once = raw["options"]
         .as_array_mut()
@@ -900,7 +900,7 @@ fn complete_preview_secrets_stay_out_of_debug_and_diagnostics() {
 /// such an answer. A reader that doesn't is never offered it.
 #[test]
 fn a_choice_with_its_own_check_runs_it_and_declares_it() {
-    let folder = pinned_folder().with_file_name("option-presence-v1-pretag");
+    let folder = pinned_folder().with_file_name("option-presence-v1");
     for name in ["local-desktop.json", "paired-desktop.json"] {
         let bytes = std::fs::read(folder.join(name)).unwrap();
         let file: Value = serde_json::from_slice(&bytes).unwrap();

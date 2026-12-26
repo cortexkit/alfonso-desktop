@@ -164,6 +164,107 @@ fn edits_with_anything_more_end_the_answer_before_a_plan() {
     assert_eq!(rig.poll(), []);
 }
 
+/// The plan Subconscious makes for a yes on a computer whose settings say
+/// nothing of any plan yet, as on every new one: the defaults of the entry
+/// that is made, and the list of plans, which was empty.
+fn first_entry() -> PlanView {
+    let set = plan("after-yes");
+    let entry = format!("/providers/{PLAN}");
+    let default = |name: &str, value: Value| {
+        row(
+            "striatum",
+            None,
+            &format!("{entry}/{name}"),
+            (None, "default"),
+            (Some(value), "default"),
+        )
+    };
+    let rows = [
+        row(
+            "striatum",
+            None,
+            "/providers",
+            (Some(json!({})), "default"),
+            (
+                Some(json!({PLAN: {
+                    "accounts": {"metered_fallback": false},
+                    "banked_resets": "automatic",
+                    "keep_free_percent": 0.0,
+                    "pin_only": false,
+                    "prompt_cache": true
+                }})),
+                "default",
+            ),
+        ),
+        default("accounts/metered_fallback", json!(false)),
+        default("banked_resets", json!("automatic")),
+        default("keep_free_percent", json!(0.0)),
+        default("prompt_cache", json!(true)),
+    ];
+    let mut made = Synthetic::for_key(&DraftKey::new("striatum", Level::User))
+        .fields(json!(rows))
+        .plan(DIGEST);
+    made.fields.insert(3, set.fields[0].clone());
+    made
+}
+
+#[test]
+fn the_first_answer_on_a_computer_is_saved() {
+    let first = first_entry();
+    // Another plan's settings were there already.
+    let mut second = first_entry();
+    second.fields.remove(0);
+    // The entry was there, and empty.
+    let mut empty = first_entry();
+    empty.fields[0].path = format!("/providers/{PLAN}");
+    empty.fields[0].new = Some(empty.fields[0].new.as_ref().unwrap()[PLAN].clone());
+    for plan in [first, second, empty] {
+        let mut rig = Rig::on(page("open"));
+        let id = rig.worked_out("after-yes", true);
+        assert!(rig.plan(id, plan));
+        assert!(matches!(
+            rig.poll()[..],
+            [Request::Apply { ref digest, .. }] if digest == DIGEST
+        ));
+    }
+}
+
+/// Nothing hides behind the rows a first entry brings.
+#[test]
+fn a_first_entry_that_brings_anything_else_is_given_back() {
+    let changed = |change: fn(&mut PlanView)| {
+        let mut plan = first_entry();
+        change(&mut plan);
+        plan
+    };
+    let plans = [
+        // The list held something before.
+        changed(|plan| plan.fields[0].old = Some(json!({"other": {"pin_only": true}}))),
+        // It holds more than the other rows say, or something else.
+        changed(|plan| plan.fields[0].new.as_mut().unwrap()["other"] = json!({"pin_only": false})),
+        changed(|plan| {
+            plan.fields[0].new.as_mut().unwrap()[PLAN]["banked_resets"] = json!("never");
+        }),
+        // A setting that somebody wrote, or that had a value.
+        changed(|plan| plan.fields[2].new_source = Some("user".into())),
+        changed(|plan| plan.fields[2].old = Some(json!("never"))),
+        // A default of another plan, and of something else entirely.
+        changed(|plan| plan.fields[2].path = "/providers/other/banked_resets".into()),
+        changed(|plan| plan.fields[2].path = "/paid_keys".into()),
+        changed(|plan| plan.fields[0].path = "/models".into()),
+        // Everything but the answer.
+        changed(|plan| {
+            plan.fields.remove(3);
+        }),
+    ];
+    for (at, plan) in plans.into_iter().enumerate() {
+        let mut rig = Rig::on(page("open"));
+        let id = rig.worked_out("after-yes", true);
+        assert!(rig.plan(id, plan));
+        assert_eq!(rig.note(false), &Note::PlanDiffers, "plan {at}");
+    }
+}
+
 #[test]
 fn a_plan_that_does_anything_else_is_given_back() {
     let other_value = {
@@ -348,4 +449,31 @@ fn a_locked_plan_takes_no_answer() {
         note: None,
     };
     assert_eq!(rig.face(), off);
+}
+
+#[test]
+fn a_plan_that_says_nothing_to_approve_or_leaves_a_part_out_is_not_applied() {
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut plan = plan("after-yes");
+        if kind == "nothing_to_approve" {
+            plan.nothing_to_approve = true;
+        } else {
+            plan.waiting_modules = vec![crate::wire::settings::WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: "Chat Views is off, so its changed settings wait until it runs again."
+                    .into(),
+            }]
+            .into();
+        }
+        let mut rig = Rig::on(page("open"));
+        let id = rig.worked_out("after-yes", true);
+        assert!(rig.plan(id, plan));
+        assert_eq!(rig.note(false), &Note::PlanDiffers, "{kind}");
+        let requests = rig.poll();
+        assert!(
+            matches!(&requests[..], [Request::Discard { digest }, Request::Page { .. }] if digest == DIGEST),
+            "{kind}: only discarded, never applied: {requests:?}"
+        );
+    }
 }

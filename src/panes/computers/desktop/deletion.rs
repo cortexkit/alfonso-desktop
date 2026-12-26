@@ -220,10 +220,8 @@ fn sign_in_steps(s: &InWindow, pane: u64, sign_in: Option<&Joining>) -> El {
         }
         Some(joining) => {
             let account = &s.panes.computers.account;
-            let (_, parts) = desktop_rules::steps(
+            let parts = desktop_rules::deletion_sign_in_steps(
                 joining,
-                alfonso_core::panes::device_approvals::OwnStanding::Absent,
-                false,
                 account.refusal.as_deref(),
                 account.page.is_some() || (preview && matches!(joining, Joining::Browser { .. })),
                 s.panes.computers.desktop.copied_until.is_some(),

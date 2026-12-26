@@ -3,17 +3,20 @@
 //! the same address, with the sentence it signs and the computers under its
 //! label; the same with a computer that this one can't name and a very long
 //! address; one answer for three sites that a press alone gives; the first
-//! everyday permission, whose check also covers later ones; an answer that
-//! can't be signed yet; and an installation that asks which Fonsos may use
+//! everyday permission, whose check also covers later ones, the next one,
+//! which needs only the press, and one that needed the check after all; an
+//! answer that can't be signed yet; and an installation that asks which Fonsos may use
 //! it, with what the ticks sign under them, while that is being prepared
-//! and when it couldn't be.
+//! and when it couldn't be, with one tick that a press gives and with two
+//! that need the check.
 //!
 //! The cards are the samples other scenes draw. The sentences and the
 //! computers' names are made up, and nothing reads, signs or sends one.
 
 use alfonso_core::panes::lasting::{
-    Answer, Blocked, Computers, OnCard, Said, Sentence, Signs, Switched, Who,
+    Answer, Blocked, CHECK_NOW, Computers, OnCard, Said, Sentence, Signs, Switched, Who,
 };
+use alfonso_core::permission_words::UNTIL_REVOKED;
 use alfonso_core::wire::consent;
 use serde_json::{Value, json};
 
@@ -30,7 +33,11 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         email(s, LONG, computers(1), None)
     }),
     ("approval-lasting-sites", sites),
-    ("approval-lasting-first", first),
+    ("approval-lasting-first", |s| one_site(s, Site::First)),
+    ("approval-lasting-press", |s| one_site(s, Site::Press)),
+    ("approval-lasting-check-now", |s| {
+        one_site(s, Site::CheckNow)
+    }),
     ("approval-lasting-blocked", |s| {
         let blocked = Blocked::NotSetUp { once_sets_up: true };
         email(s, ZOE, computers(0), Some(blocked))
@@ -42,6 +49,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("approval-lasting-ticks-failed", |s| {
         install(s, Look::Failed)
     }),
+    ("approval-lasting-tick-press", |s| install(s, Look::One)),
+    ("approval-lasting-ticks-check", |s| install(s, Look::Two)),
 ];
 
 const ZOE: &str = "zoe@example.com";
@@ -83,6 +92,8 @@ pub(super) fn said(sentences: &[&str], who: &[String]) -> Said {
             })
             .collect(),
         computers: computers(0),
+        lasts: UNTIL_REVOKED.into(),
+        ..Said::default()
     }
 }
 
@@ -122,6 +133,8 @@ fn email_answer(to: &str, who: &str, computers: Computers, blocked: Option<Block
             said: Said {
                 sentences: vec![sentence],
                 computers,
+                lasts: UNTIL_REVOKED.into(),
+                ..Said::default()
             },
             checks: true,
             press_enough_after: false,
@@ -182,8 +195,19 @@ fn sites(s: &mut App) {
     );
 }
 
-/// The first everyday permission: the one that still asks for the check.
-fn first(s: &mut App) {
+/// Where the second key stands for the card about one site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    /// The first everyday permission: its check covers later ones, too.
+    First,
+    /// The next one, which the press alone gives.
+    Press,
+    /// The press wasn't enough after all, and the card says so.
+    CheckNow,
+}
+
+/// An everyday permission for one site.
+fn one_site(s: &mut App, site: Site) {
     if !s.sample() {
         return;
     }
@@ -202,12 +226,17 @@ fn first(s: &mut App) {
                     &["Cedar may open example.com and everything below it"],
                     &[cedar],
                 ),
-                checks: true,
-                press_enough_after: true,
+                checks: site != Site::Press,
+                press_enough_after: site == Site::First,
                 blocked: None,
             },
         ),
     );
+    if site == Site::CheckNow
+        && let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog
+    {
+        opened.exchange.failure = Some(CHECK_NOW.into());
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -216,6 +245,10 @@ enum Look {
     /// A tick changed, and what it signs is still being prepared.
     Reading,
     Failed,
+    /// One tick, which the press alone gives.
+    One,
+    /// Two, which a press never gives.
+    Two,
 }
 
 /// An installation's card that asks which Fonsos may use what it installs,
@@ -262,7 +295,7 @@ pub(super) fn prepared(s: &mut App, asked: Option<u64>, said: Option<Said>) {
         && let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog
         && let Some(held) = opened.lasting.get_mut()
     {
-        held.signs.answered(asked, said);
+        held.signs.answered(asked, said.map(|said| vec![said]));
     }
 }
 
@@ -283,9 +316,28 @@ fn install(s: &mut App, look: Look) {
             ..OnCard::default()
         },
     );
-    let asked = tick(s, &[cedar, marble]);
-    let both = (look != Look::Failed).then(|| said(&["Cedar and Marble may use Gmail"], &ids[..2]));
-    prepared(s, asked, both);
+    let alone = look == Look::One;
+    let both = [cedar, marble];
+    let asked = tick(s, if alone { &both[..1] } else { &both });
+    let words = if alone {
+        said(&["Cedar may use Gmail"], &ids[..1])
+    } else {
+        said(&["Cedar and Marble may use Gmail"], &ids[..2])
+    };
+    prepared(s, asked, (look != Look::Failed).then_some(words));
+    if matches!(look, Look::One | Look::Two)
+        && let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog
+        && let Some(allows) = opened.taken.options.iter().find(|option| option.grant)
+        && let (Some(id), Some(held)) = (allows.id.clone(), opened.lasting.get_mut())
+    {
+        let row = Answer {
+            said: Said::default(),
+            checks: look == Look::Two,
+            press_enough_after: false,
+            blocked: None,
+        };
+        held.answers.insert(id, row);
+    }
     if look == Look::Reading {
         tick(s, &[juniper]);
     }

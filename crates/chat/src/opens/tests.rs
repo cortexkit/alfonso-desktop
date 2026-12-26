@@ -177,12 +177,11 @@ fn an_unfamiliar_kind_opens_its_words() {
 
 #[test]
 fn an_ended_command_opens_the_record_for_its_task() {
-    let records = wake::decode_records(include_bytes!(
+    let bytes = include_bytes!(
         "../../../../fixtures/phone-reader-wake-notice-record-v2/02-wake-records.json"
-    ))
-    .unwrap();
-    let item = &records.messages["msg_2"].items[0];
-    let notices = records.notices.unwrap();
+    );
+    let item = &wake::decode(bytes).unwrap()["msg_2"].items[0];
+    let notices = wake::decode_notices(bytes).unwrap();
     assert_eq!(
         opens(item, Some(&notices["msg_2"])),
         Opens::Command {
@@ -212,13 +211,13 @@ fn a_running_command_opens_the_record_for_its_task() {
 
 #[test]
 fn a_watch_opens_the_record_for_the_task_it_watched() {
-    let records = wake::decode_records(include_bytes!(
+    let bytes = include_bytes!(
         "../../../../fixtures/phone-reader-wake-notice-record-v2/02-wake-records.json"
-    ))
-    .unwrap();
-    let notices = records.notices.unwrap();
+    );
+    let records = wake::decode(bytes).unwrap();
+    let notices = wake::decode_notices(bytes).unwrap();
     assert_eq!(
-        opens(&records.messages["msg_5"].items[0], Some(&notices["msg_5"])),
+        opens(&records["msg_5"].items[0], Some(&notices["msg_5"])),
         Opens::Command {
             task: "bash-4123456789abcdef".into()
         }

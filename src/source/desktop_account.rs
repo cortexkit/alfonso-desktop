@@ -13,12 +13,13 @@ use alfonso_core::panes::device_approvals::OwnRequest;
 use alfonso_fed::deletion::{DeletionSignIn, Deletions};
 use alfonso_fed::desktop as words;
 use alfonso_fed::login::{
-    DeviceProvider, EmailStatus, LoginClient, LoginError, LoginStatus, SignIn,
+    DeviceProvider, EmailStatus, LoginClient, LoginError, LoginMethod, LoginStatus, SecondAccount,
+    SignIn,
 };
 use alfonso_fed::{
-    FedRuntime, FedStore, JoinInput, LeaveEnd, NotGrantedReason, OlderSide, PairingFailure,
-    PairingOutcome, PairingPrompt, PairingState, PairingStatus, PairingTarget, RuntimeError,
-    RuntimeState, StoppedJoin,
+    AccountProxyFault, FedRuntime, JoinInput, LeaveEnd, NotGrantedReason, OlderSide,
+    PairingFailure, PairingOutcome, PairingPrompt, PairingState, PairingStatus, PairingTarget,
+    RuntimeError, RuntimeState, StoppedJoin,
 };
 use rune::{Tx, Waker};
 use tokio::runtime::Handle;
@@ -31,6 +32,8 @@ use crate::state::App;
 mod batch;
 pub(crate) mod deletion;
 mod key_store;
+mod opening;
+mod signing_keys;
 #[cfg(all(test, tests_in = "source"))]
 mod tests;
 mod wake;
@@ -158,6 +161,7 @@ pub(crate) struct Driver {
     /// Deleting the account, when the person has started to.
     pub(crate) deletion: deletion::Deletion,
     state: Option<RuntimeState>,
+    opening: opening::Opening,
     sign_in: Option<Joining>,
     pub page: Option<String>,
     handle: Option<String>,
@@ -183,6 +187,9 @@ pub(crate) struct Driver {
     /// The press that picked the way was for the computer this app runs on,
     /// too, and the finished sign-in that waits while that one is added.
     computer_too: bool,
+    /// This sign-in may open a second account for an address that already has
+    /// one. Set only by the press asking for one; gone with the sign-in.
+    second_account: SecondAccount,
     held: Option<Held>,
     paired: Vec<String>,
     pub pairing: Option<Pairing>,
@@ -193,6 +200,12 @@ pub(crate) struct Driver {
     listed_by_request: bool,
     /// Who has to be updated before the account can be reached again.
     too_old: Option<OlderSide>,
+    /// How the proxy set on this computer is blocking the account connection,
+    /// while `FedRuntime` reports it.
+    proxy_fault: Option<AccountProxyFault>,
+    /// An approved request waits because the answer to it couldn't be checked
+    /// to come from CortexKit.
+    key_unproven: bool,
     /// How many joins the person cancelled before the service's first answer
     /// and whose request isn't settled yet. The card already offers to join
     /// again, so what the account library reports meanwhile waits in `behind`.
@@ -280,6 +293,8 @@ impl Out {
 }
 
 enum Event {
+    /// The saved account couldn't be opened. It is tried again.
+    NotOpened(rules::NotOpened),
     Opened(Arc<FedRuntime>),
     State(
         RuntimeState,
@@ -295,6 +310,8 @@ enum Event {
     Targets(u64, Result<Vec<alfonso_fed::ListedComputer>, String>),
     Started(u64, Way, Result<Started, String>),
     SignedIn(u64, Result<SignIn, String>),
+    /// The finishing call answered 409 `address_has_account` for this attempt.
+    HasAccount(u64, Vec<Way>, Way),
     /// A deletion's (or its Apple step's) sign-in finished.
     DeletionSignedIn(u64, Result<DeletionSignIn, String>),
     /// The answer to the deletion call with this number.
@@ -331,6 +348,8 @@ enum Event {
     JoinStopped(StoppedJoin, RuntimeState),
     /// Who has to be updated before the account can be reached, if anybody.
     TooOld(Option<OlderSide>),
+    ProxyFault(Option<AccountProxyFault>),
+    KeyUnproven(bool),
     ChangedAccount(Option<String>),
     /// A leave ended: why it didn't finish, if it didn't, and whether the
     /// account still lists this app.
@@ -347,18 +366,15 @@ impl Driver {
             let runtime = live.runtime.handle().clone();
             let out = Out(send, live.poll_waker());
             let report = out.clone();
+            let opening = opening::Opening::default();
+            let now = opening.now.clone();
+            let key_list = signing_keys::call(live.consumer.clone());
             runtime.spawn(async move {
                 let Some(config) = alfonso_core::instance::desktop_config_dir() else {
                     return;
                 };
-                let store = match FedStore::open_desktop(&config) {
-                    Ok(store) => store,
-                    Err(error) => {
-                        alfonso_core::log_line!("account: can't open the account store: {error}");
-                        return;
-                    }
-                };
-                let account = words::runtime(store);
+                let store = opening::store(config, &now, report.clone()).await;
+                let account = words::runtime(store, key_list);
                 let mut watch = account.watch();
                 report.send(Event::Opened(account.clone()));
                 tokio::spawn(wake::watch(Arc::downgrade(&account)));
@@ -381,6 +397,28 @@ impl Driver {
                         let older = *too_old.borrow_and_update();
                         told.send(Event::TooOld(older));
                         if too_old.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut proxy_fault = account.proxy_fault();
+                let told = report.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let fault = *proxy_fault.borrow_and_update();
+                        told.send(Event::ProxyFault(fault));
+                        if proxy_fault.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut key_unproven = account.key_unproven();
+                let told = report.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let unproven = *key_unproven.borrow_and_update();
+                        told.send(Event::KeyUnproven(unproven));
+                        if key_unproven.changed().await.is_err() {
                             break;
                         }
                     }
@@ -413,6 +451,7 @@ impl Driver {
                 }
             });
             let mut driver = Self::default();
+            driver.opening = opening;
             driver.connection = Some(Connection {
                 runtime,
                 consumer: live.consumer.clone(),
@@ -435,6 +474,11 @@ impl Driver {
         }
     }
 
+    /// Whether this app is known to be in no account.
+    pub(crate) fn is_in_none(&self) -> bool {
+        matches!(self.state, Some(RuntimeState::NotJoined { .. }))
+    }
+
     /// Whether the account has said which other computers there are, if any:
     /// not while it is opening, and not when it can't be opened. A run with
     /// no account at all has none.
@@ -450,6 +494,9 @@ impl Driver {
     }
 
     pub(crate) fn joining(&self, here: Option<&str>) -> Option<Joining> {
+        if let Some(why) = self.opening.failed {
+            return Some(Joining::NotOpened(why));
+        }
         Some(match self.state.as_ref()? {
             RuntimeState::NotJoined { reason } => {
                 let listed = self.listed_by_request && self.says_listed();
@@ -465,6 +512,9 @@ impl Driver {
                 Joining::StillSending
             }
             RuntimeState::Starting => Joining::Sending,
+            RuntimeState::Pending(_) if self.key_unproven => {
+                Joining::Unproven(refusal_words(&RuntimeError::AccountKeyUnproven))
+            }
             RuntimeState::Pending(pending) => Joining::Approving {
                 code: pending.code.clone(),
                 own: self.own_request(),
@@ -472,6 +522,9 @@ impl Driver {
             RuntimeState::Installing => Joining::Installing,
             RuntimeState::Joined { .. } if let Some(older) = self.too_old => Joining::Joined {
                 computers: Some(Err(too_old_words(older).into())),
+            },
+            RuntimeState::Joined { .. } if let Some(fault) = self.proxy_fault => Joining::Joined {
+                computers: Some(Err(words::proxy_fault_words(fault).into())),
             },
             RuntimeState::Joined { .. } => Joining::Joined {
                 computers: self.targets.as_ref().map(|result| match result {
@@ -487,6 +540,19 @@ impl Driver {
             RuntimeState::Unavailable => Joining::Unavailable {
                 asking: self.reopen_asks(),
             },
+        })
+    }
+
+    /// What the refusal line on the account card says when `joining` doesn't
+    /// carry the reason itself: a refusal of the person's own action first,
+    /// else a proxy blocking a request that waits for approval.
+    pub(crate) fn card_refusal(&self) -> Option<&str> {
+        self.refusal.as_deref().or_else(|| {
+            if matches!(self.state, Some(RuntimeState::Pending(_))) {
+                self.proxy_fault.map(words::proxy_fault_words)
+            } else {
+                None
+            }
         })
     }
 
@@ -647,6 +713,7 @@ impl Driver {
         self.page = None;
         self.handle = None;
         self.refusal = None;
+        self.second_account = SecondAccount::No;
         self.attempt
     }
 
@@ -686,14 +753,33 @@ impl Driver {
     /// address comes after such a pick. A sign-in to delete the account keeps
     /// nothing.
     pub(crate) fn sign_in(&mut self, way: Way, address: Option<String>) {
-        if self.purpose == Purpose::Join && address.is_none() {
-            self.check_before_sign_in(way);
+        let second = if self.purpose == Purpose::Join && way == Way::Email && address.is_some() {
+            self.second_account
         } else {
-            self.start_sign_in(way, address);
+            SecondAccount::No
+        };
+        self.second_account = second;
+        if self.purpose == Purpose::Join && address.is_none() {
+            self.check_before_sign_in(way, second);
+        } else {
+            self.start_sign_in(way, address, second);
         }
     }
 
-    fn start_sign_in(&mut self, way: Way, address: Option<String>) {
+    /// "Open a second account anyway": start the way that was tried again for
+    /// a sign-in that may open a second account. Never for a deletion.
+    pub(crate) fn sign_in_second(&mut self) {
+        let Some(Joining::HasAccount { tried, .. }) = &self.sign_in else {
+            return;
+        };
+        let tried = *tried;
+        if self.purpose != Purpose::Join {
+            return;
+        }
+        self.check_before_sign_in(tried, SecondAccount::Yes);
+    }
+
+    fn start_sign_in(&mut self, way: Way, address: Option<String>, second: SecondAccount) {
         #[cfg(test)]
         self.requests.push(if address.is_some() {
             Action::Submit(Asks::Address)
@@ -702,16 +788,16 @@ impl Driver {
         });
         if way == Way::Email && address.is_none() {
             self.new_sign_in(Some(Joining::EmailAddress));
+            self.second_account = second;
             return;
         }
         let attempt = self.new_sign_in(Some(Joining::Asking));
+        self.second_account = second;
         if self.purpose == Purpose::Join {
             self.signed_in_by = Some(way);
         }
         #[cfg(test)]
-        if self.purpose != Purpose::Join
-            && let Some(event) = self.sign_in_answer(deletion::Call::Start(way, address.clone()))
-        {
+        if let Some(event) = self.sign_in_answer(deletion::Call::Start(way, address.clone()), way) {
             self.queued.get_mut().push_back(event);
             return;
         }
@@ -733,9 +819,14 @@ impl Driver {
             return;
         };
         let way = *way;
+        let second = if self.purpose == Purpose::Join {
+            self.second_account
+        } else {
+            SecondAccount::No
+        };
         #[cfg(test)]
-        if self.purpose != Purpose::Join
-            && let Some(event) = self.sign_in_answer(deletion::Call::Verify(code.trim().into()))
+        if let Some(event) =
+            self.sign_in_answer(deletion::Call::Verify(code.trim().into(), second), way)
         {
             self.sign_in = Some(Joining::Asking);
             self.queued.get_mut().push_back(event);
@@ -757,7 +848,7 @@ impl Driver {
                     .map(|outcome| outcome.map(Completed::Delete))
             } else {
                 login
-                    .verify(&handle, code.trim())
+                    .verify(&handle, code.trim(), second)
                     .await
                     .map(|outcome| outcome.map(Completed::Join))
             };
@@ -768,12 +859,22 @@ impl Driver {
                         out.send(Event::Invalid(attempt, way));
                         return;
                     }
-                    status => Err(words::status_words(&status)),
+                    status => Err(FinishError::Words(words::status_words(&status))),
                 },
-                Err(error) => Err(words::login_words(&error)),
+                Err(error) => Err(FinishError::of(error, way)),
             };
             out.send(signed_in(attempt, delete, result));
         }));
+    }
+
+    /// Tries now to finish the request that waits for a proven answer, as the
+    /// account library does by itself after a pause.
+    pub(crate) fn collect(&mut self) {
+        #[cfg(test)]
+        self.requests.push(Action::Collect);
+        if let Some(runtime) = &self.runtime {
+            runtime.collect();
+        }
     }
 
     pub(crate) fn change_account(&mut self, leave: bool) {
@@ -1119,6 +1220,8 @@ fn sync_links(s: &mut App) -> bool {
         driver.computers_taken = true;
         let joined = match (&driver.connection, &driver.state) {
             (None, _) => Joined::No,
+            // Unlike an account still opening, this one may never open.
+            (Some(_), None) if driver.opening.failed.is_some() => Joined::No,
             (Some(_), None) => Joined::NotYet,
             (Some(_), Some(state)) => Joined::of(state),
         };
@@ -1326,7 +1429,12 @@ impl Driver {
     fn apply(&mut self, event: Event, computer: Option<&str>) -> Option<String> {
         match event {
             Event::Account(id) => self.account_id = id,
+            Event::NotOpened(why) => {
+                self.opening.failed = Some(why);
+                self.computers_taken = false;
+            }
             Event::Opened(runtime) => {
+                self.opening.failed = None;
                 self.runtime = Some(runtime);
                 self.login = LoginClient::new().ok();
                 self.delete_login = LoginClient::for_account_deletion().ok();
@@ -1431,16 +1539,29 @@ impl Driver {
                     if let (Some(link), Some(login)) = (&self.connection, self.login_for()) {
                         let out = link.out.clone();
                         let delete = self.purpose != Purpose::Join;
+                        let second = if delete {
+                            SecondAccount::No
+                        } else {
+                            self.second_account
+                        };
                         self.sign_in_task = Some(link.runtime.spawn(async move {
-                            let result = poll_login(&login, &handle, interval, ends, delete).await;
+                            let result =
+                                poll_login(&login, &handle, interval, ends, delete, way, second)
+                                    .await;
                             out.send(signed_in(attempt, delete, result));
                         }));
                     }
                     #[cfg(test)]
-                    if self.purpose != Purpose::Join
-                        && let Some(event) = self.sign_in_answer(deletion::Call::Poll)
                     {
-                        self.queued.get_mut().push_back(event);
+                        let second = if self.purpose == Purpose::Join {
+                            self.second_account
+                        } else {
+                            SecondAccount::No
+                        };
+                        if let Some(event) = self.sign_in_answer(deletion::Call::Poll(second), way)
+                        {
+                            self.queued.get_mut().push_back(event);
+                        }
                     }
                 }
                 Err(error) => self.fail(error),
@@ -1449,6 +1570,9 @@ impl Driver {
                 Ok(sign_in) => self.check_before_join(sign_in, computer),
                 Err(error) => self.fail(error),
             },
+            Event::HasAccount(attempt, ways, tried) if self.attempt == attempt => {
+                self.has_account(ways, tried)
+            }
             Event::DeletionSignedIn(attempt, result) if self.attempt == attempt => {
                 self.deletion_signed_in(result)
             }
@@ -1483,6 +1607,8 @@ impl Driver {
                     self.refusal = Some(too_old_words(older).into());
                 }
             }
+            Event::ProxyFault(fault) => self.proxy_fault = fault,
+            Event::KeyUnproven(unproven) => self.key_unproven = unproven,
             Event::ChangedAccount(refusal) => {
                 self.refusal = refusal;
                 self.busy = false;
@@ -1603,7 +1729,14 @@ impl Driver {
     fn fail(&mut self, error: String) {
         self.handle = None;
         self.page = None;
+        self.second_account = SecondAccount::No;
         self.sign_in = Some(Joining::Failed(error));
+    }
+
+    /// The service won't open a second account for this address: end this
+    /// sign-in's polling and show the ways that already reach the account.
+    fn has_account(&mut self, ways: Vec<Way>, tried: Way) {
+        self.new_sign_in(Some(Joining::HasAccount { ways, tried }));
     }
 
     /// Notes for the press that now picks a way whether it is for this
@@ -1767,6 +1900,13 @@ impl Driver {
             ));
         }
     }
+
+    /// Delivers whether an approved request waits for a proven answer.
+    #[cfg(test)]
+    pub(crate) fn record_key_unproven(&mut self, unproven: bool) {
+        *self.recorded_reply.get_mut() = Some(Event::KeyUnproven(unproven));
+    }
+
     /// Queues a change of the account's paired inventory to `computers`,
     /// delivered through the same inbox handling as the account's own.
     #[cfg(test)]
@@ -1903,14 +2043,43 @@ enum Completed {
     Delete(DeletionSignIn),
 }
 
+/// A sign-in's finishing call did not finish it.
+enum FinishError {
+    Words(String),
+    HasAccount { ways: Vec<Way>, tried: Way },
+}
+
+impl FinishError {
+    fn of(error: LoginError, tried: Way) -> Self {
+        match error {
+            LoginError::AddressHasAccount { methods } => Self::HasAccount {
+                ways: methods.into_iter().map(way_of).collect(),
+                tried,
+            },
+            error => Self::Words(words::login_words(&error)),
+        }
+    }
+}
+
+fn way_of(method: LoginMethod) -> Way {
+    match method {
+        LoginMethod::GitHub => Way::GitHub,
+        LoginMethod::Google => Way::Google,
+        LoginMethod::Apple => Way::Apple,
+        LoginMethod::Passkey => Way::Passkey,
+        LoginMethod::Email => Way::Email,
+    }
+}
+
 /// The event a finished sign-in reports: a deletion's (`delete`) or
 /// joining's.
-fn signed_in(attempt: u64, delete: bool, result: Result<Completed, String>) -> Event {
-    match (result, delete) {
-        (Ok(Completed::Delete(sign_in)), _) => Event::DeletionSignedIn(attempt, Ok(sign_in)),
-        (Ok(Completed::Join(sign_in)), _) => Event::SignedIn(attempt, Ok(sign_in)),
-        (Err(error), true) => Event::DeletionSignedIn(attempt, Err(error)),
-        (Err(error), false) => Event::SignedIn(attempt, Err(error)),
+fn signed_in(attempt: u64, delete: bool, result: Result<Completed, FinishError>) -> Event {
+    match result {
+        Ok(Completed::Delete(sign_in)) => Event::DeletionSignedIn(attempt, Ok(sign_in)),
+        Ok(Completed::Join(sign_in)) => Event::SignedIn(attempt, Ok(sign_in)),
+        Err(FinishError::HasAccount { ways, tried }) => Event::HasAccount(attempt, ways, tried),
+        Err(FinishError::Words(error)) if delete => Event::DeletionSignedIn(attempt, Err(error)),
+        Err(FinishError::Words(error)) => Event::SignedIn(attempt, Err(error)),
     }
 }
 
@@ -1920,13 +2089,15 @@ async fn poll_login(
     interval: Duration,
     ends: Instant,
     delete: bool,
-) -> Result<Completed, String> {
+    way: Way,
+    second: SecondAccount,
+) -> Result<Completed, FinishError> {
     const SLOW_DOWN: Duration = Duration::from_secs(5);
     let mut wait = interval;
     loop {
         tokio::time::sleep(wait).await;
         if Instant::now() >= ends {
-            return Err(words::expired_words());
+            return Err(FinishError::Words(words::expired_words()));
         }
         let outcome = if delete {
             login
@@ -1935,7 +2106,7 @@ async fn poll_login(
                 .map(|outcome| outcome.map(Completed::Delete))
         } else {
             login
-                .poll(handle)
+                .poll(handle, second)
                 .await
                 .map(|outcome| outcome.map(Completed::Join))
         };
@@ -1946,14 +2117,21 @@ async fn poll_login(
                     LoginStatus::Pending => {}
                     LoginStatus::SlowDown => wait += SLOW_DOWN,
                     LoginStatus::Complete(completed) => return Ok(completed),
-                    status => return Err(words::status_words(&status)),
+                    status => return Err(FinishError::Words(words::status_words(&status))),
                 }
+            }
+            // The handle is used up by this answer: never poll again.
+            Err(LoginError::AddressHasAccount { methods }) => {
+                return Err(FinishError::HasAccount {
+                    ways: methods.into_iter().map(way_of).collect(),
+                    tried: way,
+                });
             }
             Err(LoginError::RateLimited { retry_after, .. }) => {
                 wait = retry_after.unwrap_or(wait + SLOW_DOWN)
             }
             Err(LoginError::Transport | LoginError::InvalidReply) => {}
-            Err(error) => return Err(words::login_words(&error)),
+            Err(error) => return Err(FinishError::Words(words::login_words(&error))),
         }
     }
 }

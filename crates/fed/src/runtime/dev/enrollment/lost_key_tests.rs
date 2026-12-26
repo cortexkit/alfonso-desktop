@@ -72,12 +72,16 @@ async fn a_join_whose_key_is_gone_is_given_up_and_says_so() {
         deleted: watch::Sender::new(false),
         deletion_notices: watch::Sender::new(0),
         too_old: watch::Sender::new(None),
+        proxy_fault: watch::Sender::new(None),
+        key_unproven: watch::Sender::new(false),
         admission: Default::default(),
         cancel_ready: Notify::new(),
+        collect_now: Notify::new(),
     };
     let runner = Runner {
         control_url: "https://service.invalid",
         client: &client,
+        checking: None,
         secrets: &secrets,
         shared: &shared,
     };

@@ -32,7 +32,7 @@ use super::{
 };
 use crate::dialog::Ground;
 use crate::icons;
-use crate::panes::ask_dialog::replaced;
+use crate::panes::ask_dialog::{replaced, sight};
 use crate::shown::Shown;
 use crate::source::approval_key::grant::{
     self, CheckAgain, Drawn, First, GrantPress, Setup, Status,
@@ -302,14 +302,19 @@ fn still(s: &InWindow, opened: &Opened, key: String, compact: bool, later: Optio
         .children(later.map(|later| note(s, LATER, "label", later, true)))
 }
 
-/// The line that says where answering stands.
-fn status_line(s: &App, status: &str) -> El {
-    words(s, status, SMALL, s.palette.ink_2)
-        .key(STATUS)
-        .w_full()
-        .px(S4)
-        .role("status")
-        .label(status.to_owned())
+/// The line that says where answering stands. A line quoting a shell command
+/// in backticks (a held vault's clear command) styles it as code and lets the
+/// person select and copy it, as the Computers row's refusal does.
+fn status_line(s: &InWindow, status: &str) -> El {
+    let selectable = !s.windows.get(s.id()).gate.looks_only();
+    crate::ui::refusal_text(status, selectable, |plain| {
+        words(s, plain, SMALL, s.palette.ink_2)
+            .key(STATUS)
+            .w_full()
+            .px(S4)
+            .role("status")
+            .label(plain.to_owned())
+    })
 }
 
 /// What the footer says of the card it answers.
@@ -379,8 +384,26 @@ impl Own<'_> {
             label: self.allow.label.clone(),
             check: self.allow.check,
             wait: None,
+            unread: false,
             lasting: None,
         };
+        super::sections::answer_look(s, opened, row, 0, false)
+    }
+
+    /// The Allow while the end of the card wasn't in sight yet.
+    fn unread(&self, s: &App, opened: &Opened) -> El {
+        let row = sheet::Choice {
+            index: self.allow.index,
+            option: self.allow.option,
+            effect: sheet::Effect::Grant,
+            state: sheet::ChoiceState::Quiet,
+            label: self.allow.label.clone(),
+            check: self.allow.check,
+            wait: None,
+            unread: true,
+            lasting: None,
+        };
+        opened.sight.waits_at(self.allow.index);
         super::sections::answer_look(s, opened, row, 0, false)
     }
 }
@@ -425,6 +448,7 @@ pub(super) fn record_foot(
             label: Cow::Borrowed(option.label.as_str()),
             check: None,
             wait: None,
+            unread: false,
             lasting: None,
         },
         decline: ordinary.into_iter().find(|row| !row.option.grant),
@@ -433,10 +457,13 @@ pub(super) fn record_foot(
             .as_deref()
             .map(|line| super::sections::silence_line(s, line)),
     };
-    let drawn = s
-        .data
-        .approval_keys
-        .grant_drawn(s.windows.number(s.id()), opened.serial());
+    let drawn = opened.picked_record(s).and_then(|record| {
+        s.data.approval_keys.grant_record_drawn(
+            s.windows.number(s.id()),
+            opened.serial(),
+            &record.grant_id,
+        )
+    });
     let expired = expired(card, opened.card_now(s));
     foot_with(
         s,
@@ -513,6 +540,10 @@ fn foot_with(
         let (durations, no_answer) = own.map_or((None, None), |own| (own.durations, own.no_answer));
         return running(s, opened, *step, asked, rows, compact, durations).children(no_answer);
     }
+    // An Allow stands quiet until the end of the card was in sight, and is
+    // kept out of the painted rows, so that no key and no earlier press
+    // finds it.
+    let unread = opened.sight.waits();
     let mut painted = opened.permission_rows.borrow_mut();
     let mut choices = Vec::new();
     let first = setup
@@ -526,17 +557,27 @@ fn foot_with(
                 marked: true,
             });
             painted.left_out_setup(SETUP_FIRST);
-            let row = painted.bind(0, binding);
-            let rect = row.rect.clone();
-            let look = match &own {
-                Some(own) => own.allow(s, opened, sheet::ChoiceState::Ready),
-                None => choice_look(s, 0, true, label, compact),
-            };
-            choices.push(bound(
-                binding,
-                look.on_press(move |s: &mut App, tx: &mut Tx| answer(s, tx, 0, window, row.action))
+            if unread {
+                painted.left_out(0);
+                choices.push(match &own {
+                    Some(own) => own.unread(s, opened),
+                    None => row_unread(s, opened, label, compact),
+                });
+            } else {
+                let row = painted.bind(0, binding);
+                let rect = row.rect.clone();
+                let look = match &own {
+                    Some(own) => own.allow(s, opened, sheet::ChoiceState::Ready),
+                    None => choice_look(s, 0, true, label, compact),
+                };
+                choices.push(bound(
+                    binding,
+                    look.on_press(move |s: &mut App, tx: &mut Tx| {
+                        answer(s, tx, 0, window, row.action)
+                    })
                     .drawn_rect_into(&rect),
-            ));
+                ));
+            }
         }
         (None, Some((first, action, binding))) => {
             let (_, label, marked) = first_look(first);
@@ -554,6 +595,14 @@ fn foot_with(
                 (footer::First::Progress { of }, _) => {
                     painted.left_out_setup(SETUP_FIRST);
                     choices.push(under_way(s, of, compact));
+                }
+                (_, Some(_)) if unread && matches!(first_allow, Some(First::Offered(_))) => {
+                    painted.left_out_setup(SETUP_FIRST);
+                    choices.extend(match (&own, asked) {
+                        (Some(own), _) => Some(own.unread(s, opened)),
+                        (None, Some(asked)) => Some(row_unread(s, opened, asked.allow, compact)),
+                        (None, None) => None,
+                    });
                 }
                 (first, Some(binding)) => {
                     // A press that also sets approvals up is this review's
@@ -599,13 +648,34 @@ fn foot_with(
         )),
         None => painted.left_out_setup(SETUP_CANCEL),
     }
-    // Its rows keep their places while the answer is on its way, as a secret
-    // card's do: Allow says so, or waits.
-    if let Some(own) = &own
-        && choices.is_empty()
-        && let Some(state) = own_allow_waits(drawn)
-    {
-        choices.push(own.allow(s, opened, state));
+    // A row that is still being prepared has the same place as its ready
+    // face, but no binding or press. A final refusal keeps today's footer.
+    let pending = !on_phone
+        && drawn.map_or_else(
+            || grant::can_prepare(s, s.id()),
+            |drawn| {
+                drawn.check_again.is_none()
+                    && matches!(
+                        drawn.status,
+                        None | Some(Status::DeclineOnly | Status::Proving)
+                    )
+                    && (drawn.preparing || matches!(drawn.setup, Some(Setup::Checking)))
+            },
+        );
+    let proving = drawn.is_some_and(|drawn| drawn.status == Some(Status::Proving));
+    if choices.is_empty() && !expired && !on_phone {
+        let waiting = if pending {
+            Some(sheet::ChoiceState::Quiet)
+        } else {
+            own_allow_waits(drawn)
+        };
+        if let (Some(own), Some(state)) = (&own, waiting) {
+            choices.push(own.allow(s, opened, state));
+        } else if let Some(asked) = asked
+            && (pending || proving)
+        {
+            choices.push(row_preparing(s, 0, asked.allow, compact));
+        }
     }
     if let Some(own) = &mut own {
         painted.left_out(1);
@@ -632,15 +702,27 @@ fn foot_with(
             .tab_index(if cancel.is_some() { 102 } else { 101 });
             choices.push(bound(binding, decline.drawn_rect_into(&rect)));
         }
-        None => painted.left_out(1),
+        None => {
+            painted.left_out(1);
+            if own.is_none() && !expired && pending {
+                choices.push(row_preparing(
+                    s,
+                    1,
+                    asked.map_or(review::DECLINE, |asked| asked.decline),
+                    compact,
+                ));
+            }
+        }
     }
     drop(painted);
     let setup = setup.map(|(words, ..)| words);
     // The answer's own status stands alone: while it is shown, the driver
     // offers no setup. That only Decline is offered goes without saying
     // while setup explains why.
+    let vault_hold = drawn.and_then(|drawn| drawn.vault_hold.as_deref());
     let status: Option<Cow<'_, str>> = match drawn.and_then(|drawn| drawn.status) {
         _ if on_phone && !expired => Some(ON_YOUR_PHONE.into()),
+        Some(Status::NotSent) if vault_hold.is_some() => vault_hold.map(Cow::Borrowed),
         Some(Status::DeclineOnly) if setup.is_some() => None,
         None | Some(Status::DeclineOnly)
             if !expired && !allows && asked.is_some_and(|asked| asked.notice.is_some()) =>
@@ -672,32 +754,24 @@ fn foot_with(
     }
     let line = status.map(|status| status_line(s, &status));
     let challenge = setup.as_ref().and_then(|setup| setup.challenge.as_deref());
-    // What a first Allow says stands above the answers, in place of the
-    // setup's own note.
+    // What a first Allow says takes the place of the setup's own note.
     // The vault makes its key without a question, so an Allow that has it made
     // asks once, as any other does, and needs no line of its own.
     let once = |words: &str| words == TWICE && s.data.approval_keys.here_view().vault;
-    let above = match first_allow {
+    let first_note = match first_allow {
         Some(First::Offered(words) | First::Over(words)) => {
             Some(words.as_str()).filter(|words| !once(words))
         }
         _ => None,
     };
-    // With no answer left to stand above, it stands first.
-    let (above_rows, alone) = if choices.is_empty() {
-        (None, above)
-    } else {
-        (above, None)
-    };
-    let notes = alone
-        .map(|words| note(s, FIRST_ALLOW, "status", words, false))
+    let notes = first_note
+        .map(|words| first_line(s, words, &rows))
         .into_iter()
         .chain(line)
         .chain(setup.as_ref().and_then(|setup| {
-            let line = setup
-                .note
-                .as_ref()
-                .filter(|_| above.is_none() && !matches!(first_allow, Some(First::Offered(_))))?;
+            let line = setup.note.as_ref().filter(|_| {
+                first_note.is_none() && !matches!(first_allow, Some(First::Offered(_)))
+            })?;
             Some(note(s, SETUP_NOTE, "status", &line.words, line.warning))
         }))
         .chain(
@@ -705,7 +779,6 @@ fn foot_with(
                 .and_then(|asked| asked.later)
                 .map(|later| note(s, LATER, "label", later, true)),
         );
-    let room = rows.clone();
     let (durations, no_answer) = own.map_or((None, None), |own| (own.durations, own.no_answer));
     let notes = no_answer.into_iter().chain(notes);
     match (choices.is_empty(), again) {
@@ -718,7 +791,6 @@ fn foot_with(
             challenge
                 .map(|words| note(s, CHALLENGE, "status", words, false))
                 .into_iter()
-                .chain(above_rows.map(|words| first_line(s, words, &room)))
                 .chain(choices)
                 .collect(),
             compact,
@@ -757,7 +829,7 @@ fn own_allow_waits(drawn: Option<&Drawn>) -> Option<sheet::ChoiceState> {
     }
 }
 
-/// The footer while a first Allow pressed here runs: its step above the
+/// The footer while a first Allow pressed here runs: its step below the
 /// review's own answers, which keep their places and take no press.
 fn running(
     s: &InWindow,
@@ -781,7 +853,6 @@ fn running(
         s,
         rows,
         vec![
-            line,
             row_off(
                 s,
                 0,
@@ -794,6 +865,7 @@ fn running(
         compact,
         durations,
     )
+    .child(line)
     .children(
         asked
             .later
@@ -801,7 +873,7 @@ fn running(
     )
 }
 
-/// The line of a first Allow, right above the answers.
+/// The line of a first Allow, right below the answers.
 pub(in crate::panes::ask_dialog) const FIRST_ALLOW: &str = "permission-first-allow";
 /// The note under the answers about setup on this review.
 pub(in crate::panes::ask_dialog) const SETUP_NOTE: &str = "permission-setup-note";
@@ -986,7 +1058,7 @@ fn note(s: &App, key: &'static str, role: &'static str, line: &str, warning: boo
         .child(words(s, line, SMALL, ink))
 }
 
-/// The line of a first Allow, right above the answers keyed `rows`. It is as
+/// The line of a first Allow, below the answers keyed `rows`. It is as
 /// tall as the one before the press, however short the step's own words are,
 /// so the answers below stay where they were pressed.
 fn first_line(s: &App, words: &str, rows: &str) -> El {
@@ -1282,6 +1354,22 @@ fn row_off(s: &App, index: usize, kind: (bool, bool), label: &str, compact: bool
         .disabled(true)
         .cursor(crate::ui::hand_if(false))
         .opacity(0.4)
+}
+
+/// The Allow of a review whose end wasn't in sight yet.
+fn row_unread(s: &App, opened: &Opened, label: &str, compact: bool) -> El {
+    opened.sight.waits_at(0);
+    sight::quiet(row_preparing(s, 0, label, compact), label)
+}
+
+/// Keep the width of the ready answer's number even when the key cannot act.
+fn row_preparing(s: &App, index: usize, label: &str, compact: bool) -> El {
+    let grant = index == 0;
+    row_off(s, index, (grant, grant), label, compact).child(
+        crate::ui::key_cap(rules::option_number(index), &s.palette)
+            .opacity(0.)
+            .a11y_hidden(),
+    )
 }
 
 fn answer_row(

@@ -237,9 +237,9 @@ pub(super) fn left_behind(affected: Option<u64>) -> String {
 /// Whose default a chosen pack is, after "the default for".
 fn chosen_for(selected_by: SelectedBy, domain: DomainWords<'_>) -> String {
     match (selected_by, domain) {
-        (SelectedBy::BundledDefault, _) => "projects with no domain".into(),
+        (SelectedBy::BundledDefault, _) => "projects with no kind".into(),
         (SelectedBy::DomainDefault, Some(Some(name))) => name.into(),
-        (SelectedBy::DomainDefault, _) => "its domain".into(),
+        (SelectedBy::DomainDefault, _) => "its kind".into(),
         (SelectedBy::Unknown, _) => unknown_for(domain),
     }
 }
@@ -249,22 +249,22 @@ fn chosen_for(selected_by: SelectedBy, domain: DomainWords<'_>) -> String {
 fn unknown_for(domain: DomainWords<'_>) -> String {
     match domain {
         Some(Some(name)) => name.into(),
-        Some(None) => "projects with no domain".into(),
-        None => "its domain".into(),
+        Some(None) => "projects with no kind".into(),
+        None => "its kind".into(),
     }
 }
 
 fn no_default(domain: DomainWords<'_>) -> String {
     match domain {
         Some(Some(name)) => format!("{name} has no default pack to use."),
-        _ => "This project’s domain has no default pack to use.".into(),
+        _ => "This project’s kind has no default pack to use.".into(),
     }
 }
 
 fn several_defaults(domain: DomainWords<'_>) -> String {
     match domain {
         Some(Some(name)) => format!("{name} has more than one default pack."),
-        _ => "This project’s domain has more than one default pack.".into(),
+        _ => "This project’s kind has more than one default pack.".into(),
     }
 }
 

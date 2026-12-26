@@ -109,8 +109,31 @@ fn rail_without_a_tab_group_has_new_window_but_no_group_row() {
         |_| true,
     );
     assert_eq!(group, None);
-    let rows = window_rail(&agent, group, false, 0, Zone::Utc, []);
+    let rows = window_rail(
+        &agent,
+        group.clone(),
+        false,
+        true,
+        0,
+        Zone::Utc,
+        ([], |_| String::new()),
+    );
     assert_eq!(rows[1], Row::Command(WindowRailAction::OpenInNewWindow));
+    // The same menu without that row where the app can't open a window.
+    let mut one_window = rows.clone();
+    one_window.remove(1);
+    assert_eq!(
+        window_rail(
+            &agent,
+            group,
+            false,
+            false,
+            0,
+            Zone::Utc,
+            ([], |_| String::new())
+        ),
+        one_window
+    );
     assert_eq!(
         WindowRailAction::OpenInNewWindow.label(&agent.name),
         "Open in a new window"

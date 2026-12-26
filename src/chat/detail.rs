@@ -558,7 +558,7 @@ fn kinds(s: &App, panel: &Panel) -> El {
                             if panel.values.kind(kind).show {
                                 p.ink
                             } else {
-                                p.ink_4
+                                p.ink_3
                             },
                         )
                         .grow(1.)

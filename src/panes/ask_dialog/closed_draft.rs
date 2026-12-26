@@ -106,7 +106,10 @@ impl After {
 fn ended(s: &App, opened: &Opened) -> bool {
     opened.closed.is_some()
         || opened.exchange.over.is_some()
-        || !s.model.asks.iter().any(|ask| ask.id == opened.id)
+        || (!s.data.question_move_pending(&opened.id)
+            && !opened.exchange.sending
+            && !opened.keep.sending
+            && !s.model.asks.iter().any(|ask| ask.id == opened.id))
 }
 
 /// Whether the dialog keeps `slot` on the screen now that its question

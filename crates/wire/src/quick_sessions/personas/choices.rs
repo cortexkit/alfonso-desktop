@@ -78,6 +78,7 @@ pub struct AppliedChoices {
     slots: [ChoiceSlot; 3],
     candidates: Vec<ChoiceCandidate>,
     without_project: bool,
+    set_model: bool,
 }
 
 impl AppliedChoices {
@@ -112,8 +113,15 @@ impl AppliedChoices {
         self.verified && self.without_project
     }
 
+    /// Whether the computer changes the model of a session that runs there,
+    /// as the latest applied read said, and under the same conditions as
+    /// [`Self::opens_without_project`].
+    pub fn changes_models(&self) -> bool {
+        self.verified && self.set_model
+    }
+
     pub(super) fn read(revision: Revision, read: PersonaChoices) -> Self {
-        let without_project = read.without_project;
+        let (without_project, set_model) = (read.without_project, read.set_model);
         let candidates = check_candidates(read.candidates);
         let slots = pair_slots(read.slots, &candidates);
         Self {
@@ -122,6 +130,7 @@ impl AppliedChoices {
             slots,
             candidates,
             without_project,
+            set_model,
         }
     }
 
@@ -134,6 +143,7 @@ impl AppliedChoices {
             slots: pair_slots(slots, &self.candidates),
             candidates: self.candidates.clone(),
             without_project: self.without_project,
+            set_model: self.set_model,
         }
     }
 

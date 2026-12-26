@@ -65,7 +65,12 @@ fn page(reply: &Value) -> Page {
 /// Sign-ins & keys in the active window over a connection where routing
 /// serves its page and has nothing to ask.
 fn window() -> Runtime<App> {
-    let mut rt = add_window();
+    over(add_window())
+}
+
+/// [`window`] for a window of another file, whose vault takes that file's
+/// writes.
+pub(super) fn over(mut rt: Runtime<App>) -> Runtime<App> {
     rt.update(|s, _| {
         wire::connect(s, 1);
         let vault = wire::module("claustrum", "running", &["token-key-local-create/v1"]);
@@ -91,7 +96,7 @@ fn window() -> Runtime<App> {
 }
 
 /// The calls the question made since the last look.
-fn calls(rt: &mut Runtime<App>) -> Vec<Request> {
+pub(super) fn calls(rt: &mut Runtime<App>) -> Vec<Request> {
     let inbox = Shown::quiet(&mut rt.state.data.routing_page);
     std::mem::take(inbox.paid.calls.as_mut().unwrap())
 }
@@ -111,7 +116,10 @@ fn reply(rt: &mut Runtime<App>, id: u64, reply: &Value) {
 }
 
 fn keys(rt: &mut Runtime<App>, id: u64, ids: &[&str]) {
-    let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+    let ids = ids
+        .iter()
+        .map(|id| ((*id).to_owned(), (*id).to_owned()))
+        .collect();
     take(rt, Answer::Keys(id, Some(ids)));
 }
 
@@ -197,7 +205,7 @@ fn asked(rt: &Runtime<App>) -> bool {
     )
 }
 
-fn asked_how(rt: &Runtime<App>) -> Option<&cost_edit::Opened> {
+pub(super) fn asked_how(rt: &Runtime<App>) -> Option<&cost_edit::Opened> {
     match rt.state.windows.first().dialog.as_ref()? {
         Dialog::KeyCost(opened) => Some(opened),
         _ => None,
@@ -503,7 +511,7 @@ fn a_lost_answer_is_looked_up_once() {
 #[test]
 fn a_notice_of_the_vault_without_a_new_entry_reads_no_page() {
     let mut rt = window();
-    for (ids, reads) in [(vec![], false), (vec!["one"], true), (vec!["one"], false)] {
+    for (ids, reads) in [(vec![], false), (vec![KEY], true), (vec![KEY], false)] {
         pass(&mut rt, 20.);
         rt.update(|s, _| paid::vault_changed(&mut s.data));
         settle(&mut rt, 3);
@@ -517,17 +525,17 @@ fn a_notice_of_the_vault_without_a_new_entry_reads_no_page() {
             [] => assert!(!reads, "{ids:?}"),
             [Request::Page { id, .. }] => {
                 assert!(reads, "{ids:?}");
-                take_failed(&mut rt, id);
+                take_page(&mut rt, id);
             }
             _ => panic!("{sent:?}"),
         }
     }
 }
 
-fn take_failed(rt: &mut Runtime<App>, id: u64) {
-    let mut nothing = asks_nothing(false);
-    nothing["plans"] = json!([]);
-    reply(rt, id, &nothing);
+/// Routing knows the key and has nothing to ask about it, so nothing about
+/// it is read again.
+fn take_page(rt: &mut Runtime<App>, id: u64) {
+    reply(rt, id, &asks_nothing(false));
     let at = now(rt);
     // A reply to a read that was answered already changes nothing.
     take(

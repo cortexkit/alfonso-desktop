@@ -350,6 +350,11 @@ pub(super) fn install(s: &mut App, fields: Value, files: Value) {
     wait(s, plan_of(fields, files));
 }
 
+/// A waiting change whose whole `plan` the caller read from a sample.
+pub(super) fn install_plan(s: &mut App, plan: PlanView) {
+    wait(s, plan);
+}
+
 fn wait(s: &mut App, plan: PlanView) {
     wait_told(s, plan, Origin::default());
 }

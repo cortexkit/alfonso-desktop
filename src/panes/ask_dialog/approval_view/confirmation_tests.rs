@@ -436,7 +436,7 @@ fn vault_confirmation_unavailable_and_not_home_never_finalize_the_card() {
     for (sample, line, allow) in [
         (
             &include_bytes!("../../../../fixtures/desktop-confirm-v1/allow.unavailable.json")[..],
-            "This computer couldn’t ask you to confirm. Try again in a moment.",
+            "This computer couldn’t ask you to verify it’s you. Try again in a moment.",
             true,
         ),
         (

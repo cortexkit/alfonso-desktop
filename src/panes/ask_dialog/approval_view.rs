@@ -27,6 +27,7 @@ use rune::{Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, co
 
 use alfonso_core::panes::computers::LOCAL_ROW;
 
+use super::sight::{self, Scrolled};
 use super::{Dialog, Opened, SERIF, SURFACE, replaced, selection_menu, send, settings_card, shown};
 use crate::dialog::{Chrome, Ground};
 use crate::icons;
@@ -34,7 +35,7 @@ use crate::palette::Palette;
 use crate::state::{App, InWindow};
 use crate::ui::scale::{RADIUS_CONTROL, S4, S6, S8, S10, S12};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, avatar, icon, label};
-use alfonso_core::wire::consent::{ACCESS_ADDED, Card};
+use alfonso_core::wire::consent::{ACCESS_ADDED, ALLOWED_HERE, Card};
 
 pub(super) const SECRET_FIELD: &str = "approval-secret";
 pub(super) const VAULT_RETRY: &str = "vault-retry";
@@ -53,7 +54,7 @@ pub(in crate::panes) const BODY: TextStyle = TextStyle::new(13., REGULAR).lh(BOD
 /// review's layout test measures to see that its cards' words line up.
 pub(in crate::panes) const CONTENT_TEST: &str = "review-content";
 pub(in crate::panes) const SMALL: TextStyle = TextStyle::new(12., REGULAR).lh(17.);
-const DETAILS_TAB: i32 = 1024;
+pub(super) const DETAILS_TAB: i32 = 1024;
 const SWITCH_TAB: i32 = 2048;
 
 /// The headline's type: the big line at the top of an approval.
@@ -383,6 +384,19 @@ impl Target {
     }
 }
 
+/// Whether the card keeps its dangerous answers under the others, in a part
+/// that folds. A grant, a media request, a request for the vault and one to
+/// leave the sandbox draw their own answers, in the order of their numbers.
+fn folds_choices(s: &App, opened: &Opened) -> bool {
+    approval::has_danger(&opened.taken)
+        && !send::grant_held(s, opened)
+        && opened.approval_card.borrow().as_ref().is_none_or(|card| {
+            card.kind != alfonso_core::vault_access_view::KIND
+                && card.sandbox_escape.is_none()
+                && media::terms(s, card).is_none()
+        })
+}
+
 pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::dialog::Surface {
     let which = s.id();
     let (q, _, note, gone) = shown(s, opened);
@@ -401,6 +415,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         }
     }
     let held = opened.approval_card.borrow();
+    sight::follow(s, opened, held.as_ref());
     if let Some(card) = held.as_ref().filter(|card| card.is_grant()) {
         return permission::draw(s, opened, window, card);
     }
@@ -453,8 +468,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             .or(note.as_deref())
             .or(exchange.failure.as_deref())
             .map(|words| {
-                // What the person's own sign-in brought about is no failure.
-                if elsewhere.as_deref() == Some(words) || words == ACCESS_ADDED {
+                // What the person's own sign-in or answer brought about is no
+                // failure.
+                if elsewhere.as_deref() == Some(words)
+                    || [ACCESS_ADDED, ALLOWED_HERE].contains(&words)
+                {
                     sheet::Notice::Guidance(words)
                 } else {
                     sheet::Notice::Other(words)
@@ -534,6 +552,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     rows::settle(s, which, opened, &q, can_act, &mut sheet.foot);
     rows::keep_fleet_drawn(s, which, opened, held.as_ref(), &sheet.foot);
     settings_card::keep_drawn(s, opened, &sheet.foot);
+    super::lasting::keep_drawn(s, opened, &sheet.foot);
     let target = opened.paired_target.borrow();
     let paired_face = target.as_ref().map(|there| &there.face);
     // A card only the person's phone or its computer can allow says where;
@@ -566,8 +585,19 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             }
         }
     }
+    // Without an Allow on the card, why it is missing says more than that the
+    // last press sent nothing.
+    let unsent = line.is_none() && {
+        use alfonso_core::panes::approval_key::{CANT_CONFIRM_NOW, DECLINED_APPROVAL, UNSENT};
+        exchange.over.is_none()
+            && note.is_none()
+            && exchange
+                .failure
+                .as_deref()
+                .is_some_and(|words| [CANT_CONFIRM_NOW, DECLINED_APPROVAL, UNSENT].contains(&words))
+    };
     if let Some((line, early)) = &readiness_line
-        && !quiet
+        && (!quiet || unsent && !gone)
     {
         sheet.foot.notice = Some(if *early {
             sheet::Notice::Elsewhere(line)
@@ -681,7 +711,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
                     .enumerate()
                     .map(|(index, section)| sections::draw(s, opened, index, section)),
             )
-            .children(sheet.question.explanation.map(|line| secret::kept(s, line)));
+            .children(sheet.question.explanation.map(|line| secret::kept(s, line)))
+            .children(sheet.details.map(|details| sections::details(s, details)));
         let foot = if by_record && !sheet.foot.durations.is_empty() {
             held.as_ref().map_or_else(col, |card| {
                 permission::record_foot(s, opened, card, &q, sheet.foot, window[1])
@@ -879,7 +910,10 @@ fn fitted_surface(
         .min_h(0.)
         .shrink()
         .max_h(viewport_height)
-        .scroll(ScrollSpec::default())
+        .scroll(ScrollSpec::default());
+    let scroll = opened
+        .sight
+        .watch(s, scroll, Scrolled::Card)
         .children(opened.change.line().map(|line| {
             let p = &s.palette;
             crate::panes::settings::approval_review::marked(replaced::LINE, line, p.ask_ink, p.ink)
@@ -897,11 +931,25 @@ fn fitted_surface(
         .w_full()
         .min_w(0.)
         .child(foot);
+    // While more of the card follows, a line over the lower edge of what
+    // scrolls says so. It lies over the card and takes no room from it.
+    let under = match ground {
+        Ground::Flat(ground) => ground,
+        Ground::Wash { bottom, .. } => bottom,
+    };
+    let foot_height = rune::memo::layout_size(FOOT).map_or(0., |[_, height]| height);
+    let below = if pinned {
+        edge + foot_height
+    } else {
+        opened.sight.then(foot_height);
+        edge
+    };
     let content = if pinned {
         col().child(head).child(scroll).child(foot)
     } else {
         col().child(head).child(scroll.child(foot))
     }
+    .children(opened.sight.edge(s, Scrolled::Card, under, below))
     .key(opened.change.content_key())
     .padding(edge)
     .w_full()
@@ -1150,7 +1198,8 @@ fn about(
                     .child(words(s, target, TextStyle::new(12., MEDIUM).lh(16.), p.ink))
             }))
             .children(
-                (target.is_some() && module.is_some()).then(|| label("·", 12., REGULAR, p.ink_4)),
+                (target.is_some() && module.is_some())
+                    .then(|| label("·", 12., REGULAR, p.faint_words())),
             )
             .children(module.map(|module| words(s, module, SMALL, p.ink_2)))
     })
@@ -1315,6 +1364,17 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             } else {
                 index
             };
+            let index = match &*s.windows.get(tx.window_key()).dialog {
+                Some(Dialog::Ask(opened)) if folds_choices(s, opened) => {
+                    approval::at_place(&opened.taken, index)
+                }
+                _ => index,
+            };
+            // The number of an answer that waits for the rest of the card
+            // scrolls the card on.
+            if sight::key(s, index, tx) {
+                return true;
+            }
             let press = send::key_press(s, &send::option_key(index), tx);
             // Returned here, as the code below takes away the line that says
             // the request changed. A number pressed too soon on a new card

@@ -17,7 +17,7 @@ use crate::ui::action::{Size, Weight};
 use crate::ui::scale::{BODY, S8};
 
 /// The card for what the place holds now.
-fn face(s: &App) -> Card {
+pub(super) fn face(s: &App) -> Card {
     let held = &s.data.backup;
     let moving = held.recovery.as_ref();
     rules::card(
@@ -66,7 +66,12 @@ pub(super) fn card(s: &InWindow, pane: u64) -> El {
         .child(crate::ui::refusal_text(
             &face.line,
             !s.windows.get(s.id()).gate.looks_only(),
-            |words| line(words.to_owned(), if face.warn { p.warn } else { p.ink_2 }),
+            |words| {
+                line(
+                    words.to_owned(),
+                    if face.warn { p.page_warning } else { p.ink_2 },
+                )
+            },
         ))
         .children(button)
         .children(face.note.map(|(words, tone)| {

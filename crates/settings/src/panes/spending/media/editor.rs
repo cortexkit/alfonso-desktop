@@ -28,7 +28,7 @@ use super::{
 use crate::panes::settings::state::SettingsState;
 use crate::panes::spending::base::BASE_UNREAD;
 use crate::panes::spending::draft::{self, NOT_ADDED};
-use crate::panes::spending::editors::{Editors, FINISH_ELSEWHERE, OPEN_ELSEWHERE, Refusal, Ticket};
+use crate::panes::spending::editors::{Editors, OPEN_ELSEWHERE, Refusal, Ticket};
 use crate::panes::spending::money::{self, NotAmount};
 use crate::panes::spending::{not_amount, settings};
 
@@ -581,28 +581,6 @@ impl<W: Copy + Eq> Editors<W> {
         record.take(id);
         stage(state, &saved, record).map_err(Refusal::Blocked)
     }
-
-    /// Takes back every media rule change and nothing else: the setting
-    /// reads as saved again, absent or as the list saved, and every other
-    /// change in the draft stays. Refused while a media dialog has
-    /// unconfirmed choices in another window.
-    pub fn revert_media(&mut self, window: W, state: &mut SettingsState) -> Result<bool, Refusal> {
-        if self
-            .media
-            .as_ref()
-            .is_some_and(|dialog| dialog.window != window && dialog.changed())
-        {
-            return Err(Refusal::Blocked(FINISH_ELSEWHERE.into()));
-        }
-        let before = current_record(state);
-        let changed =
-            draft::stage_all(state, &[(PATH.to_owned(), None)]).map_err(Refusal::Blocked)?;
-        if let Some(draft) = state.drafts.get_mut(&settings::key()) {
-            draft.set_media_record(None);
-        }
-        self.media = None;
-        Ok(changed || before.is_some())
-    }
 }
 
 /// The amount Done writes: one the person typed, in whole cents, or the
@@ -621,8 +599,8 @@ fn limit(field: &AmountField, kept: [Option<&Value>; 2]) -> Result<Value, Refusa
                 .cloned()
                 .unwrap_or_else(|| money::usd(cents))),
             Ok(None) => Err(Refusal::Blocked(AMOUNT_NEEDED.into())),
-            Err(NotAmount::TooLarge) => Err(Refusal::Blocked(not_amount(NotAmount::TooLarge))),
             Err(NotAmount::Unreadable) => Err(Refusal::Blocked(AMOUNT_NEEDED.into())),
+            Err(why) => Err(Refusal::Blocked(not_amount(why))),
         },
     }
 }

@@ -184,9 +184,28 @@ fn unreached(name: String, who: &str) -> Card {
     }
 }
 
+/// The chats only OpenCode 1 has had, from a listing that names them. It names
+/// all of them, and they are converted as they are imported, so nothing is
+/// left for the person to convert, whatever `Scan::opencode1_chats` counts.
+fn opencode1(scan: &Scan) -> Vec<&Chat> {
+    let chats = scan.chats.iter();
+    chats.filter(|chat| chat.from_opencode1()).collect()
+}
+
+/// The card of a program whose chats were listed.
+fn listed(name: String, chats: &[&Chat], incomplete: bool) -> Card {
+    Card {
+        name,
+        count: Some(count(chats.len(), "chat", "chats")),
+        lines: lines(chats),
+        say: incomplete.then_some("Some chats may be missing. Scan again to check."),
+        quiet: chats.iter().all(|chat| off(chat).is_some()),
+    }
+}
+
 /// The cards: OpenCode 2, Pi and Oh My Pi, then any harness this app doesn't
-/// know, then OpenCode 1's chats waiting to be converted. A harness whose
-/// listing answered with no chats has no card.
+/// know, then OpenCode 1. A harness whose listing answered with no chats has
+/// no card.
 pub fn cards(scan: &Scan) -> Vec<Card> {
     let mut harnesses: Vec<&str> = vec![OPENCODE2, PI, OH_MY_PI];
     for chat in &scan.chats {
@@ -208,7 +227,7 @@ pub fn cards(scan: &Scan) -> Vec<Card> {
         let chats: Vec<&Chat> = scan
             .chats
             .iter()
-            .filter(|chat| chat.harness == harness)
+            .filter(|chat| chat.harness == harness && !chat.from_opencode1())
             .collect();
         if chats.is_empty() {
             if let Some((crate::wire::mc_import::Listing::Unavailable, who)) = incomplete {
@@ -216,14 +235,13 @@ pub fn cards(scan: &Scan) -> Vec<Card> {
             }
             continue;
         }
-        let quiet = chats.iter().all(|chat| off(chat).is_some());
-        cards.push(Card {
-            name: harness_words(harness),
-            count: Some(count(chats.len(), "chat", "chats")),
-            lines: lines(&chats),
-            say: incomplete.map(|_| "Some chats may be missing. Scan again to check."),
-            quiet,
-        });
+        cards.push(listed(harness_words(harness), &chats, incomplete.is_some()));
+    }
+    let older = opencode1(scan);
+    if !older.is_empty() {
+        let incomplete = (scan.listings.of(OPENCODE2)).is_some_and(|status| !status.answered());
+        cards.push(listed(OPENCODE1.into(), &older, incomplete));
+        return cards;
     }
     match scan.opencode1_chats {
         Some(0) => {}
@@ -276,7 +294,7 @@ pub fn offered(scan: Option<&Result<Scan, Failure>>, running: bool) -> bool {
     running
         || match scan {
             Some(Ok(scan)) => {
-                scan.opencode1_chats != Some(0)
+                (scan.opencode1_chats != Some(0) && opencode1(scan).is_empty())
                     || scan.chats.iter().any(|chat| {
                         !matches!(chat.reason, Some(Reason::Imported | Reason::Retired))
                     })

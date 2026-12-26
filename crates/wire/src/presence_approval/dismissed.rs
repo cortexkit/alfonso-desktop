@@ -6,6 +6,10 @@ use std::{collections::BTreeMap, io, path::Path};
 
 pub const FILE: &str = "closed-confirmations.json";
 
+// Old digests carry no filing computer. Keep a day of them so a clock
+// difference cannot make a confirmation reappear while it is still open.
+const CLEANUP_GRACE_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// A request fingerprint and its expiry, never the action text or the name
 /// of the computer. Changing a display name does not create another request.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -27,6 +31,11 @@ fn fingerprint(request: &PresenceRequest) -> String {
 }
 
 impl Dismissed {
+    fn prune(&mut self, local_now_ms: u64) {
+        self.0
+            .retain(|_, expiry| expiry.saturating_add(CLEANUP_GRACE_MS) > local_now_ms);
+    }
+
     pub fn write(&self, dir: &Path) -> io::Result<()> {
         crate::snapshot::write(dir, FILE, |out| Ok(serde_json::to_writer(out, self)?))
     }
@@ -39,29 +48,35 @@ impl Dismissed {
 }
 
 impl Rules {
-    pub fn load_dismissed(&mut self, dir: &Path, now_ms: u64) -> io::Result<()> {
+    pub fn load_dismissed(&mut self, dir: &Path, local_now_ms: u64) -> io::Result<()> {
         let bytes = match std::fs::read(dir.join(FILE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             result => result?,
         };
         let mut closed: Dismissed = serde_json::from_slice(&bytes)?;
-        closed.0.retain(|_, expiry| *expiry > now_ms);
+        closed.prune(local_now_ms);
         self.dismissed = closed;
         Ok(())
     }
 
     /// Also invalidates a check still open in the system, so its late
     /// completion cannot send an answer after Close.
-    pub fn dismiss_shared(&mut self, computer: &str, id: &str, now_ms: u64) -> Option<&Dismissed> {
+    pub fn dismiss_shared(
+        &mut self,
+        computer: &str,
+        id: &str,
+        their_now_ms: u64,
+        local_now_ms: u64,
+    ) -> Option<&Dismissed> {
         let entry = self.entry_mut(computer, id)?;
         entry.request.broadcast_name()?;
         let expiry = entry.request.expires_at_ms;
-        if matches!(entry.phase, Phase::Ended) || now_ms >= expiry {
+        if matches!(entry.phase, Phase::Ended) || their_now_ms >= expiry {
             return None;
         }
         entry.phase = Phase::Ended;
         let digest = fingerprint(&entry.request);
-        self.dismissed.0.retain(|_, until| *until > now_ms);
+        self.dismissed.prune(local_now_ms);
         self.dismissed.0.insert(digest, expiry);
         Some(&self.dismissed)
     }

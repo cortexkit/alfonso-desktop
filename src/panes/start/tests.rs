@@ -562,3 +562,33 @@ fn no_usable_model_is_said_once_it_is_sure_and_clears_by_itself() {
         on(rt, first_key(First::Assistant))
     });
 }
+
+/// While another sign-in is open, Add shows that one in Sign-ins & keys and
+/// opens no dialog. One that failed holds nothing up.
+#[test]
+fn add_shows_the_open_sign_in_and_replaces_a_failed_one() {
+    use crate::panes::sign_ins::scenes::goes_on;
+
+    for control in [plan_key("chatgpt:openai"), ADD.into()] {
+        let mut rig = rig(Vec::new());
+        rig.rt.update(|s, _| {
+            goes_on::another(s);
+        });
+        press(&mut rig.rt, &control);
+        until(&mut rig.rt, "Sign-ins & keys", |rt| {
+            rt.state.view_of(FIRST).template_name() == crate::panes::sign_ins::TITLE
+        });
+        assert!(!adding(&rig.rt));
+        assert!(says(&rig.rt, alfonso_core::sign_ins::words::CANCEL));
+        assert!(VAULT.with_borrow(|vault| vault.starts.is_empty()));
+    }
+    let mut rig = rig(Vec::new());
+    rig.rt.update(|s, _| {
+        let watch = goes_on::another(s);
+        goes_on::expires(s, &watch);
+    });
+    press(&mut rig.rt, &plan_key("chatgpt:openai"));
+    until(&mut rig.rt, "the Add dialog", adding);
+    key(&mut rig.rt, Key::Enter);
+    assert_eq!(VAULT.with_borrow(|vault| vault.starts.len()), 1);
+}

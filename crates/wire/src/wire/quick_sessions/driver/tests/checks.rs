@@ -30,7 +30,7 @@ struct Picked {
 
 impl Picked {
     fn recorded() -> Self {
-        let row = &recording("quick-sessions-v1.3", "open-chat.json")["reply"]["result"]["session"];
+        let row = &recording("quick-sessions-v1.4", "open-chat.json")["reply"]["result"]["session"];
         let text = |value: &Value| value.as_str().unwrap().to_owned();
         let model: Selection = serde_json::from_value(row["model"].clone()).unwrap();
         let folder = text(&row["folder"]);
@@ -48,6 +48,7 @@ impl Picked {
             },
             models: Choices {
                 catalog_version: "example-catalog".into(),
+                empty_reason: None,
                 runner_module: text(&row["runner"]),
                 models: vec![Choice {
                     provider: model.provider,

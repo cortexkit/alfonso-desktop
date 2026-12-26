@@ -36,6 +36,11 @@ impl PairedLink for FedLink {
         Some(Box::new(Offers(self.0.catalog(operations))))
     }
 
+    fn second_key_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        let operations = CatalogOp::second_key().map(fed_operation).into();
+        Some(Box::new(Offers(self.0.catalog(operations))))
+    }
+
     fn call(
         &self,
         module: &'static str,
@@ -295,6 +300,7 @@ pub(super) fn paired_error(error: LinkError) -> PairedError {
             detail: detail.and_then(|text| serde_json::from_slice(&text).ok()),
         },
         LinkError::TimedOut => PairedError::Failed(PairedFailure::TimedOut),
+        LinkError::AnswerGone => PairedError::Failed(PairedFailure::AnswerGone),
         LinkError::CannotBeReached => PairedError::Failed(PairedFailure::CannotBeReached),
         LinkError::ReadNotShared => PairedError::NotSent(PairedFailure::ReadNotShared),
         LinkError::OperationNotShared => PairedError::OperationNotShared,
@@ -371,6 +377,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_change_whose_answer_is_gone_maps_to_an_outcome_unknown_that_may_have_been_sent() {
+        let error = paired_error(LinkError::AnswerGone);
+        assert!(matches!(
+            error,
+            PairedError::Failed(PairedFailure::AnswerGone)
+        ));
+        let call: subc_client_rs::CallError = error.into();
+        assert!(matches!(call, subc_client_rs::CallError::OutcomeUnknown(_)));
+        assert!(alfonso_core::wire::maybe_sent(&call));
+        assert_eq!(
+            alfonso_core::wire::out_of_reach("callosum", &call),
+            "The change ran on the other computer, but its answer is missing."
+        );
+    }
+
     /// Two events, then pending for ever; it records being dropped.
     struct Held {
         events: Vec<Result<Vec<u8>, LinkError>>,
@@ -433,7 +455,7 @@ mod tests {
         };
         let mut watch: Watch = conn
             .watch(
-                Op::OccipitalTranscriptWatch,
+                Op::OccipitalChatWatch,
                 &json!({"harness": "broca", "session": "ses_1"}),
                 Default::default(),
             )

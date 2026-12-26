@@ -105,7 +105,7 @@ impl Offer {
                 }),
                 apply: if self.risky() { HOLD_APPLY } else { APPLY },
                 cancel: CANCEL,
-                quiet: "This computer asks you to confirm.",
+                quiet: "This computer asks you to verify it\u{2019}s you.",
             }
         } else {
             Action::Offered {
@@ -508,7 +508,7 @@ impl Session {
                 Confirmation::Answered {
                     outcome: ConfirmOutcome::Unavailable,
                     ..
-                } => Some("This computer couldn't ask you to confirm."),
+                } => Some("This computer couldn’t ask you to verify it’s you."),
                 _ => None,
             };
             let extra = if !matches!(run.state.run.completion, Completion::Ended { .. }) {
@@ -698,7 +698,7 @@ impl Session {
                             ) =>
                     {
                         return Some(Action::Waiting {
-                            line: "Waiting for you to confirm on this computer.",
+                            line: "Waiting for you to verify it\u{2019}s you.",
                             quiet: "If you don't see the prompt, look for it behind this window.",
                             cancel: run.can_cancel().then_some(CANCEL),
                         });

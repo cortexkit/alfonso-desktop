@@ -50,7 +50,7 @@ pub struct Opened {
 /// Opens the question for `agent`, or brings the window already asking it
 /// to the person ([`App::open_dialog_by`]).
 pub(crate) fn open(s: &mut App, by: By<'_>, agent: &str) {
-    if s.data.waiting_to_write(agent) {
+    if s.data.out_of_hand(agent) {
         return;
     }
     let Some(key) = s.data.chat_of(agent) else {
@@ -140,12 +140,7 @@ pub(crate) fn send(s: &mut App, which: impl Which) {
     let id = opened.stop.start();
     // Name the running turn, if the chat says it can be stopped, so a late
     // stop cannot end a newer reply.
-    let run = s
-        .data
-        .transcripts
-        .of(&key)
-        .and_then(|t| t.stoppable())
-        .map(str::to_owned);
+    let run = s.data.chat_stoppable(&key);
     agent_dialogs::stop(s, &agent, &key, run, id);
 }
 

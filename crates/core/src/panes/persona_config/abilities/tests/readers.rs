@@ -97,10 +97,7 @@ fn a_saved_grants_reader_refusal_names_its_computer_and_says_it_stays_on() {
         let calendar = row_of(&shown, CALENDAR);
         assert_eq!(calendar.refused, stays("mac-garden", HERE), "{refusal:?}");
         assert_eq!(calendar.check, Check::On);
-        assert_eq!(
-            (&calendar.reads, calendar.opens, &calendar.lists),
-            (&None, false, &None)
-        );
+        assert_eq!((&calendar.reads, &calendar.lists), (&None, &None));
         assert_eq!(draft.pending(&read(&on, &held)), AbilitySave::default());
         let unnamed = Read {
             computer: None,
@@ -218,7 +215,7 @@ fn a_refused_grant_says_it_stays_as_the_list_has_it() {
     let granted = choices("granted");
     let held = BTreeMap::from([(CALENDAR.to_owned(), ChoicesRead::Read(granted.clone()))]);
     let mut draft = Abilities::new();
-    assert!(draft.open(&on, CALENDAR));
+    assert!(draft.show_lists(&on, CALENDAR));
     assert!(draft.pick(&on, CALENDAR, &granted, "calendar", WORK_2));
     let changes = draft.changes(&read(&on, &held));
     assert!(changes[0].on(), "a grant");

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::transcript::{ModelFallback, ModelFallbackCause, ModelFallbackReason};
+use crate::transcript::{ModelFallback, ModelFallbackCause};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ModelName {
@@ -92,26 +92,6 @@ pub fn fallback_note(fallback: &ModelFallback, names: &Names) -> String {
     )
 }
 
-/// The sentence under [`fallback_words`] that says why another model
-/// answered: the first model refused this reply, or an earlier one in the
-/// same run. Any other cause has no sentence. Only a category this app has
-/// words for is named; any other, and a reason with no category, leaves the
-/// plain sentence.
-pub fn fallback_reason_words(reason: Option<&ModelFallbackReason>) -> Option<&'static str> {
-    let reason = reason?;
-    match (&reason.cause, reason.category.as_deref()) {
-        (ModelFallbackCause::RefusedHere, Some("cyber")) => {
-            Some("It refused this reply on cybersecurity grounds.")
-        }
-        (ModelFallbackCause::Round, Some("cyber")) => {
-            Some("It refused an earlier reply on cybersecurity grounds.")
-        }
-        (ModelFallbackCause::RefusedHere, _) => Some("It refused this reply."),
-        (ModelFallbackCause::Round, _) => Some("It refused an earlier reply."),
-        (ModelFallbackCause::Other(_), _) => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,55 +118,11 @@ mod tests {
     }
 
     #[test]
-    fn fallback_reason_words_follow_the_reported_cause_and_category() {
-        let page = crate::transcript::page(include_bytes!(
-            "../../../fixtures/phone-reader-fallback-reason-v2/01-newest-page.json"
-        ))
-        .unwrap();
-        let mut reasons = page
-            .messages
-            .iter()
-            .map(|row| row.model_fallback.as_ref().unwrap().reason.clone());
-        for (expected, plain) in [
-            (
-                "It refused this reply on cybersecurity grounds.",
-                "It refused this reply.",
-            ),
-            (
-                "It refused an earlier reply on cybersecurity grounds.",
-                "It refused an earlier reply.",
-            ),
-        ] {
-            let mut reason = reasons.next().flatten().unwrap();
-            assert_eq!(fallback_reason_words(Some(&reason)), Some(expected));
-            reason.category = Some("future_category".into());
-            assert_eq!(fallback_reason_words(Some(&reason)), Some(plain));
-            reason.cause = ModelFallbackCause::Other("future_cause".into());
-            reason.category = Some("cyber".into());
-            assert_eq!(fallback_reason_words(Some(&reason)), None);
-        }
-        assert_eq!(
-            fallback_reason_words(reasons.next().unwrap().as_ref()),
-            None
-        );
-        // The provider named no category: the plain sentence, as for one
-        // this app has no words for.
-        let uncategorized = reasons.next().flatten().unwrap();
-        assert_eq!(uncategorized.category, None);
-        assert_eq!(
-            fallback_reason_words(Some(&uncategorized)),
-            Some("It refused this reply.")
-        );
-    }
-
-    #[test]
     fn fallback_note_names_both_models_and_why_in_one_sentence() {
-        let page = crate::transcript::page(include_bytes!(
+        let page = crate::transcript::page_messages(include_bytes!(
             "../../../fixtures/phone-reader-fallback-reason-v2/01-newest-page.json"
-        ))
-        .unwrap();
+        ));
         let fallbacks: Vec<ModelFallback> = page
-            .messages
             .iter()
             .map(|row| row.model_fallback.clone().unwrap())
             .collect();

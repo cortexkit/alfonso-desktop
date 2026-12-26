@@ -9,7 +9,7 @@ use crate::wire::secrets::{
 
 use super::super::search::Query;
 use super::super::state::Input;
-use super::words::{CORRUPT, NO_ACCESS, flow_holder_of, flow_timing_of, timing_of};
+use super::words::{CORRUPT, flow_holder_of, flow_timing_of, no_access, timing_of};
 use super::{State, authorize};
 
 pub const CATCHING_UP: &str = "This computer is still catching up with your other computers. Permissions show here when it’s done.";
@@ -129,13 +129,14 @@ impl State {
     /// forwarded mode they are today's; in fleet mode they count the grants
     /// that serve here, and say nothing while this computer catches up or
     /// when the vault left the grants out. A key the vault can't use says why
-    /// under its name instead ([`super::state_line`]).
-    pub fn summary(&self, entry: &Entry, now_ms: i64) -> Option<String> {
+    /// under its name instead ([`super::state_line`]). `paired` is whether the
+    /// person has other computers paired with this one.
+    pub fn summary(&self, entry: &Entry, now_ms: i64, paired: bool) -> Option<String> {
         if entry.unusable_reason == Some(secrets::Unusable::AddressRefused) {
             return None;
         }
         if self.fleet.is_none() {
-            return Some(super::who(entry, now_ms));
+            return Some(super::who(entry, now_ms, paired));
         }
         if entry.state == SecretState::Corrupt {
             return Some(CORRUPT.into());
@@ -147,7 +148,7 @@ impl State {
         let (flows, agents): (Vec<_>, Vec<_>) =
             serving.partition(|grant| matches!(grant.holder, Holder::Flow(_)));
         Some(match (agents.as_slice(), flows.as_slice()) {
-            ([], []) => NO_ACCESS.into(),
+            ([], []) => no_access(paired).into(),
             ([], [flow]) => holder(flow, None),
             ([_], _) => "A Fonso may use it".into(),
             ([], flows) => format!("{} may use it", flows.len()),

@@ -46,8 +46,8 @@ macro_rules! no_link {
 }
 
 pub use alfonso_chat::{
-    chat_levels, clock, module_name, module_names, money, partial_json, reveal, spend_pause,
-    tool_label,
+    chat_levels, clock, module_name, module_names, money, paths, phrases, sizes, spend_pause,
+    spoken, tool_label, typed_number,
 };
 
 // First, so every module after it can use `log_line!` unqualified.
@@ -57,6 +57,7 @@ pub mod account_login;
 pub mod anchor;
 pub mod appearance;
 pub mod approval_registration;
+pub mod approvals_under_way;
 pub mod attachments;
 pub mod autonomy_level;
 pub mod checkbox;
@@ -83,14 +84,15 @@ pub mod instance;
 pub mod model;
 pub mod model_options;
 pub mod operator_review;
-pub mod paths;
 pub mod permission_card;
+pub mod permission_sign;
 pub mod permission_words;
 pub mod presence_approval;
 pub mod presence_system;
 pub mod quick_sessions;
 pub mod reader_timing;
 pub mod references;
+pub mod second_key;
 pub mod settings_card_approval;
 pub mod setup;
 pub mod signable;

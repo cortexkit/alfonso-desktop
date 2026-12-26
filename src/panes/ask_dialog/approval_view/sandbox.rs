@@ -16,14 +16,19 @@ use super::{
     words,
 };
 use crate::icons;
+use crate::panes::ask_dialog::sight::{self, COMMAND_LINE};
 use crate::panes::ask_dialog::{Opened, SERIF};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{CLEAR, S4, S6, S8, S10, S12};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
-const CODE: TextStyle = TextStyle::new(12., REGULAR).lh(20.).mono();
+const CODE: TextStyle = TextStyle::new(12., REGULAR).lh(COMMAND_LINE).mono();
 /// The side of the box for the project's other worktrees.
 const TICK: f32 = 16.;
+
+/// What stands under the command, and the note on what in it looks alike.
+const AFTER: &str = "sandbox-after";
+const LOOKALIKES: &str = "sandbox-lookalikes";
 
 /// The key the box for the project's other worktrees is drawn under.
 const SANDBOX_WORKTREES: &str = "sandbox-worktrees";
@@ -91,55 +96,13 @@ pub(super) fn draw(
         .expires_at
         .map(|at| (left_phrase(at, now), at.saturating_sub(now) <= 60_000));
     let head = header(s, &asker, deadline.as_ref(), agent, &icons::USER);
-    let body = col()
-        .key("approval-sections")
+    // What follows the command, whose height says how much of the command
+    // itself is still below the edge.
+    let after = col()
+        .key(AFTER)
         .w_full()
         .min_w(0.)
-        .px(INSET)
-        .pb(INSET)
         .gap(S12)
-        .child(
-            col()
-                .key("approval-question")
-                .min_w(0.)
-                .px(S4)
-                .pb(S4)
-                .gap(S6)
-                .child(
-                    words(
-                        s,
-                        escape::TITLE,
-                        TextStyle::new(22., SEMIBOLD).lh(28.).family(SERIF),
-                        p.ink,
-                    )
-                    .key("approval-prompt")
-                    .role("heading")
-                    .label_static(escape::TITLE),
-                )
-                .child(words(s, details.warning, BODY, p.ink_2)),
-        )
-        .child(
-            // The caption, and the note under the command, keep clear of
-            // the command's box.
-            col()
-                .min_w(0.)
-                .gap(CLEAR)
-                .child(caption(s, "Command"))
-                .child(command(s, &details.command))
-                .children(
-                    details
-                        .lookalikes(run)
-                        .map(|note| words(s, note, SMALL, p.ink_2).px(S4)),
-                ),
-        )
-        .child(card(
-            col()
-                .min_w(0.)
-                .gap(S6)
-                .child(labeled(s, "Folder", &details.folder))
-                .child(labeled(s, "Shell", &details.shell)),
-            p,
-        ))
         .children(details.always.as_ref().map(|always| {
             card(
                 col()
@@ -184,6 +147,64 @@ pub(super) fn draw(
             (decline && !details.faithful())
                 .then(|| words(s, escape::CANNOT_SHOW, SMALL, p.ink_2).px(S4)),
         );
+    let lookalikes = details.lookalikes(run);
+    if let Some([_, height]) = rune::memo::layout_size(AFTER) {
+        let note = lookalikes
+            .and_then(|_| rune::memo::layout_size(LOOKALIKES))
+            .map_or(0., |[_, height]| CLEAR + height);
+        // The command's box ends with its padding and its border.
+        opened
+            .sight
+            .command_ends(S12 + 1. + note + S12 + height + INSET);
+    }
+    let body = col()
+        .key("approval-sections")
+        .w_full()
+        .min_w(0.)
+        .px(INSET)
+        .pb(INSET)
+        .gap(S12)
+        .child(
+            col()
+                .key("approval-question")
+                .min_w(0.)
+                .px(S4)
+                .pb(S4)
+                .gap(S6)
+                .child(
+                    words(
+                        s,
+                        escape::TITLE,
+                        TextStyle::new(22., SEMIBOLD).lh(28.).family(SERIF),
+                        p.ink,
+                    )
+                    .key("approval-prompt")
+                    .role("heading")
+                    .label_static(escape::TITLE),
+                )
+                .child(words(s, details.warning, BODY, p.ink_2)),
+        )
+        .child(card(
+            col()
+                .min_w(0.)
+                .gap(S6)
+                .child(labeled(s, "Folder", &details.folder))
+                .child(labeled(s, "Shell", &details.shell)),
+            p,
+        ))
+        .child(
+            // The caption, and the note under the command, keep clear of
+            // the command's box.
+            col()
+                .min_w(0.)
+                .gap(CLEAR)
+                .child(caption(s, "Command"))
+                .child(command(s, &details.command))
+                .children(
+                    lookalikes.map(|note| words(s, note, SMALL, p.ink_2).px(S4).key(LOOKALIKES)),
+                ),
+        )
+        .child(after);
 
     let guidance = target
         .as_ref()
@@ -233,14 +254,17 @@ pub(super) fn draw(
                         .filter(|(_, choice)| offers(**choice))
                         .map(|(row, &choice)| {
                             let check = sandbox::check_badge(choice, ready, check_required);
-                            let button = answer(
-                                s,
-                                row,
-                                choice,
-                                sending(choice),
-                                check,
-                                setup.filter(|_| choice.grants()),
-                            );
+                            let setup = setup.filter(|_| choice.grants());
+                            // A step that sets approvals up allows nothing yet.
+                            let unread = choice.grants()
+                                && setup.is_none()
+                                && !sending(choice)
+                                && opened.sight.waits();
+                            if unread {
+                                opened.sight.waits_at(row);
+                            }
+                            let button =
+                                answer(s, row, choice, sending(choice), check, setup, unread);
                             if choice == Choice::Always {
                                 always_answer(s, opened, details, row, button)
                             } else {
@@ -306,7 +330,9 @@ fn command(s: &App, lines: &[CodeLine]) -> El {
                     .min_w(0.)
                     .gap(S10)
                     .items_start()
-                    .child(words(s, &(index + 1).to_string(), CODE, s.palette.ink_4).w(gutter))
+                    .child(
+                        words(s, &(index + 1).to_string(), CODE, s.palette.faint_words()).w(gutter),
+                    )
                     .child(marked(s, line, CODE, true).grow(1.))
             })),
         &s.palette,
@@ -435,6 +461,10 @@ fn worktrees_box(s: &InWindow, row_at: usize, ticked: bool) -> El {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "how the row stands, each part named once"
+)]
 fn answer(
     s: &InWindow,
     index: usize,
@@ -442,10 +472,12 @@ fn answer(
     sending: bool,
     check: Option<&'static str>,
     setup: Option<&Target>,
+    unread: bool,
 ) -> El {
     let p = &s.palette;
     let grant = choice.grants();
-    let enabled = send::can_act(s, s.id()) && setup.is_none_or(|t| t.stage != CardStage::SettingUp);
+    let can_act = send::can_act(s, s.id());
+    let enabled = !unread && can_act && setup.is_none_or(|t| t.stage != CardStage::SettingUp);
     let label = if let Some(button) = setup.and_then(|t| t.face.button.as_deref()) {
         button
     } else if sending && check.is_some() {
@@ -468,7 +500,7 @@ fn answer(
     let button = row()
         .key(send::option_key(index))
         .role("button")
-        .label(spoken)
+        .label(spoken.clone())
         .focusable(enabled)
         // Return on the focused answer answers as its number key does.
         .press_on_return()
@@ -506,6 +538,8 @@ fn answer(
         .on_press(move |s: &mut App, tx: &mut rune::Tx| send::option_clicked(s, index, tx));
     if enabled || sending {
         button
+    } else if unread && can_act {
+        sight::quiet(button, &spoken).opacity(0.4)
     } else {
         button.opacity(0.4)
     }

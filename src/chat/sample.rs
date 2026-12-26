@@ -82,6 +82,14 @@ pub fn named(name: &str) -> Result<Sample, String> {
     Ok(sample)
 }
 
+/// The chat for state `name` as its file has it, with the curly apostrophes the
+/// app's own words have.
+pub(crate) fn curly(name: &str) -> Result<Sample, String> {
+    let file = FILES.iter().find(|(state, _)| *state == name);
+    let (_, json) = file.ok_or_else(|| format!("the design has no chat state named {name}"))?;
+    read(&json.replace('\'', "\u{2019}"))
+}
+
 /// A thread long enough that opening at its entry is visible in a picture.
 pub(crate) fn thread_example(ask: &mut alfonso_core::model::Ask, now: i64) -> ThreadPlace {
     use alfonso_core::model::ThreadEntry;
@@ -221,6 +229,7 @@ fn item_of(v: &Value, at: usize) -> Result<Option<Item>, String> {
             id: id(v)?,
             text: text(&v["text"]),
             quote: optional(&v["quote"]),
+            changed_by: Vec::new(),
             about: about(v),
             photos: usize::try_from(count(&v["photos"])).unwrap_or(0),
             files: Vec::new(),

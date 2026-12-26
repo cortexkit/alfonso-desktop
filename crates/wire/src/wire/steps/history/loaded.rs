@@ -24,8 +24,9 @@ pub enum Edge {
 
 #[derive(Debug, PartialEq)]
 pub struct Loaded {
-    /// As the first read gave them.
-    newest: Vec<Bar>,
+    /// As the first read gave them. Shared like `older`, so what was made
+    /// from them can tell that they are still the same ones.
+    newest: Arc<Vec<Bar>>,
     /// Whether steps were stored before `newest` when it was read.
     more_before_newest: bool,
     /// Those before them that reported usage, in time order. A pane keeps the
@@ -63,7 +64,7 @@ impl Loaded {
     pub fn new(asked: &Session, reply: Reply) -> Result<Self, String> {
         let oldest = oldest_step(&reply);
         let more = reply.earlier_steps;
-        let newest = reply.bars(asked)?;
+        let newest = Arc::new(reply.bars(asked)?);
         Ok(Self {
             newest,
             more_before_newest: more,
@@ -78,7 +79,7 @@ impl Loaded {
         })
     }
 
-    pub fn newest(&self) -> &[Bar] {
+    pub fn newest(&self) -> &Arc<Vec<Bar>> {
         &self.newest
     }
 
@@ -198,7 +199,7 @@ impl Loaded {
         let kept = held
             .older
             .iter()
-            .chain(&held.newest)
+            .chain(held.newest.iter())
             .filter(|bar| before(bar) && bar.reported_usage());
         self.older = by_time(kept.cloned().collect());
         if !self.older.is_empty() {

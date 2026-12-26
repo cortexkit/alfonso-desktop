@@ -30,7 +30,7 @@ fn the_live_command_requests_the_recorded_row_and_page_by_digest() {
     ] {
         let bytes =
             |suffix: &str| std::fs::read(folder.join(format!("{name}{suffix}.json"))).unwrap();
-        let (op, params) = Read::Template(digest.clone()).request();
+        let (op, params) = Read::Template(digest.clone()).request().unwrap();
         let request: Value = serde_json::from_slice(&bytes(".request")).unwrap();
         assert_eq!(json!({"method":op.name(), "params":params}), request);
         let doc = tool_display::template(&bytes(""), &digest).unwrap();

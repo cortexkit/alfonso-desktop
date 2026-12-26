@@ -11,11 +11,12 @@
 //! that follows is the second look.
 
 use crate::gate::Operation;
+use crate::phrases::and_list;
 use crate::wire::Op;
 use crate::wire::computers::{AutomaticShare, Candidate, Device};
 use crate::wire::pairing::{ALREADY_PAIRED, AlsoPair, OldDevice, Pairing, Session, Step};
 
-use super::{offline, platform, remote::countdown, together::Along};
+use super::{introductions::Confirmation, offline, platform, remote::countdown, together::Along};
 use crate::clock::Zone;
 use crate::model::last_activity;
 
@@ -75,11 +76,20 @@ pub enum Part {
     Code(String),
     /// What happens, or what the person does.
     Line(String),
+    /// Several things under a line that announces them.
+    List(Vec<Listed>),
     /// Why the person's last answer or cancel didn't go through.
     Refusal(String),
     /// A command to type in a terminal on the other computer, as it is.
     Command(String),
     Buttons(Vec<Button>),
+}
+
+/// One thing of a list, and what more there is to say of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub words: String,
+    pub more: Option<String>,
 }
 
 /// The computers the strip names.
@@ -95,6 +105,9 @@ pub struct Names<'a> {
     /// The account's computers as the page lists them, to know whether an
     /// old one has a row to go to.
     pub listed: &'a [Candidate],
+    /// The row's computer was paired before, and being removed from the
+    /// account ended that ([`super::needs_pairing_again`]).
+    pub again: bool,
 }
 
 /// The keys for Computers while the open row shows a command to run on the
@@ -138,6 +151,10 @@ pub fn copy_place(pairing: &Pairing, parts: &[Part]) -> Option<String> {
 /// How pairing goes, said before it starts.
 pub const HOW: &str = "Pairing is started on both computers. Then both show one six-digit \
                        code, and you say on each whether the codes are the same.";
+
+/// Why a computer that was paired has to be paired again.
+const AGAIN: &str =
+    "It was removed from your account and has joined it again. That ended the pairing.";
 
 /// Said after an end that may mean something sits between the computers.
 const UNEXPECTED: &str = "If you didn\u{2019}t expect that, don\u{2019}t pair: something may sit between the two computers.";
@@ -250,14 +267,17 @@ pub fn old_one<'a>(
 
 /// The strip in the row of `computer`. `automatic` is what pairing turns on
 /// by itself, as Callosum's list of computers names it; `along` is the app
-/// where "They match" takes it along; `now` is the model's clock. Once the two are paired the row shows what follows in its place
-/// (`onward`), so there is nothing here.
+/// where "They match" takes it along; `also` says which other computers the
+/// pairing reaches, too; `now` is the model's clock. Once the two are paired
+/// the row shows what follows in its place (`onward`), so there is nothing
+/// here.
 pub fn strip(
     computer: &Candidate,
     names: Names<'_>,
     pairing: &Pairing,
     automatic: Option<&[AutomaticShare]>,
     along: Option<&Along>,
+    also: Option<&Confirmation>,
     now: i64,
 ) -> Vec<Part> {
     let Names {
@@ -265,6 +285,7 @@ pub fn strip(
         here,
         here_id,
         listed,
+        again,
     } = names;
     let session = session(pairing, &computer.fingerprint);
     let line = |words: String| Part::Line(words);
@@ -273,10 +294,17 @@ pub fn strip(
             if !available(computer) {
                 return Vec::new();
             }
-            let mut parts = vec![Part::Title(format!(
-                "{name} isn\u{2019}t paired with {here}."
-            ))];
-            parts.extend(automatic.map(|shares| line(turns_on(shares))));
+            let mut parts = if again {
+                vec![
+                    Part::Title(format!("{name} has to be paired with {here} again.")),
+                    line(AGAIN.into()),
+                ]
+            } else {
+                vec![Part::Title(format!(
+                    "{name} isn\u{2019}t paired with {here}."
+                ))]
+            };
+            parts.extend(automatic.into_iter().flat_map(turns_on));
             parts.push(line(HOW.into()));
             parts
         }
@@ -312,7 +340,7 @@ pub fn strip(
                     parts
                 }
                 Step::Code { code, .. } if session.confirming => vec![
-                    Part::Title(format!("Confirm on {here} that it is you")),
+                    Part::Title(format!("Verify it\u{2019}s you on {here}")),
                     Part::Code(code.clone()),
                     line(format!(
                         "{here} is asking. Answer its prompt to finish pairing."
@@ -336,6 +364,7 @@ pub fn strip(
                             "Compare it with the code on {name}. {within}"
                         )));
                     }
+                    parts.extend(also.map(|also| line(also.words.clone())));
                     parts.extend(along.map(|along| line(along.words(name, here))));
                     parts
                 }
@@ -387,24 +416,25 @@ pub fn strip(
 /// What pairing turns on by itself, said before it starts, built from the
 /// modules' own words in Callosum's list: each share's label, with its
 /// description where the module gives one.
-pub fn turns_on(shares: &[AutomaticShare]) -> String {
+pub fn turns_on(shares: &[AutomaticShare]) -> Vec<Part> {
     if shares.is_empty() {
-        return "Pairing turns nothing on by itself: everything stays off until you turn it on."
-            .into();
+        let nothing =
+            "Pairing turns nothing on by itself: everything stays off until you turn it on.";
+        return vec![Part::Line(nothing.into())];
     }
-    let named: Vec<String> = shares
-        .iter()
-        .map(|share| match &share.description {
-            Some(more) => format!("\u{201c}{}\u{201d} ({more})", share.label),
-            None => format!("\u{201c}{}\u{201d}", share.label),
-        })
-        .collect();
-    format!(
-        "Once paired, each of the two computers can do this on the other: {}. You can turn {} \
-         off afterwards. Everything else stays off until you turn it on.",
-        listed(&named),
-        which(named.len()),
-    )
+    let listed = shares.iter().map(|share| Listed {
+        words: share.label.clone(),
+        more: share.description.clone(),
+    });
+    let after = format!(
+        "You can turn {} off afterwards. Everything else stays off until you turn it on.",
+        which(shares.len())
+    );
+    vec![
+        Part::Line("Once paired, each of the two computers can do this on the other:".into()),
+        Part::List(listed.collect()),
+        Part::Line(after),
+    ]
 }
 
 /// What the newly paired computer can now do here, read from its own
@@ -425,7 +455,7 @@ pub(super) fn now_can(name: &str, here: &str, device: Option<&Device>) -> Option
     } else {
         format!(
             "{name} can now do this on {here}: {}. Turn {} off, or anything else on, in this row.",
-            listed(&on),
+            and_list(&on),
             which(on.len()),
         )
     };
@@ -443,15 +473,6 @@ pub(super) struct NowCan {
     pub(super) words: String,
     /// Only how many there are, when they are too many to name at once.
     pub(super) short: Option<String>,
-}
-
-/// Names in a sentence: "a", "a and b", "a, b and c".
-pub(super) fn listed(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// How a sentence points back at `count` things it has named.
@@ -484,7 +505,9 @@ fn why(step: &Step, cancelled: bool, names: Names<'_>) -> String {
             "commit_mismatch" => {
                 format!("The two computers didn\u{2019}t arrive at the same code. {UNEXPECTED}")
             }
-            "confirm_failed" => format!("The confirmation on {here} was refused."),
+            "confirm_failed" => {
+                format!("Verifying it\u{2019}s you didn\u{2019}t complete on {here}.")
+            }
             "peer_failed" => format!("Pairing failed on {name}."),
             "device_changed" => format!("{name} changed on the account during pairing."),
             "interrupted" => format!("The connection to {name} broke off."),
@@ -652,7 +675,7 @@ pub fn press_reviewed(
     pairing: &Pairing,
     along: Option<Along>,
     held: &crate::wire::computers::Computers,
-    shown: Option<&super::introductions::Confirmation>,
+    shown: Option<&Confirmation>,
 ) -> Press {
     if action == Action::Match
         && session(pairing, &computer.fingerprint)

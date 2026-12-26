@@ -538,7 +538,7 @@ fn a_store_names_the_port_only_when_there_is_one() {
 /// ways such a key can be saved and still not be of use everywhere.
 #[test]
 fn recorded_lists_of_keys_for_ports_and_addresses_read_whole() {
-    let cases = sample(fixture!("secret-rule-port-vault-v1-pretag/list.json"));
+    let cases = sample(fixture!("secret-rule-port-vault-v1/list.json"));
     let cases = cases.as_array().unwrap();
     let list = |at: usize, name: &str| {
         assert_eq!(cases[at]["case"], name);
@@ -608,7 +608,7 @@ fn recorded_lists_of_keys_for_ports_and_addresses_read_whole() {
 /// the vault refuses a port beside `host`.
 #[test]
 fn a_key_for_a_port_or_an_address_is_stored_as_recorded() {
-    let puts = sample(fixture!("secret-rule-port-vault-v1-pretag/put.json"));
+    let puts = sample(fixture!("secret-rule-port-vault-v1/put.json"));
     let puts = puts.as_array().unwrap();
     assert_eq!(puts.len(), 5);
     let rule = |rule: &Value| -> HostRule { serde_json::from_value(rule.clone()).unwrap() };
@@ -646,7 +646,7 @@ fn a_key_for_a_port_or_an_address_is_stored_as_recorded() {
         }
     }
 
-    let deposits = sample(fixture!("secret-rule-port-vault-v1-pretag/deposit.json"));
+    let deposits = sample(fixture!("secret-rule-port-vault-v1/deposit.json"));
     let deposits = deposits["cases"].as_array().unwrap();
     for (deposit, put) in deposits.iter().zip(&puts[..4]) {
         let (theirs, ours) = (&deposit["request"]["params"], &put["op_body"]);
@@ -663,7 +663,7 @@ fn a_key_for_a_port_or_an_address_is_stored_as_recorded() {
 /// the statement is one this app can check.
 #[test]
 fn recorded_uses_name_the_rule_this_app_writes() {
-    let uses = sample(fixture!("secret-rule-port-vault-v1-pretag/use.json"));
+    let uses = sample(fixture!("secret-rule-port-vault-v1/use.json"));
     let texts: Vec<String> = uses
         .as_array()
         .unwrap()

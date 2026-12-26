@@ -287,7 +287,7 @@ fn ink(tone: Tone, p: &Palette) -> Color {
     match tone {
         Tone::Good => p.ok,
         Tone::Neutral => p.ink_3,
-        Tone::Warning => p.warn,
+        Tone::Warning => p.page_warning,
         Tone::Danger => p.danger,
     }
 }

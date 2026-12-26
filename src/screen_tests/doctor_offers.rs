@@ -6,6 +6,8 @@ use crate::chat::scenes::REFUSED_CHAT_ID;
 use crate::module_health::DOCTOR_BUTTON;
 
 const CALL: &str = "Call the doctor";
+/// The message that was refused, which each of its buttons names.
+const REFUSED_WORDS: &str = "Did the printer script keep the old slips beside the new ones?";
 const CHAT_CALL: &str = "sent-call-doctor-sample-refusal";
 
 fn scene(name: &str, size: (f32, f32)) -> Runtime<App> {
@@ -100,8 +102,8 @@ fn doctor_offers_chat_choices_are_ordered_and_fit_the_narrow_pane() {
             element(&rt, "sent-delete-sample-refusal"),
         ];
         assert_eq!(
-            buttons.each_ref().map(|e| e.label.as_deref()),
-            [Some(CALL), Some("Edit"), Some("Delete")]
+            buttons.each_ref().map(|e| e.label.clone().unwrap()),
+            [CALL, "Edit", "Delete"].map(|words| format!("{words}: {REFUSED_WORDS}"))
         );
         for e in &buttons {
             assert_eq!(e.role, "button");
@@ -157,6 +159,10 @@ fn doctor_offers_nonfinal_chat_choices_are_unchanged() {
             })
             .filter_map(|e| e.label)
             .collect::<Vec<_>>();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|words| format!("{words}: {REFUSED_WORDS}"))
+            .collect();
         assert_eq!(actions, expected);
     }
 }
@@ -262,10 +268,10 @@ fn doctor_offers_notice_buttons_follow_tab_order_only_after_a_failed_try() {
     let mut rt = scene("no-link-doctor", (1400., 1000.));
     let retry = element(&rt, "connect-now");
     let doctor = element(&rt, DOCTOR_BUTTON);
-    assert_eq!(doctor.label.as_deref(), Some(CALL));
+    assert_eq!(doctor.label.as_deref(), Some("Check this computer"));
     assert_eq!(retry.label.as_deref(), Some("Try now"));
     assert!(retry.rect[0] < doctor.rect[0]);
-    rt.update(|_, tx| tx.focus("connect-now", false));
+    assert_eq!(keyboard_at(&rt).as_deref(), Some("connect-now"));
     press(&mut rt, Key::Tab);
     assert_eq!(keyboard_at(&rt).as_deref(), Some(DOCTOR_BUTTON));
     press(&mut rt, Key::Enter);

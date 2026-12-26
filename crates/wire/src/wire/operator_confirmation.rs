@@ -42,6 +42,21 @@ pub fn sentence_of(code: &str, message: &str, detail: Option<&Value>) -> Option<
     .then(|| message.to_owned())
 }
 
+/// Whether a refusal's reason is `setup_required` on its code.
+pub fn setup_required_of(code: &str, detail: Option<&Value>) -> bool {
+    matches!(code, REFUSED | BACKOFF)
+        && detail
+            .and_then(|detail| detail.get("reason"))
+            .and_then(Value::as_str)
+            == Some("setup_required")
+}
+
+/// Whether [`sentence`] gives `refusal`'s message and its reason is
+/// `setup_required` (confirmation setup missing on this computer).
+pub fn setup_required(refusal: &ErrorBody) -> bool {
+    sentence(refusal).is_some() && setup_required_of(&refusal.code, refusal.detail.as_ref())
+}
+
 /// Whether the person was asked and said no, as Callosum's reason for the
 /// refusal `code` tells. A later try it refuses without asking again
 /// ([`BACKOFF`]) isn't that.
@@ -203,6 +218,39 @@ mod tests {
         assert!(!declined(BACKOFF, Some(&reason("declined"))));
         assert!(!declined(REFUSED, Some(&reason("timed_out"))));
         assert!(!declined(REFUSED, None));
+    }
+
+    #[test]
+    fn setup_required_only_for_a_shown_setup_required_sentence() {
+        use serde_json::json;
+        let sample = samples::refusals("Nothing was sent.")
+            .into_iter()
+            .find(setup_required)
+            .expect("one sample has setup_required");
+        assert!(setup_required(&sample));
+        for other in samples::refusals("Nothing was sent.") {
+            if other
+                .detail
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(|r| r.as_str())
+                != Some("setup_required")
+            {
+                assert!(!setup_required(&other), "{other:?}");
+            }
+        }
+        // Same reason on another code is not this refusal.
+        let mut body = ErrorBody::new("fed_bad_request", sample.message.clone());
+        body.detail = Some(json!({"reason": "setup_required"}));
+        assert!(!setup_required(&body));
+        assert!(setup_required_of(
+            REFUSED,
+            Some(&json!({"reason": "setup_required"}))
+        ));
+        assert!(!setup_required_of(
+            REFUSED,
+            Some(&json!({"reason": "declined"}))
+        ));
     }
 
     #[test]

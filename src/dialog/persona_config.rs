@@ -1,19 +1,21 @@
-//! The page that says what an Alfonso is made of, in tabs: Tools (its
-//! persona's capabilities and this computer's others), Flows, Skills, the
-//! role each kind of worker it starts runs, Plugins, Abilities and its
-//! project's memory, with what the person may change. The head, the tab
-//! strip and the foot with Save stay in place; only the shown tab's panel
-//! scrolls, and each tab keeps where it was scrolled while another is
-//! shown. It opens over the Alfonso's details, from its Made of row, on
-//! Tools, and goes back to them when it closes; it opens from the hire form
-//! too, before the Alfonso exists, with only Tools, Flows and Skills.
+//! What an Alfonso is made of, in tabs: Tools (its persona's capabilities and
+//! this computer's others), Flows, Skills, the role each kind of worker it
+//! starts runs, and Abilities, with the plugins above them, with what the person
+//! may change. An Alfonso's details show the tabs as pages of their window, with
+//! Save on the bar at its foot (`details::window`). Before a hire, when the
+//! Alfonso doesn't exist yet, the page is a dialog of its own over the hire
+//! form, with only Tools, Flows and Skills in a strip. Only the shown tab's
+//! panel scrolls, and each tab keeps where it was scrolled while another is
+//! shown.
 //!
 //! Checking, picking and switching tabs only change the page's draft, and a
 //! tab switch changes none of it. One press on
 //! Save, which the input gate lets through once, sends every change as one
 //! batch (`agent.configure`), each plugin switched on or off as its own
 //! call to Service Connections (`plugin_access.grant`, which this
-//! computer's check must pass, or `plugin_access.revoke`), and each ability
+//! computer's check must pass, or `plugin_access.revoke`; where a plugin's
+//! permission counts on all of the person's computers, they confirm it in a
+//! dialog first, [`plugin_sign`]), and each ability
 //! ticked on, unticked or with changed picks as its own call to Browser and
 //! Computer Use (`ability_access.grant`, which this computer's check must
 //! pass, or `ability_access.revoke`), except that a Browser and Computer
@@ -32,22 +34,22 @@
 //! once. What each row shows, and what may change, is core's
 //! (`panes::persona_config`).
 //!
-//! For an Alfonso held on a paired computer, the Plugins tab lists that
-//! computer's plugins and its switches go to that computer's Service
-//! Connections, over the link and offers its list was read under. The
-//! Abilities tab likewise lists that computer's abilities, reads their
-//! choices there and sends their changes there. A switch or an ability
-//! change made over one computer, binding, link or set of offers is left
-//! behind when any of them changes, and its row is drawn under a key that
-//! names them, so neither a press nor a key on it can reach a list read
-//! since.
+//! For an Alfonso held on a paired computer, the Abilities tab lists that
+//! computer's plugins, and its switches go to that computer's Service
+//! Connections, over the link its list was read under, and only while that
+//! computer offers what it offered then. It likewise lists that computer's
+//! abilities, reads their choices there and sends their changes there. A
+//! switch or an ability change made over one computer, binding, link or set
+//! of offers is left behind when any of them changes, and its row is drawn
+//! under a key that names them, so neither a press nor a key on it can reach
+//! a list read since.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 
 use alfonso_core::gate::Operation;
-use alfonso_core::panes::catalog::{Chip, Pick};
+use alfonso_core::panes::catalog::Chip;
 use alfonso_core::panes::persona_config::abilities::{self, Abilities, ChoicesRead, Unconfirmed};
 use alfonso_core::panes::persona_config::plugins::{
     self as plugin_rules, PluginSave, Servers, Switch, Switches,
@@ -61,11 +63,12 @@ use alfonso_core::wire::plugin_access::{Access, Refusal};
 use alfonso_core::wire::{ability_access as abilities_wire, outbox};
 use rune::{Key, KeyEvent, Live, Mods, TextEdit, Tx, WakeKey};
 
-use super::Dialog;
+use super::{Dialog, details};
+use crate::shared_clock;
 use crate::shown::Shown;
 use crate::source::agent_dialogs::persona_config::{
-    self as source, AbilityChanges, AbilityPlace, AccessAt, Answer, Followed, PairedAccess,
-    PluginPlace, PluginSwitches, ReadStamp, Reply,
+    self as source, AbilityChanges, AbilityPlace, AccessAt, Answer, Followed, HeldSave,
+    PairedAccess, PluginPlace, PluginSwitches, ReadStamp, Reply,
 };
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::action::Painted;
@@ -75,13 +78,18 @@ pub(crate) mod ability_scenes;
 pub(crate) mod address_scenes;
 pub(crate) mod change_scenes;
 mod draw;
+pub(super) use draw::{NOTE, SAVE_KEYS, in_details, save_action, tab_place};
+pub(super) use one_list::{add_button, escape};
 pub(crate) mod flow_scenes;
 mod flows;
 mod grant_batch;
 #[cfg(test)]
 pub(crate) mod grant_samples;
+mod one_list;
+pub(super) mod one_list_scenes;
 mod plugin_draw;
 mod plugin_scenes;
+pub(super) mod plugin_sign;
 pub(crate) mod scenes;
 mod served_scenes;
 mod skill_scenes;
@@ -93,7 +101,6 @@ pub(crate) mod typed;
 
 /// The foot's Save, Done in the hire form.
 pub(crate) const SAVE: &str = "persona-config-save";
-pub(crate) const CANCEL: &str = "persona-config-cancel";
 /// The hire form's Use the defaults.
 pub(crate) const DEFAULTS: &str = "persona-config-defaults";
 /// The head's way back to the hire form.
@@ -182,12 +189,31 @@ pub(crate) fn ability_key_at(at: &AccessAt, ability: &str, part: &str) -> String
 /// isn't confirmed yet. Each poll asks for it again and replaces the last.
 const READ_AGAIN: WakeKey = WakeKey::new(0x4142_494c_4954_5953);
 
-/// The Plugins section's Open the Catalog, while no plugin is installed.
-pub(crate) const PLUGINS_CATALOG: &str = "persona-config-plugins-catalog";
+/// Where an opening of the page stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stand {
+    /// A dialog of its own before a hire, with the strip of tabs.
+    #[default]
+    Dialog,
+    /// Inside an Alfonso's details, whose list of pages shows one tab at a
+    /// time in place of the strip.
+    Details {
+        /// Whether the details show the tab now, rather than a page of
+        /// their own. The changes stay either way.
+        shown: bool,
+        /// Every change of the last Save landed.
+        saved: bool,
+        /// The bar says so until another page is shown.
+        told: bool,
+        /// The tab with the first refusal of the Save under way.
+        refused: Option<Tab>,
+    },
+}
 
 /// One opening of the page.
 pub struct Opened {
     opening: String,
+    stand: Stand,
     /// The Alfonso it is about; none in the hire form.
     agent: Option<String>,
     /// The computer this page was opened for. Keep the person's draft on
@@ -237,6 +263,11 @@ pub struct Opened {
     /// change of the page.
     typed: Shown<typed::Editors>,
     grant: Option<grant_batch::Progress>,
+    /// How far a Save that may have to be signed is, while it waits.
+    signing: Option<plugin_sign::Signing>,
+    /// The plugins whose signed permission doesn't count any more, until they
+    /// are prepared again.
+    outdated: Vec<Switch>,
     /// A call of the last Save was refused, may not have landed, or turned
     /// an ability off that isn't confirmed yet, so the page stays open,
     /// saying which, when the last call answers. So it does when the
@@ -257,6 +288,8 @@ pub struct Opened {
     /// top stood from the list's, when another tab was shown. Written
     /// outside a draw.
     skills_at: flows::Shared<Option<(String, f32)>>,
+    /// The one list of services and abilities on the details' page.
+    list: one_list::View,
     /// The batch Save was last drawn for, and the number that names the
     /// drawing. A press on Save acts only on the batch its button showed.
     save_button: RefCell<SaveButton>,
@@ -274,6 +307,7 @@ impl Opened {
     fn new(agent: Option<String>, mode: Mode, persona: Option<String>) -> Self {
         Self {
             opening: outbox::new_id(),
+            stand: Stand::default(),
             agent,
             holder: None,
             name: None,
@@ -291,11 +325,14 @@ impl Opened {
             searches: Shown::default(),
             typed: Shown::default(),
             grant: None,
+            signing: None,
+            outdated: Vec::new(),
             stays_open: false,
             changed_since: false,
             left_check: std::cell::Cell::default(),
             flows: flows::View::default(),
             skills_at: flows::Shared::default(),
+            list: one_list::View::default(),
             save_button: RefCell::default(),
         }
     }
@@ -337,6 +374,52 @@ impl Opened {
         rules::tabs(self.mode)
     }
 
+    /// Whether `tab`'s rows are in sight.
+    fn shows(&self, tab: Tab) -> bool {
+        match self.stand {
+            Stand::Dialog => self.tab == tab,
+            Stand::Details { shown, .. } => shown && self.tab == tab,
+        }
+    }
+
+    fn inside(&self) -> bool {
+        matches!(self.stand, Stand::Details { .. })
+    }
+
+    /// The control that shows the page's tab: in the strip, or in the
+    /// details' list of pages.
+    fn tab_control(&self) -> String {
+        if self.inside() {
+            details::window::list_key(alfonso_core::panes::details_dialog::window::Part::of(
+                self.tab,
+            ))
+        } else {
+            tab_key(self.tab)
+        }
+    }
+
+    /// Whether every change of the last Save landed and nothing was changed
+    /// since: the draft waits only for the read that shows it.
+    fn saved(&self) -> bool {
+        matches!(self.stand, Stand::Details { saved: true, .. }) && !self.changed_since
+    }
+
+    /// The details show a page of their own.
+    pub(super) fn out_of_sight(&mut self) {
+        if let Stand::Details { shown, .. } = &mut self.stand {
+            *shown = false;
+        }
+    }
+
+    /// Whether closing the page now could lose a change of the person's.
+    pub(super) fn holds_draft(&self) -> bool {
+        !self.saved() && self.draft.as_ref().is_some_and(Draft::dirty)
+            || self.switches.holds()
+            || self.abilities.holds()
+            || self.grant.is_some()
+            || self.sending()
+    }
+
     /// Whether any call of the last Save is still to answer.
     fn sending(&self) -> bool {
         self.save.sending() || self.switches.sending() || self.abilities.sending()
@@ -362,11 +445,29 @@ pub(crate) fn held_agents(s: &App, which: impl Which) -> Vec<String> {
         .as_ref()
         .into_iter()
         .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
-        .filter_map(|dialog| match dialog {
-            Dialog::PersonaConfig(opened) => opened.agent.clone(),
-            _ => None,
-        })
+        .filter_map(page_in)
+        .filter_map(|page| page.agent.clone())
+        // The details of an archived Alfonso can stay open once it is gone,
+        // and nothing answers for it any more.
+        .filter(|agent| s.agent(agent).is_some())
         .collect()
+}
+
+/// The page in `dialog`: the dialog itself, or inside an Alfonso's details.
+fn page_in(dialog: &Dialog) -> Option<&Opened> {
+    match dialog {
+        Dialog::PersonaConfig(page) => Some(page),
+        Dialog::Details(opened) => Some(opened.made_of()),
+        _ => None,
+    }
+}
+
+fn page_in_mut(dialog: &mut Dialog) -> Option<&mut Opened> {
+    match dialog {
+        Dialog::PersonaConfig(page) => Some(page),
+        Dialog::Details(opened) => Some(opened.made_of_mut()),
+        _ => None,
+    }
 }
 
 /// Whether the window `which` holds a configuration page whose Plugins
@@ -390,12 +491,17 @@ pub(crate) fn cover(s: &mut App, page: Opened, back: &str, tx: &mut Tx) {
     tx.instant();
 }
 
-/// Opens the page for `agent` over its details, which stay beneath it and
-/// have the keyboard back on `back` when it closes.
-pub(crate) fn open(s: &mut App, agent: &str, back: &str, tx: &mut Tx) {
-    if s.agent(agent).is_none() {
-        return;
-    }
+/// Has what `agent` is made of read afresh for the details that opened. The
+/// worker roles change in the Catalog, which no watch here follows, and the
+/// plugins in the Catalog and in other Alfonsos' details, whose changes this
+/// app follows no event of: each opening reads them again.
+pub(super) fn read_afresh(s: &mut App, agent: &str) {
+    source::read_page_again(&mut s.data, agent);
+}
+
+/// The page that an opening of `agent`'s details holds, over what was last
+/// read of it, in sight only once they show one of its tabs.
+pub(super) fn for_details(s: &App, agent: &str) -> Opened {
     let persona = s
         .data
         .details
@@ -404,6 +510,12 @@ pub(crate) fn open(s: &mut App, agent: &str, back: &str, tx: &mut Tx) {
         .and_then(|details| details.persona.as_ref())
         .map(|persona| persona.title.clone());
     let mut opened = Opened::new(Some(agent.to_owned()), Mode::Alfonso, persona);
+    opened.stand = Stand::Details {
+        shown: false,
+        saved: false,
+        told: false,
+        refused: None,
+    };
     opened.holder = s.data.write_place(agent).fingerprint().map(str::to_owned);
     opened.follow(source::connection(&s.data, agent));
     if let Some(read) = s
@@ -414,31 +526,18 @@ pub(crate) fn open(s: &mut App, agent: &str, back: &str, tx: &mut Tx) {
     {
         opened.take_read(read);
     }
-    s.cover_with_reader(
-        tx.window_key(),
-        Dialog::PersonaConfig(Box::new(opened)),
-        Some(back.to_owned()),
-    );
-    // The worker roles change in the Catalog, which no watch here follows,
-    // and the plugins in the Catalog and in other Alfonsos' pages, whose
-    // changes this app follows no event of: each opening reads them afresh.
-    source::read_page_again(&mut s.data, agent);
-    crate::ui::focus_when_shown(tx, super::SURFACE);
-    tx.instant();
+    opened
 }
 
 fn opened(s: &App, which: impl Which) -> Option<&Opened> {
-    match s.windows.get(which).dialog.as_ref()? {
-        Dialog::PersonaConfig(opened) => Some(opened),
-        _ => None,
-    }
+    page_in(s.windows.get(which).dialog.as_ref()?)
 }
 
 /// A dialog behind another dialog keeps its draft but does not keep a
 /// flow watch open. A hire preview has no Alfonso whose flows we can read.
 pub(crate) fn flows_shown(s: &App, which: impl Which) -> Option<&str> {
     let page = opened(s, which)?;
-    if page.mode == Mode::Alfonso && page.tab == Tab::Flows {
+    if page.mode == Mode::Alfonso && page.shows(Tab::Flows) {
         page.agent.as_deref()
     } else {
         None
@@ -459,10 +558,9 @@ pub(crate) fn marked_agent(s: &App, which: impl Which) -> Option<String> {
 }
 
 fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
-    match s.windows.get_mut(which).dialog.as_mut()? {
-        Dialog::PersonaConfig(opened) => Some(opened),
-        _ => None,
-    }
+    // Looks first: a mutable borrow of the dialog would draw it again.
+    opened(s, which)?;
+    page_in_mut(s.windows.get_mut(which).dialog.as_mut()?)
 }
 
 /// Whether what the Alfonso of the page `opened` is made of can't be
@@ -477,7 +575,7 @@ fn frozen(s: &App, opened: &Opened) -> bool {
 /// Changes the page's draft in the window `tx` is for, and draws again
 /// when it changed. Nothing changes while the page is [`frozen`].
 fn edit(s: &mut App, tx: &mut Tx, change: impl FnOnce(&mut Draft) -> bool) {
-    if opened(s, tx.window_key()).is_some_and(|page| frozen(s, page)) {
+    if opened(s, tx.window_key()).is_some_and(|page| frozen(s, page) || plugin_sign::waits(page)) {
         return;
     }
     let Some(opened) = opened_mut(s, tx.window_key()) else {
@@ -504,21 +602,189 @@ pub(crate) fn pick_tab(s: &mut App, tab: Tab, tx: &mut Tx) {
     if !shown.tabs().contains(&tab) {
         return;
     }
+    if shown.inside() {
+        let part = alfonso_core::panes::details_dialog::window::Part::of(tab);
+        details::window::show(s, part, tx);
+        return;
+    }
     if shown.tab != tab {
-        // The Flows and the Skills list are drawn only while their tab
-        // shows: where one stands is read now, from the list as last laid
-        // out, to come back to.
-        match shown.tab {
-            Tab::Flows => flows::leaving(shown, tx),
-            Tab::Skills => skills::leaving(shown, tx),
-            _ => {}
-        }
+        leaving(shown, tx);
         if let Some(opened) = opened_mut(s, tx.window_key()) {
             opened.tab = tab;
             tx.instant();
         }
     }
     crate::ui::focus(tx, tab_key(tab));
+}
+
+/// The Flows and the Skills list are drawn only while their tab shows: where
+/// one stands is read now, from the list as last laid out, to come back to.
+fn leaving(shown: &Opened, tx: &mut Tx) {
+    if shown.shows(Tab::Flows) {
+        flows::leaving(shown, tx);
+    } else if shown.shows(Tab::Skills) {
+        skills::leaving(shown, tx);
+    }
+}
+
+/// The details show `tab` of the page they hold, or, with none, a page of
+/// their own. The words that the last Save landed go with the change.
+pub(super) fn show_in_details(s: &mut App, which: impl Which, tab: Option<Tab>, tx: &mut Tx) {
+    let Some(page) = opened(s, which) else {
+        return;
+    };
+    leaving(page, tx);
+    let Some(page) = opened_mut(s, which) else {
+        return;
+    };
+    if let Some(tab) = tab {
+        page.tab = tab;
+        if tab == Tab::Abilities {
+            page.list.starts();
+        }
+    }
+    if let Stand::Details { shown, told, .. } = &mut page.stand {
+        *shown = tab.is_some();
+        *told = false;
+    }
+}
+
+/// Discard on the bar of the details: every change not saved yet is undone,
+/// on every page. While a Save is on its way, or nobody knows yet what the
+/// last one saved, nothing is.
+pub(super) fn discard(s: &mut App, tx: &mut Tx) {
+    let Some(page) = opened(s, tx.window_key()).filter(|page| can_discard(s, page)) else {
+        return;
+    };
+    if page.draft.is_none() {
+        return;
+    }
+    let Some(page) = opened_mut(s, tx.window_key()) else {
+        return;
+    };
+    if let Some(draft) = &mut page.draft {
+        draft.reset();
+    }
+    page.switches.discard();
+    page.abilities.discard();
+    page.grant = None;
+    page.changed_since = true;
+    tx.instant();
+}
+
+/// What the details' bar says while something waits for Save.
+pub(super) fn waiting(s: &App, page: &Opened) -> Option<(String, bool)> {
+    draw::note(s, page)
+}
+
+/// Every change of the last Save landed and nothing was changed since. What
+/// it changed stays in the draft until a read shows it.
+pub(super) fn all_saved(page: &Opened) -> bool {
+    page.saved()
+}
+
+/// The bar still says so.
+pub(super) fn tells_saved(page: &Opened) -> bool {
+    page.saved() && matches!(page.stand, Stand::Details { told: true, .. })
+}
+
+/// Tab from what shows the page's tab goes back to the row of the flows that
+/// was used last; Check again, over the rows, comes before any of them.
+pub(super) fn enter(s: &mut App, tx: &mut Tx) -> bool {
+    let failed = opened(s, tx.window_key()).is_some_and(|page| read_failed(s, page).is_some());
+    !failed && flows::enter(s, tx)
+}
+
+/// The titles of everything that waits for Save.
+pub(super) fn changed_titles(s: &App, page: &Opened) -> Vec<String> {
+    plugin_draw::changed(s, page)
+        .into_iter()
+        .chain(changed_abilities(s, page))
+        .chain(
+            page.draft
+                .iter()
+                .flat_map(alfonso_core::panes::details_dialog::window::changed_titles),
+        )
+        .collect()
+}
+
+/// The titles of the abilities that stand otherwise in the draft than they are
+/// saved, also while something of them is still to be chosen.
+fn changed_abilities(s: &App, page: &Opened) -> Vec<String> {
+    let now = abilities_now(s, page);
+    let draft = page.abilities_over(now.at.as_ref());
+    now.list
+        .into_iter()
+        .flatten()
+        .filter(|ability| draft.changed(ability, now.choices.get(&ability.ability)))
+        .map(|ability| ability.title.clone())
+        .collect()
+}
+
+/// How many changes closing the details now would throw away.
+pub(super) fn unsaved(s: &App, page: &Opened) -> usize {
+    if page.saved() {
+        return 0;
+    }
+    page.draft.as_ref().map_or(0, Draft::change_count)
+        + plugin_pending(s, page).changes
+        + changed_abilities(s, page).len()
+}
+
+/// The tabs with something that waits for Save.
+pub(super) fn changed_tabs(s: &App, page: &Opened) -> Vec<Tab> {
+    if page.saved() {
+        return Vec::new();
+    }
+    let access = plugin_pending(s, page).changes > 0 || !changed_abilities(s, page).is_empty();
+    page.draft
+        .iter()
+        .flat_map(alfonso_core::panes::details_dialog::window::changed_tabs)
+        .chain(access.then_some(Tab::Abilities))
+        .collect()
+}
+
+/// Whether a Save is on its way.
+pub(super) fn saving(s: &App, page: &Opened) -> bool {
+    page.sending() || plugin_pending(s, page).sending
+}
+
+/// How many flows run for the page's Alfonso now; none where nobody knows.
+pub(super) fn automations(s: &App, page: &Opened) -> Option<usize> {
+    flows::active(s, page)
+}
+
+/// The lists of plugins and abilities the page shows now; none for one that
+/// isn't known where the Alfonso is.
+pub(super) fn access_lists<'a>(
+    s: &'a App,
+    page: &Opened,
+) -> (Option<&'a [Access]>, Option<&'a [Ability]>) {
+    let held = page
+        .agent
+        .as_deref()
+        .and_then(|agent| s.data.configurations.of(agent));
+    let plugins = plugin_place(s, page).and_then(|place| {
+        let held = held?;
+        (held.plugins_at.as_ref() == Some(&place.at))
+            .then_some(held.plugins.as_deref())
+            .flatten()
+    });
+    (plugins, ability_list(s, page).map(|(_, list)| list))
+}
+
+/// Whether the page offers Check again, after a read that failed.
+pub(super) fn can_check_again(s: &App, page: &Opened) -> bool {
+    read_failed(s, page).is_some()
+}
+
+pub(super) fn can_discard(s: &App, page: &Opened) -> bool {
+    !page.sending()
+        && !plugin_pending(s, page).sending
+        && !page
+            .grant
+            .as_ref()
+            .is_some_and(grant_batch::Progress::unresolved)
 }
 
 /// The arrows, Home and End while a tab holds the keyboard: the arrows show
@@ -532,12 +798,7 @@ pub(crate) fn strip_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => Move::Next,
         Key::Home => Move::First,
         Key::End => Move::Last,
-        // Check again, over the rows, comes before any of them.
-        Key::Tab if ev.mods == Mods::default() => {
-            let failed =
-                opened(s, tx.window_key()).is_some_and(|page| read_failed(s, page).is_some());
-            return !failed && flows::enter(s, tx);
-        }
+        Key::Tab if ev.mods == Mods::default() => return enter(s, tx),
         _ => return false,
     };
     if ev.mods != Mods::default() {
@@ -567,7 +828,7 @@ fn tab_of(item: &Item) -> Tab {
 /// on a tab the person no longer sees. Save and the foot's other buttons
 /// stand outside the tabs and send the changes made on every tab.
 fn showing(s: &App, tab: Tab, tx: &Tx) -> bool {
-    opened(s, tx.window_key()).is_some_and(|opened| opened.tab == tab)
+    opened(s, tx.window_key()).is_some_and(|opened| opened.shows(tab))
 }
 
 /// Whether this computer can't serve `item`: a flow whose module doesn't
@@ -681,10 +942,10 @@ pub(crate) fn install(s: &mut App, from: Tab, tx: &mut Tx) {
     }
 }
 
-/// Closes the page and the dialogs under it, and opens the Catalog.
+/// Closes the page and the dialogs under it, and opens the Catalog; from the
+/// details' window, whose changes would go with it, only once it may.
 fn leave_for_catalog(s: &mut App, tx: &mut Tx) {
-    close_all(s, tx);
-    s.open_view_keyed(alfonso_core::panes::catalog::TITLE, tx);
+    details::window::leave(s, tx, crate::panes::catalog::open_place);
 }
 
 /// Closes the dialog on top in the window `tx` is for and every dialog
@@ -699,18 +960,13 @@ fn close_all(s: &mut App, tx: &mut Tx) {
 /// what it does. The page and the dialogs under it close first, as for
 /// [`install`].
 pub(crate) fn open_plugin(s: &mut App, package: &str, tx: &mut Tx) {
-    if !showing(s, Tab::Plugins, tx) {
+    if !showing(s, Tab::Abilities, tx) {
         return;
     }
-    leave_for_catalog(s, tx);
-    let pick = Pick::Package(package.to_owned());
-    let own = &mut s.windows.get_mut(tx.window_key()).panes.catalog;
-    if own.chip != Chip::Plugins {
-        own.chip = Chip::Plugins;
-    }
-    if own.pick.as_ref() != Some(&pick) {
-        own.pick = Some(pick);
-    }
+    let package = package.to_owned();
+    details::window::leave(s, tx, move |s, tx| {
+        crate::panes::catalog::open_package(s, Chip::Plugins, &package, tx);
+    });
 }
 
 /// Whether the page holds something closing it would drop: a change on any
@@ -849,10 +1105,11 @@ fn plugin_read<'a>(
 /// may change. Switches made over a list read anywhere else are left
 /// behind.
 pub(crate) fn toggle_plugin(s: &mut App, package: &str, drawn: &AccessAt, tx: &mut Tx) {
-    if !showing(s, Tab::Plugins, tx) {
+    if !showing(s, Tab::Abilities, tx) {
         return;
     }
     let Some((at, list)) = opened(s, tx.window_key())
+        .filter(|page| !plugin_sign::waits(page))
         .and_then(|opened| plugin_list(s, opened))
         .filter(|(at, _)| at == drawn)
         .map(|(at, list)| (at, list.to_vec()))
@@ -929,7 +1186,7 @@ fn ability_read<'a>(
         || opened.name.as_deref().unwrap_or_default(),
         |agent| agent.name.as_str(),
     );
-    let computer = s.data.this_computer.as_deref();
+    let computer = s.data.this_label();
     let Some(place) = place else {
         let read = abilities::Read {
             list: None,
@@ -1005,6 +1262,8 @@ struct AbilitiesNow<'a> {
     /// The calls Save sends for them; none while it may send none
     /// ([`abilities::plan`]), which `pending` says why.
     calls: Vec<abilities::AbilityCall>,
+    /// The first ability of which something is still to be chosen.
+    missing: Option<String>,
 }
 
 /// The person's ability changes over the list read where the page's
@@ -1044,6 +1303,7 @@ fn abilities_now<'a>(s: &'a App, opened: &'a Opened) -> AbilitiesNow<'a> {
     let changes = draft.changes(&read);
     AbilitiesNow {
         pending: draft.pending(&read),
+        missing: draft.first_missing(&read).map(str::to_owned),
         calls: abilities::plan(&changes, read.grant_items).unwrap_or_default(),
         changes,
         at,
@@ -1058,7 +1318,8 @@ fn abilities_now<'a>(s: &'a App, opened: &'a Opened) -> AbilitiesNow<'a> {
 /// drawn from, `drawn`, with the page's Alfonso. The page's ability
 /// changes made over a list read anywhere else are left behind.
 fn ability_list_at(s: &mut App, drawn: &AccessAt, tx: &Tx) -> Option<(String, Vec<Ability>)> {
-    let (agent, at, list) = opened(s, tx.window_key()).and_then(|opened| {
+    let page = opened(s, tx.window_key()).filter(|page| !plugin_sign::waits(page));
+    let (agent, at, list) = page.and_then(|opened| {
         let (at, list) = ability_list(s, opened)?;
         Some((opened.agent.clone()?, at, list.to_vec()))
     })?;
@@ -1083,9 +1344,8 @@ fn ability_list_at(s: &mut App, drawn: &AccessAt, tx: &Tx) -> Option<(String, Ve
 
 /// Ticks or unticks an ability in the page's draft, if the person may: on
 /// a row of the list read at `drawn`, while that is still the list a check
-/// may change. A tick that turns it on reads what it may reach, which
-/// opens its lists. Where it takes a typed text, its field has the keyboard
-/// once it shows, unless the person moves on first.
+/// may change. One that turns it on reads what it may reach; it opens nothing,
+/// so the keyboard stays on the switch.
 pub(crate) fn toggle_ability(s: &mut App, ability: &str, drawn: &AccessAt, tx: &mut Tx) {
     if !showing(s, Tab::Abilities, tx) {
         return;
@@ -1110,8 +1370,9 @@ pub(crate) fn toggle_ability(s: &mut App, ability: &str, drawn: &AccessAt, tx: &
         });
     if ticked_on {
         source::read_choices(&mut s.data, &agent, ability);
-        crate::ui::focus_when_shown(tx, typed::first_field_key(drawn, ability));
     }
+    let id = (one_list::Kind::Own, ability.to_owned());
+    one_list::shows_lists(s, &id, drawn, tx);
     tx.instant();
 }
 
@@ -1144,22 +1405,6 @@ pub(crate) fn toggle_changes(s: &mut App, ability: &str, drawn: &AccessAt, tx: &
         source::read_choices(&mut s.data, &agent, ability);
     }
     tx.instant();
-}
-
-/// Opens or folds the lists of an ability that is on, from the line that
-/// says what it reads, on a row of the list read at `drawn`.
-pub(crate) fn open_ability(s: &mut App, ability: &str, drawn: &AccessAt, tx: &mut Tx) {
-    if !showing(s, Tab::Abilities, tx) {
-        return;
-    }
-    let Some((_, list)) = ability_list_at(s, drawn, tx) else {
-        return;
-    };
-    if let Some(opened) = opened_mut(s, tx.window_key())
-        && opened.abilities.open(&list, ability)
-    {
-        tx.instant();
-    }
 }
 
 /// Check again, under an ability that is off but not confirmed yet, on a row
@@ -1226,10 +1471,8 @@ fn searches_mut(
     s: &mut App,
     which: impl Which,
 ) -> Option<&mut BTreeMap<(String, String), TextEdit>> {
-    match Shown::quiet(&mut s.windows.get_mut(which).dialog) {
-        Some(Dialog::PersonaConfig(page)) => Some(&mut *page.searches),
-        _ => None,
-    }
+    let dialog = Shown::quiet(&mut s.windows.get_mut(which).dialog);
+    Some(&mut *page_in_mut(dialog.as_mut()?)?.searches)
 }
 
 /// The editor behind that search on the page in `window`, made on first
@@ -1256,6 +1499,29 @@ pub(crate) fn clear_ability_search(s: &mut App, (ability, list): (&str, &str), t
     if typed && let Some(searches) = searches_mut(s, tx.window_key()) {
         searches.remove(&key);
         tx.instant();
+    }
+}
+
+/// The first ability that keeps Save waiting for a choice, while no Save is on
+/// its way.
+fn missing(s: &App, page: &Opened) -> Option<String> {
+    if page.sending() {
+        return None;
+    }
+    abilities_now(s, page).missing
+}
+
+/// Save while something is still to be chosen: brings the page of abilities to
+/// the front with that row open. It sends nothing.
+fn show_missing(s: &mut App, tx: &mut Tx) {
+    let here = s.windows.id_of(tx.window_key());
+    let Some(id) = opened(s, here).and_then(|page| missing(s, page)) else {
+        return;
+    };
+    details::window::keep_open(s, here);
+    details::window::bring(s, here, Tab::Abilities, tx);
+    if showing(s, Tab::Abilities, tx) {
+        one_list::reveal(s, here, &(one_list::Kind::Own, id), tx);
     }
 }
 
@@ -1462,6 +1728,13 @@ pub(crate) fn save_as_drawn(s: &App, which: impl Which) -> Option<KeptPress> {
     }))
 }
 
+/// Whether everything of the last Save landed on the page in the window
+/// `which`, for a test outside this module.
+#[cfg(test)]
+pub(crate) fn saved_for_test(s: &App, which: impl Which) -> bool {
+    opened(s, which).is_some_and(Opened::saved)
+}
+
 /// Changes the page's draft in the window `tx` is for as one of its own
 /// controls does, for a test outside this module to choose a skill's mode.
 /// Once the Skills tab has controls of its own, tests press those instead.
@@ -1475,6 +1748,13 @@ pub(crate) fn edit_for_test(s: &mut App, tx: &mut Tx, change: impl FnOnce(&mut D
 #[cfg(test)]
 pub(crate) fn draft_for_test(s: &App, which: impl Which) -> Option<&Draft> {
     opened(s, which)?.draft.as_ref()
+}
+
+/// Whether the page in the window `which` doesn't say that everything of the
+/// last Save is saved, for a test outside this module.
+#[cfg(test)]
+pub(crate) fn waits_for_test(s: &App, which: impl Which) -> bool {
+    opened(s, which).is_some_and(|page| !page.saved())
 }
 
 /// Save, from its button or from the keyboard: one press sends the batch,
@@ -1552,6 +1832,7 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
         {
             hold_back(opened, &held);
             tx.instant();
+            show_unsettled(s, here, tx);
         }
         return;
     };
@@ -1585,6 +1866,26 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
     let (opening, switches_at) = (opened.opening.clone(), opened.switches_at.clone());
     if !s.allows_press(tx.window_key(), SAVE, &operation, press) {
         return;
+    }
+    // A plugin turned on here can have a permission to sign, which counts on
+    // all of the person's computers. A paired computer is asked for none: its
+    // Service Connections checks the person as before.
+    if switches_at == AccessAt::Here && switches.iter().any(|switch| switch.on) {
+        let save = HeldSave {
+            opening,
+            fonso: plugin_sign::fonso(s, &agent),
+            stamp: Some(stamp),
+            configure,
+            plugins: PluginSwitches {
+                at: switches_at,
+                switches,
+            },
+            abilities,
+            grant,
+            withheld: held,
+            again: false,
+        };
+        return plugin_sign::begin(s, here, save, tx);
     }
     let sent = source::save(
         s,
@@ -1620,11 +1921,30 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
     opened.grant = grant.map(grant_batch::Progress::Sending);
     opened.stays_open = false;
     opened.changed_since = false;
+    if let Stand::Details { saved, refused, .. } = &mut opened.stand {
+        *saved = false;
+        *refused = None;
+    }
     hold_back(opened, &held);
+    details::window::saving(s, here);
     if !s.data.agent_dialogs.replies.is_empty() {
         tx.wake_after(std::time::Duration::ZERO);
     }
     tx.instant();
+}
+
+/// Brings the first row that the last Save isn't over with to the front, open.
+fn show_unsettled(s: &mut App, here: WindowId, tx: &mut Tx) {
+    if !opened(s, here).is_some_and(Opened::inside) {
+        return;
+    }
+    details::window::keep_open(s, here);
+    details::window::bring(s, here, Tab::Abilities, tx);
+    if showing(s, Tab::Abilities, tx)
+        && let Some(id) = opened(s, here).and_then(|page| one_list::first_unsettled(s, page))
+    {
+        one_list::reveal(s, here, &id, tx);
+    }
 }
 
 /// Holds back `held`, the switches turning on a local server's plugin whose
@@ -1652,7 +1972,7 @@ fn paired_over(mut operation: Operation, over: &PairedAccess) -> Operation {
 
 /// Whether `dialog` is the page that opened as `opening`.
 pub(super) fn sent(dialog: &Dialog, opening: &str) -> bool {
-    matches!(dialog, Dialog::PersonaConfig(opened) if opened.opening == opening)
+    page_in(dialog).is_some_and(|opened| opened.opening == opening)
 }
 
 /// The page that opened as `opening` in the window `which`, on top or
@@ -1665,10 +1985,8 @@ fn opening_mut<'a>(s: &'a mut App, which: WindowId, opening: &str) -> Option<&'a
         .as_mut()
         .into_iter()
         .chain(covered)
-        .find_map(|dialog| match dialog {
-            Dialog::PersonaConfig(opened) if opened.opening == opening => Some(&mut **opened),
-            _ => None,
-        })
+        .filter_map(page_in_mut)
+        .find(|page| page.opening == opening)
 }
 
 /// One answer of a Save's calls. An accepted batch makes the configuration
@@ -1687,6 +2005,10 @@ fn opening_mut<'a>(s: &'a mut App, which: WindowId, opening: &str) -> Option<&'a
 /// since an answer may have waited while it happened. Prefrontal's answer
 /// over a connection the page has left then changes nothing on it.
 pub(super) fn answered(s: &mut App, here: WindowId, reply: Reply, tx: &mut Tx) -> bool {
+    if let Answer::Prepared(save, sorted) = reply.answer {
+        plugin_sign::prepared(s, here, save, sorted, tx);
+        return true;
+    }
     if matches!(reply.answer, Answer::GrantChecked(..)) {
         grant_batch::route_changed(s, here);
     }
@@ -1699,6 +2021,14 @@ pub(super) fn answered(s: &mut App, here: WindowId, reply: Reply, tx: &mut Tx) -
     let mut abilities_again = false;
     let mut check_grant = false;
     let mut overview_again = false;
+    // The page a refusal shows on, should this answer be one.
+    let refused_on = match &reply.answer {
+        Answer::Configure(..) => opened
+            .draft
+            .as_ref()
+            .and_then(alfonso_core::panes::details_dialog::window::first_changed),
+        _ => Some(Tab::Abilities),
+    };
     let (stays, plugins_again) = match reply.answer {
         Answer::Configure(request, result) => {
             let Some(draft) = &mut opened.draft else {
@@ -1719,12 +2049,18 @@ pub(super) fn answered(s: &mut App, here: WindowId, reply: Reply, tx: &mut Tx) -
             // the overview is read again, so the person's next press names
             // the digest Service Connections holds now. Nothing is sent
             // again by itself.
+            if result == Err(Refusal::GrantChanged) && plugin_sign::changed(opened, &switch) {
+                plugin_sign::ask_again(s, here, &reply.opening, tx);
+                return true;
+            }
             overview_again = at == AccessAt::Here && result == Err(Refusal::ServerChanged);
             let Some(switched) = opened.switches.finish_after(&switch, result, started) else {
                 return false;
             };
             (!switched, !opened.switches.sending())
         }
+        // Taken above.
+        Answer::Prepared(..) => return false,
         Answer::Ability(at, change, result) => {
             // An answer to a change made over a list the person has since
             // left behind changes nothing they see.
@@ -1793,7 +2129,26 @@ pub(super) fn answered(s: &mut App, here: WindowId, reply: Reply, tx: &mut Tx) -
         }
     };
     opened.stays_open |= stays;
-    let close = !opened.sending() && !opened.stays_open && !opened.changed_since;
+    let over = !opened.sending();
+    let changed_since = opened.changed_since;
+    let close = over && !opened.stays_open && !opened.changed_since;
+    let mut to_front = None;
+    if let Stand::Details {
+        saved,
+        told,
+        refused,
+        ..
+    } = &mut opened.stand
+    {
+        if stays && refused.is_none() {
+            *refused = refused_on;
+        }
+        if over {
+            *saved = close;
+            *told = close;
+            to_front = refused.take();
+        }
+    }
     if let Some(agent) = opened.agent.clone() {
         if plugins_again {
             source::read_plugins_again(&mut s.data, &agent);
@@ -1811,9 +2166,18 @@ pub(super) fn answered(s: &mut App, here: WindowId, reply: Reply, tx: &mut Tx) -
     if check_grant {
         grant_batch::check(s, here, &reply.opening);
     }
-    let on_top = opened_mut(s, here).is_some_and(|open| open.opening == reply.opening);
-    if close && on_top {
-        super::close(s, tx);
+    plugin_sign::ask_again(s, here, &reply.opening, tx);
+    let on_top = self::opened(s, here).is_some_and(|open| open.opening == reply.opening);
+    if on_top {
+        match to_front {
+            // Somebody who already goes on switching keeps their place.
+            Some(Tab::Abilities) if !changed_since => show_unsettled(s, here, tx),
+            Some(tab) => details::window::bring(s, here, tab, tx),
+            None => {}
+        }
+        if over {
+            details::window::save_over(s, here, close, tx);
+        }
     }
     true
 }
@@ -1834,7 +2198,9 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | settle_confirmed(s, here)
         | forget_stale(s, here)
         | flows::settle_marks(s, here)
-        | grant_batch::route_changed(s, here);
+        | grant_batch::route_changed(s, here)
+        | plugin_sign::poll(s, here)
+        | one_list::poll(s, here);
     leave_check(s, here, tx);
     let Some(page) = opened(s, here) else {
         return forgot;
@@ -1862,13 +2228,15 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// its last read ended, and wakes the window for it. A page under another
 /// dialog, or on another tab, reads nothing meanwhile.
 fn read_again(s: &mut App, here: WindowId, tx: &mut Tx) {
-    source::note_ended(&mut s.data, tx.clock());
+    let clock = shared_clock::now(s, tx);
+    let now = clock.seconds();
+    source::note_ended(&mut s.data, now);
     let agent = opened(s, here)
-        .filter(|page| page.tab == Tab::Abilities)
+        .filter(|page| page.shows(Tab::Abilities))
         .and_then(|page| page.agent.clone());
-    let due = agent.and_then(|agent| source::read_waiting_again(&mut s.data, &agent, tx.clock()));
+    let due = agent.and_then(|agent| source::read_waiting_again(&mut s.data, &agent, now));
     if let Some(due) = due {
-        tx.wake_at_key(READ_AGAIN, due);
+        tx.wake_at_key(READ_AGAIN, clock.wake(due));
     }
 }
 
@@ -1881,10 +2249,7 @@ fn pages(s: &App, here: WindowId) -> impl Iterator<Item = &Opened> {
         .as_ref()
         .into_iter()
         .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
-        .filter_map(|dialog| match dialog {
-            Dialog::PersonaConfig(page) => Some(&**page),
-            _ => None,
-        })
+        .filter_map(page_in)
 }
 
 /// Has each configuration page the window `here` holds note the connection
@@ -1917,7 +2282,11 @@ fn settle_confirmed(s: &mut App, here: WindowId) -> bool {
             let held = s.data.configurations.of(page.agent.as_deref()?)?;
             let (mut switches, mut abilities) = (page.switches.clone(), page.abilities.clone());
             let mut settled = held.plugins_at.as_ref() == Some(&page.switches_at)
-                && switches.listed(held.plugins_read);
+                && switches.listed(held.plugins_read)
+                    | switches.counted(
+                        held.plugins_read,
+                        held.plugins.as_deref().unwrap_or_default(),
+                    );
             if held.abilities_at.as_ref() == Some(&page.abilities_at) {
                 settled |= abilities.listed(held.abilities_read);
                 for (ability, read) in &held.choices_read {
@@ -1950,7 +2319,7 @@ fn leave_check(s: &App, here: WindowId, tx: &mut Tx) {
             page.left_check.set(false);
         }
         if tx.focused().is_none() {
-            crate::ui::focus(tx, tab_key(page.tab));
+            crate::ui::focus(tx, page.tab_control());
         }
     } else if tx.focused() == Some(CHECK_READ) && read_failed(s, page).is_none() {
         page.left_check.set(true);
@@ -1994,6 +2363,10 @@ pub(super) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if !tx.key_repeat() {
+        if opened(s, tx.window_key()).is_some_and(|page| missing(s, page).is_some()) {
+            show_missing(s, tx);
+            return true;
+        }
         let drawn = opened(s, tx.window_key())
             .and_then(|opened| opened.save_button.borrow().last.upgrade());
         if let Some(drawn) = drawn {
@@ -2073,7 +2446,12 @@ mod currency_tests {
         }
         assert!(source::current(&rt.state, &agent).is_some());
         rt.update(|s, tx| {
-            open(s, &agent, "back", tx);
+            crate::dialog::persona_config::scenes::on_tab(
+                s,
+                &agent,
+                alfonso_core::panes::persona_config::Tab::Tools,
+                tx,
+            );
             toggle(s, &Item::capability("shell.exec/v1"), tx);
         });
         settle(&mut rt, 3);
@@ -2184,7 +2562,7 @@ mod currency_tests {
         rt.update(|s, tx| {
             s.data.places.by_agent.remove(&agent);
             s.data.decide_for_test(&agent);
-            pick_tab(s, Tab::Plugins, tx);
+            pick_tab(s, Tab::Abilities, tx);
         });
         for _ in 0..60 {
             let page = opened(&rt.state, crate::state::FIRST).unwrap();

@@ -436,7 +436,7 @@ struct Floor {
 }
 
 use Component::{Alfonso, Asks, Breakdown, Cache, Computers, Context};
-use Component::{DeviceApprovals, Timeline, Work};
+use Component::{DeviceApprovals, Timeline};
 use Component::{Room, RoomList, RoomMembers};
 
 // Rune's laid-out nodes per page and inspector elements per pane, measured
@@ -444,17 +444,17 @@ use Component::{Room, RoomList, RoomMembers};
 // Fleet has no floor: its card list now builds only the cards in sight.
 // A Board pane has no floor either: it now builds only the lanes in sight.
 // Nor has a Chat, a Transcript or a Step log pane: at its end, where it
-// rests, each builds only what its viewport and its reach need.
+// rests, each builds only what its viewport and its reach need. So does a
+// Work pane, and an Artifacts pane, each with a thousand rows here.
 // A page's floor leaves out what those panes measured, named beside it.
 const FLOORS: &[Floor] = &[
-    // The board measured 355, the chat 329 and the step log 271 of this
-    // page's 2,834.
+    // The board measured 355, the chat 329, the step log 271 and the work 213
+    // of this page's 2,834.
     Floor {
         page: busy_fleet::REARRANGED_FOCUS,
-        nodes: 1_879,
+        nodes: 1_666,
         panes: &[
             (Cache, &[710]),
-            (Work, &[213]),
             (Timeline, &[106]),
             (Breakdown, &[93]),
             (Asks, &[14]),
@@ -486,9 +486,11 @@ const FLOORS: &[Floor] = &[
         nodes: 1_981,
         panes: &[(RoomList, &[1_277]), (RoomMembers, &[17])],
     },
+    // The list builds only the cards near sight: it measured 127 of this
+    // page's 1,058, and the page's floor is the rest.
     Floor {
         page: "Artifacts",
-        nodes: 1_399,
+        nodes: 931,
         panes: &[],
     },
     // Flows has no floor: its flat list used to mount every flow card.

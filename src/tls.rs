@@ -1,13 +1,9 @@
 use std::sync::Arc;
 
-pub(crate) fn install_provider() {
-    // Choose AWS-LC to offer hybrid key exchange. With both AWS-LC and ring
-    // linked, rustls can't pick a process default on its own.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
-
 pub(crate) fn internet_http() -> Result<reqwest::ClientBuilder, rustls::Error> {
-    Ok(reqwest::Client::builder().use_preconfigured_tls(internet_config()?))
+    Ok(reqwest::Client::builder()
+        .use_preconfigured_tls(internet_config()?)
+        .proxy(alfonso_fed::internet_proxy()))
 }
 
 fn internet_config() -> Result<rustls::ClientConfig, rustls::Error> {

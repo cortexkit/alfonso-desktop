@@ -137,7 +137,10 @@ fn a_revocation_completed_before_a_gap_does_not_show_applied_again_on_return() {
     removals.read(&inventory("removal-retention-expired"), 2);
     removals.read(&inventory("applied"), 3);
     let held = recorded::held(&recorded::reply("applied"));
-    let names = super::super::computers::Machines::of(held.inventory.as_ref().unwrap());
+    let names = super::super::computers::Machines::of(
+        held.inventory.as_ref().unwrap(),
+        &Default::default(),
+    );
     let Some(super::super::card::SharedRow::Card(card)) =
         super::super::card::shared_row(&held, &removals, &names, &recorded::first(&held), true)
     else {
@@ -514,7 +517,10 @@ fn a_lost_reply_blocks_until_a_read_after_it_and_keeps_its_sentence() {
 /// The card of the first row of `reply`, given `removals`.
 fn card_with(reply: &Value, removals: &Removals) -> super::super::card::Card {
     let held = recorded::held(reply);
-    let names = super::super::computers::Machines::of(held.inventory.as_ref().unwrap());
+    let names = super::super::computers::Machines::of(
+        held.inventory.as_ref().unwrap(),
+        &Default::default(),
+    );
     match super::super::card::shared_row(&held, removals, &names, &recorded::first(&held), true) {
         Some(super::super::card::SharedRow::Card(card)) => *card,
         other => panic!("no card: {other:?}"),

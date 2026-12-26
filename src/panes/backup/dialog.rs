@@ -44,6 +44,9 @@ pub struct Opened {
     /// dialog closes.
     pub(crate) return_focus: String,
     pub(super) picker_problem: Option<&'static str>,
+    /// The request key of the start this dialog sent for its folder, so that
+    /// it closes when that start has gone through, and for no other job.
+    pub(super) sent: Option<String>,
 }
 
 /// The key of the Restore… button on row `at` of pane `pane`.
@@ -83,14 +86,14 @@ pub(crate) fn open(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
             (path.to_owned(), child.name.clone(), child.size)
         }
     };
-    let Some(point) = point_of(s, &place) else {
+    let Some(point) = point_of(s, window, &place) else {
         return;
     };
     let (now, zone) = (s.fleet_model().now, s.zone());
     let computer = rules::name_of(
         &point.computer,
         point.this_computer,
-        s.data.backup.computers.as_deref(),
+        super::computers(s).as_deref(),
         now,
         zone,
     );
@@ -110,6 +113,7 @@ pub(crate) fn open(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
         name,
         return_focus: row_button(pane, at),
         picker_problem: None,
+        sent: None,
     };
     // A refusal of an earlier start, for another part or folder, isn't this
     // dialog's to show.
@@ -127,16 +131,13 @@ pub(crate) fn open(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
     tx.instant();
 }
 
-/// Closes this window's dialog once its restore has started: the job line
-/// follows it from there. Returns whether it closed.
+/// Closes this window's dialog once the restore it sent has started: the job
+/// line follows it from there. An ended job of the same folder still on the
+/// page is another restore's, and closes nothing. Returns whether it closed.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let started = match &*s.windows.get(tx.window_key()).dialog {
         Some(Dialog::BackupRestore(opened)) => {
-            let held = &s.data.backup;
-            held.start.is_none()
-                && held.job.as_ref().is_some_and(|job| {
-                    job.folder.as_deref() == Some(opened.restore.target.as_str())
-                })
+            opened.sent.is_some() && s.data.backup.went_through == opened.sent
         }
         _ => false,
     };
@@ -164,7 +165,10 @@ fn restore_pressed(s: &mut App, tx: &mut Tx) {
     if !source::can_call(s) || !s.allows(RESTORE, &restore.operation(), tx) {
         return;
     }
-    source::start_restore(s, restore, name);
+    let sent = source::start_restore(s, restore, name);
+    if let Some(Dialog::BackupRestore(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog {
+        opened.sent = sent;
+    }
 }
 
 /// Choose…: the system's folder picker, whose answer, a frame or more
@@ -197,6 +201,11 @@ fn choose(s: &mut App, tx: &mut Tx) {
                 match result {
                     Ok(Some(path)) => {
                         if let Ok(path) = path.into_os_string().into_string() {
+                            // Another folder is another restore, which nobody
+                            // has pressed yet.
+                            if opened.restore.target != path {
+                                opened.sent = None;
+                            }
                             opened.restore.target = path;
                         }
                     }

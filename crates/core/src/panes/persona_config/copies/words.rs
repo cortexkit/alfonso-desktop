@@ -13,9 +13,10 @@ use super::super::FROM_PERSONA;
 use super::super::flow_groups::ends_in_persona;
 use super::{By, CopyRow, Link, Outcome, aligned, one_time_at, template_id};
 use crate::panes::flows::{
-    NameClock, Shape, capitalised, flow_name, flow_package, instant, module_name,
-    projected_heading, purpose_below, shape, when_words,
+    NameClock, Shape, flow_name, flow_package, instant, module_name, projected_heading,
+    purpose_below, shape, when_words,
 };
+use crate::phrases::capitalized;
 use crate::wire::agent_configuration::Configuration;
 use crate::wire::flows::{Ends, Flow, Flows, Keeper, Maker, Template};
 use crate::wire::health::ModuleNames;
@@ -493,7 +494,7 @@ fn last_run(at: i64, outcome: Outcome<'_>, clock_at: NameClock) -> String {
     let outcome = match outcome {
         Outcome::Succeeded => "Succeeded".into(),
         Outcome::Failed => "Failed".into(),
-        Outcome::Other(words) => capitalised(&words.replace('_', " ")),
+        Outcome::Other(words) => capitalized(&words.replace('_', " ")),
     };
     match instant(at, clock_at) {
         Some(when) => format!("{outcome} \u{b7} {when}"),

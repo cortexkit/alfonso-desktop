@@ -214,18 +214,11 @@ fn chat_window() -> rune::Runtime<App> {
         home(app, AGENT);
         // `home` sets the harness and session ID, not the chat's rows.
         // Load one page and leave it unchanged as the card comes in.
-        let page = alfonso_core::wire::transcript::page(include_bytes!(
+        let page = crate::chat::scenes::reply(include_bytes!(
             "../../../fixtures/phone-reader-say-v3/04-newest-page-without-say.json"
-        ))
-        .unwrap();
-        assert!(!page.messages.is_empty());
-        let chat = crate::chat::pane::Chat::from_messages(
-            &page.messages,
-            &app.agent(AGENT).unwrap().name,
-            crate::chat::levels::Level::Conversation,
-            app.zone(),
-        );
-        app.chats.insert(AGENT.into(), chat);
+        ));
+        let chat = app.data.chat_of(AGENT).unwrap();
+        crate::chat::scenes::hold_page(app, &chat, &page);
     })
 }
 

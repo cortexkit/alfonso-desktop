@@ -43,6 +43,7 @@ mod outcomes;
 mod press;
 mod preview;
 mod tickets;
+mod watch;
 
 #[cfg(test)]
 mod options_tests;
@@ -54,12 +55,15 @@ mod press_tests;
 mod preview_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;
 
 pub use options::*;
 pub use outcomes::*;
 pub use press::*;
 pub use preview::*;
 pub use tickets::*;
+pub use watch::*;
 
 use press::{Reserved, Sent};
 use preview::PreviewState;

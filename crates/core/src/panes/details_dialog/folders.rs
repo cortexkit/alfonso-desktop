@@ -302,6 +302,35 @@ impl Folders {
     pub fn refused(&self) -> bool {
         self.failure.is_some() || self.refresh_failed || self.picker_problem.is_some()
     }
+
+    /// Whether the last folder change was refused locally because this
+    /// computer couldn't ask the person (never for a paired holder).
+    pub fn cannot_ask(&self) -> bool {
+        !self.there
+            && self
+                .failure
+                .as_ref()
+                .is_some_and(|error| error.cannot_ask())
+    }
+
+    /// The app's own sentence for that refusal before any service advice.
+    pub fn cannot_ask_first(&self) -> Option<String> {
+        if !self.cannot_ask() {
+            return None;
+        }
+        self.failure
+            .as_ref()
+            .map(|error| refusal(error, self.registry()).into_owned())
+    }
+
+    /// Drops that local cannot-ask refusal once the service can ask again.
+    pub fn clear_cannot_ask(&mut self) -> bool {
+        if !self.cannot_ask() {
+            return false;
+        }
+        self.failure = None;
+        true
+    }
 }
 
 #[cfg(test)]

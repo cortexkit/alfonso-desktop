@@ -52,10 +52,9 @@ It preserves the producer's README, manifest, and all 60 JSON samples.
 
 ## History of answers
 
-[`answer-history-v1.1-pretag`](answer-history-v1.1-pretag/) is Approvals'
-(Cingulate) `test-vectors/answer-history-v1` at its tag `answer-history-v1`,
-commit `84439fed3c7e`, with a newer README and manifest and `given.json`, copied
-before they had a tag. The manifest's SHA-256 is
+[`answer-history-v1.1`](answer-history-v1.1/) is Approvals'
+(Cingulate) `test-vectors/answer-history-v1` at its tag `answer-history-v1.1`,
+commit `92d351ebe3b3`. The manifest's SHA-256 is
 `ab32f9756ee155d16137060d19f6ed39f4b0b13542c023e56cecf3c99a6128d3`.
 It keeps all of it byte for byte: the pages of `consent.history`, its rarer
 members, permissions given and denials lifted without a request, removed

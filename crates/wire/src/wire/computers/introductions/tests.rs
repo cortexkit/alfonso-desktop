@@ -7,7 +7,7 @@ use crate::wire::computers::inventory;
 
 fn case(id: &str) -> Value {
     let suite: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/introduce-v1-pretag/operations.json"
+        "../../../../../../fixtures/introduce-v1/operations.json"
     ))
     .unwrap();
     suite["cases"]

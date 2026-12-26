@@ -23,7 +23,7 @@ use subc_client_rs::CallError;
 
 use super::Op;
 use super::agent_details::{Failure, Request, reply};
-use super::harness_switch::ModelRef;
+use super::head_model::Selection;
 
 /// A chat as Magic Context's scan names it: its harness (`opencode2`, `pi`
 /// or `oh-my-pi`) and the harness's own id.
@@ -81,7 +81,9 @@ pub struct NewAlfonso {
     /// refuses a start whose Alfonso names no absolute folder.
     pub folder: String,
     pub name: String,
-    pub model: ModelRef,
+    /// With its effort, and with its speed only for a Prefrontal that takes
+    /// one ([`MODEL_SERVICE_TIER`]).
+    pub model: Selection,
     pub avatar: NewAvatar,
 }
 
@@ -97,6 +99,15 @@ pub struct ProjectChats {
 /// project with `invalid_params`.
 pub const KNOWLEDGE_ONLY: &str = "import-knowledge-only/v1";
 
+/// What a Prefrontal declares that takes a `service_tier` in the model of an
+/// import's Fonso. An older one refuses it with `invalid_params`.
+pub const MODEL_SERVICE_TIER: &str = "import-model-service-tier/v1";
+
+/// What a module declares that brings an old project's memories by the id Magic
+/// Context gives it ([`ProjectStart::old_projects`]). An older one refuses the
+/// member with `invalid_params`.
+pub const OLD_PROJECTS: &str = "import-old-projects/v1";
+
 /// One project of an import: the project, already registered in a workspace,
 /// and the chats it comes with. Without chats only its memories, notes and
 /// indexed commits come, and no Alfonso is made.
@@ -104,6 +115,10 @@ pub const KNOWLEDGE_ONLY: &str = "import-knowledge-only/v1";
 pub struct ProjectStart {
     pub project_id: String,
     pub chats: Option<ProjectChats>,
+    /// The old projects whose memories and notes come into this one although
+    /// none of its folders leads to them, by Magic Context's ids. At most 200,
+    /// each in one project of the import only.
+    pub old_projects: Vec<String>,
 }
 
 fn alfonso(one: &NewAlfonso) -> Value {
@@ -115,7 +130,7 @@ fn alfonso(one: &NewAlfonso) -> Value {
         // accepted start has it; Prefrontal needs it non-blank and at most
         // 256 bytes, and not unique.
         "tag": one.name.to_uppercase(),
-        "model": {"provider": one.model.provider, "model": one.model.model},
+        "model": one.model,
         "avatar": one.avatar.wire(),
     })
 }
@@ -126,14 +141,20 @@ fn alfonso(one: &NewAlfonso) -> Value {
 pub fn start(key: &str, projects: &[ProjectStart]) -> Request {
     let projects: Vec<Value> = projects
         .iter()
-        .map(|project| match &project.chats {
-            Some(chats) => json!({
-                "projectId": project.project_id,
-                "head": alfonso(&chats.head),
-                "hires": chats.hires.iter().map(alfonso).collect::<Vec<_>>(),
-            }),
-            // Prefrontal refuses hires without a head.
-            None => json!({"projectId": project.project_id}),
+        .map(|project| {
+            let mut entry = match &project.chats {
+                Some(chats) => json!({
+                    "projectId": project.project_id,
+                    "head": alfonso(&chats.head),
+                    "hires": chats.hires.iter().map(alfonso).collect::<Vec<_>>(),
+                }),
+                // Prefrontal refuses hires without a head.
+                None => json!({"projectId": project.project_id}),
+            };
+            if !project.old_projects.is_empty() {
+                entry["oldProjects"] = json!(project.old_projects);
+            }
+            entry
         })
         .collect();
     Request::new(
@@ -365,9 +386,8 @@ pub struct Stopped {
 /// The members of a stop's detail this app reads; others are passed over.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 pub struct StopDetail {
-    /// Only some stops carry a runner code. An unfamiliar shape must not
-    /// hide the row or change the service's retry decision.
-    #[serde(default, deserialize_with = "detail_code")]
+    /// Only some stops carry a runner code.
+    #[serde(default, deserialize_with = "optional_string")]
     pub code: Option<String>,
     /// For `name_conflict`: the Alfonso that already holds the name, by id.
     #[serde(default)]
@@ -376,6 +396,14 @@ pub struct StopDetail {
     /// name its chats carry.
     #[serde(default, rename = "subject", deserialize_with = "subject_harness")]
     pub harness: Option<String>,
+    /// For `persona_install_failed`: why installing the persona's package
+    /// stopped, such as `publisher_trust_required`.
+    #[serde(default, deserialize_with = "optional_string")]
+    pub reason: Option<String>,
+    /// For `persona_install_failed`: the persona package that couldn't be
+    /// installed, without its version.
+    #[serde(default, deserialize_with = "optional_string")]
+    pub package: Option<String>,
 }
 
 fn subject_harness<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -385,9 +413,13 @@ fn subject_harness<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D:
         .map(str::to_owned))
 }
 
-fn detail_code<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+/// A detail member that is optional and only meaningful as a string. An
+/// unfamiliar shape reads as absent rather than failing `StopDetail`, which
+/// would cost the row its place in the run or change the service's retry
+/// decision.
+fn optional_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(match Value::deserialize(d)? {
-        Value::String(code) => Some(code),
+        Value::String(text) => Some(text),
         _ => None,
     })
 }
@@ -408,6 +440,25 @@ fn brought<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Brought>, D::Error>
     Ok(value.is_object().then(|| Brought {
         memories: count("memories"),
         notes: count("notes"),
+    }))
+}
+
+/// How far converting a chat has got, in messages. Neither is known while the
+/// chat waits for another one's conversion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Converting {
+    pub done: Option<u64>,
+    pub all: Option<u64>,
+}
+
+/// A `converting` of an unexpected shape leaves its counts unknown; the row is
+/// still read.
+fn converting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Converting>, D::Error> {
+    let value = Value::deserialize(d)?;
+    let count = |member: &str| value.get(member).and_then(Value::as_u64);
+    Ok(value.is_object().then(|| Converting {
+        done: count("done_messages"),
+        all: count("all_messages"),
     }))
 }
 
@@ -463,6 +514,11 @@ pub struct Row {
     /// names the package only while that goes on; older ones never do.
     #[serde(default, deserialize_with = "is_present")]
     pub installing: bool,
+    /// Only while the row's `prepare` step converts a chat of an older
+    /// program. The service leaves it out before and after, and so do older
+    /// versions of it.
+    #[serde(default, deserialize_with = "converting")]
+    pub converting: Option<Converting>,
 }
 
 /// Whether a member is there at all, whatever it holds: its form may grow,

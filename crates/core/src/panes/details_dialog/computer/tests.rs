@@ -33,13 +33,21 @@ fn place(status: &str) -> Place {
 }
 
 fn shown(follow: &Follow, place: Option<&Place>) -> Shown {
+    shown_while(follow, place, false)
+}
+
+/// What the row shows, also while the computer the move goes to isn't
+/// connected (`away`).
+fn shown_while(follow: &Follow, place: Option<&Place>, away: bool) -> Shown {
     Row {
         name: "Clio",
         here: this_computer(),
         this_name: Some("Computer A"),
+        computers: Default::default(),
         this_member: None,
         place,
         follow,
+        away,
         names: &names(),
     }
     .shown()
@@ -396,11 +404,11 @@ fn each_refused_start_has_a_plain_line() {
         ),
         (
             "operator-declined",
-            "You didn’t confirm, so Clio didn’t move.",
+            "Verifying it’s you didn’t complete, so Clio didn’t move.",
         ),
         (
             "operator-presence-unavailable",
-            "This computer couldn’t ask you to confirm, so Clio didn’t move.",
+            "This computer couldn’t ask you to verify it’s you, so Clio didn’t move.",
         ),
         (
             "busy-after-confirmation",
@@ -418,6 +426,20 @@ fn each_refused_start_has_a_plain_line() {
         (
             "move-in-progress",
             "Clio is already moving to another computer.",
+        ),
+        (
+            "phone-move-declined",
+            "Verifying it’s you didn’t complete, so Clio didn’t move.",
+        ),
+        (
+            "project-folder-missing",
+            "Computer B has no folder for the project Field notes yet. Choose one there first: \
+             open Alfonso on Computer B, then Projects & Workspaces.",
+        ),
+        (
+            "workspace-folder-missing",
+            "Computer B has no folder for the workspace Field work yet. Choose one there first: \
+             open Alfonso on Computer B, then Projects & Workspaces.",
         ),
     ];
     let admission: Vec<String> = crate::wire::agent_move::samples::cases()
@@ -472,7 +494,13 @@ fn targets() -> Targets {
 #[test]
 fn the_tiles_are_every_other_computer_greyed_where_it_cant_read_the_alfonso() {
     let a = "a".repeat(32);
-    let tiles = tiles(&targets(), Some(a.as_str()), Some("Computer A"), &names());
+    let tiles = tiles(
+        &targets(),
+        Some(a.as_str()),
+        Some("Computer A"),
+        &Default::default(),
+        &names(),
+    );
     let shown: Vec<(&str, &str, bool)> = tiles
         .iter()
         .map(|tile| (tile.name.as_str(), tile.line.as_str(), tile.enabled))
@@ -491,9 +519,176 @@ fn the_tiles_are_every_other_computer_greyed_where_it_cant_read_the_alfonso() {
     );
     assert_eq!(tiles[0].member, B);
     // Until this computer's member id is known, its name leaves it out.
-    let by_name = super::tiles(&targets(), None, Some("Computer A"), &names());
+    let by_name = super::tiles(
+        &targets(),
+        None,
+        Some("Computer A"),
+        &Default::default(),
+        &names(),
+    );
     assert_eq!(by_name.len(), 3);
     assert!(by_name.iter().all(|tile| tile.name != "Computer A"));
+}
+
+/// A computer that isn't connected can be picked, and what that means is said
+/// before the press. The line keeps its room once it was there. A computer that
+/// can't take the Alfonso keeps its own reason.
+#[test]
+fn a_picked_computer_that_isnt_connected_says_so_before_the_press() {
+    let listed = |away: bool| {
+        let a = "a".repeat(32);
+        let mut tiles = tiles(
+            &targets(),
+            Some(a.as_str()),
+            None,
+            &Default::default(),
+            &names(),
+        );
+        for tile in tiles.iter_mut().filter(|_| away) {
+            tile.isnt_connected(
+                "Not connected".into(),
+                Some("Last heard from 3 h ago".into()),
+            );
+        }
+        tiles
+    };
+    let words = "Computer B isn’t connected. Until it is, Clio can’t answer. You can stop the \
+                 move at any time.";
+    let mut picker = Picker::default();
+    let here = listed(false);
+    picker.note_away(&here);
+    assert_eq!(picker.away_line("Clio", &here), None);
+    assert!(!picker.has_heard_line(&here));
+    let gone = listed(true);
+    let lines: Vec<&str> = gone.iter().map(|tile| tile.line.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "Not connected",
+            "Can’t read its memory yet",
+            "Doesn’t run Voice"
+        ]
+    );
+    assert!(gone[0].enabled && picker.can_start(&gone));
+    assert_eq!(
+        gone[0].spoken(&gone[0].name),
+        "Computer B, Not connected, Last heard from 3 h ago"
+    );
+    assert!(gone[1].heard.is_none() && picker.has_heard_line(&gone));
+    assert_eq!(
+        picker.away_line("Clio", &gone),
+        Some((words.to_owned(), true))
+    );
+    picker.note_away(&gone);
+    assert_eq!(
+        picker.away_line("Clio", &here),
+        Some((words.to_owned(), false)),
+        "its room stays"
+    );
+    assert!(picker.has_heard_line(&here));
+}
+
+/// A computer that doesn't run a service the Alfonso uses can still take it,
+/// and what that means is said before the press, in Entorhinal's own recorded
+/// answer. The line keeps its room for a tile that has nothing to say.
+#[test]
+fn a_service_that_doesnt_run_on_the_picked_computer_is_named_before_the_press() {
+    use crate::wire::agent_move::samples::{answer, recorded_targets};
+    let targets = crate::wire::agent_move::targets_reply(answer(&recorded_targets(
+        "live-target-missing-modules",
+    )))
+    .unwrap();
+    let a = "a".repeat(32);
+    let tiles = tiles(
+        &targets,
+        Some(a.as_str()),
+        None,
+        &Default::default(),
+        &names(),
+    );
+    let lines: Vec<(&str, bool)> = tiles
+        .iter()
+        .map(|tile| (tile.line.as_str(), tile.enabled))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (CAN_TAKE, true),
+            ("Can’t read its Runner data yet", false),
+            (CAN_TAKE, true)
+        ]
+    );
+    let words = "A computer with no name doesn’t run Optional and Runner. What those services \
+                 keep for Clio waits there until they do.";
+    let mut picker = Picker::default();
+    assert_eq!(
+        picker.waits_line("Clio", &tiles),
+        Some((words.to_owned(), false)),
+        "Computer B runs them all"
+    );
+    assert!(picker.pick(&tiles, 2));
+    assert_eq!(
+        picker.waits_line("Clio", &tiles),
+        Some((words.to_owned(), true))
+    );
+    let mut one = tiles.clone();
+    one[2].waits_for.truncate(1);
+    assert_eq!(
+        picker.waits_line("Clio", &one).unwrap().0,
+        "A computer with no name doesn’t run Optional. What that service keeps for Clio waits \
+         there until it does."
+    );
+    for tile in &mut one {
+        tile.waits_for.clear();
+    }
+    assert_eq!(picker.waits_line("Clio", &one), None);
+}
+
+/// A move that waits for a computer that isn't connected says so at once, with
+/// or without Entorhinal's own word that it can't reach it, and no longer once
+/// the computer is there, the move was stopped or it is at another step.
+#[test]
+fn a_move_that_waits_for_a_computer_that_isnt_connected_says_so_at_once() {
+    let step = |shown: &Shown, at: usize| match shown {
+        Shown::Moving { steps, .. } => steps[at].clone(),
+        other => panic!("not moving: {other:?}"),
+    };
+    let mut held = sample("status-published");
+    held.hold = Some(Hold {
+        code: "door_unavailable".into(),
+        module_id: None,
+    });
+    for record in [sample("status-published"), held.clone()] {
+        let follow = following(record);
+        let waits = step(&shown_while(&follow, None, true), 2);
+        assert_eq!(waits.words, "Waiting for Computer B");
+        assert_eq!((waits.mark, waits.tone), (Mark::Waiting, Tone::Waiting));
+        assert_eq!(
+            waits.note.as_deref(),
+            Some("It isn’t connected, and Clio can’t answer until it is.")
+        );
+        let there = step(&shown(&follow, None), 2);
+        assert_eq!(there.words, "Waiting for Computer B to take it");
+    }
+    let mut asked = held.clone();
+    asked.hold.as_mut().unwrap().module_id = Some("prefrontal".into());
+    let mut stopping = held;
+    stopping.abort_requested = Some(wire::AbortRequested {
+        reason: Some("operator".into()),
+    });
+    for record in [asked, stopping, sample("status-sealed")] {
+        let at = if record.step == "sealed" { 1 } else { 2 };
+        let follow = following(record);
+        let away = step(&shown_while(&follow, None, true), at);
+        assert_eq!(away, step(&shown(&follow, None), at));
+    }
+    let place = place("held_elsewhere");
+    let follow = following(sample("status-published"));
+    assert_eq!(
+        shown_while(&follow, Some(&place), true),
+        shown(&follow, Some(&place)),
+        "the computer holds it already"
+    );
 }
 
 #[test]
@@ -511,7 +706,13 @@ fn this_computer_is_the_holder_every_confirmed_place_here_names() {
 #[test]
 fn the_picker_steps_over_greyed_tiles_and_sentence_asks_to_verify_its_you() {
     let a = "a".repeat(32);
-    let tiles = tiles(&targets(), Some(a.as_str()), None, &names());
+    let tiles = tiles(
+        &targets(),
+        Some(a.as_str()),
+        None,
+        &Default::default(),
+        &names(),
+    );
     let mut picker = Picker::default();
     assert_eq!(picker.picked(&tiles).map(|(at, _)| at), Some(0));
     assert_eq!(picker.step(&tiles, 1), None, "the others are greyed");
@@ -519,7 +720,7 @@ fn the_picker_steps_over_greyed_tiles_and_sentence_asks_to_verify_its_you() {
     assert_eq!(picker.button(&tiles), "Move to Computer B");
     assert_eq!(
         sentence("Clio", "Computer B"),
-        "Clio stops here and carries on on Computer B. Its chats, memory, notes and settings \
+        "Clio stops here and continues on Computer B. Its chats, memory, notes and settings \
          move with it, and it lives on Computer B from then on. It moves only while it’s idle. \
          You’ll be asked to verify it’s you."
     );
@@ -528,7 +729,13 @@ fn the_picker_steps_over_greyed_tiles_and_sentence_asks_to_verify_its_you() {
 #[test]
 fn a_start_tried_again_keeps_its_request_key_until_one_is_accepted() {
     let a = "a".repeat(32);
-    let tiles = tiles(&targets(), Some(a.as_str()), None, &names());
+    let tiles = tiles(
+        &targets(),
+        Some(a.as_str()),
+        None,
+        &Default::default(),
+        &names(),
+    );
     let mut follow = Follow::default();
     let mut picker = Picker::default();
     let (operation, first) = picker
@@ -691,6 +898,38 @@ fn the_list_of_computers_reads_once_and_says_why_it_couldnt() {
         detail: Some(json!({"holder": B, "holder_name": "Computer B", "epoch": 2})),
     }));
     assert!(follow.held_elsewhere());
+    // Connected Devices names it where the refusal doesn't, by its member id.
+    let mut unnamed = Follow::default();
+    unnamed.listed(Err(Failure::Refused {
+        code: "held_elsewhere".into(),
+        detail: Some(json!({"holder": B, "holder_name": null, "epoch": 2})),
+    }));
+    let modules = names();
+    let row = |computers| Row {
+        name: "Clio",
+        here: this_computer(),
+        this_name: Some("Computer A"),
+        computers,
+        this_member: None,
+        place: None,
+        follow: &unnamed,
+        away: false,
+        names: &modules,
+    };
+    const KEY: &str = "cccccccccccccccccccccccccccccccc";
+    let birch = crate::computer_labels::Known {
+        id: KEY,
+        name: Some("Birch"),
+        live: true,
+    };
+    let known = crate::computer_labels::Names::new(None, [birch]).with_machines([(B, KEY)]);
+    let by_devices = crate::computer_labels::Machines::new(&known, []);
+    for (computers, title) in [(by_devices, "Birch"), (Default::default(), NO_NAME)] {
+        assert!(matches!(
+            row(computers).shown(),
+            Shown::Rest { title: said, movable: false, .. } if said == title
+        ));
+    }
     assert_eq!(
         shown(&follow, None),
         Shown::Rest {
@@ -713,6 +952,7 @@ fn the_list_of_computers_reads_once_and_says_why_it_couldnt() {
 fn the_rail_names_the_computer_it_moves_to() {
     let mut leaving = place("held_here");
     leaving.moving = Some(crate::model::Moving {
+        peer: None,
         side: "source".into(),
         peer_name: Some("Test VM".into()),
     });

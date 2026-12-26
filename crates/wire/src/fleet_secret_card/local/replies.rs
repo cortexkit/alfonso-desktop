@@ -14,6 +14,7 @@ use subc_client_rs::CallError;
 
 use crate::wire::consent::UniqueJson;
 use crate::wire::maybe_sent;
+use crate::wire::vault_answer;
 use crate::wire::vault_cards::{
     ApprovalError, ApprovalOutcome, ApprovalReply, ApprovalRequest, ConfirmationRefusal,
 };
@@ -36,6 +37,10 @@ pub enum Committed {
     },
     /// The transport proved the commit never left.
     NotSent,
+    /// The vault refused a commit sent again because it takes one for two
+    /// minutes only. It looks for its earlier reply first, so this proves
+    /// that nothing was granted the first time: a new press may try again.
+    TooLate,
     /// Anything else, recognized or not: the vault may hold the grant.
     Uncertain,
 }
@@ -84,6 +89,16 @@ pub fn committed(
     }
 }
 
+/// Whether the vault refused `request`, sent once more, only because it
+/// comes too late for a first time ([`Committed::TooLate`]).
+pub(super) fn too_late(request: &ApprovalRequest, reply: &Result<Vec<u8>, CallError>) -> bool {
+    let rows = reply
+        .as_ref()
+        .ok()
+        .and_then(|body| request.reply(body).ok());
+    matches!(rows, Some(ApprovalReply::Secrets(rows)) if vault_answer::too_late(&rows))
+}
+
 /// A refusal is a cancellation only when it is the person's check turning
 /// the commit down, read in full: any other code, or a delay that can't
 /// be read, proves nothing about what the vault wrote.
@@ -103,11 +118,13 @@ pub enum Chosen {
     /// The transport proved the choice never left: no choice was handed
     /// off.
     NotSent,
+    /// Approvals took the choice. The vault has granted the filing before
+    /// any choice goes, so nothing else has to be proven.
+    Taken,
     /// Approvals refused the choice, in a reply that says only that, with
     /// the words the dialog shows for it.
     Refused(String),
-    /// Anything else, an answer that looks taken included: until a receipt
-    /// proves which filing it answered, nobody can be sure.
+    /// Anything else, such as a lost reply or one that says two things.
     Unproven,
 }
 
@@ -123,6 +140,7 @@ pub fn chosen(reply: &Result<Vec<u8>, CallError>) -> Chosen {
         Err(CallError::Module(_)) => return Chosen::Unproven,
         Err(error) if !maybe_sent(error) => return Chosen::NotSent,
         Err(_) => return Chosen::Unproven,
+        Ok(body) if taken(body) => return Chosen::Taken,
         Ok(body) => body,
     };
     let refusal = one_reply(body).and_then(|reply| {
@@ -137,6 +155,23 @@ pub fn chosen(reply: &Result<Vec<u8>, CallError>) -> Chosen {
         ))
     });
     refusal.map_or(Chosen::Unproven, Chosen::Refused)
+}
+
+/// Whether a body says that the card is answered with this choice, now or
+/// before, and nothing that speaks against it.
+fn taken(body: &[u8]) -> bool {
+    let Ok(UniqueJson(outer)) = serde_json::from_slice(body) else {
+        return false;
+    };
+    let reply = match outer.get("result") {
+        Some(reply) if outer.as_object().is_some_and(|fields| fields.len() == 1) => reply,
+        Some(_) => return false,
+        None => &outer,
+    };
+    let says = |member: &str| reply.get(member) == Some(&Value::Bool(true));
+    (says("ok") || says("alreadyAnswered"))
+        && reply.get("error").is_none()
+        && reply.get("code").is_none()
 }
 
 /// The one reply a body holds, if it holds exactly that: an object with

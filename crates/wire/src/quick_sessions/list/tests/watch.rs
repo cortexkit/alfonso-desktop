@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn activity_notices_relist_once_per_scope_and_replace_old_activity() {
+    use crate::wire::quick_sessions::Activity;
+
+    let (mut s, owner, consumer, watch) = start(None);
+    let (first, _) = take(&mut s, &owner, None);
+    let mut a = row(COMPUTER, "P", "a");
+    let b = row(COMPUTER, "P", "b");
+    end(&mut s, &first, [a.clone(), b.clone()]);
+
+    for (version, word, time, expected) in [
+        (1, "working", 100, Activity::Working),
+        (2, "idle", 200, Activity::Idle),
+    ] {
+        notice(
+            &mut s,
+            &watch,
+            json!({"version": version, "changed": ["a", "b"]}),
+        );
+        assert_eq!(s.list_demand().count(), 1);
+        let (page, _) = take(&mut s, &owner, None);
+        a["activity"] = json!(word);
+        a["last_activity_at_ms"] = json!(time);
+        end(&mut s, &page, [a.clone(), b.clone()]);
+        assert_eq!(s.list_demand().count(), 0);
+        let a = s.projection(consumer).find(|row| row.id == "a").unwrap();
+        assert_eq!(
+            (a.activity, a.last_activity_at_ms),
+            (Some(expected), Some(time))
+        );
+    }
+
+    refresh(&mut s, &watch, 3);
+    let (page, _) = take(&mut s, &owner, None);
+    a.as_object_mut().unwrap().remove("activity");
+    end(&mut s, &page, [a, b]);
+    let a = s.projection(consumer).find(|row| row.id == "a").unwrap();
+    assert_eq!((a.activity, a.last_activity_at_ms), (None, Some(200)));
+}
+
+#[test]
 fn one_subscription_only_while_held_and_usable() {
     let owner = OwnerKey::new(COMPUTER);
     let mut s = Sessions::new(2);

@@ -549,7 +549,6 @@ fn approval_facts_and_closed_prompt_copy_without_offering_quotes() {
     let mut rt = window_of((1728., 1080.));
     rt.update(|s, _| crate::approval_scene(s, crate::ApprovalScene::Ordinary));
     settle(&mut rt, 4);
-    tap(&mut rt, "approval-details");
     for words in ["Purpose", "Check the export preview"] {
         copy_drag(&mut rt, words, &["Copy"]);
         let at = word_rect(&rt, words);
@@ -558,20 +557,10 @@ fn approval_facts_and_closed_prompt_copy_without_offering_quotes() {
     }
     rt.update(|s, _| ask_scene(s, AskScene::Closed));
     settle(&mut rt, 4);
-    let words = rt
-        .state
-        .data
-        .closed_ask
-        .as_ref()
-        .unwrap()
-        .1
-        .as_ref()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .0
-        .q
-        .clone();
+    let Some(Ok(Some((ask, _)))) = landed_read(&rt.state, crate::state::FIRST) else {
+        panic!("the closed ask was read whole");
+    };
+    let words = ask.q.clone();
     copy_drag(&mut rt, &words, &["Copy"]);
     let at = word_rect(&rt, &words);
     middle(&mut rt, at);
@@ -780,7 +769,8 @@ fn attachment_menu_quotes_the_selected_words_only_while_the_ask_can_take_them() 
         });
         let closed = opened.closed.as_ref().unwrap();
         let (_, closing) = asks::listed_closed(&closed.agent, &closed.row);
-        *s.data.closed_ask = Some((opened.id.clone(), Ok(Some((opened.taken.clone(), closing)))));
+        let (id, ask) = (opened.id.clone(), opened.taken.clone());
+        land_closed(s, &id, Ok(Some((ask, closing))));
     });
     settle(&mut rt, 3);
     let title = select(&mut rt, "Planting plan", "Planting".len());
@@ -1014,7 +1004,8 @@ fn ask_menus_quote_selected_words_or_whole_messages_only_on_open_asks() {
         });
         let closed = opened.closed.as_ref().unwrap();
         let (_, closing) = asks::listed_closed(&closed.agent, &closed.row);
-        *s.data.closed_ask = Some((opened.id.clone(), Ok(Some((opened.taken.clone(), closing)))));
+        let (id, ask) = (opened.id.clone(), opened.taken.clone());
+        land_closed(s, &id, Ok(Some((ask, closing))));
     });
     settle(&mut rt, 3);
     let thread = select(&mut rt, THREAD, "The north gate".len());

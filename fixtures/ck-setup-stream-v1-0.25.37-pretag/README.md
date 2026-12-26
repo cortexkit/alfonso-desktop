@@ -1,0 +1,103 @@
+# Setup stream v1 samples
+
+These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`, and the
+`--bootstrap-desktop` downloader's error stream. See the
+[wire contract](../../docs/ck-json.md#cksetupeventv1). The test CLI runs
+ordinary setup against a signed fixture index, scripted daemon responses,
+and a fake recovery import command. Only fixture paths and the time-based
+log filename are replaced. Recovery words appear on stdin only. The
+`bootstrap-*` recordings use fixed diagnostics with the same stream serializer
+as the small downloader.
+
+| Recording | What happens |
+|---|---|
+| `full-install.jsonl` | Confirm a fresh install, choose the first computer, download search models, and choose a safety level. |
+| `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
+| `first-install-app-alfonso.jsonl` | The setup that a first install hands over to the installed `ck` places the Alfonso app and names it in the last line. |
+| `first-install-app.jsonl` | The same from a `ck` before 0.25.20, which called the part "Alfonso Desktop". It is kept as released and isn't recorded again. |
+| `continued-first-install.jsonl` | Setup continues a first install that stopped before the Alfonso app, and names the app in the last line. |
+| `continued-app-in-place.jsonl` | Setup continues with every part in place already; the last line still names the app. |
+| `continued-failed-part.jsonl` | A part fails in a continued first install. `start` and `summary` name the log with the exact cause. |
+| `bootstrap-setup-running.jsonl` | Another installer holds the install lock; trying again may succeed. |
+| `bootstrap-setup-unavailable.jsonl` | The install folder has files that setup doesn't know, so it changes nothing. |
+| `bootstrap-download-failed.jsonl` | The small first-install downloader cannot fetch CortexKit; trying again may succeed. |
+| `bootstrap-list-unusable.jsonl` | The signed download list cannot be used. |
+| `bootstrap-setup-too-new.jsonl` | Alfonso Setup is newer than the listed CortexKit. |
+| `bootstrap-download-damaged.jsonl` | The downloaded archive fails verification and is removed. |
+| `bootstrap-no-space.jsonl` | The disk is full during the first-install download. |
+| `bootstrap-cannot-write.jsonl` | The small downloader cannot save its staging files. |
+| `bootstrap-unsupported-computer.jsonl` | CortexKit has no target for this computer. |
+| `bootstrap-other-ck.jsonl` | An unowned `ck` blocks first install without being changed. |
+| `bootstrap-other-app.jsonl` | An Alfonso app that CortexKit did not install blocks first install without being changed. |
+| `declined.jsonl` | Cancel the proposed install. |
+| `leave-question.jsonl` | Dismiss confirmation with a null choice. |
+| `could-not-continue.jsonl` | The release index is unreachable; setup tells the reader to see the log and try again. |
+| `failed-part.jsonl` | An asset fails verification; the stream gives a plain explanation. |
+| `stopped.jsonl` | Interrupt setup during an asset download. |
+| `bad-command.jsonl` | Refuse malformed and out-of-state input without closing the question. |
+| `bad-args.jsonl` | Refuse a command-line flag that bypasses questions. |
+| `plan-changed.jsonl` | Refuse to apply the confirmed plan after the installation changes. |
+| `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |
+| `stopped-recovery.jsonl` | Interrupt a recovery-word import and end after the vault restarts. |
+| `update-first.jsonl` | The installed vault is too old for setup. One plan and one yes cover the update and the setup after it. |
+| `update-first-dry-run.jsonl` | The same as a preview: a notice names the update, and nothing changes. |
+| `update-first-failed.jsonl` | The update can't download its release, so setup ends with the update's error and hasn't begun. |
+| `operator-prompt-done.jsonl` | Setup's last part on Linux: let CortexKit ask "Verify it's you". The administrator's password is accepted. |
+| `operator-prompt-not-now.jsonl` | Leave that question; the part ends as `not_now` and setup as finished. |
+| `operator-prompt-closed-window.jsonl` | Close the system's password window; the same result. An older rule was installed. |
+| `operator-prompt-refused.jsonl` | The administrator's password is refused; the part is limited and setup finished. |
+| `operator-prompt-no-password.jsonl` | It is allowed, but the account has no password that could be asked for. |
+| `operator-prompt-with-alfonso.jsonl` | The rule is missing, and Alfonso and saved keys need a setting changed: one question and one password for both. |
+| `operator-prompt-alfonso-not-now.jsonl` | Only that setting is missing. Leave the question; the state says what doesn't work. |
+| `operator-prompt-saved-keys.jsonl` | The same setting on a computer without Alfonso. The texts speak only of saved keys. |
+| `operator-prompt-saved-keys-not-now.jsonl` | The same, but the question is left. |
+| `operator-prompt-all-three.jsonl` | The rule, the setting for Alfonso and saved keys, and bubblewrap are missing: one question with numbered headings, and one password. |
+| `operator-prompt-packages.jsonl` | Only bubblewrap is missing. After the password, the part stays `working` with a new text while it is installed. |
+| `operator-prompt-packages-not-now.jsonl` | The same, but the question is left. Nothing is installed. |
+| `operator-prompt-packages-limited.jsonl` | bubblewrap is installed, and the module's own doctor still finds that commands aren't kept within their limits. |
+| `protection-on.jsonl` | The end of a complete setup turned settings protection on. `summary` has the optional member `settings_protection` with `state` `on`. |
+| `protection-not-standard.jsonl` | It stays off, because something here isn't as CortexKit sets it up. `reason` holds at most two finished sentences for the person. |
+| `protection-nobody-to-ask.jsonl` | It stays off, because nobody can be asked on this computer yet. |
+| `dry-run.jsonl` | Show the plan without asking questions or applying changes. |
+| `choose-add.jsonl` | Tick Magic Context and install it. |
+| `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |
+| `choose-remove-all.jsonl` | Untick every unlocked part; list each removal in its own confirmation sentence. |
+| `choose-mixed.jsonl` | Install Magic Context and remove AFT in the same run. |
+| `choose-needs-missing.jsonl` | Show an installed part with a missing dependency; the missing dependency starts ticked. |
+| `choose-leave.jsonl` | Leave the checklist with `choices:null` without planning. |
+| `choose-leave-choice-null.jsonl` | Leave the checklist the same way using the single-choice `choice:null` form. |
+| `choose-unchanged.jsonl` | Submit the installed set; report no change without planning or confirming. |
+| `choose-refused.jsonl` | Choose a part without its dependency; refuse the set and ask again with a new question ID. |
+| `choose-bad-answer.jsonl` | Reject an integer `choice`; accept a corrected answer to the same question. |
+| `choose-stop-during-remove.jsonl` | Stop during the second removal, undo the first removal, and exit 130. |
+| `choose-stop-during-add.jsonl` | Stop during an install after a removal commits; undo only the install and exit 130. |
+| `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
+| `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
+
+On x86-64 Linux, compare the `choose-*`, `operator-prompt-*` and `protection-*` recordings byte for byte
+from the repository root:
+
+```sh
+cargo test -p subc-core --test ck_cli setup_stream::choose::
+cargo test -p subc-core --test ck_cli setup_stream::operator_prompt::
+cargo test -p subc-core --test ck_cli setup_stream::protection::
+```
+
+To record those samples again, run the same filter with
+`CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1"`, then regenerate `SHA256SUMS`
+as shown below. To record the bootstrap error samples again, run the real stream serializer with:
+
+```sh
+CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
+  cargo test -p subc-core --lib --features test-support bootstrap_stream_samples_contain_every_new_code
+```
+
+To record all ordinary setup samples again on x86-64 Linux:
+
+```sh
+CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
+  cargo test -p subc-core --test ck_cli -- setup_stream:: setup_over_old::
+(cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
+```
+
+In recordings outside `choose-*`, `operator-prompt-*` and `protection-*`, asset byte counts can vary with the build of the fixture executables.

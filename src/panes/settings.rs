@@ -58,6 +58,7 @@ use crate::ui::scale::{
 };
 pub(crate) use browser::poll as browser_poll;
 pub(crate) use check::poll as check_poll;
+pub(crate) use editor::frame as box_frame;
 pub(crate) use fields::{draw_reset_card, dropdown, dropdown_with_detail};
 pub(crate) use licenses_page::poll as licenses_poll;
 pub(crate) use models::{Opened as ModelChoice, draw as draw_model_choice};
@@ -65,7 +66,7 @@ pub(crate) use nav::{refresh_menus, updates_glyph};
 use pages::heading;
 pub(crate) use routing_page::scenes::SCENES as ROUTING_PAGE_SCENES;
 #[cfg(test)]
-pub(crate) use setup_page::button_key as setup_button_key;
+pub(crate) use setup_page::{FINISH as SETUP_FINISH, button_key as setup_button_key};
 pub(crate) use updates_page::Source as UpdatesSource;
 // Budgets in Analytics shows the spending limits, from these inputs.
 #[cfg(test)]
@@ -83,6 +84,8 @@ pub(crate) enum Scene {
     Setup,
     ManyFields,
     Refused,
+    /// The page of a project whose settings file waits for approval.
+    ProjectWaits,
     Ungated,
     NoLink,
     Long,
@@ -97,6 +100,7 @@ pub(crate) enum Scene {
 
 pub(crate) use approval_page::invites as invites_to_protect;
 pub(crate) use scenes::Aft;
+pub(crate) use scenes::appearance_among_modules as appearance_scene;
 #[cfg(test)]
 pub(crate) use scenes::file_change::fonsos_plan as fonsos_change_plan;
 pub(crate) use scenes::file_change::install_change as waiting_change_scene;
@@ -143,6 +147,7 @@ pub(crate) fn scene(s: &mut App, scene: Scene) {
         Scene::Setup => sample::setup(s, Page::Setup),
         Scene::ManyFields => sample::setup(s, Page::Module("aft".into())),
         Scene::Refused => sample::refused(s),
+        Scene::ProjectWaits => sample::project_waits(s),
         Scene::Ungated => sample::setup(s, Page::Module(rules::MAGIC_CONTEXT.into())),
         Scene::NoLink => s.show_view_keyed(crate::views::SETTINGS_PLACE),
         Scene::Long => sample::long(s),
@@ -624,6 +629,11 @@ fn shows_settings(s: &App, which: impl Which) -> bool {
     settings_pane(s, which).is_some()
 }
 
+/// Whether `window` shows the Setup page, with no search over it.
+pub(crate) fn setup_in_sight(s: &App, window: WindowId) -> bool {
+    views(s, window).page == Page::Setup && query(s, window).is_none() && shows_settings(s, window)
+}
+
 /// The Settings pane window `which` shows, if any.
 fn settings_pane(s: &App, which: impl Which) -> Option<u64> {
     s.shown_panes(which)
@@ -745,12 +755,18 @@ fn key_for(s: &App, which: impl Which) -> Option<DraftKey> {
 }
 
 /// Whether window `which` shows a page of Settings whose draft holds changes
-/// that aren't applied, with the bar that counts them.
+/// that aren't applied, with the bar that counts them. The tabs of AI Model
+/// Routing's own page have a draft and a bar of their own.
 pub(crate) fn shows_changes(s: &App, which: impl Which) -> bool {
-    s.view_of(which).works_alone()
-        && key_for(s, which)
-            .and_then(|key| s.data.settings.drafts.get(&key))
-            .is_some_and(|draft| !draft.held().is_empty())
+    if !s.view_of(which).works_alone() {
+        return false;
+    }
+    if routing_page::shows_own_draft(s, which) {
+        return s.data.routing_page.draft().holds_change();
+    }
+    key_for(s, which)
+        .and_then(|key| s.data.settings.drafts.get(&key))
+        .is_some_and(|draft| !draft.held().is_empty())
 }
 
 /// A queued press can run after navigation but before the next poll updates
@@ -824,9 +840,16 @@ pub(crate) fn demand(s: &App) -> Demand {
             .map(|window| window_demand(s, window))
             .collect(),
     )
-    // Sign-ins & keys follows the Credential Vault's `secrets_sync`, so it
-    // holds the settings watch open while any window shows it.
-    .with_sign_ins(!super::sign_ins::windows_showing(s).is_empty())
+    // Sign-ins & keys follows the Credential Vault's `secrets_sync`, and the
+    // command list has a row for each module's page, also before Settings was
+    // ever opened.
+    .with_watch_alone(
+        !super::sign_ins::windows_showing(s).is_empty()
+            || s.windows
+                .ids()
+                .into_iter()
+                .any(|window| super::commands::is_open(s, window)),
+    )
 }
 
 fn window_demand(s: &App, window: WindowId) -> WindowDemand {
@@ -876,6 +899,7 @@ fn window_demand(s: &App, window: WindowId) -> WindowDemand {
     .with_search(searching)
     .with_check(matches!(own.page, Page::Check(_)))
     .with_account_order(order)
+    .with_level(crate::dialog::details::questions::followed(s, window))
     // Budgets reads the limits' settings while it is shown, and while one
     // of its dialogs stays open over another tab.
     .with_budgets(

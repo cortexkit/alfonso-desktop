@@ -161,7 +161,7 @@ pub(crate) fn held_back(s: &App, which: impl crate::state::Which, chat: &QuickCh
     {
         return true;
     }
-    !draft.files.is_empty() && unfit(s, which, chat)
+    draft.waits_for_file() || unfit(s, which, chat)
 }
 
 /// Whether window `which`'s box over `chat` holds files the chat's model
@@ -170,34 +170,29 @@ pub(crate) fn unfit(s: &App, which: impl crate::state::Which, chat: &QuickChatKe
     let chats = &s.data.quick_sessions.chats;
     let Some(draft) = chats
         .draft(s.windows.number(which), chat)
-        .filter(|draft| !draft.files.is_empty())
+        .filter(|draft| !draft.files.staged.is_empty())
     else {
         return false;
     };
-    let Some(accepts) = chats
-        .transcripts
-        .of(chat)
-        .and_then(|t| t.accepts.as_deref())
-    else {
+    let Some(accepts) = s.data.chat_accepts(&chat.listed()) else {
         return true;
     };
-    let images = draft
-        .files
+    let files = &draft.files.staged;
+    let images = files
         .iter()
         .filter(|file| file.mime.starts_with("image/"))
         .count() as u64;
     let limits = chats.details(chat).and_then(|details| details.attachments);
     let too_many = limits.is_some_and(|limits| {
-        draft.files.len() as u64 > limits.max_files
+        files.len() as u64 > limits.max_files
             || images > limits.max_images
             || limits.image_bytes.is_some_and(|most| {
-                draft
-                    .files
+                files
                     .iter()
                     .any(|file| file.mime.starts_with("image/") && file.bytes.len() as u64 > most)
             })
     });
-    too_many || !draft.files.iter().all(|file| accepted(file, accepts))
+    too_many || !files.iter().all(|file| accepted(file, accepts))
 }
 
 /// A press on Send, or a key that sends, on `control` in the window `tx`
@@ -218,7 +213,7 @@ pub(crate) fn press_send(s: &mut App, at: &QuickAt, control: &str, tx: &mut Tx) 
     let Some(draft) = chats.draft(from.window, &from.chat) else {
         return false;
     };
-    let operation = operation(&from.chat, &draft.words.saved(), &draft.files);
+    let operation = operation(&from.chat, &draft.words.saved(), &draft.files.staged);
     let unsent = chats.unsent(&from);
     if !s.allows(control, &operation, tx) {
         return false;

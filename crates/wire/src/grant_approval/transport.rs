@@ -9,12 +9,15 @@ use chrono::TimeZone;
 use subc_client_rs::CallError;
 
 use super::{
-    AnswerRequest, Current, Filing, Opening, Rules,
+    AnswerRequest, Current, Filing, Opening, Rules, SlotPhase,
     checks::SlotKey,
     outcomes::{Fold, fold_reply},
-    signing::Reservation,
-    slots::no_success,
+    signing::{Reservation, VaultParams},
+    slots::{State, no_success},
+    under_way::Keep,
 };
+use serde_json::Value;
+
 use crate::{
     approval_registration::{LiveRoutes, Rules as Registration},
     permission_words::NOTHING_APPROVED,
@@ -23,6 +26,7 @@ use crate::{
         conn::{CancelWrite, Conn, Write},
         consent::{Approvals, observation::GrantClock},
         maybe_sent, request, transient_refusal,
+        vault_answer::{ALLOW_AGAIN, TOO_LATE},
         vault_cards::{SignedReply, signed_reply},
     },
 };
@@ -78,6 +82,9 @@ enum Delivered {
     /// The answer to Approvals ended so.
     Answered(TransportResult),
     VaultRefused(&'static str),
+    /// The card's computer holds its vault back from this app, so the vault
+    /// never ran the request and Approvals was never asked.
+    VaultHeld,
     /// Whether the vault granted isn't known, or it granted and the answer
     /// never left.
     Unfinished,
@@ -86,6 +93,7 @@ enum Delivered {
 enum VaultSaid {
     Granted,
     Refused(&'static str),
+    VaultHeld,
     /// It didn't look at the request now, which says nothing of an earlier
     /// time it got the same bytes.
     Busy,
@@ -94,7 +102,8 @@ enum VaultSaid {
 }
 
 impl VaultCall {
-    async fn ask(&self, write: &Write) -> VaultSaid {
+    /// `again` says that the vault may have had these bytes before.
+    async fn ask(&self, write: &Write, again: bool) -> VaultSaid {
         let options = if self.op == Op::VaultSecretApprove {
             // The vault answers only once the person has.
             confirmation_options()
@@ -104,7 +113,11 @@ impl VaultCall {
         let reply = write.send(self.op, self.body.clone(), options).await;
         let refused = |code: &str| {
             log_line!("vault: secret.approve refused: {code}");
-            VaultSaid::Refused(refusal_words(code))
+            VaultSaid::Refused(if again && code == TOO_LATE {
+                ALLOW_AGAIN
+            } else {
+                refusal_words(code)
+            })
         };
         match reply {
             Ok(body) => match signed_reply(&self.requests, &body) {
@@ -114,6 +127,12 @@ impl VaultCall {
                 SignedReply::Unreadable => VaultSaid::Unknown,
             },
             Err(error) if maybe_sent(&error) => VaultSaid::Unknown,
+            Err(CallError::Module(error))
+                if crate::wire::vault_hold_refusal(&error.code, error.detail.as_ref()) =>
+            {
+                log_line!("vault: secret.approve refused: {}", error.code);
+                VaultSaid::VaultHeld
+            }
             Err(CallError::Module(error)) => {
                 if transient_refusal(error.detail.as_ref()) {
                     VaultSaid::Busy
@@ -137,6 +156,26 @@ fn refusal_words(code: &str) -> &'static str {
 }
 
 impl Whole {
+    pub(super) fn of(vault: Option<VaultParams>, params: &Value) -> Self {
+        let (_, _, answer) = request(Op::ConsentAnswer, params);
+        let vault = vault.map(|vault| VaultCall {
+            body: request(vault.op, &vault.params).2,
+            op: vault.op,
+            requests: vault.requests,
+        });
+        Self { vault, answer }
+    }
+
+    /// The call the vault gets first, as it is sent.
+    pub(super) fn vault_request(&self) -> Option<(Op, &[u8])> {
+        let vault = self.vault.as_ref()?;
+        Some((vault.op, &vault.body))
+    }
+
+    pub(super) fn answer(&self) -> &[u8] {
+        &self.answer
+    }
+
     /// Whether the vault is asked before Approvals.
     pub(super) fn asks_vault(&self) -> bool {
         self.vault.is_some()
@@ -156,20 +195,32 @@ impl Whole {
     ///
     /// `again` says that these bytes went before, so nothing short of the
     /// vault's own reply to them proves that it didn't grant.
-    async fn deliver(&self, write: Write, again: bool) -> Delivered {
+    ///
+    /// `keep` is where the delivery is kept on disk: before the vault is asked,
+    /// and again after its yes and before the answer goes.
+    async fn deliver(&self, write: Write, again: bool, keep: Option<Box<Keep>>) -> Delivered {
         let Some(vault) = &self.vault else {
             let answer = self.answer.clone();
             return Delivered::Answered(
                 write.send(Op::ConsentAnswer, answer, call_options()).await,
             );
         };
-        match vault.ask(&write).await {
+        if let Some(Keep { under_way, entry }) = keep.as_deref() {
+            under_way.asked(entry.clone());
+            under_way.written().await;
+        }
+        match vault.ask(&write, again).await {
             VaultSaid::Granted => {}
             VaultSaid::Refused(why) => return Delivered::VaultRefused(why),
+            VaultSaid::VaultHeld => return Delivered::VaultHeld,
             VaultSaid::Busy | VaultSaid::NotSent(_) if again => return Delivered::Unfinished,
             VaultSaid::Busy => return Delivered::VaultRefused(BUSY_WRITE),
             VaultSaid::NotSent(error) => return Delivered::Answered(Err(error)),
             VaultSaid::Unknown => return Delivered::Unfinished,
+        }
+        if let Some(Keep { under_way, entry }) = keep.as_deref() {
+            under_way.granted(&entry.key());
+            under_way.written().await;
         }
         // Closing the window stops what hasn't left yet. Once the vault has
         // granted, the person's yes stands for all of the card, so the answer
@@ -201,6 +252,9 @@ pub enum AnswerOutcome {
     /// The vault refused what the card asks of it, for the reason in these
     /// words. Nothing was sent to Approvals.
     VaultRefused(&'static str),
+    /// The card's computer holds its vault back from this app. The vault
+    /// never ran the request and nothing was sent to Approvals.
+    VaultHeld,
 }
 
 /// The first poll either finished the attempt or started the owned continuation.
@@ -225,6 +279,17 @@ struct Outstanding {
     send: SendFuture,
     clock: GrantClock,
     whole: Arc<Whole>,
+    keep: Option<Box<Keep>>,
+}
+
+/// Lets the kept delivery go once the slot shows that nothing of it is left:
+/// the card is answered, or the vault proved that it granted nothing.
+fn forget_finished(state: &State, key: &SlotKey, keep: Option<&Keep>) {
+    if let Some(Keep { under_way, entry }) = keep
+        && matches!(state.phase(key), Some(SlotPhase::Free | SlotPhase::Settled))
+    {
+        under_way.over(&entry.key());
+    }
 }
 
 impl Future for Continuation {
@@ -242,6 +307,7 @@ impl Future for Continuation {
             reservation,
             clock,
             whole,
+            keep,
             ..
         } = self.outstanding.take().unwrap();
         let fold = match delivered {
@@ -249,16 +315,20 @@ impl Future for Continuation {
                 fold_reply(reply, &reservation.facts, reservation.choice.decision())
             }
             Delivered::VaultRefused(why) => Fold::VaultRefused(why).into(),
+            Delivered::VaultHeld => Fold::VaultHeld.into(),
             Delivered::Unfinished => Fold::Unfinished.into(),
         };
         let outcome = if let Some(state) = reservation.state.upgrade() {
-            state.lock().unwrap().finish_outstanding(
+            let mut state = state.lock().unwrap();
+            let outcome = state.finish_outstanding(
                 &reservation.facts.key,
                 reservation.token,
                 fold,
                 &clock,
                 &whole,
-            )
+            );
+            forget_finished(&state, &reservation.facts.key, keep.as_deref());
+            outcome
         } else {
             no_success(fold.fold.outcome())
         };
@@ -308,12 +378,7 @@ impl Rules {
             return Err(AnswerOutcome::NotSent);
         }
 
-        let (_, _, answer) = request(Op::ConsentAnswer, &params);
-        let vault = vault.map(|vault| VaultCall {
-            body: request(vault.op, &vault.params).2,
-            op: vault.op,
-            requests: vault.requests,
-        });
+        let whole = Whole::of(vault, &params);
         let cancel = Arc::new(CancelWrite::default());
         self.state
             .lock()
@@ -323,7 +388,7 @@ impl Rules {
         Ok(PendingSend {
             reservation,
             write: Write::new(conn, cancel),
-            whole: Arc::new(Whole { vault, answer }),
+            whole: Arc::new(whole),
         })
     }
 
@@ -361,7 +426,8 @@ impl Rules {
         }
 
         let clock = current.approvals.grant_clock();
-        launch(reservation, (write, false), whole, clock, cx)
+        let keep = self.keep(&reservation.facts, &whole);
+        launch(reservation, (write, false), (whole, keep), clock, cx)
     }
 
     /// Send the very bytes of an unfinished delivery once more, on a press, over
@@ -402,7 +468,9 @@ impl Rules {
         let filing = Filing(attempt.facts);
         let write = Write::new(conn, cancel);
         let clock = current.approvals.grant_clock();
-        Some((filing, launch(reservation, (write, true), whole, clock, cx)))
+        let keep = self.keep(&reservation.facts, &whole);
+        let sent = launch(reservation, (write, true), (whole, keep), clock, cx);
+        Some((filing, sent))
     }
 
     /// End this opening and cancel its attempt. A write already handed to
@@ -430,17 +498,18 @@ impl Rules {
 fn launch(
     reservation: Reservation,
     (write, again): (Write, bool),
-    whole: Arc<Whole>,
+    (whole, keep): (Arc<Whole>, Option<Box<Keep>>),
     clock: GrantClock,
     cx: &mut Context<'_>,
 ) -> Handoff {
-    let sent = whole.clone();
+    let (sent, kept) = (whole.clone(), keep.clone());
     let mut continuation = Continuation {
         outstanding: Some(Outstanding {
             reservation,
             clock,
             whole,
-            send: Box::pin(async move { sent.deliver(write, again).await }),
+            keep,
+            send: Box::pin(async move { sent.deliver(write, again, kept).await }),
         }),
     };
     match Pin::new(&mut continuation).poll(cx) {

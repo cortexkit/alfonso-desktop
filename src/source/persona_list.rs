@@ -7,8 +7,10 @@
 //! more when a write settled, when the installed version of a Catalog persona
 //! changed (the service may then have made new versions of the personas built
 //! on it), and when an edit was refused because the list was out of date. Only
-//! the newest read may land. A window drawn with no connection (a scene, a script)
-//! reads nothing.
+//! the newest read may land. A read that failed is made again after a pause that
+//! grows while they go on failing, or at once with Try again; until one answers
+//! the last list of this connection stands. A window drawn with no connection (a
+//! scene, a script) reads nothing.
 //!
 //! It also counts this computer's connections for every private persona
 //! editor and deletion: the link coming up, and the transport's own reports
@@ -17,21 +19,23 @@
 //! follows the count (`persona_save::source::follow_connection`).
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use alfonso_core::panes::catalog::Pick;
 use alfonso_core::panes::persona_authoring::WriteOwner;
 use alfonso_core::panes::persona_editor::Offers;
-use alfonso_core::wire::Op;
 use alfonso_core::wire::persona_authoring::SlotReference;
 use alfonso_core::wire::persona_authoring::private::{
     Installed, InstalledSelection, PersonaList, list_params, list_reply,
 };
+use alfonso_core::wire::{Op, retry_wait};
 
 use super::Data;
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
 
 pub(crate) mod renewals;
+pub(crate) mod watch;
 
 /// What the record of installed packages calls a persona.
 const PERSONA: &str = "persona";
@@ -45,16 +49,20 @@ pub(crate) enum Reading {
     /// Asked, with no answer yet.
     Out,
     Read(PersonaList),
-    /// The service didn't answer with a list. Nothing is shown in its place.
+    /// The service didn't answer with a list.
     Failed,
 }
 
 #[derive(Default)]
 pub(crate) struct Held {
     pub(crate) reading: Reading,
-    /// The list as it was before a write settled, shown until the read
-    /// after it answers, so the card the write was made from stays.
+    /// The last list read over this connection, while a newer read is owed,
+    /// out or has failed: shown until one answers, so the card a write was
+    /// made from stays.
     before: Option<PersonaList>,
+    /// Reads that failed in a row, and when the next one goes.
+    failures: u32,
+    again_at: Option<Instant>,
     /// The version a window's last save made, picked once the list has it.
     made: Option<(WindowId, SlotReference)>,
     /// Whether the picks still have to follow the newest list.
@@ -94,6 +102,14 @@ pub(crate) struct Held {
     pub(crate) offers: Offers,
     /// Which base's update made each version the service made by itself.
     pub(crate) renewals: renewals::Renewals,
+    /// Bookkeeping of `persona.list_watch` on this connection (rules, running
+    /// task and queued arrivals). No draw reads it; a draw sees only what a
+    /// changed list writes into `reading` or a dialog's opening.
+    watch: alfonso_core::panes::persona_authoring::ListWatch,
+    watch_run: Option<watch::WatchRun>,
+    watch_visit: u64,
+    hint_task: Option<tokio::task::JoinHandle<()>>,
+    watch_pending: std::collections::VecDeque<(u64, u64, watch::Pending)>,
     /// Stands in for this computer's connection in a test.
     #[cfg(test)]
     pub(crate) calls: Option<super::agent_dialogs::Calls>,
@@ -101,13 +117,19 @@ pub(crate) struct Held {
 
 impl Held {
     /// The list as last read over the current connection, if one was: the
-    /// one from before a write too, while it is read again.
+    /// one from before a write or a failed read too, while it is read again.
     pub(crate) fn list(&self) -> Option<&PersonaList> {
         match &self.reading {
             Reading::Read(list) => Some(list),
-            Reading::Unread | Reading::Out => self.before.as_ref(),
-            Reading::Failed => None,
+            Reading::Unread | Reading::Out | Reading::Failed => self.before.as_ref(),
         }
+    }
+
+    /// Whether the person's own personas couldn't be read over this
+    /// connection and none are shown, so the page has to say so rather than
+    /// look as if there were none.
+    pub(crate) fn unread(&self) -> bool {
+        self.failures > 0 && self.list().is_none()
     }
 
     /// Whether the connection was lost and hasn't come back.
@@ -138,8 +160,12 @@ impl Held {
 
     /// Drops the list held, and the answer of any read still out.
     fn forget(&mut self) {
+        self.stop_watch();
+        self.watch.relink();
         self.reading = Reading::Unread;
         self.before = None;
+        self.failures = 0;
+        self.again_at = None;
         self.renewals.disconnected();
         self.asked += 1;
     }
@@ -166,9 +192,14 @@ pub(crate) fn poll(s: &mut App, wanted: bool) -> bool {
     }
     changed |= follow_installed(s);
     let held = Shown::peek(&s.data.persona_list);
-    if wanted && connected && !held.down && held.reading == Reading::Unread {
-        read(s);
+    if wanted && connected && !held.down {
+        match held.reading {
+            Reading::Unread => read(s),
+            Reading::Failed => read_again(s),
+            Reading::Out | Reading::Read(_) => {}
+        }
     }
+    changed |= watch::poll(s, connected);
     changed |= follow_picks(s);
     if wanted && connected && !down(s) {
         renewals::poll(s);
@@ -270,9 +301,35 @@ pub(crate) fn transport_current(s: &App) -> bool {
     reported.is_none_or(|reported| reported == consumer.current_epoch())
 }
 
+/// Makes a read that failed again once its pause is over, planning that pause
+/// when it isn't yet.
+fn read_again(s: &mut App) {
+    let now = crate::gate::now(s);
+    let held = Shown::quiet(&mut s.data.persona_list);
+    match held.again_at {
+        Some(at) if at <= now => read(s),
+        Some(_) => {}
+        None => {
+            let wait = retry_wait(held.failures);
+            held.again_at = Some(now + wait);
+            if let Some(live) = s.live.as_ref() {
+                live.wake_in(wait);
+            }
+        }
+    }
+}
+
+/// Try again: the read that failed goes at once, at the person's press.
+pub(crate) fn try_again(s: &mut App) {
+    if Shown::peek(&s.data.persona_list).reading == Reading::Failed {
+        reread(s);
+    }
+}
+
 fn read(s: &mut App) {
     let held = Shown::quiet(&mut s.data.persona_list);
     held.asked += 1;
+    held.again_at = None;
     held.reading = Reading::Out;
     let (asked, generation) = (held.asked, held.generation);
     #[cfg(test)]
@@ -314,11 +371,16 @@ fn land(data: &mut Data, asked: u64, generation: u64, list: Option<PersonaList>)
         return;
     }
     Shown::apply(&mut data.persona_list, |held| {
-        if let Some(list) = &list {
-            held.renewals.keep(list);
-        }
-        held.reading = list.map_or(Reading::Failed, Reading::Read);
+        held.watch.explicit_read();
+        let Some(list) = list else {
+            held.failures = held.failures.saturating_add(1);
+            held.reading = Reading::Failed;
+            return true;
+        };
+        held.renewals.keep(&list);
+        held.reading = Reading::Read(list);
         held.before = None;
+        held.failures = 0;
         held.unfollowed = true;
         true
     });

@@ -480,7 +480,10 @@ fn a_flows_run_mark_reads_as_given() {
 fn every_refusal_sample_reads_as_its_own_case() {
     let cases = [
         ("configuration_changed", Refused::Changed(Some(1))),
-        ("agent_moving", Refused::Moving),
+        (
+            "agent_moving",
+            Refused::Move(crate::wire::change_move::Refusal::Moving, None),
+        ),
         ("delivery_not_allowed", Refused::DeliveryNotAllowed),
         ("item_locked", Refused::Locked),
         ("served_by_unknown", Refused::ServedByUnknown),

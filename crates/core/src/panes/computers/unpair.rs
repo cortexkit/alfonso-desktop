@@ -48,7 +48,7 @@ pub fn added(held: &Computers, computer: &str, own: Option<&str>) -> Vec<Added> 
             kind: device_kind(device),
         })
         .collect();
-    if introductions::offered() && held.introduction_epoch.is_some() {
+    if introductions::enabled(held) {
         // Only direct introductions count. Two rows can name each other after
         // an old pairing was removed and made again.
         let computers: Vec<_> = inventory
@@ -66,9 +66,7 @@ pub fn added(held: &Computers, computer: &str, own: Option<&str>) -> Vec<Added> 
             })
             .map(|device| Added {
                 fingerprint: device.fingerprint.clone(),
-                name: introductions::name(held, device)
-                    .unwrap_or("Unnamed computer")
-                    .into(),
+                name: super::called(held, &device.fingerprint).to_owned(),
                 kind: "a computer".into(),
             })
             .collect();
@@ -108,8 +106,7 @@ pub fn question(
     ticked: &[String],
 ) -> Option<Question> {
     let list = held.read.as_ref()?.as_ref().ok()?;
-    let row = list
-        .devices
+    list.devices
         .iter()
         .find(|row| row.fingerprint == computer && row.state == "paired")?;
     let rows: Vec<_> = added(held, computer, own)
@@ -121,7 +118,7 @@ pub fn question(
         .collect();
     (!rows.is_empty()).then(|| Question {
         computer: computer.to_owned(),
-        name: super::names::shown(held, &row.name).to_owned(),
+        name: super::called(held, computer).to_owned(),
         rows,
     })
 }
@@ -132,16 +129,23 @@ impl Question {
     }
 
     /// What the question says under its heading.
-    pub fn words(&self) -> &'static str {
-        match self.rows.len() {
-            1 => "It added this here. It stays paired unless you tick it.",
-            _ => "It added these here. They stay paired unless you tick them.",
+    pub fn words(&self) -> String {
+        let (added, stays) = match self.rows.len() {
+            1 => ("It added this here.", "It stays paired unless you tick it."),
+            _ => (
+                "It added these here.",
+                "They stay paired unless you tick them.",
+            ),
+        };
+        match self.added_through() {
+            Some(through) => format!("{through}. {stays}"),
+            None => format!("{added} {stays}"),
         }
     }
 
     /// Once the question lists computers, the same origin note applies to all
     /// the devices it lists, not just the computers.
-    pub fn added_through(&self) -> Option<String> {
+    fn added_through(&self) -> Option<String> {
         self.rows
             .iter()
             .any(|(row, _)| row.kind == "a computer")
@@ -202,7 +206,8 @@ pub fn under_way(state: &Computers, fingerprint: &str) -> bool {
         })
 }
 
-/// Why the phone's or app's own unpairing didn't finish, if it didn't.
+/// Why the unpairing of a device that went with its computer didn't finish, if
+/// it didn't.
 pub fn device_failure<'a>(state: &'a Computers, fingerprint: &str) -> Option<&'a str> {
     state
         .added_failed
@@ -301,7 +306,7 @@ mod tests {
             ),
         ] {
             let asked = ask(ticked);
-            assert_eq!(asked.title(), "Unpair laptop?");
+            assert_eq!(asked.title(), "Unpair Laptop?");
             assert_eq!(asked.button(), words);
             let operation = asked.operation();
             assert_eq!(operation.kind, "callosum.unpair");

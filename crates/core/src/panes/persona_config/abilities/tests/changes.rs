@@ -199,7 +199,7 @@ fn a_save_that_knows_nothing_of_changes_is_refused_and_says_to_update() {
     assert_eq!(drawn(&draft, &read, CALENDAR).changes, None);
     assert!(!draft.toggle_changes(&list, CALENDAR));
     let calendar = batch::read_ref(&held, CALENDAR);
-    assert!(draft.open(&list, CALENDAR));
+    assert!(draft.show_lists(&list, CALENDAR));
     assert!(draft.pick(&list, CALENDAR, calendar, "calendar", WORK_2));
     assert!(draft.pick(&list, CALENDAR, calendar, "calendar", WORK_1));
     let save = save("an older client saves while changes are on");
@@ -300,7 +300,7 @@ fn picking_less_asks_nobody_where_changes_can_be_kept() {
     held.insert(CALENDAR.to_owned(), ChoicesRead::Read(two.clone()));
     let read = read(&list, &held);
     let mut draft = Abilities::new();
-    assert!(draft.open(&list, CALENDAR));
+    assert!(draft.show_lists(&list, CALENDAR));
     assert!(draft.pick(&list, CALENDAR, &two, "calendar", WORK_2));
     let pending = draft.pending(&read);
     assert_eq!((pending.changes, pending.checks), (1, false));
@@ -318,10 +318,6 @@ fn the_tick_says_where_changes_are_made_and_shows_only_under_an_on_ability() {
     let draft = Abilities::new();
     let shown = section(&read(&list, &held), &draft);
     assert!(rows(&shown).iter().all(|row| row.changes.is_none()));
-    assert_eq!(
-        shown.about,
-        "Choose what Clio can access. To turn an ability on, verify it\u{2019}s you."
-    );
     for row in &mut list {
         row.state = State::Granted;
     }

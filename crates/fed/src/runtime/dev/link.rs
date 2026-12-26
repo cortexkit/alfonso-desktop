@@ -590,9 +590,12 @@ impl Link {
                 library_deadline_ms(cutoff - now),
             )
             .await;
+        // A vault hold refusal still names an offered operation; let it reach
+        // `change_answer` as the module's refusal instead of a lost offer.
         if checked
             && let Ok((reply, _)) = &answer
             && catalog::unexposed(reply)
+            && !catalog::vault_hold_reply(reply)
         {
             return Err(LinkError::OperationNotShared);
         }

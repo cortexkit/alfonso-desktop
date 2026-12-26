@@ -1,11 +1,10 @@
-//! The page that says what an Alfonso is made of, in tabs: its persona's
-//! capabilities (tools grouped by what they do) and the ones on this
-//! computer the persona doesn't list; its flows, grouped by how Prefrontal
-//! marks each to run; its skills, the persona's and this computer's others;
-//! the role each kind of worker it starts runs ([`workers`], which the page
-//! only shows); the plugins installed on this computer it may use
-//! ([`plugins`]); the abilities on this computer it may turn on, with what
-//! each may reach ([`abilities`]); and the memory its project gives it.
+//! What an Alfonso is made of, in tabs: its persona's capabilities (tools
+//! grouped by what they do) and the ones on this computer the persona doesn't
+//! list; its flows, grouped by how Prefrontal marks each to run; its skills,
+//! the persona's and this computer's others; the role each kind of worker it
+//! starts runs ([`workers`], which are only shown); and what it may use: the
+//! plugins installed on its computer ([`plugins`]) and that computer's own
+//! abilities, with what each may reach ([`abilities`]).
 //! The person checks and unchecks items, picks how a capability reaches the
 //! model (Direct, Pinned or Search) and which module serves it, unchecks
 //! single tools, and switches plugins on and off; Save sends every change
@@ -13,8 +12,9 @@
 //! Connections as its own call. A flow is only checked or unchecked: the
 //! page neither shows nor sends the values of its template's inputs.
 //!
-//! The same page opens from the hire form, before the Alfonso exists, and
-//! from an Alfonso's details. A saved change doesn't apply at once: it
+//! The window with an Alfonso's details shows the tabs as pages of its own.
+//! Before a hire, when the Alfonso doesn't exist yet, three of them are a page
+//! over the hire form. A saved change doesn't apply at once: it
 //! waits as the Alfonso's next plan, which the plan-change view shows, so
 //! this page says nothing about when it applies.
 //!
@@ -27,10 +27,10 @@ use std::ops::Range;
 
 use self::plugins::PluginSave;
 use crate::gate::Operation;
+use crate::phrases::and_list;
 use crate::wire::agent_configuration::{
-    Capability, Change, Configuration, Configured, Delivery, Flow, InventorySkill, Kind, Need,
-    Refused, Runs, Skill, SkillMode, SkillPersonaNeed, SkillReasonCode, State, Tool, configure,
-    configure_with_skills,
+    Capability, Change, Configuration, Configured, Delivery, Flow, Kind, Need, Refused, Runs,
+    Skill, State, Tool, configure, configure_with_skills,
 };
 use crate::wire::agent_details::Request;
 use crate::wire::flows::Template;
@@ -57,14 +57,12 @@ pub const AUTOMATIC: &str = "Automatic";
 /// started when needed: an older Prefrontal's, which marks none, or a mark
 /// this app doesn't know.
 pub const FLOWS: &str = "Flows";
-/// The Memory tab's heading.
-pub const MEMORY_PROFILE: &str = "Memory profile";
 /// The heading over what this computer has, in the Plugins and Abilities
 /// tabs.
 pub const ON_THIS_COMPUTER: &str = "On this computer";
 /// What a mandatory capability says where the others offer a choice.
 pub const ALWAYS: &str = "Always in the tool list";
-/// What the memory row says where the others offer a choice.
+/// Whose the memory pack is, on the page about memory.
 pub const FROM_PROJECT: &str = "From the project";
 pub const SERVED_BY: &str = "Served by";
 /// A tool can be absent from the current plan without a saved choice.
@@ -76,7 +74,6 @@ pub const TOOLS_UNREAD: &str =
 pub const INSTALL: &str = "Install\u{2026}";
 pub const SAVE: &str = "Save";
 pub const SAVING: &str = "Saving\u{2026}";
-pub const CANCEL: &str = "Cancel";
 pub const DONE: &str = "Done";
 pub const USE_DEFAULTS: &str = "Use the defaults";
 /// The head's way back to the hire form the page opened from.
@@ -87,7 +84,6 @@ pub const READING: &str = "Reading what it is made of\u{2026}";
 /// Named in the status bar's hints.
 pub const NEXT_HINT: &str = "Next";
 pub const CHECK_HINT: &str = "Check";
-pub const CLOSE_HINT: &str = "Close";
 pub const BACK_HINT: &str = "Back";
 /// The words for Prefrontal's refusal while it takes no configuration
 /// changes on this computer yet; the page stays fully readable.
@@ -107,15 +103,10 @@ pub fn title(name: &str) -> String {
     format!("What {name} is made of")
 }
 
-/// The line under the title: which persona, and in the hire form, that
-/// nothing exists yet. `None` while the persona's title isn't known.
-pub fn persona_line(persona: Option<&str>, hire: bool) -> Option<String> {
-    let persona = persona?;
-    Some(if hire {
-        format!("{persona} persona \u{b7} nothing is made until you hire")
-    } else {
-        format!("{persona} persona")
-    })
+/// The line under the title before a hire: which persona, and that nothing
+/// exists yet.
+pub fn persona_line(persona: &str) -> String {
+    format!("{persona} persona \u{b7} nothing is made until you hire")
 }
 
 /// One tab of the page.
@@ -127,21 +118,17 @@ pub enum Tab {
     Flows,
     Skills,
     Workers,
-    Plugins,
     Abilities,
-    Memory,
 }
 
 impl Tab {
     /// Every tab, in the order the strip shows them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 5] = [
         Self::Tools,
         Self::Flows,
         Self::Skills,
         Self::Workers,
-        Self::Plugins,
         Self::Abilities,
-        Self::Memory,
     ];
 
     pub fn words(self) -> &'static str {
@@ -150,9 +137,7 @@ impl Tab {
             Self::Flows => "Flows",
             Self::Skills => "Skills",
             Self::Workers => "Workers",
-            Self::Plugins => "Plugins",
             Self::Abilities => "Abilities",
-            Self::Memory => "Memory",
         }
     }
 
@@ -163,9 +148,9 @@ impl Tab {
 }
 
 /// The tabs the page shows, in order: every tab for an Alfonso. Before a
-/// hire there are only Tools, Flows and Skills: workers, plugins,
-/// abilities and memory are an existing Alfonso's, so those tabs would
-/// have nothing to hold.
+/// hire there are only Tools, Flows and Skills: workers, plugins and
+/// abilities are an existing Alfonso's, so those tabs would have nothing to
+/// hold.
 pub fn tabs(mode: Mode) -> &'static [Tab] {
     match mode {
         Mode::Alfonso => &Tab::ALL,
@@ -313,14 +298,6 @@ pub fn provider_down(module: Option<&str>) -> String {
     match module {
         Some(name) => format!("{name} isn\u{2019}t running right now."),
         None => "The module that serves it isn\u{2019}t running right now.".into(),
-    }
-}
-
-fn and_list(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -1024,9 +1001,7 @@ pub fn refusal_words(refused: &Refused) -> Cow<'static, str> {
         Refused::SkillInventoryStale | Refused::SkillSourceUnavailable => {
             skills::SKILLS_CHANGED.into()
         }
-        Refused::Moving => {
-            "It is moving to another computer. Make the change after the move.".into()
-        }
+        Refused::Move(refusal, words) => words.clone().unwrap_or_else(|| super::change_move::words("This Fonso", refusal, None)).into(),
         Refused::DeliveryNotAllowed => {
             "One of the ways you picked isn\u{2019}t allowed for its item. Nothing was saved.".into()
         }
@@ -1666,7 +1641,7 @@ pub fn sections(tab: Tab, draft: &Draft, context: &Context<'_>) -> Vec<Section> 
         Tab::Tools => tool_sections(draft, context),
         Tab::Flows => flow_sections(draft, context),
         Tab::Skills => skill_sections(draft),
-        Tab::Workers | Tab::Plugins | Tab::Abilities | Tab::Memory => Vec::new(),
+        Tab::Workers | Tab::Abilities => Vec::new(),
     }
 }
 
@@ -1803,25 +1778,13 @@ pub fn read_only(mut sections: Vec<Section>) -> Vec<Section> {
     sections
 }
 
-/// The Made of row of an Alfonso's details and of the hire form: what is
-/// checked, counted. "12 capabilities, 2 flows, its memory profile". Flows
-/// and skills are named only when one counts; the memory profile only for an
-/// Alfonso with a project, whose memory it is.
-///
-/// An existing Alfonso's skills are those of its skill inventory which its
-/// persona asks for and which reach it now; read without one, it has none to
-/// name. A persona not hired yet has no inventory: its own list counts.
-pub fn made_of(config: &Configuration, memory: bool) -> String {
+/// The Made of row of the hire form: what a hire on the persona would have
+/// checked, counted. "12 capabilities, 2 flows, 1 skill". Flows and skills are
+/// named only when one counts.
+pub fn made_of(config: &Configuration) -> String {
     let capabilities = config.capabilities().filter(|item| item.checked).count();
     let flows = config.flows().filter(|item| item.checked).count();
-    let skills = match &config.skill_inventory {
-        Some(inventory) => inventory
-            .items
-            .iter()
-            .filter(|skill| reaches(skill))
-            .count(),
-        None => config.skills().filter(|item| item.checked).count(),
-    };
+    let skills = config.skills().filter(|item| item.checked).count();
     let mut parts = vec![self::capabilities(capabilities)];
     if flows > 0 {
         parts.push(if flows == 1 {
@@ -1837,28 +1800,11 @@ pub fn made_of(config: &Configuration, memory: bool) -> String {
             format!("{skills} skills")
         });
     }
-    if memory {
-        parts.push("its memory profile".into());
-    }
     parts.join(", ")
 }
 
-/// Whether the persona recommends or requires `skill`, and the Alfonso can
-/// find it now: installed, and not off.
-fn reaches(skill: &InventorySkill) -> bool {
-    let asked = matches!(
-        skill.persona_need,
-        Some(SkillPersonaNeed::Mandatory | SkillPersonaNeed::Recommended)
-    );
-    let effective = skill.effective.as_ref().and_then(|choice| choice.known());
-    asked
-        && matches!(effective, Some(SkillMode::Search | SkillMode::Pinned))
-        && skill.reason_code != Some(SkillReasonCode::NotInstalled)
-}
-
-/// The Made of row's label in an Alfonso's details, and its button.
+/// The Made of row's label.
 pub const MADE_OF: &str = "Made of";
-pub const CHANGE: &str = "Change\u{2026}";
 
 #[cfg(test)]
 mod tests;

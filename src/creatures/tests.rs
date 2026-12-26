@@ -98,18 +98,13 @@ fn blocked_faces_match_the_recordings_and_the_desktop_render_options() {
         avatar::PIXEL_CRITTERS,
     ] {
         assert_eq!(families[kind].len(), 4, "{kind}");
-        // A newly chosen avatar must use the same Blocked face we just drew.
-        assert_eq!(
-            avatar_kind(kind).unwrap().current_version,
-            if kind == avatar::WILD { 5 } else { 3 }
-        );
     }
 }
 
-/// The library can already draw a richer version of every type, which it
-/// doesn't offer for new avatars yet. A Fonso that has one must show it.
+/// New avatars have the richest version of every type. A Fonso that has the one
+/// before it keeps its look.
 #[test]
-fn the_richer_version_of_each_type_draws_before_it_is_offered() {
+fn the_version_before_the_offered_one_keeps_its_look() {
     for kind in [
         avatar::WILD,
         avatar::WILD_PLUS,
@@ -119,7 +114,7 @@ fn the_richer_version_of_each_type_draws_before_it_is_offered() {
         avatar::KNITTED_TOYS,
         avatar::PIXEL_CRITTERS,
     ] {
-        let richer = if kind == avatar::WILD { 6 } else { 4 };
+        let before = if kind == avatar::WILD { 5 } else { 3 };
         let genome = &fixtures::entries()[0].stored().genome;
         let drawn = |version| {
             Prepared::read(&fixtures::stored(genome, kind, version))
@@ -128,8 +123,12 @@ fn the_richer_version_of_each_type_draws_before_it_is_offered() {
                 .unwrap()
                 .pixels
         };
-        let now = drawn(avatar_kind(kind).unwrap().current_version);
-        assert!(drawn(richer) != now, "{kind} draws its old look");
+        let offered = avatar_kind(kind).unwrap().current_version;
+        assert_eq!(offered, before + 1, "{kind}");
+        assert!(
+            drawn(before) != drawn(offered),
+            "{kind} draws the offered look"
+        );
     }
 }
 

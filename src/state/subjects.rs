@@ -15,6 +15,10 @@ pub(crate) struct FleetModel<'m> {
     pub(crate) asks_unread: Option<&'m str>,
 }
 
+/// The key of what every Alfonso is called and where it is placed. No
+/// Alfonso's id is empty.
+pub(super) const PLACES: &str = "";
+
 /// The key of what a Fonso's picture is drawn from. No Fonso's id has a slash.
 fn face_key(id: &str) -> String {
     format!("face/{id}")
@@ -104,6 +108,14 @@ impl App {
             now: model.now,
             asks_unread: model.asks_unread.as_deref(),
         }
+    }
+
+    /// The model for what it says of the Alfonsos' names, projects and
+    /// workspaces, and of the clock. What is drawn from it is built again
+    /// when one of those changes, not at each step an Alfonso takes, so
+    /// nothing else may be read from it.
+    pub(crate) fn placed_model(&self) -> &Model {
+        ShownBy::of(&self.model, &Some(PLACES.to_owned()))
     }
 
     /// The Fonso `id` and its mood, for its picture alone. What is drawn from

@@ -411,3 +411,25 @@ fn a_save_that_saved_nothing_says_why() {
     click_on(&mut rt, &discard);
     assert!(!holds(&rt));
 }
+
+/// The page keeps its changes apart from Settings' own. Alfonso doesn't open
+/// itself again over them either after CortexKit's service restarted, the
+/// question before a restart into a new version names them, and the bar says
+/// what Alfonso waits for.
+#[test]
+fn unsaved_changes_hold_a_restart_until_they_are_discarded_from_the_bar() {
+    use crate::module_health::recovery::restarted::tests::holds_until;
+    use alfonso_core::app_update::Unfinished;
+
+    let mut rt = drafted();
+    assert_eq!(crate::unfinished::list(&rt.state), [Unfinished::Settings]);
+    holds_until(&mut rt, Unfinished::Settings, |rt| {
+        let waits = alfonso_core::service_restart::DISCARD_FIRST;
+        assert_eq!(head(rt).as_deref(), Some(waits));
+        assert_eq!(buttons(rt), [(DISCARD, true), (SAVE, false)]);
+        assert!(crate::unfinished::in_a_bar(&rt.state, FIRST));
+        let discard = part(rt, DISCARD);
+        click_on(rt, &discard);
+        assert!(!holds(rt));
+    });
+}

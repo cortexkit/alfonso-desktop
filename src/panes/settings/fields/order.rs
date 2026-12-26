@@ -63,6 +63,8 @@ struct Rows {
     /// Whether the rows are the default order a provider follows while it
     /// sets none of its own.
     inherited: bool,
+    /// What the controls were drawn over ([`View::drawn_over`]).
+    drawn_over: String,
 }
 
 impl View<'_> {
@@ -86,14 +88,18 @@ impl View<'_> {
             })
             .flatten();
         let pane = self.pane;
+        let drawn_over = self.drawn_over();
         let add = changeable.then(|| {
             let key = self.key.clone();
             let at = path.to_owned();
-            activate(
-                add_action(account_pick::OPEN, p).label(account_pick::ADD_ACCOUNT),
-                control_key(pane, path),
-                move |s, tx| account_pick::open(s, &key, &at, control_key(pane, &at), tx),
-            )
+            row()
+                .key(format!("{drawn_over}-add"))
+                .min_w(0.)
+                .child(activate(
+                    add_action(account_pick::OPEN, p).label(account_pick::ADD_ACCOUNT),
+                    control_key(pane, path),
+                    move |s, tx| account_pick::open(s, &key, &at, control_key(pane, &at), tx),
+                ))
         });
         let heading = row()
             .w_full()
@@ -123,6 +129,7 @@ impl View<'_> {
                         .flatten()
                         .map(Rc::new),
                     inherited,
+                    drawn_over: drawn_over.clone(),
                 };
                 saved_rows(rows)
             }
@@ -136,18 +143,7 @@ impl View<'_> {
             && matches!(view.own, Stored::Ids(_)))
         .then(|| self.use_default(path))
         .flatten();
-        // A pointer held on a control while the routing provider, the
-        // connection or the draft itself is replaced, even by one like it,
-        // comes up on no handler: Rune sends it to the path pressed, and
-        // this part's key names what its controls were drawn over.
-        let drawn_over = format!(
-            "settings-order-{pane}-{}-{:?}-{}",
-            crate::shown::Shown::version(&s.data.module_names),
-            s.data.sign_ins_transport_epoch,
-            Driver::level_review(&s.data).round(self.key),
-        );
         col()
-            .key(drawn_over)
             .w_full()
             .min_w(0.)
             .gap(S10)
@@ -158,7 +154,29 @@ impl View<'_> {
             .children(caption)
             .child(card)
             .children((changeable && own_rows).then(|| secondary(REMOVE_NOTE, p)))
-            .children(use_default.map(|button| row().min_w(0.).child(button)))
+            .children(use_default.map(|button| {
+                row()
+                    .key(format!("{drawn_over}-default"))
+                    .min_w(0.)
+                    .child(button)
+            }))
+    }
+
+    /// The key of the box a control of an order stands in. A pointer held on
+    /// a control while the routing provider, the connection or the draft
+    /// itself is replaced, even by one like it, comes up on no handler: Rune
+    /// sends it to the path pressed, and the box's key names what its control
+    /// was drawn over. Only the controls stand in one: the rows would be
+    /// built anew with it, and be gone for a frame.
+    fn drawn_over(&self) -> String {
+        format!(
+            "settings-order-{}-{}-{}-{}",
+            self.pane,
+            crate::shown::Shown::version(&self.s.data.module_names),
+            // Counted on with every change of the connection.
+            *self.s.data.preview_link,
+            Driver::level_review(&self.s.data).round(self.key),
+        )
     }
 
     /// "Use default order", while the provider has an order of its own.
@@ -319,11 +337,13 @@ fn saved_row(s: &App, rows: &Rows, at: usize) -> El {
         .inherited
         .then(|| tag_of(s, Some(&rows::Tag::Default)))
         .flatten();
-    let controls = rows
-        .drawn
-        .as_ref()
-        .map(|drawn| row_controls(s, drawn, path, pane, at, count, &shown.title))
-        .unwrap_or_default();
+    let controls = rows.drawn.as_ref().map(|drawn| {
+        row()
+            .key(format!("{}-{at}", rows.drawn_over))
+            .gap(S12)
+            .center_y()
+            .children(row_controls(s, drawn, path, pane, at, count, &shown.title))
+    });
     let (side, _) = super::super::row_room(pane);
     let line_row = row()
         .w_full()

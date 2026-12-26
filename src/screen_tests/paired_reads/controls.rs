@@ -7,6 +7,95 @@ use alfonso_core::wire::outbox::SendState;
 use super::super::{click, rect_of, running_composer, settle};
 use super::*;
 
+#[test]
+fn a_hold_after_a_move_goes_to_the_holder_only_after_a_fresh_press() {
+    use alfonso_core::dnd::HoldKind;
+    use alfonso_core::wire::dnd::Change;
+
+    let agent = focus_agent();
+    let workshop = computer(&[&agent]);
+    let shed = computer(&[&agent]);
+    let method = "dnd.set";
+    workshop.refuse_when(
+        method,
+        json!({}),
+        br#"{"code":"agent_move_released","message":"Left"}"#,
+    );
+    shed.reply(method, br#"{"result":{"ok":true}}"#);
+    let mut w = window_with(|s, agent| {
+        place_elsewhere(
+            s,
+            agent,
+            &[
+                (WORKSHOP, WORKSHOP_BOX, Some(&workshop)),
+                (SHED, SHED_BOX, Some(&shed)),
+            ],
+            (WORKSHOP_BOX, "Workshop"),
+        );
+    });
+    let show_hold = |w: &mut Paired| {
+        w.rt.update(|s, tx| {
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+            crate::shell::rail_hold_times(s, &agent, HoldKind::DoNotDisturb, [160., 120.], tx);
+        });
+        let label = alfonso_core::menus::hold_times(
+            HoldKind::DoNotDisturb,
+            "",
+            w.rt.state.model.now,
+            w.rt.state.zone(),
+        );
+        let label = label
+            .iter()
+            .find_map(|row| match row {
+                alfonso_core::menus::Row::Command((when, Change::Set(None))) => {
+                    Some(when.label(HoldKind::DoNotDisturb))
+                }
+                _ => None,
+            })
+            .expect("Do not disturb until turned off");
+        let rect = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.role == "menuitem" && e.label.as_deref() == Some(label))
+                .map(|el| el.rect)
+        };
+        w.until("the picked hold", |rt| rect(rt).is_some());
+        let rect = rect(&w.rt).unwrap();
+        click(&mut w.rt, rect);
+    };
+    show_hold(&mut w);
+    w.until("the first holder’s refusal", |rt| {
+        rt.state.data.dnd_refusals(&agent).iter().any(|refused| {
+            rt.state.model.agent(&agent).is_some_and(|agent| {
+                rt.state
+                    .data
+                    .dnd_refusal_words(agent, refused)
+                    .ends_with("has moved to another computer.")
+            })
+        })
+    });
+    assert_eq!(workshop.answered(method), 1);
+    w.hold_elsewhere(
+        &agent,
+        &[
+            (WORKSHOP, WORKSHOP_BOX, Some(&workshop)),
+            (SHED, SHED_BOX, Some(&shed)),
+        ],
+        (SHED_BOX, "Shed"),
+    );
+    w.until("the new holder", |rt| {
+        rt.state.data.write_place(&agent).fingerprint() == Some(SHED)
+    });
+    assert_eq!(shed.answered(method), 0);
+    w.rt.frame(1.);
+    show_hold(&mut w);
+    w.until("one write at Shed", |_| shed.answered(method) == 1);
+    let change = shed.asked().into_iter().find(|call| call.write).unwrap();
+    assert_eq!(change.params, Change::Set(None).params(&agent));
+    assert_eq!(workshop.answered(method), 1);
+    assert!(w.here.asked().iter().all(|call| !call.write));
+}
+
 /// The line under the message box of an Alfonso on the workshop.
 fn away_words(rt: &Runtime<App>, agent: &str) -> String {
     let name = rt.state.agent(agent).unwrap().name.clone();
@@ -15,6 +104,9 @@ fn away_words(rt: &Runtime<App>, agent: &str) -> String {
 
 #[test]
 fn a_message_waiting_for_a_paired_link_is_sent_nowhere_and_can_be_edited() {
+    // The notice of a Fonso that moved away is off here: this test checks
+    // what people see until that notice is switched on.
+    alfonso_core::panes::moved_away::off_in_this_test();
     let mut w = window_with(|s, agent| {
         place_elsewhere(
             s,

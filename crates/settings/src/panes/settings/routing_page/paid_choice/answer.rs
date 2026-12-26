@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::draft::LinkId;
 use super::super::save::{ApplyAnswer, PlanAnswer};
-use super::{Facts, Question, Read, Request, Why, only_the_answer, words};
+use super::{Facts, Question, Read, Request, Why, entry, only_the_answer, words};
 use crate::gate::Operation;
 use crate::panes::settings::editing::covers;
 use crate::wire::Op;
@@ -286,9 +286,9 @@ impl Question {
                 };
                 (note, Some(plan.digest))
             }
-            PlanAnswer::Plan(plan) if does_only(&plan, edits) => {
+            PlanAnswer::Plan(plan) if does_only(&plan, edits, &run.plan) => {
                 run.step = Step::Apply {
-                    asks: !plan.unstamped && !plan.tightening_only,
+                    asks: plan.asks(),
                     digest: plan.digest,
                 };
                 self.run = Some(run);
@@ -422,27 +422,100 @@ fn note_of(failure: &Failure) -> Note {
     }
 }
 
-/// Whether `plan` does every one of `edits` and nothing else: each of its
-/// rows is the value an edit sets, or stands where one removes.
-fn does_only(plan: &PlanView, edits: &[Edit]) -> bool {
-    let own = |row: &ChangedField| {
+/// Whether `plan` does every one of `edits` for `about` and nothing else.
+/// Subconscious lists every value that differs afterwards. So where the
+/// settings held nothing of the plan yet, two kinds of row stand beside the
+/// one an edit sets: a default for each other setting of the new entry, and,
+/// if it is the first entry, the list of plans, which was empty and now holds
+/// what the other rows say. Taking out an entry's last setting gives the same
+/// rows the other way round.
+fn does_only(plan: &PlanView, edits: &[Edit], about: &str) -> bool {
+    // A plan that left out a part that doesn't run, or says nothing is left
+    // to approve, isn't this choice's plan even if its rows match.
+    if plan.nothing_to_approve || !plan.waiting_modules.is_empty() {
+        return false;
+    }
+    let entry = entry(about);
+    let told = |row: &ChangedField| {
         row.project_id.is_none()
-            && edits.iter().any(|edit| {
-                edit.module_id == row.module_id
-                    && covers(&edit.path, &row.path)
-                    && match &edit.action {
-                        EditAction::Set(value) => {
-                            let at: Option<&Value> = value.pointer(&row.path[edit.path.len()..]);
-                            row.new.as_ref() == at
-                        }
-                        EditAction::Remove => true,
-                    }
-            })
+            && edits.iter().any(|edit| edit.module_id == row.module_id)
+            && (edits.iter().any(|edit| sets(edit, row))
+                || comes_with(row, &entry)
+                || repeats(row, &plan.fields))
     };
-    plan.fields.iter().all(own)
+    plan.fields.iter().all(told)
         && edits.iter().all(|edit| {
             plan.fields
                 .iter()
                 .any(|row| row.module_id == edit.module_id && covers(&edit.path, &row.path))
         })
+}
+
+/// Whether `row` is the value `edit` sets, or stands where it removes.
+fn sets(edit: &Edit, row: &ChangedField) -> bool {
+    covers(&edit.path, &row.path)
+        && match &edit.action {
+            EditAction::Set(value) => {
+                row.new.as_ref() == value.pointer(&row.path[edit.path.len()..])
+            }
+            EditAction::Remove => true,
+        }
+}
+
+/// Whether `row` is a default that comes, or goes, with the settings of the
+/// plan at `entry`: nobody wrote it, and on its other side is nothing.
+fn comes_with(row: &ChangedField, entry: &str) -> bool {
+    let default = |source: &Option<String>| source.as_deref() == Some("default");
+    let nothing = |side: &Option<Value>| side.as_ref().is_some_and(Value::is_null);
+    row.path != entry
+        && covers(entry, &row.path)
+        && default(&row.old_source)
+        && default(&row.new_source)
+        && (nothing(&row.old) || nothing(&row.new))
+}
+
+/// Whether `row` only repeats rows below it: a section that held nothing and
+/// now holds what they set, or that held what they take out and is empty now.
+fn repeats(row: &ChangedField, rows: &[ChangedField]) -> bool {
+    let below: Vec<_> = rows
+        .iter()
+        .filter(|other| {
+            other.module_id == row.module_id
+                && other.project_id == row.project_id
+                && other.path != row.path
+                && covers(&row.path, &other.path)
+        })
+        .collect();
+    let empty = |side: &Option<Value>| {
+        side.as_ref()
+            .is_some_and(|value| value.is_null() || value == &json!({}))
+    };
+    let holds = |side: &Option<Value>, of: fn(&ChangedField) -> &Option<Value>| {
+        side.as_ref().is_some_and(|value| {
+            value.is_object()
+                && leaves(&row.path, value).iter().all(|(path, value)| {
+                    below
+                        .iter()
+                        .any(|other| other.path == *path && of(other).as_ref() == Some(value))
+                })
+        })
+    };
+    !below.is_empty()
+        && ((empty(&row.old) && holds(&row.new, |other| &other.new))
+            || (empty(&row.new) && holds(&row.old, |other| &other.old)))
+}
+
+/// The single values in `value`, which stands at `path`, each with its own
+/// path. A list is one value, and so is an empty section.
+fn leaves<'a>(path: &str, value: &'a Value) -> Vec<(String, &'a Value)> {
+    match value.as_object() {
+        Some(members) if !members.is_empty() => members
+            .iter()
+            .flat_map(|(name, value)| {
+                let name = name.replace('~', "~0").replace('/', "~1");
+                leaves(&format!("{path}/{name}"), value)
+            })
+            .collect(),
+        _ => vec![(path.to_owned(), value)],
+    }
 }

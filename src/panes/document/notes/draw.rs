@@ -8,6 +8,7 @@ use alfonso_core::panes::document::{
     },
 };
 use alfonso_core::panes::review_send;
+use alfonso_core::spoken;
 use alfonso_core::wire::notes::Item;
 use alfonso_core::wire::reviews::ReplyDraft;
 use rune::{Color, El, TextStyle, Tx, auto_grow, col, row, text_input};
@@ -329,7 +330,7 @@ fn result_ink(p: &Palette, tone: Tone) -> Color {
     match tone {
         Tone::Plain => p.ink_3,
         Tone::Refused => p.danger,
-        Tone::Unknown => p.warn,
+        Tone::Unknown => p.page_warning,
     }
 }
 
@@ -422,12 +423,17 @@ fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
         .editing
         .as_ref()
         .filter(|editing| card.draft_actions() && card.client_id() == Some(editing.id.as_str()));
-    let chip = words(card.flavor.label().to_uppercase(), 10.5, SEMIBOLD, ink)
-        .nowrap()
-        .px(S6)
-        .py(S2)
-        .radius(5.)
-        .fill(ink.alpha(0.12));
+    let chip = words(
+        card.flavor.label().to_uppercase(),
+        10.5,
+        SEMIBOLD,
+        p.in_words(ink),
+    )
+    .nowrap()
+    .px(S6)
+    .py(S2)
+    .radius(5.)
+    .fill(ink.alpha(0.12));
     let mut head = row()
         .center_y()
         .min_w(0.)
@@ -445,13 +451,20 @@ fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
     if card.draft_actions()
         && let Some(id) = card.client_id()
     {
+        // The note's own words tell its buttons from the other notes'; one
+        // that has none goes by the words it is about.
+        let about = [Some(card.text.as_str()), card.quote.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|words| !words.trim().is_empty())
+            .unwrap_or_default();
         let owned = id.to_owned();
         if editing.is_none() {
             head = head.child(
                 button(
                     s,
                     format!("edit-{}", card.id),
-                    rules::EDIT_DRAFT,
+                    &spoken::about_text(rules::EDIT_DRAFT, about),
                     Some(rules::EDIT_DRAFT),
                 )
                 .on_press(move |s: &mut App, tx: &mut Tx| edit(s, &owned, tx)),
@@ -462,7 +475,7 @@ fn draw_card(s: &InWindow, view: &View, card: &Card) -> El {
             button(
                 s,
                 format!("remove-{}", card.id),
-                rules::REMOVE_DRAFT,
+                &spoken::about_text(rules::REMOVE_DRAFT, about),
                 Some(rules::REMOVE_DRAFT),
             )
             .on_press(move |s: &mut App, tx: &mut Tx| remove(s, &owned, tx)),
@@ -761,7 +774,7 @@ fn draft_reply(s: &InWindow, reply: &ReplyDraft, locked: bool, removed: bool) ->
             button(
                 s,
                 format!("edit-{}", reply.id),
-                review_send::EDIT,
+                &spoken::about_text(review_send::EDIT, &reply.text),
                 Some(review_send::EDIT),
             )
             .on_press(move |s: &mut App, tx: &mut Tx| edit_reply(s, &id, &text, tx)),
@@ -771,7 +784,7 @@ fn draft_reply(s: &InWindow, reply: &ReplyDraft, locked: bool, removed: bool) ->
             button(
                 s,
                 format!("delete-{}", reply.id),
-                review_send::DELETE,
+                &spoken::about_text(review_send::DELETE, &reply.text),
                 Some(review_send::DELETE),
             )
             .on_press(move |s: &mut App, tx: &mut Tx| remove_reply(s, &id, tx)),
@@ -878,6 +891,8 @@ fn sent_actions(
     note: &alfonso_core::wire::reviews::Note,
     waiting: Option<(&alfonso_core::wire::reviews::Mark, bool)>,
 ) -> El {
+    // Every note has these buttons, so each says which note it is on.
+    let named = |words: &str| spoken::about_text(words, &note.text);
     let open = format!("reply-{}", note.id);
     let (reply_review, reply_note) = (review.to_owned(), note.id.clone());
     let control = format!("state-{}", note.id);
@@ -885,13 +900,17 @@ fn sent_actions(
     let state = match waiting {
         Some((_, true)) => None,
         Some((_, false)) => Some(
-            button(s, control, review_send::UNDO, Some(review_send::UNDO)).on_press(
-                move |s: &mut App, tx: &mut Tx| unmark(s, &state_review, &state_note, tx),
-            ),
+            button(
+                s,
+                control,
+                &named(review_send::UNDO),
+                Some(review_send::UNDO),
+            )
+            .on_press(move |s: &mut App, tx: &mut Tx| unmark(s, &state_review, &state_note, tx)),
         ),
         None => {
             let (words, state) = rules::sent_action(note);
-            Some(button(s, control, words, Some(words)).on_press(
+            Some(button(s, control, &named(words), Some(words)).on_press(
                 move |s: &mut App, tx: &mut Tx| mark(s, &state_review, &state_note, state, tx),
             ))
         }
@@ -903,7 +922,7 @@ fn sent_actions(
         .gap(S6)
         .mt(7.)
         .children(waiting.is_none().then(|| {
-            button(s, open.clone(), rules::REPLY, Some(rules::REPLY)).on_press(
+            button(s, open.clone(), &named(rules::REPLY), Some(rules::REPLY)).on_press(
                 move |s: &mut App, tx: &mut Tx| {
                     if s.press_kind(&open, tx) != alfonso_core::gate::Press::Refused {
                         open_reply(s, &reply_review, &reply_note, tx);

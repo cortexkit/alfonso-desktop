@@ -203,6 +203,37 @@ fn details_archive_matching_password_sends_one_ticket_then_one_start() {
     assert!(accepted(&rt.state, &id).is_some());
 }
 
+/// A computer in no account has no name of its own. The archive starts all
+/// the same, and its words call the computer "this computer".
+#[test]
+fn details_archive_starts_on_a_computer_without_a_name() {
+    let (mut rt, id, calls) = window(true, EMPTY_WORK, freezing(), |_, _| None);
+    let named = id.clone();
+    rt.update(move |s, _| {
+        *s.data.this_computer = None;
+        s.data.archives.2 = Some(Vec::new());
+        for agent in s.model.agents.iter_mut().filter(|agent| agent.id == named) {
+            if let Some(place) = agent.place.as_mut() {
+                place.holder_name = None;
+            }
+        }
+    });
+    open_form(&mut rt, &id);
+    type_word(&mut rt, PASSWORD, "matching-example");
+    type_word(&mut rt, AGAIN, "matching-example");
+    details::press(&mut rt, START);
+    assert_eq!(details::sent(&calls, Op::AgentArchive).len(), 1);
+    rt.update(|s, _| source::release_starts(&mut s.data));
+    settle(&mut rt, 4);
+    let kept = rt
+        .state
+        .data
+        .archives
+        .get(&id)
+        .expect("the archive is under way");
+    assert_eq!(kept.computer, "this computer");
+}
+
 fn start_waiting() -> (Runtime<App>, String, details::Calls) {
     let (mut rt, id, calls) = window(false, EMPTY_WORK, waiting(), |_, _| None);
     open_form(&mut rt, &id);

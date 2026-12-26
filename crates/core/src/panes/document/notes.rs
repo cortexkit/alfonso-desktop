@@ -10,6 +10,7 @@ use crate::anchor::{self, Found, Unanchored};
 use crate::history::Document;
 use crate::model::Model;
 use crate::panes::review_send;
+use crate::phrases::capitalized;
 use crate::wire::notes::Notes;
 use crate::wire::reviews::{Detail, Draft, Kind, MarkState, Note, Passage, Subject};
 use sha2::Digest as _;
@@ -257,16 +258,9 @@ impl Flavor {
             Flavor::Comment => "Comment".into(),
             Flavor::Question => "Question".into(),
             Flavor::Change => "Suggested change".into(),
-            Flavor::Other(word) => capitalised(word),
+            Flavor::Other(word) => capitalized(word),
         }
     }
-}
-
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// Whether a card shows a draft or a sent note.
@@ -343,7 +337,7 @@ impl Card {
                 "open" => "Sent \u{b7} open".into(),
                 "done" => "Done".into(),
                 "wont_fix" => "Won\u{2019}t fix".into(),
-                other => capitalised(&other.replace('_', " ")),
+                other => capitalized(&other.replace('_', " ")),
             },
         }
     }

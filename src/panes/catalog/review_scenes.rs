@@ -55,7 +55,15 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("catalog-package-no-answer", no_answer),
     ("catalog-review-mcp-addresses", addresses),
     ("catalog-review-connect", connect),
+    ("catalog-review-connect-waits", |s| {
+        connect(s);
+        crate::panes::sign_ins::scenes::goes_on::another(s);
+    }),
     ("catalog-package-review", |s| recorded(s, Look::Persona)),
+    ("catalog-update-more-access", |s| more_access(s, false)),
+    ("catalog-update-more-access-allowed", |s| {
+        more_access(s, true)
+    }),
     ("catalog-package-fetch", |s| recorded(s, Look::Fetch)),
     ("catalog-package-failed", |s| recorded(s, Look::FetchFailed)),
     ("catalog-package-skill", |s| recorded(s, Look::Skill)),
@@ -317,6 +325,39 @@ pub(super) fn linear_list(s: &mut App) {
     linear_scene(s, false);
 }
 
+/// The recorded review of installing Linear, with what its list of Fonsos
+/// would offer to sign for the package that is reviewed. Without `certified`
+/// the package is another publisher's. The list has `more` options, which give
+/// no permission. Returns the review as it was served.
+#[cfg(test)]
+pub(super) fn linear_signed(
+    s: &mut App,
+    certified: bool,
+    more: usize,
+    offer: impl FnOnce(&str) -> Value,
+) -> Value {
+    let file = include_str!("../../../fixtures/catalog-review-v2/plugin-picks.json");
+    let case = "published-linear-with-picks-prepare";
+    let mut body: Value = serde_json::from_slice(&reply(file, case)).unwrap();
+    let review = &mut body["result"];
+    let package = review["packages"][0]["name"].as_str().unwrap().to_owned();
+    let list = &mut review["picks"]["sections"][0];
+    list["grant"] = offer(&package);
+    let options = list["options"].as_array_mut().unwrap();
+    options.extend(
+        (0..more).map(|n| json!({"id": format!("more-{n}"), "label": format!("More {n}")})),
+    );
+    list["max"] = json!(options.len());
+    if !certified {
+        let publisher = review["packages"][0]["publisher"].as_object_mut().unwrap();
+        publisher.remove("first_party");
+    }
+    let review = review.clone();
+    let bytes = serde_json::to_vec(&body).unwrap();
+    open_reply(s, None, file, case, bytes, Then::Read);
+    review
+}
+
 fn linear_scene(s: &mut App, filtered: bool) {
     let file = include_str!("../../../fixtures/catalog-review-v2/plugin-picks.json");
     let case = "published-linear-with-picks-prepare";
@@ -363,6 +404,28 @@ pub(crate) fn reading_edited(s: &mut App, file: &str, case: &str, edit: impl FnO
     let review = serde_json::to_vec(&review).expect("a review");
     open_reply(s, None, file, case, review, Then::Read);
 }
+
+/// The update of a persona whose flow may do more in its new version, with the
+/// tick that allows it given or not.
+pub(crate) fn more_access(s: &mut App, allowed: bool) {
+    let review = include_bytes!("../../../fixtures/persona-update-more-access-1225/review.json");
+    let change = (
+        Operation::Update,
+        "@cortexkit/persona-swe-head".to_owned(),
+        "1.2.5".to_owned(),
+    );
+    open_change(s, None, change, review.to_vec(), Then::Read);
+    if allowed && let Some(Dialog::CatalogReview(opened)) = s.windows.scene_mut().dialog.as_mut() {
+        opened
+            .dialog
+            .toggle_access(MORE_ACCESS_FLOW, &rules::Attempts::default(), &mut || {
+                "scene".into()
+            });
+    }
+}
+
+/// The flow of [`more_access`] that gets more access.
+pub(crate) const MORE_ACCESS_FLOW: &str = "@cortexkit/flow-github-repo-events";
 
 /// As [`open`], with `review` as the answer to the recorded request.
 fn open_reply(

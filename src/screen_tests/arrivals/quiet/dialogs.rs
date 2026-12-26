@@ -1,8 +1,5 @@
-use alfonso_core::{
-    model::ThreadEntry,
-    panes::call_dialog::CallId,
-    wire::{snapshot, transcript},
-};
+use alfonso_chat::list::sample::Sample;
+use alfonso_core::{model::ThreadEntry, panes::call_dialog::CallId, wire::snapshot};
 use serde_json::json;
 
 use super::*;
@@ -84,25 +81,19 @@ fn an_open_tool_call_draws_the_arriving_completion() {
         part: 0,
     };
     let at = rt.state.model.now;
-    let message = |part: serde_json::Value| -> transcript::Message {
-        serde_json::from_value(json!({
+    let message = |part: serde_json::Value| {
+        json!({"messages": [{
             "messageId": id.message, "ordinal": 401, "role": "assistant", "parts": [part],
-        }))
-        .unwrap()
+        }]})
     };
     let running = message(json!({
         "type": "tool", "tool": "bash", "callKey": "ck_rehearsal",
         "status": "running", "startedAtMs": at - 1000,
     }));
-    let apply = |chat: transcript::Key, message| {
-        move |data: &mut crate::source::Data| {
-            data.update_transcript(&chat, |held| {
-                held.apply_test(&chat, transcript::Update::Turns(vec![message]));
-            });
-        }
-    };
-    inputs::queue(&mut rt, apply(chat.clone(), running));
-    rt.update(|s, tx| assert!(crate::dialog::call::reopen(s, &chat, &id, tx)));
+    let mut sample = Sample::of_page(&running);
+    let (held, opening) = (chat.clone(), sample.clone());
+    inputs::queue(&mut rt, move |data| data.hold_chat_list(&held, &opening));
+    rt.update(|s, tx| assert!(crate::dialog::call::reopen_stored(s, &chat, &id, tx)));
     super::super::settle(&mut rt, 4);
     let words = "The rehearsal finished successfully.";
     assert!(!visible(&rt, words));
@@ -111,7 +102,8 @@ fn an_open_tool_call_draws_the_arriving_completion() {
         "status": "completed", "startedAtMs": at - 1000, "finishedAtMs": at,
         "content": words,
     }));
-    inputs::queue(&mut rt, apply(chat, finished));
+    let finished = sample.stores(finished["messages"].as_array().unwrap());
+    inputs::queue(&mut rt, move |data| data.hear_chat_list(&chat, &finished));
     assert!(
         visible(&rt, words),
         "the tool output did not draw in its arrival frame"

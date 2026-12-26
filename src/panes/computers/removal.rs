@@ -501,9 +501,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     } else if let Some(removal) = followed(s, opened.device()) {
         let can_answer = request(s, removal.id.as_deref()).is_some();
         let page = rules::page(removal, can_answer, s.zone());
-        let parts = page
-            .parts
+        let still = rules::still_paired(&s.data.computers, removal).map(Part::Quiet);
+        // The keys to change are the longest part, so this stands above them.
+        let (keys, lines): (Vec<_>, Vec<_>) =
+            page.parts.into_iter().partition(|part| *part == Part::Keys);
+        let parts = lines
             .into_iter()
+            .chain(still)
+            .chain(keys)
             .filter_map(|part| draw_part(s, opened, removal, part));
         (page.title, body.children(parts), page.buttons)
     } else {

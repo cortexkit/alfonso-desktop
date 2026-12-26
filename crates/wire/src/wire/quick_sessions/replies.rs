@@ -7,8 +7,8 @@ use crate::wire::{decode, head_model::Selection};
 mod personas;
 
 pub use personas::{
-    Candidate, PersonaChoices, PersonaReason, Slot, SlotState, WITHOUT_PROJECT, decode_personas,
-    decode_set_personas,
+    Candidate, PersonaChoices, PersonaReason, SET_MODEL, Slot, SlotState, WITHOUT_PROJECT,
+    decode_personas, decode_set_personas,
 };
 
 /// The computer that owns a session, as identified by the service.
@@ -18,6 +18,13 @@ pub struct Computer {
     pub id: String,
     /// The computer's display name, not an identity.
     pub name: String,
+}
+
+/// Whether the runner has a run in progress, including while it is paused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Working,
+    Idle,
 }
 
 /// A session returned by an open receipt or a list page. The wire decoder
@@ -57,6 +64,12 @@ pub struct Row {
     pub persona_incarnation: String,
     /// The creation timestamp in Unix milliseconds.
     pub created_at_ms: u64,
+    /// What the service knows about the session's current run.
+    #[serde(default, deserialize_with = "deserialize_activity")]
+    pub activity: Option<Activity>,
+    /// The last run start or end, in Unix milliseconds, when known.
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub last_activity_at_ms: Option<u64>,
     /// The attempt key that opened this session.
     pub open_request_key: String,
     /// The latest display title supplied by the service, if any.
@@ -113,6 +126,20 @@ pub fn decode_open(body: &[u8]) -> Result<Row, RowError> {
         .and_then(|mut result| required(&mut result, "session"))
         .map_err(RowError::Shape)?;
     decode_row(session)
+}
+
+/// Decode the row and whether anything changed from a `session.set_model`
+/// success.
+pub fn decode_set_model(body: &[u8]) -> Result<(Row, bool), RowError> {
+    let (session, changed) = result_object(body)
+        .and_then(|mut result| {
+            Ok((
+                required(&mut result, "session")?,
+                required(&mut result, "changed")?,
+            ))
+        })
+        .map_err(RowError::Shape)?;
+    Ok((decode_row(session)?, changed))
 }
 
 /// The continuation state of a list page, before checking for repeated cursors.
@@ -260,6 +287,16 @@ fn deserialize_present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(input).map(Some)
+}
+
+fn deserialize_activity<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Activity>, D::Error> {
+    let word = String::deserialize(input)?;
+    // A newer service can name a state we don't know without losing the row.
+    Ok(match word.as_str() {
+        "working" => Some(Activity::Working),
+        "idle" => Some(Activity::Idle),
+        _ => None,
+    })
 }
 
 fn deserialize_object<'de, D: Deserializer<'de>, T: DeserializeOwned>(

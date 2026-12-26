@@ -6,18 +6,21 @@ use serde_json::{Value, json};
 use super::{Op, head_model::Selection};
 
 pub mod driver;
+mod model;
 mod outcomes;
 mod replies;
 mod selectors;
 
+pub use model::{ModelFailure, ModelWords, set_model, set_model_outcome};
 pub use outcomes::{
     Failure, Refusal, RefusalCode, RefusalSlot, delete_outcome, list_outcome, open_outcome,
     personas_outcome, set_personas_outcome,
 };
 pub use replies::{
-    Candidate, Computer, Cursor, DroppedRow, MalformedNotice, Notice, Page, PersonaChoices,
-    PersonaReason, Row, RowError, Slot, SlotState, WITHOUT_PROJECT, decode_delete, decode_list,
-    decode_notice, decode_open, decode_personas, decode_set_personas,
+    Activity, Candidate, Computer, Cursor, DroppedRow, MalformedNotice, Notice, Page,
+    PersonaChoices, PersonaReason, Row, RowError, SET_MODEL, Slot, SlotState, WITHOUT_PROJECT,
+    decode_delete, decode_list, decode_notice, decode_open, decode_personas, decode_set_model,
+    decode_set_personas,
 };
 pub use selectors::{Selector, classify_selector};
 
@@ -141,7 +144,7 @@ fn recording(archive: &str, name: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{prefrontal_id, request};
+    use crate::wire::{PREFRONTAL, request};
     use subc_protocol::RouteTarget;
 
     fn assert_request(actual: Request, recording: &Value) {
@@ -152,7 +155,7 @@ mod tests {
         assert_eq!(
             target,
             RouteTarget::ManagementSurface {
-                module_id: prefrontal_id().into(),
+                module_id: PREFRONTAL.into(),
             }
         );
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), *expected);
@@ -197,7 +200,7 @@ mod tests {
             ("open-code-web.json", web, "open-code_web"),
             ("open-folder.json", second_folder, "open-folder"),
         ] {
-            assert_request(open(&input, key), &recording("quick-sessions-v1.3", file));
+            assert_request(open(&input, key), &recording("quick-sessions-v1.4", file));
         }
     }
 
@@ -263,21 +266,18 @@ mod tests {
             ("open-without-project.json", own, "open-without-project"),
             ("open-picked-folder.json", picked, "open-picked-folder"),
         ] {
-            assert_request(
-                open(&input, key),
-                &recording("quick-sessions-v1-no-project-pretag", file),
-            );
+            assert_request(open(&input, key), &recording("quick-sessions-v1.4", file));
         }
     }
 
     #[test]
     fn lists_match_the_recorded_first_and_final_pages() {
-        let first = recording("quick-sessions-v1.3", "list.json");
+        let first = recording("quick-sessions-v1.4", "list.json");
         assert_request(list(2, Some("proj_example"), None), &first);
         let cursor = first["reply"]["result"]["next_cursor"].as_str().unwrap();
         assert_request(
             list(2, Some("proj_example"), Some(cursor)),
-            &recording("quick-sessions-v1.3", "list-final-page.json"),
+            &recording("quick-sessions-v1.4", "list-final-page.json"),
         );
     }
 
@@ -294,20 +294,38 @@ mod tests {
     fn delete_matches_the_recorded_request() {
         assert_request(
             delete("qs_chat", "delete-chat"),
-            &recording("quick-sessions-v1.3", "delete.json"),
+            &recording("quick-sessions-v1.4", "delete.json"),
         );
     }
 
     #[test]
+    fn changes_of_a_model_match_the_recorded_requests() {
+        let recorded = recording("quick-sessions-v1.4", "set-model.json");
+        let refused = recorded["refusals"].as_array().unwrap();
+        for exchange in [&recorded["changed"], &recorded["same_model"]]
+            .into_iter()
+            .chain(refused)
+        {
+            let params = &exchange["request"]["params"];
+            // One refusal is of a model that isn't one, which nothing here sends.
+            let Ok(model) = serde_json::from_value::<Selection>(params["model"].clone()) else {
+                assert_eq!(exchange["reply"]["code"], "invalid_params");
+                continue;
+            };
+            assert_request(set_model(params["id"].as_str().unwrap(), &model), exchange);
+        }
+    }
+
+    #[test]
     fn watch_matches_the_recorded_request() {
-        assert_request(watch(), &recording("quick-sessions-v1.3", "watch.json"));
+        assert_request(watch(), &recording("quick-sessions-v1.4", "watch.json"));
     }
 
     #[test]
     fn personas_matches_the_recorded_request() {
         assert_request(
             personas(),
-            &recording("session-personas-v1", "read-default.json"),
+            &recording("session-personas-v1.3", "read-default.json"),
         );
     }
 
@@ -329,7 +347,7 @@ mod tests {
                     "@cortexkit/persona-session-code-web",
                     "@cortexkit/persona-session-code",
                 ]),
-                &recording("session-personas-v1", file),
+                &recording("session-personas-v1.3", file),
             );
         }
     }

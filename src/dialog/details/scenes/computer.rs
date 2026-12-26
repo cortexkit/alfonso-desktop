@@ -9,7 +9,8 @@ use alfonso_core::model::Moving;
 use alfonso_core::panes::details_dialog::Page;
 use alfonso_core::panes::details_dialog::computer::{Follow, Picker};
 use alfonso_core::wire::agent_move::{self as wire, Hold, Move};
-use alfonso_core::wire::archive::Targets;
+use alfonso_core::wire::archive::{TargetReason, Targets};
+use alfonso_core::wire::computers;
 use alfonso_core::wire::health::ModuleNames;
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
@@ -20,6 +21,9 @@ use crate::state::{App, SCENE};
 pub(crate) const SCENES: &[Scene] = &[
     ("computer-move-rest", rest),
     ("computer-move-pick", pick),
+    ("computer-move-away", away),
+    ("computer-move-waits", waits),
+    ("computer-move-named-here", named_here),
     ("computer-move-busy", busy),
     ("computer-move-unread", unread),
     ("computer-move-running", running),
@@ -140,6 +144,21 @@ fn moving(s: &mut App, name: &str, change: impl FnOnce(&mut Move)) -> String {
     id
 }
 
+/// Agents and Projects has no name for the computer the Fonso may move to, and
+/// Connected Devices does.
+pub(crate) fn named_here(s: &mut App) {
+    use crate::source::moved_away::BIRCH;
+    let id = begin(s, false);
+    s.data.scene_birch(Some(BIRCH[2]));
+    let list = json!({"agent_id": id, "targets": [
+        {"box": BIRCH[0], "can_take": true, "name": null, "reasons": [], "record_written_at": 700},
+    ]});
+    let opened = super::super::opened_mut(s, SCENE).unwrap();
+    let list = serde_json::from_value(list).expect("a list of computers");
+    opened.computer.listed(Ok(list));
+    opened.change_page(Page::Computer(Picker::default()));
+}
+
 fn choosing(s: &mut App, long: bool) -> String {
     let id = begin(s, long);
     let opened = super::super::opened_mut(s, SCENE).unwrap();
@@ -152,8 +171,48 @@ fn rest(s: &mut App) {
     begin(s, false);
 }
 
-fn pick(s: &mut App) {
+pub(crate) fn pick(s: &mut App) {
     choosing(s, false);
+}
+
+/// Test VM is picked while it is off: its tile and the line over the button
+/// say what a move there means.
+fn away(s: &mut App) {
+    choosing(s, false);
+    connection(s, "closed:not_running");
+}
+
+/// Test VM can take the Alfonso and doesn't run Voice & Media, whose part
+/// waits there.
+fn waits(s: &mut App) {
+    let id = choosing(s, false);
+    let mut listed = targets(&id, false);
+    listed.targets[1]
+        .reasons
+        .push(TargetReason::WaitsForModule {
+            module: "colliculus".into(),
+        });
+    super::super::opened_mut(s, SCENE)
+        .unwrap()
+        .computer
+        .listed(Ok(listed));
+}
+
+/// What Connected Devices last said of its connection to Test VM, last heard
+/// from three hours ago. The app has a link to it either way.
+pub(crate) fn connection(s: &mut App, tunnel: &str) {
+    const PAIRED: &str = "5ce5ce5ce5ce5ce5ce5ce5ce5ce5ce01";
+    s.data.links.scene(&[(PAIRED, TEST_VM, true)]);
+    let inventory = json!({
+        "self": {"fingerprint": "5ce5ce5ce5ce5ce5ce5ce5ce5ce5ce02", "account_name": "mac-garden"},
+        "devices": [{
+            "fingerprint": PAIRED, "device_class": "computer", "name": "Test VM",
+            "platform": "linux", "trust": "verified", "tunnel": tunnel,
+            "last_seen_unix_ms": s.model.now - 3 * 3_600_000,
+        }],
+    });
+    let (inventory, _) = computers::inventory(inventory.to_string().as_bytes()).expect("inventory");
+    s.data.computers.inventory = Some(inventory);
 }
 
 fn long(s: &mut App) {
@@ -189,7 +248,7 @@ fn unread(s: &mut App) {
     opened.change_page(Page::Computer(Picker::default()));
 }
 
-fn running(s: &mut App) {
+pub(crate) fn running(s: &mut App) {
     moving(s, "status-published", |_| {});
 }
 
@@ -284,6 +343,7 @@ fn rail(s: &mut App) {
     {
         place.moving = Some(Moving {
             side: "source".into(),
+            peer: None,
             peer_name: Some("Test VM".into()),
         });
     }

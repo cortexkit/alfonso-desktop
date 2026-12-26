@@ -310,6 +310,20 @@ impl Showing<'_> {
     }
 }
 
+/// `now` as the window has to be asked for to stand there again, where the
+/// window manager puts the content, not the frame, at the place asked for.
+fn by_content(mut now: WindowPlacement) -> WindowPlacement {
+    let frame = (
+        now.content_position.0 - now.position.0,
+        now.content_position.1 - now.position.1,
+    );
+    if let Some((position, _)) = &mut now.restore {
+        *position = (position.0 + frame.0, position.1 + frame.1);
+    }
+    now.position = now.content_position;
+    now
+}
+
 /// Where a window's native handle goes once Rune has made the window.
 type Handle = Rc<RefCell<Option<WindowHandle>>>;
 
@@ -318,6 +332,8 @@ type Handle = Rc<RefCell<Option<WindowHandle>>>;
 struct Native {
     number: u64,
     handle: Handle,
+    /// Where the start asked for the window, until it was seen to have moved.
+    asked: Option<(i32, i32)>,
     /// Its close already saved it: the hooks that follow neither measure
     /// it again nor change its record.
     flushed: bool,
@@ -343,6 +359,13 @@ pub(crate) struct WindowFile {
     /// The handle of each window the start opens, in record order, until
     /// the window is registered.
     slots: Vec<Handle>,
+    /// Where the start asks for each of them, on the whole desktop.
+    asked: Vec<Option<(i32, i32)>>,
+    /// Whether the window manager puts a new window's content at the place the
+    /// window was asked for, as Openbox does, and its title bar above that. The
+    /// frame's place, asked for at each start, would then take the window
+    /// higher every time, until its title bar is off the screen.
+    by_content: bool,
     /// Every open window's record, by window number, in registration order.
     registry: WindowRegistry,
     natives: Vec<Native>,
@@ -514,10 +537,16 @@ impl WindowFile {
         } else {
             self.slots.remove(0)
         };
+        let asked = if self.asked.is_empty() {
+            None
+        } else {
+            self.asked.remove(0)
+        };
         if self.registry.register(number, record) {
             self.natives.push(Native {
                 number,
                 handle: handle.clone(),
+                asked,
                 flushed: false,
             });
         }
@@ -632,13 +661,32 @@ impl WindowFile {
         if !self.writes {
             return;
         }
-        let (Some(native), Some(held)) = (self.native(number), self.registry.record(number)) else {
+        let Some(native) = self.native(number) else {
+            return;
+        };
+        let now = if self.view_only {
+            None
+        } else {
+            measure(&native.handle)
+        };
+        if let Some(now) = &now {
+            self.compare(number, now);
+        }
+        let by_content = self.by_content;
+        let Some(held) = self.registry.record(number) else {
             return;
         };
         let place = if self.view_only {
             None
         } else {
-            measure(&native.handle).and_then(here).or_else(|| {
+            let now = now.map(|now| {
+                if by_content {
+                    self::by_content(now)
+                } else {
+                    now
+                }
+            });
+            now.and_then(here).or_else(|| {
                 // The window could not be measured just now. That is not a
                 // move, so the place this window saved before stays.
                 held.place.clone()
@@ -646,6 +694,22 @@ impl WindowFile {
         };
         let record = showing.record(place);
         self.registry.update(number, record);
+    }
+
+    /// Learns from window `number`, which stands `now`, where the window
+    /// manager puts a window that was asked for at a place. A frame that isn't
+    /// there yet says nothing, and neither does a window that fills its screen.
+    fn compare(&mut self, number: u64, now: &WindowPlacement) {
+        if now.maximized || now.minimized || now.full_screen {
+            return;
+        }
+        let native = self.natives.iter_mut().find(|one| one.number == number);
+        let Some(native) = native else { return };
+        let Some(asked) = native.asked.filter(|asked| *asked != now.position) else {
+            return;
+        };
+        self.by_content |= asked == now.content_position;
+        native.asked = None;
     }
 
     fn snapshot(&self) -> Option<Arc<WindowRecords>> {
@@ -831,6 +895,10 @@ pub(crate) fn start(
     let first = openings
         .next()
         .unwrap_or_else(|| opening(None, displays, view_only));
+    file.asked = std::iter::once(&first)
+        .chain(openings.as_slice())
+        .map(|opening| opening.options.position)
+        .collect();
     let first_slot = slots[0].clone();
     let mut app = app
         .init(move || {
@@ -912,11 +980,13 @@ fn keep_words(s: &mut App, which: impl crate::state::Which) {
 pub(crate) fn forget_window(s: &mut App, key: Option<&str>) {
     let number = s.windows.number(key);
     crate::source::approval_key::presence_ui::window_closing(s, key);
-    // Its email rule forms close first: a save of one not yet handed on
-    // must not outlive the window it was pressed in.
+    // Every paired computer's Permissions list it wanted is read no more for
+    // it.
     let window = s.windows.id_of(key);
-    crate::dialog::email_rule::window_closing(s, window);
+    s.data.withdraw_paired_permissions_in(window);
+    crate::dialog::doctor::window_closing(s, window);
     s.windows.remove(key);
+    s.settle_run_charts();
     // The code of a phone to add works no longer than its dialog is open,
     // and the remaining windows may be idle.
     crate::source::phone_code::settle(s);
@@ -1394,6 +1464,58 @@ mod tests {
         file.save_with(both(&a, &b), Save::View, only(&a_handle, None), write);
         file.finish_writes();
         assert_eq!(dir.read().windows[0], a.at(here(a_moved)));
+    }
+
+    /// Some window managers put the content where the window was asked for, and
+    /// its title bar above that. Start after start the window then stands where
+    /// the person left it, and doesn't climb by its title bar each time.
+    #[test]
+    fn a_window_stays_where_it_was_whatever_the_window_manager_places() {
+        let [display, _] = displays();
+        let frame = (8, 30);
+        for by_content in [false, true] {
+            let dir = Config::new("climb");
+            let shows = Shows::new("Fleet", "x");
+            let mut asked = (100, 100);
+            let mut stood = Vec::new();
+            for start in 0..4 {
+                let mut file = dir.open(false, false);
+                file.asked = vec![Some(asked)];
+                file.register(1, shows.at(None));
+                let at = match by_content {
+                    true => (asked.0 - frame.0, asked.1 - frame.1),
+                    false => asked,
+                };
+                // Before the window has its frame, both stand at one place.
+                let mut bare = window(&display, asked, (1300, 840));
+                bare.content_position = asked;
+                let mut now = window(&display, at, (1300, 840));
+                for seen in [bare, now] {
+                    file.save_with([(1, shows.showing())], Save::Minute, |_| Some(seen), write);
+                }
+                stood.push(at);
+                // The person moves it once.
+                if start == 1 {
+                    now = window(&display, (at.0 + 300, at.1 + 40), (1300, 840));
+                    stood.push(now.position);
+                }
+                file.close_requested(1, &shows.showing(), |_| Some(now), write);
+                let kept = dir.read().windows[0].place.clone();
+                let plan = opening(
+                    Some(&record(kept, "Fleet")),
+                    std::slice::from_ref(&display),
+                    false,
+                );
+                asked = plan.options.position.expect("a saved place");
+            }
+            let first = stood[0];
+            let moved = (first.0 + 300, first.1 + 40);
+            assert_eq!(
+                stood,
+                [first, first, moved, moved, moved],
+                "by content: {by_content}"
+            );
+        }
     }
 
     #[test]

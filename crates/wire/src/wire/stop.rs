@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::gate::{Operation, Press};
 
 use super::outbox;
-use super::transcript::{Key, StopFailed, Stopped, Transcript};
+use super::transcript::{Key, StopFailed, Stopped};
 
 /// A long enough hold that a slip does not end the running turn, and
 /// short enough that stopping a reply going the wrong way is quick.
@@ -60,14 +60,6 @@ pub fn hold_key(key: &Key, run: &str) -> String {
 /// `key`, told apart from a hold on Stop itself.
 pub fn interrupt_hold_key(key: &Key, run: &str) -> String {
     format!("interrupt:{}/{}/{run}", key.0, key.1)
-}
-
-/// A read-only transcript (such as a worker's) cannot stop the host's run.
-pub fn stoppable_run(writable: bool, transcript: Option<&Transcript>) -> Option<&str> {
-    if !writable {
-        return None;
-    }
-    transcript?.stoppable()
 }
 
 /// A draft brings Send back so the person can still message a working Alfonso.
@@ -289,7 +281,6 @@ impl Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::transcript::LastRun;
 
     fn failed(maybe_sent: bool) -> Result<Stopped, StopFailed> {
         Err(StopFailed {
@@ -312,22 +303,6 @@ mod tests {
             hold_key(&("host".into(), "session".into()), "run"),
             "stop:host/session/run"
         );
-    }
-
-    #[test]
-    fn stop_needs_a_writable_chat_with_a_stoppable_run() {
-        assert_eq!(stoppable_run(true, None), None);
-        let mut transcript = Transcript::default();
-        assert_eq!(stoppable_run(true, Some(&transcript)), None);
-        transcript.last_run = Some(LastRun {
-            run_id: "run".into(),
-            state: "active".into(),
-            ..Default::default()
-        });
-        assert_eq!(stoppable_run(true, Some(&transcript)), None);
-        transcript.sender.interrupt = true;
-        assert_eq!(stoppable_run(true, Some(&transcript)), Some("run"));
-        assert_eq!(stoppable_run(false, Some(&transcript)), None);
     }
 
     #[test]

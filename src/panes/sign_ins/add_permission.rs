@@ -12,7 +12,7 @@ use alfonso_core::sign_ins::add_permission::{self as rules, Ask, Phase};
 use rune::{El, Tx};
 
 use super::connect::{asks_about_account, rescope, session_for};
-use super::{actions, list};
+use super::{actions, away, list};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{Size, Weight};
 
@@ -76,14 +76,20 @@ pub(crate) fn part(
     let only = ask.accounts.first().filter(|_| offers && !ask.picks);
     let press = only.map(|account| {
         let (drawn, account, control) = (ask.clone(), account.clone(), button.key.clone());
+        let vault = &s.panes.sign_ins.vault;
+        // The vault takes one sign-in or new key at a time. In a pane a press
+        // shows the one that is open, unless a form in Flows holds it; a
+        // dialog says so on the row, and its button waits.
+        let enabled = match button.tab {
+            Some(_) => !vault.another_open(&ask.need),
+            None => !vault.flow_key_busy(),
+        };
         let press = list::command(
             s,
             rules::ADD_PERMISSION,
             button.weight,
             button.size,
-            // The vault takes one sign-in or new key at a time, and a form in
-            // Flows may hold it.
-            !s.panes.sign_ins.vault.flow_key_busy(),
+            enabled,
             move |s: &mut App, tx: &mut Tx| pressed(s, &drawn, &account, &control, &now, tx),
         )
         .press_on_return()
@@ -105,7 +111,8 @@ pub(crate) fn part(
 /// A press on Add permission, on `control`, drawn for `account` in `drawn`:
 /// signs in again to that very account for exactly those permissions. It
 /// starts nothing where the place no longer asks for the very same, or while
-/// the part has a sign-in under way.
+/// the part has a sign-in under way. While another one is open, the press
+/// shows that one instead.
 fn pressed(
     s: &mut App,
     drawn: &Ask,
@@ -119,6 +126,11 @@ fn pressed(
         || asks_about_account(s, &drawn.need)
         || !rules::phase(drawn, &s.panes.sign_ins.vault).offers(drawn)
     {
+        return;
+    }
+    // A dialog's button can't be pressed while another sign-in is open, and
+    // the dialog stays where a press gets here all the same.
+    if s.windows.get(window).dialog.is_none() && away::lead(s, control, tx) {
         return;
     }
     actions::control(s, control, tx, |state, input| {

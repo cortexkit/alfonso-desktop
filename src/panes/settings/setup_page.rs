@@ -1,16 +1,24 @@
 //! Settings' Setup page: running CortexKit's setup again on this computer,
-//! and choosing the parts it runs. Each row opens the setup sheet; starting
-//! setup is a press the input gate admits.
+//! choosing the parts it runs, and what an earlier setup left undone. Each
+//! button opens the setup sheet; starting setup is a press the input gate
+//! admits.
 
-use alfonso_core::panes::settings::{SETUP_CAPTION, SETUP_ENTRIES, SETUP_ROWS};
+use alfonso_core::panes::settings::{
+    FINISH_SETUP, SETUP_CAPTION, SETUP_ENTRIES, SETUP_ROWS, UNFINISHED, setup_finishes,
+};
 use alfonso_core::setup::inputs::Entry;
+use alfonso_core::stack::Unfinished;
 use rune::{El, col, row};
 
+use super::toolbar::styled;
 use super::{Edge, frame, line};
 use crate::state::InWindow;
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{S2, S4, S10, S12, S16, S24};
+use crate::ui::scale::{S2, S4, S8, S10, S16, S24, UPDATES_SECTION};
 use crate::ui::{MEDIUM, REGULAR};
+
+/// The button under what an earlier setup left undone.
+pub(crate) const FINISH: &str = "settings-setup-finish";
 
 /// The key of the button that starts setup from `entry`.
 pub(crate) fn button_key(entry: Entry) -> &'static str {
@@ -18,20 +26,17 @@ pub(crate) fn button_key(entry: Entry) -> &'static str {
         Entry::Choose => "settings-setup-choose",
         // Only Alfonso Setup installs Alfonso itself, so no row here does.
         Entry::RunAgain | Entry::Alfonso => "settings-setup-run-again",
+        // Started from a refusal's own button, not from a Settings row.
+        Entry::OperatorPrompt => "settings-setup-operator-prompt",
     }
 }
 
-pub(super) fn page(s: &InWindow, _pane: u64, width: f32) -> El {
+pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
     let p = &s.palette;
+    let (across, down) = super::row_room(pane);
     let rows = SETUP_ROWS.iter().zip(SETUP_ENTRIES).enumerate().map(
         |(i, ((name, about, button), entry))| {
-            let words = col()
-                .min_w(0.)
-                .shrink()
-                .grow(1.)
-                .gap(S2)
-                .child(line(*name, 14., MEDIUM, p.ink).min_w(0.).wrap_anywhere())
-                .child(line(*about, 12., REGULAR, p.ink_3).min_w(0.).wrap());
+            let words = words(s, name, about).shrink().grow(1.);
             let key = button_key(entry);
             let control = crate::ui::pressable(
                 super::fields::command(p, button, Weight::Plain, Size::Compact, true).key(key),
@@ -43,7 +48,7 @@ pub(super) fn page(s: &InWindow, _pane: u64, width: f32) -> El {
                 row().center_y().gap(S16).child(words).child(control)
             };
             frame(
-                content.w_full().min_w(0.).px(S12).py(S12),
+                content.w_full().min_w(0.).px(across).py(down),
                 Edge::at(i, SETUP_ROWS.len()),
                 p,
             )
@@ -58,5 +63,64 @@ pub(super) fn page(s: &InWindow, _pane: u64, width: f32) -> El {
                 .min_w(0.)
                 .wrap_anywhere(),
         )
+        .children(unfinished(s, (across, down)))
         .child(col().w_full().min_w(0.).pt(S24).children(rows))
+}
+
+/// A row's name, and what it says about it.
+fn words(s: &InWindow, name: &str, about: &str) -> El {
+    let p = &s.palette;
+    col()
+        .min_w(0.)
+        .gap(S2)
+        .child(line(name, 14., MEDIUM, p.ink).min_w(0.).wrap_anywhere())
+        .child(line(about, 12., REGULAR, p.ink_3).min_w(0.).wrap_anywhere())
+}
+
+/// What an earlier setup left undone, while there is anything, with the way
+/// back into setup when setup takes any of it up. With nothing to list the
+/// page says nothing: `ck` may not have been able to say. A row has `across`
+/// and `down` around its words, as every row of Settings.
+fn unfinished(s: &InWindow, (across, down): (f32, f32)) -> Option<El> {
+    let p = &s.palette;
+    let rows: &[Unfinished] = &s.data.unfinished;
+    let finish = setup_finishes(rows).then(|| {
+        row().w_full().child(crate::ui::pressable(
+            super::fields::command(p, FINISH_SETUP, Weight::Plain, Size::Compact, true).key(FINISH),
+            |s, tx| crate::dialog::setup::start(s, Entry::RunAgain, FINISH, tx),
+        ))
+    });
+    (!rows.is_empty()).then(|| {
+        col()
+            .w_full()
+            .min_w(0.)
+            .pt(S24)
+            .gap(S8)
+            .child(
+                styled(UNFINISHED, UPDATES_SECTION, p.ink)
+                    .role("heading")
+                    .label(UNFINISHED)
+                    .min_w(0.),
+            )
+            .child(
+                col()
+                    .role("list")
+                    .label(UNFINISHED)
+                    .w_full()
+                    .min_w(0.)
+                    .children(rows.iter().enumerate().map(|(at, row)| {
+                        frame(
+                            words(s, &row.name, &row.text)
+                                .role("listitem")
+                                .label(format!("{}. {}", row.name, row.text))
+                                .w_full()
+                                .px(across)
+                                .py(down),
+                            Edge::at(at, rows.len()),
+                            p,
+                        )
+                    })),
+            )
+            .children(finish)
+    })
 }

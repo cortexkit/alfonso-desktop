@@ -11,7 +11,6 @@ use alfonso_core::approval_registration::{LocalAction, PreparedLocal, PreparedSe
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::LOCAL_ROW;
 
-use super::Planned;
 use super::owner::{Chain, Seat, shown};
 use super::presence_ui::authorize;
 use crate::state::{App, Which};
@@ -265,6 +264,6 @@ pub(crate) fn check_again(s: &mut App, seat: Seat, row: &str, press: Press) {
         reads
     };
     if read {
-        keys.planned.push(Planned::Look);
+        keys.look_again();
     }
 }

@@ -49,9 +49,6 @@ pub(super) const NOT_AVAILABLE: &str = "Skills aren\u{2019}t available right now
 pub(super) const NONE: &str = "No skills are available.";
 /// Over the list, when some of what the read gave can't be shown.
 pub(super) const SOME_MISSING: &str = "Some skills can\u{2019}t be shown right now.";
-/// What Space does on this tab, in the page's foot: nothing here is
-/// checked.
-pub(super) const CHOOSE_HINT: &str = "Choose";
 /// What a row says before the reason it was given, while nothing tells
 /// which choice is in effect.
 const UNAVAILABLE: &str = "Unavailable.";

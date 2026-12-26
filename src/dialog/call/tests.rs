@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use alfonso_core::step_log::ExactRead;
 use alfonso_core::wire::{
     tool_display::{Read, template_digest},
-    transcript::{ExactMessage, Message, Readable, Transcript},
+    transcript::{ExactMessage, Message},
 };
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
@@ -12,7 +12,6 @@ mod prefrontal;
 
 use super::*;
 use crate::{
-    chat::{levels::Level, pane::Chat},
     screen_tests::{click, press_return, rect_of, settle, top_of, window_of},
     source::call_dialog::{Recorded, Request},
 };
@@ -23,6 +22,7 @@ mod diff;
 mod file_actions;
 mod file_content;
 mod heads;
+mod list;
 mod one_draw;
 mod own_row;
 mod page_parts;
@@ -31,8 +31,8 @@ mod rest;
 mod selection;
 mod shells;
 
-const FIRST: &str = "row-dialog-step:0";
-const SECOND: &str = "row-dialog-step:1";
+const FIRST: &str = "row-dialog-step#k0:call";
+const SECOND: &str = "row-dialog-step#k1:call";
 const EDIT_PIN: &str =
     "tp1:edit:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:1";
 
@@ -64,22 +64,29 @@ fn window_for_chat(
     let mut rt = window_of(size);
     rt.update(|s, _| {
         let agent = crate::rail::order(&s.model, None)[0];
-        let (id, name) = (agent.id.clone(), agent.name.clone());
+        let id = agent.id.clone();
         s.show_alone(id.clone());
         let home: alfonso_core::wire::residence::Residence = serde_json::from_value(json!({"agentId":id,"activity":"idle","pendingAskCount":0,"residence":{"harness":harness,"session":session,"state":"active"}})).unwrap();
         s.data.residences.rows.insert(home.agent_id.clone(), home);
-        let chat = Chat::from_messages(std::slice::from_ref(&message), &name, Level::Everything, s.zone());
-        s.chats.insert(id.clone(), chat);
-        let mut transcript = Transcript::default();
-        transcript.messages.push(message);
-        transcript.readable = Readable::Ready;
         let key = s.data.chat_of(&id).unwrap();
-        s.data.transcripts.hold_for_test(key, transcript);
+        s.data.hold_messages(&key, &[message]);
         s.data.call_dialog_calls = Some(Vec::new());
         crate::shown::Shown::quiet(&mut s.data.shells).recorded = Some(Vec::new());
     });
     settle(&mut rt, 4);
     rt
+}
+
+/// Puts what a call's maker recorded on the call's entry in the chat's list.
+#[track_caller]
+fn record(rt: &mut Runtime<App>, call: &str, members: Value) {
+    let call = call.to_owned();
+    rt.update(move |s, _| {
+        let agent = crate::rail::order(&s.model, None)[0].id.clone();
+        let chat = s.data.chat_of(&agent).unwrap();
+        s.data.record_call(&chat, &call, members);
+        s.wake_for_poll();
+    });
 }
 
 fn opened(rt: &Runtime<App>) -> &Opened {
@@ -177,8 +184,16 @@ fn land_diff_page(rt: &mut Runtime<App>, detail: Value) {
     land_page_source(rt, "<Diff hunks={view.detail.hunks} />", detail);
 }
 
+/// Puts the recorded edit's record on its entry. It says that there is a detail.
+fn record_edit(rt: &mut Runtime<App>) {
+    let records = include_str!("../../../fixtures/phone-reader-tool-display-v12/05-records.json");
+    let records: Value = serde_json::from_str(records).unwrap();
+    record(rt, "ck_edit", records["result"]["calls"]["ck_edit"].clone());
+}
+
 /// Opens the edit's page with a template of `source` over `detail`.
 fn land_page_source(rt: &mut Runtime<App>, source: &str, detail: Value) {
+    record_edit(rt);
     let mut document: Value = serde_json::from_str::<Value>(include_str!(
         "../../../fixtures/phone-reader-tool-display-v12/04-template.json"
     ))
@@ -209,17 +224,6 @@ fn land_page_source(rt: &mut Runtime<App>, source: &str, detail: Value) {
             {
                 (
                     serde_json::to_vec(&json!({"result":{"template":document}})).unwrap(),
-                    sender,
-                )
-            }
-            Recorded::Page(Request::Page(Read::Records(_, calls)), sender)
-                if calls == &["ck_edit"] =>
-            {
-                (
-                    include_bytes!(
-                        "../../../fixtures/phone-reader-tool-display-v12/05-records.json"
-                    )
-                    .to_vec(),
                     sender,
                 )
             }
@@ -347,11 +351,9 @@ fn an_open_call_shows_its_output_once_it_is_stored() {
     let change = |rt: &mut Runtime<App>, with: &dyn Fn(&mut Vec<Message>)| {
         rt.update(|s, _| {
             let key = opened_chat(s);
-            let mut transcript = Transcript::default();
-            transcript.messages = s.data.transcripts.of(&key).unwrap().messages.clone();
-            transcript.readable = Readable::Ready;
-            with(&mut transcript.messages);
-            s.data.transcripts.hold_for_test(key, transcript);
+            let mut messages = s.data.told_messages(&key).to_vec();
+            with(&mut messages);
+            s.data.hold_messages(&key, &messages);
         });
         settle(rt, 4);
     };
@@ -378,11 +380,11 @@ fn an_open_call_shows_its_output_once_it_is_stored() {
     settle(&mut rt, 4);
     assert_eq!(sent(&rt), 2);
 
-    // The step's results are stored, as a message after it.
+    // The Alfonso goes on, for which the step's results had to be stored. The
+    // results are no entry of the chat's list, but the next step is.
     let follow = |id: &str, ordinal: u64| -> Message {
-        serde_json::from_value(
-            json!({"messageId":id,"ordinal":ordinal,"role":"tool","text":"","parts":[]}),
-        )
+        serde_json::from_value(json!({"messageId":id,"ordinal":ordinal,"role":"assistant",
+            "parts":[{"type":"text","text":"Going on."}]}))
         .unwrap()
     };
     change(&mut rt, &|messages| {
@@ -664,7 +666,7 @@ fn long_command_output_keeps_the_tail_and_expands_in_the_dialog_viewport() {
         mounted_lines(&rt)
     );
     assert!(!has_text(&rt, "result line 5000"));
-    let scroller = format!("call-scroll-{:?}-View", opened(&rt).id);
+    let scroller = format!("call-scroll-{:?}-View", opened(&rt).call);
     rt.update(|_, tx| tx.scroll_to_instant(scroller, 0., 1_000_000.));
     reached(&mut rt, |rt| has_text(rt, "result line 5000"));
     assert!(!has_text(&rt, "result line 0001"));
@@ -736,7 +738,7 @@ fn show_all_words_unfolds_in_place_and_keeps_the_end() {
         has_text(&rt, WORDS_END),
         "Show all lost the end of the words"
     );
-    let scroll = format!("call-scroll-{:?}-View", opened(&rt).id);
+    let scroll = format!("call-scroll-{:?}-View", opened(&rt).call);
     rt.update(|_, tx| tx.scroll_to_bottom_instant(scroll));
     reached(&mut rt, |rt| visible_text(rt, WORDS_END));
     assert_eq!(rect_of(&rt, crate::dialog::FOOT), footer);
@@ -971,7 +973,7 @@ fn assert_same_open_view(rt: &mut Runtime<App>, top: f32) {
 }
 
 fn move_view_down(rt: &mut Runtime<App>) -> f32 {
-    let scroll = format!("call-scroll-{:?}-View", opened(rt).id);
+    let scroll = format!("call-scroll-{:?}-View", opened(rt).call);
     rt.update(|_, tx| tx.scroll_to_instant(scroll, 0., 12.));
     reached(rt, |rt| opened(rt).view_scroll.get() >= 11.);
     opened(rt).view_scroll.get()
@@ -1192,7 +1194,7 @@ fn chat_not_readable_exact_reply_releases_the_open_calls_contents() {
         top_of(rt, "This chat can't be shown in the app.").is_some()
     });
     assert!(!opened(&rt).holds_read_content());
-    assert!(rt.state.data.transcript(&chat).is_none());
+    assert!(rt.state.data.exact_steps.of(&chat, "dialog-step").is_none());
     assert!(rect_of(&rt, "call-tabs").is_none());
     let count = reads(&rt).len();
     rt.frame(600.);

@@ -60,7 +60,7 @@ pub(super) fn computer(s: &App) -> &str {
     if s.panes.sign_ins.secrets.preview.is_some() {
         return "Studio";
     }
-    s.data.display_this_name().unwrap_or("this computer")
+    s.data.this_label().unwrap_or("this computer")
 }
 
 fn elsewhere<'a>(s: &'a App, member: Option<&str>) -> &'a str {
@@ -68,19 +68,7 @@ fn elsewhere<'a>(s: &'a App, member: Option<&str>) -> &'a str {
         return "Travel";
     }
     member
-        .and_then(|id| id.strip_prefix("fed-computer:"))
-        .and_then(|fingerprint| {
-            s.data
-                .computers
-                .read
-                .as_ref()?
-                .as_ref()
-                .ok()?
-                .devices
-                .iter()
-                .find(|device| device.fingerprint == fingerprint)
-                .map(|device| device.name.as_str())
-        })
+        .and_then(|member| super::fleet::computer_name(s, member))
         .unwrap_or("another computer")
 }
 
@@ -159,7 +147,9 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
                     },
                 ));
             }
-            if let Some(notice) = &page.notice {
+            if page.busy && page.asks_person {
+                body = body.child(note(s, alfonso_core::panes::computer_check::WAITING));
+            } else if let Some(notice) = &page.notice {
                 body = body.child(note(s, notice));
             }
             if page.book.catching_up() {
@@ -169,7 +159,7 @@ pub(in super::super) fn draw(s: &App, pane: u64) -> El {
                 let words = if page.book.rows.is_some() {
                     "Couldn’t refresh. Showing the last list.".into()
                 } else {
-                    format!("Couldn’t reach {computer}. Pull down to try again.")
+                    format!("Couldn’t reach {computer}.")
                 };
                 body = body.child(note(s, &words)).child(retry(s));
             }
@@ -271,7 +261,7 @@ fn inventory(s: &App, pane: u64, entries: &[Entry]) -> El {
     let _ = (
         s.fleet_model().now,
         &*s.data.this_computer,
-        &s.data.computers.read,
+        &*s.data.computers,
     );
     let away_rows = {
         let len = away.len();
@@ -355,18 +345,20 @@ fn away_card(s: &App, pane: u64, name: &str, first: bool, last: bool) -> El {
     let disclose = disclose_row(s, pane, name, name.to_owned(), opened)
         .child(title(s, name).shrink())
         .on_press(toggle(name));
-    list_item(s, first, last)
+    list_item(s, name, first, last)
         .child(disclose)
         .children(opened.then(|| super::fleet::away(s, pane, name)))
 }
 
 /// A secret's card in the list, first and last of its group or not, with
-/// the rule above it that parts it from the card before.
-fn list_item(s: &App, first: bool, last: bool) -> El {
+/// the rule above it that parts it from the card before. `spoken` is its name for
+/// a screen reader.
+fn list_item(s: &App, spoken: &str, first: bool, last: bool) -> El {
     let p = &s.palette;
     let corner = |yes| if yes { 10. } else { 0. };
     col()
         .role("listitem")
+        .label(spoken)
         .min_w(0.)
         .w_full()
         .fill(p.sheet)
@@ -486,7 +478,9 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
     let page = &s.panes.sign_ins.secrets;
     let opened = page.opened.as_deref() == Some(&name);
     let destination = rules::destinations(entry);
-    let who = page.book.summary(entry, s.fleet_model().now);
+    let who = page
+        .book
+        .summary(entry, s.fleet_model().now, super::fleet::paired(s));
     let corrupt = entry.state == SecretState::Corrupt;
     // A narrow row stacks its words, so none of them gives way in height.
     let narrow = super::fleet::narrow(s, pane);
@@ -515,6 +509,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
         super::super::versions::row_controls(
             s,
             conflict.candidates.len(),
+            &name.clone(),
             key.clone(),
             move |s: &mut App, tx: &mut Tx| {
                 let name = name.clone();
@@ -577,7 +572,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
             .min_w(0.)
             .wrap_anywhere()
     });
-    let disclose = disclose_row(s, pane, &name, label, opened).child(tile);
+    let disclose = disclose_row(s, pane, &name, label.clone(), opened).child(tile);
     // A narrow row stacks its name, its use and who may use it.
     let disclose = if narrow {
         disclose.child(
@@ -642,7 +637,7 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
             .children(after),
         None => disclose,
     };
-    list_item(s, first, last)
+    list_item(s, &label, first, last)
         .child(head)
         .children(
             page.mark_refused

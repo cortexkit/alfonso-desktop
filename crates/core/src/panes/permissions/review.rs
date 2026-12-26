@@ -12,7 +12,7 @@ use crate::wire::permissions::{
     Computer, Grant, Identity, Permissions, RemovalScope, Shared, State,
 };
 
-use super::card::{INCOMPLETE, Reviewed, incomplete, reviewed, scopes};
+use super::card::{INCOMPLETE, Reviewed, Scopes, incomplete, reviewed, scopes};
 use super::computers::Machines;
 use super::retention::{Removals, machines};
 
@@ -27,7 +27,7 @@ pub const WARNING: &str =
     "An offline computer may still have access until it reconnects. The removal never expires.";
 /// Beside the buttons: the service checks with the person on this
 /// computer before it sends anything.
-pub const FOOTER: &str = "Confirm on this computer";
+pub const FOOTER: &str = "Verify it\u{2019}s you";
 pub const CANCEL: &str = "Cancel";
 /// The one button of a review whose permission changed.
 pub const CLOSE: &str = "Close";
@@ -54,7 +54,7 @@ pub struct Review {
     /// The machine ids the chosen scope removes the permission from.
     pub frozen: BTreeSet<String>,
     pub header: &'static str,
-    pub title: &'static str,
+    pub title: String,
     /// The plain lines under the title, each on its own line: who holds
     /// the permission, what it is for and what it covers, or
     /// [`INCOMPLETE`] when neither of the last two can be read.
@@ -75,7 +75,7 @@ pub struct Review {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub scope: RemovalScope,
-    pub title: &'static str,
+    pub title: String,
     /// The computers the choice removes the permission from, each as its
     /// row label, joined by "and", then what the choice leaves alone.
     pub description: String,
@@ -141,6 +141,19 @@ pub fn review(
     scope: RemovalScope,
     revoke_all: bool,
 ) -> Option<Review> {
+    let offered = scopes(held, removals, grant, revoke_all);
+    review_offering(removals, names, grant, holder, scope, offered)
+}
+
+/// [`review`] where Revoke… offers `offered`.
+pub(super) fn review_offering(
+    removals: &Removals,
+    names: &Machines,
+    grant: &Grant,
+    holder: &str,
+    scope: RemovalScope,
+    offered: Option<Scopes>,
+) -> Option<Review> {
     let shared = grant.shared.as_ref()?;
     let identity = grant.identity()?;
     let holder = if holder.trim().is_empty() {
@@ -154,7 +167,7 @@ pub fn review(
         scope,
         frozen: BTreeSet::new(),
         header: HEADER,
-        title: TITLE,
+        title: TITLE.into(),
         body: Vec::new(),
         removal_note: grant.removal_note.clone(),
         choices: Vec::new(),
@@ -170,8 +183,7 @@ pub fn review(
         body.push(INCOMPLETE.into());
         return Some(Review { body, ..blank });
     }
-    let offered =
-        scopes(held, removals, grant, revoke_all).filter(|offered| offered.allows(scope))?;
+    let offered = offered.filter(|offered| offered.allows(scope))?;
     let subject = super::subject_text(grant);
     if !subject.trim().is_empty() {
         body.push(format!("Permission: {subject}"));
@@ -192,12 +204,12 @@ pub fn review(
         let mut description = format!("{}.", names.label(local));
         for other in shared.computers.iter().filter(|c| !c.this_computer) {
             if keeps(shared, other) {
-                description.push_str(&format!(" {} keeps this permission.", names.name(other)));
+                description.push_str(&format!(" {} keeps this permission.", names.label(other)));
             }
         }
         choices.push(Choice {
             scope: RemovalScope::ThisComputer,
-            title: ON_THIS_COMPUTER,
+            title: ON_THIS_COMPUTER.into(),
             description,
             selected: scope == RemovalScope::ThisComputer,
         });
@@ -217,13 +229,13 @@ pub fn review(
             .computers
             .iter()
             .find(|computer| computer.machine_id == *local)
-            .map_or_else(|| names.unnamed(local), |c| names.name(c));
+            .map_or_else(|| names.unnamed(local), |c| names.label(c));
         sentences.push(format!("Access was already removed on {name}."));
     }
     if offered.all_computers {
         choices.push(Choice {
             scope: RemovalScope::AllComputers,
-            title: ON_ALL_COMPUTERS,
+            title: ON_ALL_COMPUTERS.into(),
             description: sentences.join(" "),
             selected: scope == RemovalScope::AllComputers,
         });
@@ -237,7 +249,7 @@ pub fn review(
             (
                 BTreeSet::from([local.machine_id.clone()]),
                 None,
-                names.plain_name(local).map_or_else(
+                names.plain(local).map_or_else(
                     || REVOKE_HERE.to_owned(),
                     |name| format!("Revoke on {name}"),
                 ),

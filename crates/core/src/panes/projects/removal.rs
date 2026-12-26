@@ -193,12 +193,14 @@ pub fn problem(failure: &Failure, sent: bool) -> &'static str {
             }
             "operator_declined" => "Removal cancelled. Nothing was removed.",
             "operator_summary_too_long" => {
-                "The confirmation can’t name every affected computer. Nothing was removed."
+                "This computer can’t name every affected computer when you verify it’s you. Nothing was removed."
             }
             "operator_presence_unavailable" => {
-                "This computer couldn’t confirm the removal. Nothing was removed."
+                "This computer couldn’t ask you to verify it’s you. Nothing was removed."
             }
-            "unknown_op" | "method_not_found" => "Update Fonsos and Projects to remove this item.",
+            code if crate::wire::not_offered(code) => {
+                "Update Fonsos and Projects to remove this item."
+            }
             _ => "Fonsos and Projects refused the removal. Nothing was removed.",
         },
     }

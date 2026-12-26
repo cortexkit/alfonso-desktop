@@ -150,7 +150,7 @@ fn saved_numbers_without_a_chat_stay_listed_and_picked() {
     let list = messages(State::Granted);
     let choices = chosen(recorded_reply!("choices.saved-gone")).unwrap();
     let mut draft = Abilities::default();
-    assert!(draft.open(&list, MESSAGES));
+    assert!(draft.show_lists(&list, MESSAGES));
     let picked = draft.picked(&list[0], &choices);
     let chats = &choices.sections[0];
     let named: Vec<_> = picked[&chats.key]

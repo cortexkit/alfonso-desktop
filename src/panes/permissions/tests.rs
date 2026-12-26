@@ -183,9 +183,11 @@ fn permissions_draw_the_pinned_inventory_and_the_fold_limits_the_cursor() {
         rt.elements().iter().any(|e| {
             e.key.as_deref() == Some("permission-revoke-2-0")
                 && e.role == "button"
-                && e.label.as_deref() == Some("Revoke")
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Revoke ") && label.contains(" for "))
         }),
-        "even the hidden revoke has a spoken label"
+        "even the hidden revoke says what it takes back, and from whom"
     );
     let reached = |rt: &Runtime<App>, index| {
         let key = format!("permission-2-{index}");
@@ -337,6 +339,27 @@ fn permissions_installed_module_denial_names_the_id_before_removing_the_block() 
             json!({"method":"permissions.revoke", "params":{"id":"chat-key-guard-deny", "module":"prefrontal"}})
         )]
     );
+}
+
+/// The provider's words stand on the row as they came, and the row can still
+/// be removed.
+#[test]
+fn a_module_that_does_not_work_in_the_chats_says_so_on_its_row() {
+    let mut rt = with_revoke();
+    let list = super::scenes::module_problem_list();
+    rt.update(|s, _| s.data.apply_permission_inventory(inventory(&list)));
+    rt.frame(1. / 60.);
+    let words = list["modules"][0]["grants"][0]["problem"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(top_of(&rt, words).is_some());
+    press(&mut rt, Key::Home);
+    press(&mut rt, Key::Delete);
+    rt.frame(1. / 60.);
+    assert!(matches!(
+        rt.state.windows.first().dialog.as_ref(),
+        Some(crate::dialog::Dialog::PermissionNote(_))
+    ));
 }
 
 #[test]
@@ -550,7 +573,7 @@ fn a_second_revoke_key_while_the_first_call_is_out_does_not_send() {
 fn a_shared_permission_never_sends_the_single_target_removal_from_the_keyboard() {
     let mut rt = with_revoke();
     let recorded: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-fleet-v1.6/served-list-applied.json"
+        "../../../fixtures/permissions-fleet-v1.7/served-list-applied.json"
     ))
     .unwrap();
     let mut reply = recorded["reply"].clone();
@@ -898,6 +921,7 @@ fn long_permissions(size: (f32, f32)) -> Runtime<App> {
                 subject: format!("Test permission {i:03}"),
                 scope: "a made-up application".into(),
                 removal_note: None,
+                problem: None,
                 scope_kind: None,
                 card_ref: None,
                 holder: Holder::Agent {
@@ -913,6 +937,9 @@ fn long_permissions(size: (f32, f32)) -> Runtime<App> {
                 aliased: false,
                 danger: false,
                 methods: Vec::new(),
+                waiting: false,
+                stopped_by: None,
+                line: None,
             })
             .collect();
         s.data.permissions.apply_read(Ok((
@@ -1300,7 +1327,14 @@ fn permission_screen_reader_gets_list_size_positions_and_only_built_rows() {
     }
     let revoke = a11y_at(&built[1], "permission-revoke-2-0").unwrap();
     assert_eq!(revoke["role"], "button");
-    assert_eq!(revoke["name"], "Revoke");
+    // The row is named by its permission and its holder, and the button says
+    // which one it takes back.
+    let (what, who) = built[1]["name"].as_str().unwrap().split_once(", ").unwrap();
+    assert_eq!(revoke["name"], format!("Revoke {what} for {who}"));
+    // The heading shows an agent without a name by its id, which the names of
+    // the row and its button leave out.
+    assert_eq!(built[0]["name"], "Test holder 00", "the heading over it");
+    assert_eq!(who, "A Fonso");
     assert!(a11y_at(list, "permission-revoke-2-299").is_none());
 }
 

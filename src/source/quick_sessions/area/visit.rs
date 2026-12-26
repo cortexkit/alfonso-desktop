@@ -30,7 +30,6 @@ use alfonso_core::window_keys;
 
 use super::super::chats::{Head, ShownChat};
 use crate::chat::levels::Width;
-use crate::chat::pane::FoldChoice;
 use crate::views::NodeView as _;
 
 /// Where the panes of a visit were taken from. Two sources number their
@@ -153,8 +152,6 @@ pub(crate) struct Mounted {
 /// longer draws, for Back to put back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Kept {
-    /// The parts of the chat the person opened or shut.
-    pub(crate) folds: HashMap<String, FoldChoice>,
     /// The first row in sight where a list was scrolled away from its end.
     pub(crate) row: Option<KeptRow>,
     /// Whether the keyboard was in the chat's message box.

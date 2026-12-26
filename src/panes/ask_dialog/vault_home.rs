@@ -6,12 +6,12 @@
 //! a reconnect, or a read from before one, proves nothing, and the card is
 //! asked about again on the new connection.
 
-use alfonso_core::fleet_secret_card::Refusal;
 use alfonso_core::fleet_secret_card::local::{self, Facts, Review, Serving};
+use alfonso_core::fleet_secret_card::{Refusal, Route, allow_eligibility};
 use alfonso_core::wire::vault_approval::Authority;
 use alfonso_core::wire::vault_cards::home::Home;
 
-use super::{Dialog, Opened};
+use super::{Dialog, Opened, sender};
 use crate::source::VaultHomeReply;
 use crate::state::{App, Which};
 
@@ -87,6 +87,47 @@ fn current_home(opened: &Opened, epoch: Option<u64>) -> Option<(&Home, u64)> {
         }
         _ => None,
     }
+}
+
+/// A fleet card keeps its Allow in place only for reads due on this
+/// connection. An old answer or a window that cannot read can't prove it.
+pub(super) fn fleet_read_pending(
+    s: &App,
+    which: crate::state::WindowId,
+    opened: &Opened,
+    refusal: Refusal,
+) -> bool {
+    let Some(epoch) = current_epoch(s) else {
+        return false;
+    };
+    if s.sample() || s.windows.get(which).gate.looks_only() {
+        return false;
+    }
+    let home_pending = if opened.home_over.asked == Some(epoch) {
+        matches!(opened.vault_home, Read::Asked(_))
+    } else {
+        #[cfg(test)]
+        let test_read = s.panes.ask_dialog.vault_home_read.is_some();
+        #[cfg(not(test))]
+        let test_read = false;
+        test_read || s.live.as_ref().is_some_and(|live| live.has_consumer())
+    };
+    if refusal == Refusal::Home {
+        return home_pending;
+    }
+    if refusal != Refusal::Machine || !s.data.approval_keys.local_description_pending(epoch) {
+        return false;
+    }
+    // A description still due can't repair a filing that has no usable
+    // machine or a home that has already refused to confirm for its member.
+    s.data.approvals.cards.get(&opened.id).is_some_and(|card| {
+        allow_eligibility(card, Route::Local).is_ok_and(|fleet| {
+            home_pending
+                || current_home(opened, Some(epoch)).is_some_and(|(home, _)| {
+                    local::home_confirms(home, &fleet.item.decoded.member_id)
+                })
+        })
+    })
 }
 
 /// Whether `opened` holds a fleet card from this computer's own list, the
@@ -200,12 +241,7 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
     if !s.data.vault_home_replies.is_empty() {
         // Each reply goes to the window whose ask dialog asked for it.
         for reply in std::mem::take(&mut *s.data.vault_home_replies) {
-            let window = s.window_with_dialog(|dialog| {
-                matches!(dialog, Dialog::Ask(opened) if matches!(opened.vault_home, Read::Asked(serial) if serial == reply.serial))
-            });
-            if let Some(window) = window {
-                changed |= land(s, window, reply);
-            }
+            changed |= land(s, reply);
         }
     }
     if s.sample() || s.windows.get(which).gate.looks_only() {
@@ -237,7 +273,7 @@ pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
     if let Some(read) = &mut s.panes.ask_dialog.vault_home_read {
         let reply = read(serial);
         asked(s, which, serial);
-        return changed | reply.is_some_and(|reply| land(s, which, reply));
+        return changed | reply.is_some_and(|reply| land(s, reply));
     }
     if s.live
         .as_ref()
@@ -260,11 +296,12 @@ fn asked(s: &mut App, which: impl Which, serial: u64) {
     }
 }
 
-fn land(s: &mut App, which: impl Which, reply: VaultHomeReply) -> bool {
+fn land(s: &mut App, reply: VaultHomeReply) -> bool {
     let epoch = current_epoch(s);
-    if let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog
-        && matches!(opened.vault_home, Read::Asked(serial) if serial == reply.serial)
-        && let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(which).dialog
+    let asked = |opened: &Opened| matches!(opened.vault_home, Read::Asked(serial) if serial == reply.serial);
+    if let Some((window, id)) =
+        sender::find(s, asked).map(|(window, opened)| (window, opened.id.clone()))
+        && let Some(opened) = sender::in_window_mut(&mut s.windows, window, &id)
     {
         opened.vault_home = Read::Settled(reply.home);
         // Only an answer that came back on the connection it was asked on
@@ -277,6 +314,57 @@ fn land(s: &mut App, which: impl Which, reply: VaultHomeReply) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+fn assert_quiet_allow(rt: &mut rune::Runtime<App>, digit: &str, why: &str) {
+    use rune::accesskit::Action;
+    use rune::{Key, KeyEvent, Mods};
+
+    use crate::screen_tests::{click, settle};
+
+    let key = format!("option-{digit}");
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|row| !row.exiting && row.key.as_deref() == Some(&key))
+        .unwrap_or_else(|| panic!("{why}: Allow missing"));
+    assert!(row.disabled && !row.focusable, "{why}: Allow is enabled");
+    assert!(
+        row.label
+            .is_some_and(|label| label.ends_with(", unavailable")),
+        "{why}: Allow does not say it is unavailable"
+    );
+    let _ = crate::gate::take_authorized();
+    for _ in 0..2 {
+        click(rt, row.rect);
+        settle(rt, 3);
+    }
+    assert!(
+        crate::gate::take_authorized().is_empty(),
+        "{why}: pointer press"
+    );
+    for (input, via) in [
+        (Key::Enter, "Return"),
+        (Key::Text(digit.into()), "number key"),
+    ] {
+        for _ in 0..2 {
+            rt.key(KeyEvent {
+                key: input.clone(),
+                mods: Mods::default(),
+            });
+            settle(rt, 3);
+        }
+        assert!(crate::gate::take_authorized().is_empty(), "{why}: {via}");
+    }
+    for _ in 0..2 {
+        let _ = rt.accessibility_action(&key, Action::Click, None);
+        settle(rt, 3);
+    }
+    assert!(
+        crate::gate::take_authorized().is_empty(),
+        "{why}: accessibility press"
+    );
 }
 
 #[cfg(test)]
@@ -342,6 +430,7 @@ mod tests {
         use rune::{Key, KeyEvent, Mods, Runtime};
         use serde_json::{Value, json};
 
+        use super::{assert_quiet_allow, current_epoch};
         use crate::dialog::one_holder::By;
         use crate::panes::ask_dialog::{open, vault_access_scenes};
         use crate::screen_tests::{settle, window_of};
@@ -420,6 +509,16 @@ mod tests {
             presses: &[&str],
             prepare: impl FnOnce(&mut App) + 'static,
         ) -> (Seen, bool) {
+            pressing(card, computer, presses, false, prepare)
+        }
+
+        fn pressing(
+            card: &Card,
+            computer: Option<&str>,
+            presses: &[&str],
+            description_pending: bool,
+            prepare: impl FnOnce(&mut App) + 'static,
+        ) -> (Seen, bool) {
             let mut rt = window_of((1728., 1080.));
             let home_reads = Rc::new(Cell::new(0));
             let answers = Rc::new(RefCell::new(Vec::<Arc<AnswerRequest>>::new()));
@@ -493,6 +592,13 @@ mod tests {
             settle(&mut rt, 3);
             rt.update(move |s, _| assert!(open(s, By::Itself(s.windows.first_id()), &id)));
             settle(&mut rt, 3);
+            if description_pending {
+                let epoch = current_epoch(&rt.state).expect("the fleet card's connection");
+                assert!(rt.state.data.approval_keys.local_description_pending(epoch));
+                assert_quiet_allow(&mut rt, "1", "the fleet card's description is on its way");
+                assert!(answers.borrow().is_empty() && wired.borrow().is_empty());
+                assert_eq!(vault_calls.get(), 0);
+            }
             for digit in presses {
                 number(&mut rt, digit);
             }
@@ -632,7 +738,10 @@ mod tests {
             ] {
                 let legacy = legacy.clone();
                 let shown = format!("{stopped:?}");
-                let (seen, _) = pressed(&fleet, None, &["1", "1", "2", "2"], move |s| {
+                let (seen, _) = pressing(&fleet, None, &["2", "2"], true, move |s| {
+                    // This is a new filing. Its own description and home are
+                    // still due, regardless of the old grant's final state.
+                    s.panes.ask_dialog.vault_home_read = Some(Box::new(|_| None));
                     let Some(Ok(alfonso_core::wire::vault_cards::VaultCard::SecretUse { items })) =
                         &legacy.vault
                     else {
@@ -653,7 +762,7 @@ mod tests {
                 assert_eq!(seen.vault_calls, 0, "{shown}: a kept vault grant went");
                 assert_eq!(seen.answers, [decline(&fleet.id)], "{shown}: the sends");
                 assert!(seen.has("option-2"), "{shown}: Decline drawn");
-                assert!(!seen.has("option-1"), "{shown}: Allow drawn");
+                assert!(!seen.has("option-1"), "{shown}: Allow drawn after Decline");
                 assert!(
                     !seen.has(crate::panes::ask_dialog::approval_view::VAULT_RETRY),
                     "{shown}: the legacy Retry drawn for the fleet card"

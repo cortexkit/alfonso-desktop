@@ -617,7 +617,7 @@ fn an_update_leaves_what_is_said_of_the_running_version_alone() {
                 .map(|(label, value)| format!("{label}: {value}"))
                 .collect::<Vec<_>>();
             rest.extend([card.status, format!("{:?}", card.tone)]);
-            rest.extend(card.hold.map(str::to_owned));
+            rest.extend(card.hold.clone());
             let updates = card.update.is_some();
             (rest, filters(&mut held), uninstallable(&flow), updates)
         };
@@ -776,6 +776,7 @@ fn an_attempt_alone_offers_no_persona_switch() {
             held.filter = filter;
             let shown_now = list_of(
                 &held,
+                &Sources::here(&held),
                 Listed {
                     scope: &None,
                     group: None,

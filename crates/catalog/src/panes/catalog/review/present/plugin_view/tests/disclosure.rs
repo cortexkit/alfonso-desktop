@@ -63,7 +63,7 @@ fn email_replaces_the_generic_ask_flag_but_not_blocking_reasons_or_risk() {
             "Not available in this version.",
             "Blocked because it can return credentials.",
             "After: Can delete or overwrite things",
-            "Sends email. Requires Send once or a matching email rule.",
+            "Sends email. The Fonso asks on a card, unless you allowed the address before.",
             "The plugin sets or limits some inputs.",
             "Approval preview changed.",
         ]

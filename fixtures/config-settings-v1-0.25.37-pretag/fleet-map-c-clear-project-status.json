@@ -1,0 +1,93 @@
+{
+  "reply": {
+    "op": "config.fleet_status",
+    "subjects": [
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso_default",
+        "record_digest": "1dc34afa016e0895c26e8f93e66a6eb63839cd40eaca98d879b7d0c8fe83d4e4",
+        "record_id": "22222222222222222222222222222222",
+        "state": "applied",
+        "subject_key": "0332e552b8492762e39205c37340e248"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/alfonso",
+        "record_digest": "5e5468e0eb4caf2cb393e1b91ccb8890180f6e27d789daf441176883651df169",
+        "record_id": "33333333333333333333333333333333",
+        "state": "applied",
+        "subject_key": "0e1622d94e802e7badcf39b60bdfaba7"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/sign_in",
+        "record_digest": "a9faae48863fc4daf12dc706ddf8cd997f9504d6460f0073e3a89382997ef7b4",
+        "record_id": "55555555555555555555555555555555",
+        "state": "applied",
+        "subject_key": "250533ea881cd0c64f030eca3b1f7e9a"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/when_unreachable",
+        "record_digest": "2e7a2091471ed05bb06c38438fe3601a829123b97a458eba62614cf9015a66dc",
+        "record_id": "77777777777777777777777777777777",
+        "state": "applied",
+        "subject_key": "86418824789fc37353d3ae371e2435ab"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/at_limit",
+        "record_digest": "5114e0bbc2366bd0acfd76cbb1fe4cce530dfc4bb65a4aca089b71831754d121",
+        "record_id": "66666666666666666666666666666666",
+        "state": "applied",
+        "subject_key": "9a0be4fee08be0366c7eb6d099dc9f89"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/media",
+        "record_digest": "d7a3ab07987729f86a506c09ae0e03133f1d5b129579b02b185aa5c25c8697cc",
+        "record_id": "88888888888888888888888888888888",
+        "state": "applied",
+        "subject_key": "a6372037c3b1eaa5834b426f3d713df0"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [
+          "/spend_limits/project"
+        ],
+        "pointer": "/spend_limits/project",
+        "record_digest": "5416bf1f5b5987bcdba967560f626cac99cd58c52b48e79137bd7b24bbbaafe7",
+        "record_id": "44444444444444444444444444444444",
+        "state": "applied_overridden",
+        "subject_key": "d10c599a926e27ee06f3cd2618c5178d"
+      },
+      {
+        "generation": 1,
+        "module_id": "demo",
+        "overridden": [],
+        "pointer": "/spend_limits/overall",
+        "record_digest": "eb5b4a5555e755dbd55d9ae516287fc8ead22aea759ab7ec1848561b9828b41b",
+        "record_id": "11111111111111111111111111111111",
+        "state": "applied",
+        "subject_key": "e444862789c91a11eddfaebba8f73954"
+      }
+    ]
+  },
+  "request": {
+    "module_id": "demo",
+    "op": "config.fleet_status"
+  }
+}

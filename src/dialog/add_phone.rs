@@ -205,7 +205,7 @@ fn field(s: &InWindow, words: &TextEdit, takes: bool) -> El {
         .key(FIELD)
         .label(rules::WORDS)
         .single_line()
-        .placeholder(rules::WORDS_HINT, p.ink_4)
+        .placeholder(rules::WORDS_HINT, p.ink_3)
         .color(if takes { p.ink } else { p.ink_3 })
         .caret(p.ink, p.text_selection)
         .h(CONTROL_FIELD)

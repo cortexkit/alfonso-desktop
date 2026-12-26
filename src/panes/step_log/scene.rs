@@ -1,10 +1,6 @@
 //! A disconnected step log and readers drawn from pinned replies.
 
-use alfonso_core::wire::{
-    decode,
-    steps::Event,
-    transcript::{self, Key, Update},
-};
+use alfonso_core::wire::{decode, steps::Event, transcript::Key};
 use serde_json::{Value, json};
 
 use crate::{dialog::step, rail, state::App, views::Component};
@@ -40,10 +36,10 @@ pub(crate) fn dialog(s: &mut App, id: &str, long: bool) {
             "messageId": "long-words", "ordinal": 100, "role": "user",
             "parts": [{"type": "text", "text": words}],
         });
-        let message = serde_json::from_value(message).expect("long step message");
-        s.data
-            .transcripts
-            .apply_update(&key, 0, Update::Turns(vec![message]));
+        let mut page = chat_page();
+        let rows = page["messages"].as_array_mut().expect("the scene's rows");
+        rows.push(message);
+        hold(s, &key, &page);
     }
     step::stage(s, s.windows.first_id(), PANE, key, id.into(), name);
 }
@@ -52,11 +48,12 @@ pub(crate) fn dialog(s: &mut App, id: &str, long: bool) {
 /// it over the dialog open now, as Down and then Return in that log do,
 /// without asking for the step's whole message.
 pub(crate) fn open_first(s: &mut App, pane: u64, key: &Key, name: &str) {
-    let Some(id) = s.data.transcript(key).and_then(|chat| {
-        alfonso_core::step_log::steps_of(&chat.messages)
-            .next()
-            .map(|(_, step)| step.message_id.clone())
-    }) else {
+    let messages = s.data.peek_messages(key, None);
+    let first = messages.and_then(|messages| {
+        let mut steps = alfonso_core::step_log::steps_of(messages.all());
+        steps.next().map(|(_, step)| step.message_id.clone())
+    });
+    let Some(id) = first else {
         return;
     };
     s.windows
@@ -130,32 +127,6 @@ fn chat_scene(s: &mut App, picked: Option<&str>, feed: Value) {
         return;
     };
     let key = chat_key();
-    let mut page = transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader-runner-entry-v1/01-newest-page.json"
-    ))
-    .expect("pinned runner entry page");
-    for bytes in [
-        include_bytes!("../../../fixtures/phone-reader-host-frames-v2/01-newest-page.json")
-            .as_slice(),
-        include_bytes!("../../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json")
-            .as_slice(),
-    ] {
-        page.messages.extend(
-            transcript::page(bytes)
-                .expect("pinned transcript page")
-                .messages,
-        );
-    }
-    let exact = transcript::exact_message(
-        include_bytes!("../../../fixtures/phone-reader-exact-reads-v1/03-pi-long-output.json"),
-        "entry-1",
-    )
-    .expect("pinned full call");
-    page.messages.push(exact.message);
-    for (i, message) in page.messages.iter_mut().enumerate() {
-        message.ordinal = Some(i as u64 + 1);
-    }
-
     let reply = decode(feed.to_string().as_bytes()).expect("pinned usage reply");
     s.data.steps.apply(Event::Reply(reply));
 
@@ -166,15 +137,56 @@ fn chat_scene(s: &mut App, picked: Option<&str>, feed: Value) {
     .expect("recorded home session");
     s.data.residences.rows.insert(agent.clone(), row);
     s.data.residences.read = true;
-    s.data.transcripts.acquire(&key, false);
-    // A disconnected transcript has no running follow and starts at generation zero.
-    s.data.transcripts.apply_update(&key, 0, Update::Page(page));
+    hold(s, &key, &chat_page());
     s.model.source = alfonso_core::model::Source::Live;
     s.show_pane_alone(agent, Component::StepLog);
     if let Some(id) = picked {
         let own = &mut s.windows.scene_mut().panes.step_log;
         own.stage(PANE, &key, id.into(), true);
     }
+}
+
+/// Holds `page` as the list of `chat`, read as messages from the first frame on.
+/// The app that people get is built without samples, and draws no scenes.
+pub(crate) fn hold(s: &mut App, chat: &Key, page: &Value) {
+    #[cfg(any(test, feature = "tooling"))]
+    s.data
+        .hold_chat_list(chat, &alfonso_chat::list::sample::Sample::of_page(page));
+    #[cfg(not(any(test, feature = "tooling")))]
+    let _ = page;
+    s.data.tell_chat(chat, &None);
+}
+
+/// The chat of the scenes: three recorded pages and a call read whole, one
+/// after the other.
+fn chat_page() -> Value {
+    let read = |bytes: &[u8]| -> Value { serde_json::from_slice(bytes).expect("a pinned reply") };
+    let mut page = read(include_bytes!(
+        "../../../fixtures/phone-reader-runner-entry-v1/01-newest-page.json"
+    ))["result"]
+        .take();
+    let rows = page["messages"].as_array_mut().expect("pinned rows");
+    for bytes in [
+        include_bytes!("../../../fixtures/phone-reader-host-frames-v2/01-newest-page.json")
+            .as_slice(),
+        include_bytes!("../../../fixtures/phone-reader-live-ids-v3/09-page-run-ended.json")
+            .as_slice(),
+    ] {
+        let mut more = read(bytes);
+        rows.append(
+            more["result"]["messages"]
+                .as_array_mut()
+                .expect("pinned rows"),
+        );
+    }
+    let mut exact = read(include_bytes!(
+        "../../../fixtures/phone-reader-exact-reads-v1/03-pi-long-output.json"
+    ));
+    rows.push(exact["result"]["messages"][0].take());
+    for (at, row) in rows.iter_mut().enumerate() {
+        row["ordinal"] = json!(at + 1);
+    }
+    page
 }
 
 /// The recorded feed page and a Pi row, joined to the chat's steps.

@@ -148,13 +148,13 @@ fn seen(row: &Value) -> Seen {
         "project.folder_job" => Seen::Job(answer(
             Op::ProjectFolderJob,
             here(result(row)),
-            |code| code,
+            |code, _| code,
             |body| job_status(body, job_id),
         )),
         "project.folder_cancel" => Seen::Cancel(answer(
             Op::ProjectFolderCancel,
             here(result(row)),
-            CancelRefusal::of,
+            |code, _| CancelRefusal::of(code),
             |body| job_status(body, job_id),
         )),
         "resolve" => Seen::Resolved(resolution(&result(row).unwrap()).unwrap()),
@@ -433,6 +433,61 @@ fn the_recordings_are_the_published_set() {
     }
 }
 
+/// The computer asks the person before it writes a job down, so an answer
+/// that nobody confirmed says that nothing was started, whatever kept them
+/// from it.
+#[test]
+fn a_start_nobody_confirmed_is_a_refusal_with_words_of_its_own() {
+    let add = |code: &str, detail: Option<Value>| {
+        let refusal = Err(CallError::Module(ErrorBody {
+            code: code.into(),
+            message: "words the app never matches".into(),
+            detail,
+        }));
+        match answer(Op::ProjectFolderAdd, here(refusal), AddRefusal::of, started) {
+            Answer::Refused(AddRefusal::NotConfirmed(why)) => why,
+            other => panic!("{code}: {other:?}"),
+        }
+    };
+    let because = |reason: &str| Some(json!({ "reason": reason }));
+    let unavailable = "operator_presence_unavailable";
+    for (code, detail, why, words) in [
+        (
+            "operator_declined",
+            None,
+            Unconfirmed::Declined,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        ),
+        (
+            unavailable,
+            because("timeout"),
+            Unconfirmed::Declined,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        ),
+        (
+            unavailable,
+            None,
+            Unconfirmed::CannotAsk,
+            "This computer can’t ask you to verify it’s you, so nothing was changed.",
+        ),
+        (
+            unavailable,
+            because("no_key"),
+            Unconfirmed::NoKey,
+            "This computer can’t ask you to verify it’s you, so nothing was changed.",
+        ),
+        (
+            "operator_confirmation_busy",
+            None,
+            Unconfirmed::Busy,
+            "Verify it\u{2019}s you is already open for something else. Answer it, then try again.",
+        ),
+    ] {
+        assert_eq!(add(code, detail), why, "{code}");
+        assert_eq!(why.words(None), words, "{code}");
+    }
+}
+
 #[test]
 fn a_refusal_and_a_lost_call_are_kept_apart_from_any_reply() {
     let refusal = |code: &str| {
@@ -477,7 +532,7 @@ fn a_refusal_and_a_lost_call_are_kept_apart_from_any_reply() {
         answer(
             Op::ProjectFolderCancel,
             here(result),
-            CancelRefusal::of,
+            |code, _| CancelRefusal::of(code),
             |body| job_status(body, "folder-fixture-06"),
         )
     };

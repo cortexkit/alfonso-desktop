@@ -1,12 +1,14 @@
 //! Core rules for Magic Context.
 
+use crate::phrases::capitalized;
+
 pub mod cards;
+pub mod changed;
 pub mod dispatch;
 pub mod dreamer;
 pub mod memories;
 pub mod panes;
 pub mod place;
-pub mod sessions;
 pub mod simulator;
 pub mod watch;
 pub use crate::wire::commands::magic_context as commands;
@@ -58,12 +60,7 @@ pub fn scene_focus<'a>(
 /// A category's readable name, without changing the key used in a request.
 pub fn category_words(key: &str) -> String {
     let tail = key.split_once(':').map_or(key, |(_, tail)| tail);
-    let words = tail.replace(['-', '_'], " ");
-    let mut chars = words.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => words,
-    }
+    capitalized(&tail.replace(['-', '_'], " "))
 }
 
 pub fn totals(stats: &crate::wire::memories::Stats) -> String {
@@ -75,8 +72,11 @@ pub fn totals(stats: &crate::wire::memories::Stats) -> String {
     )
 }
 
+/// At the end of a list that goes on: the rest is read as the person scrolls.
+pub const LOADING_MORE: &str = "Loading more as you scroll";
+
 pub fn more_in_category(count: u64) -> String {
-    format!("Loading more as you scroll · {count} in this category")
+    format!("{LOADING_MORE} · {count} in this category")
 }
 
 pub fn writer_words(writer: Option<&crate::wire::memories::Writer>) -> &'static str {
@@ -128,10 +128,6 @@ mod scene_tests {
             ["One task is failing", "Tasks", "Runs"]
         );
         assert_eq!(
-            dreamer::TASK_COLUMNS,
-            ["Task", "When", "Next", "Last run", ""]
-        );
-        assert_eq!(
             dreamer::SETTINGS_NOTE,
             "Schedules and switching a task off are in Settings."
         );
@@ -164,19 +160,6 @@ mod scene_tests {
                 .map(|row| row.outcome.words())
                 .collect::<Vec<_>>(),
             ["Running", "Done"]
-        );
-        assert_eq!(
-            dreamer::RUN_COLUMNS,
-            [
-                "Started",
-                "Task",
-                "Outcome",
-                "Took",
-                "Tokens",
-                "Applied",
-                "Written · merged · archived",
-                ""
-            ]
         );
         assert_eq!(
             [dreamer::CHANGED, dreamer::NOT_APPLIED, dreamer::UNDO_RUN],
@@ -234,7 +217,7 @@ mod scene_tests {
                     visible: 0..1,
                     padding: 0,
                 },
-                panes::NARROW_MEMORY,
+                rules::ListLayout::Narrow,
             )
             .unwrap()
             .next()
@@ -248,12 +231,10 @@ mod scene_tests {
             (row.max_lines, row.mark, row.importance),
             (2, None, Some(50))
         );
-        let unbound = panes::Pane::new(panes::Kind::Memories);
         assert_eq!(
-            unbound.placement_words(),
-            Some("Place this pane in a Fonso’s group to see its project’s memories.")
+            panes::Kind::Memories.placement_words(),
+            "Place this pane in a Fonso’s group to see its project’s memories."
         );
-        assert!(unbound.first_read().is_none());
         assert_eq!(
             Component::Memories.pane_keys(),
             [("↑↓", "Memory"), ("Enter", "Open")]
@@ -423,12 +404,11 @@ mod scene_tests {
         let owner = Destination::You;
         assert!(owner.tabs().is_empty());
         assert_eq!(
-            [YOU, ABOUT_YOU, NOTICED, YOUR_MEMORIES],
+            [YOU, ABOUT_YOU, NOTICED],
             [
                 "You",
                 "What every Fonso reads about you",
-                "Noticed, not yet reviewed",
-                "Your memories"
+                "Noticed, not yet reviewed"
             ]
         );
         assert_eq!(Action::OBSERVATION.map(Action::words), ["Keep", "Dismiss"]);

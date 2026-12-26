@@ -10,20 +10,20 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ops::{Deref, DerefMut, Range};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
 
+use alfonso_chat::list::shared::Kind;
 use alfonso_core::model::Agent;
 use alfonso_core::pane_keys::CHAT_SCROLL_STEP;
+use alfonso_core::panes::chat_files::WAITING_FOR_FILE;
 use alfonso_core::panes::chat_start;
 use alfonso_core::panes::newest::Conversation;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::start_status::StartStatus;
 use alfonso_core::wire::stop::{STOP_TOOLTIP, StopControl};
-use alfonso_core::wire::transcript::opening::Opening;
-use alfonso_core::wire::transcript::{Live, Message, NotReadable, Transcript};
+use alfonso_core::wire::transcript::NotReadable;
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, Key, KeyEvent, Mods, Phase, ScrollSpec, TextStyle, Tx,
     WheelEvent, col, el, row, text,
@@ -31,29 +31,29 @@ use rune::{
 use rune_kit::{ScrollBar, TextArea};
 
 use super::binding::ChatBinding;
-use super::call_facts::HeldFacts;
 use super::chat_ref::{ChatRef, Drawn};
 use super::draw::{Around, Tones, chat_row};
-use super::items::{Does, Item, Pinned};
+use super::items::{Does, Entry, Item, Pinned};
 use super::levels::{Level, ResolvedDetail, View, Width};
-use super::live::Origins;
 use super::ring::{Controls, Ring, Stops};
-use super::rows::{self, Held, List, Row, Steps, ViewChange, What};
+use super::rows::{self, Held, List, Parts, Row, Steps, ViewChange, What};
 use super::subject::Subject;
 use crate::icons;
 use crate::panes::newest;
-use crate::reveal::Reveal;
 use crate::shown::Shown;
 use crate::state::{App, ChatLook, InWindow, Which, WindowId};
 use crate::ui::icon;
 use crate::ui::scale::{self, CONTROL_REGULAR, RADIUS_CARD, S2, S4, S6, S8, S10, S12};
-use crate::views::NodeView;
 
 #[cfg(test)]
 mod checked;
+pub(crate) mod listed;
+pub(crate) mod place;
 mod shared;
 mod shown_rows;
 
+use listed::Listed;
+pub(crate) use shared::PartsNow;
 use shared::{Shared, SharedParts};
 use shown_rows::{Sendable, next_look};
 
@@ -71,21 +71,10 @@ pub(super) const COMPOSER_GAP_LEAST: f32 = 4.;
 /// itself as rows come into sight, without moving what is in sight.
 const ROW_GUESS: f32 = 44.;
 
-/// With a row this near the chat's first in sight, history from before the
-/// first is read, so that it is there before the person reaches the top.
-const NEAR_TOP: usize = 12;
-
-/// How many reads of older pages in a row may add no row before the chat
-/// stops asking. At a level that folds work away, a long run of an Alfonso
-/// working by itself is one line however many pages of it are read, and
-/// without a stop the chat would read its whole history to fill the pane.
-/// It asks again when the person scrolls further up, or tries to where the
-/// chat's first row is already in sight. Reads of the Simple history don't
-/// count: each goes back as far as Occipital's bound for one read (1,200
-/// messages for an older page), and the chat's start ends them.
-const BARREN: u8 = 8;
-
-/// The messages, their projection and one paced reply, held per subject.
+/// A chat of the design's samples, once for each Fonso without a session of its own
+/// and the same for every pane that shows it. Every other chat is drawn from its
+/// list. How a pane shows it is its own ([`PaneChat`]): a chat has no level, no
+/// opened parts and no place somebody reads at.
 pub struct Chat {
     /// What the chat holds, and after it the person's messages it doesn't
     /// hold yet ([`Chat::set_sent`]).
@@ -96,56 +85,21 @@ pub struct Chat {
     /// The parts `items` are laid out in, as every pane on the chat makes
     /// its rows from them.
     shared: Shared,
-    /// The views' summaries and calls' records the chat's calls are worded
-    /// from in a stretch's line ([`Chat::set_call_facts`]).
-    facts: HeldFacts,
-    /// Run transcripts each have a single reader at a fixed detail level.
-    /// This also holds the original level for chat samples without a page.
-    reader: PaneChat,
+    /// The level the chat was made to be shown at: the one a design sample
+    /// illustrates, which its panes show until the person picks another.
+    pub(crate) made_at: Level,
+    /// Whether the Alfonso, or whoever else answers in the chat, works.
+    live: bool,
+    /// How long the turn has run, in words; empty while none runs.
+    elapsed: String,
+    /// The words of the line at the chat's end.
+    doing: String,
+    /// Which parts the keyboard's ring can act on besides those the rows
+    /// name themselves.
+    controls: Arc<Controls>,
     /// The items and ask records last used to decide which reply cards can open.
     ring_inputs: Option<(Weak<Vec<Item>>, u64, bool)>,
     pub recorded: bool,
-    /// Since when a chat only now put on screen waits to be drawn whole.
-    pub(crate) opens: Opens,
-    /// A mark of what the items were made from, which changes when any of
-    /// it does. None for a chat that was not read from the data
-    /// layer: one of the sample chats (`sample.rs`), or one read from saved
-    /// pages.
-    made_from: Option<u64>,
-    /// Only the timed line reads these words; a tick does not change the other rows.
-    pub(crate) countdown_words: Shown<String>,
-    /// What the chat's stored messages say of themselves, kept until the
-    /// transcript's stored content changes.
-    pub(crate) stored_history: Option<super::live::History>,
-    /// The items made from the messages no reply being written can change,
-    /// kept so that each batch of streamed words makes only the rest again.
-    pub(crate) stored_prefix: Option<super::live::KeptPrefix>,
-    /// Whether the Alfonso speaks to the person with its `say` tool.
-    says: bool,
-    /// The pacing of the reply being written now, whose words show a few
-    /// at a time and not a paragraph with each batch the stream sends.
-    reveal: Option<Reveal>,
-    /// Rises each time the pacing shows more, so the chat is made again.
-    revealed: u64,
-    /// What the line's words at the chat's end were last worked out from
-    /// ([`crate::source::call_dialog::running::Inputs`]). Only the poll reads
-    /// it, and works the words out again only when it changes.
-    pub(crate) doing_from: Option<crate::source::call_dialog::running::Inputs>,
-    /// Those words, from the running call's name and view. The line shows
-    /// what the call's own row says it does in their place, where the chat
-    /// holds that row ([`Self::word_line`]).
-    named: String,
-    /// The key of the call that runs now, while one is known to.
-    running: Option<String>,
-    /// The resumed web searches among the chat's rows, and what the queries
-    /// their rows name were last worked out from
-    /// ([`crate::source::call_dialog::search_titles`]). Only the poll reads
-    /// it.
-    pub(crate) searches: crate::source::call_dialog::Searches,
-    /// What the call facts its stretch lines are worded from were last
-    /// gathered from ([`crate::source::call_words`]). Only the poll reads
-    /// it.
-    pub(crate) worded: crate::source::call_words::Stamp,
 }
 
 /// The query each resumed web search row names in place of its own title,
@@ -162,8 +116,11 @@ pub struct PaneChat {
     settings: View,
     /// Whether the rows are made at `settings`.
     settled: bool,
-    /// The chat's parts, the same ones the chat has.
+    /// The chat's parts, the same ones the chat has. None are kept for a chat
+    /// that is one list: [`App::chat_parts`] gives those.
     parts: SharedParts,
+    /// What it keeps of a chat that is one list.
+    listed: Option<Listed>,
     /// Whether the chat holds anything, shown or not.
     any: bool,
     /// The number of the chat's last change that the rows are made from.
@@ -186,6 +143,11 @@ pub struct PaneChat {
     born: u64,
     /// How often the chat brought or changed rows while the pane showed it.
     arrivals: u64,
+    /// How often the person changed what the pane shows of its chat: its level,
+    /// or what is open in it. A chat whose list is another one by now, because its
+    /// Fonso moved, counts here, too. Such a change lands at once, also while
+    /// something that arrived still glides in.
+    turned: u64,
     sendable: Sendable,
     /// The pieces of thinking the person opened whole.
     unfolded: HashSet<String>,
@@ -196,10 +158,6 @@ pub struct PaneChat {
     /// may have to go to another one.
     stops_before: Option<Stops>,
     controls: Arc<Controls>,
-    origins: Arc<Origins>,
-    /// The number of the last change of the chat's stored history that
-    /// `origins` are from.
-    history: u64,
     /// Whether the Alfonso works, and whether the rows are made for it.
     live: bool,
     works: bool,
@@ -213,7 +171,6 @@ pub struct PaneChat {
     /// What resumed web search rows name in place of their own titles
     /// ([`Chat::set_titles`]).
     titles: Arc<Titles>,
-    messages: usize,
     /// The places of the rows in sight. Each entry of a block of calls is a
     /// row.
     seen: Range<usize>,
@@ -221,34 +178,6 @@ pub struct PaneChat {
     seen_block: usize,
     #[cfg(test)]
     built_rows: std::cell::Cell<usize>,
-    /// How many reads of the Simple history had come back, as [`Made`]
-    /// says.
-    simple_reads: usize,
-    paging_epoch: (u64, u64),
-    /// The read of older history that is out, if one is.
-    asked: Option<Asked>,
-    barren: u8,
-}
-
-/// A read of older history the chat asked for, and how far the chat had
-/// read when it asked, so that the read's answer can be told from no
-/// answer yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Asked {
-    messages: usize,
-    simple_reads: usize,
-    /// It reads the Simple history, which [`BARREN`] doesn't count.
-    simple: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct FoldChoice {
-    pub(crate) message: String,
-    pub(crate) open: Option<bool>,
-}
-
-fn fold_origin(id: &str) -> &str {
-    id.strip_prefix("run:").unwrap_or(id)
 }
 
 /// The moving line's words while no call is known to run, in the shared
@@ -294,48 +223,9 @@ impl Composer {
     }
 }
 
-impl Deref for Chat {
-    type Target = PaneChat;
-
-    fn deref(&self) -> &PaneChat {
-        &self.reader
-    }
-}
-
-impl DerefMut for Chat {
-    fn deref_mut(&mut self) -> &mut PaneChat {
-        &mut self.reader
-    }
-}
-
 impl Chat {
     pub(crate) fn has_items(&self) -> bool {
         !self.items.is_empty()
-    }
-
-    pub(crate) fn has_read_content(&self) -> bool {
-        self.held != 0 || self.stored_history.is_some() || self.made_from.is_some() || self.recorded
-    }
-
-    /// A disconnected chat made from saved messages, with the same row origins
-    /// as a live chat so another pane can still point into it. A saved chat
-    /// has no clock of its own, so it reads as on the day its newest message
-    /// was written: times from that day alone, others with their day.
-    pub fn from_messages(
-        messages: &[Message],
-        speaker: &str,
-        level: Level,
-        zone: alfonso_core::clock::Zone,
-    ) -> Chat {
-        let newest = messages
-            .iter()
-            .filter_map(|message| message.created_at_ms)
-            .max()
-            .unwrap_or(0);
-        let (items, origins) = super::live::recorded_items(messages, speaker, newest, zone);
-        let mut chat = Self::new(items, false, String::new(), level);
-        chat.set_origins(origins, true);
-        chat
     }
 
     /// One of the built-in sample's chats at `level`. Its line names the call its
@@ -349,39 +239,27 @@ impl Chat {
     }
 
     pub fn new(items: Vec<Item>, live: bool, elapsed: String, level: Level) -> Chat {
-        let reader = PaneChat::new(
-            String::new(),
-            ResolvedDetail {
-                level,
-                ..ResolvedDetail::default()
-            },
-            level.view(),
-        );
         let mut chat = Chat {
             held: 0,
             items: Arc::default(),
             shared: Shared::default(),
-            facts: HeldFacts::default(),
-            reader,
+            made_at: level,
+            live,
+            elapsed,
+            doing: thinking(),
+            controls: Arc::default(),
             ring_inputs: None,
             recorded: false,
-            opens: Opens::default(),
-            made_from: None,
-            countdown_words: Shown::default(),
-            stored_history: None,
-            stored_prefix: None,
-            says: false,
-            reveal: None,
-            revealed: 0,
-            doing_from: None,
-            named: thinking(),
-            running: None,
-            searches: Default::default(),
-            worded: Default::default(),
         };
         chat.take_items(items, live);
-        chat.show(live, elapsed);
         chat
+    }
+
+    /// The chat over the parts that the maker of a list made of the same items. They
+    /// say of which message each is, which items alone don't.
+    pub(crate) fn over(self, parts: &super::rows::Parts) -> Self {
+        self.shared.parts.put(parts.clone());
+        self
     }
 
     /// Takes the chat's own items, with the person's messages on their way
@@ -391,26 +269,12 @@ impl Chat {
         let held = items.len();
         let mut items = items;
         items.extend(self.items[self.held..].iter().cloned());
-        let changed = self.shared.take(&items, held, live, &self.facts);
+        let changed = self.shared.take(&items, held, live);
         if changed || self.items.is_empty() != items.is_empty() {
             self.items = Arc::new(items);
             self.held = held;
-            self.word_line();
         }
         changed
-    }
-
-    /// Shows the items taken last in the chat's own reader.
-    fn show(&mut self, live: bool, elapsed: String) {
-        self.reader.live = live;
-        self.set_elapsed(elapsed);
-        self.show_shared();
-    }
-
-    fn show_shared(&mut self) {
-        self.reader.take(&self.shared);
-        #[cfg(test)]
-        self.reader.check(&self.shared, &self.items, &self.facts);
     }
 
     pub(crate) fn sync_ring_controls(
@@ -423,12 +287,6 @@ impl Chat {
         self.sync_controls(has_alfonso, version, |items| {
             Controls::from_chat(items, has_alfonso, Shown::peek(calls))
         });
-    }
-
-    /// [`Self::sync_ring_controls`] for a quick session's chat, which has no
-    /// Alfonso whose asks and messages its rows could open.
-    pub(crate) fn sync_quick_ring_controls(&mut self) {
-        self.sync_controls(false, 0, |_| Controls::quick());
     }
 
     fn sync_controls(
@@ -449,110 +307,19 @@ impl Chat {
             return;
         }
         let controls = controls(&self.items);
-        if *self.reader.controls != controls {
-            self.reader.set_controls(Arc::new(controls));
+        if *self.controls != controls {
+            self.controls = Arc::new(controls);
         }
         self.ring_inputs = Some((Arc::downgrade(&self.items), version, has_alfonso));
     }
 
-    /// Takes in how far the reply being written has come, at `now`.
-    /// Its `stored` copy finishes its passages: a host stores a reply only
-    /// once its words are final. A reply `followed` by a
-    /// message stored after it is over: it shows whole at once, so that
-    /// message never stands under words still to be revealed.
-    /// Words written before this window showed the reply show at once: all
-    /// of them for a chat new to the window, and otherwise those each block
-    /// held when the data layer began to follow it, or its stored copy
-    /// already showed. Only what comes later is paced.
-    pub fn observe(
-        &mut self,
-        transcript: &Transcript,
-        stored: Option<&Message>,
-        followed: bool,
-        now: Instant,
-    ) {
-        let Some(live) = transcript.live.as_ref() else {
-            self.reveal = None;
-            return;
-        };
-        let all = self.made_from.is_none();
-        let fresh = || Reveal::caught_up(live, all, stored);
-        let reveal = self.reveal.get_or_insert_with(fresh);
-        if !reveal.of(live) {
-            // A rename keeps the same stream. A new baseline, even under
-            // the same name, has its own epoch and starts afresh.
-            if reveal.epoch == live.epoch
-                && transcript.streamed_as(&live.message_id) == reveal.message_id
-            {
-                reveal.message_id.clone_from(&live.message_id);
-            } else {
-                *reveal = fresh();
-            }
-        }
-        reveal.observe(live, stored, now);
-        if let Some(stored) = stored {
-            reveal.settle(live, stored, now);
-        }
-        if followed && reveal.show_whole(live) {
-            self.revealed += 1;
-        }
-    }
-
-    /// Shows the words of `live` that are due at `now`, and records what of
-    /// it, with its `stored` copy, now shows, so it stays shown. Returns how
-    /// long until more are due, or none when nothing waits on the clock.
-    /// `calls_run`: a call the stream shows running can still be running.
-    pub fn step(
-        &mut self,
-        live: &Live,
-        stored: Option<&Message>,
-        calls_run: bool,
-        now: Instant,
-        show_thinking: bool,
-    ) -> Option<Duration> {
-        let reveal = self.reveal.as_mut().filter(|reveal| reveal.of(live))?;
-        // Thinking the level doesn't show is not paced, so it asks for no
-        // frames while the Alfonso thinks, and holds nothing back.
-        reveal.show_reasoning(show_thinking, live);
-        let mut wait = None;
-        if reveal.running(live) {
-            if reveal.step(live, now) {
-                self.revealed += 1;
-            }
-            wait = reveal.running(live).then(|| reveal.due_in(live)).flatten();
-        }
-        reveal.release(live, stored, calls_run);
-        wait
-    }
-
-    /// The pacing of the reply being written, and how many times it has
-    /// shown more.
-    pub fn reveal(&self) -> (Option<&Reveal>, u64) {
-        (self.reveal.as_ref(), self.revealed)
-    }
-
-    pub fn made_from(&self) -> Option<u64> {
-        self.made_from
-    }
-
-    /// Takes the chat as the data layer now holds it; `from` says what
-    /// `items` were made from. What the person opened, wrote and picked
-    /// stays.
-    pub fn replace(&mut self, items: Vec<Item>, live: bool, elapsed: String, from: Made) {
+    /// Gives the chat other items. Each pane follows at its next
+    /// [`PaneChat::sync`], and keeps what the person opened and picked in it.
+    #[cfg(test)]
+    pub(crate) fn replace(&mut self, items: Vec<Item>, live: bool, elapsed: String) {
         self.take_items(items, live);
-        self.show_taken(live, elapsed, from);
-    }
-
-    /// The rest of [`Self::replace`], once [`Self::take_items`] has taken the
-    /// items.
-    pub(crate) fn show_taken(&mut self, live: bool, elapsed: String, from: Made) {
-        let rows_before = self.list.blocks();
-        self.says = from.says;
-        if from.messages < self.messages {
-            self.reader.prune_folds();
-        }
-        self.show(live, elapsed);
-        self.remember_projection(from, self.list.blocks() > rows_before);
+        self.live = live;
+        self.elapsed = elapsed;
     }
 
     /// The turn is over and nothing else changed, as [`Self::replace`]
@@ -560,45 +327,6 @@ impl Chat {
     #[cfg(test)]
     pub(crate) fn end_turn(&mut self) {
         self.live = false;
-        self.show_shared();
-    }
-
-    /// Whether the chat stands as this says, its items aside
-    /// ([`Self::take_items`]).
-    pub(crate) fn stands(&self, origins: &Origins, live: bool, says: bool) -> bool {
-        self.live == live && self.says == says && *self.origins == *origins
-    }
-
-    pub(crate) fn remember_projection(&mut self, from: Made, added_rows: bool) {
-        self.made_from = Some(from.mark);
-        self.reader
-            .remember_messages(from.messages, from.simple_reads, added_rows);
-    }
-
-    /// Takes where each part came from. `history_changed` is whether the
-    /// stored history did, and not only the reply being written.
-    pub fn set_origins(&mut self, origins: Origins, history_changed: bool) {
-        let history = self.reader.history + u64::from(history_changed);
-        self.reader.replace_origins(Arc::new(origins), history);
-    }
-
-    /// A replacement can remove a group without reducing the message count.
-    /// Only forget a choice that belonged to the old projection: an older
-    /// page not loaded in this reader hasn't been removed.
-    pub(crate) fn lost_fold(&self, id: &str, choice: &FoldChoice, next: &Origins) -> bool {
-        let atom = fold_origin(id);
-        self.origins.get(atom) == Some(&choice.message) && next.get(atom) != Some(&choice.message)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn projected(&self) -> (&[Item], &Origins) {
-        (&self.items[..self.held], &self.origins)
-    }
-
-    /// Whether the chat already shows `sent` at its end, as `set_sent`
-    /// would leave it.
-    pub fn shows_sent(&self, sent: &[Item]) -> bool {
-        self.items[self.held..] == *sent
     }
 
     /// Shows `sent` at the chat's end: the person's messages that are on
@@ -611,200 +339,96 @@ impl Chat {
         let items = Arc::make_mut(&mut self.items);
         items.truncate(self.held);
         items.extend(sent);
-        self.shared
-            .take(&self.items, self.held, self.reader.live, &self.facts);
-        self.show_shared();
+        self.shared.take(&self.items, self.held, self.live);
         true
     }
 
-    pub fn says(&self) -> bool {
-        self.says
-    }
-
+    #[cfg(test)]
     pub fn set_elapsed(&mut self, elapsed: String) {
-        if !self.shows_elapsed(&elapsed) {
-            *self.elapsed = elapsed;
-        }
+        self.elapsed = elapsed;
     }
 
-    /// How long the turn has run, in words, as the chat was last told; empty
-    /// while none runs.
-    #[cfg(test)]
-    pub(crate) fn elapsed(&self) -> &str {
-        &self.elapsed
-    }
-
-    pub fn shows_elapsed(&self, elapsed: &str) -> bool {
-        *Shown::peek(&self.elapsed) == elapsed
-    }
-
-    /// Says what the Alfonso does, in the words of the running call's name
-    /// and view.
+    /// Says what the Alfonso does.
     pub fn set_doing(&mut self, doing: String) {
-        self.named = doing;
-        self.word_line();
+        self.doing = doing;
     }
 
-    pub fn shows_doing(&self, doing: &str) -> bool {
-        self.named == doing
-    }
-
-    /// Says which call runs now, by its key in the chat.
-    pub(crate) fn set_running(&mut self, call: Option<&str>) {
-        if !self.names_running(call) {
-            self.running = call.map(str::to_owned);
-            self.word_line();
-        }
-    }
-
-    pub(crate) fn names_running(&self, call: Option<&str>) -> bool {
-        self.running.as_deref() == call
-    }
-
-    /// Words the line at the chat's end: as the running call's own row says
-    /// it, for a command by its description. A call no message brought yet,
-    /// or one of a tool the rows have no words for, has those of its name and
-    /// view.
-    fn word_line(&mut self) {
-        let words = self
-            .running
-            .as_deref()
-            .and_then(|call| super::items::doing(&self.items, call))
-            .unwrap_or(&self.named);
-        if Shown::peek(&self.reader.doing) != words {
-            let words = words.to_owned();
-            *self.reader.doing = words;
-        }
-    }
-
-    /// The words of the line at the chat's end.
     #[cfg(test)]
-    pub(crate) fn doing(&self) -> &str {
-        Shown::peek(&self.reader.doing)
+    pub fn shows_doing(&self, doing: &str) -> bool {
+        self.doing == doing
     }
 
-    /// The items the chat shows now, for the poll to tell whether they
-    /// changed since it last looked.
-    pub(crate) fn items(&self) -> &Arc<Vec<Item>> {
-        &self.items
-    }
-
-    /// Whether resumed web search rows name `titles` in place of their own.
-    pub(crate) fn shows_titles(&self, titles: &Titles) -> bool {
-        *self.reader.titles == *titles
-    }
-
-    /// Has resumed web search rows name `titles` in place of their own
-    /// titles, each in the row of its id, and the others their own again.
-    pub(crate) fn set_titles(&mut self, titles: Titles) {
-        self.reader.titles = Arc::new(titles);
-        self.reader.look = next_look();
-    }
-
-    /// Whether the chat's calls are worded from `facts`.
-    pub(crate) fn shows_call_facts(&self, facts: &HeldFacts) -> bool {
-        self.facts == *facts
-    }
-
-    /// The calls of the stretch lines last in sight in the chat's own
-    /// reader, which a read-only chat's pane shows.
-    pub(crate) fn lines_in_sight(&self) -> Vec<Arc<Pinned>> {
-        self.reader.lines_in_sight()
-    }
-
-    /// Has the chat's calls worded from `facts` in a stretch's line. The
-    /// calls whose facts differ from the ones held say what they are again,
-    /// so a line takes its new words in place.
-    pub(crate) fn set_call_facts(&mut self, facts: HeldFacts) {
-        self.shared.reword(&self.facts, &facts);
-        self.facts = facts;
-        self.show_shared();
-    }
-
-    pub(crate) fn set_countdown_words(&mut self, words: String) -> bool {
-        if *Shown::peek(&self.countdown_words) == words {
-            return false;
-        }
-        *self.countdown_words = words;
-        true
-    }
-
-    pub(super) fn newest_reply(&self) -> Option<String> {
-        self.items[..self.held].iter().rev().find_map(|item| {
-            let (Item::Said(said) | Item::Reply(said)) = item else {
-                return None;
-            };
-            Some(said.quote_text())
-        })
-    }
-
-    /// Whether a reply is held for Quote to take when no words are
-    /// selected, without exporting its words as `newest_reply` does.
-    pub(super) fn has_reply(&self) -> bool {
-        self.items[..self.held]
-            .iter()
-            .any(|item| matches!(item, Item::Said(_) | Item::Reply(_)))
-    }
-}
-
-impl PaneChat {
     /// The last change card in a sample chat, for scenes that open it directly.
     pub(crate) fn newest_changes(&self) -> Option<Arc<alfonso_core::wire::transcript::SayMedia>> {
-        let mut items = self.list.rows().iter().rev().filter_map(item_of);
-        items.find_map(|item| match item {
+        self.items.iter().rev().find_map(|item| match item {
             Item::Changes(changes) => changes.media.clone(),
             _ => None,
         })
     }
+}
 
+impl PaneChat {
     /// The name of the first row that shows message `message`, by the record
     /// of which message each row came from; none when no row does. A block of
     /// calls that holds work of several messages shows each of them, and goes
     /// by its first row. The line of a shut stretch shows the messages folded
     /// under it.
-    pub(crate) fn row_for(&self, message: &str) -> Option<&str> {
-        let at = self.place_of(message)?;
+    pub(crate) fn row_for(&self, message: &str, parts: &Parts) -> Option<&str> {
+        let at = self.place_of(message, parts)?;
         let held = self.list.get(self.list.block_start(at))?;
         Some(&held.name)
     }
 
     /// The place of the first row that shows message `message`.
-    fn place_of(&self, message: &str) -> Option<usize> {
-        let parts = self.parts.get();
-        let came = self.origins.iter().filter(|(_, from)| *from == message);
-        let rows = came.filter_map(|(part, _)| self.view.row_of(&parts, part));
-        rows.filter_map(|row| self.list.place(&row.key)).min()
+    fn place_of(&self, message: &str, parts: &Parts) -> Option<usize> {
+        let came = parts
+            .iter()
+            .filter(|part| part.origin.as_deref() == Some(message));
+        let place = |part: &str| self.list.place(&self.view.row_of(parts, part)?.key);
+        came.filter_map(|part| place(part.what.id())).min()
     }
 
     /// [`Self::row_for`], where a stretch folded away with the message opens
     /// first, so the row is the message's own.
-    pub(crate) fn show_message(&mut self, message: &str) -> Option<String> {
-        let name = self.row_for(message)?.to_owned();
-        let at = self.place_of(message)?;
+    pub(crate) fn show_message(&mut self, message: &str, parts: &Parts) -> Option<String> {
+        let name = self.row_for(message, parts)?.to_owned();
+        let at = self.place_of(message, parts)?;
         let row = &self.list.get(at)?.row;
         if !matches!(row.what, What::Line { open: false, .. }) {
             return Some(name);
         }
         let key = row.key.clone();
-        self.toggle_stretch(&key);
-        self.row_for(message).map(str::to_owned).or(Some(name))
+        self.toggle_stretch(&key, parts);
+        self.row_for(message, parts)
+            .map(str::to_owned)
+            .or(Some(name))
+    }
+
+    /// The row of the part `part`, which opens first where it is folded away.
+    pub(crate) fn show_part(&mut self, part: &str, parts: &Parts) -> Option<String> {
+        let row = self.view.row_of(parts, part)?;
+        if matches!(row.what, What::Line { open: false, .. }) {
+            let line = row.key.clone();
+            self.toggle_stretch(&line, parts);
+        }
+        self.row_of_part(part, parts).map(str::to_owned)
     }
 
     /// The id of the message the item or work entry keyed `key` was made
     /// from, exactly as recorded: within a row holding several messages,
     /// each entry keeps its own.
-    pub(crate) fn origin_of(&self, key: &str) -> Option<&str> {
-        self.origins.get(key).map(String::as_str)
+    pub(crate) fn origin_of<'a>(&'a self, key: &str, parts: &'a Parts) -> Option<&'a str> {
+        parts.get(key)?.origin.as_deref()
+    }
+
+    /// The parts it holds itself, those of a chat that isn't one list.
+    pub(crate) fn own_parts(&self) -> PartsNow<'_> {
+        PartsNow::Held(self.parts.get())
     }
 
     /// Where the row with this key or this name stands in this pane.
     pub(crate) fn row_index(&self, key: &str) -> Option<usize> {
         self.list.named(key).or_else(|| self.list.place(key))
-    }
-
-    /// The name the list on screen knows the row keyed `key` by.
-    pub(crate) fn row_name(&self, key: &str) -> Option<&str> {
-        self.list.row(key).map(|held| &*held.name)
     }
 
     /// Whether the row named `next` is the one named `row`, or the one right
@@ -828,20 +452,34 @@ impl PaneChat {
     /// The calls that name a view in the stretch lines the list last said
     /// were in sight. A line above or below the screen gives none until it
     /// scrolls into sight.
-    pub(crate) fn lines_in_sight(&self) -> Vec<Arc<Pinned>> {
+    pub(crate) fn lines_in_sight(&self, parts: &Parts) -> Vec<Arc<Pinned>> {
         let end = self.seen.end.min(self.list.len());
         let start = self.seen.start.min(end);
-        let parts = self.parts.get();
         let rows = self.list.rows()[start..end].iter();
         rows.filter(|held| matches!(held.row.what, What::Line { .. }))
-            .flat_map(|held| self.view.calls_under(&parts, &held.row.key))
+            .flat_map(|held| self.view.calls_under(parts, &held.row.key))
             .cloned()
             .collect()
     }
 
-    /// How many messages the rows were last made from.
-    pub(crate) fn messages_made_from(&self) -> usize {
-        self.messages
+    /// When the running calls in sight began, in Unix milliseconds, where that is
+    /// known.
+    pub(crate) fn running_in_sight(&self) -> impl Iterator<Item = i64> {
+        let end = self.seen.end.min(self.list.len());
+        let rows = self.list.rows().get(self.seen.start.min(end)..end);
+        let rows = rows.unwrap_or_default().iter();
+        rows.filter_map(|held| match &held.row.what {
+            What::Entry(entry) => match &**entry {
+                Entry::Call(call) => call.running_since(),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Whether the pane's chat held anything when the pane last took it.
+    pub(crate) fn holds_anything(&self) -> bool {
+        self.any
     }
 
     pub(crate) fn new(subject: String, detail: ResolvedDetail, view: View) -> Self {
@@ -854,6 +492,7 @@ impl PaneChat {
             settings: view,
             settled: true,
             parts: SharedParts::default(),
+            listed: None,
             any: false,
             taken: 0,
             anew: None,
@@ -862,91 +501,59 @@ impl PaneChat {
             look: next_look(),
             born: next_look(),
             arrivals: 0,
+            turned: 0,
             sendable: Sendable::default(),
             unfolded: HashSet::new(),
             said_toggles: HashSet::new(),
             ring: Ring::default(),
             stops_before: None,
             controls: Arc::default(),
-            origins: Arc::default(),
-            history: 0,
             live: false,
             works: false,
             elapsed: Shown::default(),
             doing: Shown::new(thinking()),
             titles: Arc::default(),
-            messages: 0,
             seen: 0..0,
             seen_block: 0,
             #[cfg(test)]
             built_rows: std::cell::Cell::new(0),
-            simple_reads: 0,
-            paging_epoch: (0, 0),
-            asked: None,
-            barren: 0,
         }
     }
 
     /// Updates only the projection or drawing settings that changed, while
     /// keeping the pane's toggles and read position for the same subject.
     pub(crate) fn sync(&mut self, chat: &Chat, detail: ResolvedDetail, view: View) -> Synced {
-        let different_controls = self.controls != chat.reader.controls;
+        let different_controls = self.controls != chat.controls;
         if different_controls {
-            self.set_controls(chat.reader.controls.clone());
+            self.set_controls(chat.controls.clone());
         }
-        let different_titles =
-            !Arc::ptr_eq(&self.titles, &chat.reader.titles) && *self.titles != *chat.reader.titles;
-        if !Arc::ptr_eq(&self.titles, &chat.reader.titles) {
-            self.titles = chat.reader.titles.clone();
-        }
-        if different_titles {
-            self.look = next_look();
-        }
-        let rows_before = self.list.blocks();
         let changed = self.set_detail_inner(detail, view);
         let different_items =
             !self.parts.same(&chat.shared.parts) || self.taken != chat.shared.number();
-        let different_origins = !Arc::ptr_eq(&self.origins, &chat.origins);
         let different_live = self.live != chat.live;
-        if different_items || different_origins || changed.0 || different_live {
-            self.replace_origins(chat.origins.clone(), chat.history);
-            if chat.messages < self.messages {
-                self.prune_folds();
-            }
+        if different_items || changed.0 || different_live {
             self.live = chat.live;
             if !self.live {
                 self.stream.clear();
             }
             self.take(&chat.shared);
             #[cfg(test)]
-            self.check(&chat.shared, &chat.items, &chat.facts);
+            self.check(&chat.shared, &chat.items);
         }
         // The line at the chat's end reads these, and no other row, so a
         // pane without that line isn't drawn again for them.
         let mut different_lines = false;
-        for (own, chat) in [
-            (&mut self.elapsed, &chat.reader.elapsed),
-            (&mut self.doing, &chat.reader.doing),
+        for (own, words) in [
+            (&mut self.elapsed, &chat.elapsed),
+            (&mut self.doing, &chat.doing),
         ] {
-            let words = Shown::peek(chat);
             if Shown::peek(own) != words {
                 own.clone_from(words);
                 different_lines = true;
             }
         }
-        self.follow_history(chat.paging_epoch);
-        self.remember_messages(
-            chat.messages,
-            chat.simple_reads,
-            self.list.blocks() > rows_before,
-        );
-        let pane = different_items
-            || different_controls
-            || different_origins
-            || different_live
-            || different_titles
-            || changed.0
-            || changed.1;
+        let pane =
+            different_items || different_controls || different_live || changed.0 || changed.1;
         Synced {
             pane,
             any: pane || different_lines,
@@ -959,16 +566,49 @@ impl PaneChat {
         (self.born, self.arrivals)
     }
 
-    pub(crate) fn set_detail(&mut self, detail: ResolvedDetail, view: View) -> bool {
+    /// How often the person changed what it shows.
+    pub(crate) fn turned(&self) -> u64 {
+        self.turned
+    }
+
+    pub(crate) fn set_detail(&mut self, detail: ResolvedDetail, view: View, parts: &Parts) -> bool {
         let (level, width) = self.set_detail_inner(detail, view);
         if level {
-            self.make_rows();
+            self.make_rows(parts);
         }
         level || width
     }
 
-    pub(crate) fn matches_view(&self, view: &View) -> bool {
-        self.settings == *view
+    /// Has the chat drawn at this level and width. The rows follow when it next
+    /// takes its chat ([`Self::take_drawn`]).
+    pub(crate) fn set_shown(&mut self, detail: ResolvedDetail, view: View) -> bool {
+        let (level, width) = self.set_detail_inner(detail, view);
+        level || width
+    }
+
+    /// [`Self::set_detail`] where it holds its parts itself.
+    pub(crate) fn set_own_detail(&mut self, detail: ResolvedDetail, view: View) -> bool {
+        let parts = self.parts.clone();
+        self.set_detail(detail, view, &parts.get())
+    }
+
+    /// Hands `edit` the reader and the parts it holds itself.
+    pub(crate) fn edit_with_own_parts(&mut self, edit: impl FnOnce(&mut Self, &Parts)) {
+        let parts = self.parts.clone();
+        edit(self, &parts.get());
+    }
+
+    /// The reader of a chat that is one list.
+    pub(crate) fn of_list(
+        subject: String,
+        detail: ResolvedDetail,
+        view: View,
+        draws: alfonso_chat::list::screens::Draws,
+    ) -> Self {
+        Self {
+            listed: Some(Listed::new(draws)),
+            ..Self::new(subject, detail, view)
+        }
     }
 
     fn set_controls(&mut self, controls: Arc<Controls>) {
@@ -984,49 +624,21 @@ impl PaneChat {
         let width_changed = self.width != detail.width;
         self.level = detail.level;
         self.width = detail.width;
+        self.turned += u64::from(level_changed || settings_changed || width_changed);
         if width_changed {
             self.look = next_look();
         }
         if level_changed {
             self.keep_chosen(|_| false);
+            if let Some(listed) = &mut self.listed {
+                let kept = |id: &str| self.unfolded.contains(id) || self.said_toggles.contains(id);
+                listed.forget_folded(kept);
+            }
         }
         if level_changed || settings_changed {
-            self.asked = None;
-            self.barren = 0;
             self.set_settings(view);
         }
         (level_changed || settings_changed, width_changed)
-    }
-
-    /// Don't keep a pane waiting for a read the transcript abandoned. No
-    /// new rows need arrive to release it, and an unchanged scroll position
-    /// won't trigger another request on its own.
-    pub(crate) fn follow_history(&mut self, epoch: (u64, u64)) {
-        if self.paging_epoch != epoch {
-            self.paging_epoch = epoch;
-            self.asked = None;
-            self.barren = 0;
-        }
-    }
-
-    /// Takes what the chat is made from now, `messages` messages and
-    /// `simple_reads` reads of its Simple history, and notes whether the
-    /// read of older history that was out came back: either count moved.
-    /// A read that failed moves neither, so the chat waits as it would for
-    /// no answer. Older pages that add no row count toward [`BARREN`].
-    fn remember_messages(&mut self, messages: usize, simple_reads: usize, added_rows: bool) {
-        if let Some(asked) = self.asked
-            && (messages > asked.messages || simple_reads != asked.simple_reads)
-        {
-            self.asked = None;
-            if added_rows {
-                self.barren = 0;
-            } else if !asked.simple {
-                self.barren = self.barren.saturating_add(1);
-            }
-        }
-        self.messages = messages;
-        self.simple_reads = simple_reads;
     }
 
     pub(crate) fn sees(&self, visible: &Range<usize>) -> bool {
@@ -1046,120 +658,13 @@ impl PaneChat {
             .flat_map(|models| [models.requested.as_str(), models.answered.as_str()])
     }
 
-    pub(crate) fn shows_none_of(&self, dropped: &HashSet<&str>) -> bool {
-        // A short conversation may show old prose even at its newest end
-        // when most of the intervening messages are hidden work.
-        let rows = self.blocks_in_sight();
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
-            return false;
-        };
-        let from_dropped = |part: &str| {
-            let message = self.origins.get(part);
-            message.is_some_and(|message| dropped.contains(message.as_str()))
-        };
-        // The line of an open stretch goes with the stretch's first part.
-        let mut lines = rows
-            .iter()
-            .filter(|held| matches!(held.row.what, What::Line { .. }));
-        if self.seen.end > self.list.len()
-            || lines.any(|line| from_dropped(fold_origin(&line.row.key)))
-        {
-            return false;
-        }
-        let places = self.list.place(&first.row.key)..=self.list.place(&last.row.key);
-        let parts = self.parts.get();
-        let mut gone = self.origins.keys().filter(|part| from_dropped(part));
-        gone.all(|part| {
-            let row = self.view.row_of(&parts, part);
-            !row.is_some_and(|row| places.contains(&self.list.place(&row.key)))
-        })
-    }
-
     /// Records which rows are in sight and returns whether the range changed.
     pub fn saw(&mut self, visible: Range<usize>) -> bool {
         let changed = self.seen != visible;
-        // The person went further up: a read that failed, or reads that
-        // found nothing to show, may be tried again. Not for the next call
-        // of a long block.
-        let block = self.list.block_start(visible.start);
-        if block < self.seen_block {
-            self.asked = None;
-            self.barren = 0;
-        }
         self.seen = visible;
-        self.seen_block = block;
+        self.seen_block = self.list.block_start(self.seen.start);
+        self.note_sight();
         changed
-    }
-
-    /// The person tried to go further up, by the wheel or a key, while the
-    /// chat's first row is in sight, so the list has nowhere further up to
-    /// go and [`Self::saw`] hears nothing. That counts as going further up:
-    /// a pane whose rows don't fill it would otherwise have no way to ask
-    /// for more once [`BARREN`] reads found nothing. Returns whether
-    /// anything changed.
-    pub fn tried_further_up(&mut self) -> bool {
-        if self.seen_block != 0 || (self.asked.is_none() && self.barren == 0) {
-            return false;
-        }
-        self.asked = None;
-        self.barren = 0;
-        true
-    }
-
-    /// Whether older pages of history from before the chat's first message
-    /// should be read now: its first rows are in or near sight, no read of
-    /// it is out, and the last reads were not all for nothing.
-    pub fn wants_older(&self) -> bool {
-        self.wants_simple() && self.barren < BARREN
-    }
-
-    /// Whether the chat's Simple history should be read now: its first rows
-    /// are in or near sight and no read of it is out. Reads that find
-    /// nothing to show don't stop these, as they stop older pages: each
-    /// reaches further back, and a read at the chat's start is the last.
-    pub fn wants_simple(&self) -> bool {
-        self.asked.is_none() && self.near_top()
-    }
-
-    /// Whether fewer than [`NEAR_TOP`] rows stand above the first one in
-    /// sight. A block of calls counts as one.
-    fn near_top(&self) -> bool {
-        let above = &self.list.rows()[..self.seen_block.min(self.list.len())];
-        let begins = above.iter().filter(|held| rows::begins_block(&held.row));
-        // The list can have fewer rows than when it last said what is in
-        // sight.
-        let past = self.seen_block - above.len();
-        begins.take(NEAR_TOP).count() + past < NEAR_TOP
-    }
-
-    /// At the newest end, page back from the Simple newest page only if
-    /// the draw has measured its rows and the first one is still in sight.
-    pub(crate) fn all_rows_in_sight(&self) -> bool {
-        self.seen_block == 0 && self.seen.end == self.list.len()
-    }
-
-    /// A read of older pages went out.
-    pub fn asked_older(&mut self) {
-        self.note_asked(false);
-    }
-
-    /// The older page asked for was let go of before it came, so the chat may
-    /// ask for it again.
-    pub(crate) fn older_let_go(&mut self) {
-        self.asked = None;
-    }
-
-    /// A read of the Simple history went out.
-    pub fn asked_simple(&mut self) {
-        self.note_asked(true);
-    }
-
-    fn note_asked(&mut self, simple: bool) {
-        self.asked = Some(Asked {
-            messages: self.messages,
-            simple_reads: self.simple_reads,
-            simple,
-        });
     }
 
     /// The keys of the rows the list draws, in order, for tests that look
@@ -1186,11 +691,6 @@ impl PaneChat {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_live(&self) -> bool {
-        self.live
-    }
-
-    #[cfg(test)]
     pub(crate) fn built_rows(&self) -> usize {
         self.built_rows.get()
     }
@@ -1201,96 +701,15 @@ impl PaneChat {
         self.seen.clone()
     }
 
-    /// Takes where each part came from, and forgets what the person did to a
-    /// part that comes from another message now, or from none since the
-    /// stored history changed. While only the reply being written changed, a
-    /// part that is missing can come back: where its stream had a gap, the
-    /// reply is sent from its start again.
-    fn replace_origins(&mut self, next: Arc<Origins>, history: u64) {
-        if Arc::ptr_eq(&self.origins, &next) {
-            return;
-        }
-        let same_history = self.history == history;
-        self.history = history;
-        let previous = std::mem::replace(&mut self.origins, next.clone());
-        let kept = |id: &str| {
-            previous.get(id).is_none_or(|message| {
-                let now = next.get(id);
-                now.map_or(same_history, |now| now == message)
-            })
-        };
-        self.keep_chosen(|id| kept(fold_origin(id)));
-        self.unfolded.retain(|id| kept(id));
-        self.said_toggles.retain(|id| kept(id));
-    }
-
-    fn prune_folds(&mut self) {
-        let origins = self.origins.clone();
-        self.keep_chosen(|id| origins.contains_key(fold_origin(id)));
-        self.unfolded.retain(|id| origins.contains_key(id));
-        self.said_toggles.retain(|id| origins.contains_key(id));
-    }
-
-    pub(crate) fn fold_choice(&self, id: &str) -> Option<FoldChoice> {
-        let (message, open) = if let Some(atom) = id.strip_prefix("run:") {
-            (self.origins.get(atom)?, Some(*self.chosen().get(id)?))
-        } else {
-            (self.origins.get(id)?, None)
-        };
-        (open.is_some() || self.unfolded.contains(id)).then(|| FoldChoice {
-            message: message.clone(),
-            open,
-        })
-    }
-
-    /// Every part the person opened or shut, by its id, as
-    /// [`Self::restore_folds`] takes them.
-    pub(crate) fn fold_choices(&self) -> HashMap<String, FoldChoice> {
-        let chosen = self.chosen().keys().map(|id| &**id);
-        chosen
-            .chain(self.unfolded.iter().map(String::as_str))
-            .filter_map(|id| Some((id.to_owned(), self.fold_choice(id)?)))
-            .collect()
-    }
-
-    pub(crate) fn restore_folds(&mut self, folds: &HashMap<String, FoldChoice>) {
-        let mut chosen = self.chosen().clone();
-        for (id, choice) in folds {
-            if let Some(open) = choice.open {
-                chosen.insert(id.as_str().into(), open);
-            } else {
-                self.unfolded.insert(id.clone());
-            }
-        }
-        self.anew = Some(chosen);
+    /// How many parts the person opened or shut.
+    #[cfg(test)]
+    pub(crate) fn opened_parts(&self) -> usize {
+        self.chosen().len() + self.unfolded.len()
     }
 
     pub(crate) fn pick_ring(&mut self, id: Option<String>) -> bool {
         let stop = id.and_then(|id| self.stops().picked(&self.list, &id));
         self.ring.pick(stop)
-    }
-
-    pub(crate) fn for_pane(chat: &Chat, agent: &str) -> Self {
-        let detail = ResolvedDetail {
-            level: chat.level,
-            width: chat.width,
-        };
-        let view = chat.settings.clone();
-        let mut reader = Self::new(agent.to_owned(), detail, view.clone());
-        reader.anew = Some(chat.chosen().clone());
-        reader.unfolded.clone_from(&chat.unfolded);
-        reader.said_toggles.clone_from(&chat.said_toggles);
-        reader.paging_epoch = chat.paging_epoch;
-        reader.asked = chat.asked;
-        reader.barren = chat.barren;
-        reader.sync(chat, detail, view);
-        reader.copy_read_position(chat);
-        reader
-    }
-
-    pub(crate) fn copy_read_position(&mut self, chat: &Chat) {
-        self.seen = chat.seen.clone();
-        self.seen_block = chat.seen_block;
     }
 
     #[cfg(test)]
@@ -1312,6 +731,25 @@ impl PaneChat {
             let row = (target.row, held);
             self.ring.reveal(id, row, &self.seen, viewport, tx);
         }
+    }
+
+    /// The name of the row the stop `id` is in, while the chat has that stop.
+    pub(super) fn stop_row(&self, id: &str) -> Option<&str> {
+        let target = self.stops().target(id)?;
+        Some(&self.list.get(target.row)?.name)
+    }
+
+    /// Brings the stop `id` into sight in `viewport`, which the chat may not
+    /// have been laid out in yet.
+    pub(super) fn show_stop(
+        &self,
+        id: &str,
+        positions: &super::ring::Positions,
+        viewport: String,
+        tx: &mut Tx,
+    ) {
+        self.ring.remember_viewport(positions, &viewport);
+        self.reveal_stop(id, viewport, tx);
     }
 
     pub(crate) fn ringed(&self) -> Option<&str> {
@@ -1343,6 +781,7 @@ impl PaneChat {
 
     /// Shows the chat at `level`. What the person opened or shut at another
     /// level is forgotten: a level says how each stretch stands.
+    #[cfg(test)]
     pub fn pick(&mut self, level: Level) {
         if level == self.level {
             return;
@@ -1353,12 +792,14 @@ impl PaneChat {
         };
         // Another level shows other rows of the same history, so reads that
         // added no row at the old level say nothing about this one.
-        self.set_detail(detail, level.view());
+        let parts = self.parts.clone();
+        self.set_detail(detail, level.view(), &parts.get());
     }
 
     /// A press on the line of stretch `id`: opens it if it is shut, and
     /// shuts it if it is open.
-    pub fn toggle_stretch(&mut self, id: &str) {
+    pub fn toggle_stretch(&mut self, id: &str, parts: &Parts) {
+        self.turned += 1;
         let line = self.list.row(id).map(|held| &held.row);
         let Some(Row {
             key,
@@ -1369,105 +810,59 @@ impl PaneChat {
             return;
         };
         let (key, open) = (key.clone(), !open);
-        self.make_rows();
-        self.change(ViewChange::Opened { key, open });
-        self.make_rows();
+        self.remember_folded(&key);
+        self.make_rows(parts);
+        self.change(ViewChange::Opened { key, open }, parts);
+        self.make_rows(parts);
     }
 
     /// A press on the piece of thinking `id`: shows it whole, or folds it
     /// to its first lines again.
-    pub fn toggle_thinking(&mut self, id: &str) {
+    pub fn toggle_thinking(&mut self, id: &str, parts: &Parts) {
+        self.turned += 1;
         if !self.unfolded.remove(id) {
             self.unfolded.insert(id.to_string());
         }
-        self.redraw(id);
+        self.remember_folded(id);
+        self.redraw(id, parts);
     }
 
-    pub fn toggle_said(&mut self, id: &str) {
+    pub fn toggle_said(&mut self, id: &str, parts: &Parts) {
+        self.turned += 1;
         if !self.said_toggles.remove(id) {
             self.said_toggles.insert(id.to_string());
         }
-        self.redraw(id);
+        self.remember_folded(id);
+        self.redraw(id, parts);
     }
 
     /// The person opened or folded the part `id`, which its row draws.
-    fn redraw(&mut self, id: &str) {
-        let row = self.view.row_of(&self.parts.get(), id);
+    fn redraw(&mut self, id: &str, parts: &Parts) {
+        let row = self.view.row_of(parts, id);
         if let Some(row) = row {
             self.list.redraw(&row.key);
         }
         self.follow_ring(None);
     }
 
-    pub fn toggle_newest_said(&mut self) {
+    pub fn toggle_newest_said(&mut self, parts: &Parts) {
         let mut items = self.list.rows().iter().rev().filter_map(item_of);
         let id = items.find_map(|item| match item {
             Item::Line(line) if line.said.is_some() => Some(line.id.clone()),
             _ => None,
         });
         if let Some(id) = id {
-            self.toggle_said(&id);
+            self.toggle_said(&id, parts);
         }
     }
-}
-
-/// A chat put on screen appears once, with everything that is on its way:
-/// drawn piece by piece, each piece would move what the person just began to
-/// read.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Opens {
-    began: Option<Instant>,
-    page: Option<Instant>,
-    at_once: bool,
 }
 
 #[cfg(test)]
 thread_local! {
-    static ALL_AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether what arrives in a chat glides in, as it does in a window. Off
     /// in a test unless it follows the rows: the others look at a chat, or
     /// press something in it, in the very frame after a change.
     pub(crate) static ARRIVALS_GLIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-impl Opens {
-    /// The longest a chat waits for its newest page before it shows what it
-    /// has.
-    const PAGE: Duration = Duration::from_secs(5);
-    /// The longest it waits for the rest once its page is there. What comes
-    /// later glides in.
-    const REST: Duration = Duration::from_millis(300);
-
-    /// Shows the chat with what is there, for a picture of a recorded one.
-    pub(crate) fn at_once(&mut self) {
-        self.at_once = true;
-    }
-
-    /// Shows every chat of this test with what is there. For tests that hand
-    /// a chat its parts by themselves and look at each step.
-    #[cfg(test)]
-    pub(crate) fn all_at_once() {
-        ALL_AT_ONCE.set(true);
-    }
-
-    /// How much longer the chat waits at `now`, if it does.
-    pub(crate) fn wait(&mut self, opening: Opening, now: Instant) -> Option<Duration> {
-        #[cfg(test)]
-        if ALL_AT_ONCE.get() {
-            return None;
-        }
-        if self.at_once {
-            return None;
-        }
-        let began = *self.began.get_or_insert(now);
-        let ends = match opening {
-            Opening::Whole => return None,
-            Opening::Page => began + Self::PAGE,
-            Opening::Rest => *self.page.get_or_insert(now) + Self::REST,
-        };
-        let left = ends.saturating_duration_since(now);
-        (!left.is_zero()).then_some(left)
-    }
 }
 
 /// The key of the list of pane `pane`'s rows.
@@ -1492,21 +887,6 @@ fn item_of(held: &Held) -> Option<&Item> {
     }
 }
 
-/// What a chat's items were made from.
-pub struct Made {
-    /// Changes when anything the items were made from does.
-    pub mark: u64,
-    /// How many messages.
-    pub messages: usize,
-    /// How many reads of the chat's Simple history (the conversation
-    /// without the work, from Occipital's Simple view) have come back. A
-    /// read can find nothing to show and still have read further back, and
-    /// this is how the chat learns that it came back.
-    pub simple_reads: usize,
-    /// Whether the Alfonso speaks to the person with its `say` tool.
-    pub says: bool,
-}
-
 /// A quick session's chat in pane `pane`, which its window's visit draws:
 /// its rows and its message box, or in place of the rows why there are none.
 pub(crate) fn quick_pane(
@@ -1525,7 +905,13 @@ pub(crate) fn quick_pane(
             |side, column| super::quick::composer(s, pane, side, column, &Tones::of(&s.palette)),
         )
     });
-    col().w_full().grow(1.).min_h(0.).child(shown)
+    let look = s.window().quick_look.as_ref().map(|look| &look.chat);
+    col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .children(trouble_line(s, pane, look))
+        .child(shown)
 }
 
 /// What stands in the rows' place, `notice`, over the message box `composer`
@@ -1560,11 +946,12 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -> El
         .grow(1.)
         .min_h(0.)
         .children(notice_line(s, pane, agent))
+        .children(trouble_line(s, pane, s.chat_look(&agent.id)))
         .child(conversation(s, pane, agent, binding))
 }
 
 fn notice_line(s: &InWindow, pane: u64, agent: &Agent) -> Option<El> {
-    let (note, key) = s.window().said_reveal.as_ref()?.note(&agent.id)?;
+    let (note, key) = s.window().going.note(&agent.id)?;
     let key = key.to_owned();
     let line = row()
         .key(format!("chat-notice-line-{pane}"))
@@ -1585,9 +972,30 @@ fn notice_line(s: &InWindow, pane: u64, agent: &Agent) -> Option<El> {
         )
         .child(
             crate::ui::action::compact(s, "Dismiss", None, true, move |s, tx| {
-                crate::notices_panel::chat::dismiss(s, tx, &key)
+                super::going::dismiss(s, tx, &key)
             })
             .key(format!("chat-notice-dismiss-{pane}")),
+        );
+    Some(line)
+}
+
+/// Why nothing new comes to a chat whose rows are there from before.
+fn trouble_line(s: &InWindow, pane: u64, look: Option<&ChatLook>) -> Option<El> {
+    let why = look?.trouble.as_deref()?;
+    let line = row()
+        .key(format!("chat-trouble-{pane}"))
+        .w_full()
+        .center_y()
+        .px(S12)
+        .py(S4)
+        .fill(s.palette.sheet_2)
+        .child(
+            text(why)
+                .font(scale::BODY)
+                .color(s.palette.ink)
+                .grow(1.)
+                .min_w(0.)
+                .wrap_anywhere(),
         );
     Some(line)
 }
@@ -1612,11 +1020,9 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
     } else if let Some(look) = refused {
         let words = look.notice.as_deref().unwrap_or(NotReadable::WORDS);
         let notice = crate::panes::notice(s, pane, crate::views::Component::Chat, words).body;
-        let sent = s
-            .held_chat(&agent.id)
-            .filter(|chat| !chat.has_read_content())
-            .and_then(|_| reader(s, pane, subject.clone()));
-        if let Some(sent) = sent {
+        // A chat that no app may read shows what the person sent it, and nothing
+        // else is held of it.
+        if let Some(sent) = reader(s, pane, subject.clone()) {
             return col().w_full().grow(1.).min_h(0.).child(notice).child(sent);
         }
         col().w_full().grow(1.).min_h(0.).child(notice)
@@ -1698,6 +1104,21 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
         })
         .key(format!("chat-start-retire-{pane}"))
     });
+    // Only a card that waits in Approvals here can be opened.
+    let waits = chat_start::card(start).filter(|id| s.model.asks.iter().any(|ask| ask.id == *id));
+    let open_card = waits.map(|_| {
+        let id = agent.id.clone();
+        crate::ui::action::compact(s, chat_start::OPEN_CARD, None, true, move |s, tx| {
+            // The card can have been answered since this was drawn, and
+            // another one can be waiting.
+            let card = s.data.chat_start(&id).and_then(chat_start::card);
+            if let Some(card) = card.map(str::to_owned) {
+                let press = crate::dialog::one_holder::By::Press(tx);
+                crate::panes::ask_dialog::open(s, press, &card);
+            }
+        })
+        .key(format!("chat-start-card-{pane}"))
+    });
     let words = col()
         .min_w(0.)
         .shrink()
@@ -1714,6 +1135,7 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
             .py(S6)
             .fill(p.sheet_2)
             .child(words.grow(1.))
+            .children(open_card)
             .children(retire)
     } else {
         col()
@@ -1723,44 +1145,10 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
             .gap(S10)
             .items_center()
             .child(words.items_center())
+            .children(open_card)
             .children(retire)
     };
     notice.key(format!("chat-start-notice-{pane}"))
-}
-
-/// Give a request only to a visible chat that already has a row for it.
-/// Missing history does not change the chat's ordinary reading policy.
-pub fn show_requested(s: &mut App, tx: &mut Tx) {
-    if s.windows.get(tx.window_key()).chat_reveals.is_empty() {
-        return;
-    }
-    let root = &s.view_of(tx.window_key()).root;
-    let ready: Vec<_> = s
-        .shown_panes(tx.window_key())
-        .into_iter()
-        .filter(|(_, component)| component.is_chat())
-        .filter_map(|(pane, _)| {
-            let (_, agent) = root.pane_subject(pane)?;
-            let message = s.windows.get(tx.window_key()).chat_reveals.get(agent)?;
-            if s.chat_look(agent).is_some_and(|look| look.loading_history) {
-                return None;
-            }
-            let key = s
-                .chat_of(tx.window_key(), pane, &Subject::Alfonso(agent.into()))?
-                .row_for(message)?;
-            Some((agent.to_string(), format!("rows-{pane}/{key}")))
-        })
-        .collect();
-    for (agent, row) in ready {
-        if s.windows
-            .get_mut(tx.window_key())
-            .chat_reveals
-            .remove(&agent)
-            .is_some()
-        {
-            tx.scroll_key_to(row, 0.);
-        }
-    }
 }
 
 /// The visible rows and, for a chat that has one, the box the person writes
@@ -1814,7 +1202,15 @@ pub(crate) fn marked_reader(
             format!("{}-scroll-area", subject.viewport(pane)),
             // Opening or closing the header changes how many rows fit above
             // the editor. A countdown or a new title uses the same height.
-            (subject.key(), narrow, column.to_bits(), approval.is_some()),
+            // Every page keeps its own reader of the chat, and the same pane of
+            // a copied page otherwise goes on with the rows of the first.
+            (
+                s.pane_chat_key(s.id(), pane),
+                subject.key(),
+                narrow,
+                column.to_bits(),
+                approval.is_some(),
+            ),
             || {
                 #[cfg(test)]
                 crate::screen_tests::kept_rows::List::Chat.region_built(depth);
@@ -1827,16 +1223,16 @@ pub(crate) fn marked_reader(
     } else {
         let scope = subject.viewport(pane);
         let end = s.window().chat_ring_positions.at_end(&scope);
-        let newest = end.offered().then(|| {
-            let agent = subject.key().to_owned();
+        let newest = (end.offered() || chat.goes_on_below()).then(|| {
+            let subject = subject.key().to_owned();
             newest::draw(
                 &s.palette,
                 format!("chat-newest-{pane}"),
                 scope.clone(),
                 (Conversation::Chat, 0.),
                 move |s, tx| {
-                    crate::notices_panel::chat::cancel_on_scroll(s, tx.window_key(), &agent);
-                    newest::go(tx, scope.clone());
+                    super::going::scrolled(s, tx.window_key(), pane);
+                    s.go_to_chat_end(tx, pane, &subject, &scope);
                 },
             )
         });
@@ -1875,6 +1271,9 @@ pub(crate) fn marked_reader(
     )
 }
 
+/// What a Fonso's message box is measured by, with its notes over and under it.
+pub(crate) const MEASURED_BOX: &str = "chat-box-measured";
+
 fn composer(
     s: &InWindow,
     pane: u64,
@@ -1883,6 +1282,17 @@ fn composer(
     column: f32,
     approval: Option<El>,
 ) -> Option<El> {
+    let tones = Tones::of(&s.palette);
+    let below = |inside: El| {
+        let column = col().w_full().max_w(column).px(side).child(inside);
+        row().w_full().justify_center().pb(S12).child(column)
+    };
+    if let Some(away) = s.data.moved_away(&agent.id) {
+        let own = s.window().boxes.chat(&agent.id);
+        let least = own.and_then(|own| own.height.get());
+        let notice = super::moved_away::notice(s, pane, agent, away, least, &tones);
+        return Some(below(notice));
+    }
     let composer = s.composer(&agent.id)?;
     // The window's poll makes its editors before it draws; until then the
     // box shows the shared words, as editors made from them would.
@@ -1900,34 +1310,34 @@ fn composer(
             &made
         }
     };
-    let tones = Tones::of(&s.palette);
-    Some(
-        row().w_full().justify_center().pb(S12).child(
-            col()
-                .w_full()
-                .max_w(column)
-                .px(side)
-                // A move to another harness says how it goes just above
-                // the box, where the chat's newest line is. Its slot is
-                // always there, so the box keeps its place among the parts
-                // whether or not the line shows.
-                .child(
-                    col()
-                        .key("chat-harness-move-slot")
-                        .w_full()
-                        .min_w(0.)
-                        .children(super::moving::line(s, agent, &tones)),
-                )
-                .child(alfonso_prompt(
-                    s,
-                    pane,
-                    agent,
-                    (composer, own),
-                    &tones,
-                    approval,
-                )),
-        ),
-    )
+    let (window, id) = (s.id(), agent.id.clone());
+    // How high the box is, for the notice that takes its place when the Fonso
+    // moves out of reach. No draw reads it before that.
+    let prompt = alfonso_prompt(s, pane, agent, (composer, own), &tones, approval)
+        .key(MEASURED_BOX)
+        .on_drawn_layout_tx(move |s: &mut App, [_, _, _, height], tx| {
+            let window = s.windows.find(window);
+            if let Some(own) = window.and_then(|window| window.boxes.chat(&id)) {
+                own.height.set(Some(height));
+            }
+            tx.live_only();
+        });
+    Some(below(
+        col()
+            .w_full()
+            // A move to another harness says how it goes just above
+            // the box, where the chat's newest line is. Its slot is
+            // always there, so the box keeps its place among the parts
+            // whether or not the line shows.
+            .child(
+                col()
+                    .key("chat-harness-move-slot")
+                    .w_full()
+                    .min_w(0.)
+                    .children(super::moving::line(s, agent, &tones)),
+            )
+            .child(prompt),
+    ))
 }
 
 /// The name under which Rune keeps a built row between frames.
@@ -2054,23 +1464,18 @@ fn reader_viewport(
                         };
                         let c = Tones::of(&s.palette);
                         // A picture's row says it is in sight, and the poll
-                        // reads the picture, naming only the session and
-                        // the program it runs under. That names no
-                        // computer, so a quick session's pictures are never
-                        // asked for this way: whichever computer answers
-                        // for those two names would be read.
-                        if row_of.quick_name().is_none() {
-                            let pictures = super::files::row_pictures(
-                                s,
-                                agent.map(|agent| agent.id.as_str()),
-                                &one.row,
-                            );
-                            if s.chat_files
-                                .row_built(pane, row_of.key(), &one.row.key, pictures)
-                                | s.chat_files.say_row_built(pane, row_of.key(), &one.row)
-                            {
-                                s.wake_for_poll();
-                            }
+                        // reads the picture over the link of the row's own
+                        // chat.
+                        let pictures = super::files::row_pictures(
+                            s,
+                            agent.map(|agent| agent.id.as_str()),
+                            &one.row,
+                        );
+                        if s.chat_files
+                            .row_built(pane, row_of.key(), &one.row.key, pictures)
+                            | s.chat_files.say_row_built(pane, row_of.key(), &one.row)
+                        {
+                            s.wake_for_poll();
                         }
                         let around = Around {
                             stream: &chat.stream,
@@ -2170,25 +1575,27 @@ fn reader_viewport(
         .shrink()
         .min_h(0.)
         // Opens at its end and stays there while rows are added, until the
-        // person scrolls away.
-        .scroll(ScrollSpec::stick_bottom())
-        // The wheel still scrolls the list; it is only heard here for a
-        // turn upwards when there may be nothing further up to scroll to.
+        // person scrolls away. Where the chat goes on under the last row that
+        // is no end: more of it comes in there, and the first row in sight
+        // keeps its place.
+        .scroll(match chat.goes_on_below() {
+            true => ScrollSpec::default(),
+            false => ScrollSpec::stick_bottom(),
+        })
+        // The wheel still scrolls the list; it is only heard here to know that
+        // the person moves by hand.
         .on_wheel(move |s: &mut App, ev: WheelEvent, tx| {
-            if s.windows.has(tx.window_key()) {
-                if ev.dy != 0. && !ev.momentum && !up_of.read_only() {
-                    crate::notices_panel::chat::cancel_on_scroll(s, tx.window_key(), up_of.key());
-                }
-                if ev.dy > 0. && !ev.momentum && !ev.touch {
-                    s.chat_tried_up(tx.window_key(), pane, &up_of);
-                }
+            let by_hand = ev.dy != 0. && !ev.momentum && !up_of.read_only();
+            if by_hand && s.windows.has(tx.window_key()) {
+                super::going::scrolled(s, tx.window_key(), pane);
             }
             false
         })
         .child(list);
     // The window's root lands every change at once (`root` in `main.rs`),
     // which would also stop the glide the poll asked for.
-    let viewport = if s.window().chat_gliding.contains(&pane) {
+    let glide = s.window().chat_gliding.get(&pane);
+    let viewport = if glide.is_some_and(|glide| glide.turned == chat.turned) {
         viewport.animated_changes()
     } else {
         viewport
@@ -2200,25 +1607,19 @@ fn reader_viewport(
     } else {
         super::shortcuts::watch_selection(chat.ring.watch(viewport, &scope), pane)
     };
-    let (page, _) = s.pane_chat_key(s.id(), pane);
     let viewport = viewport
-        .on_at_bottom_if(move |s: &mut App, at| {
-            // A window that has just closed can still lay out its last frame.
-            if s.windows.has(window) {
-                s.note_chat_position(window, &page, &scope, at);
-            }
+        .on_at_bottom_if(move |_: &mut App, at| {
             at_end.as_ref().is_some_and(|at_end| at_end.note(at))
         })
         .scroll_bar(&s.kit);
     if subject.read_only() {
         viewport
     } else {
-        let agent = subject.key().to_owned();
         // Moving the scrollbar starts with a press on a sibling of the list.
         // Don't jump away once the person has started using the chat by hand.
         viewport.on_any_press(move |s: &mut App, _, p, tx| {
             if p.x >= 0. && p.x < p.w && p.y >= 0. && p.y < p.h && s.windows.has(tx.window_key()) {
-                crate::notices_panel::chat::cancel_on_scroll(s, tx.window_key(), &agent);
+                super::going::scrolled(s, tx.window_key(), pane);
             }
         })
     }
@@ -2230,15 +1631,10 @@ pub fn read_key(s: &mut App, pane: u64, subject: &Subject, ev: &KeyEvent, tx: &m
     if ev.mods != Mods::default() {
         return false;
     }
-    if !s.chats.contains_key(subject.key()) {
+    if s.chat_of(tx.window_key(), pane, subject).is_none() {
         return false;
     }
     let key = subject.viewport(pane);
-    let up = matches!(&ev.key, Key::Up | Key::PageUp | Key::Home)
-        || matches!(&ev.key, Key::Text(letter) if letter == "k");
-    if up {
-        s.chat_tried_up(tx.window_key(), pane, subject);
-    }
     // A line key moves by a distance from where the reader is, never to an
     // offset: see `key` below.
     match &ev.key {
@@ -2250,11 +1646,11 @@ pub fn read_key(s: &mut App, pane: u64, subject: &Subject, ev: &KeyEvent, tx: &m
         Key::PageDown => tx.scroll_page(key, 1),
         Key::Text(letter) if letter == " " => tx.scroll_page(key, 1),
         Key::Home => tx.scroll_to_y(key, 0.),
-        Key::End => newest::go(tx, key),
+        Key::End => s.go_to_chat_end(tx, pane, subject.key(), &key),
         _ => return false,
     }
     if !subject.read_only() {
-        crate::notices_panel::chat::cancel_on_scroll(s, tx.window_key(), subject.key());
+        super::going::scrolled(s, tx.window_key(), pane);
     }
     true
 }
@@ -2282,10 +1678,10 @@ pub(super) fn says(s: &App, why: String) -> El {
 
 pub(crate) fn call_doctor(
     s: &mut App,
-    which: impl Which,
     pane: u64,
     agent: &str,
     sent: &alfonso_core::wire::outbox::Sent,
+    tx: &mut Tx,
 ) {
     use alfonso_core::panes::doctor::CalledFrom;
 
@@ -2303,8 +1699,7 @@ pub(crate) fn call_doctor(
         .and_then(|context| i64::try_from(context.at_ms).ok())
         .map(|at| alfonso_core::model::written_at(at, now, s.zone()))
         .filter(|words| !words.is_empty());
-    s.open_doctor(
-        which,
+    s.press_doctor(
         CalledFrom::RefusedMessage { alfonso, at },
         context,
         Some(crate::dialog::doctor::ReturnTo::Chat {
@@ -2312,33 +1707,35 @@ pub(crate) fn call_doctor(
             agent: agent.into(),
             message: sent.id.clone(),
         }),
+        tx,
     );
 }
 
 pub(crate) fn return_from_doctor(s: &mut App, pane: u64, agent: &str, message: &str, tx: &mut Tx) {
-    let subject = Subject::Alfonso(agent.to_owned());
-    let id = super::ring::status_id(message, Does::CallDoctor);
+    use super::going::{Request, Ring, Stand, Target};
+
     let still_refused =
         s.data.outbox.for_agent(agent).any(|sent| {
             sent.id == message && alfonso_core::wire::outbox::offers_doctor(&sent.state)
         });
-    if still_refused
-        && s.chat_of(tx.window_key(), pane, &subject)
-            .is_some_and(|chat| chat.stops().target(&id).is_some())
-    {
-        s.pick_chat_ring(tx.window_key(), pane, agent, Some(id.clone()));
-        if let Some(chat) = s.chat_of(tx.window_key(), pane, &subject) {
-            let viewport = subject.viewport(pane);
-            chat.ring.remember_viewport(
-                &s.windows.get(tx.window_key()).chat_ring_positions,
-                &viewport,
-            );
-            chat.reveal_stop(&id, viewport, tx);
-        }
+    // A row of a list is named after the message's entry.
+    let row = match s.data.chat_of(agent) {
+        Some(_) => alfonso_chat::list::thing::key(message, Kind::Person),
+        None => message.to_owned(),
+    };
+    let to_call = Request {
+        window: s.windows.id_of(tx.window_key()),
+        pane,
+        subject: Subject::Alfonso(agent.to_owned()),
+        target: Target::Stop(super::ring::status_id(&row, Does::CallDoctor)),
+        stand: Stand::InSight,
+        ring: Ring::Moves,
+    };
+    if still_refused && super::going::go(s, to_call, tx) {
         crate::ui::focus_when_shown(tx, crate::holder::pane_key(pane));
     } else {
         s.pick_chat_ring(tx.window_key(), pane, agent, None);
-        crate::ui::focus_when_shown(tx, super::composer::words_key(pane, agent));
+        crate::ui::focus_when_shown(tx, super::moved_away::keyboard_key(s, pane, agent));
     }
 }
 
@@ -2402,12 +1799,25 @@ pub(crate) fn key<'a>(
                 "s" => R::SendNow,
                 "d" => R::Settings,
                 "m" => R::Model,
+                // A call's card opens on Space as on Return.
+                " " if on_call_card(s, tx.window_key(), pane, chat) => R::Enter {
+                    repeat,
+                    stop_offered: false,
+                },
                 _ => return false,
             },
             _ => return false,
         }
     };
     press(s, pane, chat, key, ev, tx)
+}
+
+/// Whether the ring is on the card of a voice call.
+fn on_call_card(s: &App, which: impl Which, pane: u64, chat: ChatRef) -> bool {
+    use alfonso_core::panes::chat_ring::Kind;
+    let chat = s.chat_of(which, pane, &chat.subject());
+    let picked = chat.and_then(|chat| chat.ring.picked_stop());
+    picked.is_some_and(|picked| picked.kind == Kind::VoiceCall)
 }
 
 /// Carries out one of the chat's keys on its ring, from the key itself in
@@ -2468,13 +1878,12 @@ pub(super) fn press(
         // Up with no stop above the ring to move to: the person is trying
         // to go further up.
         Action::None if up => {
-            crate::notices_panel::chat::cancel_on_scroll(s, tx.window_key(), kept);
-            s.chat_tried_up(tx.window_key(), pane, &subject);
+            super::going::scrolled(s, tx.window_key(), pane);
         }
         Action::None => {}
         Action::Reveal => {
             if matches!(key, R::Up | R::Down) {
-                crate::notices_panel::chat::cancel_on_scroll(s, tx.window_key(), kept);
+                super::going::scrolled(s, tx.window_key(), pane);
             }
             if let Some((chat, id)) = s
                 .chat_of(tx.window_key(), pane, &subject)
@@ -2518,7 +1927,11 @@ pub(super) fn press(
                 ChatRef::Quick(_) => true,
             };
             if !repeat && box_there {
-                crate::ui::focus(tx, super::composer::chat_words_key(pane, of));
+                let key = match of {
+                    ChatRef::Agent(agent) => super::moved_away::keyboard_key(s, pane, agent),
+                    ChatRef::Quick(_) => super::composer::chat_words_key(pane, of),
+                };
+                crate::ui::focus(tx, key);
             }
         }
         Action::QuoteSelection => return super::composer::quote(s, pane, of, None, tx),
@@ -2528,7 +1941,11 @@ pub(super) fn press(
                 .chat_of(tx.window_key(), pane, &subject)
                 .zip(step.ring.as_deref())
                 .and_then(|(chat, id)| {
-                    match item_of(chat.list.get(chat.stops().target(id)?.row)?)? {
+                    let held = chat.list.get(chat.stops().target(id)?.row)?;
+                    if held.row.stopped && step.action == Action::QuoteMessage {
+                        return None;
+                    }
+                    match item_of(held)? {
                         Item::Said(said) | Item::Reply(said) => Some(said.quote_text()),
                         Item::User(user) => Some(user.text.clone()),
                         _ => None,
@@ -2547,23 +1964,21 @@ pub(super) fn press(
                 super::detail::open(s, pane, binding, tx);
             }
         }
-        Action::Model => {
-            if let ChatRef::Agent(agent) = of
-                && model_picker(s, tx.window_key(), pane, agent)
-            {
-                crate::dialog::model::open(s, agent, tx);
+        Action::Model => match of {
+            ChatRef::Agent(agent) => {
+                if model_picker(s, tx.window_key(), pane, agent) {
+                    crate::dialog::model::open(s, agent, tx);
+                }
             }
-        }
+            ChatRef::Quick(_) => super::quick::open_model(s, tx),
+        },
         Action::SendNow => {
             if repeat {
                 return true;
             }
-            // A quick session's messages wait nowhere to be sent sooner.
-            let ChatRef::Agent(agent) = of else {
-                return false;
-            };
+            let agent = subject.key();
             let Some(id) = s
-                .held_chat(agent)
+                .chat_reader(tx.window_key(), pane, agent)
                 .and_then(|chat| chat.sendable_now())
                 .map(str::to_owned)
             else {
@@ -2600,15 +2015,25 @@ fn binding_of(s: &App, window: WindowId, pane: u64, chat: ChatRef) -> Option<Cha
     }
 }
 
-/// Opens the attachment picker from the pane or its message field.
+/// Opens the attachment picker from the pane or its message field, on the keys
+/// that the paperclip's tooltip names.
 pub(super) fn attachment_key(s: &mut App, chat: ChatRef, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Control on macOS and the Windows or Super key elsewhere make other
+    // chords.
+    let other = if cfg!(target_os = "macos") {
+        ev.mods.ctrl
+    } else {
+        ev.mods.logo
+    };
     if ev.mods.cmd
         && ev.mods.shift
         && !ev.mods.alt
-        && matches!(&ev.key, Key::Text(letter) if letter.eq_ignore_ascii_case("a"))
+        && !other
+        && matches!(ev.key, Key::Command('a' | 'A'))
     {
         if !tx.key_repeat() {
             match chat {
+                ChatRef::Agent(_) if !super::composer::takes_words(s, chat) => {}
                 ChatRef::Agent(agent) => super::files::pick(s, agent, tx),
                 ChatRef::Quick(_) => super::quick::attach(s, tx),
             }
@@ -2637,15 +2062,17 @@ pub(crate) fn hints<'a>(
         && stop_offered(s, which, chat);
     let model = match chat {
         ChatRef::Agent(agent) => model_picker(s, which, pane, agent),
-        ChatRef::Quick(_) => false,
+        ChatRef::Quick(_) => super::quick::changes_model(s, which),
     };
     let mut hints = alfonso_core::panes::chat_ring::hints(kind, model, offered);
-    if matches!(chat, ChatRef::Quick(_)) {
-        // A quick session's messages wait nowhere to be sent sooner, and one
-        // that is gone takes no more words.
-        let writes = super::composer::takes_words(s, chat);
-        hints.retain(|(key, says)| *key != "s" && (writes || (*key != "q" && *says != "Write")));
-    }
+    // A quick session that is gone takes no more words, and neither does a
+    // Fonso that can't be reached. A quick session's messages wait nowhere to
+    // be sent sooner.
+    let writes = super::composer::takes_words(s, chat);
+    let waits = matches!(chat, ChatRef::Agent(_));
+    hints.retain(|(key, says)| {
+        (waits || *key != "s") && (writes || (*key != "q" && *says != "Write"))
+    });
     hints
 }
 
@@ -2662,7 +2089,7 @@ fn stop_offered(s: &App, which: impl Which, chat: ChatRef) -> bool {
                 .is_some_and(StopControl::accepts_press);
         }
     };
-    !s.data.waiting_to_write(agent)
+    !s.data.out_of_hand(agent)
         && s.composer(agent).is_some()
         && s.chat_look(agent)
             .and_then(|look| look.stop.control)
@@ -2706,6 +2133,8 @@ pub(super) struct MessageBox<'a> {
     pub draft: &'a crate::quote_box::Draft,
     /// Whether the box holds something to send.
     pub drafted: bool,
+    /// Whether a file of the message isn't ready, so that Send waits for it.
+    pub waits_for_file: bool,
     /// Whether a file is being dragged over the box.
     pub file_over: bool,
     pub look: &'a ChatLook,
@@ -2784,7 +2213,7 @@ fn alfonso_prompt(
         None => {
             let (hosted, reader) = s.data.chat_model_inputs(&agent.id);
             let place = crate::source::stats_reads::chat_place(&s.data, &agent.id);
-            super::speed::beside(s, pane, place, (hosted, reader), c)
+            super::speed::beside(s, pane, place, (hosted, reader.as_ref()), c)
         }
     };
     let under = model(s, pane, agent, fallback.as_ref(), c)
@@ -2829,7 +2258,12 @@ fn alfonso_prompt(
                 s.palette.write_failure(reason),
             )
         }))
-        .chain(away_line(s, agent).map(|line| ("away-line", line, c.ink_3)))
+        .chain(
+            (s.data.says_no_link(&agent.id))
+                .then(|| away_line(s, agent))
+                .flatten()
+                .map(|line| ("away-line", line, c.ink_3)),
+        )
         .collect();
     prompt(
         s,
@@ -2839,9 +2273,10 @@ fn alfonso_prompt(
             shown: Drawn::Agent(wake_shown, s.data.chat_at(&agent.id)),
             draft: &own.editor.draft,
             drafted: chat.has_message(),
+            waits_for_file: chat.files.preparing() > 0,
             file_over: own.file_over == Some(pane),
             look,
-            away: s.data.waiting_to_write(&agent.id),
+            away: s.data.says_no_link(&agent.id),
             field,
             spoken,
             wake_note,
@@ -2849,7 +2284,7 @@ fn alfonso_prompt(
                 s,
                 ChatRef::Agent(&agent.id),
                 &chat.files.staged,
-                chat.files.preparing(),
+                chat.files.waiting(),
             ),
             under,
             spot: super::shortcuts::voice_spot(window, pane, ChatRef::Agent(&agent.id)),
@@ -2917,11 +2352,12 @@ pub(super) fn prompt(
             .build(&s.kit)
         }
     };
-    let attach = of.attach.clone();
+    let (attach, mac) = (of.attach.clone(), cfg!(target_os = "macos"));
     let attach = row()
         .key("attach")
         .role("button")
-        .label("Attach files")
+        .label(alfonso_core::panes::chat_files::ATTACH)
+        .help(alfonso_core::panes::chat_files::attach_tip(mac))
         .focusable(true)
         .on_press(move |s: &mut App, tx: &mut Tx| attach(s, tx))
         .size(28., 28.)
@@ -3042,13 +2478,14 @@ fn summarizer_line(s: &App, agent: &Agent, c: &Tones) -> Option<El> {
         .ok()
         .filter(|read| stands_in_chat(read))?;
     let (now, zone) = (s.fleet_model().now, s.zone());
-    let short = box_line(read, now, zone)?;
-    let whole = chat_line(read, now, zone)?;
+    let scene = *s.data.sample_context_commands;
+    let short = box_line(read, now, zone, scene)?;
+    let whole = chat_line(read, now, zone, scene)?;
     let (glyph, ink) = crate::panes::context::summarizer_mark(short.tone, &s.palette);
     let words_ink = if short.tone == Tone::Run {
         c.ink_3
     } else {
-        ink
+        s.palette.in_words(ink)
     };
     Some(
         row()
@@ -3108,9 +2545,7 @@ pub(crate) fn away_line(s: &App, agent: &Agent) -> Option<String> {
     s.data.waiting_to_write(&agent.id).then(|| {
         alfonso_core::wire::bindings::read_elsewhere_line(
             &agent.name,
-            s.data
-                .place_of(&agent.id)
-                .and_then(|place| place.holder_name.as_deref()),
+            s.data.holder_name(&agent.id).as_deref(),
         )
     })
 }
@@ -3132,7 +2567,9 @@ fn composer_buttons(
     let look = of.look;
     let stop = &look.stop;
     let away = of.away;
-    let drafted = of.drafted && !look.draft_only;
+    let waits = of.waits_for_file && !look.draft_only;
+    let is_off = look.draft_only || waits;
+    let drafted = of.drafted && !is_off;
     let steers = look.steers;
     let takes_steer = look.takes_steer;
     let menu_open = at.is_some_and(|at| {
@@ -3186,16 +2623,24 @@ fn composer_buttons(
         let send = row()
             .key(of.send_key)
             .role("button")
-            .label(if steers { "Add to this turn" } else { "Send" })
+            .label(if waits {
+                WAITING_FOR_FILE
+            } else if steers {
+                "Add to this turn"
+            } else {
+                "Send"
+            })
             .help(if look.draft_only {
                 crate::state::chat_writes::NOT_READY.to_owned()
+            } else if waits {
+                WAITING_FOR_FILE.to_owned()
             } else if steers {
                 alfonso_core::input::steer_help(mac, keys)
             } else {
                 alfonso_core::input::send_help(mac, keys)
             })
-            .focusable(!look.draft_only)
-            .disabled(look.draft_only)
+            .focusable(!is_off)
+            .disabled(is_off)
             .preserve_focus_on_press(menu_open)
             .on_press(press(&of.send.1))
             .size(COMPOSER_CONTROL, COMPOSER_CONTROL)
@@ -3258,6 +2703,11 @@ fn send_from_button(
         if shown != DrawnSend::of(s, &agent, s.person_sleeping(&agent)) {
             return;
         }
+        if super::slash::unknown_context_command(s, &agent)
+            && super::slash::submit(s, pane, ChatRef::Agent(&agent), tx)
+        {
+            return;
+        }
         let at = at.clone();
         s.chat_send_bound(
             &agent,
@@ -3313,12 +2763,8 @@ fn stop_control(s: &App, of: &MessageBox, control: StopControl, progress: Option
 fn stop_hold(s: &App, agent: &str) -> StopHold {
     let agent = agent.to_owned();
     let shown = s.data.chat_at(&agent);
-    let run = shown
-        .key
-        .as_ref()
-        .and_then(|key| s.data.transcripts.of(key))
-        .and_then(|t| t.stoppable())
-        .map(str::to_owned);
+    let look = s.chat_look(&agent);
+    let run = look.and_then(|look| look.stop.run.clone());
     StopHold {
         drag: Rc::new(move |s, drag, tx| match drag.phase {
             Phase::Down => s.stop_down(&agent, &shown, run.as_deref(), drag.clicks, tx),
@@ -3361,7 +2807,7 @@ fn model(
     use alfonso_core::panes::model_dialog as rules;
     let (named, hosted) = named_model(s, agent)?;
     // The model of an Alfonso read from another computer is chosen there.
-    let opens = hosted && !s.data.waiting_to_write(&agent.id);
+    let opens = hosted && !s.data.says_no_link(&agent.id);
     if let Some(fallback) = fallback {
         return Some(super::fallback::line(pane, agent, fallback, opens, c));
     }
@@ -3369,19 +2815,26 @@ fn model(
     // The model of an Alfonso read from another computer is chosen there.
     Some(if opens {
         let id = agent.id.clone();
-        line.role("button")
-            .label(rules::CHAT_LABEL)
-            .focusable(true)
-            .keyboard_focus_only()
-            .preserve_focus_on_press(true)
-            .press_on_return()
-            .cursor(rune::Cursor::Pointer)
-            .hover(c.hover)
-            .child(icon(&icons::CHEVRON_UP, 12., c.ink_4))
-            .on_press(move |s: &mut App, tx: &mut Tx| crate::dialog::model::open(s, &id, tx))
+        model_button(line, c, move |s, tx| crate::dialog::model::open(s, &id, tx))
     } else {
         line
     })
+}
+
+/// The line [`model_label`] draws as the button that opens the model picker,
+/// for a chat whose model can be changed from here. The keyboard stays where
+/// the person was writing when it is pressed.
+pub(super) fn model_button(line: El, c: &Tones, open: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    line.role("button")
+        .label(alfonso_core::panes::model_dialog::CHAT_LABEL)
+        .focusable(true)
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .hover(c.hover)
+        .child(icon(&icons::CHEVRON_UP, 12., c.ink_4))
+        .on_press(open)
 }
 
 /// The model `named` in the message box's bottom row: its provider's mark
@@ -3475,12 +2928,12 @@ pub(super) fn named_model(
 ) -> Option<(alfonso_core::panes::model_dialog::ChatModel, bool)> {
     use alfonso_core::panes::model_dialog as rules;
     let (hosted, reader) = s.data.chat_model_inputs(&agent.id);
-    let named = rules::chat_model(hosted, reader, &agent.model, &s.data.model_names)?;
+    let named = rules::chat_model(hosted, reader.as_ref(), &agent.model, &s.data.model_names)?;
     Some((named, hosted.is_some()))
 }
 
 pub(super) fn model_picker(s: &App, which: impl Which, pane: u64, agent: &str) -> bool {
-    !s.data.waiting_to_write(agent)
+    !s.data.out_of_hand(agent)
         && s.has_chat_composer(agent)
         && s.chat_reader(which, pane, agent)
             .is_some_and(|chat| chat.any)
@@ -3529,12 +2982,54 @@ mod tests {
     use super::*;
     use crate::chat::sample;
 
-    fn whole(level: Level) -> Chat {
-        let design = sample::named("whole").unwrap();
-        Chat::from_sample(design, level)
+    /// A chat with one pane that shows it, which the tests read and press.
+    struct InPane {
+        chat: Chat,
+        pane: PaneChat,
     }
 
-    fn stretches(chat: &Chat) -> Vec<(&str, bool)> {
+    impl std::ops::Deref for InPane {
+        type Target = PaneChat;
+
+        fn deref(&self) -> &PaneChat {
+            &self.pane
+        }
+    }
+
+    impl std::ops::DerefMut for InPane {
+        fn deref_mut(&mut self) -> &mut PaneChat {
+            &mut self.pane
+        }
+    }
+
+    impl InPane {
+        /// The pane takes the chat as it is now, as at every poll.
+        fn follow(&mut self) {
+            let (level, width) = (self.pane.level, self.pane.width);
+            let detail = ResolvedDetail { level, width };
+            self.pane.sync(&self.chat, detail, level.view());
+        }
+    }
+
+    fn whole(level: Level) -> InPane {
+        let chat = Chat::from_sample(sample::named("whole").unwrap(), level);
+        let detail = ResolvedDetail {
+            level,
+            ..ResolvedDetail::default()
+        };
+        let pane = PaneChat::new("a".into(), detail, level.view());
+        let mut shown = InPane { chat, pane };
+        shown.follow();
+        shown
+    }
+
+    /// A press on the line of the stretch `key`.
+    fn press(chat: &mut InPane, key: &str) {
+        chat.pane
+            .edit_with_own_parts(|pane, parts| pane.toggle_stretch(key, parts));
+    }
+
+    fn stretches(chat: &PaneChat) -> Vec<(&str, bool)> {
         chat.drawn_rows()
             .filter_map(|row| match &row.what {
                 What::Line { open, .. } => Some((&*row.key, *open)),
@@ -3579,11 +3074,11 @@ mod tests {
         let first = first.to_string();
         assert!(!open);
         let before = (chat.list.len(), chat.list.order());
-        chat.toggle_stretch(&first);
+        press(&mut chat, &first);
         assert_eq!(stretches(&chat)[0], (first.as_str(), true));
         assert!(chat.list.len() > before.0);
         assert!(chat.list.order() > before.1);
-        chat.toggle_stretch(&first);
+        press(&mut chat, &first);
         assert_eq!(stretches(&chat)[0], (first.as_str(), false));
         assert_eq!(chat.list.len(), before.0);
     }
@@ -3594,134 +3089,9 @@ mod tests {
     fn picking_a_level_forgets_what_was_opened() {
         let mut chat = whole(Level::Activity);
         let first = stretches(&chat)[0].0.to_string();
-        chat.toggle_stretch(&first);
+        press(&mut chat, &first);
         chat.pick(Level::Work);
         chat.pick(Level::Activity);
         assert_eq!(stretches(&chat)[0], (first.as_str(), false));
-    }
-
-    /// The chat again as the data layer would hand it over after a read of
-    /// older history: `messages` messages, and `rows` of the sample's items
-    /// from its end, so a read can add rows or none.
-    fn read_back(chat: &mut Chat, messages: usize, rows: usize) {
-        read_simple_back(chat, messages, 0, rows);
-    }
-
-    /// [`read_back`], with `simple_reads` reads of the Simple history come
-    /// back.
-    fn read_simple_back(chat: &mut Chat, messages: usize, simple_reads: usize, rows: usize) {
-        let mut items = sample::named("whole").unwrap().items;
-        let newest = items.split_off(items.len().saturating_sub(rows));
-        let made = Made {
-            mark: (messages + simple_reads) as u64,
-            messages,
-            simple_reads,
-            says: false,
-        };
-        chat.replace(newest, false, String::new(), made);
-    }
-
-    // Older history is read while the chat's first rows are near sight, one
-    // read at a time.
-    #[test]
-    fn older_history_is_wanted_near_the_first_row_and_one_read_at_a_time() {
-        let mut chat = whole(Level::Everything);
-        read_back(&mut chat, 100, 4);
-        chat.saw(40..52);
-        assert!(!chat.wants_older(), "far from the first row");
-        chat.saw(NEAR_TOP - 1..20);
-        assert!(chat.wants_older());
-        chat.asked_older();
-        assert!(!chat.wants_older(), "a read is out");
-        // Something else changed while the read is out: still out.
-        read_back(&mut chat, 100, 4);
-        assert!(!chat.wants_older());
-        // The read came back with rows: the next may go.
-        read_back(&mut chat, 200, 8);
-        assert!(chat.wants_older());
-    }
-
-    // Reads that add no row stop after a few, so a long run of work folded
-    // into one line doesn't make the chat read its whole history. Going
-    // further up, or another level, lets it ask again.
-    #[test]
-    fn reads_that_add_no_row_stop_until_the_person_goes_further_up() {
-        let mut chat = whole(Level::Everything);
-        read_back(&mut chat, 100, 4);
-        chat.saw(3..9);
-        for read in 1..=BARREN as usize {
-            assert!(chat.wants_older(), "before read {read}");
-            chat.asked_older();
-            read_back(&mut chat, 100 + read * 100, 4);
-        }
-        assert!(!chat.wants_older(), "{BARREN} reads added no row");
-        // The same rows in sight again: nothing new to ask for.
-        chat.saw(3..9);
-        assert!(!chat.wants_older());
-        chat.saw(1..7);
-        assert!(chat.wants_older(), "the person went further up");
-        // A read that fails brings no message, so the chat waits for the
-        // person as well, and doesn't ask in a loop.
-        chat.asked_older();
-        read_back(&mut chat, 100 + BARREN as usize * 100, 4);
-        assert!(!chat.wants_older());
-        chat.pick(Level::Work);
-        assert!(chat.wants_older(), "another level");
-    }
-
-    // A read of the Simple history can go back as far as Occipital's bound
-    // and find nothing to show. It came back all the same, and the next may go: the
-    // reads go on to the chat's start, however many find nothing, where
-    // older pages would stop.
-    #[test]
-    fn simple_reads_that_find_nothing_come_back_and_dont_stop_the_reads() {
-        let mut chat = whole(Level::Conversation);
-        read_back(&mut chat, 100, 4);
-        chat.saw(0..5);
-        for read in 1..=3 * BARREN as usize {
-            assert!(chat.wants_simple(), "before read {read}");
-            chat.asked_simple();
-            assert!(!chat.wants_simple(), "read {read} is out");
-            read_simple_back(&mut chat, 100, read, 4);
-        }
-        assert!(chat.wants_simple());
-        assert!(chat.wants_older(), "they don't count toward the stop");
-        // One that fails moves nothing, and the chat waits for the person.
-        chat.asked_simple();
-        read_simple_back(&mut chat, 100, 3 * BARREN as usize, 4);
-        assert!(!chat.wants_simple());
-    }
-
-    // A pane whose rows fill it, its first rows far out of sight, reads
-    // nothing more, whether or not reads found anything, until the person
-    // scrolls up toward them. Trying to go up from where the list can still
-    // scroll counts for nothing: the scroll itself is heard.
-    #[test]
-    fn a_filled_pane_reads_nothing_more_until_the_person_scrolls_up() {
-        let mut chat = whole(Level::Conversation);
-        read_back(&mut chat, 100, 4);
-        chat.saw(NEAR_TOP..NEAR_TOP + 6);
-        assert!(!chat.wants_simple() && !chat.wants_older());
-        assert!(!chat.tried_further_up());
-        assert!(!chat.wants_simple() && !chat.wants_older());
-        chat.saw(NEAR_TOP - 1..NEAR_TOP + 5);
-        assert!(chat.wants_simple() && chat.wants_older());
-    }
-
-    // With the chat's first row in sight there is nowhere further up to
-    // scroll, so trying to go up stands in for it once older pages stopped.
-    #[test]
-    fn trying_to_go_up_from_the_first_row_asks_for_older_pages_again() {
-        let mut chat = whole(Level::Everything);
-        read_back(&mut chat, 100, 4);
-        chat.saw(0..5);
-        assert!(!chat.tried_further_up(), "nothing to ask again yet");
-        for read in 1..=BARREN as usize {
-            chat.asked_older();
-            read_back(&mut chat, 100 + read * 100, 4);
-        }
-        assert!(!chat.wants_older());
-        assert!(chat.tried_further_up());
-        assert!(chat.wants_older());
     }
 }

@@ -186,3 +186,24 @@ fn what_the_draft_says_since_comes_before_how_the_save_ended() {
     assert_eq!(rig.draft.off(), Some(Off::Stale));
     assert_eq!(rig.says(), None);
 }
+
+#[test]
+fn a_capture_plan_or_one_leaving_a_part_out_is_not_applied() {
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut plan = plan();
+        if kind == "nothing_to_approve" {
+            plan.nothing_to_approve = true;
+        } else {
+            plan.waiting_modules = vec![crate::wire::settings::WaitingModule {
+                module_id: "occipital".into(),
+                state: "off".into(),
+                message: "Chat Views is off, so its changed settings wait until it runs again."
+                    .into(),
+            }]
+            .into();
+        }
+        let mut rig = Rig::planning();
+        rig.plan(plan_answer(plan));
+        kept(rig, NotSaved::Mismatch, 1).keeps_the_draft();
+    }
+}

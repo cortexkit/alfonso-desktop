@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::approvals_under_way::{Kind, UnderWay};
 use crate::model::{Ask, AskOption};
 use crate::vault_view::{self, ItemView, RecordView, VaultKind, VaultView};
-use crate::wire::consent::{AnswerRequest, AnswerRequests, Answered, Card, Input};
+use crate::wire::consent::{AnswerRequest, AnswerRequests, Answered, Approvals, Card, Input};
 use crate::wire::sealed::{SecretText, seal_os};
 use crate::wire::vault_answer::{NO_SHARED_DURATION, Step, Stopped, VaultAnswer};
 use crate::wire::vault_approval::{Authority, Duration};
@@ -35,6 +36,19 @@ pub fn sealed_request(
     )
 }
 
+/// What was `typed` for `card`, sealed for its Approvals now. None for a card
+/// that asks for no text.
+pub fn sealed_input(
+    card: &Card,
+    typed: SecretText,
+) -> Option<Result<crate::wire::sealed::SealedInput, String>> {
+    let Input::SealedText(spec) = card.inputs.first()? else {
+        return Some(Err(super::UNSUPPORTED.into()));
+    };
+    let sealed = seal_os(spec, &card.id, card.round, typed);
+    Some(sealed.map_err(|error| error.to_string()))
+}
+
 /// A fresh Return in the masked field gives the first grant directly. Typing
 /// takes the place of readying the choice; only an authorized press can send.
 pub fn typed_return(ask: &Ask) -> Option<&AskOption> {
@@ -43,8 +57,8 @@ pub fn typed_return(ask: &Ask) -> Option<&AskOption> {
 
 pub use crate::vault_view::APPROVING_OFF;
 
-/// Whether this computer can allow a secret-use, secret-bearing flow-install
-/// or bot-binding card itself, from the vault's answer to `secret.home`. The
+/// Whether this computer can allow a secret-use or secret-bearing flow-install
+/// card itself, from the vault's answer to `secret.home`. The
 /// vault takes such an Allow from this app only on the computer that holds
 /// it, with desktop approval in confirm mode: there it shows the computer's
 /// own check (Touch ID or the password, Windows Hello, the system password
@@ -88,8 +102,8 @@ impl<'a> HomeApproval<'a> {
     }
 }
 
-/// Whether `card`'s Allow follows [`HomeApproval`]: a readable secret-use,
-/// secret-bearing flow-install or bot-binding card.
+/// Whether `card`'s Allow follows [`HomeApproval`]: a readable secret-use or
+/// secret-bearing flow-install card.
 pub fn approved_at_home(card: &Card) -> bool {
     matches!(&card.vault, Some(Ok(vault)) if !matches!(vault, VaultCard::Access(_)))
 }
@@ -121,7 +135,7 @@ pub struct VaultSelection {
     pub choice: String,
     /// The requests switched on.
     pub included: Vec<String>,
-    /// The picked duration, absent for a flow or a bot binding.
+    /// The picked duration, absent for a flow.
     pub duration: Option<Duration>,
 }
 
@@ -272,7 +286,7 @@ impl VaultChoices {
         vault.is_some_and(|vault| vault_has_switches(vault.kind, vault.items.len()))
     }
 
-    /// The vault may already hold the grant, so the card offers no decline.
+    /// The vault holds the grant or may hold it, so the card offers no decline.
     pub fn hides_decline(&self) -> bool {
         self.stopped.as_ref().is_some_and(Stopped::hides_decline)
     }
@@ -411,6 +425,8 @@ pub fn retry_choice<'a>(stopped: &Stopped, ask: &'a Ask) -> Option<(&'static str
 #[derive(Default)]
 pub struct VaultAnswers {
     held: HashMap<(String, u64), Held>,
+    /// Where each grant is kept as well, for the next start of the app.
+    under_way: UnderWay,
 }
 
 enum Held {
@@ -429,6 +445,42 @@ enum Held {
 }
 
 impl VaultAnswers {
+    /// Keeps every grant from here on in `under_way`, too.
+    pub fn keep_in(&mut self, under_way: UnderWay) {
+        self.under_way = under_way;
+    }
+
+    /// Brings back each grant from before the start whose card this
+    /// computer's list holds again, unchanged. It belongs to no window: the
+    /// one that shows the card offers to go on with it. Returns whether any
+    /// came back.
+    pub fn take_back(&mut self, approvals: &Approvals) -> bool {
+        let mut any = false;
+        for entry in self.under_way.waiting(Kind::Vault) {
+            let Some(card) = approvals
+                .cards
+                .get(&entry.card)
+                .filter(|card| card.state == "pending" && card.fleet.is_none())
+                .filter(|card| approvals.computer_of(&card.id).is_none())
+            else {
+                continue;
+            };
+            let key = (card.id.clone(), card.round);
+            if self.held.contains_key(&key) {
+                continue;
+            }
+            let Some(answer) = VaultAnswer::continued(card, &entry) else {
+                continue;
+            };
+            self.under_way.found(&entry.key());
+            let stopped = stopped_at(answer.step());
+            let answer = Box::new(answer.kept_in(&self.under_way));
+            self.held.insert(key, Held::Waiting { answer, stopped });
+            any = true;
+        }
+        any
+    }
+
     /// Starts a press of Allow, using the first request if its outcome is
     /// unknown. A press while a request is on its way sends nothing. A new
     /// request takes an `authority` that lets this computer approve; one
@@ -467,7 +519,8 @@ impl VaultAnswers {
                     now_ms,
                     authority,
                 )
-                .map_err(Stopped::NothingAllowed)?,
+                .map_err(Stopped::NothingAllowed)?
+                .kept_in(&self.under_way),
                 None,
             ),
         };
@@ -539,15 +592,16 @@ impl VaultAnswers {
     /// The task itself stopped without returning the request it held.
     pub fn interrupted(&mut self, id: &str, round: u64) -> Stopped {
         let key = (id.to_string(), round);
-        let Some(Held::Sending { frozen: answer, .. }) = self.held.remove(&key) else {
+        let Some(Held::Sending {
+            frozen: mut answer, ..
+        }) = self.held.remove(&key)
+        else {
             return Stopped::Unconfirmed;
         };
+        answer.may_have_gone();
         // The task may have completed the write just before failing. Keep the
         // request from the start of the press, which can be replayed as sent.
-        let stopped = match answer.step() {
-            Step::Vault | Step::Done => Stopped::Unconfirmed,
-            Step::Answer => Stopped::Unanswered("The answer could not be confirmed.".into()),
-        };
+        let stopped = stopped_at(answer.step());
         self.held.insert(
             key,
             Held::Waiting {
@@ -589,10 +643,18 @@ impl VaultAnswers {
         }
     }
 
-    /// Whether a lost vault reply may hide a grant for this round, so the
-    /// card must not offer a decline.
+    /// Whether the vault holds a grant for this round or a lost reply may
+    /// hide one, so the card must not offer a decline.
     pub fn hides_decline(&self, id: &str, round: u64) -> bool {
         self.stopped(id, round).is_some_and(Stopped::hides_decline)
+    }
+}
+
+/// Why a grant stands still at `step`, when nobody can say more.
+fn stopped_at(step: Step) -> Stopped {
+    match step {
+        Step::Vault | Step::Done => Stopped::Unconfirmed,
+        Step::Answer => Stopped::Unanswered("The answer could not be confirmed.".into()),
     }
 }
 
@@ -780,7 +842,7 @@ mod tests {
         assert!(matches!(outcome, Err(Stopped::Unanswered(_))));
         kept.finish(sent, &outcome, 3);
         assert_eq!(kept.step(&card.id, card.round), Some(Step::Answer));
-        assert!(!kept.hides_decline(&card.id, card.round));
+        assert!(kept.hides_decline(&card.id, card.round), "the grant stands");
         let mut sent = kept.begin(&card, selection(), 4, &confirm()).unwrap();
         let outcome = sent
             .send_wire(|op, bytes| {
@@ -796,6 +858,68 @@ mod tests {
         let sent = kept.begin(&card, selection(), 5, &confirm()).unwrap();
         kept.finish(sent, &Err(Stopped::NothingAllowed("Refused".into())), 5);
         assert!(!kept.hides_decline(&card.id, card.round));
+    }
+
+    fn listed(card: &Card) -> Approvals {
+        let mut approvals = Approvals::default();
+        approvals.apply(consent::Update::All(vec![card.clone()]));
+        approvals
+    }
+
+    /// A grant from before a start comes back for its card on this computer's
+    /// list, with the one button of the step it reached, and once.
+    #[test]
+    fn a_vault_grant_under_way_comes_back_after_a_start() {
+        use crate::approvals_under_way::disk::Disk;
+
+        let card = batch();
+        let ask = crate::live::tests_approval(&card);
+        let grant = ask.options.iter().find(|option| option.grant).unwrap();
+        let choices = VaultChoices::of(&ask);
+        let selection = || choices.selection(&ask, grant, true).unwrap().unwrap();
+        let disk = Disk::default();
+        let mut kept = VaultAnswers::default();
+        kept.keep_in(disk.start(0));
+        let mut sent = kept.begin(&card, selection(), 1, &confirm()).unwrap();
+        {
+            // The app closes while the vault is asked.
+            let mut sending = std::pin::pin!(sent.send_wire(|_, _| std::future::pending()));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(sending.as_mut().poll(&mut cx).is_pending());
+        }
+        for (step, label) in [
+            (Step::Vault, "Try again"),
+            (Step::Answer, "Send the answer again"),
+        ] {
+            let under_way = disk.start(0);
+            let mut kept = VaultAnswers::default();
+            kept.keep_in(under_way.clone());
+            let mut there = Approvals::default();
+            there.apply_there("51c3", consent::Update::All(vec![card.clone()]));
+            assert!(!kept.take_back(&there), "a paired computer's list");
+            assert!(kept.take_back(&listed(&card)));
+            assert!(!kept.take_back(&listed(&card)), "once");
+            assert_eq!(kept.step(&card.id, card.round), Some(step));
+            assert!(kept.hides_decline(&card.id, card.round));
+            let stopped = kept.stopped(&card.id, card.round).unwrap();
+            assert_eq!(retry_choice(stopped, &ask).unwrap().0, label);
+            // A press goes on with it, whatever is picked now and without a
+            // word from the vault about this computer.
+            let again = kept
+                .begin(&card, selection(), 9, &Authority::Unknown)
+                .unwrap();
+            assert_eq!(again.vault_request().params, sent.vault_request().params);
+            assert_eq!(again.answer_body(), sent.answer_body());
+            let mut entry = disk.entries().remove(0);
+            entry["stage"] = json!("granted");
+            disk.plant(&[entry]);
+        }
+        let mut changed = card.clone();
+        changed.round += 1;
+        let mut kept = VaultAnswers::default();
+        kept.keep_in(disk.start(0));
+        assert!(!kept.take_back(&listed(&changed)));
+        assert!(!kept.hides_decline(&card.id, changed.round), "a new card");
     }
 
     #[test]

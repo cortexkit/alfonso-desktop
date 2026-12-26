@@ -7,6 +7,7 @@
 
 use alfonso_core::drafts as saved;
 use alfonso_core::panes::room::quote_box::{self as rules, Quoted, Remove};
+use alfonso_core::spoken;
 use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::TextArea;
 
@@ -320,7 +321,7 @@ impl Keys {
                         row()
                             .key(format!("{}-unquote-{index}", self.kind))
                             .role("button")
-                            .label(rules::REMOVE_LABEL)
+                            .label(spoken::about_text(rules::REMOVE_LABEL, &part.quote))
                             .focusable(false)
                             .cursor(Cursor::Pointer)
                             .size(22., 22.)

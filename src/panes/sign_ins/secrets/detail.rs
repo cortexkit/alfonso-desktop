@@ -83,10 +83,7 @@ pub(super) fn draw(s: &App, pane: u64, entry: &Entry) -> El {
         );
         details = details.child(note(s, "Revoking works at once; the Fonso has to ask again. A flow keeps its use until it is uninstalled."));
     } else if entry.state == SecretState::Active {
-        details = details.child(note(
-            s,
-            "No Fonso may use it yet. A Fonso asks first, and you approve here.",
-        ));
+        details = details.child(super::fleet::no_access(s));
     } else if entry.state == SecretState::Corrupt && !draw::warned(s, entry) {
         details =
             details.child(line(rules::CORRUPT, 12.5, REGULAR, s.palette.danger).wrap_anywhere());
@@ -239,14 +236,29 @@ fn holder(s: &App, grant: &Grant) -> String {
     rules::holder(grant, name)
 }
 
+/// What Revoke in a grant's row does, to a screen reader. One agent can hold
+/// several grants of a secret, which their rows tell apart by how long they last
+/// and, on another computer, by how they stand there. Only the first part of
+/// `timing` is said: the others are a countdown and the last use, which change.
+pub(super) fn revoke_name(secret: &str, who: &str, timing: &str, state: Option<&str>) -> String {
+    let lasts = timing.split(" \u{b7} ").next().unwrap_or_default();
+    let mut spoken = format!("Revoke {secret} for {who}: {lasts}");
+    if let Some(state) = state {
+        spoken.push_str(", ");
+        spoken.push_str(state);
+    }
+    spoken
+}
+
 fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
     let page = &s.panes.sign_ins.secrets;
     let who = holder(s, grant);
+    let timing = rules::timing(grant, now);
+    let spoken = revoke_name(&entry.name, &who, &timing, None);
     let entry = entry.clone();
     let grant = grant.clone();
     let id = format!("secrets-revoke-{}", grant.grant_id);
     let eligible = rules::grant_live(&grant, now) && page.book.writable();
-    let timing = rules::timing(&grant, now);
     let face = grant
         .agent_id
         .as_deref()
@@ -277,6 +289,7 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
                 move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &entry, &grant, tx),
             )
             .key(id)
+            .label(spoken)
         }))
 }
 

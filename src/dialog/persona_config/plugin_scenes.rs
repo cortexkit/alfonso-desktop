@@ -63,7 +63,7 @@ fn there(s: &mut App, name: &str, list: Vec<Access>) -> AccessAt {
     let id = page(s, "fresh");
     let at = held_on(s, &id, name, list).expect("the picture's paired computer");
     opened(s).switches_at = at.clone();
-    show(s, Tab::Plugins);
+    show(s, Tab::Abilities);
     at
 }
 
@@ -113,6 +113,7 @@ pub(super) fn long(s: &mut App) {
     list.push(Access {
         package: long.clone(),
         state: State::None,
+        shared: false,
     });
     there(s, &computer, list.clone());
     let switches = &mut opened(s).switches;

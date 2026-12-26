@@ -645,7 +645,8 @@ fn a_lost_answer_is_checked_by_its_own_key_until_the_service_says() {
         None,
         "one read at a time"
     );
-    // The service has no record of the key: still unknown, never success.
+    // The service has no record of the key: still unknown, never success, as
+    // nothing shows that what it went out over is gone.
     assert!(attempts.status_answered(
         "lost-reply",
         status_reply(result("plain-skill.json", "phone-status-unknown"))
@@ -676,6 +677,82 @@ fn a_lost_answer_is_checked_by_its_own_key_until_the_service_says() {
         Some("Version 1.0.0 is selected for your computers.")
     );
     assert_eq!(dialog.check_status(&mut attempts), None);
+}
+
+/// The connection the tests' approvals go out over, and the ones after it.
+fn link(connection: u64, incarnation: &str) -> AttemptOrigin {
+    AttemptOrigin {
+        connection,
+        epoch: 1,
+        service: Some(ServiceContinuity {
+            incarnation: incarnation.into(),
+            watch: connection,
+        }),
+        computer: Some("studio-id".into()),
+    }
+}
+
+/// An approval that never reached the service doesn't hold its package for
+/// good: once what it went out over is gone, no record of its key ends it, and
+/// Review again asks for the same change under a new key.
+#[test]
+fn an_approval_the_service_never_got_ends_once_its_connection_is_gone() {
+    let sent_over = link(1, "first start");
+    let mut same_start = sent_over.clone();
+    same_start.service.as_mut().unwrap().watch = 2;
+    let mut elsewhere = link(2, "first start");
+    elsewhere.computer = Some("another-id".into());
+    let mut silent = sent_over.clone();
+    silent.service = None;
+    for (asked_over, ends, why) in [
+        (sent_over.clone(), false, "it may still be on its way"),
+        (same_start, false, "only the list's watch opened again"),
+        (silent, false, "nothing says that the service started again"),
+        (elsewhere, false, "another computer never heard of it"),
+        (link(2, "first start"), true, "a newer connection"),
+        (link(1, "second start"), true, "the service started again"),
+    ] {
+        let mut attempts = Attempts::default();
+        let mut dialog = shown(
+            "states.json",
+            "phone-prepare",
+            result("states.json", "prepare-lost-reply"),
+            &attempts,
+            "lost-reply",
+        );
+        let installed = absent();
+        let now = Now {
+            origin: Some(&sent_over),
+            ..current(&installed, 1)
+        };
+        press(&mut dialog, &mut attempts, &now).unwrap();
+        assert!(attempts.apply_answered("lost-reply", no_answer()));
+        let read = dialog.check_status_on(&mut attempts, Some(&asked_over));
+        assert!(read.is_some(), "{why}");
+        assert!(attempts.status_answered(
+            "lost-reply",
+            status_reply(result("plain-skill.json", "phone-status-unknown"))
+        ));
+        let state = &attempts.get("lost-reply").unwrap().state;
+        assert_eq!(state.unresolved(), !ends, "{why}");
+        let point = dialog.view(&attempts, &now).point.unwrap();
+        if !ends {
+            assert_eq!(point.act, Some(Act::CheckStatus), "{why}");
+            continue;
+        }
+        assert_eq!(point.label, "Your choice wasn\u{2019}t saved.", "{why}");
+        assert_eq!(point.act, Some(Act::ReviewAgain), "{why}");
+        // The same after the poll step moved the dialog on.
+        assert_eq!(dialog.poll(&attempts, &now, &mut keys(&[])), None);
+        let point = dialog.view(&attempts, &now).point.unwrap();
+        assert_eq!(point.label, "Your choice wasn\u{2019}t saved.", "{why}");
+        let asked = dialog.again(&attempts).expect("a new review is asked for");
+        assert_eq!(asked.request.op(), Op::CatalogReviewPrepare);
+        // Every other opening of the package is free again as well.
+        let opening = opened("states.json", "phone-prepare");
+        let (_, asked) = Opened::open(opening, Noun::Skill, &attempts);
+        assert!(asked.is_some(), "{why}");
+    }
 }
 
 #[test]

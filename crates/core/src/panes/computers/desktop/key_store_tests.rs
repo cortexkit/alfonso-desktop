@@ -70,6 +70,32 @@ fn a_key_store_that_takes_long_says_what_it_waits_for_and_can_be_cancelled() {
 }
 
 #[test]
+fn saved_details_that_cant_be_opened_say_why_and_only_offer_to_try_again() {
+    for (why, words) in [
+        (
+            NotOpened::Unusable,
+            "Alfonso can't open its saved account details on this computer. Check that the disk \
+             isn't full, then try again.",
+        ),
+        (
+            NotOpened::Newer,
+            "A newer version of Alfonso saved your account details. Update Alfonso to use them.",
+        ),
+    ] {
+        let state = Joining::NotOpened(why);
+        assert_eq!(
+            drawn(&state),
+            (
+                Some("Account details can’t be read"),
+                vec![words.into(), "[Try again primary Enter]".into()]
+            )
+        );
+        assert_eq!(key("enter", &state, true, None), Some(Action::Reopen));
+        assert_eq!(key("d", &state, true, None), None, "nothing to leave");
+    }
+}
+
+#[test]
 fn an_unreadable_account_offers_to_try_again_before_leaving() {
     let shown = |asking| drawn(&Joining::Unavailable { asking });
     let (title, mut parts) = shown(false);

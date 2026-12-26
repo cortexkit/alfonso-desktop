@@ -267,8 +267,15 @@ fn the_line_and_the_controls_name_what_goes() {
         "Press again to answer with 2 notes"
     );
     let tip = crate::panes::ask_dialog::send_answer_tip;
-    assert_eq!(tip(count(0, 0, 0)), "Send your answer \u{b7} Enter");
-    assert_eq!(tip(both), "Send your answer with 2 notes \u{b7} Enter");
+    let key = crate::input::RETURN;
+    assert_eq!(
+        tip(count(0, 0, 0)),
+        format!("Send your answer \u{b7} {key}")
+    );
+    assert_eq!(
+        tip(both),
+        format!("Send your answer with 2 notes \u{b7} {key}")
+    );
 }
 
 /// Each way a round ends, and whether the answer goes on, waits for another
@@ -347,6 +354,12 @@ fn each_standing_says_its_words_and_what_the_next_press_takes() {
         "notes written since go with it again"
     );
     assert!(!sent.leaves_notes() && !sent.offers_without(none));
+
+    // Nobody knows whether the answer arrived, so nothing is said of it.
+    let went = Standing::NotesWent;
+    assert_eq!(went.words(none).as_deref(), Some("Your notes are sent."));
+    assert_eq!(went.words(two), None);
+    assert!(!went.leaves_notes() && !went.offers_without(none));
 }
 
 #[test]

@@ -63,7 +63,10 @@ fn a_computer_with_nothing_set_up_shows_the_welcome_and_nothing_of_the_frame() {
     ] {
         assert!(shows_text(&rt, words), "the welcome is missing {words:?}");
     }
-    assert!(shows_text(&rt, "Return"), "no Return hint");
+    assert!(
+        shows_text(&rt, alfonso_core::input::RETURN),
+        "no Return hint"
+    );
     assert_eq!(
         rect_of(&rt, SET_UP_BUTTON).unwrap()[3],
         crate::ui::scale::CONTROL_REGULAR
@@ -85,7 +88,7 @@ fn a_computer_without_ck_shows_the_welcome_with_setup_disabled() {
     assert!(shows_text(&rt, rules::TITLE) && shows_text(&rt, rules::CANT_SET_UP));
     assert!(!shows_text(&rt, rules::PLAN_FIRST));
     assert!(
-        !shows_text(&rt, "Return"),
+        !shows_text(&rt, alfonso_core::input::RETURN),
         "a hint for a key that does nothing"
     );
     let button = rt
@@ -143,10 +146,11 @@ fn a_running_or_offline_service_never_shows_the_welcome() {
             rect_of(&rt, WELCOME).is_none(),
             "case {at} shows the welcome"
         );
-        assert!(frame_drawn(&rt), "case {at} has no frame");
+        // Only a link brings the window's frame.
+        assert_eq!(frame_drawn(&rt), at == 6, "case {at}");
         assert!(!shows_text(&rt, rules::TITLE), "case {at}");
     }
-    // The notices keep their words.
+    // Their own pages stand there.
     assert!(shows_text(&with(|s| here(s, Here::Unknown)), NO_LINK));
     assert!(shows_text(
         &with(|s| here(s, Here::NotRunning)),
@@ -229,14 +233,14 @@ fn a_computer_without_cortexkit_opens_on_the_welcome_from_the_first_frame() {
 
 #[test]
 fn a_link_that_connects_shows_the_frame_whatever_the_files_said() {
-    // Files that say CortexKit is set up: the usual frame and its notice
-    // from the first frame, then the panes once the link is up.
+    // Files that say CortexKit is set up: the page for the first try from the
+    // first frame, then the usual frame once the link is up.
     let mut rt = first_frame(Here::Unknown);
     assert!(
         rect_of(&rt, WELCOME).is_none(),
         "a set-up computer welcomed"
     );
-    assert!(frame_drawn(&rt));
+    assert!(!frame_drawn(&rt));
     assert!(shows_text(&rt, CONNECTING));
     connect(&mut rt);
     assert!(frame_drawn(&rt) && rect_of(&rt, WELCOME).is_none());

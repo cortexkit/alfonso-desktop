@@ -1,5 +1,5 @@
 //! The approval the person gives Claustrum, the vault, when they allow an
-//! agent or a flow to use a secret, or allow a bot binding. The vault builds
+//! agent or a flow to use a secret or an access grant. The vault builds
 //! a statement of what is asked and the requester carries it on its approval
 //! card unchanged. Allowing it means sending the vault an envelope that names
 //! each statement by its SHA-256, with the duration the person picked, before
@@ -182,16 +182,6 @@ struct SecretUseEnvelope<'a> {
 }
 
 #[derive(Serialize)]
-struct ManifestEnvelope<'a> {
-    decision: &'static str,
-    device_fingerprint: &'a str,
-    issued_at_ms: i64,
-    proposal_id: &'a str,
-    statement_sha256: String,
-    v: &'static str,
-}
-
-#[derive(Serialize)]
 struct AccessEnvelope<'a> {
     decision: &'static str,
     device_fingerprint: &'a str,
@@ -286,23 +276,6 @@ fn secret_envelope(
     }))
 }
 
-/// The envelope that allows a bot binding the vault proposed.
-pub(super) fn binding_envelope(
-    proposal_id: &str,
-    statement_b64url: &str,
-    issued_at_ms: i64,
-    authority: &Authority,
-) -> Result<String, String> {
-    Ok(encode(&ManifestEnvelope {
-        decision: "allow",
-        device_fingerprint: authority.fingerprint()?,
-        issued_at_ms,
-        proposal_id,
-        statement_sha256: statement_sha256(statement_b64url)?,
-        v: "ck-manifest-binding-envelope/v1",
-    }))
-}
-
 /// An approval of a plugin enrollment or access grant.
 pub(super) fn access_envelope(
     request_id: &str,
@@ -356,7 +329,7 @@ mod tests {
         let bytes: &[u8] = match name {
             "agent" => &fixture_bytes!("desktop-dev-approval-vectors-v1/agent.json")[..],
             "flow" => &fixture_bytes!("desktop-dev-approval-vectors-v1/flow.json")[..],
-            _ => &fixture_bytes!("desktop-dev-approval-vectors-v1/manifest.json")[..],
+            _ => unreachable!("{name}"),
         };
         serde_json::from_slice(bytes).unwrap()
     }
@@ -394,23 +367,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_manifest_envelope_is_the_vaults_own_bytes() {
-        let sample = sample("manifest");
-        let issued = sample["envelope"]["issued_at_ms"].as_i64().unwrap();
-        let ours = binding_envelope(
-            text(&sample, &["envelope", "proposal_id"]),
-            text(&sample, &["statement_b64url"]),
-            issued,
-            &confirm(),
-        )
-        .unwrap();
-        assert_eq!(
-            naming(&ours, text(&sample, &["envelope", "device_fingerprint"])),
-            text(&sample, &["request", "params", "envelope_b64url"])
-        );
-    }
-
     /// Without a vault that asks the person here to confirm there is no
     /// envelope of any kind, so nothing can be sent.
     #[test]
@@ -433,12 +389,6 @@ mod tests {
             for envelope in [
                 use_envelope(one, Duration::Version, 0, &authority),
                 delete_envelope(one, 0, &authority),
-                binding_envelope(
-                    &statement.request_id,
-                    &statement.statement_b64url,
-                    0,
-                    &authority,
-                ),
                 access_envelope(
                     &statement.request_id,
                     &statement.statement_b64url,

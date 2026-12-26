@@ -214,6 +214,11 @@ pub fn lane_counts(lane: &Lane) -> LaneCounts {
     }
 }
 
+/// How far a lane is, as a screen reader says it: "3 of 5 finished".
+pub fn lane_done(lane: &Lane) -> String {
+    format!("{} of {} finished", done_count(lane), lane.items.len())
+}
+
 /// Open lanes put one control for finished items first, then their rows if
 /// unfolded, then unfinished items. Each keeps its original index so controls
 /// stay apart however the lane is folded.
@@ -726,7 +731,7 @@ mod tests {
     fn the_board_distinguishes_absent_from_empty_and_places_counts_by_width() {
         let mut live = Model::live(0, Vec::new(), Default::default());
         assert!(lanes_for(&live, "one").is_none());
-        live.boards.insert("one".into(), Vec::new());
+        live.boards.insert("one".into(), Default::default());
         let lanes = lanes_for(&live, "one").unwrap();
         assert!(lanes.is_empty());
         assert_eq!(header_count(&lanes), "0");
@@ -772,9 +777,10 @@ mod tests {
             future
         };
         let (later, next_year) = (future("Later one", 2026), future("Later two", 2027));
-        model
-            .boards
-            .insert("one".into(), vec![later.clone(), lane.clone(), next_year]);
+        model.boards.insert(
+            "one".into(),
+            vec![later.clone(), lane.clone(), next_year].into(),
+        );
         let lanes = lanes_for(&model, "one").unwrap();
         let folded = rows(&lanes, now, crate::clock::Zone::Local, false, Some(1));
         assert!(
@@ -968,7 +974,7 @@ mod tests {
         ask.id = "ask_board_root_sample".into();
         ask.agent = "ag_root_leaf".into();
         model.asks.push(ask);
-        model.boards.insert("owner".into(), lanes);
+        model.boards.insert("owner".into(), lanes.into());
         let row = |model: &Model, at: usize| {
             let item = model.board("owner")[0].items[at].clone();
             let row = item_row(&item, now, model, "owner");

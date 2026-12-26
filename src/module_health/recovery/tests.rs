@@ -7,6 +7,7 @@ use rune::clipboard::MemoryClipboard;
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 
 use super::*;
+use crate::dialog::Dialog;
 use crate::module_health::{scenes, welcome};
 use crate::screen_tests::{click, rect_of, settle, window_of, window_starting};
 use crate::source::connection::testing::LinkControl;
@@ -736,8 +737,10 @@ fn a_scene_of_a_start_and_then_of_the_page_never_quits() {
 }
 
 /// A build put in this one's place while the app starts must not pass for
-/// the one that is running, so only the two Linux guards, one system call each,
-/// may come before the note of its file.
+/// the one that is running, so only three calls into the Linux kernel, which
+/// take no time and start no thread, may come before the note of its file: the
+/// guard against another process attaching, the name of this process, and what
+/// it was started with staying its own. `linux_startup` tests each of them.
 #[test]
 fn main_notes_the_running_program_before_anything_slow() {
     let source = include_str!("../../main.rs");
@@ -746,13 +749,15 @@ fn main_notes_the_running_program_before_anything_slow() {
         .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
-        .take(5)
+        .take(7)
         .collect();
     assert_eq!(
         first,
         [
             "#[cfg(target_os = \"linux\")]",
             "linux_startup::disable_dumps();",
+            "#[cfg(target_os = \"linux\")]",
+            "linux_startup::name_process();",
             "#[cfg(target_os = \"linux\")]",
             "linux_startup::pass_no_open_files_on();",
             "module_health::recovery::remember_program();",

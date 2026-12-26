@@ -62,7 +62,7 @@ pub(super) fn body(s: &App, pane: u64) -> El {
     } else {
         plans
     };
-    let quotas = match rules::quota_plots(held, s.sample(), &names, s.zone()) {
+    let quotas = match rules::quota_plots(held, s.sample(), &names, &s.data.machines(), s.zone()) {
         Ok(model) => {
             let grid = format!("analytics-{pane}-quota-grid");
             // The grid measures the space inside the scroll view and gutter;
@@ -120,7 +120,10 @@ pub(super) fn body(s: &App, pane: u64) -> El {
         .min_w(0.)
         .gap(18.)
         .child(plans)
-        .children(rules::quota_computers(held).map(|line| overview::computers(line, p)))
+        .children(
+            rules::quota_computers(held, &s.data.machines())
+                .map(|line| overview::computers(line, p)),
+        )
         .child(quotas)
 }
 

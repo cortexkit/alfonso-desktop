@@ -654,3 +654,38 @@ fn a_use_the_vault_drops_takes_its_listing_away_and_the_keyboard_stays_on_the_ro
     );
     assert!(writes().is_empty());
 }
+
+/// The vault ends its watch when it starts again, on a connection that stays
+/// as it is. The page follows the next watch, and a key removed in between
+/// leaves the list once that one is open.
+#[test]
+fn the_list_goes_on_following_a_vault_that_started_again() {
+    let mut rt = window();
+    wait(&mut rt, "DeepSeek is listed", |rt| {
+        rect_of(rt, &disclose(&models())).is_some()
+    });
+    let watch = || RECORDED.with_borrow(|recorded| recorded.watch.unwrap());
+    let lists = || RECORDED.with_borrow(|recorded| recorded.reads.len());
+    let first = watch();
+    let before = lists();
+    rt.update(move |s, tx| {
+        route::apply(s, Arrival::InventoryEnded(first), tx);
+    });
+    let second = watch();
+    assert_ne!(second, first, "another watch takes its place");
+    assert!(!second.after().is_zero(), "after a pause");
+    assert_eq!(lists(), before, "nothing is read before it is open");
+
+    rt.update(move |s, tx| {
+        route::apply(s, Arrival::InventoryOpened(second), tx);
+    });
+    assert_eq!(lists(), before + 1);
+    let read = RECORDED.with_borrow(|recorded| recorded.reads.last().cloned().unwrap());
+    rt.update(move |s, tx| {
+        let reply = br#"{"result":{"rows":[]}}"#.to_vec();
+        route::apply(s, Arrival::Read(read, Ok(reply)), tx);
+    });
+    wait(&mut rt, "the removed key has left the list", |rt| {
+        rect_of(rt, &disclose(&models())).is_none()
+    });
+}

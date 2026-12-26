@@ -22,7 +22,7 @@ use alfonso_core::wire::recovery::passkey as passkey_wire;
 use alfonso_core::wire::recovery::{self as wire, Failure, Status, VAULT};
 use alfonso_core::wire::{self as core_wire, Request};
 use rune::Tx;
-use subc_client_rs::CallError;
+use subc_client_rs::{CallError, CallOptions};
 use tokio::sync::mpsc;
 
 use crate::dialog::{Dialog, passkey_file, recovery_choice, recovery_import, recovery_key};
@@ -245,6 +245,7 @@ fn link_lost(s: &mut App, linked: bool, refresh_page: &mut bool, tx: &mut Tx) ->
     let now = now(s);
     let mut changed = false;
     for window in s.windows.ids() {
+        changed |= recovery_key::link_lost(s, window);
         if let Some(opened) = passkey_file::opened_mut(s, window) {
             changed |= opened.step.busy();
             opened.step.link_lost(now);
@@ -707,37 +708,22 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
             tokio::time::sleep(pause).await;
         }
         let answer = match call {
-            Call::Vault(request) => {
-                // The vault waits while this computer checks it's you.
-                let options = match purpose {
-                    Purpose::Prepare(_)
-                    | Purpose::Confirm { .. }
-                    | Purpose::Discard(_)
-                    | Purpose::PasskeySeal(..)
-                    | Purpose::Choice(
-                        _,
-                        _,
-                        recovery_choice::Reply::Prepare | recovery_choice::Reply::Confirm,
-                    ) => core_wire::full_read_options(),
-                    _ => core_wire::call_options(),
-                };
-                Answer::Vault(
-                    super::super::route::request_with_reply_options(
-                        &consumer,
-                        epoch,
-                        WriteBody::Plain(request),
-                        options,
-                    )
-                    .await,
+            Call::Vault(request) => Answer::Vault(
+                super::super::route::request_with_reply_options(
+                    &consumer,
+                    epoch,
+                    WriteBody::Plain(request),
+                    plain_options(purpose),
                 )
-            }
+                .await,
+            ),
             // A seal waits while this computer checks it's you.
             Call::Secret(request) => Answer::Vault(
                 super::super::route::request_with_reply_options(
                     &consumer,
                     epoch,
                     WriteBody::Key(request),
-                    core_wire::full_read_options(),
+                    core_wire::confirmation_options(),
                 )
                 .await,
             ),
@@ -752,6 +738,23 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
             wake();
         }
     });
+}
+
+/// How long a request without a secret waits: the vault asks the person at
+/// this computer before it makes, keeps or throws away a recovery key.
+pub(super) fn plain_options(purpose: Purpose) -> CallOptions {
+    match purpose {
+        Purpose::Prepare(_)
+        | Purpose::Confirm { .. }
+        | Purpose::Discard(_)
+        | Purpose::PasskeySeal(..)
+        | Purpose::Choice(
+            _,
+            _,
+            recovery_choice::Reply::Prepare | recovery_choice::Reply::Confirm,
+        ) => core_wire::confirmation_options(),
+        _ => core_wire::call_options(),
+    }
 }
 
 fn clear_reading(s: &mut App, purpose: Purpose) {

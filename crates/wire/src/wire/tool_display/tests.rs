@@ -15,22 +15,24 @@ fn key() -> Key {
     ("opencode2".into(), "ses_head".into())
 }
 fn calls() -> Vec<Call> {
-    super::super::transcript::page(&sample("01-page-with-call-keys"))
-        .unwrap()
-        .messages
+    super::super::transcript::page_messages(&sample("01-page-with-call-keys"))
         .iter()
         .flat_map(|m| m.parts.iter().filter_map(Call::of))
         .collect()
 }
+fn views_read() -> Read {
+    let mut pins: Vec<String> = calls().into_iter().map(|call| call.pin).collect();
+    pins.sort();
+    pins.dedup();
+    Read::Views(pins, BTreeMap::new())
+}
 fn state() -> ToolDisplay {
     let mut state = ToolDisplay::default();
-    state.shown(&key(), calls());
-    let request = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Views(..)))
-        .unwrap();
-    assert!(state.landed(&request, Ok(sample("02-views"))).is_empty());
+    assert!(
+        state
+            .landed(&views_read(), Ok(sample("02-views")))
+            .is_empty()
+    );
     state
 }
 fn digest() -> String {
@@ -42,32 +44,13 @@ fn digest() -> String {
 fn call() -> Call {
     calls().into_iter().find(|c| c.key == "ck_ls").unwrap()
 }
-fn finish(state: &mut ToolDisplay, reads: Vec<Read>) {
-    for read in reads {
-        state.landed(&read, Err("offline".into()));
-    }
-}
-fn record_keys(reads: &[Read]) -> Vec<String> {
-    reads
-        .iter()
-        .flat_map(|r| match r {
-            Read::Records(_, calls) => calls.clone(),
-            _ => Vec::new(),
-        })
-        .collect()
-}
-
 #[test]
 fn tool_display_pinned_requests_and_replies() {
     for name in [
         "02-views",
         "03-views-held",
         "04-template",
-        "05-records",
         "06-detail",
-        "07-records-watch-open",
-        "08-records-watch-hint",
-        "09-records-watch-pins",
         "11-template-not-found",
     ] {
         let expected = value(&format!("{name}.request"));
@@ -81,17 +64,12 @@ fn tool_display_pinned_requests_and_replies() {
             )
             .request(),
             "display.template" => Read::Template(p["digest"].as_str().unwrap().into()).request(),
-            "session.tool_records" => Read::Records(
-                key(),
-                serde_json::from_value(p["callKeys"].clone()).unwrap(),
-            )
-            .request(),
             "session.tool_detail" => {
                 Read::Detail(key(), p["callKey"].as_str().unwrap().into()).request()
             }
-            "session.tool_records_watch" => (Op::OccipitalToolRecordsWatch, watch_params(&key())),
             other => panic!("unexpected {other}"),
-        };
+        }
+        .expect("it is asked for");
         let (target, _, body) = super::super::request(op, &params);
         assert_eq!(
             target,
@@ -164,46 +142,9 @@ fn tool_display_held_unknown_unavailable_and_last_good() {
         .pin;
     assert!(matches!(state.pin(&unknown), Some(PinView::Unknown)));
     assert!(state.pin(&new).is_none());
-    let first = state.due(0);
-    assert!(
-        !first
-            .iter()
-            .any(|r| matches!(r, Read::Views(p, _) if p.contains(&new)))
-    );
-    finish(&mut state, first);
-    let mut visible = calls();
-    let mut new_call = call.clone();
-    new_call.pin = new.clone();
-    new_call.key = "new".into();
-    visible.push(new_call);
-    state.shown(&key(), visible);
-    let due = state.due(0);
-    assert!(
-        due.iter()
-            .any(|r| matches!(r, Read::Views(p, _) if p.contains(&new)))
-    );
-    assert!(
-        !due.iter()
-            .any(|r| matches!(r, Read::Views(p, _) if p.contains(&unknown)))
-    );
-    let unavailable = due
-        .iter()
-        .find(|r| matches!(r, Read::Views(p, _) if p.contains(&new)))
-        .unwrap();
-    state.landed(unavailable, Ok(sample("02-views")));
-    assert!(
-        state.pin(&new).is_none(),
-        "an unavailable answer must not be kept as unknown"
-    );
-    finish(&mut state, due);
-    state.watch_notice(&key(), notice(&sample("09-records-watch-pins")).unwrap());
-    let held = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Views(..)))
-        .unwrap();
-    assert!(
-        matches!(&held, Read::Views(pins, revisions) if pins == std::slice::from_ref(&call.pin) && revisions[&call.pin] == 1)
+    let held = Read::Views(
+        vec![call.pin.clone()],
+        BTreeMap::from([(call.pin.clone(), 1)]),
     );
     state.landed(&held, Ok(sample("03-views-held")));
     assert!(matches!(state.pin(&call.pin), Some(PinView::View(v)) if v.template_revision == 1));
@@ -212,36 +153,7 @@ fn tool_display_held_unknown_unavailable_and_last_good() {
 }
 
 #[test]
-fn tool_display_records_are_immutable_absence_retries_and_loading_expires() {
-    let mut state = state();
-    let reads = state.due(0);
-    let read = reads
-        .iter()
-        .find(|r| matches!(r, Read::Records(..)))
-        .unwrap()
-        .clone();
-    state.landed(&read, Ok(sample("13-records-after-completion")));
-    let original = state.record(&key(), "ck_ls").unwrap().clone();
-    assert!(original.completion.is_some());
-    state.landed(&read, Ok(br#"{"result":{"calls":{"ck_ls":{"record":{"wrong":true},"detail":true}},"loadingWindowMs":5000}}"#.to_vec()));
-    assert_eq!(state.record(&key(), "ck_ls"), Some(&original));
-    let mut missing = call();
-    missing.key = "missing".into();
-    missing.finished_at_ms = Some(100);
-    state.shown(&key(), vec![call(), missing.clone()]);
-    let reads = state.due(101);
-    assert_eq!(record_keys(&reads), ["missing"]);
-    finish(&mut state, reads);
-    state.shown(&key(), vec![missing.clone()]);
-    let retry = state.due(5099);
-    assert_eq!(record_keys(&retry), ["missing"]);
-    finish(&mut state, retry);
-    state.shown(&key(), vec![missing]);
-    assert!(record_keys(&state.due(5100)).is_empty());
-}
-
-#[test]
-fn the_held_call_gains_its_completion_and_then_its_detail_on_the_same_watch() {
+fn the_held_call_gains_its_completion_and_then_its_detail() {
     let assert_row_badge = |display: &ToolDisplay, expected: &str| {
         let Display::Rich { tree, .. } = display.row(&key(), &call(), 0, "UTC") else {
             panic!("expected a rich row with a {expected} badge");
@@ -252,184 +164,32 @@ fn the_held_call_gains_its_completion_and_then_its_detail_on_the_same_watch() {
         assert_eq!(badge["p"]["text"], expected);
     };
     let mut display = state();
-    display.open(&key(), "ck_ls");
-    let detail = Read::Detail(key(), "ck_ls".into());
-    for request in display.due(0) {
-        let reply = match &request {
-            Read::Records(..) => sample("05-records"),
-            Read::Template(d) if *d == digest() => sample("04-template"),
-            _ => {
-                display.landed(&request, Err("not available yet".into()));
-                continue;
-            }
-        };
-        assert!(display.landed(&request, Ok(reply)).is_empty());
-    }
+    let template = Read::Template(digest());
+    assert!(
+        display
+            .landed(&template, Ok(sample("04-template")))
+            .is_empty()
+    );
+    display.land_records(&key(), &sample("05-records"));
     let first = display.record(&key(), "ck_ls").unwrap().clone();
     assert!(!first.detail && first.completion.is_none());
     assert_eq!(first.record.as_ref().unwrap()["outcome"], "held");
     assert_row_badge(&display, "Running");
-    for (hint, reply, with_detail) in [
-        (
-            "12-records-watch-completion",
-            "13-records-after-completion",
-            false,
-        ),
-        ("14-records-watch-detail", "15-records-after-detail", true),
+    for (reply, with_detail) in [
+        ("13-records-after-completion", false),
+        ("15-records-after-detail", true),
     ] {
-        display.watch_notice(&key(), notice(&sample(hint)).unwrap());
-        let reads = display.due(u64::MAX);
-        assert_eq!(record_keys(&reads), ["ck_ls"]);
-        let request = reads
-            .iter()
-            .find(|r| matches!(r, Read::Records(..)))
-            .unwrap();
-        display.landed(request, Ok(sample(reply)));
+        display.land_records(&key(), &sample(reply));
         let now = display.record(&key(), "ck_ls").unwrap();
         assert_eq!(now.record, first.record);
         assert_eq!(now.completion.as_ref().unwrap()["outcome"], "success");
         assert_eq!(now.detail, with_detail);
         assert_row_badge(&display, "Done");
-        let due = display.due(u64::MAX);
-        assert_eq!(due.contains(&detail), with_detail);
-        assert!(record_keys(&due).is_empty());
     }
 }
 
 #[test]
-fn a_call_can_gain_a_completion_after_its_held_record_was_read() {
-    let mut state = state();
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Records(..)))
-        .unwrap();
-    let completion =
-        value("13-records-after-completion")["result"]["calls"]["ck_ls"]["completion"].clone();
-    assert!(completion.is_object());
-    state.landed(&read, Ok(sample("05-records")));
-    let first = state.record(&key(), "ck_ls").unwrap().clone();
-    assert!(first.completion.is_none());
-    assert_eq!(first.record.as_ref().unwrap()["outcome"], "held");
-    let notice = Notice::Calls(vec!["ck_ls".into()]);
-    state.watch_notice(&key(), notice.clone());
-    state.watch_notice(&key(), notice);
-    let due = state.due(u64::MAX);
-    assert_eq!(record_keys(&due), ["ck_ls"]);
-    assert!(record_keys(&state.due(u64::MAX)).is_empty());
-    state.landed(&due[0], Ok(sample("13-records-after-completion")));
-    let after = state.record(&key(), "ck_ls").unwrap();
-    assert_eq!(after.completion.as_ref(), Some(&completion));
-    assert_eq!(after.record, first.record);
-    assert!(record_keys(&state.due(u64::MAX)).is_empty());
-}
-
-#[test]
-fn a_completion_notice_while_reading_survives_the_earlier_snapshot() {
-    let mut state = state();
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Records(..)))
-        .unwrap();
-    state.watch_notice(&key(), Notice::Calls(vec!["ck_ls".into()]));
-    assert!(record_keys(&state.due(u64::MAX)).is_empty());
-    state.landed(&read, Ok(sample("05-records")));
-    assert!(state.record(&key(), "ck_ls").unwrap().completion.is_none());
-    let due = state.due(u64::MAX);
-    assert_eq!(record_keys(&due), ["ck_ls"]);
-    state.landed(&due[0], Ok(sample("13-records-after-completion")));
-    assert!(state.record(&key(), "ck_ls").unwrap().completion.is_some());
-}
-
-#[test]
-fn a_detail_that_arrives_after_opening_gets_one_new_read() {
-    let mut state = state();
-    state.open(&key(), "ck_edit");
-    let mut before = value("05-records");
-    before["result"]["calls"]["ck_edit"]["detail"] = json!(false);
-    for read in state.due(0) {
-        if matches!(read, Read::Records(..)) {
-            state.landed(&read, Ok(serde_json::to_vec(&before).unwrap()));
-        } else {
-            state.landed(&read, Err("not available yet".into()));
-        }
-    }
-    assert!(!state.record(&key(), "ck_edit").unwrap().detail);
-    state.watch_ended(&key());
-    let again = state.due(u64::MAX);
-    let record = again
-        .iter()
-        .find(|r| matches!(r, Read::Records(..)))
-        .unwrap();
-    assert!(record_keys(&again).contains(&"ck_edit".into()));
-    state.landed(record, Ok(sample("05-records")));
-    assert!(state.record(&key(), "ck_edit").unwrap().detail);
-    let detail = Read::Detail(key(), "ck_edit".into());
-    assert!(state.due(u64::MAX).contains(&detail));
-    state.landed(&detail, Ok(sample("06-detail")));
-    assert!(state.kept_detail(&key(), "ck_edit").is_some());
-    assert!(!state.due(u64::MAX).contains(&detail));
-}
-
-#[test]
-fn tool_display_watch_open_hints_pins_and_end() {
-    let mut state = state();
-    let reads = state.due(u64::MAX);
-    finish(&mut state, reads);
-    state.watch_notice(&key(), notice(&sample("07-records-watch-open")).unwrap());
-    let reads = state.due(u64::MAX);
-    assert!(record_keys(&reads).contains(&"ck_ls".into()));
-    finish(&mut state, reads);
-    // A hint for a call with no view still cannot cause a records read.
-    state.watch_notice(&key(), notice(&sample("08-records-watch-hint")).unwrap());
-    assert!(record_keys(&state.due(u64::MAX)).is_empty());
-    state.watch_ended(&key());
-    assert!(record_keys(&state.due(u64::MAX)).contains(&"ck_ls".into()));
-    state.watch_notice(&key(), notice(&sample("09-records-watch-pins")).unwrap());
-    assert!(state.due(0).iter().any(|r| matches!(r, Read::Views(..))));
-}
-
-#[test]
-fn tool_display_read_limits_and_bad_rows_are_independent() {
-    assert!(records_params(&key(), &vec!["call".into(); 101]).is_err());
-    let mut state = ToolDisplay::default();
-    let mut many = Vec::new();
-    for i in 0..201 {
-        let mut call = call();
-        call.key = format!("c{i:03}");
-        call.pin = format!("p{i:03}");
-        many.push(call);
-    }
-    state.shown(&key(), many.clone());
-    let reads = state.due(0);
-    assert_eq!(reads.len(), 4);
-    for read in reads {
-        let Read::Views(pins, _) = &read else {
-            panic!()
-        };
-        assert!(pins.len() <= 64);
-        let view = value("02-views")["result"]["views"][&call().pin].clone();
-        let values: serde_json::Map<_, _> =
-            pins.iter().map(|p| (p.clone(), view.clone())).collect();
-        state.landed(
-            &read,
-            Ok(serde_json::to_vec(&json!({"result":{"views":values}})).unwrap()),
-        );
-    }
-    let reads = state.due(0);
-    assert_eq!(
-        reads
-            .iter()
-            .filter(|r| matches!(r, Read::Records(..)))
-            .count(),
-        3
-    );
-    assert!(
-        reads
-            .iter()
-            .all(|r| !matches!(r, Read::Records(_, calls) if calls.len()>100))
-    );
+fn a_bad_row_costs_no_other() {
     let mut v = value("02-views");
     v["result"]["views"]["bad"] = json!({"provider":7});
     let decoded = views(&serde_json::to_vec(&v).unwrap()).unwrap();
@@ -440,42 +200,6 @@ fn tool_display_read_limits_and_bad_rows_are_independent() {
             .unwrap();
     assert_eq!(decoded.calls.skipped.len(), 1);
     assert_eq!(decoded.calls.values.len(), 1);
-}
-
-#[test]
-fn tool_display_watch_budget_newest_first_and_fallback() {
-    let mut state = state();
-    for i in 0..8 {
-        state.shown(&("opencode2".into(), format!("s{i}")), vec![call()]);
-    }
-    let chosen = state.watch_sessions(6 * 3 + 4);
-    assert_eq!(
-        chosen,
-        vec![
-            ("opencode2".into(), "s7".into()),
-            ("opencode2".into(), "s6".into())
-        ]
-    );
-    assert!(state.watch_sessions(24).is_empty());
-    let mut current = state.watch_sessions(18);
-    let plan = state.watch_plan(24, &current);
-    current.reverse();
-    assert_eq!(
-        plan.close, current,
-        "close oldest first before opening replacements"
-    );
-    assert!(plan.open.is_empty());
-    assert_eq!(state.watch_plan(22, &[]).open, chosen);
-    assert!(state.watch_sessions(25).is_empty());
-    state.hidden(&chosen[0]);
-    assert_eq!(state.watch_sessions(23), vec![chosen[1].clone()]);
-    let reads = state.due(0);
-    finish(&mut state, reads);
-    state.shown(&key(), vec![call()]);
-    assert!(
-        record_keys(&state.due(0)).contains(&"ck_ls".into()),
-        "no watch is needed for fresh draw fallback reads"
-    );
 }
 
 /// The tree as the FFI vectors write it: a number as its decimal text under
@@ -519,28 +243,22 @@ pub(super) fn tree_json(tree: &lang::Tree) -> Value {
 }
 
 #[test]
-fn tool_display_slots_expire_and_detail_is_on_demand() {
+fn tool_display_slots_expire_and_a_failed_read_keeps_the_detail() {
     let mut state = state();
     state.landed(&Read::Template(digest()), Ok(sample("04-template")));
     let mut call = call();
     call.finished_at_ms = Some(100);
-    state.landed(
-        &Read::Records(key(), vec![call.key.clone()]),
-        Ok(br#"{"result":{"calls":{},"loadingWindowMs":5000}}"#.to_vec()),
-    );
+    let nothing_yet = json!({"result": {
+        "calls": {call.key.as_str(): {"detail": false}}, "loadingWindowMs": 5000,
+    }});
+    state.land_records(&key(), nothing_yet.to_string().as_bytes());
     assert!(
         matches!(state.row(&key(), &call, 101, "UTC"), Display::Rich {slots, ..} if slots[0].state == SlotState::Loading)
     );
     assert!(
         matches!(state.row(&key(), &call, 5100, "UTC"), Display::Rich {slots, ..} if slots[0].state == SlotState::NotKept)
     );
-    assert!(!state.due(0).iter().any(|r| matches!(r, Read::Detail(..))));
-    state.open(&key(), "ck_edit");
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Detail(..)))
-        .unwrap();
+    let read = Read::Detail(key(), "ck_edit".into());
     state.landed(&read, Ok(sample("06-detail")));
     assert_eq!(
         state.kept_detail(&key(), "ck_edit").unwrap()["diff"],
@@ -551,86 +269,10 @@ fn tool_display_slots_expire_and_detail_is_on_demand() {
 }
 
 #[test]
-fn tool_display_part_members_and_cache_roundtrip() {
-    let page = super::super::transcript::page(&sample("01-page-with-call-keys")).unwrap();
+fn tool_display_reads_a_calls_shortened_input() {
     let call = call();
     assert_eq!(call.truncated_fields, ["/command"]);
     assert!(call.input["command"].as_str().unwrap().ends_with('…'));
-    let mut all = super::super::transcript::Transcripts::default();
-    all.apply_test(&key(), super::super::transcript::Update::Page(page));
-    let saved = super::super::transcript::cache::take_changed(&mut all);
-    assert_eq!(saved.len(), 1);
-    let value: Value = serde_json::from_slice(&saved[0].1).unwrap();
-    assert_eq!(value["format"], super::super::transcript::cache::FORMAT);
-    let mut back = super::super::transcript::Transcripts::default();
-    let tool = value["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|m| m["parts"].as_array().unwrap())
-        .find(|p| p["call_key"] == "ck_ls")
-        .unwrap();
-    assert_eq!(tool["schema_pin"], call.pin);
-    assert_eq!(tool["input"], json!(call.input));
-    assert_eq!(tool["input_truncated_fields"], json!(["/command"]));
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../target/scratch/tool-display-cache-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let cache = super::super::transcript::cache::read_saved;
-    super::super::transcript::cache::write_all(&dir, saved);
-    super::super::transcript::cache::restore(&mut back, cache(&dir));
-    let restored = back
-        .of(&key())
-        .unwrap()
-        .messages
-        .iter()
-        .flat_map(|m| &m.parts)
-        .filter_map(Call::of)
-        .find(|c| c.key == "ck_ls")
-        .unwrap();
-    assert_eq!(restored, call);
-    let mut old = value;
-    old["format"] = json!(11);
-    std::fs::write(dir.join("old.json"), serde_json::to_vec(&old).unwrap()).unwrap();
-    assert_eq!(cache(&dir).len(), 1);
-    assert!(!dir.join("old.json").exists());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn tool_display_watch_notice_during_read_is_not_lost() {
-    let mut state = state();
-    let first = state.due(0);
-    let read = first
-        .iter()
-        .find(|r| matches!(r, Read::Records(..)))
-        .unwrap()
-        .clone();
-    state.watch_notice(&key(), Notice::Calls(Vec::new()));
-    assert!(
-        record_keys(&state.due(0)).is_empty(),
-        "do not overlap reads of one call"
-    );
-    state.landed(
-        &read,
-        Ok(br#"{"result":{"calls":{},"loadingWindowMs":5000}}"#.to_vec()),
-    );
-    assert!(
-        record_keys(&state.due(0)).contains(&"ck_ls".into()),
-        "read after the listener was established"
-    );
-    state.watch_notice(&key(), Notice::Pins(vec![call().pin]));
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Views(..)))
-        .unwrap();
-    state.watch_notice(&key(), Notice::Pins(vec![call().pin]));
-    assert!(!state.due(0).iter().any(|r| matches!(r, Read::Views(..))));
-    state.landed(&read, Ok(sample("03-views-held")));
-    assert!(state.due(0).iter().any(|r| matches!(r, Read::Views(..))));
 }
 
 #[test]
@@ -675,10 +317,8 @@ fn tool_display_pages_show_detail_before_exact_and_never_row_output() {
         texts(state.page(&key(), &call, None, 0, "UTC")),
         ["short…", "no output", "kept detail"]
     );
-    let mut message = super::super::transcript::page(&sample("01-page-with-call-keys"))
-        .unwrap()
-        .messages
-        .remove(0);
+    let mut message =
+        super::super::transcript::page_messages(&sample("01-page-with-call-keys")).remove(0);
     message.parts = vec![serde_json::from_value(json!({"type":"tool","tool":"bash","callKey":"ck_ls","arguments":{"command":"whole command"},"content":"whole output","argumentsTruncated":false})).unwrap()];
     let mut exact = ExactMessage {
         message,
@@ -774,19 +414,6 @@ fn tool_display_templates_live_for_good_and_revisions_never_go_back() {
     let mut state = state();
     let digest = digest();
     state.landed(&Read::Template(digest.clone()), Ok(sample("04-template")));
-    let due = state.due(0);
-    assert!(
-        !due.iter()
-            .any(|r| matches!(r, Read::Template(d) if d == &digest))
-    );
-    finish(&mut state, due);
-    state.shown(&key(), calls());
-    assert!(
-        !state
-            .due(0)
-            .iter()
-            .any(|r| matches!(r, Read::Template(d) if d == &digest))
-    );
     state.landed(&Read::Template(digest.clone()), Err("offline".into()));
     assert!(state.kept_template(&digest).is_some());
     let mut changed = value("02-views");
@@ -800,70 +427,27 @@ fn tool_display_templates_live_for_good_and_revisions_never_go_back() {
     changed["result"]["views"][&call().pin] = json!("unavailable");
     state.landed(&read, Ok(serde_json::to_vec(&changed).unwrap()));
     assert!(state.pin(&call().pin).is_none());
-    state.shown(&key(), calls());
-    assert!(state.due(0).iter().any(|r| matches!(r, Read::Views(..))));
 }
 
 /// An older app keeps running after a module starts publishing its rows on a
-/// newer template catalog. Each such template is asked for once: its digest
-/// names exact bytes, so another read can only bring the same answer. Before
-/// this rule, every fresh draw of the chat asked for it again.
+/// newer template catalog. A digest names exact bytes, so another read of such a
+/// template can only bring the same answer, and whoever opens a call goes by this.
 #[test]
-fn a_template_for_another_catalog_is_asked_for_once() {
-    let mut state = ToolDisplay::default();
-    state.shown(&key(), calls());
-    let views_read = state
-        .due(0)
-        .into_iter()
-        .find(|r| matches!(r, Read::Views(..)))
-        .unwrap();
+fn a_template_for_another_catalog_is_known_as_one() {
+    let mut state = state();
     // The same row template, published on a catalog this build does not know.
     let mut newer = value("04-template");
     newer["result"]["template"]["catalog"]["digest"] = json!(format!("sha256:{}", "0".repeat(64)));
     let digest = template_digest(&newer["result"]["template"]);
-    let mut views = value("02-views");
-    views["result"]["views"][&call().pin]["row"] = json!(digest);
-    assert!(
-        state
-            .landed(&views_read, Ok(serde_json::to_vec(&views).unwrap()))
-            .is_empty()
-    );
-    let asked = |reads: &[Read]| {
-        reads
-            .iter()
-            .any(|r| matches!(r, Read::Template(d) if d == &digest))
-    };
-    let first = state.due(0);
-    assert!(asked(&first), "the template is asked for once");
-    let errors = state.landed(
-        &Read::Template(digest.clone()),
-        Ok(serde_json::to_vec(&newer).unwrap()),
-    );
-    assert_eq!(errors.len(), 1, "and its refusal is reported once");
+    let read = Read::Template(digest.clone());
+    let errors = state.landed(&read, Ok(serde_json::to_vec(&newer).unwrap()));
+    assert_eq!(errors.len(), 1, "its refusal is reported once");
     assert!(errors[0].contains("Unsupported"), "{errors:?}");
     assert!(state.kept_template(&digest).is_none());
-    for _ in 0..3 {
-        state.shown(&key(), calls());
-        let again = state.due(0);
-        assert!(!asked(&again), "a fresh draw must not ask for it again");
-        finish(&mut state, again);
-    }
-
-    // A read that never arrived says nothing about the template, so a fresh
-    // draw still asks again.
-    let page = match state.pin(&call().pin) {
-        Some(PinView::View(view)) => view.page.clone().unwrap(),
-        other => panic!("no view: {other:?}"),
-    };
-    state.landed(&Read::Template(page.clone()), Err("offline".into()));
-    state.shown(&key(), calls());
-    assert!(
-        state
-            .due(0)
-            .iter()
-            .any(|r| matches!(r, Read::Template(d) if d == &page)),
-        "a failed read is tried again on a fresh draw"
-    );
+    assert!(state.unsupported_template(&digest));
+    // A read that never arrived says nothing about the template.
+    state.landed(&Read::Template("other".into()), Err("offline".into()));
+    assert!(!state.unsupported_template("other"));
 }
 
 #[test]
@@ -871,28 +455,16 @@ fn tool_display_keeps_the_completion_only_tail() {
     let page = fixture_bytes!("phone-reader-tool-tail-v7/01-page.json");
     let views = fixture_bytes!("phone-reader-tool-tail-v7/02-views.json");
     let records = fixture_bytes!("phone-reader-tool-tail-v7/03-records.json");
-    let calls: Vec<_> = super::super::transcript::page(page)
-        .unwrap()
-        .messages
+    let calls: Vec<_> = super::super::transcript::page_messages(page)
         .iter()
         .flat_map(|message| message.parts.iter().filter_map(Call::of))
         .collect();
     assert_eq!(calls.len(), 1);
     let call_key = calls[0].key.clone();
     let mut state = ToolDisplay::default();
-    state.shown(&key(), calls);
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|read| matches!(read, Read::Views(..)))
-        .unwrap();
+    let read = Read::Views(vec![calls[0].pin.clone()], BTreeMap::new());
     assert!(state.landed(&read, Ok(views.to_vec())).is_empty());
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|read| matches!(read, Read::Records(..)))
-        .unwrap();
-    assert!(state.landed(&read, Ok(records.to_vec())).is_empty());
+    assert!(state.land_records(&key(), records).is_empty());
     assert_eq!(
         state
             .record(&key(), &call_key)
@@ -911,9 +483,8 @@ fn tool_display_keeps_the_completion_only_tail() {
 /// A call whose tool carries a version, from Occipital's
 /// `phone-reader-tool-versions-v6`. Its `tp2` pin identifies the tool version
 /// and is sent back unchanged. The view held for it grows under that pin when
-/// Occipital serves a higher revision; and the growth makes the app read the
-/// call's held completion once more, so it gains the field the grown view
-/// declares, which Occipital left out before.
+/// Occipital serves a higher revision, and the call's record then gains the field
+/// the grown view declares, which was left out before.
 #[test]
 fn tool_display_tp2_pin_round_trips_and_its_view_grows() {
     let set = |name: &str| {
@@ -926,42 +497,25 @@ fn tool_display_tp2_pin_round_trips_and_its_view_grows() {
     };
     let json = |name: &str| serde_json::from_slice::<Value>(&set(name)).unwrap();
     let body = |read: &Read| {
-        let (op, params) = read.request();
+        let (op, params) = read.request().unwrap();
         let (_, _, body) = super::super::request(op, &params);
         serde_json::from_slice::<Value>(&body).unwrap()
     };
-    let calls: Vec<Call> = super::super::transcript::page(&set("01-page"))
-        .unwrap()
-        .messages
-        .iter()
-        .flat_map(|m| m.parts.iter().filter_map(Call::of))
-        .collect();
-    let pin = calls
-        .iter()
-        .find(|call| call.key == "ck_test")
-        .expect("the sample call")
-        .pin
-        .clone();
+    let messages = super::super::transcript::page_messages(&set("01-page"));
+    let mut calls = messages.iter().flat_map(|m| m.parts.iter());
+    let call = calls.find_map(|part| Call::of(part).filter(|call| call.key == "ck_test"));
+    let pin = call.expect("the sample call").pin;
     assert!(pin.starts_with("tp2:bash:"), "{pin}");
 
     let mut state = ToolDisplay::default();
-    state.shown(&key(), calls);
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|read| matches!(read, Read::Views(..)))
-        .expect("the view is read");
+    let read = Read::Views(vec![pin.clone()], BTreeMap::new());
     assert_eq!(
         body(&read),
         json("02-views.request"),
         "the pin goes back as served"
     );
     assert!(state.landed(&read, Ok(set("02-views"))).is_empty());
-    let revision = |state: &ToolDisplay| match state.views.get(&pin) {
-        Some(PinView::View(view)) => Some(view.template_revision),
-        _ => None,
-    };
-    assert_eq!(revision(&state), Some(1));
+    assert_eq!(state.view_revision(&pin), Some(1));
 
     // The completion as Occipital first serves it, without the field its
     // view doesn't declare yet.
@@ -971,13 +525,7 @@ fn tool_display_tp2_pin_round_trips_and_its_view_grows() {
             .and_then(|record| record.completion.as_ref())
             .map(|completion| completion.get("tail").is_some())
     };
-    let read = state
-        .due(0)
-        .into_iter()
-        .find(|read| matches!(read, Read::Records(..)))
-        .expect("the record is read");
-    assert_eq!(body(&read), json("03-records.request"));
-    assert!(state.landed(&read, Ok(set("03-records"))).is_empty());
+    assert!(state.land_records(&key(), &set("03-records")).is_empty());
     assert_eq!(
         tail(&state),
         Some(false),
@@ -988,23 +536,30 @@ fn tool_display_tp2_pin_round_trips_and_its_view_grows() {
     let read = Read::Views(vec![pin.clone()], held);
     assert_eq!(body(&read), json("04-views-grown.request"));
     assert!(state.landed(&read, Ok(set("04-views-grown"))).is_empty());
-    assert_eq!(revision(&state), Some(2), "the view grew under its pin");
-
-    // The grown view makes the held completion be read once more, long after
-    // the call's loading window, and the old one draws until it lands.
-    let read = state
-        .due(u64::MAX / 2)
-        .into_iter()
-        .find(|read| matches!(read, Read::Records(..)))
-        .expect("the grown view's calls are read again");
-    assert_eq!(tail(&state), Some(false), "the held record still draws");
-    assert!(state.landed(&read, Ok(set("05-records-grown"))).is_empty());
-    assert_eq!(tail(&state), Some(true), "the grown view's field arrives");
-    assert!(
-        !state
-            .due(u64::MAX / 2)
-            .iter()
-            .any(|read| matches!(read, Read::Records(..))),
-        "it is read once, not again"
+    assert_eq!(
+        state.view_revision(&pin),
+        Some(2),
+        "the view grew under its pin"
     );
+    assert_eq!(tail(&state), Some(false), "the held record still draws");
+    assert!(
+        state
+            .land_records(&key(), &set("05-records-grown"))
+            .is_empty()
+    );
+    assert_eq!(tail(&state), Some(true), "the grown view's field arrives");
+}
+
+/// A template of this profile, named by its digest, and the reply that serves it.
+pub(super) fn template_document(profile: &str, source: &str) -> (String, Vec<u8>) {
+    let catalog = lang::CatalogDescriptor::tool_templates();
+    let document = json!({
+        "schema": "occipital.template/1", "profile":profile, "executionDialect":"1.0",
+        "catalog":{"version":catalog.version,"digest":format!("sha256:{}", catalog.digest)},
+        "reads":[], "source":source,
+    });
+    (
+        template_digest(&document),
+        serde_json::to_vec(&json!({"result":{"template":document}})).unwrap(),
+    )
 }

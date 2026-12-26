@@ -83,6 +83,8 @@ pub struct Opened {
     /// Where the run's first message stands in the chat, as the window's
     /// poll last found it. Once its row is found the search ends.
     found: Found,
+    /// What that search has asked for so far.
+    search: crate::chat::going::listed::Search,
     /// Whether what the window holds still names the target's message.
     /// While nothing does, the reader says the message isn't available and
     /// looks for no row.
@@ -177,8 +179,9 @@ pub(crate) fn shown_chat(s: &App, which: impl Which) -> Option<(Subject, Key)> {
 }
 
 /// The chat whose steps the side beside the reader on top of window
-/// `which` lists, once the reader has found its run.
-pub(crate) fn steps_in_sight(s: &App, which: impl Which) -> Option<Key> {
+/// `which` lists, once the reader has found its run, and the message whose
+/// step the list opens at.
+pub(crate) fn steps_in_sight(s: &App, which: impl Which) -> Option<(Key, &str)> {
     let window = s.windows.id_of(which);
     let opened = opened(s, window)?;
     if Visit::current(s, window) != Some(opened.visit) {
@@ -186,7 +189,7 @@ pub(crate) fn steps_in_sight(s: &App, which: impl Which) -> Option<Key> {
     }
     let chat = &opened.target.chat;
     let steps = opened.side.wanted_chat(&s.work_side, chat) == Some(hints::SideTab::Steps);
-    (steps && matches!(opened.found, Found::At(_))).then(|| chat.clone())
+    (steps && matches!(opened.found, Found::At(_))).then(|| (chat.clone(), opened.start()))
 }
 
 /// What window `window` holds that says where `execution`'s runs are read
@@ -422,6 +425,7 @@ fn cover(
             target,
             subject,
             found: Found::Finding,
+            search: Default::default(),
             named: true,
             visit,
             seen,
@@ -546,5 +550,5 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || chat::read_key(s, PANE, &subject, ev, tx)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;

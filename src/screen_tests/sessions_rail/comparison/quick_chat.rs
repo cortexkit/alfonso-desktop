@@ -62,7 +62,7 @@ fn message(id: &str, ordinal: u64, role: &str, at: i64, text: &str, tools: &[Val
 /// A call to read `file`, as the sample chat has one.
 fn read_call(file: &str, status: &str) -> Value {
     json!({"arguments": json!({"filePath": file}).to_string(), "argumentsTruncated": false,
-        "callId": format!("call-{file}"), "outputBytes": 100, "partIndex": 0,
+        "callId": format!("call-{file}"), "outputBytes": 100, "order": 0, "partIndex": 0,
         "partKey": "tool-0", "status": status, "tool": "read", "type": "tool"})
 }
 
@@ -85,7 +85,7 @@ fn checking_call(at: i64) -> Value {
 /// The sample chat as a chat read gives it, built on the shape of the recorded
 /// page: settled, or with the reply to the person's second message under way, its
 /// call running.
-pub(super) fn sample_page(now: i64, busy: bool) -> (Value, Vec<String>) {
+pub(super) fn sample_page(now: i64, busy: bool) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
     let mut page: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -127,7 +127,9 @@ pub(super) fn sample_page(now: i64, busy: bool) -> (Value, Vec<String>) {
         result["activity"] = json!("busy");
         result["lastRun"] = json!({"runId": "run-quick", "state": "active"});
         result["running"] = json!({"callKey": RUNNING_CALL, "startedAtMs": started,
-            "tool": "bash"});
+            "tool": "bash",
+            "input": {"command": "cargo test path_components",
+                "description": "Checking the test"}});
         // The first turn ended with its answer; the one running now hasn't.
         result["turnEnds"] = json!(["design.2"]);
     } else {
@@ -149,48 +151,15 @@ pub(super) fn sample_page(now: i64, busy: bool) -> (Value, Vec<String>) {
         ));
         page["result"]["turnEnds"] = json!(["design.2", "design.4"]);
     }
-    let ids = messages
-        .iter()
-        .map(|message| message["messageId"].as_str().unwrap().to_owned())
-        .collect();
     page["result"]["messages"] = Value::Array(messages);
-    (page, ids)
-}
-
-/// The opening frame of the sample chat's transcript watch, on the shape of the
-/// recorded one: it holds what `page` gave, from its first message to its last, and
-/// says what the page says of the session's turn.
-fn sample_watch(page: &Value, ids: &[String]) -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/phone-reader-quick-session-v2/model-runner-03-watch-transcript-00.json");
-    let mut frame: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    frame["answers"]["heldFloorMessageId"] = json!(ids[0]);
-    frame["answers"]["sinceMessageId"] = json!(ids[ids.len() - 1]);
-    let facts = &page["result"];
-    // The watch vouches for the same turn ends, from the first message it
-    // holds.
-    frame["turnEnds"] = facts["turnEnds"].clone();
-    frame["vouchedFromMessageId"] = json!(ids[0]);
-    frame["activity"] = facts["activity"].clone();
-    frame["lastRun"] = facts["lastRun"].clone();
-    match facts.get("running") {
-        Some(running) => frame["running"] = running.clone(),
-        None => {
-            frame.as_object_mut().unwrap().remove("running");
-        }
-    }
-    frame
+    page
 }
 
 /// Queues the replies the sample chat is read with. Gives the time it was made at.
 fn queue_design(rig: &Rig, recorder: &Recorder, busy: bool) -> i64 {
     let made_at = rig.rt.state.model.now;
-    let (page, ids) = sample_page(made_at, busy);
-    let watch = sample_watch(&page, &ids);
     let script = &recorder.script;
-    script.queue_made("session.transcript_page", page);
-    script.queue_made_watch("session.transcript_watch", vec![watch]);
-    script.queue_watch(Archive::ChatV2, &["model-runner-05-watch-display-00"]);
+    script.queue_list(&sample_page(made_at, busy));
     script.queue_reply(Archive::ChatV1, "model-runner-02-details");
     made_at
 }
@@ -311,7 +280,7 @@ pub(super) fn chat_page(
         // the machine's speed: the clock it goes by is set there.
         rig.rt.update(move |s, _| {
             *s.arrival_clock = made_at;
-            crate::source::quick_sessions::chats::fill::fill(s);
+            s.sync_chat_panes(crate::state::FIRST);
         });
     } else {
         until_drawn(&mut rig, LAST_REPLY);
@@ -515,29 +484,12 @@ fn texts(rt: &Runtime<App>) -> Vec<(String, ElementInfo)> {
         .collect()
 }
 
-/// At 980 points the sample's answers show whole: the page request this app sends
-/// asks for turn ends and `turnSaid`, each answer marked as text is the reply to
-/// the person, its last phrase wraps inside it, and the next reply stands apart
-/// under it.
+/// At 980 points the sample's answers show whole: each answer marked as text is the
+/// reply to the person, its last phrase wraps inside it, and the next reply stands
+/// apart under it.
 #[test]
 fn the_sample_chats_answers_show_whole_at_980() {
-    chat_page((980, 640), false, false, |rig, chat, recorder| {
-        let asked: Vec<Value> = recorder
-            .take_captured()
-            .into_iter()
-            .map(|got| serde_json::from_slice::<Value>(&got.body).unwrap())
-            .filter(|body| body["method"] == "session.transcript_page")
-            .map(|body| body["params"].clone())
-            .collect();
-        println!(
-            "the quick chat's page request: {}",
-            Value::Array(asked.clone())
-        );
-        assert!(!asked.is_empty(), "no page read");
-        for params in &asked {
-            assert_eq!(params["acceptTurnSaid"], json!(true), "{params}");
-            assert_eq!(params["acceptTurnEnds"], json!(true), "{params}");
-        }
+    chat_page((980, 640), false, false, |rig, chat, _| {
         let last_phrase = "Both paths point to the same file.";
         assert_eq!(
             crate::screen_tests::sessions_rail::chat::shown_as(rig, chat, last_phrase),
@@ -576,12 +528,10 @@ fn the_sample_chat_says_it_works_once_while_its_call_runs() {
             .count();
         assert_eq!(working, 1, "Working lines drawn");
         let subject = crate::chat::subject::Subject::quick(chat);
-        let held = rig
-            .rt
-            .state
-            .held_chat(subject.key())
-            .expect("the chat held");
-        assert!(held.row_for("design.4").is_some(), "the running call's row");
+        let pane = super::super::chat::pane(&rig.rt);
+        let state = &rig.rt.state;
+        let row = state.row_for(crate::state::FIRST, pane, &subject, "design.4");
+        assert!(row.is_some(), "the running call's row");
         assert!(element(&rig.rt, STOP).is_some());
     });
 }
@@ -594,31 +544,20 @@ fn the_sample_chat_says_it_works_once_while_its_call_runs() {
 #[test]
 fn the_busy_line_counts_from_the_follow_up_by_the_arrival_clock() {
     chat_page((1280, 800), false, true, |rig, chat, _| {
-        let follow_up = rig
-            .host()
-            .chats
-            .transcripts
-            .of(chat)
-            .and_then(|transcript| {
-                transcript
-                    .messages
-                    .iter()
-                    .find(|message| message.message_id == "design.3")
-            })
-            .and_then(|message| message.created_at_ms)
+        let listed = chat.listed();
+        let held = rig.rt.state.data.held_chat_list(&listed);
+        let entry = held.and_then(|follow| follow.held().entry("design.3"));
+        let follow_up = entry
+            .and_then(|entry| entry.at_ms)
             .expect("the follow-up held");
-        let subject = crate::chat::subject::Subject::quick(chat);
-        let key = subject.key().to_owned();
+        let of = alfonso_chat::list::screens::Reading::own(&listed);
+        let elapsed = |s: &App| s.chats_beside.of(&of).unwrap().elapsed.to_string();
         let mut counted = String::new();
         rig.rt.update(|s, _| {
             *s.arrival_clock = follow_up + 20_000;
             s.model.now = follow_up + 600_000;
-            crate::source::quick_sessions::chats::fill::fill(s);
-            counted = s
-                .held_chat(&key)
-                .expect("the chat held")
-                .elapsed()
-                .to_owned();
+            s.sync_chat_panes(crate::state::FIRST);
+            counted = elapsed(s);
         });
         // From the follow-up: not from its call, a second later, nor from
         // the chat's first message, nor by the model's clock.
@@ -626,13 +565,13 @@ fn the_busy_line_counts_from_the_follow_up_by_the_arrival_clock() {
         assert_ne!(counted, crate::chat::fold::lasted(19_000));
         // The chat's Working line draws the words it holds.
         rig.rt.frame(1. / 60.);
-        let held = rig.rt.state.held_chat(&key).expect("the chat held");
+        let held = elapsed(&rig.rt.state);
         let drawn: Vec<String> = texts(&rig.rt)
             .into_iter()
             .map(|(text, _)| text)
-            .filter(|text| text.starts_with("Working") || text == held.elapsed())
+            .filter(|text| text.starts_with("Working") || *text == held)
             .collect();
-        assert_eq!(drawn, ["Working", held.elapsed()]);
+        assert_eq!(drawn, ["Working", held.as_str()]);
     });
 }
 
@@ -651,9 +590,9 @@ const COMMAND_VIEW: &str =
 fn at_conversation_the_line_names_the_sessions_own_running_call() {
     use crate::source::call_dialog::running::words;
     use alfonso_core::wire::tool_display::Read;
-    use alfonso_core::wire::transcript::{Running, Update, page};
+    use alfonso_core::wire::transcript::Running;
 
-    chat_page((1280, 800), false, true, |rig, chat, _| {
+    chat_page((1280, 800), false, true, |rig, chat, recorder| {
         let last_line = |rig: &Rig| -> Vec<String> {
             let texts = texts(&rig.rt).into_iter();
             texts
@@ -680,27 +619,21 @@ fn at_conversation_the_line_names_the_sessions_own_running_call() {
             started_at_ms: None,
         };
         let cache = &rig.rt.state.data.call_cache;
-        let ordinary = words(&pair, Some(&running), cache, std::iter::empty());
+        let ordinary = words(
+            &pair,
+            &Default::default(),
+            Some(&running),
+            cache,
+            std::iter::empty(),
+        );
         assert_eq!(ordinary, "Running");
-        let mut says = |running: Option<Value>| {
-            let (mut sample, _) = sample_page(rig.rt.state.model.now, true);
-            let facts = sample["result"].as_object_mut().unwrap();
-            facts.remove("running");
-            facts.extend(running.map(|running| ("running".to_owned(), running)));
-            let bytes = serde_json::to_vec(&sample).unwrap();
-            let chats = &mut rig.rt;
-            chats.update(|s, _| {
-                let transcripts = &mut s.data.quick_sessions.chats.transcripts;
-                transcripts.update(chat, |store, pair| {
-                    store.apply_test(pair, Update::Page(page(&bytes).unwrap()));
-                });
-            });
-            rig.frames(3);
-            last_line(rig)
+        let mut says = |running: Value, words: &str| {
+            recorder.tells(|list| list.stands(json!({"running": running})));
+            rig.until(words, |rig| last_line(rig) == [words]);
         };
-        let command = json!({"callKey": OTHER_CALL, "tool": "command", "pin": COMMAND_VIEW});
-        assert_eq!(says(Some(command)), ["Using command\u{2026}"]);
-        assert_eq!(says(None), ["Thinking\u{2026}"]);
+        let command = json!({"callKey": OTHER_CALL, "tool": "command", "schemaPin": COMMAND_VIEW});
+        says(command, "Using command\u{2026}");
+        says(Value::Null, "Thinking\u{2026}");
     });
 }
 

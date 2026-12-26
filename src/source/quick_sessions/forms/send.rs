@@ -21,6 +21,7 @@ use alfonso_core::panes::quick_sessions::{
 };
 use alfonso_core::wire::call_options;
 use alfonso_core::wire::conn::{CancelWrite, Write};
+use alfonso_core::wire::quick_chat::QuickChatKey;
 use alfonso_core::wire::quick_sessions::RefusalCode;
 use rune::Tx;
 use subc_client_rs::{CallError, CallOptions};
@@ -39,7 +40,7 @@ pub(crate) const SEND: &str = "quick-form-send";
 /// its runner before it answers, which takes longer than most requests; one
 /// that gives up early would leave the person to check for a session that is
 /// only slow.
-const OPEN_WAIT: Duration = Duration::from_secs(60);
+pub(in crate::source::quick_sessions) const OPEN_WAIT: Duration = Duration::from_secs(60);
 
 /// A form's message, as core reviewed it.
 pub(crate) struct Review {
@@ -135,6 +136,7 @@ pub(crate) fn press(s: &mut App, id: OpenDraftId, review: u64, control: &str, tx
     if !stands || !s.allows(control, &operation, tx) {
         return false;
     }
+    let at = s.app_clock_ms();
     let host = &mut s.data.quick_sessions;
     let Some(reviewed) = host
         .forms
@@ -152,6 +154,8 @@ pub(crate) fn press(s: &mut App, id: OpenDraftId, review: u64, control: &str, tx
     };
     let owner = &reviewed.route.owner;
     let snapshots = reads.snapshots(owner, &form.picks);
+    // A request that never left goes again under the ids it had.
+    let message = ids.as_ref().map(|(_, message)| message.clone());
     let pressed = match ids {
         Some((key, message)) => engine.press_open(id, &reviewed.press, snapshots, &key, &message),
         None => engine.press_open_retry(id, &reviewed.press, snapshots),
@@ -166,6 +170,9 @@ pub(crate) fn press(s: &mut App, id: OpenDraftId, review: u64, control: &str, tx
     // What was refused before was about the message before this one.
     form.refused = None;
     form.pressed = Some((form.words.text.clone(), form.picks.clone()));
+    if let Some(message) = message {
+        form.message = Some((message, at));
+    }
     form.awaited = true;
     form.out = Some(Out {
         route: reviewed.route.clone(),
@@ -312,11 +319,14 @@ pub(super) fn ended(s: &mut App, ids: &[OpenDraftId]) -> bool {
     let mut changed = false;
     for &id in ids {
         let host = &mut s.data.quick_sessions;
-        let (row, version) = match host.engine.open_state(id) {
+        let (row, version, chat) = match host.engine.open_state(id) {
             Some(OpenState::Confirmed {
                 row,
                 version_notice,
-            }) => (row.id.clone(), version_notice.clone()),
+            }) => {
+                let chat = QuickChatKey::of_row(&**row);
+                (row.id.clone(), version_notice.clone(), chat)
+            }
             Some(OpenState::Conflict(_)) => {
                 if let Some(form) = host.forms.held.get_mut(&id) {
                     form.awaited = false;
@@ -330,6 +340,14 @@ pub(super) fn ended(s: &mut App, ids: &[OpenDraftId]) -> bool {
         };
         form.awaited = false;
         changed = true;
+        // The words stand in the new session's chat from its first frame on, and
+        // its list brings them a moment later.
+        if let Some((message, at)) = form.message.take()
+            && let Some((words, _)) = &form.pressed
+        {
+            host.chats
+                .took(&chat, message, words.clone(), Vec::new(), at);
+        }
         let (Some(out), true) = (form.out.take(), form.as_pressed()) else {
             form.pressed = None;
             continue;

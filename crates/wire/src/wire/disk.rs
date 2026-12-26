@@ -15,11 +15,7 @@ pub fn low(reading: Option<&DiskStatus>) -> Option<&DiskStatus> {
 }
 
 pub fn warning(disk: &DiskStatus) -> String {
-    let free = if disk.available_bytes >= 1_000_000_000 {
-        format!("{:.1} GB", disk.available_bytes as f64 / 1e9)
-    } else {
-        crate::model::bytes(disk.available_bytes)
-    };
+    let free = crate::sizes::size(disk.available_bytes);
     format!(
         "Only {free} free on the disk that holds {}. Chats, boards and memories may not save.",
         disk.path

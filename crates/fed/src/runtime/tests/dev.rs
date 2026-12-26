@@ -19,7 +19,9 @@ use super::{
     fake::{LIMIT, Rendezvous, Request},
     *,
 };
-use crate::{Secrets, device_key, key_store::Change, store::RecoveryItem};
+use crate::{
+    Secrets, device_key, key_store::Change, signing_keys::SigningKeys, store::RecoveryItem,
+};
 
 const ENROLLMENT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const CHALLENGE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
@@ -32,13 +34,19 @@ mod enrollment_log;
 mod leave;
 mod peer;
 mod reopen;
+mod signing_keys;
 mod stop_join;
 mod too_old;
 mod withdrawal;
 
 impl Fixture {
     fn runtime(&self, rdv: &Rendezvous) -> FedRuntime {
-        FedRuntime::with_custody(rdv.url.clone(), self.store.clone(), || {
+        self.runtime_checking(rdv, None)
+    }
+
+    /// A runtime that checks an account's signing key with `keys`.
+    fn runtime_checking(&self, rdv: &Rendezvous, keys: Option<Arc<SigningKeys>>) -> FedRuntime {
+        FedRuntime::with_custody(rdv.url.clone(), self.store.clone(), keys, || {
             Ok(self.items.clone())
         })
     }

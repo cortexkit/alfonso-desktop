@@ -1,19 +1,22 @@
 //! Replacing the link an Alfonso is read through stops its reads. A stopped
 //! read never answers, so whatever marks it as under way must go with it: the
-//! read would otherwise be waited for until the app restarts.
+//! read would otherwise be waited for until the app restarts. What was read
+//! stays in sight while the link goes to the same computer. Once another
+//! computer holds the Alfonso, nothing read of it stays.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alfonso_core::live_context::LookUp;
 use alfonso_core::step_log::ExactRead;
 use alfonso_core::wire::Link;
 use alfonso_core::wire::cache_why::Version;
 use alfonso_core::wire::context::SessionRef;
+use alfonso_core::wire::map_states::{Holds, Revision};
 use alfonso_core::wire::steps::history;
-use alfonso_core::wire::transcript::{self, Key, Transcript};
+use alfonso_core::wire::transcript::Key;
 use serde_json::json;
 
 use super::fake::Recorder;
@@ -24,11 +27,12 @@ use crate::source::connection::testing::LinkControl;
 /// Every file that starts reads a replaced link stops, with how many calls of
 /// [`Live::spawn_reached`] and [`Live::close_with`] it makes.
 ///
-/// A new one belongs here once [`Data::forget_alfonso`] forgets what marks the
-/// read as under way and [`marks`] has a line for it. A read whose mark is held
+/// A new one belongs here once [`Data::read_alfonso_over`] drops what marks the
+/// read as under way, [`Data::forget_alfonso`] forgets all it brought, and
+/// [`waits`] and [`holds`] have a line for it. A read whose mark is held
 /// by a dialog starts again, or closes the dialog, as its link changes; those
 /// are named in [`HELD_BY_DIALOGS`].
-const STARTS: [(&str, usize); 17] = [
+const STARTS: [(&str, usize); 16] = [
     ("agent_dialogs/details.rs", 3),
     ("agent_dialogs/persona_config.rs", 2),
     ("agent_dialogs/persona_config/paired.rs", 1),
@@ -37,22 +41,20 @@ const STARTS: [(&str, usize); 17] = [
     ("agent_reads.rs", 6),
     ("cache_history.rs", 1),
     ("cache_reads.rs", 1),
-    ("call_dialog/live.rs", 1),
     ("call_words.rs", 1),
-    ("chat_files.rs", 3),
+    ("chat_files.rs", 2),
     ("context_reads.rs", 4),
     ("exact_reads.rs", 2),
     ("map_reads.rs", 4),
-    ("source.rs", 10),
+    ("source.rs", 2),
     ("work_reads.rs", 1),
     ("reach.rs", 1),
 ];
 
 /// Reads marked in a dialog or a window, each with what starts it again.
-const HELD_BY_DIALOGS: [(&str, &str); 4] = [
+const HELD_BY_DIALOGS: [(&str, &str); 3] = [
     ("agent_dialogs/details.rs", "Details asks again (rebound)"),
     ("agent_dialogs/plan_change.rs", "the dialog closes (left)"),
-    ("call_dialog/live.rs", "the poll opens it again (reconcile)"),
     (
         "source.rs",
         "a closed ask is due again (ask_dialog::read_due)",
@@ -120,34 +122,32 @@ fn session(agent: &str) -> SessionRef {
     }
 }
 
-fn chat() -> Transcript {
-    let mut chat = Transcript::default();
-    chat.messages = vec![
-        serde_json::from_value(json!({
-            "messageId": "m1", "ordinal": 7, "role": "assistant",
-            "parts": [{"type": "tool", "tool": "ask", "callKey": "ck", "arguments": "{}"}],
-        }))
-        .unwrap(),
-    ];
-    chat.readable = transcript::Readable::Ready;
-    chat
+/// The stored messages of a chat, for what reads something of each.
+fn messages(names: &[String]) -> Holds<'_> {
+    Holds {
+        names,
+        revision: Revision::Rows(1),
+        older: false,
+    }
+}
+
+fn names() -> Vec<String> {
+    vec!["m1".to_owned()]
 }
 
 /// Starts one read of each kind for `agent`, as the app marks it.
 fn begin_all(data: &mut Data, agent: &str) {
     let (key, session, now) = (key(agent), session(agent), Instant::now());
-    let held = chat();
-    data.transcripts.hold_for_test(key.clone(), chat());
-    data.transcripts.begin_older(&key);
-    data.transcripts.begin_simple(&key);
-    data.transcripts.begin_notices(&key, &["ck".into()]);
-    let asked = data.ask_calls.request(&key, &["ck"], now).unwrap();
-    data.ask_calls.begin(&asked);
+    let names = names();
+    let row = json!({
+        "messageId": "m1", "ordinal": 7, "role": "assistant",
+        "parts": [{"type": "tool", "tool": "ask", "callKey": "ck", "arguments": "{}"}],
+    });
+    data.hold_chat_page(&key, &json!({"messages": [row]}));
     data.ask_calls.begin_ending(&key, &format!("ask_{agent}"));
     data.exact_steps
         .set(key.clone(), "m1".into(), ExactRead::Reading);
     data.cache_why.begin(&session, &[7]);
-    data.attachment_details.begin(&key, None);
     data.work_facts.begin(&key, 1, now);
     data.call_words.begin_for_test(&key);
     data.runners.apply_lookup(
@@ -162,10 +162,16 @@ fn begin_all(data: &mut Data, agent: &str) {
     data.metas.set_asked(&session);
     data.summarizers.set_asked(&session);
     data.work_breakdowns.set_asked(&session);
-    let states = data.map_overlays.states_request(&session, &held).unwrap();
+    let states = data
+        .map_overlays
+        .states_request(&session, messages(&names))
+        .unwrap();
     data.map_overlays.begin_states(&states);
     data.map_states.acquire(&session);
-    let map = data.map_states.request(&session, &held, now).unwrap();
+    let map = data
+        .map_states
+        .request(&session, messages(&names), now)
+        .unwrap();
     data.map_states.begin(&map, now);
     data.stored_steps
         .begin(agent.into(), stored(agent))
@@ -174,9 +180,10 @@ fn begin_all(data: &mut Data, agent: &str) {
     data.details.ask(agent, 5).expect("the details are due");
     data.details.begin_more(agent, None);
     data.details.begin_asks_more(agent);
-    data.sessions.agent(agent).watch.want();
+    data.sessions.agent(agent).watch.receiver();
     data.moves.follow_for_test(agent);
     data.configurations.set(agent, Err("refused".into()));
+    data.configurations.begin_for_test(agent);
     data.chat_thumbs.reading(&format!("digest_{agent}"));
 }
 
@@ -187,84 +194,132 @@ fn stored(agent: &str) -> history::Session {
     }
 }
 
-/// The reads of `agent` still marked as under way.
-fn marks(data: &mut Data, agent: &str) -> Vec<&'static str> {
+/// The reads of `agent` that are still waited for: each is one the app won't
+/// ask for again before it answers.
+fn waits(data: &mut Data, agent: &str) -> Vec<&'static str> {
     let (key, session, now) = (key(agent), session(agent), Instant::now());
-    let held = data.transcripts.of(&key);
-    let chat_marks = [
+    // By then a lookup that isn't under way is due.
+    let later = now + Duration::from_secs(120);
+    let looks_up = data.runners.look_up(&key, None, true, later);
+    let watch = &data.sessions.agent(agent).watch;
+    let watched = !watch.needs_receiver();
+    let older = data.details.older(agent, None);
+    let asks = data.details.older_asks(agent);
+    [
         (
-            "the chat",
-            held.is_some_and(|chat| !chat.messages.is_empty()),
+            "how an ask ended",
+            !data.ask_calls.ending_due(&format!("ask_{agent}"), now),
         ),
         (
-            "older messages",
-            held.is_some_and(|chat| chat.reading_older),
+            "a whole step",
+            matches!(data.exact_steps.of(&key, "m1"), Some(ExactRead::Reading)),
         ),
         (
-            "the Simple view",
-            held.is_some_and(|chat| chat.simple.reading),
+            "cache reasons",
+            data.cache_why.of(&session, 7) == Some(&Version::InFlight),
         ),
-    ];
-    chat_marks
-        .into_iter()
-        .chain([
-            (
-                "which ask a call filed",
-                data.ask_calls.still_reading(&key, "ck"),
-            ),
-            (
-                "how an ask ended",
-                !data.ask_calls.ending_due(&format!("ask_{agent}"), now),
-            ),
-            (
-                "a whole step",
-                matches!(data.exact_steps.of(&key, "m1"), Some(ExactRead::Reading)),
-            ),
-            (
-                "cache reasons",
-                data.cache_why.of(&session, 7) == Some(&Version::InFlight),
-            ),
-            ("what may be attached", data.attachment_details.holds(&key)),
-            ("a session's facts", data.work_facts.holds(&key)),
-            ("words of a call", data.call_words.holds(&key)),
-            ("the runner", data.runners.holds(&key)),
-            ("breakdown", data.breakdowns.asked(&session)),
-            ("meta", data.metas.asked(&session)),
-            ("summarizer", data.summarizers.asked(&session)),
-            ("work breakdown", data.work_breakdowns.asked(&session)),
-            (
-                "overlays of the map",
-                data.map_overlays.sessions().any(|held| *held == session),
-            ),
-            (
-                "states of the map",
-                data.map_states.request(&session, &chat(), now).is_none(),
-            ),
-            ("stored steps", data.stored_steps.of_agent(agent)),
-            ("board", !data.boards.wants(agent, 5)),
-            ("details", !data.details.wants(agent, 5)),
-            (
-                "older work",
-                data.details
-                    .older(agent, None)
-                    .is_some_and(|older| older.reading),
-            ),
-            (
-                "older closed asks",
-                data.details
-                    .older_asks(agent)
-                    .is_some_and(|older| older.reading),
-            ),
-            ("sessions", data.sessions.holds(agent)),
-            ("move to another harness", data.moves.follows(agent)),
-            ("what it is made of", data.configurations.holds(agent)),
-            (
-                "a thumbnail",
-                !data.chat_thumbs.due(&format!("digest_{agent}"), now),
-            ),
-        ])
-        .filter_map(|(read, marked)| marked.then_some(read))
-        .collect()
+        (
+            "a session's facts",
+            !data.work_facts.due(&key, 1, false, now),
+        ),
+        ("words of a call", data.call_words.waits(&key)),
+        (
+            "the runner",
+            !matches!(looks_up, Some(LookUp::Fallback { ask: true, .. })),
+        ),
+        ("breakdown", data.breakdowns.asked(&session)),
+        ("meta", data.metas.asked(&session)),
+        ("summarizer", data.summarizers.asked(&session)),
+        ("work breakdown", data.work_breakdowns.asked(&session)),
+        ("stored steps", !data.stored_steps.due(agent)),
+        ("board", !data.boards.wants(agent, 5)),
+        ("details", !data.details.wants(agent, 5)),
+        ("older work", older.is_some_and(|older| older.reading)),
+        ("older closed asks", asks.is_some_and(|older| older.reading)),
+        ("sessions", watched),
+        ("what it is made of", data.configurations.waits(agent)),
+        (
+            "a thumbnail",
+            !data.chat_thumbs.due(&format!("digest_{agent}"), now),
+        ),
+        // Asked last: both note what they were asked about.
+        (
+            "overlays of the map",
+            data.map_overlays
+                .states_request(&session, messages(&names()))
+                .is_none(),
+        ),
+        (
+            "states of the map",
+            data.map_states
+                .request(&session, messages(&names()), now)
+                .is_none(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(read, waited)| waited.then_some(read))
+    .collect()
+}
+
+/// What is held of `agent`, read or being read.
+fn holds(data: &mut Data, agent: &str) -> Vec<&'static str> {
+    let (key, session, now) = (key(agent), session(agent), Instant::now());
+    [
+        (
+            "how an ask ended",
+            !data.ask_calls.ending_due(&format!("ask_{agent}"), now),
+        ),
+        (
+            "a whole step",
+            matches!(data.exact_steps.of(&key, "m1"), Some(ExactRead::Reading)),
+        ),
+        (
+            "cache reasons",
+            data.cache_why.of(&session, 7) == Some(&Version::InFlight),
+        ),
+        ("a session's facts", data.work_facts.holds(&key)),
+        ("words of a call", data.call_words.holds(&key)),
+        ("the runner", data.runners.holds(&key)),
+        ("breakdown", data.breakdowns.asked(&session)),
+        ("meta", data.metas.asked(&session)),
+        ("summarizer", data.summarizers.asked(&session)),
+        ("work breakdown", data.work_breakdowns.asked(&session)),
+        (
+            "overlays of the map",
+            data.map_overlays.sessions().any(|held| *held == session),
+        ),
+        (
+            "states of the map",
+            data.map_states
+                .request(&session, messages(&names()), now)
+                .is_none(),
+        ),
+        ("stored steps", data.stored_steps.of_agent(agent)),
+        ("board", !data.boards.wants(agent, 5)),
+        ("details", !data.details.wants(agent, 5)),
+        (
+            "older work",
+            data.details
+                .older(agent, None)
+                .is_some_and(|older| older.reading),
+        ),
+        (
+            "older closed asks",
+            data.details
+                .older_asks(agent)
+                .is_some_and(|older| older.reading),
+        ),
+        ("sessions", data.sessions.holds(agent)),
+        ("move to another harness", data.moves.follows(agent)),
+        ("what it is made of", data.configurations.holds(agent)),
+        (
+            "a thumbnail",
+            !data.chat_thumbs.due(&format!("digest_{agent}"), now),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(read, marked)| marked.then_some(read))
+    .collect()
 }
 
 fn at_home(data: &mut Data, agent: &str, session: &str) {
@@ -301,32 +356,92 @@ fn two() -> Data {
     data
 }
 
-/// Everything but a thumbnail, which is held by its picture for every chat,
-/// stays with the Alfonso whose link stayed.
-#[test]
-fn a_replaced_link_leaves_no_read_marked_as_under_way() {
-    let (mut live, _link) = LinkControl::start();
+/// How many reads [`waits`] and how many holdings [`holds`] know of.
+const WAITS: usize = 20;
+const HOLDINGS: usize = 21;
+
+/// The planner read from the workshop, with every read of it and of the scout
+/// under way.
+fn all_under_way() -> (Live, LinkControl, Data) {
+    let (mut live, link) = LinkControl::start();
     let mut data = two();
     planner_on(&mut data, &Recorder::new());
     live.rebind(&mut data);
     assert_eq!(data.away("planner"), Some(Away::Paired));
     for agent in ["planner", "scout"] {
         begin_all(&mut data, agent);
-        assert_eq!(marks(&mut data, agent).len(), 26, "{agent}");
+        assert_eq!(holds(&mut data, agent).len(), HOLDINGS, "{agent}");
+        let waited = waits(&mut data, agent);
+        assert_eq!(waited.len(), WAITS, "{agent}: {waited:?}");
     }
+    (live, link, data)
+}
 
-    planner_on(&mut data, &Recorder::new());
-    assert!(live.rebind(&mut data), "the link was replaced");
-    assert_eq!(marks(&mut data, "planner"), Vec::<&str>::new());
-    let scouts = marks(&mut data, "scout");
-    assert_eq!(scouts.len(), 25, "{scouts:?}");
+/// Everything but a thumbnail, which is held by its picture for every chat,
+/// stays with the Alfonso whose link stayed.
+fn assert_scout_waits(data: &mut Data) {
+    let scouts = waits(data, "scout");
+    assert_eq!(scouts.len(), WAITS - 1, "{scouts:?}");
     assert!(!scouts.contains(&"a thumbnail"));
+}
+
+/// What was read stays, whether the new link came at once or after a while
+/// without one.
+#[test]
+fn a_replaced_link_leaves_no_read_marked_as_under_way() {
+    for lost_first in [false, true] {
+        let (mut live, _link, mut data) = all_under_way();
+        if lost_first {
+            data.links
+                .stand_in(&[(WORKSHOP, WORKSHOP_BOX)], [(WORKSHOP.into(), None)]);
+            assert!(live.rebind(&mut data), "the link was lost");
+            assert_eq!(data.away("planner"), Some(Away::Waiting));
+        }
+        planner_on(&mut data, &Recorder::new());
+        assert!(live.rebind(&mut data), "the link was replaced");
+        assert_eq!(waits(&mut data, "planner"), Vec::<&str>::new());
+        assert_scout_waits(&mut data);
+
+        assert!(data.held_chat_list(&key("planner")).is_some());
+        assert!(data.configurations.of("planner").is_some());
+        assert!(data.details.older("planner", None).is_some());
+        assert!(data.moves.follows("planner"));
+        assert!(data.runners.context_ref(key("planner")).is_some());
+    }
+}
+
+/// Nothing read of an Alfonso stays once another computer holds it, but for the rows
+/// of its chat: they stand until that computer has answered with its own list.
+#[test]
+fn an_alfonso_on_another_computer_keeps_nothing_read_before() {
+    let (mut live, _link, mut data) = all_under_way();
+    const SHED_BOX: &str = "5ed05ed05ed05ed05ed05ed05ed05ed0";
+    data.links.stand_in(
+        &[(WORKSHOP, WORKSHOP_BOX), ("shed", SHED_BOX)],
+        [
+            (WORKSHOP.into(), Some(Recorder::new().link())),
+            ("shed".into(), Some(Recorder::new().link())),
+        ],
+    );
+    data.places
+        .by_agent
+        .insert("planner".into(), elsewhere("planner", SHED_BOX, "Shed"));
+    assert!(live.rebind(&mut data), "another computer holds it");
+    assert_eq!(data.away("planner"), Some(Away::Paired));
+    assert_eq!(holds(&mut data, "planner"), Vec::<&str>::new());
+    assert_scout_waits(&mut data);
 }
 
 /// Replacing an Alfonso's link stops the reads of the chat it was last known
 /// to have, even when it has another chat by then.
 #[test]
 fn a_chat_left_as_the_link_is_replaced_keeps_no_mark_either() {
+    for lost_first in [false, true] {
+        chat_left(lost_first);
+    }
+}
+
+fn chat_left(lost_first: bool) {
     let (mut live, _link) = LinkControl::start();
     let mut data = two();
     planner_on(&mut data, &Recorder::new());
@@ -336,7 +451,15 @@ fn a_chat_left_as_the_link_is_replaced_keeps_no_mark_either() {
         .set(left.clone(), "m1".into(), ExactRead::Reading);
     data.cache_why.begin(&session("planner"), &[7]);
 
+    if lost_first {
+        data.links
+            .stand_in(&[(WORKSHOP, WORKSHOP_BOX)], [(WORKSHOP.into(), None)]);
+        assert!(live.rebind(&mut data), "the link was lost");
+    }
     at_home(&mut data, "planner", "ses_next");
+    if lost_first {
+        live.rebind(&mut data);
+    }
     planner_on(&mut data, &Recorder::new());
     assert!(live.rebind(&mut data));
     assert!(data.exact_steps.of(&left, "m1").is_none());

@@ -1,11 +1,11 @@
 //! The rows made in steps held to the rows made from the top, after every
-//! change: in recorded chats ([`recorded`]), in made-up ones ([`made_up`]),
-//! and by how much is gone over for each kind of change ([`limits`]).
+//! change: in made-up chats ([`made_up`]), and by how much is gone over for each
+//! kind of change ([`limits`]). The tests of the chat's list hold the rows of
+//! recorded chats to the same.
 
 mod goes_on;
 mod limits;
 pub(in crate::rows) mod made_up;
-pub(in crate::rows) mod recorded;
 
 use std::collections::HashMap;
 
@@ -450,5 +450,31 @@ fn a_prompt_stands_closer_to_the_rows_beside_it() {
                 Above::Room(room) => Some(room),
             });
         assert_eq!(rooms.collect::<Vec<_>>(), expected);
+    }
+}
+
+/// A pane can go over to other parts of the same chat, which have more of it or
+/// less.
+#[test]
+fn a_view_given_other_parts_names_only_the_rows_that_differ() {
+    let items = limits::messages("m", 6);
+    for settings in all_settings() {
+        let of = |items: &[Item]| {
+            let mut parts = Parts::default();
+            let touched = parts.take(items, &|_| false, &HeldFacts::default());
+            (parts, touched)
+        };
+        // As many changes in both, so that only their numbers tell them apart.
+        let (whole, touched) = of(&items);
+        let (rest, of_the_rest) = of(&items[2..]);
+        let (again, of_the_other) = of(&items);
+        let mut view = View::new(settings.clone());
+        view.update(&whole, &touched);
+        assert!(view.update(&again, &of_the_other).is_empty());
+        view.update(&rest, &of_the_rest);
+        let mut anew = View::new(settings);
+        anew.update(&rest, &of_the_rest);
+        let rows = |view: &View| view.rows().cloned().collect::<Vec<Row>>();
+        assert!(rows(&view) == rows(&anew));
     }
 }

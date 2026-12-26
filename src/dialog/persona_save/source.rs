@@ -48,6 +48,7 @@ use super::{Opened, View, dialog_mut, dialog_of};
 use crate::dialog::Dialog;
 use crate::dialog::persona_editor::{Opened as Editor, held_mut};
 use crate::panes::catalog::personas::HERE;
+use crate::shown::Shown;
 use crate::source::agent_dialogs::Reply as AgentReply;
 use crate::source::persona_list::with_owner;
 use crate::state::{App, Which, WindowId};
@@ -354,8 +355,10 @@ fn editors_here(s: &App) -> Vec<(WindowId, OpeningToken)> {
     let mut found = Vec::new();
     for window in s.windows.ids() {
         let held = s.windows.get(window);
-        let covered = held.covered_dialogs.iter().map(|(dialog, _)| dialog);
-        for dialog in held.dialog.iter().chain(covered) {
+        let covered = Shown::peek(&held.covered_dialogs)
+            .iter()
+            .map(|(dialog, _)| dialog);
+        for dialog in Shown::peek(&held.dialog).iter().chain(covered) {
             if let Dialog::PersonaEditor(editor) = dialog
                 && editor.entry.computer == here
             {
@@ -364,6 +367,83 @@ fn editors_here(s: &App) -> Vec<(WindowId, OpeningToken)> {
         }
     }
     found
+}
+
+/// Whether any window holds a persona editor or an open persona deletion's
+/// confirmation on this computer, on top or under another step. Those
+/// dialogs show (or decide from) this computer's `persona.list`, so they keep
+/// the watch of that list open.
+pub(crate) fn watch_lists_wanted(s: &App) -> bool {
+    let here = ComputerId::new(HERE);
+    for window in s.windows.ids() {
+        let held = s.windows.get(window);
+        let covered = Shown::peek(&held.covered_dialogs)
+            .iter()
+            .map(|(dialog, _)| dialog);
+        for dialog in Shown::peek(&held.dialog).iter().chain(covered) {
+            match dialog {
+                Dialog::PersonaEditor(editor) if editor.entry.computer == here => return true,
+                Dialog::PersonaSave(opened)
+                    if opened.deletes()
+                        && opened
+                            .own
+                            .as_deref()
+                            .is_some_and(|own| own.binding().computer == here) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Gives a list from `persona.list_watch` (or a hint read of its own) to the
+/// opening of every persona editor and open deletion confirmation on this
+/// computer over the current connection. Only openings whose list actually
+/// changed have their window's dialog cell written; text typed in an editor
+/// and its cursor are never touched (`Opening::list_from_watch`). True when
+/// anything changed.
+pub(crate) fn watch_list_landed(s: &mut App, list: &PersonaList) -> bool {
+    let held = Shown::peek(&s.data.persona_list);
+    let (owner, generation) = (&held.owner, held.generation);
+    let here = ComputerId::new(HERE);
+    let mut changed = false;
+    for window in s.windows.ids() {
+        let win = s.windows.get_mut(window);
+        let into = |dialog: &mut Dialog,
+                    owner: &alfonso_core::panes::persona_authoring::WriteOwner| {
+            match dialog {
+                Dialog::PersonaEditor(editor) => {
+                    let binding = editor.opening.binding();
+                    binding.computer == here
+                        && binding.generation == generation
+                        && editor.opening.list_from_watch(owner, list.clone())
+                }
+                Dialog::PersonaSave(opened) => opened.own.as_deref_mut().is_some_and(|own| {
+                    own.binding().computer == here
+                        && own.binding().generation == generation
+                        && own.list_from_watch(owner, list.clone())
+                }),
+                _ => false,
+            }
+        };
+        let mut top_changed = false;
+        Shown::apply(&mut win.dialog, |dialog| {
+            top_changed = dialog.as_mut().is_some_and(|dialog| into(dialog, owner));
+            top_changed
+        });
+        let mut covered_changed = false;
+        Shown::apply(&mut win.covered_dialogs, |covered| {
+            for (dialog, _) in covered.iter_mut() {
+                covered_changed |= into(dialog, owner);
+            }
+            covered_changed
+        });
+        changed |= top_changed | covered_changed;
+    }
+    changed
 }
 
 /// Asks again for what every editor on this computer rests on, in every

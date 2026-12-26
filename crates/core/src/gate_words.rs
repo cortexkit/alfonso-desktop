@@ -182,6 +182,7 @@ fn line(operation: &Operation) -> Option<Line> {
     Some(match operation.kind {
         // Questions and requests.
         "ask.answer" => Says(answer(choice)),
+        "lasting_card.press" => Says("Always allow what this card asks for"),
         // A proposal's operation names its whole request, whose answer is one
         // of the app's own two words.
         "ask.persist_answer" => {
@@ -222,9 +223,13 @@ fn line(operation: &Operation) -> Option<Line> {
         "approval_key.local_turn_off" | "approval_key.vault_turn_off" => {
             Says("Turn off approvals on this computer")
         }
-        "approval_key.vault_replace" => Says("Replace this computer\u{2019}s approval key"),
+        "approval_key.local_replace" | "approval_key.vault_replace" => {
+            Says("Replace this computer\u{2019}s approval key")
+        }
         "permissions.revoke" => Says("Revoke the selected permission"),
-        "rules.add" => Says("Add a rule for a connection"),
+        "permissions.confirm" | "permissions.switch_on" => Says("Confirm the permissions shown"),
+        "permissions.lift" => Says("Let a Fonso ask again for what it isn\u{2019}t allowed"),
+        "rules.add" | "rules.add_for_all" => Says("Add a rule for a connection"),
         "policies.set" => Says("Change what a connection may do"),
 
         // Chats, commands and runs.
@@ -239,9 +244,17 @@ fn line(operation: &Operation) -> Option<Line> {
         "dnd.clear+session.stop+session.enqueue_user_message" => {
             Says("Wake the Fonso, stop the reply and send the message")
         }
+        "session.chat_take_back" => Says("Delete the message that waits"),
+        "session.chat_take_back+session.enqueue_user_message" => {
+            Says("Send the message again in place of the old one")
+        }
+        "dnd.clear+session.chat_take_back+session.enqueue_user_message" => {
+            Says("Wake the Fonso and send the message again in place of the old one")
+        }
         "session.stop_all" => Says("Stop everything this chat runs"),
         "session.open" => Says("Start a session"),
         "session.delete" => Says("Delete the selected session"),
+        "session.set_model" => Says("Change this session’s model"),
         "session.set_personas" => Says("Change the personas of quick sessions"),
         "commands.run" => Says("Run the selected command"),
         "commands.try_again" => Says("Try the selected command again"),
@@ -357,7 +370,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "admin.secret_put" => Says("Save a secret"),
         "admin.secret_revoke_grant" => Says("Take away access to a secret"),
         "secret.delete" => Says("Delete a secret"),
-        "secret.approve" | "secret.approve_batch" | "access.approve" | "manifest.approve" => {
+        "secret.approve" | "secret.approve_batch" | "access.approve" => {
             Says("Allow access to a sign-in or key")
         }
         "gateway.create" | "apikey.create" | "key.create" | "connect.describe" => Says("Add a key"),
@@ -379,6 +392,11 @@ fn line(operation: &Operation) -> Option<Line> {
         }
         "connections.tools.approve" => Says("Approve the tools shown"),
         "connections.tools.set" => Says("Change whether a tool may be used"),
+        "connections.ask_for_access.set" => match operation.choice.as_str() {
+            "true" => Says("Turn on requests for more access for this sign-in"),
+            "false" => Says("Turn off requests for more access for this sign-in"),
+            _ => Says("Change whether this sign-in asks for more access"),
+        },
         "search.set_monthly_limit" => Says("Change a monthly search limit"),
         "github.connection" => Says("Change the GitHub connection"),
 
@@ -408,6 +426,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "backup.delete_restore_points" => Says("Delete backups"),
         "engram.quota_set" => Says("Change the storage limit for backups"),
         "engram.recovery_move" => Says("Move the backup\u{2019}s recovery key"),
+        "engram.revoke" => Says("Finish removing a computer from your backups"),
         "engram.backup_enable" => Named("Turn on backup on", Computer, "this computer"),
         "engram.backup_join" => Named("Join the backup on", Computer, "this computer"),
         "engram.backup_enable_cancel" => {
@@ -456,10 +475,14 @@ fn line(operation: &Operation) -> Option<Line> {
         }
         "callosum.pairing_qr_open" => Says("Add a phone"),
         "callosum.pairing_qr_confirm" => Says("Pair the phone that shows this code"),
+        "account.add_computer" if choice == "resume" => {
+            Says("Show the code to approve this computer")
+        }
         "account.add_computer" => Says("Add this computer to the account"),
         "account.open_add_page" => Says("Open the page that adds this computer"),
         "account.copy_add_link" => Says("Copy the link that adds this computer"),
         "account.sign_in" => Says("Sign in to the account"),
+        "account.sign_in_second" => Says("Open a second account"),
         "account.email_code" => Says("Send a sign-in code by email"),
         "account.verify" => Says("Sign in with the code"),
         "account.copy_code" => Says("Copy the sign-in code"),

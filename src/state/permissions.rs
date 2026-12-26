@@ -129,7 +129,7 @@ impl App {
         };
         calls.call(Op::PermissionsList, call.params(), move |s, reply| {
             s.data
-                .permission_reply_landed(ticket, permissions::list_outcome_with_coverage(reply));
+                .permission_read_landed(ticket, permissions::list_outcome(reply));
         });
     }
 }

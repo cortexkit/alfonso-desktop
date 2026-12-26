@@ -133,7 +133,7 @@ fn account_delete_confirm_request_and_success_match_subc() {
     );
     assert_eq!(
         card(&Step::Confirming, None, 0, Zone::Utc).unwrap().items,
-        [Item::Quiet("Confirm on this computer to continue.".into())]
+        [Item::Quiet("Verify it\u{2019}s you to continue.".into())]
     );
 }
 
@@ -167,7 +167,7 @@ fn account_delete_confirm_refusals_show_why_nothing_was_deleted() {
         (
             decline(declined),
             true,
-            Item::Danger("You didn’t confirm on this computer. Nothing was deleted.".into()),
+            Item::Danger("Verifying it’s you didn’t complete. Nothing was deleted.".into()),
         ),
         (
             decline(backoff),
@@ -178,7 +178,8 @@ fn account_delete_confirm_refusals_show_why_nothing_was_deleted() {
             Ok(AppConfirmOutcome::Unavailable { reason }),
             true,
             Item::Danger(
-                "This computer couldn’t ask you to confirm right now. Nothing was deleted.".into(),
+                "This computer couldn’t ask you to verify it’s you right now. Nothing was deleted."
+                    .into(),
             ),
         ),
         (
@@ -395,4 +396,53 @@ fn a_service_that_finds_the_app_too_old_says_so() {
     };
     let waiting = card(&waiting, None, ms(7, 20, 41), Zone::Utc).unwrap();
     assert!(waiting.items.contains(&Item::Danger(sentence.into())));
+}
+
+#[test]
+fn a_deletion_sign_in_that_meets_an_existing_account_offers_ways_and_no_second_account() {
+    use super::super::desktop::{Action, Part, deletion_sign_in_steps};
+    for ways in [vec![Way::GitHub, Way::Passkey], Vec::new()] {
+        let empty = ways.is_empty();
+        let state = Joining::HasAccount {
+            ways,
+            tried: Way::Email,
+        };
+        let step = Step::SignIn { expired: false };
+        let shown = super::card(&step, Some(&state), ms(7, 20, 40), Zone::Utc).unwrap();
+        let other_refusal = super::card(
+            &step,
+            Some(&Joining::Failed("The sign-in was turned down.".into())),
+            ms(7, 20, 40),
+            Zone::Utc,
+        )
+        .unwrap();
+        assert_eq!(shown, other_refusal, "same form as other sign-in refusals");
+        assert_eq!(shown.title, CONFIRM_TITLE);
+
+        let parts = deletion_sign_in_steps(&state, None, false, false);
+        let [Part::Line(line), Part::Buttons(buttons)] = parts.as_slice() else {
+            panic!("expected the sentence and one row of buttons");
+        };
+        assert_eq!(
+            line.words,
+            if empty {
+                "This address already has a CortexKit account."
+            } else {
+                "This address already has a CortexKit account. Sign in with GitHub or a passkey, as you did before."
+            }
+        );
+        assert!(buttons.iter().all(|b| b.action != Action::SecondAccount));
+        let actions: Vec<_> = buttons.iter().map(|b| b.action).collect();
+        let expected: Vec<_> = if empty {
+            vec![Action::Choose, Action::Stop]
+        } else {
+            vec![
+                Action::Way(Way::GitHub),
+                Action::Way(Way::Passkey),
+                Action::Stop,
+            ]
+        };
+        assert_eq!(actions, expected);
+    }
+    assert_eq!(sign_in_operation(Action::SecondAccount), None);
 }

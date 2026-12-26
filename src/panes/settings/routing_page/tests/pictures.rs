@@ -1,72 +1,27 @@
-//! Pictures of the page for review, at 1280×800 and 980×640 and at 980×640
-//! enlarged by half, which leaves the page the room that text half again as
-//! large would. An ignored test draws them into the folder
-//! `ALFONSO_ROUTING_PAGE_PICTURES` names. `ALFONSO_ROUTING_PAGE_ONLY`, when
-//! set, holds the beginnings of the names to draw, with commas between them.
-//!
-//! The tabs and the tasks' pages are the page's own scenes. The states of
-//! the bar are reached the way the person reaches them, with the test
-//! standing in for the connection.
-
-use std::path::PathBuf;
+//! Windows for the page's other tests, in the sizes the page is made for: one
+//! for each of its scenes, and one for each state of the bar that saves its
+//! changes. Those tests check that the keyboard reaches every control
+//! (`reach.rs`) and that nothing is cut off or overlaps (`room.rs`). The bar's
+//! states are reached the way the person reaches them, with the test standing
+//! in for the connection.
 
 use alfonso_core::panes::settings::routing_page::save::{ApplyAnswer, PlanAnswer, Request, StepId};
 use alfonso_core::wire::Link;
-use rune::render::write_png;
 use subc_client_rs::ConnectionState;
 
-use super::super::super::scroll;
 use super::bar::{apply, apply_plan, press_best_effort, press_save, reply, saving};
 use super::*;
-use crate::screen_tests::gpu::Pictures;
 use crate::source::connection::connection_changed;
 use crate::source::routing_page::Answer;
 
-/// A picture's size in points, how many pixels a point takes, and what the
-/// picture's name says of the size.
+/// A window's size in points, how many pixels a point takes, and the size's
+/// name.
 type Size = ((f32, f32), f32, &'static str);
 
 pub(in super::super) const WIDE: Size = ((1280., 800.), 2., "1280x800");
 pub(in super::super) const SMALL: Size = ((980., 640.), 2., "980x640");
 /// The room that 980×640 has once everything on it is half again as large.
 pub(in super::super) const ENLARGED: Size = ((980. / 1.5, 640. / 1.5), 3., "enlarged");
-
-/// The folder the pictures go into, and which ones are wanted.
-pub(in super::super) struct Album {
-    folder: PathBuf,
-    only: Option<String>,
-}
-
-impl Album {
-    pub(in super::super) fn open() -> Self {
-        let folder = std::env::var_os("ALFONSO_ROUTING_PAGE_PICTURES");
-        let folder = PathBuf::from(folder.expect("ALFONSO_ROUTING_PAGE_PICTURES names a folder"));
-        std::fs::create_dir_all(&folder).expect("the pictures' folder");
-        Self {
-            folder,
-            only: std::env::var("ALFONSO_ROUTING_PAGE_ONLY").ok(),
-        }
-    }
-
-    pub(in super::super) fn wants(&self, name: &str) -> bool {
-        let only = self.only.as_deref();
-        only.is_none_or(|only| only.split(',').any(|start| name.starts_with(start)))
-    }
-
-    /// Draws the window as it stands. A window's letters go to the first
-    /// picture's device only, so each picture takes a window of its own.
-    pub(in super::super) fn draw(&self, mut rt: Runtime<App>, name: &str, scale: f32) {
-        let rt = &mut rt;
-        let (width, height) = rt.viewport();
-        let pixels = |points: f32| (points * scale).round() as u32;
-        let (width, height) = (pixels(width), pixels(height));
-        // Long enough for a tooltip to open and a fill to take its colour.
-        settle(rt, 90);
-        let picture = Pictures::sized(width, height).capture(rt);
-        let file = self.folder.join(format!("{name}.png"));
-        write_png(&file, width, height, &picture).expect("a picture");
-    }
-}
 
 /// A window of `size` with the page's scene `name`.
 pub(super) fn scene(name: &str, size: (f32, f32)) -> Runtime<App> {
@@ -80,55 +35,6 @@ pub(super) fn scene(name: &str, size: (f32, f32)) -> Runtime<App> {
     settle(&mut rt, 5);
     rt
 }
-
-/// How high a window as wide as `rt`'s has to be to show the whole page.
-fn whole(mut rt: Runtime<App>) -> f32 {
-    // A second time, because a table takes more room in a higher window.
-    for _ in 0..2 {
-        let view = scroll(pane(&rt, FIRST), "page");
-        let elements = rt.elements();
-        let at = elements
-            .iter()
-            .position(|e| !e.exiting && e.key.as_deref() == Some(&view))
-            .expect("the page scrolls");
-        let inside = elements.iter().filter(|e| e.parent == Some(at));
-        let content = inside.map(|e| e.rect[3]).fold(0., f32::max);
-        let hidden = content - elements[at].rect[3];
-        let (width, height) = rt.viewport();
-        rt.set_viewport((width, (height + hidden).clamp(height, 2600.)), 1.);
-        settle(&mut rt, 5);
-    }
-    rt.viewport().1
-}
-
-type Act = fn(&mut Runtime<App>);
-
-/// A scene, and what is pressed on it before the picture.
-const PRESSED: [(&str, &str, Act); 6] = [
-    ("task-rule", "task", |rt| {
-        bring(rt, "rule-openai/gpt-6.2-sol")
-    }),
-    ("task-fold", "task", |rt| bring(rt, "fold")),
-    ("order-level", "order", |rt| bring(rt, "order-1-level")),
-    ("order-add", "order", |rt| bring(rt, "order-add")),
-    ("reviewers-number", "reviewers", |rt| {
-        bring(rt, "reviewers-0")
-    }),
-    ("simulation-tasks", "simulation", |rt| {
-        bring(rt, "simulation-task")
-    }),
-];
-
-/// Scrolls the page's part `name` into sight and presses it.
-fn bring(rt: &mut Runtime<App>, name: &str) {
-    let key = part(rt, name);
-    let (view, to) = (scroll(pane(rt, FIRST), "page"), key.clone());
-    rt.update(move |_, tx| tx.scroll_into_view_in(view, to));
-    settle(rt, 3);
-    click_on(rt, &key);
-}
-
-/* ------------------------------------------------------- the bar's states */
 
 /// The sample's draft after its reply was changed.
 fn drafted_with(change: impl FnOnce(&mut Value)) -> Runtime<App> {
@@ -376,68 +282,3 @@ pub(super) const BARS: [State; 31] = [
         rt
     }),
 ];
-
-/// The Advanced tab while the other tabs' draft holds a change.
-fn locked_advanced() -> Runtime<App> {
-    let mut rt = drafted();
-    let tab = tabs::tab_key(pane(&rt, FIRST), Tab::Advanced);
-    click_on(&mut rt, &tab);
-    rt
-}
-
-#[test]
-#[ignore = "draws the page's pictures into the folder ALFONSO_ROUTING_PAGE_PICTURES names"]
-fn routing_page_pictures() {
-    let album = Album::open();
-    for (scene_name, _) in scenes::SCENES {
-        let name = scene_name.trim_start_matches("settings-routing-");
-        if !album.wants(name) {
-            continue;
-        }
-        for (size, scale, said) in [WIDE, SMALL, ENLARGED] {
-            let at = |size: (f32, f32)| {
-                let mut rt = scene(name, size);
-                rt.set_viewport(size, scale);
-                settle(&mut rt, 3);
-                rt
-            };
-            album.draw(at(size), &format!("{name}-{said}"), scale);
-            let all = (size.0, whole(at(size)));
-            album.draw(at(all), &format!("{name}-{said}-whole"), scale);
-        }
-    }
-    for (name, from, press) in PRESSED {
-        if !album.wants(name) {
-            continue;
-        }
-        for (size, scale, said) in [WIDE, SMALL] {
-            let mut rt = scene(from, size);
-            rt.set_viewport(size, scale);
-            settle(&mut rt, 3);
-            press(&mut rt);
-            album.draw(rt, &format!("{name}-{said}"), scale);
-        }
-    }
-    let bars = BARS
-        .into_iter()
-        .chain([("finish-first", locked_advanced as _)]);
-    for (name, reach) in bars {
-        let name = format!("bar-{name}");
-        if !album.wants(&name) {
-            continue;
-        }
-        for (size, scale, said) in [WIDE, SMALL, ENLARGED] {
-            let mut rt = reach();
-            rt.update(|s, _| {
-                // The test's list of modules gives no name to draw.
-                let rows = s.data.settings.modules.iter_mut().flatten();
-                for row in rows.flat_map(|rows| &mut rows.modules) {
-                    row.display_name = Some(words::TITLE.into());
-                }
-            });
-            rt.set_viewport(size, scale);
-            settle(&mut rt, 3);
-            album.draw(rt, &format!("{name}-{said}"), scale);
-        }
-    }
-}

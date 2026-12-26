@@ -106,6 +106,7 @@ impl KeptFoot {
                         label: Cow::Borrowed(row.label.as_str()),
                         check: row.check,
                         wait: row.wait.clone(),
+                        unread: false,
                         lasting: row.lasting.clone(),
                     })
                 })

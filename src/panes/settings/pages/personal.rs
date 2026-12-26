@@ -28,8 +28,9 @@ pub(in crate::panes::settings) struct Shown<'a> {
 }
 
 /// The project whose own rows the page of `module` at `level` shows: the
-/// project registry's latest listing, read without failing, names it, and
-/// either its membership is proven now or a stranded draft holds its rows.
+/// project registry's last listing names it, and either its membership is
+/// proven, was proven before what proves it was read again, or a stranded
+/// draft holds its rows. A control drawn without a proof does nothing.
 /// None at Everywhere and at a workspace, and for a project the listing
 /// can't name.
 pub(in crate::panes::settings) fn shown<'a>(
@@ -40,8 +41,8 @@ pub(in crate::panes::settings) fn shown<'a>(
     let Level::Project(id) = level else {
         return None;
     };
-    let (listing, failed) = Driver::level_registry(&s.data);
-    let listing = listing.filter(|_| !failed)?;
+    let (listing, _) = Driver::level_registry(&s.data);
+    let listing = listing?;
     let project = Project::at(level, listing.project(id)?.name.trim())?;
     let key = DraftKey::personal_project(module, id);
     let stranded = s
@@ -50,7 +51,7 @@ pub(in crate::panes::settings) fn shown<'a>(
         .drafts
         .get(&key)
         .is_some_and(editing::Draft::personal_stranded);
-    (stranded || Driver::personal_project(&s.data, module, id).is_some()).then_some(Shown {
+    (stranded || Driver::personal_drawn(&s.data, module, id).is_some()).then_some(Shown {
         project,
         key,
         stranded,
@@ -68,7 +69,7 @@ fn personal_id(key: &DraftKey) -> Option<&str> {
 /// The workspace and name of the project whose personal settings `key`
 /// drafts, for words and speech only, never as proof: the label its draft
 /// was last proven under while a draft holds them, else the label the
-/// registry's current proven listing gives. None where neither names it.
+/// registry's last proven listing gives. None where neither names it.
 pub(in crate::panes::settings) fn scope_label(s: &App, key: &DraftKey) -> Option<String> {
     let id = personal_id(key)?;
     if let Some(label) = s
@@ -80,7 +81,7 @@ pub(in crate::panes::settings) fn scope_label(s: &App, key: &DraftKey) -> Option
     {
         return Some(label.to_owned());
     }
-    Driver::personal_project(&s.data, &key.module_id, id).map(|proof| proof.label().to_owned())
+    Driver::personal_drawn(&s.data, &key.module_id, id).map(str::to_owned)
 }
 
 /// What the dot beside a personal row's control says, and what a screen
@@ -154,6 +155,18 @@ pub(in crate::panes::settings) fn holds(s: &App, window: WindowId, press: &PageP
         &display(s, window),
         press,
     )
+}
+
+/// Whether the settings `press` binds are drawn with controls in window
+/// `window`. While they are read again, or the project is looked up again, the
+/// controls stand as they did, and a press changes nothing: core checks the
+/// authority afresh when it stages.
+pub(in crate::panes::settings) fn stands(s: &App, window: WindowId, press: &PagePress) -> bool {
+    let key = press.key();
+    let owner = Driver::owner(s, window);
+    Driver::level_review(&s.data).can_stage(&s.data.settings, key, owner)
+        && personal_id(key)
+            .is_none_or(|id| Driver::personal_drawn(&s.data, &key.module_id, id).is_some())
 }
 
 /// Whether Review… drawn under `press` may still open its review in window

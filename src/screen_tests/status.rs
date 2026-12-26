@@ -1,3 +1,4 @@
+use alfonso_core::input::RETURN;
 use alfonso_core::window_keys::{StatusMode, status_keys};
 use alfonso_core::wire::Link;
 use rune::{ElementInfo, Key, Runtime};
@@ -101,7 +102,7 @@ fn status_bar_names_the_chat_letters_in_the_pane_and_its_typing_keys_in_the_mess
     let (mut rt, _) = recorded_chat();
     let letters: Vec<_> = [
         "CHAT",
-        "Enter",
+        RETURN,
         "Write",
         "↑↓",
         "Move",
@@ -126,7 +127,7 @@ fn status_bar_names_the_chat_letters_in_the_pane_and_its_typing_keys_in_the_mess
         "CHAT".to_string(),
         // Nothing runs in the recorded chat, so only the key that sends
         // unmodified is named, as the Input settings write it.
-        chord("Return", "Enter"),
+        RETURN.into(),
         "Send".into(),
         chord("⌘'", "Ctrl+'"),
         "Quote".into(),
@@ -153,7 +154,7 @@ fn status_bar_names_the_chat_letters_in_the_pane_and_its_typing_keys_in_the_mess
 
 #[test]
 fn typing_keys_name_send_now_while_a_message_waits_and_model_where_the_chat_offers_it() {
-    let send_now = chord("⌘⇧Return", "Ctrl+Shift+Return");
+    let send_now = chord("⌘⇧Return", "Ctrl+Shift+Enter");
     let model = chord("⌘⇧M", "Ctrl+Shift+M");
     let named = |rt: &Runtime<App>, key: &str, what: &str| {
         words(rt).windows(2).any(|pair| pair == [key, what])
@@ -275,7 +276,7 @@ fn the_artifacts_reader_status_bar_names_note_keys_only_on_a_review() {
             ("v", "Version"),
             ("c", "The file or its changes"),
             ("n p", "Next or previous note"),
-            ("Enter", "Reply"),
+            (RETURN, "Reply"),
             ("d", "Done"),
             ("f", "Won’t fix"),
             ("o", "Reopen"),
@@ -316,7 +317,7 @@ fn the_reader_names_undo_on_a_waiting_mark_and_send_while_drafts_wait() {
     let send = if cfg!(target_os = "macos") {
         "\u{2318}Return"
     } else {
-        "Ctrl+Return"
+        "Ctrl+Enter"
     };
     let mut rt = wide_window();
     rt.update(|s, _| crate::reader_scene(s, "rv_documents_newer"));
@@ -362,7 +363,7 @@ fn the_step_log_names_only_its_supported_pane_keys_and_rests_without_a_frame() {
     let expected = [
         "↑↓",
         "Step",
-        "Return",
+        RETURN,
         "Open step",
         if cfg!(target_os = "macos") {
             "⌥⌘C"
@@ -424,7 +425,7 @@ fn status_bar_caption_and_keys_follow_tab_to_the_next_pane() {
         "BOARD",
         "↑↓",
         "Lane",
-        "Enter",
+        RETURN,
         "Open or fold",
         "f",
         "Finished items",
@@ -442,7 +443,7 @@ fn status_bar_caption_and_keys_follow_tab_to_the_next_pane() {
         "Step",
         "↑↓",
         "Turn",
-        "Enter",
+        RETURN,
         "Open or fold",
         "+ −",
         "Zoom",
@@ -471,6 +472,13 @@ fn status_bar_names_the_computers_keys_this_app_answers() {
             .windows(2)
             .any(|pair| pair == ["e", "Removed computers"])
     );
+    // One key opens a row and saves, and its two hints call it the same.
+    for action in ["Open or close", "Save when ready"] {
+        assert!(
+            words.windows(2).any(|pair| pair == [RETURN, action]),
+            "{action}: {words:?}"
+        );
+    }
 }
 
 fn assert_whole(el: &ElementInfo, bounds @ [x, y, w, h]: [f32; 4], message: &str) {
@@ -646,11 +654,12 @@ fn status_bar_names_the_typing_keys_in_a_rooms_message_box() {
     assert_ne!(keyboard_at(&rt), Some(pane_key(pane)), "the box has it now");
     let command = format!("{MOD}K");
     let fonso = format!("{MOD}1–9");
+    let new_line = format!("Shift+{RETURN}");
     let typing = [
         "ROOM",
-        "Enter",
+        RETURN,
         "Post",
-        "Shift+Enter",
+        new_line.as_str(),
         "New line",
         "@",
         "Name a Fonso",

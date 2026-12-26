@@ -252,6 +252,29 @@ fn a_revocation_seen_before_the_press_leaves_the_drawn_allow_powerless() {
     f.allows_once(&check, "the fresh Allow sent");
 }
 
+/// A press that sends nothing never leaves the card as if it hadn't been
+/// pressed: the review says why, and Allow is there again.
+#[test]
+fn a_check_that_gives_no_signature_says_why_and_offers_allow_again() {
+    use alfonso_core::panes::approval_key as words;
+    let _on = allow_for_tests();
+    let mut f = Filed::v4(|key| registered(key, |_| {}));
+    let check = f.check();
+    f.open(CARD);
+    f.allow_drawn("Allow offered");
+    for (outcome, why) in [
+        (CheckOutcome::Unavailable, words::CANT_CONFIRM_NOW),
+        (CheckOutcome::CancelledOrDeclined, words::DECLINED_APPROVAL),
+    ] {
+        f.press_allow(&check);
+        check.answer(outcome);
+        f.until(why, |rt| drawn(rt, why));
+        f.allow_drawn("Allow offered again");
+    }
+    assert!(answers(&f.vm).is_empty());
+    f.allows_once(&check, "a press after both");
+}
+
 /// Test VM's approvals watch is lost over the same link while the person is
 /// checked, cleanly or refused, and then lists the very same card again.
 /// The signature sends nothing: the delivery it was reviewed on is gone. A

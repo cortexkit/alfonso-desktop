@@ -16,8 +16,11 @@ pub use crate::panes::review_send::Tone;
 /// still waiting for an answer. The drafts themselves have their own file.
 #[derive(Default)]
 pub struct Activity {
-    reviews: HashMap<String, Option<String>>,
-    looking: HashSet<String>,
+    /// The newest review found of each document. One without an entry may
+    /// have one all the same: another device can open it at any time.
+    reviews: HashMap<String, String>,
+    /// The lookups on their way, each with the review known when it started.
+    looking: HashMap<String, Option<String>>,
     sending: HashSet<String>,
     /// The documents whose notes a question's answer is taking along, from
     /// its press until it ends: their own Send is off meanwhile.
@@ -28,43 +31,53 @@ pub struct Activity {
     last: HashMap<String, Last>,
 }
 
-/// What the reader needs to do to show notes that were already sent.
-pub enum Lookup<'a> {
-    /// Find the newest review for this document.
-    Find,
-    /// Read the notes from the review already found.
-    Read(&'a str),
-    /// Nothing to read: no review exists, or a lookup is already on its way.
-    Wait,
+/// What opening a document needs to show notes that were already sent.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Opening<'a> {
+    /// The review already found, to read its notes from meanwhile.
+    pub read: Option<&'a str>,
+    /// Whether to find the document's newest review, which may be another by
+    /// now. Not while a lookup is on its way.
+    pub find: bool,
 }
 
 impl Activity {
     /// Which review to show, if already found.
     pub fn review(&self, key: &str) -> Option<&str> {
-        self.reviews.get(key)?.as_deref()
+        self.reviews.get(key).map(String::as_str)
     }
 
-    /// Whether to find or read the document's newest review.
-    pub fn lookup(&self, key: &str) -> Lookup<'_> {
-        match self.reviews.get(key) {
-            Some(Some(review)) => Lookup::Read(review),
-            Some(None) => Lookup::Wait,
-            None if self.looking.contains(key) => Lookup::Wait,
-            None => Lookup::Find,
+    /// What the document under `key` needs as it opens.
+    pub fn opening(&self, key: &str) -> Opening<'_> {
+        Opening {
+            read: self.review(key),
+            find: !self.looking.contains_key(key),
         }
     }
 
     /// Records that the reader started looking for the document's review.
     pub fn looking(&mut self, key: &str) {
-        self.looking.insert(key.to_string());
+        let known = self.reviews.get(key).cloned();
+        self.looking.insert(key.to_string(), known);
     }
 
-    /// Finishes a lookup. A failed read doesn't establish whether a review exists.
+    /// Finishes a lookup. A failed read doesn't establish whether a review
+    /// exists, and a round that went out meanwhile knows its review better.
     pub fn found(&mut self, key: &str, found: &Result<Option<String>, String>) {
-        self.looking.remove(key);
-        if let Ok(review) = found {
-            self.reviews.insert(key.to_string(), review.clone());
+        let before = self.looking.remove(key);
+        let Ok(review) = found else { return };
+        let known = self.reviews.get(key);
+        let superseded = match &before {
+            Some(before) => before.as_ref() != known,
+            None => known.is_some() && review.is_none(),
+        };
+        if superseded {
+            return;
         }
+        match review {
+            Some(review) => self.reviews.insert(key.to_string(), review.clone()),
+            None => self.reviews.remove(key),
+        };
     }
 
     /// Whether the document's notes are on their way, or wait for their turn
@@ -121,7 +134,9 @@ impl Activity {
     }
 
     /// Starts a round of what a press committed ([`Notes::freeze_round`])
-    /// and returns the known review, if a lookup isn't needed.
+    /// and returns the known review, if a lookup isn't needed. New notes on a
+    /// document with none known need one each time: they open a review, and
+    /// another device may have opened one since the last lookup.
     /// A kept round doesn't look up a review: the saved request names it
     /// already; nor do replies and marks, which go to the review they're on.
     pub fn begin(&mut self, key: &str, notes: &Notes) -> Option<Option<String>> {
@@ -130,14 +145,17 @@ impl Activity {
             Some(_) => Some(None),
             None => match notes.frozen_on() {
                 Some(review) => Some(Some(review.to_owned())),
-                None => self.reviews.get(key).cloned(),
+                None => self.reviews.get(key).cloned().map(Some),
             },
         }
     }
 
-    /// Records the review used when preparing a round.
+    /// Records the review used when preparing a round. A round that names
+    /// none opens one, or is a kept one, which says nothing of the newest.
     pub fn prepared(&mut self, key: &str, review: Option<String>) {
-        self.reviews.insert(key.to_string(), review);
+        if let Some(review) = review {
+            self.reviews.insert(key.to_string(), review);
+        }
     }
 
     /// Stops a send that had no drafts left to put in a round.
@@ -152,7 +170,10 @@ impl Activity {
             self.last.insert(key.to_string(), last.clone());
         }
         if let Some(review) = &after.review {
-            self.reviews.insert(key.to_string(), Some(review.clone()));
+            self.reviews.insert(key.to_string(), review.clone());
+        }
+        if after.gone {
+            self.reviews.remove(key);
         }
     }
 }
@@ -162,6 +183,8 @@ pub struct AfterSend {
     /// The review to read again after it took the round.
     pub review: Option<String>,
     last: Option<Last>,
+    /// The review it went to is there no more.
+    gone: bool,
 }
 
 /// Takes how a send ended, and leaves drafts and any kept round as they
@@ -172,6 +195,7 @@ pub fn settle_drafts(
     at: i64,
 ) -> AfterSend {
     let review = result.as_ref().ok().map(|sent| sent.review.clone());
+    let gone = matches!(&result, Err(Failed::Round(NotSent::NoReview(_))));
     let last = notes.and_then(|notes| {
         match result {
             Ok(sent) => notes.sent(Ok(sent), at),
@@ -184,7 +208,7 @@ pub fn settle_drafts(
         }
         notes.last.clone()
     });
-    AfterSend { review, last }
+    AfterSend { review, last, gone }
 }
 
 /// How a send ended when it wasn't taken.
@@ -197,6 +221,18 @@ pub enum Failed {
 
 /// What the margin says when it couldn't send because the app isn't connected.
 pub const NO_LINK: &str = crate::wire::reconnect::THERE_IS_NO_LINK;
+
+/// What the margin says when nothing could be handed to the paired
+/// `computer` the notes go to. A round `kept` from an earlier try may have
+/// arrived then, so nothing is said of it.
+pub fn unreached(computer: &str, kept: bool) -> String {
+    let away = format!("{computer} can\u{2019}t be reached right now.");
+    if kept {
+        away
+    } else {
+        format!("{away} Your notes weren\u{2019}t sent.")
+    }
+}
 
 /// Why the notes couldn't be sent when the reader couldn't find their review.
 pub fn lookup_failure(reason: &str) -> Failed {
@@ -305,5 +341,83 @@ pub fn footer(
         tone,
         enabled,
         label,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::reviews::{Kind, Subject};
+
+    const DOC: &str = "a document";
+
+    /// Notes with one that a press on Send committed.
+    fn pressed() -> Notes {
+        let mut notes = Notes::new(Subject::File {
+            path: "/Work/plan.md".into(),
+            sha256: "a".repeat(64),
+            agent: "agent_ivo".into(),
+        });
+        let id = notes.add(Kind::Comment, None);
+        assert!(notes.edit(&id, Some("Read this first.".into()), None));
+        notes.freeze_round(None);
+        notes
+    }
+
+    fn found(activity: &mut Activity, review: Option<&str>) {
+        activity.found(DOC, &Ok(review.map(str::to_owned)));
+    }
+
+    #[test]
+    fn a_documents_review_is_looked_up_at_each_opening_and_before_one_is_opened() {
+        let mut activity = Activity::default();
+        let find = |activity: &Activity| activity.opening(DOC).find;
+        assert!(find(&activity));
+        activity.looking(DOC);
+        assert!(!find(&activity), "one lookup at a time");
+        found(&mut activity, None);
+        // Someone may open a review on the phone from now on.
+        assert!(find(&activity));
+        assert_eq!(activity.begin(DOC, &pressed()), None, "look first");
+        activity.empty(DOC);
+        activity.looking(DOC);
+        found(&mut activity, Some("rv_phone"));
+        let read = Some("rv_phone");
+        assert_eq!(activity.opening(DOC), Opening { read, find: true });
+        let known = Some(Some("rv_phone".to_owned()));
+        assert_eq!(activity.begin(DOC, &pressed()), known);
+    }
+
+    #[test]
+    fn a_lookup_that_started_before_a_round_went_doesnt_undo_what_it_said() {
+        let mut activity = Activity::default();
+        activity.looking(DOC);
+        let sent = AfterSend {
+            review: Some("rv_new".into()),
+            last: None,
+            gone: false,
+        };
+        activity.settle(DOC, &sent);
+        found(&mut activity, None);
+        assert_eq!(activity.review(DOC), Some("rv_new"));
+        // One that started after it does say what became of the review.
+        activity.looking(DOC);
+        found(&mut activity, None);
+        assert_eq!(activity.review(DOC), None);
+    }
+
+    #[test]
+    fn a_review_answered_as_gone_is_forgotten() {
+        let mut activity = Activity::default();
+        found(&mut activity, Some("rv_gone"));
+        let mut notes = pressed();
+        activity.begin(DOC, &notes);
+        notes.round_to_send(Some("rv_gone"), "send_1");
+        let answer = NotSent::NoReview("This review is gone.".into());
+        let after = settle_drafts(Err(Failed::Round(answer)), Some(&mut notes), 0);
+        activity.settle(DOC, &after);
+        assert_eq!(activity.review(DOC), None);
+        notes.freeze_round(None);
+        assert_eq!(activity.begin(DOC, &notes), None, "the next press looks");
     }
 }

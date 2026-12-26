@@ -8,27 +8,15 @@ use std::{collections::BTreeMap, path::Path};
 use alfonso_core::wire::{
     Op, request,
     tool_display::{
-        Call, DetailReply, Display, LiveFrame, Notice, PinView, Read, Record, ToolDisplay,
-        ViewAnswer, detail, detail_reply, live_frame, live_watch_params, notice, records, views,
+        Call, Display, PinView, Read, Record, ToolDisplay, ViewAnswer, detail, records, views,
     },
     transcript::{self, Key},
 };
 use serde_json::{Value, json};
 
 const CALL: &str = "ck_test";
-const EXCHANGES: [&str; 11] = [
-    "01-page",
-    "02-views",
-    "03-watch-open",
-    "04-watch-start",
-    "05-records-running",
-    "06-watch-live",
-    "07-detail-live",
-    "08-watch-record",
-    "09-records-ended",
-    "10-watch-detail",
-    "11-detail",
-];
+/// What the app still asks for of the set.
+const EXCHANGES: [&str; 2] = ["02-views", "11-detail"];
 
 fn file(set: &str, name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -50,9 +38,8 @@ fn key() -> Key {
     ("broca".into(), "alfonso:head".into())
 }
 fn the_call() -> Call {
-    let page = transcript::page(&v1("01-page")).unwrap();
-    let calls: Vec<_> = page
-        .messages
+    let messages = transcript::page_messages(&v1("01-page"));
+    let calls: Vec<_> = messages
         .iter()
         .flat_map(|message| message.parts.iter().filter_map(Call::of))
         .collect();
@@ -67,13 +54,7 @@ fn the_call() -> Call {
 #[test]
 fn every_recorded_request_is_the_one_the_app_builds() {
     let call = the_call();
-    let ops = [
-        Op::OccipitalTranscriptPage,
-        Op::OccipitalToolViews,
-        Op::OccipitalToolRecords,
-        Op::OccipitalToolDetail,
-        Op::OccipitalToolRecordsWatch,
-    ];
+    let ops = [Op::OccipitalToolViews, Op::OccipitalToolDetail];
     for name in EXCHANGES {
         let recorded = json_of(&v1(&format!("{name}.request")));
         let method = recorded["method"].as_str().unwrap();
@@ -83,24 +64,13 @@ fn every_recorded_request_is_the_one_the_app_builds() {
             .unwrap_or_else(|| panic!("{name}: no operation sends {method}"));
         let expected = &recorded["params"];
         let (built_op, built) = match op {
-            // The transcript page is the transcript reader's request, with
-            // its own page size; it names the same chat.
-            Op::OccipitalTranscriptPage => {
-                assert_eq!(
-                    (&expected["harness"], &expected["session"]),
-                    (&json!(key().0), &json!(key().1)),
-                    "{name}"
-                );
-                continue;
-            }
             Op::OccipitalToolViews => {
                 Read::Views(vec![call.pin.clone()], BTreeMap::new()).request()
             }
-            Op::OccipitalToolRecords => Read::Records(key(), vec![call.key.clone()]).request(),
             Op::OccipitalToolDetail => Read::Detail(key(), call.key.clone()).request(),
-            Op::OccipitalToolRecordsWatch => (op, live_watch_params(&key())),
             _ => unreachable!(),
-        };
+        }
+        .unwrap();
         assert_eq!(built_op, op, "{name}");
         let (_, _, body) = request(op, &built);
         assert_eq!(json_of(&body)["method"], method, "{name}");
@@ -133,29 +103,6 @@ fn every_recorded_reply_reads_through_the_app_s_decoders() {
         Some("sha256:dc4b1a7b77c5754a3461f6467430cf9cbb72ed41b8eaaab3ead777edbc8146da")
     );
 
-    for (name, expected) in [
-        ("03-watch-open", Notice::Calls(Vec::new())),
-        ("04-watch-start", Notice::Calls(vec![CALL.into()])),
-        ("08-watch-record", Notice::Calls(vec![CALL.into()])),
-        ("10-watch-detail", Notice::Calls(vec![CALL.into()])),
-    ] {
-        let bytes = v1(name);
-        assert_eq!(notice(&bytes).unwrap(), expected, "{name}");
-        assert_eq!(
-            live_frame(&bytes).unwrap(),
-            LiveFrame::Notice(expected),
-            "{name}"
-        );
-    }
-    assert_eq!(
-        live_frame(&v1("06-watch-live")).unwrap(),
-        LiveFrame::Live {
-            call: CALL.into(),
-            seq: 2
-        }
-    );
-    assert!(notice(&v1("06-watch-live")).is_err());
-
     let running = records(&v1("05-records-running")).unwrap();
     assert!(running.calls.skipped.is_empty());
     assert_eq!(running.loading_window_ms, 5000);
@@ -170,15 +117,6 @@ fn every_recorded_reply_reads_through_the_app_s_decoders() {
     assert_eq!(
         running.starts,
         BTreeMap::from([(CALL.into(), json!({"description":"Run the module tests"}))])
-    );
-
-    assert_eq!(detail(&v1("07-detail-live")).unwrap(), Value::Null);
-    assert_eq!(
-        detail_reply(&v1("07-detail-live")).unwrap(),
-        DetailReply {
-            detail: Value::Null,
-            live: Some(json!({"output":"running 12 tests\ntest a ... ok\n","seq":2}))
-        }
     );
 
     let ended = records(&v1("09-records-ended")).unwrap();
@@ -197,13 +135,6 @@ fn every_recorded_reply_reads_through_the_app_s_decoders() {
 
     let done = json!({"output":"running 12 tests\ntest a ... ok\ntest result: ok. 12 passed\n"});
     assert_eq!(detail(&v1("11-detail")).unwrap(), done);
-    assert_eq!(
-        detail_reply(&v1("11-detail")).unwrap(),
-        DetailReply {
-            detail: done,
-            live: None
-        }
-    );
 }
 
 /// The words a row's header and badge, or a page's text, show in order.
@@ -232,8 +163,8 @@ fn words(display: &Display) -> Vec<String> {
     out
 }
 
-/// The published row reads only the record, and the published page reads
-/// the final detail's output, or else the live output.
+/// The published row reads only the record. The published page reads the final
+/// detail's output, and names live output, of which it finds none.
 #[test]
 fn the_published_row_and_page_follow_the_recorded_command() {
     let call = the_call();
@@ -249,7 +180,7 @@ fn the_published_row_and_page_follow_the_recorded_command() {
     ] {
         let read = Read::Template(digest.clone().unwrap());
         let recorded = json_of(&v2(&format!("{name}.request")));
-        let (op, params) = read.request();
+        let (op, params) = read.request().unwrap();
         assert_eq!(op.name(), recorded["method"], "{name}");
         assert_eq!(params, recorded["params"], "{name}");
         assert!(
@@ -261,7 +192,6 @@ fn the_published_row_and_page_follow_the_recorded_command() {
     let now = 1_793_500_002_000;
     let row = |state: &ToolDisplay| state.row(&key(), &call, now, "UTC");
     let page = |state: &ToolDisplay| words(&state.page(&key(), &call, None, now, "UTC"));
-    let records_read = Read::Records(key(), vec![CALL.into()]);
     let detail_read = Read::Detail(key(), CALL.into());
     let waiting =
         |display: &Display| matches!(display, Display::Rich { slots, .. } if slots.len() == 1);
@@ -271,7 +201,7 @@ fn the_published_row_and_page_follow_the_recorded_command() {
 
     assert!(
         state
-            .land_bytes(&records_read, Ok(&v1("05-records-running")))
+            .land_records(&key(), &v1("05-records-running"))
             .is_empty()
     );
     assert_eq!(
@@ -285,28 +215,15 @@ fn the_published_row_and_page_follow_the_recorded_command() {
     );
     assert_eq!(page(&state), [""]);
 
-    let running = "running 12 tests\ntest a ... ok\n";
     assert!(
         state
-            .land_bytes(&detail_read, Ok(&v1("07-detail-live")))
-            .is_empty()
-    );
-    assert_eq!(page(&state), [running]);
-    assert_eq!(row(&state), before, "a row never shows live output");
-
-    assert!(
-        state
-            .land_bytes(&records_read, Ok(&v1("09-records-ended")))
+            .land_records(&key(), &v1("09-records-ended"))
             .is_empty()
     );
     let ended = row(&state);
     assert_eq!(words(&ended), ["cargo test", "Done"]);
     assert!(!waiting(&ended));
-    assert_eq!(
-        page(&state),
-        [running],
-        "the record alone keeps the live output"
-    );
+    assert_eq!(page(&state), [""], "the record alone has no output");
 
     assert!(
         state
@@ -315,11 +232,5 @@ fn the_published_row_and_page_follow_the_recorded_command() {
     );
     let done = ["running 12 tests\ntest a ... ok\ntest result: ok. 12 passed\n"];
     assert_eq!(page(&state), done);
-    assert!(
-        state
-            .land_bytes(&detail_read, Ok(&v1("07-detail-live")))
-            .is_empty()
-    );
-    assert_eq!(page(&state), done, "a late live snapshot changes nothing");
     assert_eq!(row(&state), ended);
 }

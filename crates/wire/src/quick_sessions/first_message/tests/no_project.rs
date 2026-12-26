@@ -11,15 +11,24 @@ fn row() -> Value {
     row
 }
 
+/// The personas read of a computer that needs a project for each session.
+fn without_the_offer() -> Value {
+    let mut reply = personae("read-default.json");
+    let result = reply["result"].as_object_mut().unwrap();
+    result.remove("without_project");
+    reply
+}
+
 /// An editor with no project picked, on a computer whose personas read says
 /// that it can do without one where `offered`.
 fn setup(offered: bool) -> Setup {
     let mut s = Setup::chat();
-    if offered {
-        let mut reply = personae("read-default.json");
-        described::offers_without_project(&mut reply["result"]);
-        read(&mut s.sessions, &s.input.owner, &reply);
-    }
+    let reply = if offered {
+        personae("read-default.json")
+    } else {
+        without_the_offer()
+    };
+    read(&mut s.sessions, &s.input.owner, &reply);
     s.input.picks.place = OpenPlace::OwnFolder;
     s.input.folders.clear();
     s.sessions.set_open_picks(s.id, s.input.picks.clone());
@@ -101,11 +110,7 @@ fn only_a_computer_that_offers_it_is_asked() {
     );
     let mut s = setup(true);
     let press = s.review();
-    read(
-        &mut s.sessions,
-        &s.input.owner,
-        &personae("read-default.json"),
-    );
+    read(&mut s.sessions, &s.input.owner, &without_the_offer());
     assert_eq!(
         s.send_with(&press, OPEN_KEY).unwrap_err(),
         OpenBlock::ProjectNeeded
@@ -131,7 +136,7 @@ fn check_again_reads_every_session_and_finds_it_by_its_key() {
     let (ticket, request) = check_page(&mut s);
     assert_eq!(request.params(), &json!({"limit": LIMIT}));
     let mut other =
-        recording("quick-sessions-v1.3", "open-code.json")["reply"]["result"]["session"].clone();
+        recording("quick-sessions-v1.4", "open-code.json")["reply"]["result"]["session"].clone();
     other["title"] = json!("Another session");
     page(&mut s.sessions, &ticket, &[other, row()], None).unwrap();
     assert!(matches!(

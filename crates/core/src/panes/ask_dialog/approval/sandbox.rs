@@ -2,8 +2,8 @@
 
 use crate::wire::consent::sandbox_escape::Choice;
 
-pub const CONFIRM: &str = "Confirm on this computer…";
-pub const DID_NOT_CONFIRM: &str = "This computer didn’t confirm it, so the command didn’t run.";
+pub const CONFIRM: &str = "Verify it\u{2019}s you…";
+pub const DID_NOT_CONFIRM: &str = "Verifying it’s you didn’t complete, so the command didn’t run.";
 
 /// What the command card says while it waits for the person to verify it's
 /// them, the same on every system.

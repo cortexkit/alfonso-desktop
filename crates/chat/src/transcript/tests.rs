@@ -1,3 +1,27 @@
+//! What the app reads of a recorded message and of how a run ended.
+
+use super::ending::*;
+use super::*;
+
+/// A recorded page, as far as these tests read it.
+struct Page {
+    messages: Vec<Message>,
+    /// The rows that nobody could read, by their ids.
+    unreadable: Vec<String>,
+    last_run: Option<LastRun>,
+}
+
+fn page(body: &[u8]) -> Result<Page, serde_json::Error> {
+    let mut page: Value = crate::decode(body)?;
+    let rows = serde_json::from_value(page["messages"].take())?;
+    let (messages, unreadable) = messages(rows);
+    Ok(Page {
+        messages,
+        unreadable,
+        last_run: serde_json::from_value(page["lastRun"].take())?,
+    })
+}
+
 /// Occipital's `phone-reader-host-notes-v3`: OpenCode 2's three notes
 /// asking the agent to go on read as their kinds, from the host part's
 /// `hostCode`, never as the person's text or the host's own sentence.
@@ -29,10 +53,6 @@ fn host_notes_read_by_their_code() {
     .unwrap();
     assert_eq!(not_host.chat_notice_text(), Some("Go on."));
 }
-
-use super::through::{Reading, apply_claimed, take_notice};
-use super::*;
-use tokio::sync::mpsc;
 
 #[test]
 fn runner_contract_host_frames_resolve_to_parts_on_full_and_simple_pages() {
@@ -388,43 +408,6 @@ fn model_fallback_reason_keeps_unrecognized_strings() {
 }
 
 #[test]
-fn model_fallback_tagged_rows_decode_in_pages_claims_and_watches() {
-    let bytes = fixture_bytes!("phone-reader-host-notes-v2/01-page-host-notes.json");
-    let page = page(bytes).unwrap();
-    assert!(page.unreadable.is_empty());
-    assert_eq!(page.messages.len(), 7);
-    let expected = Some(ModelFallback {
-        requested: "claude-fable-5-2".into(),
-        answered: "claude-opus-4-8".into(),
-        reason: None,
-    });
-    assert_eq!(page.messages[4].model_fallback, expected);
-    assert_eq!(page.messages[5].model_fallback, None);
-    assert_eq!(
-        page.messages[6].model_fallback,
-        Some(ModelFallback {
-            requested: "provider/requested".into(),
-            answered: "provider/answered".into(),
-            reason: None,
-        })
-    );
-    let value: Value = serde_json::from_slice(bytes).unwrap();
-    for claim in [
-        serde_json::json!({"claim":"matched", "vouchedFromMessageId":"held", "newTurns":value["result"]["messages"]}),
-        serde_json::json!({"claim":"diverged", "resync":{"messages":value["result"]["messages"]}}),
-    ] {
-        let watch = notice(&serde_json::to_vec(&claim).unwrap()).unwrap();
-        let read = claim_reply(&serde_json::to_vec(&serde_json::json!({"result":claim})).unwrap())
-            .unwrap();
-        for decoded in [watch, read] {
-            assert!(decoded.unreadable.is_empty());
-            let rows = decoded.resync.as_ref().unwrap_or(&decoded.new_turns);
-            assert_eq!(rows, &page.messages);
-        }
-    }
-}
-
-#[test]
 fn model_fallback_unreadable_metadata_keeps_reply() {
     for malformed in [
         Value::Null,
@@ -448,52 +431,6 @@ fn model_fallback_unreadable_metadata_keeps_reply() {
         assert_eq!(page.messages[0].model_fallback, None);
         assert_eq!(page.messages[0].parts, vec![Part::Text("The reply".into())]);
     }
-}
-
-/// In `phone-reader-say-v2`, a `say` message also carries what
-/// prefrontal recorded when the agent sent it: the person's message it
-/// answers, the quote prefrontal checked against the person's words,
-/// the items it carries and its alert level. One whose quote didn't
-/// match still names the message it answers, but carries no quote.
-#[test]
-fn the_say_samples_with_the_record_read_its_reply_quote_and_items() {
-    for body in [
-        fixture_bytes!("phone-reader-say-v2/01-newest-page.json").as_slice(),
-        fixture_bytes!("phone-reader-say-v2/02-exact-read.json").as_slice(),
-    ] {
-        let page = page(body).unwrap();
-        let m2 = page.messages.iter().find(|m| m.message_id == "m2").unwrap();
-        let Some(Part::Message(said)) = m2.parts.last() else {
-            panic!("m2 ends with no message: {:?}", m2.parts);
-        };
-        let reply = said.reply_to.as_ref().unwrap();
-        assert_eq!(reply.message_id, "m1");
-        assert_eq!(reply.quote.as_deref(), Some("Did the build pass?"));
-        assert_eq!(said.level.as_deref(), Some("attention"));
-        assert_eq!(said.call_key.as_deref(), Some("ck_say"));
-        let [image, link] = &said.media[..] else {
-            panic!("not an image and a link: {:?}", said.media);
-        };
-        assert_eq!(image.kind, "image");
-        assert_eq!(image.artifact.as_deref(), Some("art_1234abcd"));
-        assert_eq!((image.width, image.height), (Some(1280), Some(720)));
-        assert_eq!(link.kind, "link");
-        assert_eq!(link.title.as_deref(), Some("Gate run"));
-        assert_eq!(
-            link.url.as_deref(),
-            Some("https://github.com/cortexkit/occipital/actions")
-        );
-    }
-    let page = page(fixture_bytes!("phone-reader-say-v2/01-newest-page.json")).unwrap();
-    let m8 = page.messages.iter().find(|m| m.message_id == "m8").unwrap();
-    let [Part::Message(said)] = &m8.parts[..] else {
-        panic!("m8 isn't one message: {:?}", m8.parts);
-    };
-    let reply = said.reply_to.as_ref().unwrap();
-    assert_eq!(
-        (reply.message_id.as_str(), reply.quote.as_deref()),
-        ("m1", None)
-    );
 }
 
 /// In `phone-reader-say-diff-v1`, a `say` message carries change sets:
@@ -639,250 +576,6 @@ fn a_say_message_part_reads_as_what_the_agent_said() {
     assert_eq!(parts[2], Part::Unreadable);
 }
 
-#[test]
-fn rich_reply_samples_keep_optional_stamps_in_pages_exact_reads_and_live_frames() {
-    let page = page(fixture_bytes!(
-        "occipital-reader-samples-v4/63-newest-page.json"
-    ))
-    .unwrap();
-    let stamped = page
-        .messages
-        .iter()
-        .find(|m| m.ordinal == Some(99))
-        .unwrap();
-    let stamp = stamped.rich_ui.as_ref().unwrap();
-    assert_eq!(stamp.dialect, "1.0");
-    assert_eq!(
-        stamp.catalog_digest,
-        "beb0904e8b402916d84d7609a8b06db30ac308f692dcc048db2dc1138cd0c986"
-    );
-    assert!(
-        page.messages
-            .iter()
-            .any(|m| m.role == Role::User && m.rich_ui.is_none())
-    );
-    let exact = exact_message(
-        fixture_bytes!("occipital-reader-samples-v4/64-exact-read.json"),
-        &stamped.message_id,
-    )
-    .unwrap();
-    assert_eq!(exact.message.rich_ui.as_ref(), Some(stamp));
-    let malformed = serde_json::json!({"result": {"messages": [{
-        "messageId": "bad-stamp", "role": "assistant", "parts": [{"type":"text", "text":"Still readable"}],
-        "richUi": {"dialect": 10, "catalogDigest": null}
-    }]}});
-    let plain = super::page(&serde_json::to_vec(&malformed).unwrap()).unwrap();
-    assert_eq!(plain.messages.len(), 1);
-    assert!(plain.messages[0].rich_ui.is_none());
-    for bytes in [
-        fixture_bytes!("occipital-reader-samples-v4/61-display-watch.notice-2.json").as_slice(),
-        fixture_bytes!("occipital-reader-samples-v4/61-display-watch.notice-3.json").as_slice(),
-    ] {
-        let Display::Frames(batch) = display(bytes).unwrap() else {
-            panic!("frames expected")
-        };
-        // These frames name no `order`, so on the ordered feed they place
-        // nothing live; their stamp still reads on each. An ordered
-        // reply carries its stamp to the live reply
-        // (`live_tests::an_ordered_reply_keeps_its_stamp`).
-        assert!(batch.frames.iter().any(|one| matches!(
-            &one.frame,
-            Frame::Text { rich_ui: Some(rich), .. } if rich == stamp
-        )));
-    }
-}
-
-/// A bare reply as the success body the daemon delivers.
-fn wrapped(bare: &str) -> Vec<u8> {
-    let value: Value = serde_json::from_str(bare).unwrap();
-    serde_json::to_vec(&serde_json::json!({ "result": value })).unwrap()
-}
-
-/// The notices that rode a chat's calls are read beside its page, in
-/// Occipital's recorded order: nothing before the watch listens, then
-/// every call held at once, each call once, and a call the watch names
-/// again. A call that arrives later is read too.
-#[test]
-fn notices_are_read_once_the_watch_listens_then_as_it_names_calls() {
-    use super::super::notices;
-    let recorded = |name: &str| -> Value {
-        let path = format!(
-            "{}/../../fixtures/phone-reader-notices-v1/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    };
-    let body = |name: &str| serde_json::to_vec(&recorded(name)).unwrap();
-    let mut all = Transcripts::default();
-    let key: Key = ("opencode2".into(), "ses_head".into());
-    all.apply_test(&key, Update::Readable(Readable::Ready));
-    all.apply_test(&key, Update::Page(page(&body("01-page.json")).unwrap()));
-    assert_eq!(
-        all.notices_request(&key),
-        None,
-        "read before the watch listens"
-    );
-    all.apply_test(&key, Update::NoticesListening);
-    let asked = all.notices_request(&key).expect("every call is due");
-    assert_eq!(
-        notices::params(&key, &asked, false),
-        recorded("02-notices.request.json")["params"]
-    );
-    all.begin_notices(&key, &asked);
-    assert_eq!(all.notices_request(&key), None, "two reads at once");
-    all.apply_notices(&key, &asked, notices::decode(&body("02-notices.json")));
-    let held = &all.of(&key).unwrap().notices;
-    assert_eq!(held["ck_one"].len(), 1);
-    assert_eq!(held["ck_two"].len(), 2);
-    assert!(!held.contains_key("ck_three"));
-    assert_eq!(all.notices_request(&key), None, "a call read twice");
-    let named = notices::hint(&body("04-notices-watch-hint.json")).unwrap();
-    all.apply_test(&key, Update::NoticesNamed(named));
-    let asked = all.notices_request(&key).expect("the named call is due");
-    assert_eq!(
-        notices::params(&key, &asked, false),
-        recorded("05-notices-after-hint.request.json")["params"]
-    );
-    all.begin_notices(&key, &asked);
-    all.apply_notices(
-        &key,
-        &asked,
-        notices::decode(&body("05-notices-after-hint.json")),
-    );
-    assert!(
-        all.of(&key).unwrap().notices["ck_three"][0]
-            .text
-            .starts_with("Context is at 71%")
-    );
-    // A call in a message that arrives later is read too.
-    let mut later = all.of(&key).unwrap().messages[0].clone();
-    later.message_id = "msg_later".into();
-    later.parts = vec![Part::Tool {
-        call_id: None,
-        media: Vec::new(),
-        tool: "bash".into(),
-        arguments: None,
-        content: None,
-        arguments_truncated: false,
-        output_bytes: None,
-        status: None,
-        is_error: Some(false),
-        started_at_ms: None,
-        finished_at_ms: None,
-        unanswered: None,
-        call_key: Some("ck_later".into()),
-        part_key: None,
-        provider_executed: false,
-        schema_pin: None,
-        input: None,
-        input_truncated_fields: Vec::new(),
-    }];
-    all.apply_test(&key, Update::Turns(vec![later]));
-    assert_eq!(
-        all.notices_request(&key),
-        Some(vec!["ck_later".to_string()])
-    );
-}
-
-#[test]
-fn turn_note_hints_reread_and_replace_the_live_form() {
-    use super::super::notices;
-    let sample = |name: &str| {
-        let path = format!(
-            "{}/../../fixtures/phone-reader-notices-v3/{name}.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        std::fs::read(path).unwrap()
-    };
-    let mut all = Transcripts::default();
-    let key: Key = ("opencode2".into(), "ses_head".into());
-    all.apply_test(&key, Update::Readable(Readable::Ready));
-    all.apply_test(&key, Update::Page(page(&sample("01-page")).unwrap()));
-    all.apply_test(&key, Update::NoticesListening);
-    let asked = all.notices_request(&key).unwrap();
-    assert_eq!(asked, ["ck_one", "ck_two", "ck_three", "ck_four"]);
-    all.begin_notices(&key, &asked);
-    all.apply_notices(&key, &asked, notices::decode(&sample("02-notices")));
-    assert!(all.notices_request(&key).is_none());
-
-    for name in ["04-notices-watch-hint", "05-notices-watch-hint-no-form"] {
-        all.apply_test(
-            &key,
-            Update::NoticesNamed(notices::hint(&sample(name)).unwrap()),
-        );
-    }
-    let asked = all.notices_request(&key).unwrap();
-    assert_eq!(asked, ["ck_three", "ck_four"], "hints still batch calls");
-    all.begin_notices(&key, &asked);
-    all.apply_notices(&key, &asked, notices::decode(&sample("06-notices-live")));
-    let held = &all.of(&key).unwrap().notices;
-    assert!(held["ck_three"][0].is_turn_note());
-    assert!(!held["ck_four"][0].is_turn_note());
-    let old_text = held["ck_four"][0].text.clone();
-
-    all.apply_test(&key, Update::Page(page(&sample("07-page-again")).unwrap()));
-    assert!(
-        all.notices_request(&key).is_none(),
-        "an unchanged page needs no reread"
-    );
-    let corrected = notices::hint(&sample("08-notices-watch-hint-corrected")).unwrap();
-    all.apply_test(&key, Update::NoticesNamed(corrected.clone()));
-    let asked = all
-        .notices_request(&key)
-        .expect("a known call is reread on its hint");
-    assert_eq!(asked, ["ck_four"]);
-    all.begin_notices(&key, &asked);
-    // A hint while the read is out must survive that read's answer.
-    all.apply_test(&key, Update::NoticesNamed(corrected));
-    assert!(
-        all.notices_request(&key).is_none(),
-        "only one read at a time"
-    );
-    let revision = all.of(&key).unwrap().revision();
-    all.apply_notices(
-        &key,
-        &asked,
-        notices::decode(&sample("09-notices-corrected")),
-    );
-    let held = all.of(&key).unwrap();
-    assert!(
-        held.notices["ck_four"][0].is_turn_note(),
-        "the stored form replaces the live fallback"
-    );
-    assert_eq!(held.notices["ck_four"][0].text, old_text);
-    assert_ne!(
-        held.revision(),
-        revision,
-        "the pane must redraw the corrected form"
-    );
-    assert_eq!(all.notices_request(&key), Some(vec!["ck_four".into()]));
-}
-
-#[test]
-fn turn_note_reread_replaces_an_omitted_call() {
-    use super::super::notices;
-    let mut all = Transcripts::default();
-    let key = ("opencode2".into(), "ses_head".into());
-    all.apply_test(&key, Update::Readable(Readable::Ready));
-    all.apply_test(&key, Update::NoticesListening);
-    let calls = vec!["ck_one".into()];
-    let read = notices::decode(
-        br#"{"result":{"calls":{"ck_one":[{"sender":"magic-context","text":"Old notice"}]}}}"#,
-    );
-    all.apply_notices(&key, &calls, read);
-    all.apply_test(&key, Update::NoticesNamed(calls.clone()));
-    let asked = all.notices_request(&key).unwrap();
-    all.begin_notices(&key, &asked);
-    let revision = all.of(&key).unwrap().revision();
-    all.apply_notices(&key, &asked, Ok(HashMap::new()));
-    let held = all.of(&key).unwrap();
-    assert!(
-        !held.notices.contains_key("ck_one"),
-        "an omitted call has no notices"
-    );
-    assert_ne!(held.revision(), revision);
-}
-
 /// Each message a module sent carries at most one mark, in Occipital's
 /// `phone-reader-notices-v2`; the person's own carries none.
 #[test]
@@ -912,65 +605,11 @@ fn a_page_says_who_sent_each_message_the_person_did_not_write() {
     assert_eq!(marks[4], &Marks::default(), "the Fonso's answer");
 }
 
-#[test]
-fn a_session_two_followers_share_is_kept_until_both_let_go() {
-    let mut all = Transcripts::default();
-    let key: Key = ("broca".into(), "ses_step".into());
-    all.acquire(&key, false);
-    all.acquire(&key, false);
-    all.release(&key);
-    assert!(all.followed(&key), "one follower is left");
-    all.release(&key);
-    assert!(!all.followed(&key), "the last follower let it go");
-    assert!(all.of(&key).is_some(), "it is kept");
-}
-
-#[test]
-fn a_page_says_which_files_a_message_may_carry() {
-    // The recorded page is bare, as published; the wire wraps it.
-    let recorded: Value = serde_json::from_slice(fixture_bytes!(
-        "phone-message-idempotency-v1/transcript-page.json"
-    ))
-    .unwrap();
-    let served = serde_json::to_vec(&serde_json::json!({ "result": recorded["reply"] })).unwrap();
-    assert_eq!(
-        super::page(&served).unwrap().accepts,
-        Some(Vec::new()),
-        "takes none"
-    );
-    let mut takes = recorded["reply"].clone();
-    takes["acceptsAttachments"] = true.into();
-    takes["acceptedMimeTypes"] = serde_json::json!(["image/png", "application/pdf"]);
-    let served = serde_json::to_vec(&serde_json::json!({ "result": takes })).unwrap();
-    assert_eq!(
-        super::page(&served).unwrap().accepts,
-        Some(vec!["image/png".to_string(), "application/pdf".to_string()])
-    );
-    // Prefrontal's own newest page of a session whose model it couldn't
-    // place says "unknown": the page reads, and offers no files.
-    let unknown = fixture_bytes!("phone-reader/opencode-newest.json");
-    let served = serde_json::to_vec(&serde_json::json!({
-        "result": serde_json::from_slice::<Value>(unknown).unwrap()
-    }))
-    .unwrap();
-    let page = super::page(&served).expect("an unknown answer reads");
-    assert_eq!(page.accepts, Some(Vec::new()), "unknown offers none");
-    assert_eq!(page.messages.len(), 1);
-    takes.as_object_mut().unwrap().remove("acceptsAttachments");
-    takes.as_object_mut().unwrap().remove("acceptedMimeTypes");
-    let served = serde_json::to_vec(&serde_json::json!({ "result": takes })).unwrap();
-    assert_eq!(
-        super::page(&served).unwrap().accepts,
-        None,
-        "a page that says neither"
-    );
-}
-
 /// Occipital names each reasoning passage's part, as it does a tool
 /// call's, and Magic Context names the reasoning it dropped by that key.
 #[test]
 fn a_reasoning_passage_keeps_its_part_key() {
-    let page = super::page(
+    let page = self::page(
         fixture!("phone-reader-queued-sends-v1/06-newest-page-while-queued.json").as_bytes(),
     )
     .unwrap();
@@ -987,103 +626,6 @@ fn a_reasoning_passage_keeps_its_part_key() {
         keys.contains(&Some("prt_183909de3001pkAonOCHSU9RCM")),
         "{keys:?}"
     );
-}
-
-/// Occipital's list of this app's held and refused sends, on a newest
-/// page, on a claim's answer and as a notice of its own, recorded in
-/// `phone-reader-queued-sends-v1`. A page or an answer with the
-/// session's facts and no list lists none; a notice of the list alone
-/// is never read as a claim's answer.
-#[test]
-fn the_held_sends_come_with_pages_answers_and_notices_of_their_own() {
-    let page = |name: &str| {
-        let raw = match name {
-            "06" => fixture!("phone-reader-queued-sends-v1/06-newest-page-while-queued.json"),
-            _ => fixture!("phone-reader-queued-sends-v1/08-newest-page-after-delivery.json"),
-        };
-        super::page(raw.as_bytes()).unwrap()
-    };
-    let queued = page("06").queued;
-    assert_eq!(queued.len(), 2);
-    assert!(
-        queued
-            .iter()
-            .all(|send| send.state == "queued" && !send.unsent())
-    );
-    assert!(page("08").queued.is_empty());
-    let notice = |n: usize| -> &'static str {
-        match n {
-            1 => {
-                fixture!("phone-reader-queued-sends-v1/02-transcript-watch-opted-in.notice-1.json")
-            }
-            2 => {
-                fixture!("phone-reader-queued-sends-v1/02-transcript-watch-opted-in.notice-2.json")
-            }
-            3 => {
-                fixture!("phone-reader-queued-sends-v1/02-transcript-watch-opted-in.notice-3.json")
-            }
-            _ => {
-                fixture!("phone-reader-queued-sends-v1/02-transcript-watch-opted-in.notice-8.json")
-            }
-        }
-    };
-    assert_eq!(queued_notice(notice(2).as_bytes()).unwrap().len(), 1);
-    assert_eq!(
-        queued_notice(notice(8).as_bytes()),
-        Some(Vec::new()),
-        "it emptied"
-    );
-    for answer in [1, 3] {
-        assert_eq!(
-            queued_notice(notice(answer).as_bytes()),
-            None,
-            "an answer isn't a list"
-        );
-    }
-    assert_eq!(
-        super::notice(notice(1).as_bytes()).unwrap().queued,
-        Some(Vec::new())
-    );
-    let carried = super::notice(notice(3).as_bytes()).unwrap().queued.unwrap();
-    assert_eq!(
-        carried[0].client_message_id,
-        "22d44c9a-187c-499c-bf40-b48958157e80"
-    );
-    // Applied, the list replaces the one held.
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(page("06")));
-    transcript.apply(Update::Queued(queued_notice(notice(8).as_bytes()).unwrap()));
-    assert!(transcript.queued.is_empty());
-    // What a refused send's entry carries (`phone-reader-account-wait-v2`).
-    let refused =
-        queued_notice(fixture!("phone-reader-account-wait-v2/05-queued-limit.json").as_bytes())
-            .unwrap();
-    assert!(refused[0].unsent());
-    assert_eq!(
-        (refused[0].runner_code.as_deref(), refused[0].retry_after_ms),
-        (Some("account_limit_exhausted"), Some(120_000))
-    );
-}
-
-/// The watch asks Occipital for its notices of the list alone, as the
-/// recorded opted-in watch did, and for the running call besides.
-#[test]
-fn an_occipital_watch_asks_for_the_held_sends() {
-    let mut recorded: Value = serde_json::from_str(fixture!(
-        "phone-reader-queued-sends-v1/02-transcript-watch-opted-in.request.json"
-    ))
-    .unwrap();
-    let claim = recorded["claim"].clone();
-    let harness = recorded["harness"].as_str().unwrap().to_owned();
-    let session = recorded["session"].as_str().unwrap().to_owned();
-    // The recorded request predates these history opt-ins.
-    recorded["acceptRunning"] = true.into();
-    if ordered_feed() {
-        recorded["acceptOrderedFrames"] = true.into();
-    }
-    recorded["acceptTurnEnds"] = true.into();
-    recorded["acceptTurnSaid"] = true.into();
-    assert_eq!(watch_params(&harness, &session, claim), recorded);
 }
 
 /// A run stopped by an attachment the model can't take says so; when the
@@ -1113,15 +655,6 @@ fn a_run_stopped_by_an_attachment_limit_says_so() {
         "phone-reader-media-limit-v1/02-last-run-provider-code-only.json"
     ));
     assert_eq!(provider.words, PLAIN_FAILURE);
-    let queued = queued_notice(
-        fixture!("phone-reader-media-limit-v1/03-unsent-media-limit.json").as_bytes(),
-    )
-    .unwrap();
-    assert!(queued[0].unsent());
-    assert_eq!(
-        queued[0].runner_code.as_deref(),
-        Some("media_limit_exceeded")
-    );
 }
 
 /// A run that ended on a wait for the model's accounts reads as waiting,
@@ -1186,7 +719,7 @@ fn a_failed_opencode_reply_carries_the_error_its_host_stored() {
         "result": serde_json::from_slice::<Value>(recorded).unwrap()
     }))
     .unwrap();
-    let page = super::page(&served).unwrap();
+    let page = self::page(&served).unwrap();
     assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
     let failed: Vec<(&str, &MessageError)> = page
         .messages
@@ -1219,124 +752,9 @@ fn a_failed_opencode_reply_carries_the_error_its_host_stored() {
     let mut odd: Value = serde_json::from_slice(recorded).unwrap();
     odd["messages"][0]["error"] = "overloaded".into();
     let served = serde_json::to_vec(&serde_json::json!({ "result": odd })).unwrap();
-    let page = super::page(&served).unwrap();
+    let page = self::page(&served).unwrap();
     assert!(page.unreadable.is_empty());
     assert_eq!(page.messages.len(), 9);
-}
-
-#[test]
-fn a_newest_page_reads_its_messages_and_where_the_older_page_starts() {
-    let page = page(fixture_bytes!("phone-reader/01-page-newest.reply.json")).unwrap();
-    assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-    assert_eq!(page.before, Some(Before::Ordinal(6)));
-    let shape: Vec<_> = page
-        .messages
-        .iter()
-        .map(|m| (m.message_id.as_str(), m.ordinal, m.role.clone()))
-        .collect();
-    assert_eq!(shape[0], ("m6", Some(6), Role::Assistant));
-    assert_eq!(shape[1], ("m7", Some(7), Role::Tool));
-    // A text part and a tool call with its result's size.
-    let first = &page.messages[0].parts;
-    assert!(matches!(&first[0], Part::Text(text) if !text.is_empty()));
-    assert!(
-        matches!(&first[1], Part::Tool { tool, output_bytes: Some(59), arguments_truncated: false, .. } if tool == "bash")
-    );
-    // This runner records no write times yet.
-    assert!(page.messages.iter().all(|m| m.created_at_ms.is_none()));
-}
-
-/// An OpenCode 2 reply as Occipital streams it live: a gap on the idle
-/// chat, two batches of text frames stamped with `richUi`, then the
-/// message's and the run's ends. Every frame is read, the stamp doesn't
-/// set one aside, and the frames hold every word of the reply. They name
-/// no place, so the ordered feed shows the reply once it is stored.
-#[test]
-fn an_opencode2_reply_streams_whole_through_the_live_lane() {
-    let mut transcript = Transcript::default();
-    let notices: [&[u8]; 4] = [
-        fixture_bytes!("phone-reader-opencode2-live-v1/02-watch-notice.json"),
-        fixture_bytes!("phone-reader-opencode2-live-v1/03-watch-notice.json"),
-        fixture_bytes!("phone-reader-opencode2-live-v1/05-watch-notice.json"),
-        fixture_bytes!("phone-reader-opencode2-live-v1/06-watch-notice.json"),
-    ];
-    let (mut words, mut ends) = (String::new(), 0);
-    let mut text_frames = 0;
-    for (at, body) in notices.iter().enumerate() {
-        let notice = display(body).unwrap();
-        if let Display::Frames(batch) = &notice {
-            for one in &batch.frames {
-                assert!(
-                    one.frame != Frame::Other,
-                    "notice {at} has a frame the app sets aside"
-                );
-                match &one.frame {
-                    Frame::Text {
-                        chunk, order: None, ..
-                    } => {
-                        text_frames += 1;
-                        words.push_str(chunk);
-                    }
-                    Frame::End => ends += 1,
-                    _ => {}
-                }
-            }
-        }
-        transcript.apply(Update::Display(notice));
-    }
-    assert_eq!(text_frames, 2);
-    assert!(ends > 0, "the stream never ended the reply");
-    assert!(
-        words.starts_with("# Repotting a fern")
-            && words.ends_with("keep it out of direct sun for a week."),
-        "{words:?}"
-    );
-    // This runner doesn't order its replies yet: its frames name no
-    // `order`, so on the ordered feed they place nothing live and the
-    // reply shows once stored.
-    assert!(transcript.live.is_none() && transcript.finished.is_empty());
-}
-
-/// Occipital states the session's service tier beside its model, and
-/// the page's model carries it.
-#[test]
-fn a_page_carries_the_heads_service_tier() {
-    let page = page(fixture_bytes!(
-        "phone-session-tier-v1/02-newest-page-fast.json"
-    ))
-    .unwrap();
-    let model = page.model.expect("the page names the model");
-    assert_eq!(model.service_tier.as_deref(), Some("fast"));
-    assert_eq!(model.model, "claude-opus-4-1");
-}
-
-#[test]
-fn a_pi_chat_reads_like_a_broca_one() {
-    // A real Pi session on Thalamus's Pi runner, as Occipital serves it:
-    // the call's result, stored by Pi as its own message, is folded into
-    // the call and leaves a `tool` row with no parts.
-    let page = page(fixture_bytes!("phone-reader-pi-v1/01-pi-newest-page.json")).unwrap();
-    assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-    assert_eq!(page.before, None, "the first page offers no older one");
-    let shape: Vec<_> = page
-        .messages
-        .iter()
-        .map(|m| (m.ordinal, m.role.clone(), m.parts.len()))
-        .collect();
-    assert_eq!(
-        shape[..4],
-        [
-            (Some(1), Role::User, 1),
-            (Some(2), Role::Assistant, 1),
-            (Some(3), Role::Tool, 0),
-            (Some(4), Role::Assistant, 1),
-        ]
-    );
-    assert_eq!(page.messages.len(), 8);
-    assert!(matches!(
-        &page.messages[1].parts[0],
-        Part::Tool { tool, output_bytes: Some(10), .. } if tool == "bash"
-    ));
 }
 
 /// How each recorded ending reads: Thalamus's OpenCode 2 runner ended a
@@ -1346,11 +764,6 @@ fn each_recorded_run_ending_reads_in_words() {
     let ending = |bytes: &[u8]| {
         let page = page(bytes).unwrap();
         assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-        assert_eq!(
-            page.activity,
-            Some(Activity::Idle),
-            "every recorded run ended"
-        );
         page.last_run.unwrap().ending(0, crate::clock::Zone::Local)
     };
     let words = |bytes: &[u8]| ending(bytes).map(|ending| (ending.tone, ending.words));
@@ -1549,7 +962,7 @@ fn each_other_run_ending_reads_in_words() {
         words(s("S8"), before),
         failed(&format!(
             "The model\u{2019}s provider isn\u{2019}t available until {}.",
-            super::moment(resets, before, crate::clock::Zone::Local)
+            moment(resets, before, crate::clock::Zone::Local)
         ))
     );
     assert_eq!(
@@ -1588,11 +1001,11 @@ fn a_later_moment_names_its_day_only_when_it_isnt_today() {
     };
     let (noon, evening, tomorrow) = (at(0, 12), at(0, 18), at(1, 18));
     assert_eq!(
-        super::moment(evening, noon, crate::clock::Zone::Local),
+        moment(evening, noon, crate::clock::Zone::Local),
         crate::clock::clock(evening, crate::clock::Zone::Local)
     );
     assert_eq!(
-        super::moment(tomorrow, noon, crate::clock::Zone::Local),
+        moment(tomorrow, noon, crate::clock::Zone::Local),
         format!(
             "{} {}",
             crate::clock::day(tomorrow, crate::clock::Zone::Local),
@@ -1704,494 +1117,6 @@ fn a_file_reads_with_its_digest_and_an_image_with_its_size() {
 }
 
 #[test]
-fn a_page_names_the_effort_a_runner_falls_back_to() {
-    let page = page(fixture_bytes!(
-        "phone-session-default-effort-v1/02-newest-page-default-effort.json"
-    ))
-    .unwrap();
-    let model = page.model.unwrap();
-    assert_eq!(model.variant, None);
-    assert_eq!(model.default_variant.as_deref(), Some("xhigh"));
-}
-
-#[test]
-fn a_page_with_write_times_and_the_next_model_reads_both() {
-    let page = page(&wrapped(fixture!("phone-reader/newest-page-model.json"))).unwrap();
-    assert_eq!(page.messages[0].created_at_ms, Some(705));
-    assert_eq!(page.activity, Some(Activity::Busy));
-    let model = page.model.clone().unwrap();
-    assert_eq!(
-        (
-            model.provider.as_str(),
-            model.model.as_str(),
-            model.variant.as_deref()
-        ),
-        ("anthropic", "claude-opus-4-1", Some("thinking"))
-    );
-    // The transcript keeps it, and a notice naming another model
-    // replaces it.
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(page.clone()));
-    assert_eq!(transcript.model, page.model);
-    let claimed = notice(fixture_bytes!("phone-reader/matched-claim-model.json")).unwrap();
-    let mut next = claimed.model.expect("the notice names the next model");
-    next.variant = Some("high".into());
-    transcript.apply(Update::Model(next.clone()));
-    assert_eq!(transcript.model, Some(next));
-}
-
-#[test]
-fn a_display_notice_ending_a_reply_says_so_and_others_do_not() {
-    let ending = display(fixture_bytes!("phone-watch-v1.3/display-incremental.json")).unwrap();
-    assert!(ending.ends_a_reply());
-    assert!(Display::baseline(Frame::End).ends_a_reply());
-    let text = Frame::Text {
-        message_id: "m".into(),
-        order: Some(0),
-        reasoning: false,
-        chunk: "hi".into(),
-        rich_ui: None,
-        reply_method: ReplyMethod::Unknown,
-    };
-    assert!(!Display::frames(vec![text, Frame::Gap]).ends_a_reply());
-    assert!(!Display::expired(7).ends_a_reply());
-}
-
-fn assistant(id: &str, parts: Vec<Part>) -> Message {
-    Message {
-        message_id: id.into(),
-        ordinal: Some(1),
-        role: Role::Assistant,
-        reply_method: ReplyMethod::Unknown,
-        parts,
-        created_at_ms: None,
-        client_message_id: None,
-        marks: Default::default(),
-        rich_ui: None,
-        error: None,
-        model_fallback: None,
-        runner_entry: None,
-        host_frames: Vec::new(),
-        orders: Vec::new(),
-    }
-}
-
-#[test]
-fn a_message_that_arrives_again_replaces_the_one_held_and_a_new_one_follows() {
-    let message = |id: &str, ordinal: u64, text: &str| Message {
-        message_id: id.into(),
-        ordinal: Some(ordinal),
-        role: Role::Assistant,
-        reply_method: ReplyMethod::Unknown,
-        parts: vec![Part::Text(text.into())],
-        created_at_ms: None,
-        client_message_id: None,
-        marks: Default::default(),
-        rich_ui: None,
-        error: None,
-        model_fallback: None,
-        runner_entry: None,
-        host_frames: Vec::new(),
-        orders: Vec::new(),
-    };
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(Page {
-        messages: vec![message("a", 1, "first"), message("b", 2, "half a rep")],
-        unreadable: Vec::new(),
-        before: None,
-        empty_reason: None,
-        version: Some("v".into()),
-        held_copy: None,
-        activity_token: None,
-        activity: None,
-        model: None,
-        last_run: None,
-        sender: None,
-        accepts: None,
-        history_intake: false,
-        host_unknown: false,
-        queued: Vec::new(),
-        running: None,
-        live_ids: Vec::new(),
-        turn_ends: None,
-        turn_said: None,
-        fallback: None,
-    }));
-    transcript.apply(Update::Turns(vec![
-        message("b", 2, "half a reply, now whole"),
-        message("c", 3, "next"),
-    ]));
-    let shape: Vec<_> = transcript
-        .messages
-        .iter()
-        .map(|m| (m.message_id.as_str(), m.parts.clone()))
-        .collect();
-    assert_eq!(
-        shape,
-        [
-            ("a", vec![Part::Text("first".into())]),
-            ("b", vec![Part::Text("half a reply, now whole".into())]),
-            ("c", vec![Part::Text("next".into())]),
-        ]
-    );
-    assert_eq!(transcript.state, State::Live);
-}
-
-/// What the app holds before each claim vector: the vectors' first
-/// message, under the version before the rewrite.
-fn held() -> Held {
-    Held {
-        floor: "restart-0".into(),
-        newest: "restart-0".into(),
-        version: "activity-202a9493-2".into(),
-        copy: None,
-        watched_floor: Arc::default(),
-    }
-}
-
-#[test]
-fn a_matched_answer_appends_and_moves_the_claim_to_the_newest_message() {
-    let claimed = notice(fixture_bytes!("phone-reader/opencode-matched.json")).unwrap();
-    let (next, update) = held().after(&claimed).unwrap();
-    assert!(
-        matches!(update, Update::Turns(ref turns) if turns.len() == 1 && turns[0].message_id == "restart-1")
-    );
-    assert_eq!(
-        next,
-        Held {
-            newest: "restart-1".into(),
-            ..held()
-        }
-    );
-}
-
-#[test]
-fn a_matched_answer_that_vouches_for_nothing_is_refused() {
-    let mut body: Value =
-        serde_json::from_slice(fixture_bytes!("phone-reader/opencode-matched.json")).unwrap();
-    body.as_object_mut().unwrap().remove("vouchedFromMessageId");
-    assert!(notice(&serde_json::to_vec(&body).unwrap()).is_err());
-}
-
-#[test]
-fn a_rewrite_replaces_held_history_from_its_first_message_and_takes_the_new_version() {
-    let claimed = notice(fixture_bytes!("phone-reader/opencode-diverged.json")).unwrap();
-    let (next, update) = held().after(&claimed).unwrap();
-    let Update::Rewritten(messages) = update else {
-        panic!("a rewrite")
-    };
-    assert_eq!(
-        messages
-            .iter()
-            .map(|m| m.message_id.as_str())
-            .collect::<Vec<_>>(),
-        ["restart-0", "restart-1"]
-    );
-    assert_eq!(
-        next,
-        Held {
-            newest: "restart-1".into(),
-            version: "activity-202a9493-3".into(),
-            ..held()
-        }
-    );
-
-    let claimed = notice(fixture_bytes!("phone-reader/opencode-cursor-expired.json")).unwrap();
-    let (next, update) = held().after(&claimed).unwrap();
-    assert!(matches!(update, Update::Replaced(ref messages, None) if messages.len() == 2));
-    assert_eq!(next.version, "activity-202a9493-3");
-}
-
-#[test]
-fn a_rewrite_keeps_held_messages_older_than_it() {
-    let message = |id: &str, ordinal: u64| Message {
-        message_id: id.into(),
-        ordinal: Some(ordinal),
-        role: Role::Assistant,
-        reply_method: ReplyMethod::Unknown,
-        parts: vec![Part::Text(format!("{id} before"))],
-        created_at_ms: None,
-        client_message_id: None,
-        marks: Default::default(),
-        rich_ui: None,
-        error: None,
-        model_fallback: None,
-        runner_entry: None,
-        host_frames: Vec::new(),
-        orders: Vec::new(),
-    };
-    let mut transcript = Transcript {
-        messages: vec![message("a", 1), message("b", 2), message("c", 3)],
-        ..Transcript::default()
-    };
-    let mut rewritten = message("b", 2);
-    rewritten.parts = vec![Part::Text("b after".into())];
-    transcript.apply(Update::Rewritten(vec![rewritten.clone()]));
-    assert_eq!(transcript.messages, [message("a", 1), rewritten]);
-}
-
-/// After an OpenCode restart, Prefrontal gave a session's messages new
-/// ordinals: the same messages came back near 2^52. A rewrite with the
-/// new ordinals must replace the held copies of those messages, not keep
-/// them beside it.
-#[test]
-fn a_rewrite_that_numbers_history_anew_holds_each_message_once() {
-    let message = |id: &str, ordinal: u64| Message {
-        message_id: id.into(),
-        ordinal: Some(ordinal),
-        role: Role::Assistant,
-        reply_method: ReplyMethod::Unknown,
-        parts: vec![Part::Text(id.into())],
-        created_at_ms: None,
-        client_message_id: None,
-        marks: Default::default(),
-        rich_ui: None,
-        error: None,
-        model_fallback: None,
-        runner_entry: None,
-        host_frames: Vec::new(),
-        orders: Vec::new(),
-    };
-    let base = 4_503_599_627_370_496;
-    let ids = |transcript: &Transcript| -> Vec<String> {
-        transcript
-            .messages
-            .iter()
-            .map(|m| m.message_id.clone())
-            .collect()
-    };
-    // The rewrite starts at a held message: everything held from it on
-    // is replaced, including `x`, which the rewrite no longer has.
-    let mut transcript = Transcript {
-        messages: vec![
-            message("a", 31),
-            message("b", 32),
-            message("x", 33),
-            message("c", 34),
-        ],
-        ..Transcript::default()
-    };
-    transcript.apply(Update::Rewritten(vec![
-        message("b", base),
-        message("c", base + 1),
-        message("d", base + 2),
-    ]));
-    assert_eq!(ids(&transcript), ["a", "b", "c", "d"]);
-    // The rewrite starts at a message not held: what is held stays
-    // before it, but a held copy of a message it carries goes.
-    let mut transcript = Transcript {
-        messages: vec![message("a", 31), message("b", 32)],
-        ..Transcript::default()
-    };
-    transcript.apply(Update::Rewritten(vec![
-        message("n", base),
-        message("b", base + 1),
-    ]));
-    assert_eq!(ids(&transcript), ["a", "n", "b"]);
-}
-
-#[test]
-fn an_older_page_goes_before_the_messages_held_without_repeating_any() {
-    let newest = page(fixture_bytes!("phone-reader/01-page-newest.reply.json")).unwrap();
-    let older = page(fixture_bytes!("phone-reader/02-page-older.reply.json")).unwrap();
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(newest.clone()));
-    assert_eq!(transcript.older, Some(Before::Ordinal(6)));
-    transcript.apply(Update::Older(older));
-    let ordinals: Vec<u64> = transcript
-        .messages
-        .iter()
-        .filter_map(|m| m.ordinal)
-        .collect();
-    assert_eq!(ordinals, [2, 3, 4, 5, 6, 7, 8, 9]);
-    assert_eq!(transcript.older, Some(Before::Ordinal(2)));
-    // A page that overlaps what is held adds nothing twice.
-    transcript.apply(Update::Older(newest));
-    assert_eq!(transcript.messages.len(), 8);
-}
-
-/// A page of Occipital's, wrapped as the daemon delivers it: `rows` each
-/// as `(id, ordinal)`, an absent ordinal for history older than a cut,
-/// and the page's way back.
-fn reader_page(rows: &[(&str, Option<u64>)], back: Value) -> Vec<u8> {
-    let rows: Vec<Value> = rows
-        .iter()
-        .map(|(id, ordinal)| {
-            let mut row = serde_json::json!({ "messageId": id, "role": "user", "parts": [] });
-            if let Some(ordinal) = ordinal {
-                row["ordinal"] = Value::from(*ordinal);
-            }
-            row
-        })
-        .collect();
-    let mut result = serde_json::json!({ "messages": rows, "version": "v" });
-    if let Value::Object(back) = back {
-        result.as_object_mut().unwrap().extend(back);
-    }
-    serde_json::to_vec(&serde_json::json!({ "result": result })).unwrap()
-}
-
-#[test]
-fn an_empty_newest_page_that_points_back_wants_its_older_page_read() {
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(
-        page(&reader_page(
-            &[],
-            serde_json::json!({ "nextBeforeCursor": "c1" }),
-        ))
-        .unwrap(),
-    ));
-    assert!(transcript.wants_older());
-    // While it is read, it is not asked for twice; a failed read is not
-    // retried by itself.
-    transcript.reading_older = true;
-    assert!(!transcript.wants_older());
-    transcript.reading_older = false;
-    transcript.older_error = Some("refused".into());
-    assert!(!transcript.wants_older());
-    // Its messages are the transcript's first rows.
-    transcript.apply(Update::Older(
-        page(&reader_page(
-            &[("u1", None), ("u2", None)],
-            serde_json::json!({ "reachedStart": true }),
-        ))
-        .unwrap(),
-    ));
-    assert_eq!(transcript.state, State::Live);
-    assert_eq!(transcript.messages.len(), 2);
-    assert!(!transcript.wants_older());
-    // A new chat's empty page, which has reached its start, wants nothing.
-    let mut new_chat = Transcript::default();
-    new_chat.apply(Update::Page(
-        page(&reader_page(
-            &[],
-            serde_json::json!({ "reachedStart": true }),
-        ))
-        .unwrap(),
-    ));
-    assert!(!new_chat.wants_older());
-}
-
-#[test]
-fn older_history_past_a_cut_is_read_by_cursor_until_its_start() {
-    // The oldest numbered page gives a cursor, not an ordinal, because
-    // unnumbered history lies before it.
-    let numbered = page(&reader_page(
-        &[("n1", Some(1)), ("n2", Some(2))],
-        serde_json::json!({ "nextBeforeCursor": "c1" }),
-    ))
-    .unwrap();
-    assert_eq!(numbered.before, Some(Before::Cursor("c1".into())));
-    assert_eq!(
-        Before::Cursor("c1".into()).param(),
-        ("beforeCursor", Value::from("c1"))
-    );
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(numbered));
-    // Unnumbered pages come oldest first and keep their own order.
-    let first = page(&reader_page(
-        &[("u3", None), ("u4", None)],
-        serde_json::json!({ "nextBeforeCursor": "c2" }),
-    ))
-    .unwrap();
-    transcript.apply(Update::Older(first));
-    assert_eq!(transcript.older, Some(Before::Cursor("c2".into())));
-    let start = page(&reader_page(
-        &[("u1", None), ("u2", None)],
-        serde_json::json!({ "reachedStart": true }),
-    ))
-    .unwrap();
-    transcript.apply(Update::Older(start.clone()));
-    let ids: Vec<&str> = transcript
-        .messages
-        .iter()
-        .map(|m| m.message_id.as_str())
-        .collect();
-    assert_eq!(ids, ["u1", "u2", "u3", "u4", "n1", "n2"]);
-    assert_eq!(transcript.older, None, "reading went on past the start");
-    // A page read twice adds nothing twice.
-    transcript.apply(Update::Older(start));
-    assert_eq!(transcript.messages.len(), 6);
-}
-
-#[test]
-fn a_moved_heads_history_pages_back_past_its_cut_as_recorded() {
-    let sample = |name: &str| {
-        let path = format!(
-            "{}/../../fixtures/phone-reader-head-history-v1/{name}.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        page(&std::fs::read(path).unwrap()).unwrap()
-    };
-    let numbered = sample("01-oldest-numbered-page");
-    let ordinal = |messages: &[Message], at: usize| messages.get(at).and_then(|m| m.ordinal);
-    assert_eq!(ordinal(&numbered.messages, 0), Some(1));
-    assert_eq!(ordinal(&numbered.messages, 62), Some(63));
-    // Unnumbered history lies before the cut, so the oldest numbered page
-    // gives a cursor and no ordinal.
-    let Some(Before::Cursor(cursor)) = numbered.before.clone() else {
-        panic!("the oldest numbered page names no cursor");
-    };
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(numbered));
-    let first = sample("02-before-cursor-page-1");
-    assert!(first.messages.iter().all(|m| m.ordinal.is_none()));
-    assert_ne!(
-        first.before,
-        Some(Before::Cursor(cursor)),
-        "the cursor did not move"
-    );
-    transcript.apply(Update::Older(first));
-    transcript.apply(Update::Older(sample("03-before-cursor-page-2")));
-    // Held oldest first: page 2, then page 1 ending at the cut, then the
-    // numbered history from ordinal 1, with no message twice.
-    let ids: Vec<&str> = transcript
-        .messages
-        .iter()
-        .map(|m| m.message_id.as_str())
-        .collect();
-    assert_eq!(ids.len(), 163);
-    let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
-    assert_eq!(unique.len(), 163, "a message is held twice");
-    assert_eq!(ids[49], "msg_0d0003100000ruY33iV73gEfGu");
-    assert_eq!(ids[50], "msg_0d0003200000k5Yq4lr7lbUrl1");
-    assert_eq!(ids[99], "msg_0d0006300000KSvqdHL5r1F5z6");
-    assert_eq!(ordinal(&transcript.messages, 100), Some(1));
-    assert!(
-        matches!(transcript.older, Some(Before::Cursor(_))),
-        "reading stopped before the session's start"
-    );
-}
-
-#[test]
-fn a_page_sent_newest_first_still_reads_oldest_first() {
-    let row = |id: &str, ordinal: u64| serde_json::json!({ "messageId": id, "ordinal": ordinal, "role": "user", "parts": [] });
-    let body = serde_json::to_vec(
-        &serde_json::json!({ "result": { "messages": [row("c", 3), row("b", 2), row("a", 1)] } }),
-    )
-    .unwrap();
-    let ids: Vec<_> = page(&body)
-        .unwrap()
-        .messages
-        .into_iter()
-        .map(|m| m.message_id)
-        .collect();
-    assert_eq!(ids, ["a", "b", "c"]);
-}
-
-#[test]
-fn a_watch_notice_carries_the_turns_after_the_claim() {
-    let claimed = notice(fixture_bytes!("phone-reader/06-watch-behind.notice-1.json")).unwrap();
-    assert_eq!(claimed.outcome, Outcome::Matched);
-    let ids: Vec<_> = claimed
-        .new_turns
-        .iter()
-        .map(|m| m.message_id.as_str())
-        .collect();
-    assert_eq!(ids, ["m9"]);
-}
-
-#[test]
 fn unreadable_parts_keep_the_rest_of_the_pinned_page_readable() {
     let newest = page(fixture_bytes!(
         "phone-reader-unreadable-part-v1/01-newest-page.json"
@@ -2209,10 +1134,6 @@ fn unreadable_parts_keep_the_rest_of_the_pinned_page_readable() {
             Part::Unreadable
         ]
     );
-    assert_eq!(
-        user.prose(),
-        ("Here is the screenshot.".into(), String::new())
-    );
     let answer = &newest.messages[1];
     assert_eq!(answer.message_id, "msg_b");
     assert_eq!(answer.role, Role::Assistant);
@@ -2223,10 +1144,6 @@ fn unreadable_parts_keep_the_rest_of_the_pinned_page_readable() {
     assert_eq!(
         answer.parts[1],
         Part::Text("The screenshot shows the error.".into())
-    );
-    assert_eq!(
-        answer.prose(),
-        ("The screenshot shows the error.".into(), String::new())
     );
 
     let exact = page(fixture_bytes!(
@@ -2240,7 +1157,6 @@ fn unreadable_parts_keep_the_rest_of_the_pinned_page_readable() {
         matches!(&exact.messages[0].parts[0], Part::Tool { tool, output_bytes: Some(21), .. } if tool == "read")
     );
     assert_eq!(exact.messages[0].parts[1], answer.parts[1]);
-    assert_eq!(exact.messages[0].prose(), answer.prose());
 }
 
 #[test]
@@ -2258,75 +1174,9 @@ fn an_unknown_part_is_kept_by_its_type_and_an_unreadable_message_does_not_lose_t
     assert!(page.unreadable[0].starts_with("b:"));
 }
 
-/// One of the phone's Stop samples, as text.
-fn stop_sample(name: &str) -> &'static str {
-    match name {
-        "53-stop" => fixture!("phone-reader-stop-v1/53-stop.json"),
-        "53-stop.request" => {
-            fixture!("phone-reader-stop-v1/53-stop.request.json")
-        }
-        "54-stop-repeat" => {
-            fixture!("phone-reader-stop-v1/54-stop-repeat.json")
-        }
-        "55-stop-unknown-run" => {
-            fixture!("phone-reader-stop-v1/55-stop-unknown-run.json")
-        }
-        "56-stop-broca.refusal" => {
-            fixture!("phone-reader-stop-v1/56-stop-broca.refusal.json")
-        }
-        "57-stop-newest-page-after" => {
-            fixture!("phone-reader-stop-v1/57-stop-newest-page-after.json")
-        }
-        other => panic!("no sample {other}"),
-    }
-}
-
-#[test]
-fn stop_is_offered_only_while_the_run_goes_on_and_the_reader_lets_the_app_stop_it() {
-    let after = page(stop_sample("57-stop-newest-page-after").as_bytes()).unwrap();
-    assert_eq!(
-        after.last_run,
-        Some(LastRun {
-            run_id: "run_038ba1e25b9c80d79afc70f6".into(),
-            state: "cancelled".into(),
-            ..Default::default()
-        })
-    );
-    assert!(after.sender.as_ref().is_some_and(|sender| sender.interrupt));
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Page(after));
-    assert_eq!(transcript.stoppable(), None, "the run was cancelled");
-    // A notice that the next turn started.
-    transcript.apply(Update::Run(LastRun {
-        run_id: "run_next".into(),
-        state: "active".into(),
-        ..Default::default()
-    }));
-    assert_eq!(transcript.stoppable(), Some("run_next"));
-    // A running turn without a `sender.interrupt` grant offers nothing.
-    let mut reply: Value = serde_json::from_str(stop_sample("57-stop-newest-page-after")).unwrap();
-    reply["result"]["lastRun"]["state"] = "active".into();
-    reply["result"].as_object_mut().unwrap().remove("sender");
-    let mut core = Transcript::default();
-    core.apply(Update::Page(
-        page(&serde_json::to_vec(&reply).unwrap()).unwrap(),
-    ));
-    assert_eq!(
-        core.last_run.as_ref().map(|run| run.state.as_str()),
-        Some("active")
-    );
-    assert_eq!(core.stoppable(), None);
-}
-
-/// Occipital's recording of a Stop on an Alfonso's own chat, hosted by
-/// Broca, whose run waited on a tool result that never came: the run is
-/// offered for Stop, the stop is the apps' own request and answers
-/// `stopped`, and the next run, started by the messages queued behind
-/// it, is offered in turn. A run paused for a restart resumes by itself
-/// and offers no Stop.
 /// A run that ended because the paid key's account has no credit left,
-/// as Occipital serves it on details, the newest page and a claim's
-/// answer (`phone-reader-out-of-credit-v1`), says so; a permanent error
+/// as Occipital serves it on details and the newest page
+/// (`phone-reader-out-of-credit-v1`), says so; a permanent error
 /// that names no code keeps the general words.
 #[test]
 fn a_run_that_ran_out_of_credit_says_so() {
@@ -2342,11 +1192,6 @@ fn a_run_that_ran_out_of_credit_says_so() {
     )
     .unwrap();
     assert_eq!(page.last_run.as_ref(), Some(&out));
-    let claimed = claim_reply(
-        fixture!("phone-reader-out-of-credit-v1/03-claim-out-of-credit.json").as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(claimed.last_run.as_ref(), Some(&out));
     let ending = out.ending(0, crate::clock::Zone::Local).unwrap();
     assert_eq!(ending.tone, Tone::Failed);
     assert_eq!(
@@ -2464,6 +1309,32 @@ fn a_permanent_error_blames_the_provider_only_where_the_provider_stopped_it() {
     }
 }
 
+/// A turn whose chat lost its link to CortexKit is nobody's failure, and the
+/// provider's least of all. Stored chats still hold the older form of that
+/// end, which reads the same.
+#[test]
+fn a_turn_that_lost_its_link_to_cortexkit_blames_nobody() {
+    let older = |reason: &str| serde_json::json!({ "reason": reason, "runId": "r", "state": "interrupted" });
+    for run in [
+        serde_json::json!({
+            "error": { "class": "permanent", "providerCode": "scope_ended" },
+            "reason": "error", "runId": "r", "state": "error"
+        }),
+        older("scope_ended"),
+        older("scope_not_live"),
+        older("scope_parent_ended"),
+    ] {
+        let run: LastRun = serde_json::from_value(run).unwrap();
+        let ending = run.ending(0, crate::clock::Zone::Local).unwrap();
+        assert_eq!(ending.tone, Tone::Stopped);
+        assert_eq!(
+            ending.words,
+            "The reply stopped because this chat\u{2019}s connection to CortexKit ended. \
+             Send a message to go on."
+        );
+    }
+}
+
 /// A code this app has no words for, on an error of another class,
 /// keeps that class's line: a new cause that needs a sign-in still says
 /// so.
@@ -2567,10 +1438,6 @@ fn a_run_paused_on_an_account_limit_says_until_when_and_offers_no_stop() {
         page(fixture!("phone-reader-account-pause-v1/02-newest-page-paused.json").as_bytes())
             .unwrap();
     assert_eq!(page.last_run.as_ref(), Some(&paused));
-    let claimed =
-        claim_reply(fixture!("phone-reader-account-pause-v1/03-claim-paused.json").as_bytes())
-            .unwrap();
-    assert_eq!(claimed.last_run.as_ref(), Some(&paused));
     // Before the named time, it names it.
     let ending = paused
         .ending(1_790_000_000_000, crate::clock::Zone::Local)
@@ -2589,14 +1456,12 @@ fn a_run_paused_on_an_account_limit_says_until_when_and_offers_no_stop() {
         .unwrap();
     assert_eq!(late.tone, Tone::Waiting);
     assert_eq!(late.words, "Waiting for the Fonso\u{2019}s account.");
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Sender(Sender {
+    let may_stop = Sender {
         interrupt: true,
         ..Sender::default()
-    }));
-    transcript.apply(Update::Run(paused));
+    };
     assert_eq!(
-        transcript.stoppable(),
+        turn::stoppable(&may_stop, Some(&paused)),
         None,
         "Stop offered on a pause that ends by itself"
     );
@@ -2800,702 +1665,6 @@ fn a_pause_without_words_shows_no_line() {
     assert_eq!(paused(None), None);
 }
 
-/// A Broca session no Alfonso owns, such as one of Magic Context's dreamer
-/// runs, is read from Broca directly: its page and claim read like any
-/// other, but carry no `sender`, so the app offers no Stop even while its
-/// run goes on and no message takes a steer. Once Entorhinal records the
-/// session, `sender` comes back with the details.
-#[test]
-fn a_session_no_alfonso_owns_reads_but_offers_nothing_to_do() {
-    // The samples are the handlers' bodies; Occipital's reply wraps them.
-    let wrapped = |raw: &str| format!(r#"{{"result":{raw}}}"#).into_bytes();
-    let page = page(&wrapped(fixture!(
-        "phone-reader-unrecorded-v1/01-newest-page.json"
-    )))
-    .expect("the page reads");
-    assert!(!page.messages.is_empty());
-    assert!(page.sender.is_none(), "no sender on the page");
-    let run = page.last_run.clone().expect("its run");
-    assert_eq!(run.state, "active");
-    let mut transcript = Transcript {
-        readable: Readable::Ready,
-        ..Transcript::default()
-    };
-    transcript.apply(Update::Page(page));
-    assert_eq!(transcript.stoppable(), None, "no Stop while it runs");
-    assert!(!transcript.takes_steer());
-    let claimed = claim_reply(&wrapped(fixture!(
-        "phone-reader-unrecorded-v1/02-matched-claim.json"
-    )))
-    .expect("the claim reads");
-    assert!(claimed.sender.is_none(), "no sender on the claim");
-    let details = |raw: &str| -> Option<Sender> {
-        let body: Value = serde_json::from_str(raw).unwrap();
-        body.get("sender")
-            .map(|sender| serde_json::from_value(sender.clone()).unwrap())
-    };
-    assert_eq!(
-        details(fixture!("phone-reader-unrecorded-v1/03-details.json")),
-        None
-    );
-    let recorded = details(fixture!(
-        "phone-reader-unrecorded-v1/04-details-once-recorded.json"
-    ))
-    .expect("a recorded session names its sender");
-    transcript.apply(Update::Sender(recorded));
-    assert_eq!(transcript.stoppable(), Some(run.run_id.as_str()));
-}
-
-/// A run paused while its runner restarts offers Stop, as Occipital
-/// serves it: the person need not wait for the restart to send again.
-#[test]
-fn a_run_paused_for_its_runner_to_restart_is_offered_for_stop() {
-    let body: Value = serde_json::from_str::<Value>(fixture!(
-        "phone-reader-restart-resume-v1/01-details-paused.json"
-    ))
-    .unwrap()["result"]
-        .clone();
-    let run: LastRun = serde_json::from_value(body["lastRun"].clone()).unwrap();
-    let sender: Sender = serde_json::from_value(body["sender"].clone()).unwrap();
-    assert_eq!(
-        (run.state.as_str(), run.reason.as_deref()),
-        ("paused", Some("restart"))
-    );
-    let mut transcript = Transcript::default();
-    transcript.apply(Update::Sender(sender));
-    transcript.apply(Update::Run(run.clone()));
-    assert_eq!(transcript.stoppable(), Some(run.run_id.as_str()));
-}
-
-/// A notice that brings messages is logged by count and its first and
-/// last id; one that brings none isn't logged.
-#[test]
-fn a_notice_that_brings_messages_is_logged_by_their_ids() {
-    let raw = fixture!("phone-reader/matched-claim-model.json");
-    let mut claimed = notice(raw.as_bytes()).unwrap();
-    assert_eq!(
-        notice_rows(&claimed).as_deref(),
-        Some("a notice brought 1 new (m23..m23)")
-    );
-    claimed.new_turns.clear();
-    assert_eq!(notice_rows(&claimed), None);
-}
-
-/// A chat reopened from the app's cache reads on from its claim, and
-/// never reads a page; the claim's answer still says the app may stop
-/// the run and add to the turn, so Stop and steering work in it.
-#[test]
-fn a_chat_read_on_from_its_claim_learns_what_the_app_may_do() {
-    let raw = fixture!("phone-reader/matched-claim-model.json");
-    let claimed = notice(raw.as_bytes()).unwrap();
-    let sender = claimed.sender.clone().expect("the answer names the sender");
-    assert!(sender.interrupt);
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    apply_claimed(&held(), &claimed, &tx);
-    let mut transcript = Transcript::default();
-    while let Ok(update) = rx.try_recv() {
-        transcript.apply(update);
-    }
-    assert_eq!(transcript.sender, sender, "the claim's sender was dropped");
-    transcript.apply(Update::Run(LastRun {
-        run_id: "run_now".into(),
-        state: "active".into(),
-        ..Default::default()
-    }));
-    assert_eq!(transcript.stoppable(), Some("run_now"));
-}
-
-#[test]
-fn a_quiet_import_finishes_without_a_run_or_a_send() {
-    let mut held = Held::from_page(
-        &page(fixture_bytes!(
-            "phone-reader-history-intake-v1/02-newest-page-intake-running.json"
-        ))
-        .unwrap(),
-    )
-    .unwrap();
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let mut intake = true;
-    let mut body = serde_json::json!({"claim":"matched", "vouchedFromMessageId":held.floor,
-        "newTurns":[], "historyIntake":"running"});
-    let notice = |held: &mut Held, intake: &mut bool, body: &Value| {
-        take_notice(
-            held,
-            intake,
-            "quiet",
-            &serde_json::to_vec(body).unwrap(),
-            &tx,
-        )
-    };
-    assert_eq!(notice(&mut held, &mut intake, &body), Watch::Kept);
-    assert!(intake);
-    body.as_object_mut().unwrap().remove("historyIntake");
-    assert_eq!(
-        notice(&mut held, &mut intake, &body),
-        Watch::Read,
-        "the first complete claim must reread the newest page"
-    );
-    assert!(!intake);
-    assert_eq!(notice(&mut held, &mut intake, &body), Watch::Kept);
-}
-
-/// A chat whose program the runner lost touch with says so on its newest
-/// page, as Occipital recorded it, and loses the mark once the program
-/// is found, under the same version. A claim's answer with the session's
-/// facts and no mark says it was found; one with no facts says nothing.
-#[test]
-fn a_chat_whose_program_was_lost_says_so_until_it_is_found() {
-    let lost = page(fixture_bytes!(
-        "phone-reader-host-unknown-v1/02-newest-page-host-unknown.json"
-    ))
-    .unwrap();
-    let found = page(fixture_bytes!(
-        "phone-reader-host-unknown-v1/04-newest-page-host-found.json"
-    ))
-    .unwrap();
-    assert!(lost.host_unknown && !found.host_unknown);
-    assert_eq!(lost.version, found.version);
-    let key: Key = ("opencode2".into(), "ses_head".into());
-    let mut all = Transcripts::default();
-    all.apply_test(&key, Update::Page(lost));
-    assert!(all.of(&key).unwrap().host_unknown);
-    assert_eq!(
-        all.of(&key)
-            .unwrap()
-            .last_run
-            .as_ref()
-            .map(|r| r.state.as_str()),
-        Some("active"),
-        "the run stays active while the program is lost"
-    );
-    all.apply_test(&key, Update::Page(found));
-    assert!(!all.of(&key).unwrap().host_unknown);
-
-    let answer = |facts: bool, mark: bool| {
-        let mut body = serde_json::json!({
-            "claim": "matched", "vouchedFromMessageId": "m1", "newTurns": [],
-        });
-        if facts {
-            body["activity"] = "busy".into();
-        }
-        if mark {
-            body["host"] = "unknown".into();
-        }
-        notice(&serde_json::to_vec(&body).unwrap()).unwrap()
-    };
-    assert_eq!(answer(false, false).host_unknown, None);
-    assert_eq!(answer(true, true).host_unknown, Some(true));
-    assert_eq!(answer(true, false).host_unknown, Some(false));
-}
-
-/// The facts read after a stop of an old run replace the held run, so
-/// Stop names the run that is active; the held messages stay as they were.
-#[test]
-fn facts_read_again_name_the_run_that_is_active() {
-    let key: Key = ("opencode2".into(), "ses_stale".into());
-    let mut all = Transcripts::default();
-    let mut held = Transcript::default();
-    held.sender.interrupt = true;
-    held.last_run = Some(LastRun {
-        run_id: "run_old".into(),
-        state: "active".into(),
-        ..Default::default()
-    });
-    all.hold_for_test(key.clone(), held);
-    assert_eq!(all.of(&key).unwrap().stoppable(), Some("run_old"));
-    let page = page(fixture_bytes!(
-        "phone-reader-host-unknown-v1/02-newest-page-host-unknown.json"
-    ))
-    .unwrap();
-    let messages = all.of(&key).unwrap().messages.len();
-    all.apply_facts(&key, page);
-    let after = all.of(&key).unwrap();
-    assert_eq!(
-        after.last_run.as_ref().map(|r| r.run_id.as_str()),
-        Some("r1")
-    );
-    assert_eq!(
-        after.messages.len(),
-        messages,
-        "the facts read changed the messages"
-    );
-}
-
-#[test]
-fn a_read_with_a_claim_answers_only_what_is_new() {
-    let claimed = claim_reply(fixture_bytes!("phone-reader/04-claim-behind.reply.json")).unwrap();
-    assert_eq!(claimed.outcome, Outcome::Matched);
-    // A reply's answer is inside `{"result": ...}`; a notice's bare body
-    // is not a reply.
-    assert!(claim_reply(fixture_bytes!("phone-reader/06-watch-behind.notice-1.json")).is_err());
-    // Applied to the claim the app held, it sends the new message and
-    // moves the claim's newest message from m8 to m9, keeping its floor.
-    let held = Held {
-        floor: "m6".into(),
-        newest: "m8".into(),
-        version: "history:0:lineage:b1e99ee9-edce-4f82-9b7d-0f8d60beb737".into(),
-        copy: None,
-        watched_floor: Arc::default(),
-    };
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let next = apply_claimed(&held, &claimed, &tx).unwrap();
-    assert_eq!(next.newest, "m9");
-    let mut sent = Vec::new();
-    while let Ok(update) = rx.try_recv() {
-        sent.push(update);
-    }
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [.., Update::Turns(turns), Update::Held(Some(now))]
-                if turns.len() == 1 && *now == next
-        ),
-        "the window got no new turn, or not what is held after it"
-    );
-}
-
-#[test]
-fn transcripts_nothing_shows_stay_within_their_limits() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let key = |i: usize| -> Key { ("opencode".into(), format!("ses_{i:03}")) };
-    // One held by a pane, and more let go than are kept, all reading.
-    // Each let go one's number orders it: ses_001 was let go first.
-    let mut all = Transcripts::default();
-    for i in 0..=KEPT + 2 {
-        let task = runtime.spawn(std::future::pending::<()>());
-        all.by.insert(
-            key(i),
-            Transcript {
-                follow: Reading::held(&task),
-                users: usize::from(i == 0),
-                let_go: (i > 0).then_some(i as u64),
-                ..Transcript::default()
-            },
-        );
-    }
-    all.trim();
-    // The held one stays and reads on; of those let go, the last let go
-    // stay.
-    assert!(all.by[&key(0)].follow.is_some());
-    assert_eq!(all.by.len(), KEPT + 1);
-    assert!(!all.by.contains_key(&key(1)) && !all.by.contains_key(&key(2)));
-    // Of the kept, only the last let go still read.
-    let following: Vec<usize> = (1..=KEPT + 2)
-        .filter(|i| all.by.get(&key(*i)).is_some_and(|t| t.follow.is_some()))
-        .collect();
-    assert_eq!(
-        following,
-        ((KEPT + 3 - FOLLOWING_KEPT)..=KEPT + 2).collect::<Vec<_>>()
-    );
-}
-
-/// The chats on screen hold three watches each on their host and kept
-/// ones one each, so with many on screen fewer kept chats go on reading,
-/// leaving room on the host for reads and sends.
-#[test]
-fn kept_chats_read_on_only_while_the_chats_shown_leave_room() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let key = |i: usize| -> Key { ("opencode2".into(), format!("ses_{i:03}")) };
-    let following = |all: &Transcripts| {
-        all.by
-            .values()
-            .filter(|held| held.users == 0 && held.follow.is_some())
-            .count()
-    };
-    let mut all = Transcripts::default();
-    // Ten let go and still reading; one chat on screen.
-    for i in 0..11 {
-        let task = runtime.spawn(std::future::pending::<()>());
-        all.by.insert(
-            key(i),
-            Transcript {
-                follow: Reading::held(&task),
-                users: usize::from(i == 0),
-                let_go: (i > 0).then_some(i as u64),
-                ..Transcript::default()
-            },
-        );
-    }
-    all.trim();
-    assert_eq!(following(&all), FOLLOWING_KEPT);
-    // Six on screen: 18 of the 24 watches, so six kept read on.
-    for i in 1..=5 {
-        let task = runtime.spawn(std::future::pending::<()>());
-        all.by.insert(
-            key(100 + i),
-            Transcript {
-                follow: Reading::held(&task),
-                users: 1,
-                ..Transcript::default()
-            },
-        );
-    }
-    all.trim();
-    assert_eq!(following(&all), WATCHES - 6 * WATCHES_SHOWN);
-    assert!(
-        all.by[&key(10)].follow.is_some() && all.by[&key(4)].follow.is_none(),
-        "the ones let go longest ago should stop first"
-    );
-    // Showing another chat makes room for itself: the newest kept chat
-    // shown again leaves fewer kept ones reading.
-    all.acquire(&key(10), true);
-    assert_eq!(following(&all), WATCHES - 7 * WATCHES_SHOWN);
-}
-
-/// The display stream asks for what Occipital's recorded `say` watch
-/// asks for: running calls and a `say` message's words as written. It
-/// also asks for the ordered feed, exactly as Chat Views' ordered watch
-/// was recorded asking.
-#[test]
-fn the_display_watch_asks_for_say_words_and_running_calls() {
-    let recorded: Value = serde_json::from_str(fixture!(
-        "phone-reader-say-live-v1/01-session.display_watch.request.json"
-    ))
-    .unwrap();
-    let asked = display::display_params("broca", "alfonso:head");
-    for (member, value) in recorded["params"].as_object().unwrap() {
-        assert_eq!(&asked[member], value, "{member}");
-    }
-    let mut ordered: Value = serde_json::from_str(fixture!(
-        "phone-reader-ordered-v6/anthropic-01-session.display_watch.request.json"
-    ))
-    .unwrap();
-    if !ordered_feed() {
-        ordered["params"]
-            .as_object_mut()
-            .unwrap()
-            .remove("acceptOrderedFrames");
-    }
-    assert_eq!(asked, ordered["params"]);
-}
-
-/// A chat shown again straight after nothing showed it, as when a pane
-/// switches between the Chat and Transcript tabs, keeps watching its
-/// display stream, so the reply being written stays. One that stays
-/// hidden stops watching it once [`HIDE_AFTER`] has passed.
-#[test]
-fn a_chat_shown_again_at_once_keeps_its_display_stream() {
-    let mut all = Transcripts::default();
-    let key: Key = ("broca".into(), "ses_tabs".into());
-    all.acquire(&key, false);
-    let (shown, watching) = tokio::sync::watch::channel(true);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let handle = runtime.spawn(async {}).abort_handle();
-    all.begin_follow(&key, Reading::new(handle, shown, None));
-    let at = all.release(&key).unwrap();
-    assert!(*watching.borrow(), "letting go stopped the stream at once");
-    all.acquire(&key, false);
-    all.hide_if_still_let_go(&key, at);
-    assert!(*watching.borrow(), "a chat shown again stopped its stream");
-    let at = all.release(&key).unwrap();
-    all.hide_if_still_let_go(&key, at);
-    assert!(!*watching.borrow(), "a hidden chat kept its stream");
-}
-
-#[test]
-fn a_transcript_let_go_shows_again_at_once_with_what_it_held() {
-    let mut all = Transcripts::default();
-    let key: Key = ("opencode".into(), "ses_kept".into());
-    all.acquire(&key, false);
-    all.by.get_mut(&key).unwrap().messages =
-        vec![assistant("m1", vec![Part::Text("Held.".into())])];
-    all.release(&key);
-    all.acquire(&key, false);
-    assert!(all.followed(&key));
-    assert_eq!(
-        all.of(&key).map(|held| held.messages.len()),
-        Some(1),
-        "what it held is gone"
-    );
-}
-
-/// A chat with no messages is watched from the version of its empty
-/// page, and the first message's notice makes it a page the app holds,
-/// as Occipital's recording shows.
-#[test]
-fn an_empty_chat_is_watched_from_its_version_until_a_message_lands() {
-    let empty = page(fixture_bytes!(
-        "phone-reader-empty-claim-v1/01-empty-page.json"
-    ))
-    .unwrap();
-    assert!(empty.messages.is_empty());
-    let version = empty.version.unwrap();
-    let watch: Value = serde_json::from_str(fixture!(
-        "phone-reader-empty-claim-v1/03-empty-claim-watch-first-message.request.json"
-    ))
-    .unwrap();
-    assert_eq!(empty_claim(&version), watch["params"]["claim"]);
-    let first = notice(fixture_bytes!(
-        "phone-reader-empty-claim-v1/03-empty-claim-watch-first-message.json"
-    ))
-    .unwrap();
-    let (held, update) = after_empty(&version, &first).unwrap();
-    assert_eq!(
-        held.claim(),
-        serde_json::json!({
-            "heldFloorMessageId": "m0", "heldVersion": version, "sinceMessageId": "m0",
-        })
-    );
-    let Update::Replaced(messages, _) = update else {
-        panic!("the first message didn't replace the empty page");
-    };
-    assert!(matches!(&messages[0].parts[0], Part::Text(text) if text == "Hello"));
-    // A page that is still empty holds nothing, so the page is read again.
-    let still_empty = Claimed {
-        resync: Some(Vec::new()),
-        ..first
-    };
-    assert!(after_empty(&version, &still_empty).is_none());
-}
-
-/// Broca renumbered a chat's messages from 1 when it moved to runner
-/// contract 0.8, under a new history version. A chat the app holds from
-/// before, as a saved chat does, claims the old version; the reader
-/// answers `cursor_expired` with the whole newest page, which replaces
-/// what the app held rather than merging with it by ordinal.
-#[test]
-fn a_chat_held_before_brocas_renumbering_is_replaced_whole() {
-    let before = page(fixture_bytes!(
-        "phone-reader-broca-renumber-v1/01-before-newest-page.json"
-    ))
-    .unwrap();
-    let held = Held::of(&before.messages, before.version.as_deref()).unwrap();
-    let asked: Value = serde_json::from_str(fixture!(
-        "phone-reader-broca-renumber-v1/03-after-claim-held-before.request.json"
-    ))
-    .unwrap();
-    assert_eq!(held.claim(), asked["params"]["claim"]);
-    let claimed = claim_reply(fixture_bytes!(
-        "phone-reader-broca-renumber-v1/03-after-claim-held-before.json"
-    ))
-    .unwrap();
-    assert_eq!(claimed.outcome, Outcome::CursorExpired);
-    let (now, update) = held.after(&claimed).unwrap();
-    let after = page(fixture_bytes!(
-        "phone-reader-broca-renumber-v1/02-after-newest-page.json"
-    ))
-    .unwrap();
-    assert_eq!(Some(now.version.clone()), after.version);
-    let Update::Replaced(messages, _) = update else {
-        panic!("the renumbered page was not taken whole");
-    };
-    let numbered: Vec<_> = messages
-        .iter()
-        .map(|m| (m.message_id.as_str(), m.ordinal))
-        .collect();
-    assert_eq!(
-        numbered,
-        [
-            ("m0", Some(1)),
-            ("m1", Some(2)),
-            ("m2", Some(3)),
-            ("m3", Some(4))
-        ]
-    );
-}
-
-/// A Broca call's row gains its result in place while the page version
-/// stays the same, so a claim from the row held before it is answered
-/// `diverged` from that row: the held rows through `validThroughMessageId`
-/// stay, and the resync, which starts with the row's new copy, replaces
-/// the rest.
-#[test]
-fn a_row_changed_in_place_arrives_as_a_resync_from_it() {
-    let output = |transcript: &Transcript, id: &str| {
-        let message = transcript.messages.iter().find(|m| m.message_id == id)?;
-        message.parts.iter().find_map(|part| match part {
-            Part::Tool { output_bytes, .. } => Some(*output_bytes),
-            _ => None,
-        })
-    };
-    for (held_page, claim, kept) in [
-        ("01-page-small", "04-claim-small", &[][..]),
-        ("02-page-large", "05-claim-large", &["m40"][..]),
-    ] {
-        let read = |name: &str| {
-            std::fs::read(format!(
-                "{}/../../fixtures/phone-reader-in-place-v1/{name}.json",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .unwrap()
-        };
-        let before = page(&read(held_page)).unwrap();
-        let held = Held::of(&before.messages, before.version.as_deref()).unwrap();
-        let asked: Value = serde_json::from_slice(&read(&format!("{claim}.request"))).unwrap();
-        assert_eq!(held.claim(), asked["params"]["claim"], "{claim}");
-        let mut transcript = Transcript::default();
-        transcript.apply(Update::Page(before));
-        assert_eq!(
-            output(&transcript, "m41"),
-            Some(None),
-            "{held_page}: still running"
-        );
-
-        let claimed = claim_reply(&read(claim)).unwrap();
-        assert_eq!(claimed.outcome, Outcome::Diverged, "{claim}");
-        let (now, update) = held.after(&claimed).unwrap();
-        transcript.apply(update);
-        let ids: Vec<&str> = transcript
-            .messages
-            .iter()
-            .map(|m| m.message_id.as_str())
-            .collect();
-        let expected: Vec<&str> = kept.iter().copied().chain(["m41", "m42", "m43"]).collect();
-        assert_eq!(ids, expected, "{claim}: held rows kept, the rest replaced");
-        assert_eq!(
-            output(&transcript, "m41"),
-            Some(Some(14)),
-            "{claim}: the call finished"
-        );
-        assert_eq!(now.newest, "m43", "{claim}");
-    }
-    // A claim from the page after the result matches with nothing new.
-    let caught_up = claim_reply(fixture_bytes!(
-        "phone-reader-in-place-v1/06-claim-caught-up.json"
-    ))
-    .unwrap();
-    assert_eq!(caught_up.outcome, Outcome::Matched);
-    assert!(caught_up.new_turns.is_empty());
-}
-
-/// A watch that sends a rewrite is kept: the reader goes on from the
-/// history it sent, so the app only moves what it holds to match. The
-/// same answers arrive here as a watch's notices, a rewrite and then a
-/// match with nothing new.
-#[test]
-fn a_watch_is_kept_after_a_rewrite_and_holds_what_the_reader_now_claims() {
-    // A watch notice is the answer itself, where a reply wraps it.
-    let as_notice = |name: &str| {
-        let reply: Value = serde_json::from_slice(
-            &std::fs::read(format!(
-                "{}/../../fixtures/phone-reader-in-place-v1/{name}.json",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        serde_json::to_vec(&reply["result"]).unwrap()
-    };
-    let before = page(fixture_bytes!(
-        "phone-reader-in-place-v1/01-page-small.json"
-    ))
-    .unwrap();
-    let mut held = Held::of(&before.messages, before.version.as_deref()).unwrap();
-    let version = held.version.clone();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut intake = false;
-
-    let rewrite = as_notice("04-claim-small");
-    assert_eq!(
-        take_notice(&mut held, &mut intake, "s", &rewrite, &tx),
-        Watch::Kept,
-        "a rewrite dropped the watch"
-    );
-    // What the reader's watch claims after its rewrite: the same floor,
-    // the resync's newest message, the notice's version.
-    assert_eq!(
-        held.claim(),
-        serde_json::json!({
-            "heldFloorMessageId": "m41",
-            "heldVersion": version,
-            "sinceMessageId": "m43",
-        })
-    );
-    let mut sent = Vec::new();
-    while let Ok(update) = rx.try_recv() {
-        sent.push(update);
-    }
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [.., Update::Rewritten(rows), Update::Held(Some(now))]
-                if rows.len() == 3 && *now == held
-        ),
-        "the rewrite didn't reach the transcript"
-    );
-
-    let after = held.clone();
-    let caught_up = as_notice("06-claim-caught-up");
-    assert_eq!(
-        take_notice(&mut held, &mut intake, "s", &caught_up, &tx),
-        Watch::Kept
-    );
-    assert_eq!(held, after, "a match with nothing new moved the claim");
-
-    // A notice the app can't read or apply still drops the watch, and
-    // the newest page is read again.
-    assert_eq!(
-        take_notice(&mut held, &mut intake, "s", b"{\"claim\":\"matched\"}", &tx),
-        Watch::Read
-    );
-    let unknown = br#"{"claim":"some_later_verdict"}"#;
-    assert_eq!(
-        take_notice(&mut held, &mut intake, "s", unknown, &tx),
-        Watch::Read
-    );
-}
-
-/// Occipital's own record of one watch that goes on after a rewrite.
-/// Each notice names in `answers` the claim the reader computed it
-/// against, so the sample shows what the reader's watch holds after
-/// each notice. The app, applying the same notices, holds the same.
-#[test]
-fn the_app_and_a_kept_watch_hold_the_same_after_each_notice() {
-    let claim_of =
-        |held: &Held| claim_watch_params("broca", "alfonso:s1", held, true)["claim"].clone();
-    let json = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
-    let held_page = page(fixture_bytes!(
-        "phone-reader-watch-continues-v1/01-page.json"
-    ))
-    .unwrap();
-    let mut held = Held::from_page(&held_page).unwrap();
-    let mut chat = Transcript::default();
-    chat.apply(Update::Page(held_page));
-    let opened = json(fixture_bytes!(
-        "phone-reader-watch-continues-v1/02-watch-diverged.request.json"
-    ));
-    assert_eq!(claim_of(&held), opened["params"]["claim"]);
-
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut intake = false;
-    let rewrite = fixture_bytes!("phone-reader-watch-continues-v1/02-watch-diverged.json");
-    assert_eq!(json(rewrite)["answers"], claim_of(&held));
-    assert_eq!(
-        take_notice(&mut held, &mut intake, "s", rewrite, &tx),
-        Watch::Kept
-    );
-
-    // The next notice comes on the same watch, with no new request, and
-    // answers the claim the app now holds.
-    let next = fixture_bytes!("phone-reader-watch-continues-v1/03-watch-matched.json");
-    assert_eq!(json(next)["answers"], claim_of(&held));
-    assert_eq!(
-        take_notice(&mut held, &mut intake, "s", next, &tx),
-        Watch::Kept
-    );
-    assert_eq!(held.newest, "m44");
-    assert_eq!(
-        held.copy.as_deref(),
-        json(next)["heldCopy"].as_str(),
-        "the copy the last notice named"
-    );
-    while let Ok(update) = rx.try_recv() {
-        chat.apply(update);
-    }
-    let ids: Vec<&str> = chat
-        .messages
-        .iter()
-        .map(|m| m.message_id.as_str())
-        .collect();
-    assert_eq!(ids, ["m40", "m41", "m42", "m43", "m44"]);
-}
-
 /// An exact read of a Broca call carries the text the model was given,
 /// never Broca's stored envelope: text as is, JSON as compact text, a
 /// denial and an error as the lines the model read, both marked as
@@ -3677,40 +1846,138 @@ fn a_tool_part_carries_its_times_and_a_failure_without_status() {
     assert_eq!(failed, vec!["read"]);
 }
 
-/// A newest page with no `activity` reading keeps the one the chat held:
-/// a busy chat read anew while its run changes state stays busy, so its
-/// live display stream isn't ended mid-step.
+/// The recorded refusals of a chat that is still being unlocked, by their causes
+/// and never by the words that come with them.
 #[test]
-fn a_page_with_no_activity_keeps_the_last_reading() {
-    let newest = |activity| Page {
-        messages: Vec::new(),
-        unreadable: Vec::new(),
-        before: None,
-        empty_reason: None,
-        version: Some("v".into()),
-        held_copy: None,
-        activity_token: None,
-        activity,
-        model: None,
-        last_run: None,
-        sender: None,
-        accepts: None,
-        history_intake: false,
-        host_unknown: false,
-        queued: Vec::new(),
-        running: None,
-        live_ids: Vec::new(),
-        turn_ends: None,
-        turn_said: None,
-        fallback: None,
+fn only_a_known_cause_says_that_a_chat_is_still_unlocking() {
+    let refusal = |sample: &[u8]| -> subc_protocol::ErrorBody {
+        serde_json::from_slice(sample).expect("a recorded refusal")
     };
-    let mut transcript = Transcript {
-        activity: Some(Activity::Busy),
-        ..Transcript::default()
+    let key = refusal(fixture_bytes!(
+        "phone-reader-read-cause-v1/01-page-key-unavailable.json"
+    ));
+    let credentials = refusal(fixture_bytes!(
+        "phone-reader-read-cause-v1/03-page-credentials-unavailable.json"
+    ));
+    let no_code = refusal(fixture_bytes!(
+        "phone-reader-read-cause-v1/05-page-cause-not-a-code.json"
+    ));
+    assert_eq!(
+        Unlocking::from_refusal(&key),
+        Some(Unlocking::KeyUnavailable)
+    );
+    assert_eq!(
+        Unlocking::from_refusal(&credentials),
+        Some(Unlocking::CredentialsUnavailable)
+    );
+    assert_eq!(Unlocking::from_refusal(&no_code), None);
+    for detail in [None, Some(serde_json::json!({"cause": "another_reason"}))] {
+        let mut other = key.clone();
+        other.detail = detail;
+        assert_eq!(Unlocking::from_refusal(&other), None);
+    }
+    let mut other = key;
+    other.code = "session_unknown".into();
+    assert_eq!(Unlocking::from_refusal(&other), None);
+}
+
+#[test]
+fn a_chat_says_how_much_all_files_may_weigh_only_where_there_is_a_limit() {
+    let limits = |sample: &[u8]| -> AttachmentLimits {
+        let mut details: Value = serde_json::from_slice(sample).expect("recorded details");
+        serde_json::from_value(details["result"]["attachments"].take()).expect("its limits")
     };
-    transcript.apply(Update::Page(newest(None)));
-    assert_eq!(transcript.activity, Some(Activity::Busy));
-    assert!(transcript.in_turn());
-    transcript.apply(Update::Page(newest(Some(Activity::Idle))));
-    assert_eq!(transcript.activity, Some(Activity::Idle));
+    let with = limits(fixture_bytes!(
+        "phone-attachments-v3/01-details-with-budget.json"
+    ));
+    assert_eq!(
+        (with.max_images, with.max_files, with.files_bytes),
+        (4, 4, Some(50_000_000))
+    );
+    let without = limits(fixture_bytes!(
+        "phone-attachments-v3/03-details-without-budget.json"
+    ));
+    assert_eq!(
+        (without.max_images, without.max_files, without.files_bytes),
+        (600, 4, None)
+    );
+}
+
+/// The recorded rounds in which another model answers, and what makes one of no use.
+#[test]
+fn a_round_of_another_model_is_read_or_left_out_whole() {
+    let round = |sample: &[u8]| -> Value {
+        let mut details: Value = serde_json::from_slice(sample).expect("recorded details");
+        details["result"]["fallback"].take()
+    };
+    let recorded = round(fixture_bytes!(
+        "phone-reader-fallback-round-v2/02-details-idle-round.json"
+    ));
+    let idle = FallbackRound {
+        requested: "anthropic/claude-opus-5".into(),
+        answered: "anthropic/claude-opus-4-8".into(),
+        since_ms: 1_800_000_000_000,
+        end: RoundEnd::Idle {
+            until_ms: 1_800_000_300_000,
+        },
+        category: Some("cyber".into()),
+        remaining_replies: Some(9),
+    };
+    assert_eq!(fallback::read(&recorded), Ok(idle.clone()));
+    let probe = round(fixture_bytes!(
+        "phone-reader-fallback-round-v2/05-details-probe-round.json"
+    ));
+    let probe = fallback::read(&probe).unwrap();
+    assert_eq!((probe.end, probe.category), (RoundEnd::Probe, None));
+
+    let with = |name: &str, value: Value| {
+        let mut round = recorded.clone();
+        round[name] = value;
+        fallback::read(&round)
+    };
+    for (name, value) in [
+        ("answered", recorded["requested"].clone()),
+        ("answered", " ".into()),
+        ("answered", 7.into()),
+        ("requested", Value::Null),
+        ("untilMs", Value::Null),
+        ("sinceMs", Value::Null),
+    ] {
+        assert!(with(name, value.clone()).is_err(), "{name}: {value}");
+    }
+    assert!(fallback::read(&"idle".into()).is_err());
+    // What only adds to it can be missing or unknown.
+    for category in [Value::Null, "  ".into(), 3.into()] {
+        assert_eq!(with("category", category).unwrap().category, None);
+    }
+    for until in [Value::Null, "later".into()] {
+        assert_eq!(with("until", until).unwrap().end, RoundEnd::Unknown);
+    }
+    let many = with("remainingReplies", "many".into()).unwrap();
+    assert_eq!(
+        many,
+        FallbackRound {
+            remaining_replies: None,
+            ..idle
+        }
+    );
+}
+
+/// One message read whole has a call's input and its output.
+#[test]
+fn a_message_read_by_itself_has_its_calls_input_and_output() {
+    let body = fixture_bytes!("phone-reader-unreadable-part-v1/02-exact-read.json");
+    let read = exact_message(body, "msg_b").unwrap();
+    let Part::Tool {
+        arguments: Some(input),
+        content: Some(output),
+        ..
+    } = &read.message.parts[0]
+    else {
+        panic!("a call read whole: {:?}", read.message.parts);
+    };
+    let input: Value = serde_json::from_str(input).unwrap();
+    assert_eq!(input, serde_json::json!({"path": "shot.png"}));
+    assert_eq!(output, "An image of 1200x800.");
+    assert!(exact_message(br#"{"result":{"messages":[]}}"#, "msg_b").is_err());
 }

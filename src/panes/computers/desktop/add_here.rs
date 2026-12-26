@@ -4,17 +4,18 @@
 //! `source::account_login`'s. This file draws it and passes its presses
 //! through the input gate.
 
-use alfonso_core::account_login::{Method, Standing};
+use alfonso_core::account_login::{JoinState, Method, Standing};
+use alfonso_core::computer_labels::Called;
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::Control;
 use alfonso_core::panes::computers::add_here::{
-    self as rules, Act, App as AppSide, Button, Facts, Part, Place, Run, Shown,
+    self as rules, Act, App as AppSide, Button, Facts, Part, Place, Run, Shown, WaitingWords,
 };
 use alfonso_core::panes::computers::desktop::{self as desktop_rules, Joining, Mark, Way};
 use alfonso_core::panes::spending::review::LOOK_ONLY;
 use rune::{El, Tx, col, row};
 
-use super::super::{control, control_with_mark, pane_key, sheet};
+use super::super::{control_if, control_with_mark, pane_key, sheet};
 use super::{group, sign_in, words};
 use crate::panes::document::outside::{copy_text, copy_text_then};
 use crate::source::account_login as wire;
@@ -46,15 +47,6 @@ fn place(s: &App) -> Place<'_> {
     rules::place(app_side(s), s.panes.computers.add_here.here())
 }
 
-/// Whether adding this computer to the app's account is still to do. While
-/// it is, no phone and no other computer reaches the Fonsos here, so a page
-/// that adds a phone, or lists what is left to set up, asks this first.
-///
-/// It is known only once the Computers page has read it.
-pub(crate) fn still_to_do(s: &App) -> bool {
-    place(s).to_do()
-}
-
 /// Whether a sign-in picked now adds this computer as well, which the ways
 /// to sign in then say.
 pub(super) fn joins_too(s: &App, joining: &Joining) -> bool {
@@ -82,20 +74,23 @@ fn shown(s: &App) -> Option<Shown> {
         Some(preview) => preview.joining == Joining::AddingComputer,
         None => super::joining(s) == Some(Joining::AddingComputer),
     };
+    let place = place(s);
     rules::shown(&Facts {
-        place: place(s),
+        place,
         run: held.run(),
         app_waits,
-        name: s
-            .data
-            .computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| inventory.name.as_deref())
-            .map(|name| s.data.display_computer_name(name)),
+        name: s.data.computers.names().here().map(Called::label),
         signed_in_by: s.panes.computers.account.signed_in_by(),
         choosing: held.choosing,
         folded: held.folded,
+        waiting: WaitingWords {
+            now_ms: s.model.now,
+            zone: s.zone(),
+            busy: held.busy(),
+            app_out: matches!(app_side(s), AppSide::Out),
+            cancelled: matches!((place, held.here()), (Place::Missing(account), Some(Standing::Joining(request)))
+                if request.state == JoinState::Cancelled && request.account_id == account),
+        },
     })
 }
 
@@ -168,18 +163,22 @@ fn button_el(s: &InWindow, pane: u64, shown: Button) -> El {
         } else {
             Control::Plain
         };
-        control(shown.label, &look, Size::Form, p)
+        control_if(shown.label, &look, Size::Form, shown.enabled, p)
     };
-    row()
-        .min_w(0.)
-        .center_y()
-        .gap(S4)
-        .child(
-            button
-                .key(button_key(pane, shown.id, act))
-                .on_press(move |s: &mut App, tx: &mut Tx| press(s, pane, act, false, tx)),
-        )
-        .children(act.key().map(|key| key_cap(key, p)))
+    let id = shown.id;
+    let button = button.key(button_key(pane, id, act));
+    let button = if shown.enabled {
+        button.on_press(move |s: &mut App, tx: &mut Tx| press(s, pane, act, Some(id), tx))
+    } else {
+        button
+    };
+    row().min_w(0.).center_y().gap(S4).child(button).children(
+        shown
+            .enabled
+            .then_some(act.key())
+            .flatten()
+            .map(|key| key_cap(key, p)),
+    )
 }
 
 /// A key of the pane that stands beside one of the card's buttons.
@@ -187,13 +186,16 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
     let Some(act) = shown(s).and_then(|shown| shown.key(name)) else {
         return false;
     };
-    press(s, pane, act, true, tx);
+    press(s, pane, act, None, tx);
     true
 }
 
-fn press(s: &mut App, pane: u64, act: Act, key: bool, tx: &mut Tx) {
+fn press(s: &mut App, pane: u64, act: Act, id: Option<&str>, tx: &mut Tx) {
     if s.panes.computers.desktop.preview.is_some()
-        || !shown(s).is_some_and(|shown| shown.offers(act))
+        || !shown(s).is_some_and(|shown| match id {
+            Some(id) => shown.offers_button(act, id),
+            None => shown.offers(act),
+        })
     {
         return;
     }
@@ -207,7 +209,7 @@ fn press(s: &mut App, pane: u64, act: Act, key: bool, tx: &mut Tx) {
         return;
     }
     let control = format!("here-{act:?}");
-    let kind = if key {
+    let kind = if id.is_none() {
         s.key_press(tx)
     } else {
         s.press_kind(&control, tx)
@@ -216,6 +218,17 @@ fn press(s: &mut App, pane: u64, act: Act, key: bool, tx: &mut Tx) {
         return;
     }
     match act {
+        Act::Add if matches!(place(s), Place::Joining(_)) => {
+            if let Place::Joining(request) = place(s)
+                && request.state == JoinState::Waiting
+                && wire::may_begin(s)
+            {
+                let account = request.account_id.clone();
+                if s.allows_press(window, &control, &rules::show_code(&account), kind) {
+                    wire::resume(s, window, &account);
+                }
+            }
+        }
         Act::Add => {
             let held = &s.panes.computers.add_here;
             match rules::known_way(held.run(), s.panes.computers.account.signed_in_by()) {
@@ -270,8 +283,8 @@ fn press(s: &mut App, pane: u64, act: Act, key: bool, tx: &mut Tx) {
             }
             return;
         }
-        Act::CopyForget => {
-            copy_text(s, rules::FORGET.into(), tx);
+        Act::CopyCommand(command) => {
+            copy_text(s, command.into(), tx);
             return;
         }
         Act::Updates => {
@@ -323,7 +336,7 @@ fn take_keyboard(s: &mut App, tx: &mut Tx) {
     let held = &s.panes.computers.add_here;
     if held.took_keyboard
         || held.run().is_some()
-        || !still_to_do(s)
+        || !matches!(place(s), Place::Missing(_))
         || s.panes
             .computers
             .account

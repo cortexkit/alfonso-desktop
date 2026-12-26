@@ -42,6 +42,7 @@ pub(super) fn card_over(mut w: Window) -> Card {
     reset_store(&mut w, true);
     let prompt = prompt(&mut w);
     let service = Service::install(&mut w, &runtime, vec![served()]);
+    w.linked();
     let shown = consent::card_from_bytes(&serde_json::to_vec(&served()).unwrap()).unwrap();
     let id = shown.id.clone();
     w.rt.update(|s, _| {

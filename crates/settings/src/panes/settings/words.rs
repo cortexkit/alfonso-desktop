@@ -1,5 +1,6 @@
 //! The words Settings uses for forms, levels and review.
 
+use crate::phrases::and_list;
 use std::fmt::Display;
 
 pub const NUMBER: &str = "Must be a number.";
@@ -67,7 +68,6 @@ pub fn fix_count(n: usize) -> String {
 
 pub const NOT_HERE_YET: &str = "This setting can't be changed here yet.";
 pub const NO_SETTINGS: &str = "This module has no settings.";
-pub const NOT_MANAGED: &str = "Not managed here yet";
 pub const ONLY_EVERYWHERE: &str = "Set only for everywhere. Change it under Everywhere.";
 pub const ONLY_WORKSPACE: &str = "Set only for a workspace. Change it under a workspace.";
 pub const ONLY_PROJECT: &str = "Set only for a project. Change it under a project.";
@@ -79,7 +79,6 @@ pub const WORKSPACE_AND_PROJECT: &str =
     "Not set for everywhere. Change it under a workspace or a project.";
 
 pub const ADD: &str = "Add…";
-pub const ADD_TOOL: &str = "Add tool";
 pub const ADD_MODEL: &str = "Add model";
 pub const PER_MODEL_SETTINGS: &str = "Per-model settings";
 pub const MODEL: &str = "Model";
@@ -91,8 +90,6 @@ pub const CHANGE: &str = "Change…";
 pub const CHOOSE: &str = "Choose…";
 pub const ADD_FOLDER: &str = "Add a folder…";
 pub const ADD_FILE: &str = "Add a file…";
-pub const ADD_PROJECT: &str = "Add a project";
-pub const ADD_CONSUMER: &str = "Add consumer";
 pub const EMPTY_NAME: &str = "Type a name.";
 pub const NAME_PATTERN: &str = "This setting doesn't take that name.";
 pub const EMPTY_MAP: &str = "None";
@@ -133,9 +130,6 @@ pub fn member_name(name: &str) -> String {
 
 pub const EVERYWHERE: &str = "Everywhere";
 pub const REMOVE: &str = "Remove";
-/// The first line of the arrow's card on a row whose value is set at the
-/// level shown; the second says what pressing it does.
-pub const SET_HERE: &str = "Set here.";
 /// What the arrow on such a row does when no level above gives it a value.
 pub const PRESS_TO_CLEAR: &str = "Clear it";
 /// The workspace a project falls back to, when the registry gives it no name.
@@ -224,9 +218,6 @@ pub fn feature_folded(n: usize) -> String {
     }
 }
 
-/// The reset card draws the default like the control, between the second and third lines.
-pub const DEFAULT_CARD: [&str; 3] = ["Not the default.", "Default: ", "Press to go back to it."];
-
 /// What a row's reset arrow says it does under Everywhere: it puts the
 /// module's default back. `value` is written as the row writes values.
 pub fn use_default(value: &str) -> String {
@@ -242,11 +233,7 @@ pub const EMPTY_BOX: &str = "Empty";
 /// The line at the end of a page that leaves settings out. `levels` names
 /// the levels past the switch that add any.
 pub fn more_settings(count: usize, levels: &[&str]) -> String {
-    let levels = match levels {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
+    let levels = and_list(levels);
     if count == 1 {
         format!("1 more setting shows under {levels}.")
     } else {
@@ -462,8 +449,7 @@ pub fn applies_only_on(systems: &[&str]) -> String {
     .collect();
     match known.as_slice() {
         [] => NOT_ON_THIS_COMPUTER.into(),
-        [one] => format!("Applies on {one} only."),
-        [rest @ .., last] => format!("Applies on {} and {last} only.", rest.join(", ")),
+        known => format!("Applies on {} only.", and_list(known)),
     }
 }
 
@@ -576,11 +562,7 @@ pub const SWITCH_OFF: &str = "Off";
 /// another scope can hold. `names` are those settings' titles and `there`
 /// says where they can be changed.
 pub fn list_holds_others(names: &[String], there: &str) -> String {
-    let names = match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
+    let names = and_list(names);
     format!("This list is saved with the whole list around it, which also holds {names}. {there}")
 }
 
@@ -639,12 +621,7 @@ pub fn review_reach(settings: usize, projects: usize) -> String {
 /// The line naming the projects a change reaches, by the names the scope
 /// picker gives them.
 pub fn affects_projects(names: &[String]) -> String {
-    let listed = match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    format!("Affects {listed}.")
+    format!("Affects {}.", and_list(names))
 }
 /// Where and when one change applies: `when` says when it takes effect, as
 /// the module declares it, and `place` the scope or project whose settings
@@ -685,79 +662,6 @@ mod tests {
             format!("{before}Pinned model{after}"),
             "Pinned model is missing."
         );
-    }
-
-    #[test]
-    fn level_words_name_the_source_and_where_to_change_a_setting() {
-        assert_eq!(EVERYWHERE, "Everywhere");
-        assert_eq!(REMOVE, "Remove");
-        assert_eq!(SET_HERE, "Set here.");
-        assert_eq!(PRESS_TO_CLEAR, "Clear it");
-        assert_eq!(use_default("On"), "Use the default: On");
-        assert_eq!(
-            use_value_of(EVERYWHERE, "500,000"),
-            "Use Everywhere\u{2019}s value: 500,000"
-        );
-        assert_eq!(
-            use_value_of(THE_WORKSPACE, "7"),
-            "Use the workspace\u{2019}s value: 7"
-        );
-        assert_eq!(FROM_EVERYWHERE, "From Everywhere");
-        assert_eq!(from_workspace("Atlas"), "From the workspace Atlas");
-        assert_eq!(FROM_UNNAMED_WORKSPACE, "From a workspace");
-        assert_eq!(NOT_HERE_YET, "This setting can't be changed here yet.");
-        assert_eq!(NO_SETTINGS, "This module has no settings.");
-        assert_eq!(NOT_MANAGED, "Not managed here yet");
-        assert_eq!(
-            ONLY_EVERYWHERE,
-            "Set only for everywhere. Change it under Everywhere."
-        );
-        assert_eq!(
-            ONLY_WORKSPACE,
-            "Set only for a workspace. Change it under a workspace."
-        );
-        assert_eq!(
-            ONLY_PROJECT,
-            "Set only for a project. Change it under a project."
-        );
-        assert_eq!(
-            EVERYWHERE_AND_WORKSPACE,
-            "Not set for one project. Change it under Everywhere or the workspace."
-        );
-        assert_eq!(
-            EVERYWHERE_AND_PROJECT,
-            "Not set for a workspace. Change it under Everywhere or a project."
-        );
-        assert_eq!(
-            WORKSPACE_AND_PROJECT,
-            "Not set for everywhere. Change it under a workspace or a project."
-        );
-        assert_eq!(LEVELS_LOADING, "Reading your workspaces…");
-        assert_eq!(
-            LEVELS_FAILED,
-            "Your workspaces and projects couldn't be read. Everywhere still works."
-        );
-        assert_eq!(LEVELS_EMPTY, "You have no workspaces or projects yet.");
-        assert_eq!(LEVELS_ABOVE_LOADING, "Reading the levels above…");
-        assert_eq!(WORKSPACE_FAILED, "This workspace couldn't be read.");
-        assert_eq!(
-            workspace_without_project("Atlas"),
-            "Add a project to Atlas to change its settings here."
-        );
-    }
-
-    #[test]
-    fn add_words_distinguish_why_a_name_was_refused() {
-        assert_eq!(ADD, "Add…");
-        assert_eq!(ADD_TOOL, "Add tool");
-        assert_eq!(ADD_MODEL, "Add model");
-        assert_eq!(ADD_PROJECT, "Add a project");
-        assert_eq!(ADD_CONSUMER, "Add consumer");
-        assert_eq!(EMPTY_NAME, "Type a name.");
-        assert_eq!(duplicate_name("read"), "read is already here.");
-        assert_eq!(member_name("default"), "default is its own setting above.");
-        assert_eq!(NAME_PATTERN, "This setting doesn't take that name.");
-        assert_eq!(EMPTY_MAP, "None");
     }
 
     #[test]
@@ -894,21 +798,7 @@ mod tests {
     }
 
     #[test]
-    fn key_words_distinguish_empty_missing_loading_and_failed() {
-        assert_eq!(NO_KEY, "No key picked");
-        assert_eq!(KEY_UNLISTED, "A key that isn't listed in Sign-ins & keys");
-        assert_eq!(KEY_LOADING, "Looking up the key…");
-        assert_eq!(VAULT_FAILED, "The vault couldn't be read.");
-        assert_eq!(NO_API_KEYS, "The vault has no API keys.");
-        assert_eq!(PICK_KEY, "Pick a key…");
-    }
-
-    #[test]
-    fn fold_line_and_default_card_name_what_the_control_does() {
-        assert_eq!(
-            FEATURE_TURNED_ON,
-            "Turned on just now: the recommended values are filled in, ready to review."
-        );
+    fn the_line_of_a_folded_feature_counts_its_settings() {
         assert_eq!(
             feature_folded(1),
             "Off. Its 1 setting shows when you turn it on."
@@ -916,11 +806,6 @@ mod tests {
         assert_eq!(
             feature_folded(3),
             "Off. Its 3 settings show when you turn it on."
-        );
-        let [title, prefix, action] = DEFAULT_CARD;
-        assert_eq!(
-            format!("{title} {prefix}On. {action}"),
-            "Not the default. Default: On. Press to go back to it."
         );
     }
 }

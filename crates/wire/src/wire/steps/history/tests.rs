@@ -469,6 +469,14 @@ fn an_older_spending_tracker_is_asked_again_only_over_a_new_connection() {
     history.connection_changed(false);
     history.connection_changed(true);
     assert!(history.due("agent"));
+    // The pane goes on saying so until the new answer.
+    let again = history.begin("agent".into(), session.clone()).unwrap();
+    assert!(matches!(
+        history.of("agent", &session),
+        Some(State::Unsupported)
+    ));
+    history.finish(again, decode(&refusal("unknown_harness")));
+    assert!(!history.due("agent"));
     // Any other harness's refusal is told, as before.
     let mut history = History::default();
     let session = opened(&mut history, "pi", &refusal("unknown_harness"));
@@ -476,6 +484,24 @@ fn an_older_spending_tracker_is_asked_again_only_over_a_new_connection() {
         history.of("agent", &session),
         Some(State::Failed(_))
     ));
+}
+
+/// Spending Tracker was away for the first read. Asked again, it is read as
+/// if nothing had happened; its reason stays to be shown until then.
+#[test]
+fn a_first_read_that_failed_is_read_when_it_is_asked_again() {
+    let mut history = History::default();
+    let session = opened(&mut history, "pi", &refusal("store_busy"));
+    assert!(history.failed("agent") && !history.due("agent"));
+    history.ask_again("agent");
+    assert!(history.due("agent") && history.failed("agent"));
+    let read = history.begin("agent".into(), session.clone()).unwrap();
+    assert!(!history.due("agent"), "one at a time");
+    assert!(history.finish(read, decode(&page("pi", 300..305, true))));
+    assert_eq!(history.held("agent").unwrap().newest().len(), 5);
+    assert!(!history.failed("agent"));
+    history.ask_again("agent");
+    assert!(!history.due("agent"), "what was read isn't asked for again");
 }
 
 #[test]
@@ -504,4 +530,38 @@ fn a_new_connection_keeps_the_older_steps_that_still_join_the_newest() {
     assert!(apart.held("agent").unwrap().older().is_empty());
     let read = apart.begin_older("agent").unwrap();
     assert_eq!(asked(&read)["before_cursor"], 400);
+}
+
+/// The paired computer an Alfonso is read from can get another link while
+/// this app's own connection stands. Its steps stay until the answer.
+#[test]
+fn another_link_reads_one_alfonsos_steps_again_and_keeps_them_until_then() {
+    let mut history = History::default();
+    let session = opened(&mut history, "pi", &page("pi", 300..305, true));
+    let lost = history.begin_older("agent").unwrap();
+    assert!(!history.due("agent"));
+    assert!(history.read_over("agent"));
+    assert!(!history.finish(lost, decode(&page("pi", 100..300, true))));
+    let held = |history: &History| cursors(history.held("agent").unwrap().newest());
+    assert_eq!(held(&history), (300..305).collect::<Vec<_>>());
+    let read = history.begin("agent".into(), session.clone()).unwrap();
+    assert_eq!(held(&history), (300..305).collect::<Vec<_>>());
+    history.finish(read, decode(&page("pi", 301..306, true)));
+    assert_eq!(held(&history), (301..306).collect::<Vec<_>>());
+
+    // So does why there are none.
+    let mut refused = History::default();
+    let home = opened(&mut refused, "pi", &refusal("unavailable"));
+    refused.read_over("agent");
+    assert!(refused.due("agent"));
+    assert!(matches!(refused.of("agent", &home), Some(State::Failed(_))));
+    refused.connection_changed(false);
+    refused.connection_changed(true);
+    assert!(matches!(refused.of("agent", &home), Some(State::Failed(_))));
+
+    // A first read that went with the old link leaves nothing behind.
+    let first = history.begin("another".into(), session).unwrap();
+    assert!(history.read_over("another"));
+    assert!(!history.finish(first, decode(&page("pi", 300..305, true))));
+    assert!(history.due("another"));
 }

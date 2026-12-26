@@ -18,7 +18,7 @@ use crate::model::harness_name;
 use crate::wire::agent_details::{Failure, Request};
 use crate::wire::asks::{Pending, Refused};
 use crate::wire::cloud_catalog::browse::short_name;
-use crate::wire::hire::persona::{Change, Composed, Package};
+use crate::wire::hire::persona::{Change, Composed};
 use crate::wire::hire::{
     self as wire, Answer, Decision, Outcome, Persona, ProposalIdentity, Proposed, Section,
 };
@@ -112,10 +112,16 @@ pub fn persona_words(
     match persona {
         Persona::Builtin(id) => match known.title {
             Some((title, source)) => (title.to_owned(), source.map(str::to_owned)),
+            // An installed Catalog persona goes by its package's name.
+            None if id.starts_with('@') => (catalog_name(id, None, known.publisher), None),
             None => (id.clone(), None),
         },
         Persona::Catalog(package) => (
-            catalog_name(package, known.publisher),
+            catalog_name(
+                &package.package,
+                package.version.as_deref(),
+                known.publisher,
+            ),
             Some(FROM_CATALOG.into()),
         ),
         Persona::Composed(composed) => composed_words(composed, known, head, on_card),
@@ -125,14 +131,11 @@ pub fn persona_words(
 /// A Catalog persona as the Catalog names it: "hire-persona 1.0.0 from
 /// CortexKit". Without the Catalog's word for the publisher, its scope
 /// stands for it.
-fn catalog_name(package: &Package, publisher: Option<&str>) -> String {
-    let scope = package
-        .package
-        .split_once('/')
-        .map(|(scope, _)| scope.to_owned());
+fn catalog_name(package: &str, version: Option<&str>, publisher: Option<&str>) -> String {
+    let scope = package.split_once('/').map(|(scope, _)| scope.to_owned());
     let publisher = publisher.map(str::to_owned).or(scope);
-    let mut name = short_name(&package.package).to_owned();
-    if let Some(version) = &package.version {
+    let mut name = short_name(package).to_owned();
+    if let Some(version) = version {
         name = format!("{name} {version}");
     }
     match publisher {
@@ -365,6 +368,8 @@ pub enum Followed {
     Failed,
 }
 
+pub const AFTER_MOVE: &str = "Open the proposal on the other computer to review it again. Your choices and reply here won’t go with it.";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
     pub stage: Stage,
@@ -470,6 +475,13 @@ impl Card {
 
     pub fn start(&mut self, answer: Answer, request: Request) {
         self.stage = Stage::Sending(answer, request);
+    }
+
+    /// Goes on with `request`, which an earlier card of this proposal sent and
+    /// which nothing confirmed: Try again sends that very answer once more.
+    pub fn resume(&mut self, answer: Answer, request: Request) {
+        self.uncertain = true;
+        self.stage = Stage::Lost(answer, request);
     }
 
     /// Takes Prefrontal's reply to `request`; false for a reply to another.

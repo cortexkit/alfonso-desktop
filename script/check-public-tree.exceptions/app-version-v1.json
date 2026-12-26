@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/app-version-v1/devices-read.json",
+    "category": "ip",
+    "sha256": "293af1cbabe537654e654ddce877d8f6733030723c66e73ed6fb631960baa065",
+    "reason": "Synthetic LAN address in Connected Devices' published vector, copied byte for byte from the handoff"
+  }
+]

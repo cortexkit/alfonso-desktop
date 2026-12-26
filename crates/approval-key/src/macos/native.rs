@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     Slot,
-    store::{Record, SlotId},
+    store::{Record, Signatures, SlotId},
 };
 
 pub(super) struct Security;
@@ -187,11 +187,12 @@ impl Keychain for Security {
         group: &str,
         expected: &ApprovalPublic,
         bytes: &[u8],
+        also: Option<&[u8]>,
         reason: &str,
-    ) -> Result<Vec<u8>, KeyError> {
+    ) -> Result<Signatures, KeyError> {
         autoreleasepool(|_| {
-            // Use one fresh context per signature, never an authenticated context
-            // from an earlier request or a recent unlock.
+            // Use one fresh context per check of the person, never an authenticated
+            // context from an earlier request or a recent unlock.
             // SAFETY: The fresh context takes a copied NSString and zero reuse duration.
             let context = unsafe { LAContext::new() };
             unsafe {
@@ -202,17 +203,29 @@ impl Keychain for Security {
             if &public_half(&key)? != expected {
                 return Err(KeyError::Backend);
             }
-            let mut error = null_mut();
-            // SAFETY: The Enclave key handle, message algorithm and data are valid
-            // for SecKeyCreateSignature; it enforces the key's access control.
-            let signature = unsafe {
-                key.signature(
-                    kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
-                    &CFData::from_bytes(bytes),
-                    &mut error,
-                )
+            let sign = |bytes: &[u8]| {
+                let mut error = null_mut();
+                // SAFETY: The Enclave key handle, message algorithm and data are valid
+                // for SecKeyCreateSignature; it enforces the key's access control.
+                let signature = unsafe {
+                    key.signature(
+                        kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                        &CFData::from_bytes(bytes),
+                        &mut error,
+                    )
+                };
+                Ok::<_, KeyError>(cf_result(signature, error, true)?.to_vec())
             };
-            Ok(cf_result(signature, error, true)?.to_vec())
+            let signature = sign(bytes)?;
+            let second = also.and_then(|text| {
+                // The person has just passed this context's check, which covers the
+                // key's next use through it. Should the system want to ask again all
+                // the same, it may not: the text stays unsigned.
+                // SAFETY: A plain property of the live context.
+                unsafe { context.setInteractionNotAllowed(true) };
+                sign(text).ok()
+            });
+            Ok((signature, second))
         })
     }
 }

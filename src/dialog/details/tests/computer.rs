@@ -173,7 +173,10 @@ fn picker_open(rt: &Runtime<App>) -> bool {
 fn open_choice(rt: &mut Runtime<App>, id: &str) {
     show(rt, id);
     assert!(text(rt, "mac-garden"), "the row names this computer");
-    assert!(text(rt, rules::THIS_COMPUTER));
+    assert!(text(
+        rt,
+        alfonso_core::panes::details_dialog::window::computer_line(true)
+    ));
     press(rt, row::MOVE);
     until(rt, "the tiles", |rt| shows(rt, &row::tile_key(1)));
 }
@@ -185,6 +188,68 @@ fn start(rt: &mut Runtime<App>, id: &str) {
     until(rt, "the move's steps", |rt| {
         shows(rt, "details-computer-step-0")
     });
+}
+
+/// Agents and Projects has no name for the computer, and Connected Devices
+/// knows it by its other id: the choice, its button and every step of the move
+/// name it all the same.
+#[test]
+fn a_move_names_its_computer_as_connected_devices_does() {
+    use crate::source::moved_away::BIRCH;
+
+    let unnamed = |rt: &Runtime<App>| {
+        element(rt, |e| {
+            let words = [&e.text, &e.label];
+            words.into_iter().flatten().any(|words| {
+                // The choice's own title says "to another computer".
+                words.contains("no name")
+                    || words.to_lowercase().contains("another computer")
+                        && !(words.starts_with("Move ") && words.ends_with(" to another computer"))
+            })
+        })
+        .is_some()
+    };
+    let mut rt = window_of((1440., 1050.));
+    rt.update(|s, _| samples::named_here(s));
+    settle(&mut rt, 5);
+    assert!(spoken(&rt, &row::tile_key(0)).is_some_and(|said| said.starts_with("Birch")));
+    let button = element(&rt, |e| e.key.as_deref() == Some(row::START)).expect("the start");
+    assert!(
+        text(&rt, "Move to Birch")
+            || button
+                .label
+                .as_deref()
+                .is_some_and(|said| said.contains("Birch")),
+        "{:?}",
+        button.label
+    );
+    assert!(!unnamed(&rt));
+
+    for case in [
+        "status-preparing",
+        "status-published",
+        "status-released-unenforced",
+    ] {
+        let mut rt = window_of((1440., 1050.));
+        rt.update(|s, _| {
+            samples::named_here(s);
+            let id = opened(s, crate::state::SCENE).unwrap().agent().to_owned();
+            let mut record = samples::record(case, &id);
+            record.peer = Some(BIRCH[0].into());
+            record.peer_name = None;
+            let dialog = opened_mut(s, crate::state::SCENE).unwrap();
+            dialog.change_page(Page::Rows);
+            dialog.computer = rules::Follow::showing(record);
+        });
+        settle(&mut rt, 5);
+        let named = element(&rt, |e| {
+            e.text
+                .as_deref()
+                .is_some_and(|words| words.contains("Birch"))
+        });
+        assert!(named.is_some(), "{case}");
+        assert!(!unnamed(&rt), "{case}");
+    }
 }
 
 #[test]
@@ -383,6 +448,106 @@ fn a_pick_and_one_press_start_a_move_whose_steps_follow_each_notice_to_its_end()
     assert!(sent(&calls, Op::AgentMoveAbort).is_empty());
 }
 
+/// A computer that isn't connected is picked: its tile says so in the words of
+/// Computers, and the line over the button what a move there means. Both follow
+/// the connection in their places, before the press and while the move waits. The
+/// name is Connected Devices', not the one the list of targets gives it.
+#[test]
+fn a_computer_that_isnt_connected_is_said_before_the_press_and_while_the_move_waits() {
+    const GONE: &str = "Not connected";
+    const HEARD: &str = "Last heard from 3 h ago";
+    const MEANS: &str = "Test VM isn’t connected. Until it is, Clio can’t answer. You can \
+                         stop the move at any time.";
+    let (mut rt, id, calls, answers) = computer_window();
+    let connection = |rt: &mut Runtime<App>, tunnel: &'static str| {
+        rt.update(move |s, _| samples::connection(s, tunnel));
+        settle(rt, 3);
+    };
+    open_choice(&mut rt, &id);
+    assert!(text(&rt, rules::CAN_TAKE) && !shows(&rt, row::AWAY));
+
+    connection(&mut rt, "closed:not_running");
+    assert!(text(&rt, GONE) && text(&rt, HEARD) && !text(&rt, rules::CAN_TAKE));
+    assert_eq!(
+        spoken(&rt, &row::tile_key(0)),
+        Some(format!("Test VM, {GONE}, {HEARD}"))
+    );
+    let line = |rt: &Runtime<App>| element(rt, |e| e.key.as_deref() == Some(row::AWAY)).unwrap();
+    assert_eq!(line(&rt).text.as_deref(), Some(MEANS));
+    assert_eq!(line(&rt).opacity, 1.);
+    let places = |rt: &Runtime<App>| {
+        let keys = [
+            row::tile_key(0),
+            row::AWAY.into(),
+            row::START.into(),
+            row::CANCEL.into(),
+        ];
+        keys.map(|key| rect_of(rt, &key).unwrap_or_else(|| panic!("no {key}")))
+    };
+    let before = places(&rt);
+
+    // The computer comes: nothing moves. A state this app doesn't know isn't
+    // "not connected".
+    for tunnel in ["established", "warming"] {
+        connection(&mut rt, tunnel);
+        assert!(text(&rt, rules::CAN_TAKE), "{tunnel}");
+        assert!(!text(&rt, GONE) && !text(&rt, HEARD), "{tunnel}");
+        assert_eq!(line(&rt).opacity, 0., "{tunnel}: still said");
+        assert_eq!(places(&rt), before, "{tunnel}: something moved");
+    }
+
+    connection(&mut rt, "closed:not_running");
+    assert_eq!((line(&rt).opacity, places(&rt)), (1., before));
+    answers.borrow_mut().status = "status-published";
+    press(&mut rt, row::START);
+    let step = |rt: &Runtime<App>| spoken(rt, "details-computer-step-2");
+    until(&mut rt, "the wait for the computer", |rt| {
+        step(rt).as_deref()
+            == Some(
+                "Waiting for Test VM, waiting, It isn’t connected, and Clio can’t answer until \
+                 it is.",
+            )
+    });
+    assert_eq!(sent(&calls, Op::AgentMove).len(), 1);
+    assert!(shows(&rt, row::STOP), "it can be stopped meanwhile");
+    connection(&mut rt, "established");
+    assert_eq!(
+        step(&rt).as_deref(),
+        Some("Waiting for Test VM to take it, under way")
+    );
+}
+
+/// The connections of the paired computers are read for this page only while
+/// it says something of them.
+#[test]
+fn the_connections_are_followed_while_the_choice_or_a_move_shows() {
+    use crate::source::computer_reads::Demand;
+    let (mut rt, id, _, _) = computer_window();
+    let wanted = |rt: &mut Runtime<App>| {
+        let mut wanted = false;
+        rt.update(|s, _| {
+            let source = std::mem::replace(&mut s.model.source, alfonso_core::model::Source::Live);
+            wanted = Demand::in_sight(s) == Demand::Names;
+            s.model.source = source;
+        });
+        wanted
+    };
+    rt.update(|s, _| {
+        s.data.approvals.cards.clear();
+        crate::pane_alone(s, alfonso_core::views::Component::Quotas);
+    });
+    show(&mut rt, &id);
+    assert!(!wanted(&mut rt), "the row at rest names one computer");
+    press(&mut rt, row::MOVE);
+    until(&mut rt, "the tiles", |rt| shows(rt, &row::tile_key(1)));
+    assert!(wanted(&mut rt));
+    press(&mut rt, row::START);
+    until(&mut rt, "the move's steps", |rt| {
+        shows(rt, "details-computer-step-0")
+    });
+    assert!(wanted(&mut rt));
+}
+
 #[test]
 fn a_start_cannot_leave_without_the_gate() {
     let (mut rt, id, calls, _) = computer_window();
@@ -493,7 +658,10 @@ fn a_stuck_stop_offers_try_again_and_each_press_sends_one_retry() {
     crate::gate::take_authorized();
     press(&mut rt, row::TRY_AGAIN);
     until(&mut rt, "the declined check", |rt| {
-        text(rt, "You didn’t confirm, so nothing changed.")
+        text(
+            rt,
+            "Verifying it’s you didn’t complete, so nothing changed.",
+        )
     });
     assert_eq!(crate::gate::take_authorized().len(), 1);
     answers.borrow_mut().abort = "abort-retry-after-repair";

@@ -7,9 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::panes::room::quote_box::{Quoted, with_quotes};
-use crate::wire::outbox::SavedMessage;
+use crate::saved_copies::write_private;
+use crate::wire::outbox::{SavedFile, SavedMessage};
 use crate::wire::rooms::SavedPost;
 use crate::wire::{notes::Notes, reviews::Subject};
+
+mod store;
+
+pub use store::Store;
 
 /// The file's name in an app's own configuration folder.
 pub const FILE: &str = "drafts.json";
@@ -436,8 +441,16 @@ impl Drafts {
         Some(blocks.join("\n\n"))
     }
 
-    /// Reads a whole file's text. One entry that cannot be read fails the
-    /// whole read: the app then starts with no drafts, not with some of them.
+    /// The files of every message on its way.
+    fn sent_files_mut(&mut self) -> impl Iterator<Item = &mut SavedFile> {
+        let sent = self.sent.values_mut().flatten();
+        sent.flat_map(|message| message.files_mut())
+    }
+
+    /// Reads a whole file's text. A message's files are missing from it
+    /// until [`Store::open`] finds them beside it. One entry that cannot be
+    /// read fails the whole read: the app then starts with no drafts, not
+    /// with some of them.
     pub fn decode(text: &str) -> serde_json::Result<Self> {
         let mut drafts = Self::default();
         for (key, saved) in serde_json::from_str::<BTreeMap<String, Saved>>(text)? {
@@ -591,8 +604,7 @@ pub fn write<'a>(
     let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
         return Err("no file to write to".into());
     };
-    crate::saved_copies::write_private(folder, &name.to_string_lossy(), &json)
-        .map_err(|error| error.to_string())
+    write_private(folder, &name.to_string_lossy(), &json).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

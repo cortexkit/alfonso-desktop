@@ -2,13 +2,11 @@
 
 use std::borrow::Cow;
 
-use unicode_segmentation::UnicodeSegmentation;
-
 use crate::fleet_secret_card;
 use crate::model::{Ask, AskOption, Secret, left_phrase};
 use crate::panes::computer_check;
 use crate::panes::lasting::Under;
-use crate::vault_view::{BindingView, ItemView, VaultKind, VaultView, duration_label};
+use crate::vault_view::{ItemView, VaultKind, VaultView, duration_label};
 use crate::wire::consent::served_time::Clock;
 use crate::wire::consent::{AuthorText, Card, Comparison, DryRun, Preview, Source};
 use crate::wire::settings::ChangedField;
@@ -29,9 +27,6 @@ pub const SENDING: &str = "Sending your answer…";
 const SECRET_UNSEEN: &str =
     "The Fonso never sees the secret. The computer adds it to the Fonso's requests.";
 pub const EXPLANATION_PREVIEW_LINES: usize = 4;
-/// How many characters of what a card will send show before the person asks
-/// for all of it, as on the phone.
-pub const PREVIEW_EXCERPT_CHARS: usize = 280;
 
 #[derive(Default)]
 pub struct Folds {
@@ -40,9 +35,6 @@ pub struct Folds {
     pub dry_run: bool,
     pub source: bool,
     pub explanation: bool,
-    /// Whether the whole of what the card will send shows, rather than its
-    /// first part.
-    pub preview: bool,
     /// Whether all of an ordinary card's dry run shows, rather than its
     /// first lines.
     pub dry_run_all: bool,
@@ -149,15 +141,10 @@ pub enum Section<'a> {
         text: &'a str,
         fold: Option<TextFold>,
     },
-    /// What the card will send, under its producer's label: the first
-    /// [`PREVIEW_EXCERPT_CHARS`] characters and an ellipsis until the person
-    /// asks for all of it.
+    /// What the card will send, whole, under its producer's label.
     Preview {
         caption: &'a str,
-        text: Cow<'a, str>,
-        /// The words of the control that shows all of the text or only its
-        /// first part again; absent when the whole text is that short.
-        fold: Option<&'static str>,
+        text: &'a str,
     },
     Unreadable(&'a str),
     Request {
@@ -167,7 +154,6 @@ pub enum Section<'a> {
         expired: bool,
         switch: Option<bool>,
     },
-    Binding(&'a BindingView),
     /// What an automation install asks to use its keys for: every use, in
     /// the card's order, under one caption, each drawn as a request is.
     KeyAccess {
@@ -214,10 +200,12 @@ pub struct KeyUse<'a> {
 
 pub struct Details<'a> {
     pub open: bool,
-    /// The facts stand in sight, with no fold over them: a card that asks for
-    /// more access has only the two that the answer turns on.
-    pub in_sight: bool,
-    pub facts: &'a [(String, String)],
+    /// What the answer turns on: every fact of the card but those in `facts`,
+    /// the command it is about first. They stand in sight above the fold.
+    pub in_sight: Vec<&'a (String, String)>,
+    /// The facts that only name the card's version or a moment, under the
+    /// fold.
+    pub facts: Vec<&'a (String, String)>,
     pub target: Option<(&'a str, Option<&'a str>)>,
     pub module: Option<String>,
     /// What the card will send, shown whole: a card laid out in sections
@@ -267,6 +255,9 @@ pub struct Choice<'a> {
     /// Why the choice waits, in place of its detail: an Allow on a card whose
     /// lists still need a pick.
     pub wait: Option<String>,
+    /// The choice waits until the end of the card was in sight. The window
+    /// sets it, which knows how far the card is scrolled.
+    pub unread: bool,
     /// What stands under the label of an answer that gives a lasting
     /// permission on several computers, in place of its detail: what gets
     /// signed, or why it can't be. The window sets it.
@@ -313,6 +304,10 @@ pub fn show<'a>(
     // Lists this app can't use leave the card to decline.
     if problem.is_none() && card.is_some_and(|c| matches!(c.picks, Some(Err(_)))) {
         problem = Some(UNSUPPORTED);
+    }
+    let unknown_kind_or_effect = card.is_some_and(|card| !card.known_kind_and_effects());
+    if unknown_kind_or_effect {
+        problem = Some(crate::wire::vault_cards::UNREADABLE);
     }
     // Key uses checked against the route that holds this very card, while
     // every ordinary secret among them still has its request's words.
@@ -493,11 +488,15 @@ pub fn show<'a>(
         );
         // A card laid out in sections shows its preview whole in Details,
         // and folds its dry run there; an ordinary card shows both here,
-        // in the phone's order, each folded after its first part.
+        // in the phone's order: what it will send whole, as that is what an
+        // answer allows, and its dry run folded after its first lines.
         if !structured {
             sections.extend(
                 card.and_then(|c| c.preview.as_ref())
-                    .map(|sent| preview(sent, s.folds.preview)),
+                    .map(|sent| Section::Preview {
+                        caption: &sent.label,
+                        text: &sent.text,
+                    }),
             );
             sections.extend(
                 card.and_then(|c| c.dry_run.as_ref())
@@ -531,13 +530,9 @@ pub fn show<'a>(
                     switch,
                 });
             }
-            sections.extend(vault.binding.as_ref().map(Section::Binding));
         }
     }
-    // An install's checked key uses are shown in full above, so its Details
-    // follow as they do for a flow that asks for no key.
-    let details = if shown_problem.is_none() && (vault.is_none() || all_connect || listed.is_some())
-    {
+    let details = if shown_problem.is_none() {
         details(
             card.filter(|_| structured).and_then(|c| c.dry_run.as_ref()),
             card.filter(|_| structured).and_then(|c| c.preview.as_ref()),
@@ -547,10 +542,6 @@ pub fn show<'a>(
             target.filter(|_| structured),
             module.clone().filter(|_| structured),
         )
-        .map(|details| Details {
-            in_sight: card.is_some_and(|c| c.sign_in.is_some()),
-            ..details
-        })
     } else {
         None
     };
@@ -608,8 +599,10 @@ pub fn show<'a>(
                 label: Cow::Borrowed(option.label.as_str()),
                 check: runs_check(index).then(computer_check::badge),
                 wait: waits.clone().filter(|_| option.grant),
+                unread: false,
                 lasting: None,
             })
+            .filter(|choice| !unknown_kind_or_effect || matches!(choice.effect, Effect::Decline))
             .filter(|choice| {
                 phone.is_none_or(|decline| decline && matches!(choice.effect, Effect::Decline))
             })
@@ -709,7 +702,6 @@ pub fn show<'a>(
             notice,
             retry: s
                 .vault_stop
-                .filter(|_| fleet.is_none())
                 .and_then(|stop| grants::retry_choice(stop, ask))
                 .map(|(label, _)| label),
             ordinary: choices(false),
@@ -835,36 +827,28 @@ fn fold(open: bool) -> TextFold {
     }
 }
 
-fn preview(sent: &Preview, open: bool) -> Section<'_> {
-    let excerpt = preview_excerpt(&sent.text);
-    Section::Preview {
-        caption: &sent.label,
-        text: match excerpt {
-            Some(excerpt) if !open => Cow::Owned(format!("{excerpt}\u{2026}")),
-            _ => Cow::Borrowed(&sent.text),
-        },
-        fold: excerpt.map(|_| if open { "Show less" } else { "Show all" }),
-    }
-}
+/// The label of the fact that is the command a card is about.
+pub const COMMAND: &str = "Command";
 
-/// The part of a card's preview shown until the person asks for all of it:
-/// at most [`PREVIEW_EXCERPT_CHARS`] characters, counted as Unicode scalar
-/// values, ending after a whole grapheme so an accented letter or an emoji
-/// built from several characters is never split. None when the text is no
-/// longer than that, so there is nothing to fold.
-pub fn preview_excerpt(text: &str) -> Option<&str> {
-    // A text no longer than the limit shows whole.
-    text.chars().nth(PREVIEW_EXCERPT_CHARS)?;
-    let mut kept = 0;
-    let mut end = 0;
-    for (at, grapheme) in text.grapheme_indices(true) {
-        kept += grapheme.chars().count();
-        if kept > PREVIEW_EXCERPT_CHARS {
-            break;
-        }
-        end = at + grapheme.len();
-    }
-    Some(&text[..end])
+/// Whether a fact says nothing an answer turns on, only which version of
+/// something the card is about, or when something was. What its value is
+/// decides, as a module may put anything under any label.
+fn only_names((label, value): &(String, String)) -> bool {
+    let value = value.trim();
+    let hash = value.len() >= 32 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let version = label == "Version" && value.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let day = value.get(..10).is_some_and(|day| {
+        day.bytes().enumerate().all(|(at, b)| match at {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+    });
+    let moment = day
+        && value
+            .trim_end_matches("UTC")
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | '.' | '+' | ' ' | 'T' | 'Z'));
+    hash || version || moment
 }
 
 /// Every card keeps its source folded in Details. Only a flow or package card
@@ -879,8 +863,12 @@ fn details<'a>(
     target: Option<(&'a str, Option<&'a str>)>,
     module: Option<String>,
 ) -> Option<Details<'a>> {
-    let facts = super::facts(ask);
+    let (facts, mut in_sight): (Vec<_>, Vec<_>) =
+        super::facts(ask).iter().partition(|fact| only_names(fact));
+    // Stable, so the others keep the order the card gives them.
+    in_sight.sort_by_key(|(label, _)| label != COMMAND);
     if facts.is_empty()
+        && in_sight.is_empty()
         && preview.is_none()
         && dry_run.is_none()
         && source.is_none()
@@ -891,7 +879,7 @@ fn details<'a>(
     }
     Some(Details {
         open: folds.details.unwrap_or(ask.options.is_empty()),
-        in_sight: false,
+        in_sight,
         facts,
         target,
         module,

@@ -59,8 +59,8 @@ const ALSO_DELETE: &str = "Also delete";
 const ONLY_CHECKED: &str =
     "Only checked items will be deleted, and only after removal. You can’t undo a deletion.";
 const CHATS_CHANGE: &str = "If a chat changes before deletion, the chat and its records stay.";
-const ASKS: &str = "This computer will ask you to confirm.";
-const SENDING: &str = "Waiting for confirmation…";
+const ASKS: &str = "This computer asks you to verify it\u{2019}s you.";
+const SENDING: &str = "Waiting for you to verify it\u{2019}s you…";
 
 /// Where the review's requests go: the host's connection, or a test's
 /// recorder. Each is called once for each request, as the editor hands it
@@ -299,7 +299,8 @@ impl Hosted {
         foot.note = Some(review.footer.text.clone());
         foot.note_ink = Some(p.ink_2);
         foot.note_key = Some(COUNT);
-        foot.actions.push(button(s, CLOSE, "Cancel", dialog::close));
+        foot.actions
+            .push(button(s, CLOSE, "Cancel", dialog::close_pressed));
         foot.actions.push(remove(s, draw, CONFIRM, review.footer));
         Frame {
             width: WIDTH,
@@ -494,7 +495,7 @@ fn stop(s: &InWindow, draw: &Draw, words: &str, reading: bool, retry: Option<&st
         s,
         CLOSE,
         if reading { "Cancel" } else { "Close" },
-        dialog::close,
+        dialog::close_pressed,
     ));
     if let Some(retry) = retry {
         foot.actions.push(red(s, draw, RETRY, retry, true));
@@ -527,7 +528,7 @@ pub(super) fn stopped_frame(
         );
     }
     foot.actions
-        .push(button(s, STOP_CLOSE, "Close", dialog::close).bind(|el| el.autofocus()));
+        .push(button(s, STOP_CLOSE, "Close", dialog::close_pressed).bind(|el| el.autofocus()));
     stop_frame(s, title, words, foot, false)
 }
 

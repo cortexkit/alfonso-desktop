@@ -240,8 +240,8 @@ impl Draft {
     pub fn invited_count(&self) -> String {
         match self.invited.len() {
             0 => "No one yet".to_string(),
-            1 => "1 agent".to_string(),
-            n => format!("{n} agents"),
+            1 => "1 Fonso".to_string(),
+            n => format!("{n} Fonsos"),
         }
     }
 

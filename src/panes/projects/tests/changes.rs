@@ -95,22 +95,34 @@ fn projects_rename_escape_closes_the_field_and_sends_nothing() {
     assert!(calls.writes().is_empty());
 }
 
-/// A rename whose reply was lost says so, and "Try again" sends the same
+/// A rename whose reply was lost says so and sends the person to the list,
+/// which is read again and has what came of it. "Try again" sends the same
 /// name under the same request key.
 #[test]
 fn projects_rename_lost_reply_tries_again_with_the_same_key() {
     let calls = Calls::default();
     let mut tries = 0;
-    let mut rt = window((1400., 1000.), &calls, move |op, _| {
-        (op == Op::ProjectRegister).then(|| {
+    let mut rt = window((1400., 1000.), &calls, move |op, _| match op {
+        Op::ProjectRegister => {
             tries += 1;
             let mut reply = pin(WRITES, "rename-project");
             if tries == 1 {
                 // A reply about another project doesn't say this one changed.
                 reply["result"]["projectId"] = json!("pj-other");
             }
-            reply
-        })
+            Some(reply)
+        }
+        Op::ProjectsEnumerate if tries > 0 => {
+            let mut list = pin(SAMPLE, "list");
+            let projects = list["result"]["projects"].as_array_mut().unwrap();
+            let atlas = projects
+                .iter_mut()
+                .find(|row| row["projectId"] == "pj-atlas")
+                .unwrap();
+            atlas["name"] = json!("Atlas2");
+            Some(list)
+        }
+        _ => None,
     });
     press(&mut rt, "projects-project:pj-atlas");
     press(&mut rt, &more());
@@ -121,6 +133,13 @@ fn projects_rename_lost_reply_tries_again_with_the_same_key() {
     let lost = Failure::Unanswered.words();
     until(&mut rt, |rt| top_of(rt, lost).is_some());
     assert!(rect_of(&rt, RENAME_FIELD).is_some(), "the field stays open");
+    assert_eq!(calls.writes().len(), 1);
+    until(&mut rt, |rt| {
+        let list = rt.state.data.projects.registry.as_ref().unwrap();
+        list.project("pj-atlas").unwrap().name == "Atlas2"
+    });
+    assert_eq!(reads(&calls), 2, "the list is read once more");
+    assert!(top_of(&rt, lost).is_some());
     press(
         &mut rt,
         &Action::Retry(Target::Name("pj-atlas".into())).id(),

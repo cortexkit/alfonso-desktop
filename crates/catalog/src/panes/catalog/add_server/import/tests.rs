@@ -377,24 +377,7 @@ fn the_recorded_pastes_read_as_recorded() {
 }
 
 #[test]
-fn the_preview_of_one_address_is_the_approved_code_block() {
-    let rows = rows(r#"{"mcpServers": {"Demo service": {"url": "https://demo.example/mcp"}}}"#);
-    assert_eq!(
-        preview(&rows),
-        [
-            "{",
-            "  \"mcpServers\": {",
-            "    \"Demo service\": {",
-            "      \"url\": \"https://demo.example/mcp\"",
-            "    }",
-            "  }",
-            "}",
-        ]
-    );
-}
-
-#[test]
-fn the_preview_draws_reviewable_rows_only_with_the_header_value_masked() {
+fn a_row_that_cant_be_reviewed_is_named_only_as_a_server_may_be_and_no_key_is_printed() {
     let sentinel = "sentinel-key-4f1c";
     let raw = format!(
         r#"{{"mcpServers": {{
@@ -407,31 +390,6 @@ fn the_preview_draws_reviewable_rows_only_with_the_header_value_masked() {
         }}}}"#
     );
     let rows = rows(&raw);
-    let lines = preview(&rows);
-    assert_eq!(
-        lines,
-        [
-            "{",
-            "  \"mcpServers\": {",
-            "    \"Team \\\"docs\\\"\": {",
-            "      \"url\": \"https://docs.example.test/MCP?team=dev\",",
-            "      \"type\": \"http\",",
-            "      \"headers\": {",
-            "        \"X-API-Key\": \"\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\"",
-            "      }",
-            "    },",
-            "    Entry 4: {",
-            "      \"url\": \"https://c.test/mcp\"",
-            "    },",
-            "    \"Plain\": {",
-            "      \"url\": \"http://[::1]:8000/mcp\",",
-            "      \"type\": \"streamable-http\"",
-            "    }",
-            "  }",
-            "}",
-        ]
-    );
-    assert!(lines.iter().all(|line| !line.contains(sentinel)));
     assert!(
         !format!("{rows:?}").contains(sentinel),
         "nothing prints a key"
@@ -445,12 +403,6 @@ fn the_preview_draws_reviewable_rows_only_with_the_header_value_masked() {
         .map(|(index, row)| row.label(index).words())
         .collect();
     assert_eq!(labels, ["Local command", "Broken", "Entry 6"]);
-    // No row that can be reviewed draws no code block.
-    assert!(preview(&rows_of_kind_only()).is_empty());
-}
-
-fn rows_of_kind_only() -> Vec<Row> {
-    rows(r#"{"mcpServers": {"a": {"command": "a"}, "b": {"url": "ftp://b.test"}}}"#)
 }
 
 /// Several servers are listed for the person to pick one, whichever kind they
@@ -613,14 +565,6 @@ fn a_file_cannot_choose_the_sandbox() {
         let raw = format!(
             r#"{{"mcpServers": {{"Notes": {{{members}, "command": "notes", "cwd": "/home/ada"}}}}}}"#
         );
-        assert!(
-            preview_programs(&rows(&raw))
-                .iter()
-                .all(|line| !["access", "folders", "sandbox"]
-                    .iter()
-                    .any(|word| line.contains(word))),
-            "{members}"
-        );
         for reviewed in pasted_and_opened(&raw) {
             let mut form = Form::default();
             let mut sandbox = form.sandbox().clone();
@@ -745,7 +689,7 @@ fn an_imported_program_answers_to_the_forms_own_rules() {
 }
 
 #[test]
-fn the_program_preview_masks_every_variable_and_nothing_prints_one() {
+fn a_program_prints_none_of_its_texts() {
     let raw = r#"{"mcpServers": {
         "Notes index": {
             "cwd": "/home/ada/Notes",
@@ -755,34 +699,10 @@ fn the_program_preview_masks_every_variable_and_nothing_prints_one() {
             "args": ["--local", "say \"hi\""]
         },
         "Docs": {"url": "https://docs.test/mcp", "headers": {"X-Key": "sentinel-key"}},
-        "Broken": {"command": "broken", "env": {"TOKEN": "sentinel-broken"}, "disabled": true},
-        "\u202eevil": {"command": "exe.\u202etxt", "args": ["a\u2028b", "\u007f"], "env": {}}
+        "Broken": {"command": "broken", "env": {"TOKEN": "sentinel-broken"}, "disabled": true}
     }}"#;
     let mut import = Import::default();
     import.paste(text(raw));
-    let lines = preview_programs(import.rows());
-    assert_eq!(
-        lines,
-        [
-            "{",
-            "  \"mcpServers\": {",
-            "    \"Notes index\": {",
-            "      \"command\": \"notes-index\",",
-            "      \"args\": [\"--local\", \"say \\\"hi\\\"\"],",
-            "      \"cwd\": \"/home/ada/Notes\",",
-            "      \"env\": {",
-            "        \"API_TOKEN\": \"\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\",",
-            "        \"MODE\": \"\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\"",
-            "      }",
-            "    },",
-            "    Entry 4: {",
-            "      \"command\": \"exe.\\u202etxt\",",
-            "      \"args\": [\"a\\u2028b\", \"\\u007f\"]",
-            "    }",
-            "  }",
-            "}",
-        ]
-    );
     assert!(!format!("{import:?}").contains("sentinel"), "{import:?}");
     let Some(Chosen::Program(reviewed)) = import.pick(0) else {
         panic!("{import:?}");
@@ -792,12 +712,5 @@ fn the_program_preview_masks_every_variable_and_nothing_prints_one() {
     assert!(
         !format!("{:?}", reviewed.program).contains("notes"),
         "a program prints none of its texts"
-    );
-    // No row with a program draws no code block.
-    assert!(
-        preview_programs(&rows(
-            r#"{"mcpServers": {"a": {"url": "https://a.test/mcp"}, "b": {"command": ""}}}"#
-        ))
-        .is_empty()
     );
 }

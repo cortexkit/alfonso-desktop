@@ -67,6 +67,8 @@ pub(crate) enum Step {
     VaultDelete,
     /// Having the vault ask the person and sign one answer.
     VaultSign,
+    /// Any call about the second key, which asks nobody.
+    SecondKey,
 }
 
 /// The connection to this computer's own Connected Devices and its epoch,
@@ -353,10 +355,29 @@ impl ApprovalKeys {
     /// connection at `epoch`, or forgets it (`None`) when that connection
     /// changed. Tests stand in for the description with it too.
     pub(crate) fn shared_description(&mut self, machine: Option<(u64, String)>) {
+        self.described_epoch = machine.as_ref().map(|(epoch, _)| *epoch);
         self.shared_reviews.describe(machine, &self.registration);
         // A paired fleet card's Allow reads this computer's machine id too:
         // a review drawn before the change never stands after it.
         self.fleet_inputs_changed();
+    }
+
+    /// Marks a description read as finished, including a failed read or one
+    /// that didn't name a machine. A failed read can't erase a description
+    /// that another reader already got over the same connection.
+    pub(crate) fn shared_description_answered(&mut self, epoch: u64, machine: Option<String>) {
+        if machine.is_none() && self.described_epoch == Some(epoch) {
+            return;
+        }
+        self.shared_description(machine.map(|id| (epoch, id)));
+        self.described_epoch = Some(epoch);
+    }
+
+    /// Only a description still due on the current connection can keep a
+    /// local fleet card's Allow visible while its machine is unknown.
+    pub(crate) fn local_description_pending(&self, epoch: u64) -> bool {
+        let _ = self.seen();
+        self.described_epoch != Some(epoch)
     }
 
     /// M: this computer's machine id as its own description reported it on
@@ -571,7 +592,7 @@ impl ApprovalKeys {
             }
             // No step of the rules: whoever tells the vault, or has it sign,
             // reads its answer.
-            Step::Vault | Step::VaultSign => return,
+            Step::Vault | Step::VaultSign | Step::SecondKey => return,
         };
         self.follow_grant_local_read(ticket, &next);
         self.plan_local(next);

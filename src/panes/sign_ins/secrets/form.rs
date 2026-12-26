@@ -10,7 +10,8 @@ use crate::panes::sign_ins::{
     session::{DISMISSES, ENDS, action, field_line, input, input_row},
 };
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{QUESTION, RADIUS_CONTROL, S2, S6, S8, S10};
+use crate::ui::choice_card::{Card, Mark, choice_card};
+use crate::ui::scale::{QUESTION, RADIUS_CONTROL, S2, S8};
 use crate::{
     panes::flows::line,
     state::App,
@@ -537,6 +538,7 @@ pub(super) fn draw(s: &App, form: &Form, computer: &str) -> El {
         .role("group")
         .label("Add a secret")
         .w_full()
+        .max_w(crate::panes::sign_ins::add::WIDTH)
         .child(line("Add a secret", 13., SEMIBOLD, p.ink).role("heading"))
         .child(kinds(s, form, computer));
     panel = panel.child(field(
@@ -623,84 +625,82 @@ pub(super) fn draw(s: &App, form: &Form, computer: &str) -> El {
     panel.child(tail.key("secrets-form-tail"))
 }
 
+/// What kind of secret it is, as one choice: arrows move between the cards
+/// and pick, and Tab stops only on the picked one. A click, Enter or Space on
+/// a card picks it and moves the keyboard to the form's first field.
 fn kinds(s: &App, form: &Form, computer: &str) -> El {
-    let p = &s.palette;
     let page = &s.panes.sign_ins.secrets;
+    let free = !page.busy && page.question.is_none();
+    let sudo = format!("Password for sudo on {computer}");
+    let kinds = [
+        (
+            Kind::AgentApiKey,
+            "API key",
+            "A Fonso sends it to a website\u{2019}s API",
+        ),
+        (
+            Kind::SiteLogin,
+            "Site login",
+            "A Fonso signs in to a website with it",
+        ),
+        (
+            Kind::LocalProgram,
+            sudo.as_str(),
+            "A Fonso runs sudo on this computer",
+        ),
+    ];
     col()
-        .role("group")
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .role("radiogroup")
         .label("Kind")
-        .radius(8.)
-        .fill(p.sheet)
-        .children(
-            [
-                (
-                    Kind::AgentApiKey,
-                    "API key".into(),
-                    "A Fonso sends it to a website’s API",
-                ),
-                (
-                    Kind::SiteLogin,
-                    "Site login".into(),
-                    "A Fonso signs in to a website with it",
-                ),
-                (
-                    Kind::LocalProgram,
-                    format!("Password for sudo on {computer}"),
-                    "A Fonso runs sudo on this computer",
-                ),
-            ]
-            .into_iter()
-            .map(|(kind, name, hint)| {
-                let selected = kind == form.kind;
-                row()
-                    .key(format!("secrets-kind-{}", kind.wire_name()))
-                    .role("button")
-                    .label(name.clone())
-                    .focusable(!page.busy && page.question.is_none())
-                    .focus_selected(selected)
-                    .cursor(rune::Cursor::Pointer)
-                    .center_y()
-                    .justify_between()
-                    .min_w(0.)
-                    .gap(S8)
-                    .px(S10)
-                    .py(S6)
-                    .radius(RADIUS_CONTROL)
-                    .fill(if selected { p.sheet_2 } else { p.sheet })
-                    .hover_fill(p.sheet_2)
-                    .child(draw::tile(s, kind, None, None))
-                    .child(
-                        line(name, 13., REGULAR, p.ink)
-                            .grow(1.)
-                            .shrink()
-                            .min_w(0.)
-                            .truncate(),
-                    )
-                    .child(
-                        line(hint, 12., REGULAR, p.ink_3)
-                            .min_w(0.)
-                            .shrink()
-                            .truncate(),
-                    )
-                    .on_press(move |s: &mut App, tx: &mut Tx| {
-                        let page = &s.panes.sign_ins.secrets;
-                        if page.busy || page.question.is_some() {
-                            return;
-                        }
-                        let form = form_mut(s);
-                        if form.kind != kind {
-                            form.clear_values();
-                            form.kind = kind;
-                            form.problem = None;
-                            form.host_problem = None;
-                            form.key_touched = false;
-                            form.length_problem = false;
-                            form.choosing_place = false;
-                            crate::ui::focus(tx, NAME);
-                        }
-                    })
-            }),
-        )
+        .focus_group()
+        .children(kinds.map(|(kind, label, use_of_it)| {
+            let selected = kind == form.kind;
+            choice_card(
+                s,
+                Card {
+                    key: format!("secrets-kind-{}", kind.wire_name()),
+                    label,
+                    detail: &[use_of_it.to_owned()],
+                    mark: Mark::Radio(selected),
+                    current: selected,
+                    aside: None,
+                    note: None,
+                    danger: false,
+                },
+                move |s: &mut App, tx: &mut Tx| {
+                    pick_kind(s, kind);
+                    if editable(s) {
+                        crate::ui::focus(tx, NAME);
+                    }
+                },
+            )
+            .focusable(free)
+            .focus_selected(selected)
+            .on_focus_change(move |s: &mut App, focused, _| {
+                if focused {
+                    pick_kind(s, kind);
+                }
+            })
+        }))
+}
+
+/// Makes the open form one for `kind`, without what was typed for another
+/// kind.
+fn pick_kind(s: &mut App, kind: Kind) {
+    if !editable(s) || form_mut(s).kind == kind {
+        return;
+    }
+    let form = form_mut(s);
+    form.clear_values();
+    form.kind = kind;
+    form.problem = None;
+    form.host_problem = None;
+    form.key_touched = false;
+    form.length_problem = false;
+    form.choosing_place = false;
 }
 
 fn api_fields(s: &App, form: &Form) -> El {

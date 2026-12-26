@@ -110,12 +110,16 @@ fn an_orders_models_are_read_again_for_other_settings_or_another_list() {
     other_models["catalog"] = newer_models();
     assert_eq!(refreshed(&mut s, &sample(PAGE)), []);
     let old = asked(refreshed(&mut s, &other_base));
-    assert_eq!(*choices(&s), Choices::Reading);
+    assert_eq!(
+        *choices(&s),
+        Choices::Read(one_model()),
+        "stands while read again"
+    );
     // The answer to the older question comes after the list changed too.
     let number = asked(refreshed(&mut s, &other_models));
     answer(&mut s, old, Ok(listing(json!([]))));
-    assert_eq!(*choices(&s), Choices::Reading);
-    answer(&mut s, number, Ok(one_model()));
+    assert_eq!(*choices(&s), Choices::Read(one_model()));
+    answer(&mut s, number, Err(ladder_choices::Failure::Unreachable));
     assert_eq!(*choices(&s), Choices::Read(one_model()));
 
     // A change of the draft alone is no reason.
@@ -136,14 +140,18 @@ fn an_orders_models_are_read_again_over_the_next_connection() {
     let old = asked(sent(&mut s));
     connection_reported(&mut s.data, ConnectionState::Dropped);
     connect(&mut s, 2);
-    let (id, _) = page_asked(sent(&mut s));
-    assert_eq!(*choices(&s), Choices::Reading);
-    answer(&mut s, old, Ok(one_model()));
-    assert_eq!(*choices(&s), Choices::Reading);
-    answer_page(&mut s, id, &sample(PAGE));
-    let number = asked(sent(&mut s));
-    answer(&mut s, number, Ok(one_model()));
+    // The page that stands says which order to ask about.
+    let mut requests = sent(&mut s);
+    let (id, _) = page_asked(vec![requests.remove(0)]);
+    let number = asked(requests);
+    let none = || listing(json!([]));
     assert_eq!(*choices(&s), Choices::Read(one_model()));
+    answer(&mut s, old, Ok(none()));
+    assert_eq!(*choices(&s), Choices::Read(one_model()), "too late");
+    answer_page(&mut s, id, &sample(PAGE));
+    assert_eq!(sent(&mut s), []);
+    answer(&mut s, number, Ok(none()));
+    assert_eq!(*choices(&s), Choices::Read(none()));
 }
 
 /// Nothing is asked of routing while the draft can only be discarded.

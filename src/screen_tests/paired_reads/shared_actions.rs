@@ -164,6 +164,17 @@ fn open_in(w: &mut Paired, key: Option<&str>) {
     });
 }
 
+/// Shows the page `part` of the details in the window keyed `key`.
+fn turn_to(
+    w: &mut Paired,
+    key: Option<&str>,
+    part: alfonso_core::panes::details_dialog::window::Part,
+) {
+    w.rt.set_window_key(key);
+    w.rt.update(|s, tx| details::show_page(s, part, tx));
+    w.rt.set_window_key(None);
+}
+
 fn window(w: &Paired, key: Option<&str>) -> WindowId {
     w.rt.state.windows.id_of(key.or(FIRST))
 }

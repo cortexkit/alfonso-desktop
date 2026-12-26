@@ -194,6 +194,21 @@ fn permissions_here(s: &mut App) {
     });
 }
 
+/// This computer's own row, with a registered key that its key store no longer
+/// has.
+fn key_gone_here(s: &mut App) {
+    permissions_here(s);
+    let keys = &mut s.data.approval_keys;
+    keys.scene_here(HereView {
+        key: KeyState::Missing,
+        state: LocalState::KeyGone,
+        note: None,
+        typed: None,
+        registered: false,
+        vault: false,
+    });
+}
+
 /// This computer has no key store, so the Credential Vault keeps its key.
 fn vault_here(s: &mut App, state: LocalState, note: Option<LocalNote>) {
     storyboard(s, Storyboard::ThisComputer);
@@ -300,6 +315,7 @@ fn permissions_long(s: &mut App) {
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-permissions-here", permissions_here),
+    ("computers-key-gone-here", key_gone_here),
     ("computers-permissions-off", permissions_off),
     ("computers-vault-key-off", vault_off),
     ("computers-vault-key-on", vault_on),

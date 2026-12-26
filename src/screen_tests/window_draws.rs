@@ -251,3 +251,96 @@ fn a_dialog_open_in_one_window_does_not_show_in_the_other() {
 }
 
 mod pane_views;
+
+/// Two windows on screens of different sharpness. The avatars are shared, and
+/// the hatched boxes of a Context map aren't: neither may have the windows
+/// draw in turn for ever, each undoing what the other set.
+#[test]
+fn windows_on_screens_of_different_sharpness_come_to_rest() {
+    let size = (1440., 900.);
+    let (mut rt, b) = two_windows();
+    let polled = |s: &mut App, tx: &mut Tx| crate::windows::poll(s, 0., tx);
+    // One round: each window polls, then draws, as a change in the other has
+    // it do. Whether a poll found a change, which would wake the other again.
+    let round = |rt: &mut Runtime<App>| {
+        let mut changed = [false; 2];
+        rt.update(|s, tx| changed[0] = polled(s, tx));
+        rt.frame(0.);
+        rt.with_window(&b, |window| {
+            window.update(|s, tx| changed[1] = polled(s, tx));
+            window.frame(0.);
+        })
+        .expect("window b is open");
+        changed
+    };
+    rt.set_viewport(size, 2.);
+    rt.with_window(&b, |window| window.set_viewport(size, 1.));
+    for _ in 0..6 {
+        round(&mut rt);
+    }
+    for _ in 0..4 {
+        assert_eq!(round(&mut rt), [false; 2], "the windows never rest");
+        assert_eq!(rt.state.creatures.drawn_scale(), 2., "the sharper screen");
+    }
+
+    // The window goes to a sharper screen than the other's, and closes.
+    rt.with_window(&b, |window| window.set_viewport(size, 3.));
+    round(&mut rt);
+    round(&mut rt);
+    assert_eq!(rt.state.creatures.drawn_scale(), 3.);
+    assert!(rt.request_close_window(&b));
+    rt.set_viewport(size, 1.);
+    rt.update(|_, _| {});
+    rt.frame(0.);
+    assert_eq!(rt.state.creatures.drawn_scale(), 1.);
+}
+
+/// Two answered questions, one in each window: each dialog keeps what its own
+/// read said.
+#[test]
+fn a_closed_question_keeps_its_text_while_another_one_opens_elsewhere() {
+    use crate::dialog::one_holder::By;
+    use crate::panes::ask_dialog::{land_closed, open_closed, read_asked};
+    use crate::screen_tests::top_of;
+    use alfonso_core::model::{ClosedAsk, Closing};
+    use alfonso_core::panes::ask_dialog::READING_REST;
+    use alfonso_core::wire::asks::listed_closed;
+
+    let row = |id: &str| ClosedAsk {
+        id: id.into(),
+        question: format!("The short words of {id}"),
+        outcome: "dismissed".into(),
+        answer: None,
+        closed_at: 0,
+    };
+    let open = |s: &mut App, tx: &mut Tx, id: &str| {
+        let agent = s.model.agents[0].id.clone();
+        let by = By::Itself(s.windows.id_of(tx.window_key()));
+        open_closed(s, by, &agent, &row(id));
+        read_asked(s, tx.window_key(), true);
+    };
+    let whole = |s: &mut App, id: &str| {
+        let (mut ask, _) = listed_closed(&s.model.agents[0].id, &row(id));
+        ask.q = format!("The whole words of {id}");
+        let closing = Closing::Dismissed { at: 0, note: None };
+        assert!(land_closed(s, id, Ok(Some((ask, closing)))));
+    };
+    let (mut rt, b) = two_windows();
+    rt.update(|s, tx| {
+        open(s, tx, "first");
+        whole(s, "first");
+    });
+    crate::screen_tests::settle(&mut rt, 3);
+    assert!(top_of(&rt, "The whole words of first").is_some());
+
+    in_window(&mut rt, &b, |s, tx| open(s, tx, "second"));
+    crate::screen_tests::settle(&mut rt, 3);
+    assert!(top_of(&rt, "The whole words of first").is_some());
+    assert!(top_of(&rt, READING_REST).is_none());
+    in_window(&mut rt, &b, |s, _| whole(s, "second"));
+    crate::screen_tests::settle(&mut rt, 3);
+    assert!(top_of(&rt, "The whole words of first").is_some());
+    let other = drawn_in(&mut rt, &b);
+    let says = |words: &str| other.iter().any(|e| e.text.as_deref() == Some(words));
+    assert!(says("The whole words of second") && !says(READING_REST));
+}

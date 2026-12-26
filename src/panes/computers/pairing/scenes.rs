@@ -61,6 +61,27 @@ pub(crate) const SCENES: &[crate::Scene] = &[
             computer.last_seen_ms = Some(last_seen);
         }
     }),
+    ("computers-pair-again", |s| {
+        super::super::scenes::unpaired_scene(s);
+        let listed = (s.data.computers.read.as_ref())
+            .and_then(|read| read.as_ref().ok())
+            .and_then(|list| list.devices.iter().find(|one| one.name == "Build box"));
+        let old = Device {
+            fingerprint: listed.expect("the recorded computer").fingerprint.clone(),
+            name: Some("Build box".into()),
+            platform: Some("linux".into()),
+            class: "computer".into(),
+            trust: Some("suspended".into()),
+            tunnel: "closed:fed_suspended".into(),
+            ..Device::default()
+        };
+        if let Some(mut inventory) = s.data.computers.inventory.clone() {
+            inventory.devices.push(old);
+            s.data
+                .computers
+                .apply_devices(DeviceEvent::Snapshot(inventory));
+        }
+    }),
     ("computers-pair-nothing-automatic", |s| {
         show(s, Scene::NothingAutomatic)
     }),
@@ -87,6 +108,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         online_list(s, true, true)
     }),
     ("computers-pair-host-names", host_names),
+    ("computers-namesakes", |s| namesakes(s, false)),
+    ("computers-namesakes-narrow", |s| namesakes(s, true)),
     ("computers-pair-waiting-offline", |s| {
         waiting_online(s, false, false)
     }),
@@ -355,6 +378,39 @@ fn online_list(s: &mut App, narrow: bool, long: bool) {
     }
 }
 
+fn list(s: &mut App) -> &mut Vec<Candidate> {
+    let read = s.data.computers.read.as_mut().expect("a list");
+    &mut read.as_mut().expect("a list that was read").devices
+}
+
+/// This computer, a paired one and two more of the account that all have one
+/// name, beside two host names with the same first part. One of the four was
+/// removed from the account. `narrow` gives the four a long name in a narrow
+/// pane, where only the name may give way.
+fn namesakes(s: &mut App, narrow: bool) {
+    online_list(s, narrow, false);
+    let name = if narrow {
+        "MacBook Pro on the long table by the window of the northern reading room"
+    } else {
+        "MacBook Pro"
+    };
+    let rows = list(s);
+    let names = [
+        name,
+        name,
+        "gate.us-central1-a.c.example.internal",
+        "gate.us-east4-b.c.example.internal",
+        "Studio",
+        name,
+    ];
+    for (row, name) in rows.iter_mut().zip(names) {
+        row.name = name.into();
+    }
+    let inventory = s.data.computers.inventory.as_mut().expect("an inventory");
+    inventory.name = Some(name.into());
+    inventory.devices[0].name = Some(name.into());
+}
+
 fn host_names(s: &mut App) {
     online_list(s, false, false);
     let rows = &mut s
@@ -378,6 +434,9 @@ fn host_names(s: &mut App) {
     }
     rows[1].last_seen_ms = Some(s.model.now - 3_600_000);
     let open = rows[1].fingerprint.clone();
+    let paired = rows[0].name.clone();
+    let inventory = s.data.computers.inventory.as_mut().expect("an inventory");
+    inventory.devices[0].name = Some(paired);
     let pane = s
         .shown_panes(s.windows.first_id())
         .into_iter()

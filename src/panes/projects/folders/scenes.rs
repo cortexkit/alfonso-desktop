@@ -20,7 +20,9 @@ use alfonso_core::panes::projects::folders::{
 use alfonso_core::wire::outbox;
 use alfonso_core::wire::projects::{
     Listing,
-    folder_jobs::{Added, Answer, Contents, Counts, FailReason, JobState, JobStatus, Started},
+    folder_jobs::{
+        Added, Answer, Contents, Counts, FailReason, JobState, JobStatus, Started, Unconfirmed,
+    },
     github::{AccountType, Declined, Installation, Page, Read, Repository, Transport},
 };
 use rune::{TextEdit, Tx};
@@ -44,6 +46,8 @@ pub(crate) const FOLDER_SCENES: &[crate::Scene] = &[
     ("projects-folder-done", |s| offline(s, done)),
     ("projects-folder-cancelled", |s| offline(s, cancelled)),
     ("projects-folder-exists", |s| offline(s, exists)),
+    ("projects-folder-declined", |s| offline(s, declined)),
+    ("projects-folder-cannot-ask", |s| offline(s, cannot_ask)),
     ("projects-folder-private", |s| offline(s, private)),
     ("projects-folder-none", |s| offline(s, none)),
     ("projects-folder-git-accounts", |s| offline(s, git_accounts)),
@@ -400,6 +404,28 @@ fn cancelled(s: &mut App) {
 fn exists(s: &mut App) {
     empty(s);
     with_form(s, |form| form.new.draft.refused(Refusal::FolderExists));
+}
+
+/// Nobody confirmed the Add: the form is as it was, with why under it.
+fn declined(s: &mut App) {
+    empty(s);
+    with_form(s, |form| {
+        form.new.note = Some(not_confirmed(Unconfirmed::Declined, None, None));
+    });
+}
+
+/// The same where the computer can't ask, with the service's own advice.
+fn cannot_ask(s: &mut App) {
+    let mut description: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/server-describe-operator-prompt-v1/setup-required.json"
+    ))
+    .expect("the sample description");
+    let prompt: Option<OperatorPrompt> =
+        serde_json::from_value(description["operator_prompt"].take()).expect("its prompt");
+    empty(s);
+    with_form(s, |form| {
+        form.new.note = Some(not_confirmed(Unconfirmed::CannotAsk, None, prompt.as_ref()));
+    });
 }
 
 /// The clone asked for credentials: the address isn't public.

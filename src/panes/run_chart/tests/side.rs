@@ -154,7 +154,7 @@ fn t_shows_steps_in_the_same_space_and_the_step_reader_keeps_the_chart_transcrip
     assert_eq!(rect_of(&rt, "work-side").unwrap()[2], side[2]);
 
     let subject = held(&rt).session(&rt.state).unwrap().0.key().to_owned();
-    assert!(rt.state.chats.contains_key(&subject));
+    assert!(rt.state.holds_chat(&subject));
     rt.update(|_, tx| tx.focus(pane_key(READER_PANE), false));
     press(&mut rt, Key::Down);
     press_return(&mut rt, false);
@@ -163,7 +163,7 @@ fn t_shows_steps_in_the_same_space_and_the_step_reader_keeps_the_chart_transcrip
     });
     rt.frame(0.);
     assert!(
-        rt.state.chats.contains_key(&subject),
+        rt.state.holds_chat(&subject),
         "the step reader lost its transcript"
     );
     press(&mut rt, Key::Escape);

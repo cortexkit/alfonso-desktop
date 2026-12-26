@@ -330,6 +330,12 @@ pub fn admit(
     reads: &Reads,
 ) -> Verdict {
     let key = request.key;
+    // A plan that leaves out a part that doesn't run, or says nothing is
+    // left to approve, is a capture of changed files rather than the plan
+    // of these edits: it never makes exactly what was reviewed.
+    if plan.nothing_to_approve || !plan.waiting_modules.is_empty() {
+        return Verdict::Mismatch;
+    }
     let Some(schema) = state
         .schemas
         .get(&key.module_id)

@@ -253,7 +253,7 @@ pub(super) fn of(mode: &str) -> Page {
             "Give this computer access to your backups?",
             [
                 Para(
-                    "This computer will ask you to confirm. With access, it can check which vault backups are available.",
+                    "This computer asks you to verify it\u{2019}s you. With access, it can check which vault backups are available.",
                 ),
                 Note(
                     "This adds the computer to Backup & Restore even if there is no vault to restore or you stop setup afterwards.",
@@ -271,7 +271,9 @@ pub(super) fn of(mode: &str) -> Page {
                 ),
                 choice("Studio", "12 December, 09:10", false),
                 choice("Notebook", "11 December, 20:05", true),
-                Hint("This computer will ask you to confirm. Only the vault will be restored."),
+                Hint(
+                    "This computer asks you to verify it\u{2019}s you. Only the vault will be restored.",
+                ),
             ],
             "Restore vault\u{2026}",
             "Hold to stop setup",
@@ -565,7 +567,7 @@ fn access(mode: &str) -> Page {
             "Remove Notebook from Backup & Restore?",
             [
                 Para(
-                    "Notebook will stop backing up. New backups will use keys it doesn\u{2019}t have. This computer will ask you to confirm.",
+                    "Notebook will stop backing up. New backups will use keys it doesn\u{2019}t have. This computer asks you to verify it\u{2019}s you.",
                 ),
                 Note(
                     "Notebook may still be able to read older backups for up to 30 minutes. Files it already has will stay on it.",
@@ -624,7 +626,7 @@ fn access(mode: &str) -> Page {
                 computer("Studio", STUDIO_LINE, false),
                 Note("If a lost computer is still listed, go back and remove it first."),
                 Hint(
-                    "This computer will ask you to confirm. Backups resume only after the new recovery key works and the list still matches.",
+                    "This computer asks you to verify it\u{2019}s you. Backups resume only after the new recovery key works and the list still matches.",
                 ),
             ],
             "Go back",
@@ -656,7 +658,7 @@ fn last(mode: &str) -> Page {
                     "Backup & Restore still uses a separate code. Switch to your new recovery key before resuming backups.",
                 ),
                 Hint(
-                    "This computer will ask you to confirm. Keep the old code until the change is confirmed.",
+                    "This computer asks you to verify it\u{2019}s you. Keep the old code until the change is confirmed.",
                 ),
             ],
             "Move to my recovery key\u{2026}",

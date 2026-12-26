@@ -174,21 +174,6 @@ pub async fn read_runner(consumer: &SubcConsumer, runner: &str) -> Settled {
     )
 }
 
-/// Reads both runners' lists at once through a supplied sender, one
-/// request each, in the order of [`RUNNERS`].
-pub async fn read_all_using<F, Fut>(call: F) -> [Settled; 2]
-where
-    F: Fn(Value) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>, CallError>>,
-{
-    let [first, second] = RUNNERS;
-    let (a, b) = tokio::join!(
-        read_runner_using(first, &call),
-        read_runner_using(second, &call)
-    );
-    [a, b]
-}
-
 /// Reads both runners' lists from this computer's Routing at once.
 pub async fn read_all(consumer: &SubcConsumer) -> [Settled; 2] {
     let [first, second] = RUNNERS;

@@ -1,14 +1,11 @@
 use super::*;
 use crate::clock::Zone;
-use crate::transcript::{RawPageFacts, Transcripts, Update, notice, page};
+use crate::transcript::recorded_run;
 
 const RECEIVED: i64 = 10_000;
 
 fn detail(name: &str) -> LastRun {
-    crate::decode::<RawPageFacts>(&sample(name))
-        .unwrap()
-        .last_run
-        .unwrap()
+    recorded_run(&sample(name))
 }
 
 fn sample(name: &str) -> Vec<u8> {
@@ -45,10 +42,7 @@ fn published_details_and_watch_replies_say_what_the_retry_is_doing() {
         ),
         ("21-details-retry-cleared", "22-watch-retry-cleared", None),
     ] {
-        for run in [
-            detail(details),
-            notice(&sample(watch)).unwrap().last_run.unwrap(),
-        ] {
+        for run in [detail(details), recorded_run(&sample(watch))] {
             let actual = run.retry_at(RECEIVED, RECEIVED);
             assert_eq!(
                 actual.as_ref().map(|(line, _)| line.words.as_str()),
@@ -137,49 +131,35 @@ fn countdown_leaves_other_parties_reasons_and_ended_runs_to_their_own_words() {
 
 #[test]
 fn a_retry_keeps_its_received_time_until_the_wait_changes_or_ends() {
-    let mut all = Transcripts::default();
-    let key = ("broca".into(), "sample".into());
-    all.acquire(&key, true);
-    let facts = |run| {
-        let mut read = page(br#"{"result":{"messages":[]}}"#).unwrap();
-        read.last_run = Some(run);
-        read
+    let mut held: (Option<LastRun>, Option<i64>) = (None, None);
+    let mut hears = |run: &LastRun, at: i64| {
+        held.1 = received_at(held.0.as_ref(), held.1, Some(run), Some(at));
+        held.0 = Some(run.clone());
+        held.1
     };
-    let received_at = |all: &Transcripts| all.of(&key).unwrap().retry_received_at();
     let mut run = detail("15-details-provider-retry");
-    all.apply_update_at(&key, 0, Update::Page(facts(run.clone())), RECEIVED);
-    assert_eq!(received_at(&all), Some(RECEIVED));
-
-    all.apply_facts_at(&key, facts(run.clone()), RECEIVED + 1_000);
+    assert_eq!(hears(&run, RECEIVED), Some(RECEIVED));
     assert_eq!(
-        received_at(&all),
+        hears(&run, RECEIVED + 1_000),
         Some(RECEIVED),
         "re-reading the same wait restarted its countdown"
     );
     run.awaits.as_mut().unwrap().reason = Some("server_busy".into());
-    all.apply_update_at(&key, 0, Update::Run(run.clone()), RECEIVED + 1_100);
     assert_eq!(
-        received_at(&all),
+        hears(&run, RECEIVED + 1_100),
         Some(RECEIVED),
         "changing the reason restarted the same wait"
     );
 
     run.awaits.as_mut().unwrap().attempt = Some(3);
-    all.apply_update_at(&key, 0, Update::Run(run.clone()), RECEIVED + 2_000);
-    assert_eq!(received_at(&all), Some(RECEIVED + 2_000));
+    assert_eq!(hears(&run, RECEIVED + 2_000), Some(RECEIVED + 2_000));
     run.awaits.as_mut().unwrap().since_ms += 1;
-    all.apply_facts_at(&key, facts(run.clone()), RECEIVED + 2_100);
-    assert_eq!(received_at(&all), Some(RECEIVED + 2_100));
+    assert_eq!(hears(&run, RECEIVED + 2_100), Some(RECEIVED + 2_100));
     run.run_id.push('2');
-    all.apply_update_at(&key, 0, Update::Run(run), RECEIVED + 2_200);
-    assert_eq!(received_at(&all), Some(RECEIVED + 2_200));
+    assert_eq!(hears(&run, RECEIVED + 2_200), Some(RECEIVED + 2_200));
 
-    let cleared = notice(&sample("22-watch-retry-cleared"))
-        .unwrap()
-        .last_run
-        .unwrap();
-    all.apply_update_at(&key, 0, Update::Run(cleared), RECEIVED + 3_000);
-    assert_eq!(received_at(&all), None);
+    let cleared = recorded_run(&sample("22-watch-retry-cleared"));
+    assert_eq!(hears(&cleared, RECEIVED + 3_000), None);
 }
 
 /// A run paused while its agent's runner restarts, and one that ended after
@@ -209,13 +189,7 @@ fn restart_pause_and_restart_loop_say_what_the_run_is_doing() {
             Tone::Stopped,
         ),
     ] {
-        for run in [
-            crate::decode::<RawPageFacts>(&read(details))
-                .unwrap()
-                .last_run
-                .unwrap(),
-            notice(&read(watch)).unwrap().last_run.unwrap(),
-        ] {
+        for run in [recorded_run(&read(details)), recorded_run(&read(watch))] {
             assert!(run.retry_at(RECEIVED, RECEIVED).is_none(), "{details}");
             let line = run.ending(RECEIVED, Zone::Utc).unwrap();
             assert_eq!((line.words.as_str(), line.tone), (words, tone), "{watch}");

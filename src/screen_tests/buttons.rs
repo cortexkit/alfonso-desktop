@@ -34,14 +34,24 @@ pub(crate) fn scene(name: &str, size: (f32, f32)) -> Runtime<App> {
 
 /// Where the live button named `id` is among `elements`: `id` is its test
 /// id, its spoken label, or the end of its key.
+///
+/// A row's button has a spoken label that goes on with the row's name, so one
+/// that only begins with `id` counts where nothing else is called that.
 pub(crate) fn find(elements: &[ElementInfo], id: &str) -> Option<usize> {
-    elements.iter().position(|e| {
-        e.role == "button"
-            && !e.exiting
-            && (e.test_id.as_deref() == Some(id)
-                || e.label.as_deref() == Some(id)
-                || e.key.as_deref().is_some_and(|key| key.ends_with(id)))
-    })
+    let button = |e: &ElementInfo| e.role == "button" && !e.exiting;
+    elements
+        .iter()
+        .position(|e| {
+            button(e)
+                && (e.test_id.as_deref() == Some(id)
+                    || e.label.as_deref() == Some(id)
+                    || e.key.as_deref().is_some_and(|key| key.ends_with(id)))
+        })
+        .or_else(|| {
+            elements
+                .iter()
+                .position(|e| button(e) && super::offers(e, id))
+        })
 }
 
 /// The button named `id`, once it is drawn; a scene's reads can take a few

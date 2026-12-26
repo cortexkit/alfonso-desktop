@@ -401,10 +401,14 @@ fn vertical_keys_clamp_scroll_and_ask_once_near_the_end() {
     let [_, top, _, _] = rect_of(&rt, &row_key(14)).unwrap();
     assert!(top >= list_top && top < list_top + h);
     rt.update(|s, _| {
-        s.data.notices.more(Ok(Page {
-            next_cursor: Some("manual-page".into()),
-            ..Page::default()
-        }))
+        let read = s.data.notices.reading_more();
+        s.data.notices.more(
+            read,
+            Ok(Page {
+                next_cursor: Some("manual-page".into()),
+                ..Page::default()
+            }),
+        )
     });
     rt.frame(0.);
     rt.update(|_, tx| tx.scroll_to_bottom_instant(LIST));
@@ -413,6 +417,42 @@ fn vertical_keys_clamp_scroll_and_ask_once_near_the_end() {
     assert_eq!(
         rt.state.notice_calls.as_ref().unwrap().older,
         ["next-page", "manual-page"]
+    );
+}
+
+/// The older pages are read for the panel alone: once no window shows it they
+/// go, so a day of openings holds no more than one.
+#[test]
+fn closing_the_panel_lets_go_of_the_older_pages() {
+    let mut rt = prepared();
+    rt.update(|s, _| {
+        let now = s.model.now;
+        hold(s, vec![notice(3, now, false)], Vec::new(), Some("after-3"));
+    });
+    rt.frame(0.);
+    for _ in 0..2 {
+        open(&mut rt);
+        rt.update(|s, _| {
+            let older = notice(2, s.model.now - 1, false);
+            let read = s.data.notices.reading_more();
+            let page = Page {
+                notices: vec![older],
+                next_cursor: Some("after-2".into()),
+                ..Page::default()
+            };
+            s.data.notices.more(read, Ok(page));
+        });
+        settle(&mut rt, 2);
+        assert!(rect_of(&rt, &row_key(2)).is_some(), "open, it stays");
+        press(&mut rt, Key::Escape);
+        settle(&mut rt, 2);
+        let held: Vec<u64> = rt.state.data.notices.list().iter().map(|n| n.id).collect();
+        assert_eq!(held, [3]);
+    }
+    assert_eq!(
+        rt.state.notice_calls.as_ref().unwrap().older,
+        ["after-3", "after-3"],
+        "each opening reads on from the first page"
     );
 }
 
@@ -686,6 +726,30 @@ fn a_press_on_an_unread_notices_attachment_opens_it_and_sends_one_read_mark() {
     assert!(is_reading_attachment(&rt));
     assert!(!rt.state.windows.first().notices_panel.is_open());
     assert_eq!(sent(&rt), &[(Op::CoreNoticeRead, json!({"noticeId": 3}))]);
+}
+
+/// A Fonso on another computer attached a file there. This computer's file at
+/// that path is another one.
+#[test]
+fn a_paired_fonsos_attachment_is_said_to_be_on_its_computer() {
+    use alfonso_core::history::{Document, Shown};
+    let mut rt = with_attachment(true, false);
+    rt.update(|s, _| {
+        let home = ("broca".into(), "studio-session".into());
+        s.data.scene_away("scout", "studio", true, &home);
+    });
+    rt.frame(0.);
+    hit(&mut rt, "notice-3-attachment-0");
+    let place = rt.state.place();
+    let Some(Shown::Document(document)) = place.dialogs.last() else {
+        panic!("the attachment opened")
+    };
+    let there = Document::Elsewhere {
+        path: "/Work/notes.md".into(),
+        computer: Some("studio".into()),
+    };
+    assert_eq!(document, &there);
+    assert!(rt.state.documents.reads.is_empty());
 }
 
 #[test]

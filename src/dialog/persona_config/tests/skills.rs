@@ -504,9 +504,10 @@ fn check(rt: &mut Runtime<App>, state: &State, narrow: bool, long: bool, case: &
         .iter()
         .flat_map(|row| row.stops.iter().map(|(part, _)| skill_key(row.id, part)))
         .collect();
-    rt.update(|_, tx| {
+    let shows = control_of(rt, Tab::Skills);
+    rt.update(move |_, tx| {
         tx.scroll_to_instant(list_key(Tab::Skills), 0., 0.);
-        crate::ui::focus(tx, tab_key(Tab::Skills));
+        crate::ui::focus(tx, shows);
     });
     settle(rt, 3);
     for stop in &expected {
@@ -516,7 +517,15 @@ fn check(rt: &mut Runtime<App>, state: &State, narrow: bool, long: bool, case: &
         nothing_cut(rt, case);
     }
     tap(rt, Key::Tab);
-    assert_eq!(holder(rt), CANCEL, "{case}: the foot comes after the rows");
+    // Then the save bar, where something waits, or what stands after the page.
+    let after = if rect_of(rt, "details-discard").is_some() {
+        "details-discard"
+    } else if narrow {
+        crate::dialog::CLOSE_BUTTON
+    } else {
+        "details-archive"
+    };
+    assert_eq!(holder(rt), after, "{case}: after the rows");
     // And back the same way.
     for stop in expected.iter().rev() {
         rt.key(KeyEvent {
@@ -671,7 +680,7 @@ fn before_a_hire_the_personas_skills_are_checked() {
         cover(
             s,
             Opened::preview("Synthetic hire", Some("Synthetic".into()), read),
-            crate::dialog::details::MADE_OF,
+            "back",
             tx,
         );
         pick_tab(s, Tab::Skills, tx);
@@ -709,13 +718,13 @@ fn a_long_list_comes_back_to_the_skill_it_was_at() {
     assert!((back - was).abs() < 1., "{was}, then {back}");
 }
 
-/* ------------------------------------------------- the Plugins tab's line */
+/* ------------------------------------------------------- a plugin's line */
 
 /// A plugin whose server names its tools shows what it is for, and nothing
-/// of tools to come. The tab lists plugins and offers no choice for the
-/// guides they bring, which are rows of the Skills tab.
+/// of tools to come. The page lists plugins and offers no choice for the
+/// skills they bring, which are rows of the Skills page.
 #[test]
-fn a_plugin_whose_server_names_its_tools_is_whole_at_every_size() {
+fn a_plugin_whose_server_names_its_tools_says_what_it_is_for_at_every_size() {
     for size in [SMALL, USUAL, NARROW] {
         for long in [false, true] {
             let case = format!("{size:?}, a long description: {long}");
@@ -741,7 +750,10 @@ fn a_plugin_whose_server_names_its_tools_is_whole_at_every_size() {
                     .is_some_and(|text| text.starts_with(&summary))
             });
             let line = line.unwrap_or_else(|| panic!("{case}: its line isn't drawn"));
-            assert!(!line.text_cut, "{case}");
+            if line.text_cut {
+                assert!(long || size == NARROW, "{case}: cut");
+                assert_eq!(line.help, line.text, "{case}: no way to read all of it");
+            }
             assert!(
                 element(&rt, |e| e
                     .text
@@ -750,14 +762,18 @@ fn a_plugin_whose_server_names_its_tools_is_whole_at_every_size() {
                 .is_none(),
                 "{case}"
             );
-            assert!(!choice_in(&rt, Tab::Plugins), "{case}: a choice of a guide");
+            assert!(
+                !choice_in(&rt, Tab::Abilities),
+                "{case}: a choice of a guide"
+            );
             let check = keyed(&rt, &plugin_key(package, "check"));
-            assert_eq!(check.role, "checkbox", "{case}");
+            assert_eq!(check.role, "switch", "{case}");
             assert_eq!(check.label.as_deref(), Some("Notion"), "{case}");
-            rt.update(|_, tx| crate::ui::focus(tx, tab_key(Tab::Plugins)));
+            let shows = control_of(&rt, Tab::Abilities);
+            rt.update(move |_, tx| crate::ui::focus(tx, shows));
             settle(&mut rt, 3);
             let mut stops = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..5 {
                 tap(&mut rt, Key::Tab);
                 stops.push(holder(&rt));
             }
@@ -765,10 +781,11 @@ fn a_plugin_whose_server_names_its_tools_is_whole_at_every_size() {
             assert_eq!(
                 stops,
                 [
-                    plugin_key(drive, "check"),
-                    plugin_key(drive, "open"),
+                    one_list::ADD.to_owned(),
                     plugin_key(package, "check"),
-                    plugin_key(package, "open"),
+                    plugin_key(package, "more"),
+                    plugin_key(drive, "check"),
+                    plugin_key(drive, "more"),
                 ],
                 "{case}"
             );

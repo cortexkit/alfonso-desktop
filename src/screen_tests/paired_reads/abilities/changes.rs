@@ -25,7 +25,7 @@ fn a_grant_goes_once_to_the_workshop_as_pinned_by_keys_or_pointer() {
             click_on(&mut w, CALENDAR, "check");
         }
         let pick = format!("pick-calendar-{WORK_1}");
-        w.until("Calendar's lists", |rt| shows(rt, CALENDAR, &pick));
+        open_lists(&mut w, CALENDAR, &pick);
         assert_eq!(
             reads(&workshop, CHOICES),
             [json!({"ability": CALENDAR, "agent_id": agent})]
@@ -49,7 +49,7 @@ fn a_grant_goes_once_to_the_workshop_as_pinned_by_keys_or_pointer() {
         w.until("the grant on the workshop", |_| {
             workshop.answered(GRANT) > 0
         });
-        w.until("the page closed", closed);
+        w.until("everything saved", all_saved);
         w.idle();
         let pinned = pinned_params("grant.request", &agent);
         assert_eq!(
@@ -82,7 +82,7 @@ fn a_revoke_goes_once_to_the_workshop_as_pinned() {
     let workshop = ability_computer(&agent, "list.granted", "choices.granted");
     let mut w = on_workshop(&workshop);
     w.until("what Calendar reads there", |rt| {
-        changeable(rt) && drawn(rt, "Reads: Work \u{b7} 1")
+        changeable(rt) && drawn(rt, "Work \u{b7} 1")
     });
     click_on(&mut w, CALENDAR, "check");
     assert_eq!(note(&w).as_deref(), Some("1 change"));
@@ -91,7 +91,7 @@ fn a_revoke_goes_once_to_the_workshop_as_pinned() {
     w.until("the revoke on the workshop", |_| {
         workshop.answered(REVOKE) > 0
     });
-    w.until("the page closed", closed);
+    w.until("everything saved", all_saved);
     w.idle();
     assert_eq!(
         writes(&workshop, REVOKE),
@@ -113,7 +113,7 @@ fn a_declined_grant_stays_on_the_page_and_is_not_sent_again() {
     w.until("the workshop's abilities", changeable);
     space(&mut w, CALENDAR);
     let pick = format!("pick-calendar-{WORK_1}");
-    w.until("Calendar's lists", |rt| shows(rt, CALENDAR, &pick));
+    open_lists(&mut w, CALENDAR, &pick);
     click_on(&mut w, CALENDAR, &pick);
     save(&mut w);
     w.until("why Calendar stays off", |rt| {
@@ -126,7 +126,7 @@ fn a_declined_grant_stays_on_the_page_and_is_not_sent_again() {
         )
     });
     w.idle();
-    assert!(!closed(&w.rt), "the page closed");
+    assert!(!all_saved(&w.rt));
     assert_eq!(
         writes(&workshop, GRANT),
         [pinned_params("grant.request", &agent)]
@@ -194,7 +194,7 @@ fn a_held_save_sends_nothing_once_the_abilities_moved_or_were_read_afresh() {
         ];
         let mut w = on(&both, "Workshop");
         w.until("what Calendar reads on the workshop", |rt| {
-            changeable(rt) && drawn(rt, "Reads: Work \u{b7} 1")
+            changeable(rt) && drawn(rt, "Work \u{b7} 1")
         });
         click_on(&mut w, CALENDAR, "check");
         assert_eq!(note(&w).as_deref(), Some("1 change"), "{case}");
@@ -208,7 +208,7 @@ fn a_held_save_sends_nothing_once_the_abilities_moved_or_were_read_afresh() {
         let agent_now = agent.clone();
         w.until("a fresh list where the abilities are now", |rt| {
             let now = abilities_at(&rt.state.data, &agent_now);
-            now.is_some() && now != before && changeable(rt) && drawn(rt, "Reads: Work \u{b7} 1")
+            now.is_some() && now != before && changeable(rt) && drawn(rt, "Work \u{b7} 1")
         });
         w.rt.pointer_up(x, y);
         w.idle();
@@ -260,7 +260,7 @@ fn a_held_grant_sends_nothing_once_its_choices_changed() {
     w.until("the workshop's abilities", changeable);
     space(&mut w, CALENDAR);
     let pick = format!("pick-calendar-{WORK_1}");
-    w.until("Calendar's lists", |rt| shows(rt, CALENDAR, &pick));
+    open_lists(&mut w, CALENDAR, &pick);
     key_on(&mut w, CALENDAR, &pick, Key::Text(" ".into()));
     assert_eq!(note(&w).as_deref(), Some("1 change"));
     let mut renamed = sample("choices.ungranted");
@@ -299,7 +299,7 @@ fn a_change_on_its_way_is_stopped_when_its_offers_are_replaced() {
     w.until("the workshop's abilities", changeable);
     space(&mut w, CALENDAR);
     let pick = format!("pick-calendar-{WORK_1}");
-    w.until("Calendar's lists", |rt| shows(rt, CALENDAR, &pick));
+    open_lists(&mut w, CALENDAR, &pick);
     click_on(&mut w, CALENDAR, &pick);
     workshop.hold_changes();
     crate::gate::take_authorized();
@@ -366,10 +366,10 @@ const DRIVE: &str = "@cortexkit/plugin-drive";
 /// changes on three tabs.
 fn three_changes(w: &mut Paired) {
     w.until("what Calendar reads there", |rt| {
-        changeable(rt) && drawn(rt, "Reads: Work \u{b7} 1")
+        changeable(rt) && drawn(rt, "Work \u{b7} 1")
     });
     click_on(w, CALENDAR, "check");
-    w.rt.update(|s, tx| persona_config::pick_tab(s, Tab::Plugins, tx));
+    w.rt.update(|s, tx| persona_config::pick_tab(s, Tab::Abilities, tx));
     let agent = w.agent.clone();
     let drive = move |rt: &Runtime<App>| {
         crate::source::agent_dialogs::persona_config::plugins_at(&rt.state.data, &agent)
@@ -411,7 +411,7 @@ fn mixed_changes_go_in_one_press_each_once() {
             && workshop.answered("plugin_access.grant") > 0
             && workshop.answered(REVOKE) > 0
     });
-    w.until("the page closed", closed);
+    w.until("everything saved", all_saved);
     w.idle();
     let authorized = crate::gate::take_authorized();
     assert_eq!(authorized.len(), 1, "one press, one operation");

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::conn::Conn;
+use super::quick_chat::listed_session;
 #[cfg(test)]
 use super::request;
 use super::transcript::Key;
@@ -146,7 +147,7 @@ impl Name {
 /// from prefrontal.
 pub fn said_params(key: &Key, artifact: &str, message: &str) -> Value {
     let mut params = json!({
-        "session": key.1,
+        "session": listed_session(key),
         "artifact": artifact,
         "messageId": message,
         "size": "thumb",
@@ -162,7 +163,7 @@ pub fn said_params(key: &Key, artifact: &str, message: &str) -> Value {
 pub fn params(key: &Key, sha256: &str, size: &str, offset: Option<u64>) -> Value {
     let mut params = json!({
         "harness": key.0,
-        "session": key.1,
+        "session": listed_session(key),
         "sha256": sha256,
         "size": size,
     });
@@ -471,6 +472,15 @@ impl Thumbs {
         let before = self.held.len();
         self.held.retain(|_, held| !matches!(held, Held::Reading));
         self.held.len() != before
+    }
+
+    /// Forgets the read of `sha256` if it has not ended, so it is due again:
+    /// the chat it was read for can't take its answer any more (its
+    /// session was deleted, say), and another chat may show the same file.
+    pub fn let_go(&mut self, sha256: &str) {
+        if matches!(self.held.get(sha256), Some(Held::Reading)) {
+            self.held.remove(sha256);
+        }
     }
 
     /// Keeps how `sha256`'s read ended.

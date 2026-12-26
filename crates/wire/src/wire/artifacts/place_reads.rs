@@ -55,6 +55,15 @@ struct Flight {
 }
 
 impl PlaceReads {
+    /// Lets every read go. The numbers go on, so no answer of an old read is
+    /// taken for a new one's.
+    pub(super) fn relink(&mut self) {
+        *self = Self {
+            last: self.last,
+            ..Self::default()
+        };
+    }
+
     /// The number of the next read this computer begins, a place read or
     /// one a hint asks for.
     pub(super) fn number(&mut self) -> u64 {
@@ -126,10 +135,22 @@ pub struct HintAsk {
     ticket: u64,
 }
 
-/// The read one watch of a place list has asked for with a hint, and the
-/// newest hint since: no more than one of each, however many hints come.
+impl HintAsk {
+    /// The digest of the hint this read answers.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// The number of this read, passed back to [`WatchHints::landed`].
+    pub fn ticket(&self) -> u64 {
+        self.ticket
+    }
+}
+
+/// The read one watch has asked for with a hint, and the newest hint since:
+/// no more than one of each, however many hints come.
 #[derive(Default)]
-pub(super) struct WatchHints {
+pub struct WatchHints {
     /// The read under way: its number and the digest of its hint.
     reading: Option<(u64, String)>,
     /// The digest of the newest hint that came while that read was under
@@ -142,7 +163,7 @@ impl WatchHints {
     /// A hint of `digest` came, `held` when the list holds that digest. A
     /// read of it is asked for, numbered by `number`, unless the list holds
     /// it or a read is under way; then the hint is kept as the newest.
-    pub(super) fn hint(
+    pub fn hint(
         &mut self,
         digest: &str,
         held: bool,
@@ -167,7 +188,7 @@ impl WatchHints {
     /// [`PlaceAnswers`] sent it. Taken only when it answers the read under
     /// way: then the newest hint since, if any, is returned, and None when
     /// the answer is dropped.
-    pub(super) fn landed(&mut self, ticket: Option<u64>, digest: &str) -> Option<Option<String>> {
+    pub fn landed(&mut self, ticket: Option<u64>, digest: &str) -> Option<Option<String>> {
         let (number, reading) = self.reading.as_ref()?;
         let current = match ticket {
             Some(ticket) => *number == ticket,
@@ -183,7 +204,7 @@ impl WatchHints {
     /// A full snapshot of the watch's list landed: it is newer than every
     /// hint before it, so the read under way is let go and nothing is left
     /// to catch up on.
-    pub(super) fn superseded(&mut self) {
+    pub fn superseded(&mut self) {
         self.reading = None;
         self.newer = None;
     }

@@ -1,4 +1,4 @@
-use super::super::{Authority, CONFIRMING, naming};
+use super::super::{Authority, CONFIRMING, access_envelope, delete_envelope, naming, use_envelope};
 use super::*;
 use crate::wire::paired_approval::{PairingFacts, registration, signature};
 use p256::ecdsa::{
@@ -98,19 +98,19 @@ fn compare_request(
     envelope: &Envelope,
     sample: &Value,
     key: &VerifyingKey,
-    build: impl Fn(&[u8]) -> Option<Value>,
+    build: impl Fn(&[u8]) -> Value,
 ) {
     let params = &sample["params"];
     compare_envelope(label, envelope, &decode(text(params, "envelope_b64url")));
     let signature = decode(text(params, "signature_b64url"));
     recorded_signature(label, envelope.bytes(), key, &signature);
     assert!(
-        build(&signature).as_ref() == Some(sample),
+        &build(&signature) == sample,
         "{label}: signed request replay differs"
     );
 
     let der = synthetic_sign(envelope);
-    let mut synthetic = build(&der).expect("synthetic signed request");
+    let mut synthetic = build(&der);
     assert!(synthetic["params"]["signature_b64url"] == URL_SAFE_NO_PAD.encode(der));
     assert!(synthetic["params"]["signature_b64url"] != params["signature_b64url"]);
     synthetic["params"]["signature_b64url"] = params["signature_b64url"].clone();
@@ -130,7 +130,7 @@ fn case<'a>(sample: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
-fn paired_app_secret_and_access_signed_requests_match_the_owner() {
+fn a_paired_access_request_matches_the_owner() {
     let sample = read(fixture_bytes!("claustrum-vault-app-approval-v1/cases.json"));
     let key = VerifyingKey::from_sec1_bytes(
         &hex::decode(text(
@@ -140,74 +140,14 @@ fn paired_app_secret_and_access_signed_requests_match_the_owner() {
         .unwrap(),
     )
     .unwrap();
-    let facts = fixture_facts("11223344556677889900112233445566");
-    let at = sample["at_ms"].as_i64().unwrap();
-    let secret = encoded_statement(text(&sample["statement_b64url"], "secret"));
     let access = encoded_statement(text(&sample["statement_b64url"], "access"));
-    for (name, form) in [
-        (
-            "app_secret_approval",
-            Form::SecretUse {
-                statements: &[secret],
-                duration: Duration::Permanent,
-            },
-        ),
-        ("app_access_approval", Form::Access(&access)),
-    ] {
-        let envelope = prepare(form, &facts, at).unwrap();
-        compare_request(
-            name,
-            &envelope,
-            &request_value(case(&sample, name)),
-            &key,
-            |sig| envelope.request(sig),
-        );
-    }
-}
-
-/// v1.1's four signed paired requests: the one-hour secret grant is built
-/// byte for byte, envelope and request; the flow install's two secrets, the
-/// manifest binding and the broker action are built to the same envelope
-/// bytes, which the owner's signature verifies. Which cards may sign them
-/// is not decided here: only an access card does today.
-#[test]
-fn paired_hour_flow_manifest_and_broker_requests_match_the_owner() {
-    let sample = read(fixture_bytes!("claustrum-vault-app-approval-v1/cases.json"));
-    let key = VerifyingKey::from_sec1_bytes(
-        &hex::decode(text(
-            &case(&sample, "register_app_keys")["params"],
-            "approval_pub",
-        ))
-        .unwrap(),
-    )
-    .unwrap();
-    let facts = fixture_facts("11223344556677889900112233445566");
-    let statement = |name: &str| {
-        let encoded = text(&sample["statement_b64url"], name);
-        let fields = read(&decode(encoded));
-        // A manifest binding names its request as a proposal.
-        let id = fields["request_id"]
-            .as_str()
-            .or(fields["proposal_id"].as_str())
-            .expect("the statement's id");
-        Statement {
-            request_id: id.into(),
-            statement_b64url: encoded.into(),
-        }
-    };
-    let at = |name: &str| case(&sample, name)["at_ms"].as_i64().unwrap();
-    let hour = [statement("secret_hour")];
-    let flow = [statement("flow_api_key"), statement("flow_site_login")];
-    let name = "app_secret_hour_approval";
     let envelope = prepare(
-        Form::SecretUse {
-            statements: &hour,
-            duration: Duration::Hour,
-        },
-        &facts,
-        at(name),
+        &access,
+        &fixture_facts("11223344556677889900112233445566"),
+        sample["at_ms"].as_i64().unwrap(),
     )
     .unwrap();
+    let name = "app_access_approval";
     compare_request(
         name,
         &envelope,
@@ -215,28 +155,46 @@ fn paired_hour_flow_manifest_and_broker_requests_match_the_owner() {
         &key,
         |sig| envelope.request(sig),
     );
-    let manifest = statement("manifest");
-    let broker = statement("broker_action");
-    for (name, form) in [
+}
+
+/// The same set's secrets, against the envelopes this computer builds for
+/// its own vault. Statements for kinds this app no longer asks for are passed
+/// over, since this computer's vault no longer takes them from here.
+#[test]
+fn this_computers_other_approvals_match_the_owner_but_for_the_device() {
+    let sample = read(fixture_bytes!("claustrum-vault-app-approval-v1/cases.json"));
+    let statement = |name: &str| {
+        let encoded = text(&sample["statement_b64url"], name);
+        Statement {
+            request_id: text(&read(&decode(encoded)), "request_id").into(),
+            statement_b64url: encoded.into(),
+        }
+    };
+    let compare = |name: &str, built: &dyn Fn(i64) -> Result<String, String>| {
+        let recorded = text(&case(&sample, name)["params"], "envelope_b64url");
+        let fields = read(&decode(recorded));
+        let ours = built(fields["issued_at_ms"].as_i64().unwrap()).unwrap();
+        assert!(
+            naming(&ours, text(&fields, "device_fingerprint")) == recorded,
+            "{name}: owner envelope bytes differ"
+        );
+    };
+    let here = Authority::Confirm(CONFIRMING.into());
+    for (name, statements, duration) in [
+        ("app_secret_approval", &["secret"][..], Duration::Permanent),
+        (
+            "app_secret_hour_approval",
+            &["secret_hour"][..],
+            Duration::Hour,
+        ),
         (
             "app_flow_secret_approval",
-            Form::SecretUse {
-                statements: &flow,
-                duration: Duration::Version,
-            },
+            &["flow_api_key", "flow_site_login"][..],
+            Duration::Version,
         ),
-        ("app_manifest_approval", Form::Manifest(&manifest)),
-        ("app_broker_action_approval", Form::BrokerAction(&broker)),
     ] {
-        let envelope = prepare(form, &facts, at(name)).unwrap();
-        let params = &case(&sample, name)["params"];
-        compare_envelope(name, &envelope, &decode(text(params, "envelope_b64url")));
-        recorded_signature(
-            name,
-            envelope.bytes(),
-            &key,
-            &decode(text(params, "signature_b64url")),
-        );
+        let statements: Vec<_> = statements.iter().map(|name| statement(name)).collect();
+        compare(name, &|at| use_envelope(&statements, duration, at, &here));
     }
 }
 
@@ -266,7 +224,7 @@ fn paired_access_grant_and_enrollment_signed_requests_match_the_owner() {
         let statement = encoded_statement(text(vector, "statement_b64url"));
         let at = sample["now_ms"].as_i64().unwrap();
         if let Some(request) = request {
-            let envelope = prepare(Form::Access(&statement), &facts, at).unwrap();
+            let envelope = prepare(&statement, &facts, at).unwrap();
             let expected = decode(text(vector, "envelope_b64url"));
             compare_envelope(name, &envelope, &expected);
             assert!(envelope.bytes() == text(vector, "envelope_utf8").as_bytes());
@@ -284,7 +242,7 @@ fn paired_access_grant_and_enrollment_signed_requests_match_the_owner() {
                 |sig| envelope.request(sig),
             );
         } else {
-            let local = super::super::access_envelope(
+            let local = access_envelope(
                 &statement.request_id,
                 &statement.statement_b64url,
                 at,
@@ -299,75 +257,36 @@ fn paired_access_grant_and_enrollment_signed_requests_match_the_owner() {
     }
 }
 
-#[test]
-fn paired_recovery_signed_request_matches_the_owner() {
-    let sample = read(fixture_bytes!(
-        "claustrum-recovery-passkey-phone-v2/seal.request.json"
-    ));
-    let recorded = fixture_bytes!("claustrum-recovery-passkey-phone-v2/envelope.json");
-    let fields = read(recorded);
-    let key = secret_sample_key();
-    let card = read(fixture_bytes!(
-        "claustrum-recovery-passkey-phone-v2/card.filing.json"
-    ));
-    let statement = encoded_statement(text(&card["vault_recovery_passkey"], "statement_b64url"));
-    let envelope = prepare(
-        Form::RecoveryPasskey {
-            statement: &statement,
-            payload_sha256: text(&fields, "payload_sha256"),
-        },
-        &fixture_facts(text(&fields, "device_fingerprint")),
-        fields["issued_at_ms"].as_i64().unwrap(),
-    )
-    .unwrap();
-    compare_envelope("recovery", &envelope, recorded);
-    let params = &sample["params"];
-    let transport = PasskeyTransport {
-        credential_id_b64url: text(params, "credential_id_b64url"),
-        kem_ciphertext_b64url: text(params, "kem_ciphertext_b64url"),
-        sealed_prf_b64url: text(params, "sealed_prf_b64url"),
-    };
-    compare_request("recovery", &envelope, &sample, &key, |sig| {
-        envelope.passkey_request(sig, &transport)
-    });
-}
-
-fn named_use(
+/// The envelope this computer builds for `statements` holds the recorded one's
+/// bytes, but for the device it names. No duration stands for a deletion.
+fn compare_here(
     label: &str,
-    vector: &Value,
+    recorded_b64url: &str,
     statements: &[Statement],
-    form: impl FnOnce(&[Statement]) -> Form<'_>,
-    owner_key: &VerifyingKey,
+    duration: Option<Duration>,
 ) {
-    let sample = decode(text(vector, "envelope_b64url"));
-    let fields = read(&sample);
-    let envelope = prepare(
-        form(statements),
-        &fixture_facts("11111111111111111111111111111111"),
-        fields["issued_at_ms"].as_i64().unwrap(),
-    )
+    let fields = read(&decode(recorded_b64url));
+    let issued = fields["issued_at_ms"].as_i64().unwrap();
+    let here = Authority::Confirm(CONFIRMING.into());
+    let ours = match duration {
+        Some(duration) => use_envelope(statements, duration, issued, &here),
+        None => delete_envelope(statements, issued, &here),
+    }
     .unwrap();
-    compare_envelope(label, &envelope, &sample);
-    assert!(hex::encode(envelope.sha256()) == text(vector, "envelope_sha256"));
-    recorded_signature(
-        label,
-        envelope.bytes(),
-        owner_key,
-        &decode(text(vector, "signature_b64url")),
+    assert!(
+        naming(&ours, text(&fields, "device_fingerprint")) == recorded_b64url,
+        "{label}: owner envelope bytes differ"
     );
-    // Synthetic signing stops at envelope verification; no request is sampled.
-    synthetic_sign(&envelope);
 }
 
 #[test]
-fn paired_secret_use_delete_and_flow_signed_envelopes_match_the_owner() {
+fn secret_use_delete_and_flow_envelopes_match_the_owner() {
     let secret = read(fixture_bytes!(
         "claustrum-secret-envelopes-v1/secret-approval-v1.json"
     ));
     let flow = read(fixture_bytes!(
         "claustrum-secret-envelopes-v1/secret-flow-approval-v1.json"
     ));
-    let owner = secret_sample_key();
     for (sample, names) in [
         (&secret, &["approval", "delete", "batch-omitted"][..]),
         (&flow, &["flow-version", "mixed-version", "mixed-hour"][..]),
@@ -388,50 +307,30 @@ fn paired_secret_use_delete_and_flow_signed_envelopes_match_the_owner() {
             if name == "batch-omitted" {
                 statements.truncate(1);
             }
-            named_use(
-                name,
-                vector,
-                &statements,
-                |statements| match name {
-                    "delete" => Form::SecretDelete(statements),
-                    "flow-version" | "mixed-version" => Form::SecretUse {
-                        statements,
-                        duration: Duration::Version,
-                    },
-                    _ => Form::SecretUse {
-                        statements,
-                        duration: Duration::Hour,
-                    },
-                },
-                &owner,
-            );
+            let duration = match name {
+                "delete" => None,
+                "flow-version" | "mixed-version" => Some(Duration::Version),
+                _ => Some(Duration::Hour),
+            };
+            compare_here(name, text(vector, "envelope_b64url"), &statements, duration);
         }
     }
 }
 
 #[test]
-fn paired_secret_resend_signed_envelopes_match_the_owner() {
+fn secret_resend_envelopes_match_the_owner() {
     let sample = read(fixture_bytes!(
         "claustrum-secret-envelopes-v1/secret-approval-resend-v1.json"
     ));
-    let owner = secret_sample_key();
     let statements = [statement(&sample["statement"])];
     for name in ["first_send", "new_envelope_for_consumed_request"] {
-        named_use(
-            name,
-            &sample[name],
-            &statements,
-            |statements| Form::SecretUse {
-                statements,
-                duration: Duration::Hour,
-            },
-            &owner,
-        );
+        let recorded = text(&sample[name], "envelope_b64url");
+        compare_here(name, recorded, &statements, Some(Duration::Hour));
     }
 }
 
 #[test]
-fn malformed_secret_envelopes_are_canonical_and_signed_but_not_builder_forms() {
+fn malformed_secret_envelopes_are_canonical_and_signed() {
     let owner = secret_sample_key();
     for (sample, name) in [
         (
@@ -469,18 +368,14 @@ fn malformed_secret_envelopes_are_canonical_and_signed_but_not_builder_forms() {
 }
 
 #[test]
-fn paired_basic_sign_in_signed_envelopes_match_the_owner() {
-    let public = secret_sample_key();
-    for (input, recorded, signature) in [
+fn basic_sign_in_envelopes_match_the_owner() {
+    for (input, recorded) in [
         (
             &fixture_bytes!(
                 "claustrum-secret-envelopes-v1/secret-basic-auth-vectors-v1/named.approval-required.json"
             )[..],
             &fixture_bytes!(
                 "claustrum-secret-envelopes-v1/secret-basic-auth-vectors-v1/named.envelope.json"
-            )[..],
-            &fixture_bytes!(
-                "claustrum-secret-envelopes-v1/secret-basic-auth-vectors-v1/named.signature.der"
             )[..],
         ),
         (
@@ -490,29 +385,20 @@ fn paired_basic_sign_in_signed_envelopes_match_the_owner() {
             &fixture_bytes!(
                 "claustrum-secret-envelopes-v1/secret-basic-auth-vectors-v1/nameless.envelope.json"
             )[..],
-            &fixture_bytes!(
-                "claustrum-secret-envelopes-v1/secret-basic-auth-vectors-v1/nameless.signature.der"
-            )[..],
         ),
     ] {
         let statements = [statement(&read(input))];
-        let envelope = prepare(
-            Form::SecretUse {
-                statements: &statements,
-                duration: Duration::Hour,
-            },
-            &fixture_facts("11111111111111111111111111111111"),
-            1_700_000_000_000,
-        )
-        .unwrap();
-        compare_envelope("Basic sign-in", &envelope, recorded);
-        recorded_signature("Basic sign-in", envelope.bytes(), &public, signature);
-        synthetic_sign(&envelope);
+        compare_here(
+            "Basic sign-in",
+            &URL_SAFE_NO_PAD.encode(recorded),
+            &statements,
+            Some(Duration::Hour),
+        );
     }
 }
 
 #[test]
-fn paired_local_use_signed_envelopes_match_the_owner() {
+fn local_use_envelopes_match_the_owner() {
     for sample in [
         read(fixture_bytes!(
             "claustrum-secret-envelopes-v1/secret-local-use-vectors-v1/vectors.json"
@@ -521,9 +407,6 @@ fn paired_local_use_signed_envelopes_match_the_owner() {
             "claustrum-secret-envelopes-v1/secret-local-use-vectors-v1.2/vectors.json"
         )),
     ] {
-        let public =
-            VerifyingKey::from_sec1_bytes(&decode(text(&sample, "approval_public_sec1_b64url")))
-                .unwrap();
         for (name, duration) in [
             ("sudo_password-local", Duration::Once),
             ("sudo_password-forwarded", Duration::Once),
@@ -536,29 +419,9 @@ fn paired_local_use_signed_envelopes_match_the_owner() {
                 .iter()
                 .find(|row| row["case"] == name)
                 .expect("named local-use vector");
-            let approval = &row["approval"];
             let statements = [encoded_statement(text(&row["statement"], "b64url"))];
-            let envelope = prepare(
-                Form::SecretUse {
-                    statements: &statements,
-                    duration,
-                },
-                &fixture_facts("11111111111111111111111111111111"),
-                1_700_000_000_000,
-            )
-            .unwrap();
-            compare_envelope(
-                name,
-                &envelope,
-                &decode(text(&approval["envelope"], "b64url")),
-            );
-            recorded_signature(
-                name,
-                envelope.bytes(),
-                &public,
-                &decode(text(approval, "signature_der_b64url")),
-            );
-            synthetic_sign(&envelope);
+            let recorded = text(&row["approval"]["envelope"], "b64url");
+            compare_here(name, recorded, &statements, Some(duration));
         }
     }
 }
@@ -569,7 +432,7 @@ fn vault_unsigned_flow_sample_proves_an_envelope_but_not_its_batch_request() {
         "claustrum-secret-envelopes-v1/desktop-dev-approval-vectors-v2/flow.json"
     ));
     let statements = [statement(&sample["statement"])];
-    let local = super::super::use_envelope(
+    let local = use_envelope(
         &statements,
         Duration::Version,
         sample["now_ms"].as_i64().unwrap(),
@@ -579,43 +442,6 @@ fn vault_unsigned_flow_sample_proves_an_envelope_but_not_its_batch_request() {
     assert!(
         naming(&local, ZEROS) == text(&sample["request"]["params"], "envelope_b64url"),
         "owner unsigned flow envelope bytes"
-    );
-}
-
-#[test]
-fn vault_manifest_and_broker_action_match_envelope_only_samples() {
-    let manifest = read(fixture_bytes!(
-        "claustrum-secret-envelopes-v1/desktop-dev-approval-vectors-v2/manifest.json"
-    ));
-    let fields = &manifest["envelope"];
-    // The sample names 32 zeros, which the paired builder refuses, so this
-    // computer's own builder must produce its other bytes.
-    let local = super::super::binding_envelope(
-        text(fields, "proposal_id"),
-        text(&manifest, "statement_b64url"),
-        manifest["now_ms"].as_i64().unwrap(),
-        &Authority::Confirm(CONFIRMING.into()),
-    )
-    .unwrap();
-    assert!(
-        naming(&local, ZEROS) == text(&manifest["request"]["params"], "envelope_b64url"),
-        "owner manifest envelope bytes"
-    );
-
-    let broker = read(fixture_bytes!("claustrum-broker-action-v1/cases.json"));
-    let allow = &broker["cases"]["allow"];
-    let card = &allow["reply"]["result"]["elicitation"];
-    let statement = statement(&card["brokerAction"]);
-    let paired = prepare(
-        Form::BrokerAction(&statement),
-        &fixture_facts(text(card, "answeredDevice")),
-        card["answeredAtMs"].as_i64().unwrap(),
-    )
-    .unwrap();
-    compare_envelope(
-        "broker action",
-        &paired,
-        &decode(text(&allow["params"], "envelope_b64url")),
     );
 }
 
@@ -637,7 +463,7 @@ fn paired_envelope_only_names_the_registered_device() {
         request_id: "synthetic-request".into(),
         statement_b64url: "e30".into(),
     };
-    let envelope = prepare(Form::Access(&statement), &facts, 0).unwrap();
+    let envelope = prepare(&statement, &facts, 0).unwrap();
     let fields = read(envelope.bytes());
     let expected = text(reply, "device_fingerprint");
     assert!(fields["device_fingerprint"] == expected);
@@ -656,7 +482,7 @@ fn paired_envelope_only_names_the_registered_device() {
         ZEROS,
     ] {
         facts.pairing.device_fingerprint = invalid.into();
-        let attempt = prepare(Form::Access(&statement), &facts, 0).map(|_| signer_calls += 1);
+        let attempt = prepare(&statement, &facts, 0).map(|_| signer_calls += 1);
         assert_eq!(attempt, Err(PrepareError::InvalidDeviceFingerprint));
     }
     assert_eq!(signer_calls, 0);

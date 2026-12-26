@@ -51,7 +51,6 @@ fn chat(rt: &mut Runtime<App>, markdown: String) {
     use crate::chat::{
         items::{Item, Said},
         levels::Level,
-        pane::Made,
     };
     rt.update(move |s, tx| {
         let id = crate::rail::order(&s.model, None)[0].id.clone();
@@ -68,12 +67,6 @@ fn chat(rt: &mut Runtime<App>, markdown: String) {
             })],
             false,
             String::new(),
-            Made {
-                mark: 991,
-                messages: 1,
-                simple_reads: 0,
-                says: true,
-            },
         );
         tx.focus(crate::holder::pane_key(2), false);
     });
@@ -143,7 +136,7 @@ fn each_document_shape_draws_its_words_and_the_named_source_line_is_in_sight() {
         open(s, file(too_large, None, false), Some(tx));
     });
     settle(&mut rt, 4);
-    assert!(top_of(&rt, "This file is 12.0 MB, too large to show here.").is_some());
+    assert!(top_of(&rt, "This file is 12 MB, too large to show here.").is_some());
     rt.update(|s, tx| open(s, file(missing, None, false), Some(tx)));
     settle(&mut rt, 4);
     assert!(top_of(&rt, "The file isn’t there anymore.").is_some());

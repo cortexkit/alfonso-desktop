@@ -9,6 +9,7 @@ use super::{HeldPlans, PlansChange};
 use crate::wire::conn::{Conn, PairedError, PairedFailure, PairedFuture, PairedLink, PairedStream};
 use crate::wire::plan_change::{ApplyMode, Waiting};
 use crate::wire::residence::{Reopen, Update, follow, notice_for_tests};
+use crate::wire::start_status::StartNews;
 
 const AGENT: &str = "agent_paired_0001";
 
@@ -122,6 +123,54 @@ fn plans_count_only_from_a_whole_resync_until_the_watch_ends() {
             [(AGENT.to_owned(), waiting(320))].into()
         ))
     );
+}
+
+/// What a paired computer says of its Fonsos' starts leaves here beside the
+/// plans: of every row with a whole resync, then of the rows a notice names a
+/// status for, and of none while the report isn't whole.
+#[test]
+fn starts_are_said_only_by_a_whole_report() {
+    let status = json!({"state": "failed", "code": "note_failed", "text": "It isn't there.",
+        "retrying": true});
+    let said = |held: &mut HeldPlans, value: Value| {
+        held.apply(notice(&value));
+        held.take_starts()
+    };
+    let mut held = HeldPlans::default();
+    let mut waits = row(AGENT, None);
+    waits["status"] = status;
+    let patch = |row: Value| batch("changes", "c:1", true, vec![row]);
+    assert_eq!(said(&mut held, patch(waits.clone())), []);
+    assert_eq!(
+        said(&mut held, batch("resync", "c:2", false, vec![waits])),
+        []
+    );
+    let whole = said(&mut held, patch(row("agent_paired_0002", None)));
+    assert_eq!(whole.len(), 2);
+    for (agent, news) in whole {
+        assert_eq!(
+            matches!(news, Some(StartNews::Not(_))),
+            agent == AGENT,
+            "{agent}: {news:?}"
+        );
+    }
+    assert_eq!(
+        said(
+            &mut held,
+            patch(json!({"agentId": AGENT, "activity": "busy"}))
+        ),
+        []
+    );
+    assert_eq!(
+        said(&mut held, patch(json!({"agentId": AGENT, "status": 9}))),
+        [(AGENT.to_owned(), None)]
+    );
+    assert_eq!(
+        said(&mut held, patch(json!({"agentId": AGENT, "status": null}))),
+        [(AGENT.to_owned(), Some(StartNews::Absent))]
+    );
+    held.apply(Update::Ended);
+    assert_eq!(held.take_starts(), []);
 }
 
 /// A plan applied, an Alfonso that left the fleet, and the pinned watch's

@@ -10,16 +10,16 @@ use std::time::Duration;
 
 use super::chats::CANT_YET;
 use super::programs::{self, Offer, Stands, program_of};
-use super::setup::{Alfonso, Models, Project, READING_MODELS, model};
+use super::setup::{Alfonso, Listing, Models, Project, READING_MODELS, has_to_choose, model};
 use super::{ChatRef, TRY_AGAIN, harness_words, runner_of};
-use crate::panes::details_dialog::harness::Listing;
-use crate::panes::harness_install as install;
-
-pub const OPEN_SIGN_INS: &str = "Open Sign-ins & keys";
+use crate::panes::{empty_models, harness_install as install};
+use crate::wire::head_model::EmptyReason;
 
 /// How long after a program became ready an empty list says nothing yet: its
-/// first start takes a minute or two, and routing asks it only now and then.
-pub const FRESH: Duration = Duration::from_secs(300);
+/// first start takes a moment, and routing asks it about every 90 seconds.
+/// Later the list is empty because no sign-in works with the program, such as
+/// a company gateway's key with OpenCode, and waiting doesn't help.
+pub const FRESH: Duration = Duration::from_secs(120);
 
 /// How long to wait before routing's empty list is read again while a page
 /// shows it: soon at first, since a program that was just installed or signed
@@ -38,8 +38,8 @@ pub fn look_again(reads: u32, stood: Duration) -> Duration {
 pub enum Act {
     /// Opens the app's installation of this program.
     Install(&'static str),
-    /// Opens Sign-ins & keys.
-    SignIns,
+    /// Opens the page that can make models available.
+    Open(empty_models::Open),
     /// Reads routing's list for this harness again.
     ReadAgain(&'static str),
 }
@@ -64,14 +64,19 @@ enum Why {
     Program(&'static str, Offer),
     Failed(String),
     /// Routing answered, and offers none.
-    Empty,
+    Empty(EmptyReason),
 }
 
 fn why(harness: &str, models: &Models, stands: Stands) -> Why {
     let Some((_, runs)) = runner_of(harness) else {
-        return Why::Empty;
+        return Why::Empty(EmptyReason::NoLoginFits);
     };
     let list = models.get(runs);
+    if let Some(Listing::Read(list)) = list
+        && let Some(reason) = list.empty_reason()
+    {
+        return Why::Empty(reason);
+    }
     if !matches!(list, Some(Listing::Failed(_)))
         && stands.fresh.contains(runs)
         && let Some(program) = program_of(harness)
@@ -92,7 +97,7 @@ fn why(harness: &str, models: &Models, stands: Stands) -> Why {
     }
     match list {
         Some(Listing::Failed(why)) => Why::Failed(why.clone()),
-        _ => Why::Empty,
+        _ => Why::Empty(EmptyReason::NoLoginFits),
     }
 }
 
@@ -100,18 +105,15 @@ fn installed(program: &str) -> &str {
     install::name(program).unwrap_or(program)
 }
 
-fn starting(program: &str) -> String {
-    format!("{} is still starting.", installed(program))
-}
-
 /// The Fonsos of `project` without a model, in the page's order, each with
-/// what stands in its place.
+/// what stands in its place. One whose list the person has to choose from keeps
+/// its Model field.
 pub fn on_page(project: &Project, models: &Models, stands: Stands) -> Vec<NoModel> {
     let mut told: Vec<&str> = Vec::new();
     project
         .ordered()
         .into_iter()
-        .filter(|one| model(models, one).is_none())
+        .filter(|one| model(models, one).is_none() && !has_to_choose(models, one))
         .map(|one| {
             let harness = one.chat.harness.as_str();
             let first = !told.contains(&harness);
@@ -119,7 +121,7 @@ pub fn on_page(project: &Project, models: &Models, stands: Stands) -> Vec<NoMode
             let (words, act, failed) = match why(harness, models, stands) {
                 Why::Reading => (READING_MODELS.into(), None, false),
                 Why::Starting(program) => (
-                    format!("{} Its models show in a minute or two.", starting(program)),
+                    empty_models::notice(installed(program), EmptyReason::ListPending, None).words,
                     None,
                     false,
                 ),
@@ -132,17 +134,13 @@ pub fn on_page(project: &Project, models: &Models, stands: Stands) -> Vec<NoMode
                         .map(|(_, runs)| (TRY_AGAIN.to_owned(), Act::ReadAgain(runs)));
                     (why, act.filter(|_| first), true)
                 }
-                Why::Empty => {
-                    let none = format!("No model is offered for {} yet.", harness_words(harness));
-                    if first {
-                        (
-                            format!("{none} Sign in to a service or add a key."),
-                            Some((OPEN_SIGN_INS.to_owned(), Act::SignIns)),
-                            false,
-                        )
-                    } else {
-                        (none, None, false)
-                    }
+                Why::Empty(reason) => {
+                    let notice = empty_models::notice(&harness_words(harness), reason, None);
+                    let act = notice
+                        .open
+                        .filter(|_| first)
+                        .map(|open| (open.label().into(), Act::Open(open)));
+                    (notice.words, act, false)
                 }
             };
             NoModel {
@@ -173,11 +171,15 @@ fn of_program(program: &'static str, offer: Offer, first: bool) -> (String, Opti
 /// and says so, and the others go on.
 pub fn missing(project: &Project, models: &Models, stands: Stands) -> Option<String> {
     let says = |one: &Alfonso| match why(&one.chat.harness, models, stands) {
+        _ if has_to_choose(models, one) => Some(format!("Pick a model for {}.", one.name.trim())),
         Why::Reading => Some(READING_MODELS.into()),
-        Why::Starting(program) => Some(starting(program)),
+        Why::Starting(program) => Some(empty_models::starting(installed(program))),
+        Why::Empty(EmptyReason::ListPending) => {
+            Some(empty_models::starting(&harness_words(&one.chat.harness)))
+        }
         Why::Program(_, Offer::KeptOut) => None,
         Why::Program(program, offer) => Some(of_program(program, offer, true).0),
-        Why::Failed(_) | Why::Empty => Some(format!("No model for {} yet.", one.name.trim())),
+        Why::Failed(_) | Why::Empty(_) => Some(format!("No model for {} yet.", one.name.trim())),
     };
     project
         .ordered()
@@ -198,6 +200,9 @@ pub fn unmet(project: &Project, models: &Models) -> Vec<&'static str> {
                 Some(Listing::Read(_) | Listing::Failed(_))
             )
             && model(models, one).is_none()
+            // A pick that is gone is the person's to replace. Without one, a
+            // sign-in may still bring a model to start on.
+            && (one.model.is_none() || !has_to_choose(models, one))
             && !unmet.contains(&runs)
         {
             unmet.push(runs);

@@ -26,11 +26,14 @@ mod fleet_ready;
 pub(crate) mod grant;
 mod here;
 mod here_vault;
+pub(crate) mod lasting;
 mod live_routes;
 pub(crate) mod operator_local;
 pub(crate) mod owner;
+pub(crate) mod permission_page;
 pub(crate) mod presence_ui;
 pub(crate) mod presses;
+pub(crate) mod second_key;
 pub(crate) mod settings;
 pub(crate) mod store;
 pub(crate) mod vault;
@@ -50,6 +53,7 @@ use alfonso_core::panes::details_dialog::remote_actions::Approval;
 use alfonso_core::presence_approval as presence;
 use alfonso_core::vault_card_approval as vault_cards;
 use alfonso_core::wire::conn::{CancelWrite, Conn, PresenceReplyRoute, Write};
+use alfonso_core::wire::consent::served_time::Clock;
 use alfonso_core::wire::paired_approval::registration::{
     ConfirmRefusal, PhoneKeysRefusal, RemoveRefusal, StatusObservation, StatusRefusal, StatusReply,
     consent_key_status, decode_confirm, decode_phone_keys, decode_remove,
@@ -65,6 +69,10 @@ use crate::shown::Shown;
 use crate::source::desktop_account::AccountKey;
 
 pub(crate) use presence_ui::Request;
+
+fn filing_now(clock: Clock, local_now: i64) -> u64 {
+    clock.their_time(local_now).max(0) as u64
+}
 
 /// The first pause before a presence watch that ended opens again.
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
@@ -100,6 +108,8 @@ pub(crate) struct ApprovalKeys {
     pub(crate) cells: ApprovalCells,
     pub(crate) registration: Registration,
     pub(crate) shared_reviews: crate::source::settings_reads::shared::Registrations,
+    /// Connection whose description answered, even when it gave no machine id.
+    described_epoch: Option<u64>,
     pub(crate) presence: presence::Rules,
     /// Full reviews seen since the window last checked waiting presses, even
     /// if a later frame withdrew the review before the window could see it.
@@ -114,6 +124,13 @@ pub(crate) struct ApprovalKeys {
     pub(crate) vault_cards: vault_cards::Rules,
     /// Approvals of this computer's own settings.
     pub(crate) settings: settings::Settings,
+    /// The presses that sign the permissions of approval cards.
+    pub(crate) lasting: lasting::Lasting,
+    /// The second key, with which a press alone gives an everyday permission.
+    pub(crate) second: second_key::SecondKey,
+    /// What came back for the Permissions page's dialogs that confirm and
+    /// lift.
+    page_returned: Vec<permission_page::Returned>,
     pub(crate) store: store::Store,
     pub(crate) opener: store::Opener,
     /// Taken by each change to the key store for as long as it runs.
@@ -127,6 +144,10 @@ pub(crate) struct ApprovalKeys {
     approval_fingerprint: Option<String>,
     /// The store was looked at, or is being looked at now.
     looked: bool,
+    /// One background look may be outstanding, including its queued reply.
+    look_out: Weak<()>,
+    #[cfg(test)]
+    looks_started: usize,
     pub(crate) system: System,
     computers: BTreeMap<String, Computer>,
     planned: Vec<Planned>,
@@ -365,6 +386,25 @@ enum Planned {
     /// Record the card's choice there, once the vault has granted it, over
     /// the link Allow was pressed over.
     Choice(vault_cards::ChoiceIntent, Option<u64>),
+    /// Sign what the Permissions page's dialog showed, after this computer's
+    /// check, for the dialog opening that pressed.
+    PageSign {
+        job: Box<alfonso_core::permission_sign::SigningJob>,
+        signer: store::Signer,
+        opening: permission_page::Opening,
+    },
+    /// Sign the permissions that a card's answer or ticks give, after this
+    /// computer's check, for the opening that pressed.
+    LastingSign {
+        job: Box<alfonso_core::permission_sign::SigningJob>,
+        signer: store::Signer,
+        asker: lasting::Asker,
+    },
+    /// Sign the statement about the second key, after a question of its own.
+    SecondSign {
+        job: Box<alfonso_core::second_key::StatementJob>,
+        signer: store::Signer,
+    },
     /// Sign the approval of a settings card on this computer's own list,
     /// after this computer's check, for the dialog opening that pressed.
     SettingsSign {
@@ -464,6 +504,7 @@ impl Default for ApprovalKeys {
         Self {
             cells: ApprovalCells::default(),
             shared_reviews: Default::default(),
+            described_epoch: None,
             registration: Registration::new(alfonso_core::approval_registration::Keys {
                 approval: Slot::Missing,
                 deposit: Slot::Missing,
@@ -475,6 +516,9 @@ impl Default for ApprovalKeys {
             dismissals: Default::default(),
             vault_cards: vault_cards::Rules::default(),
             settings: settings::Settings::default(),
+            lasting: lasting::Lasting::default(),
+            second: second_key::SecondKey::default(),
+            page_returned: Vec::new(),
             store: store::Store::default(),
             opener: store::Opener::System { window: None },
             changes: StoreChanges::default(),
@@ -482,6 +526,9 @@ impl Default for ApprovalKeys {
             key: KeyState::Unknown,
             approval_fingerprint: None,
             looked: false,
+            look_out: Weak::new(),
+            #[cfg(test)]
+            looks_started: 0,
             system: System::this(),
             computers: BTreeMap::new(),
             planned: Vec::new(),
@@ -538,10 +585,10 @@ impl ApprovalKeys {
         }
     }
 
-    pub(crate) fn dismiss_shared(&mut self, key: &(String, String), now: i64) {
-        let Some(closed) = self
-            .presence
-            .dismiss_shared(&key.0, &key.1, now.max(0) as u64)
+    pub(crate) fn dismiss_shared(&mut self, key: &(String, String), now: i64, clock: Clock) {
+        let Some(closed) =
+            self.presence
+                .dismiss_shared(&key.0, &key.1, filing_now(clock, now), now.max(0) as u64)
         else {
             return;
         };
@@ -738,10 +785,41 @@ impl ApprovalKeys {
 
     /// A screen in sight needs to know what the key store holds.
     pub(crate) fn need_keys(&mut self) {
-        if !self.looked && !self.look_only {
-            self.looked = true;
-            self.planned.push(Planned::Look);
+        if !self.looked {
+            self.look_again();
         }
+    }
+
+    /// Demand from an opening or a focus change retries a failed look, not
+    /// a successful search that found an empty slot or no system store.
+    pub(crate) fn retry_unavailable_key(&mut self) -> bool {
+        self.looked && matches!(self.key, KeyState::Unknown) && self.look_again()
+    }
+
+    fn look_again(&mut self) -> bool {
+        if self.look_only
+            || self.look_out.strong_count() != 0
+            || self
+                .planned
+                .iter()
+                .any(|work| matches!(work, Planned::Look))
+        {
+            return false;
+        }
+        self.looked = true;
+        self.planned.push(Planned::Look);
+        self.changed();
+        true
+    }
+
+    pub(crate) fn key_lookup_pending(&self) -> bool {
+        let _ = self.seen();
+        !self.looked
+            || self.look_out.strong_count() != 0
+            || self
+                .planned
+                .iter()
+                .any(|work| matches!(work, Planned::Look))
     }
 
     /// A picture's stand-in for one computer's state.
@@ -933,7 +1011,7 @@ impl ApprovalKeys {
         mode: presence::PresenceWatchMode,
         bytes: &[u8],
         delivery: (ReceiptClock, Option<PresenceReplyRoute>),
-        (now, monotonic): (i64, Instant),
+        (now, monotonic, clock): (i64, Instant, Clock),
     ) {
         let Some(run) = self.presence_run(computer, visit) else {
             return;
@@ -949,6 +1027,9 @@ impl ApprovalKeys {
                 return;
             }
             None => {
+                alfonso_core::log_line!(
+                    "approval key: {computer} sends its requests here ({mode:?})"
+                );
                 let watch = self.presence.open_watch_with_mode(computer, mode);
                 self.presence_run(computer, visit).unwrap().watch = Some(watch.clone());
                 watch
@@ -961,7 +1042,7 @@ impl ApprovalKeys {
                 &self.registration,
                 bytes,
                 delivery,
-                now.max(0) as u64,
+                filing_now(clock, now),
                 monotonic,
             );
             match result {
@@ -992,7 +1073,7 @@ impl ApprovalKeys {
             }
             self.changed();
         } else {
-            self.presence_event(&watch, bytes, now);
+            self.presence_event(&watch, bytes, now, clock);
         }
     }
 
@@ -1019,7 +1100,7 @@ impl ApprovalKeys {
         }
     }
 
-    fn presence_event(&mut self, watch: &presence::Watch, bytes: &[u8], now: i64) {
+    fn presence_event(&mut self, watch: &presence::Watch, bytes: &[u8], now: i64, clock: Clock) {
         // A watch that delivers is a healthy one: its next end starts the
         // pauses afresh.
         let plan = watch.plan();
@@ -1034,7 +1115,7 @@ impl ApprovalKeys {
         });
         match self
             .presence
-            .watch_event(watch, pairing.as_ref(), bytes, now.max(0) as u64)
+            .watch_event(watch, pairing.as_ref(), bytes, filing_now(clock, now))
         {
             Ok(Some(exit)) => self.exited(exit, now),
             Ok(None) => {}
@@ -1090,10 +1171,11 @@ impl ApprovalKeys {
         result: presence::SigningResult,
         unsigned: Option<store::Unsigned>,
         now: i64,
+        clock: Clock,
     ) {
         match self
             .presence
-            .finish_signing(&self.registration, result, now.max(0) as u64)
+            .finish_signing(&self.registration, result, filing_now(clock, now))
         {
             Ok(send) => {
                 let (plan, receipt) = send.into_parts();
@@ -1104,7 +1186,7 @@ impl ApprovalKeys {
             }
             Err(error) => {
                 let system = self.system;
-                presence_ui::not_signed(self, &key, error, unsigned, system, now);
+                presence_ui::not_signed(self, &key, error, unsigned, system, (now, clock));
             }
         }
         self.changed();
@@ -1119,6 +1201,7 @@ impl ApprovalKeys {
         receipt: &presence::Receipt,
         reply: Result<Vec<u8>, CallError>,
         now: i64,
+        clock: Clock,
     ) {
         let not_sent = matches!(reply, Err(CallError::NotSent(_)));
         alfonso_core::log_line!(
@@ -1132,7 +1215,7 @@ impl ApprovalKeys {
         );
         match self
             .presence
-            .answer_finished(receipt, reply, now.max(0) as u64)
+            .answer_finished(receipt, reply, filing_now(clock, now))
         {
             // Expired before the answer arrived: say so, not just "expired".
             Some(exit) if matches!(exit.reason, presence::ExitReason::Expired) => {
@@ -1156,9 +1239,7 @@ impl ApprovalKeys {
         for held in self.requests.values_mut() {
             if held.computer == computer && !matches!(held.phase, presence_ui::Phase::Ended { .. })
             {
-                held.phase = presence_ui::Phase::Dropped {
-                    until: held.request.expires_at_ms as i64 + 10_000,
-                };
+                held.phase = presence_ui::Phase::Dropped;
             }
         }
     }
@@ -1423,7 +1504,10 @@ fn status_result(
 ) -> Result<StatusObservation, Failure<StatusRefusal>> {
     match reply {
         Ok(bytes) => decode_status_observation(&bytes).map_err(Failure::from),
-        Err(CallError::Module(body)) => Err(Failure::Refused(StatusRefusal::from_code(&body.code))),
+        Err(CallError::Module(body)) => Err(Failure::Refused(StatusRefusal::from_error(
+            &body.code,
+            body.detail.as_ref(),
+        ))),
         Err(_) => Err(Failure::Unreachable),
     }
 }
@@ -1436,9 +1520,10 @@ fn vault_result(
 > {
     match reply {
         Ok(bytes) => decode_phone_keys(&bytes).map_err(Failure::from),
-        Err(CallError::Module(body)) => {
-            Err(Failure::Refused(PhoneKeysRefusal::from_code(&body.code)))
-        }
+        Err(CallError::Module(body)) => Err(Failure::Refused(PhoneKeysRefusal::from_error(
+            &body.code,
+            body.detail.as_ref(),
+        ))),
         Err(CallError::NotSent(_)) => Err(Failure::Unreachable),
         Err(_) => Err(Failure::Refused(PhoneKeysRefusal::OutcomeUnknown)),
     }
@@ -1554,6 +1639,35 @@ pub(crate) fn rows_in_sight(s: &crate::state::App) -> BTreeSet<String> {
         }
     }
     rows
+}
+
+/// A newly opened or reactivated approval review may need the system store
+/// to be searched again. Opening menus or drawing another frame cannot do it.
+pub(crate) fn retry_key_for_review(s: &mut crate::state::App, which: crate::state::WindowId) {
+    let window = s.windows.get(which);
+    if !window.on_screen
+        || window.gate.looks_only()
+        || s.run().looks_only()
+        || s.run().draws_pictures()
+    {
+        return;
+    }
+    let Some(crate::dialog::Dialog::Ask(opened)) = Shown::peek(&window.dialog) else {
+        return;
+    };
+    let paired = s.data.approvals.computer_of(&opened.id).is_some();
+    let needs_key = s.data.approvals.cards.get(&opened.id).is_some_and(|card| {
+        card.answers_by_review()
+            || card.offers_records()
+            || card.kind == alfonso_core::panes::ask_dialog::approval::SETTINGS_STEP_KIND
+            || paired
+                && (card.fleet.is_some()
+                    || card.require_presence == Some(true)
+                    || card.sandbox_escape.is_some())
+    });
+    if needs_key && s.data.approval_keys.retry_unavailable_key() {
+        s.wake_for_poll();
+    }
 }
 
 impl crate::state::App {
@@ -1815,6 +1929,7 @@ impl Live {
         }
         self.settle_grant_keys(data, now);
         self.tell_vault(data, here.as_ref());
+        self.follow_second_key(data, here.as_ref(), &ready, device_lost, now);
         let planned = std::mem::take(&mut data.approval_keys.planned);
         for work in planned {
             if let Some(work) = self.guard_grant_work(data, work, now) {
@@ -1877,13 +1992,14 @@ impl Live {
                             let visit = visit.clone();
                             let computer = computer.clone();
                             if !out.change_at(move |data, now| {
+                                let clock = data.approvals.clock_on(Some(&computer));
                                 data.approval_keys.presence_received(
                                     &computer,
                                     &visit,
                                     mode,
                                     &bytes,
                                     (receipt, reply_route),
-                                    (now, Instant::now()),
+                                    (now, Instant::now(), clock),
                                 )
                             }) {
                                 return;
@@ -1922,6 +2038,13 @@ impl Live {
             } => self.vault_sign(job, signer, card, link),
             Planned::VaultSend(request, card, link) => self.vault_send(data, request, card, link),
             Planned::Choice(intent, link) => self.vault_choice(data, intent, link),
+            Planned::PageSign {
+                job,
+                signer,
+                opening,
+            } => self.page_sign(*job, signer, opening),
+            Planned::LastingSign { job, signer, asker } => self.lasting_sign(*job, signer, asker),
+            Planned::SecondSign { job, signer } => self.second_sign(*job, signer),
             Planned::SettingsSign {
                 job,
                 signer,
@@ -1933,10 +2056,22 @@ impl Live {
                 keys.planned.push(Planned::Look);
             }
             Planned::Look => {
+                if keys.look_out.strong_count() != 0 {
+                    return;
+                }
+                let looking = Arc::new(());
+                keys.look_out = Arc::downgrade(&looking);
+                #[cfg(test)]
+                {
+                    keys.looks_started += 1;
+                }
                 let (store, opener) = (keys.store.clone(), keys.opener.clone());
                 self.runtime.spawn_blocking(move || {
                     let (found, password_only) = store::look(&store, &opener);
-                    out.change(move |data| data.approval_keys.looked_at(found, password_only));
+                    out.change(move |data| {
+                        drop(looking);
+                        data.approval_keys.looked_at(found, password_only);
+                    });
                 });
             }
             Planned::MakeForPairing => {
@@ -2005,7 +2140,8 @@ impl Live {
                     let result = job.run();
                     let why = unsigned.lock().ok().and_then(|mut held| held.take());
                     out.change_at(move |data, now| {
-                        data.approval_keys.signed(key, result, why, now)
+                        let clock = data.approvals.clock_on(Some(&key.0));
+                        data.approval_keys.signed(key, result, why, now, clock)
                     });
                 });
             }
@@ -2014,14 +2150,18 @@ impl Live {
                     // Nothing was sent: the request stays open to answer again.
                     out.change_at(move |data, now| {
                         let reply = Err(alfonso_core::wire::no_paired_link());
-                        data.approval_keys.answered(key, &receipt, reply, now)
+                        let clock = data.approvals.clock_on(Some(&key.0));
+                        data.approval_keys
+                            .answered(key, &receipt, reply, now, clock)
                     });
                     return;
                 };
                 self.runtime.spawn(async move {
                     let reply = send_change(&write, op, &params).await;
                     out.change_at(move |data, now| {
-                        data.approval_keys.answered(key, &receipt, reply, now)
+                        let clock = data.approvals.clock_on(Some(&key.0));
+                        data.approval_keys
+                            .answered(key, &receipt, reply, now, clock)
                     });
                 });
             }
@@ -2110,8 +2250,9 @@ impl Live {
                     });
                     return keys.settled(next);
                 };
+                let options = plan.options();
                 self.runtime.spawn(async move {
-                    let reply = confirm_result(conn.call(op, &params, call_options()).await);
+                    let reply = confirm_result(conn.call(op, &params, options).await);
                     out.change(move |data| {
                         let keys = &mut data.approval_keys;
                         // Set up again's answer over a connection to this
@@ -2426,7 +2567,7 @@ mod paired_presence_transport_tests {
                 mode,
                 text.as_bytes(),
                 (ReceiptClock::new(wall, stamp), None),
-                (wall, later),
+                (wall, later, Clock::default()),
             );
         };
         for mode in [Shared, Targeted, Reviews] {
@@ -2437,7 +2578,9 @@ mod paired_presence_transport_tests {
                 0
             );
             assert_eq!(
-                keys.presence.rows(&keys.registration, wall as u64).count(),
+                keys.presence
+                    .rows(&keys.registration, |_| wall as u64)
+                    .count(),
                 0
             );
             keys.retire_presence(computer);
@@ -2738,7 +2881,17 @@ impl ApprovalKeys {
         notice: &serde_json::Value,
         now: i64,
     ) {
-        self.presence_event(watch, &serde_json::to_vec(notice).unwrap(), now);
+        self.test_notice_on(watch, notice, now, Clock::default());
+    }
+
+    pub(crate) fn test_notice_on(
+        &mut self,
+        watch: &presence::Watch,
+        notice: &serde_json::Value,
+        now: i64,
+        clock: Clock,
+    ) {
+        self.presence_event(watch, &serde_json::to_vec(notice).unwrap(), now, clock);
     }
 
     /// What is waiting for the connection, in order, by kind.
@@ -2770,6 +2923,9 @@ impl ApprovalKeys {
                 Planned::VaultSend(..) => "vault send",
                 Planned::Choice(..) => "choice",
                 Planned::SettingsSign { .. } => "settings sign",
+                Planned::LastingSign { .. } => "lasting sign",
+                Planned::SecondSign { .. } => "second key sign",
+                Planned::PageSign { .. } => "page sign",
             })
             .collect()
     }
@@ -2817,6 +2973,10 @@ impl ApprovalKeys {
     /// Runs the first planned signature as the source would, or cancels it
     /// as a person cancelling the system's check would, and settles it.
     pub(crate) fn test_sign(&mut self, cancel: bool, now: i64) {
+        self.test_sign_on(cancel, now, Clock::default());
+    }
+
+    pub(crate) fn test_sign_on(&mut self, cancel: bool, now: i64, clock: Clock) {
         let at = self
             .planned
             .iter()
@@ -2827,7 +2987,7 @@ impl ApprovalKeys {
         };
         let result = if cancel { job.cancel() } else { job.run() };
         let why = unsigned.lock().ok().and_then(|mut held| held.take());
-        self.signed(key, result, why, now);
+        self.signed(key, result, why, now, clock);
     }
 
     /// Settles the first planned answer with `reply`, as its call came back.
@@ -2840,7 +3000,7 @@ impl ApprovalKeys {
         let Planned::Answer(_, receipt, key, _) = self.planned.remove(at) else {
             unreachable!()
         };
-        self.answered(key, &receipt, reply, now);
+        self.answered(key, &receipt, reply, now, Clock::default());
     }
 
     /// What Connected Devices said in a status read sent after `writes`.

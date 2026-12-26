@@ -199,7 +199,14 @@ impl Page {
         });
         show(&mut rt, &agent);
         let id = agent.clone();
-        rt.update(|s, tx| open(s, &id, crate::dialog::details::MADE_OF, tx));
+        rt.update(|s, tx| {
+            crate::dialog::persona_config::scenes::on_tab(
+                s,
+                &id,
+                alfonso_core::panes::persona_config::Tab::Tools,
+                tx,
+            )
+        });
         let mut page = Self {
             rt,
             agent,
@@ -239,7 +246,7 @@ impl Page {
     }
 
     pub(super) fn open_still(&self) -> bool {
-        page_open(&self.rt)
+        !page_done(&self.rt)
     }
 
     fn edit(&mut self, change: Edit) {
@@ -304,7 +311,7 @@ fn make(s: &mut App, change: Edit, tx: &mut Tx) {
         }
         Edit::Skill => edit(s, tx, |draft| draft.pick_skill(SKILL, SkillMode::Off)),
         Edit::Plugin => {
-            pick_tab(s, Tab::Plugins, tx);
+            pick_tab(s, Tab::Abilities, tx);
             toggle_plugin(s, DRIVE, &AccessAt::Here, tx);
         }
         Edit::Ability => {
@@ -717,15 +724,18 @@ fn the_keyboard_reaches_check_again_before_the_rows_and_leaves_it_for_them() {
             let case = format!("{tab:?}, on Check again: {on_check}");
             let mut page = Page::open();
             show_tab(&mut page.rt, tab);
-            page.rt
-                .update(move |_, tx| crate::ui::focus(tx, tab_key(tab)));
+            let shows = control_of(&page.rt, tab);
+            // Neither is over the rows or among them.
+            let elsewhere = crate::dialog::CLOSE_BUTTON;
+            let to = shows.clone();
+            page.rt.update(move |_, tx| crate::ui::focus(tx, to));
             page.settled();
             if tab == Tab::Flows {
                 // A row that held the keyboard, which Tab would go back to.
                 page.key(Key::Tab);
-                assert_ne!(page.focused(), Some(tab_key(tab)), "{case}");
-                page.rt
-                    .update(move |_, tx| crate::ui::focus(tx, tab_key(tab)));
+                assert_ne!(page.focused(), Some(shows.clone()), "{case}");
+                let to = shows.clone();
+                page.rt.update(move |_, tx| crate::ui::focus(tx, to));
                 page.settled();
             }
             page.service.borrow_mut().down = true;
@@ -733,7 +743,7 @@ fn the_keyboard_reaches_check_again_before_the_rows_and_leaves_it_for_them() {
             page.rt.update(|s, _| Page::hint(s, &agent));
             page.settled();
             assert!(page.failed(), "{case}");
-            assert_eq!(page.focused(), Some(tab_key(tab)), "{case}");
+            assert_eq!(page.focused(), Some(shows.clone()), "{case}");
             page.key(Key::Tab);
             assert_eq!(page.focused().as_deref(), Some(CHECK_READ), "{case}");
             // A check that fails again leaves the keyboard on it.
@@ -746,7 +756,7 @@ fn the_keyboard_reaches_check_again_before_the_rows_and_leaves_it_for_them() {
             if on_check {
                 page.key(Key::Enter);
             } else {
-                page.rt.update(|_, tx| crate::ui::focus(tx, CANCEL));
+                page.rt.update(|_, tx| crate::ui::focus(tx, elsewhere));
                 page.settled();
                 page.rt
                     .update(move |s, _| source::read_again(&mut s.data, &agent));
@@ -755,9 +765,9 @@ fn the_keyboard_reaches_check_again_before_the_rows_and_leaves_it_for_them() {
             assert!(!page.failed(), "{case}");
             let focused = page.focused().unwrap_or_default();
             if !on_check {
-                assert_eq!(focused, CANCEL, "{case}");
+                assert_eq!(focused, elsewhere, "{case}");
             } else if tab == Tab::Workers {
-                assert_eq!(focused, tab_key(tab), "{case}: its rows take no key");
+                assert_eq!(focused, shows, "{case}: its rows take no key");
             } else {
                 let list = crate::screen_tests::rect_of(&page.rt, &list_key(tab)).unwrap();
                 let row = crate::screen_tests::rect_of(&page.rt, &focused);

@@ -61,7 +61,7 @@ pub const CHECK_PRIVATE: &str =
 /// What needs the person's approval besides the press: the computer asks
 /// them to confirm the publication. The asking computer is the one the
 /// person is at, whichever computer holds the folder.
-pub const CONFIRM: &str = "This computer will ask you to confirm.";
+pub const CONFIRM: &str = "This computer asks you to verify it\u{2019}s you.";
 /// Under a review that couldn't be read.
 pub const REVIEW_FAILED_ADVICE: &str =
     "Catalog didn\u{2019}t answer. Try checking again before publishing.";
@@ -136,7 +136,7 @@ pub fn refused(refusal: &Refusal, publisher: &Publisher, computer: Option<&str>)
             publisher.scope
         ),
         Refusal::OperatorDeclined => {
-            "The confirmation was declined. Nothing was published.".to_owned()
+            "Verifying it\u{2019}s you didn\u{2019}t complete. Nothing was published.".to_owned()
         }
         Refusal::WriteNotPermitted => format!(
             "Only {at} itself, or a device paired with it, can publish its releases. Nothing was \

@@ -109,8 +109,7 @@ fn item(
             .min_w(0.)
             .min_h(SETTINGS_ROW_MIN)
             .px(across)
-            .py(down)
-            .fill(p.sheet),
+            .py(down),
         Edge::at(at, CONTROLS),
         p,
     )

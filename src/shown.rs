@@ -73,6 +73,12 @@ impl<T> Shown<T> {
         Tracked::id(&this.tracked)
     }
 
+    /// Which state of which cell this is, without registering a dependency:
+    /// equal only while nothing visible was written.
+    pub(crate) fn stamp(this: &Self) -> (u64, u64) {
+        (Self::id(this), Self::version(this))
+    }
+
     #[cfg(test)]
     #[track_caller]
     pub(crate) fn touch(this: &Self) {
@@ -179,6 +185,11 @@ impl<K: Eq + Hash, T> ShownBy<K, T> {
     /// Raised by every write to any entry that a reader could see.
     pub(crate) fn version(this: &Self) -> u64 {
         Shown::version(&this.all)
+    }
+
+    /// [`Shown::stamp`] of the whole store.
+    pub(crate) fn stamp(this: &Self) -> (u64, u64) {
+        Shown::stamp(&this.all)
     }
 
     #[cfg(test)]

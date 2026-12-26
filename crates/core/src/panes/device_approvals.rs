@@ -158,7 +158,7 @@ fn ended_words(card: &Card, answer: &Answer) -> String {
         (_, Answer::Unknown(_)) => {
             "It is no longer waiting, so your answer most likely reached your account.".into()
         }
-        (_, Answer::Sending | Answer::Refused(_)) => String::new(),
+        (_, Answer::Sending | Answer::Refused(_) | Answer::RefusedSetup(_)) => String::new(),
     }
 }
 
@@ -326,6 +326,9 @@ pub struct CardView {
     pub reach: Option<&'static str>,
     /// The account's reason for refusing the last answer.
     pub refusal: Option<String>,
+    /// Whether that refusal's reason was `setup_required` (this computer's
+    /// check setup is missing).
+    pub refusal_setup_required: bool,
     /// This is this app's own request to join: its approval sends at once,
     /// with the app's own code, from the card's button.
     pub own: bool,
@@ -500,9 +503,10 @@ fn card_view(card: &Card, shown: Shown, answer: Option<&Answer>, now: i64, zone:
             .computer_pair
             .then_some("Approving lets it use your account and connect to your other devices."),
         refusal: match answer {
-            Some(Answer::Refused(reason)) => Some(reason.clone()),
+            Some(Answer::Refused(reason) | Answer::RefusedSetup(reason)) => Some(reason.clone()),
             _ => None,
         },
+        refusal_setup_required: matches!(answer, Some(Answer::RefusedSetup(_))),
         own,
         actions,
     }

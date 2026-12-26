@@ -124,7 +124,7 @@ fn a_check_that_was_declined_or_ran_out_made_nothing_and_the_batch_can_go_again(
     for (recorded, words) in [
         (
             fixture!("project-register-many-v1/declined.json"),
-            "Not confirmed, so nothing was changed.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
         ),
         (
             fixture!("project-register-many-v1/timed-out.json"),

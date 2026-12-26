@@ -47,7 +47,7 @@ pub(crate) fn name(s: &App, fingerprint: &str) -> String {
         return label;
     }
     s.data
-        .paired_computer_name(fingerprint)
+        .computer_label(fingerprint)
         .map(str::trim)
         .filter(|name| !name.is_empty() && *name != fingerprint)
         .unwrap_or("another computer")
@@ -236,6 +236,7 @@ pub(crate) fn open(
             drawn: None,
             computer: Some(computer),
             signs: Default::default(),
+            lasting: Default::default(),
         })))
     });
     // The read goes out once the dialog that waits for it is in place.

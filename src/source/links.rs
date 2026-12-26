@@ -36,6 +36,19 @@ impl Links {
         self.stand_in.is_some() || self.account.joined != account::Joined::No
     }
 
+    /// Whether [`Self::paired_entries`] is what the account says now. Before
+    /// it has opened, or once this computer left it, an empty list says
+    /// nothing of any computer.
+    pub(crate) fn pairings_known(&self) -> bool {
+        self.stand_in.is_some() || self.account.joined == account::Joined::Yes
+    }
+
+    /// Whether the account is still opening, so that nothing says yet which
+    /// computers the app is connected to.
+    pub(crate) fn opening(&self) -> bool {
+        self.stand_in.is_none() && self.account.joined == account::Joined::NotYet
+    }
+
     /// Raised whenever what the lookup answers may have changed.
     pub(crate) fn revision(&self) -> u64 {
         self.stood_in + self.account.revision
@@ -158,7 +171,7 @@ impl Links {
 
     /// A picture can only supply names and reachability. Its links cannot
     /// read or send, even for an operation the picture shows as offered.
-    pub(super) fn scene(&mut self, computers: &[(&str, &str, bool)]) {
+    pub(crate) fn scene(&mut self, computers: &[(&str, &str, bool)]) {
         self.scene_over(computers.iter().map(|&(id, machine, ready)| {
             let link = ready.then(super::agent_dialogs::details::offers::scene_link);
             (id, machine, link)

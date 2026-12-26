@@ -23,10 +23,12 @@
 //! a watch is answered with its first event.
 
 mod recovery;
+mod removal;
 mod setup;
 mod writes;
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use alfonso_core::panes::backup::attempt::{Call, Read, Standing};
 use alfonso_core::panes::backup::jobs::{self, Action, Job};
@@ -39,6 +41,7 @@ use alfonso_core::wire::{REOPEN_AFTER, ask_again::AskAgain, conn::Conn, outbox, 
 use subc_client_rs::{CallError, CallOptions, SubscribeOptions};
 
 pub(crate) use recovery::{Moving, recovery_move};
+pub(crate) use removal::{Finishing, finish_removal, under_way as finishing};
 #[cfg(test)]
 pub(crate) use setup::notice;
 pub(crate) use setup::{Peer, Peers, can_reach, setup_press};
@@ -66,8 +69,15 @@ pub(crate) struct Listing {
     /// The next page's cursor, while more remain.
     pub next: Option<String>,
     pub out: bool,
-    /// Why the last page couldn't be read.
+    /// Why the last page couldn't be read. It isn't asked for again before
+    /// the place opens anew or Try again is pressed.
     pub failure: Option<String>,
+    /// That is so for as long as the restore point is kept, so asking again
+    /// can't help.
+    pub settled: bool,
+    /// It was read on an earlier visit to the place: its rows stand while
+    /// its first page is read afresh.
+    pub earlier: bool,
 }
 
 /// A write under way, refused or gone through, for the control that sent
@@ -124,7 +134,9 @@ pub(crate) enum Event {
     Limited(String, Result<QuotaAnswer, Failure>),
     /// The recovery copy's move answered, under the key it went out with.
     Moved(String, Result<backup::Moved, Failure>),
-    /// The overview read once after the move answered.
+    /// Finishing a computer's removal answered, under its key.
+    Removed(String, Result<backup::Finished, Failure>),
+    /// The overview read once after the move, or a finished removal, answered.
     Reread(Result<Overview, Failure>),
     /// A call that turns on backup, or stops that, answered: on the paired
     /// computer of that fingerprint, or on this one.
@@ -170,8 +182,11 @@ pub(crate) struct Held {
     /// The restore points read so far; none before the first page answered.
     pub points: Option<Vec<RestorePoint>>,
     points_next: Option<String>,
+    /// The points read are the whole list: one that isn't there is gone.
+    pub points_whole: bool,
     points_out: bool,
-    /// The reads that failed, and when each goes again, on the windows' clock.
+    /// The reads that failed, and when each goes again, on the clock all
+    /// windows share.
     again: AskAgain<Again, f64>,
     /// The overview's watch failed since it last answered.
     overview_lost: bool,
@@ -187,6 +202,9 @@ pub(crate) struct Held {
     pub toggle: Option<Writing>,
     /// The restore start under way or refused, from the dialog.
     pub start: Option<Writing>,
+    /// The request key of the last restore start that went through, for the
+    /// dialog that sent it.
+    pub went_through: Option<String>,
     /// The cancel under way or refused.
     pub cancel: Option<Writing>,
     /// The deletion previewed, and sent once the person pressed.
@@ -197,6 +215,8 @@ pub(crate) struct Held {
     pub limit: Option<Writing>,
     /// The recovery copy's move under way, or what it came to.
     pub recovery: Option<Moving>,
+    /// Finishing the removal of a computer: under way, or what it came to.
+    pub removal: Option<Finishing>,
     /// How turning on backup stands on this computer, and the person's own
     /// attempt at it, the same in every window.
     pub setup: Standing,
@@ -206,6 +226,9 @@ pub(crate) struct Held {
     owed_reads: Vec<(Option<String>, Read)>,
     /// The watches of the paired computers' overviews.
     links: setup::Links,
+    /// Whether a `copied` "no" pause was running as last polled, so the one
+    /// poll after its end tells the window's panes to draw again.
+    decline_paused_shown: bool,
     /// Whether some window shows the place, as last polled.
     visible: bool,
     /// The overview's watch, open while the place is in sight.
@@ -429,6 +452,38 @@ pub(crate) fn older_points_again(s: &mut App) {
     }
 }
 
+/// What `place` holds opens in a window. A page of it that couldn't be read
+/// is asked for again.
+pub(crate) fn opens(s: &mut App, place: &Place) {
+    Shown::apply(&mut s.data.backup, |held| {
+        let listing = held.listings.get_mut(place);
+        listing.is_some_and(|listing| listing.failure.take().is_some())
+    });
+}
+
+/// A press on Try again where a page of what `place` holds couldn't be read:
+/// that page is read now, and the reason beside the button goes until this
+/// read fails, too.
+pub(crate) fn listing_again(s: &mut App, place: &Place) {
+    if !can_call(s) {
+        return;
+    }
+    let mut failed = false;
+    let mut next = None;
+    Shown::apply(&mut s.data.backup, |held| {
+        if let Some(listing) = held.listings.get_mut(place) {
+            failed = listing.failure.take().is_some() && !listing.out;
+            if listing.read && !listing.earlier {
+                next = listing.next.clone();
+            }
+        }
+        failed
+    });
+    if failed {
+        read_listing(s, place.clone(), next);
+    }
+}
+
 /// The link to engram is another one: reads that failed go again at once,
 /// those whose failure the next poll is still to take included.
 pub(super) fn link_changed(data: &mut Data) {
@@ -620,11 +675,12 @@ pub(crate) fn toggle(s: &mut App, action: Action) {
 /// Starts `restore` of the part, file or folder called `name`. The caller
 /// has let the person's press on the dialog's Restore… through the input
 /// gate. engram asks for the computer's check before it answers, so the
-/// start waits for the person as long as engram asks callers to.
-pub(crate) fn start_restore(s: &mut App, restore: Restore, name: String) {
+/// start waits for the person as long as engram asks callers to. Returns the
+/// request key it went out under, or none while another start is out.
+pub(crate) fn start_restore(s: &mut App, restore: Restore, name: String) -> Option<String> {
     let held = Shown::peek(&s.data.backup);
     if held.start.as_ref().is_some_and(|writing| writing.out) {
-        return;
+        return None;
     }
     let about = restore.operation().target + "/" + &restore.target;
     let key = key_for(held.start.as_ref(), Action::Restore, &about);
@@ -636,9 +692,11 @@ pub(crate) fn start_restore(s: &mut App, restore: Restore, name: String) {
         failure: None,
     });
     let request = restore.start(&key);
+    let sent = key.clone();
     call_with(s, request, checked_options(), move |result| {
         Event::Started(restore, name, key, backup::answer(result, "restore start"))
     });
+    Some(sent)
 }
 
 /// Asks engram to stop the job followed. The caller has let the person's
@@ -693,6 +751,7 @@ fn take_job(
 /// Applies what arrived; true when what a window draws changed. Each value
 /// is written only when it differs from the one held.
 fn arrivals(s: &mut App, now: f64) -> bool {
+    let at = crate::gate::now(s);
     let events = std::mem::take(&mut Shown::quiet(&mut s.data.backup).events);
     let mut changed = false;
     // A finished backup or changed storage makes the lists stale: they are
@@ -701,10 +760,12 @@ fn arrivals(s: &mut App, now: f64) -> bool {
     let mut follow_job = None;
     let mut limit_set = false;
     let mut reread = false;
+    let mut removal_answered = false;
     let on_before = setup::turned_on(Shown::peek(&s.data.backup));
     for event in events {
         let held = Shown::quiet(&mut s.data.backup);
         reread |= recovery::answers_move(held, &event);
+        removal_answered |= removal::answers(held, &event);
         match writes::seen(held, &event) {
             Some(writes::Seen::Deleted) => stale = true,
             Some(writes::Seen::Limited) => limit_set = true,
@@ -734,7 +795,8 @@ fn arrivals(s: &mut App, now: f64) -> bool {
             | Event::Deleted(_, Err(failure))
             | Event::Exported(_, _, Err(failure))
             | Event::Limited(_, Err(failure))
-            | Event::Moved(_, Err(failure)) => jobs::cannot_ask(failure),
+            | Event::Moved(_, Err(failure))
+            | Event::Removed(_, Err(failure)) => jobs::cannot_ask(failure),
             _ => false,
         };
         let prompt = s.data.operator_prompt_after_refusal(cannot_ask).cloned();
@@ -744,7 +806,7 @@ fn arrivals(s: &mut App, now: f64) -> bool {
         Shown::apply(&mut s.data.backup, |held| {
             let unread = held.older_unread();
             held.note_read(&event, now);
-            let differs = apply(held, event, prompt.as_ref()) | (held.older_unread() != unread);
+            let differs = apply(held, event, prompt.as_ref(), at) | (held.older_unread() != unread);
             changed |= differs;
             differs
         });
@@ -769,8 +831,11 @@ fn arrivals(s: &mut App, now: f64) -> bool {
     // again, and the box shows the new one.
     writes::after(s);
     setup::read_owed(s);
-    if reread {
+    if reread || removal_answered {
         recovery::read_overview(s);
+    }
+    if removal_answered && !(stale && s.data.backup.visible) {
+        read_computers(s);
     }
     if stale && s.data.backup.visible {
         read_usage(s);
@@ -797,12 +862,13 @@ fn apply(
     held: &mut Held,
     event: Event,
     prompt: Option<&alfonso_core::wire::settings::lifecycle::OperatorPrompt>,
+    now: Instant,
 ) -> bool {
     match event {
         Event::Overview(overview) => {
             let cleared = held.overview_failure.take().is_some();
             let setup = overview.setup.clone().filter(|_| offered());
-            let turned = held.setup.notice(setup);
+            let turned = held.setup.notice_at(setup, now);
             replace(&mut held.overview, overview) || cleared || turned
         }
         Event::OverviewFailed(words) => {
@@ -818,6 +884,7 @@ fn apply(
             held.points_out = false;
             match result {
                 Ok(page) => {
+                    held.points_whole = page.next.is_none();
                     held.points_next = page.next;
                     held.points_failure = None;
                     let mut points = match cursor {
@@ -880,6 +947,7 @@ fn apply(
             match result {
                 Ok(started) => {
                     held.start = None;
+                    held.went_through = Some(key);
                     take_job(
                         held,
                         started.job_id,
@@ -957,11 +1025,12 @@ fn apply(
         Event::Exported(key, dir, result) => writes::exported(held, key, dir, result, prompt),
         Event::Limited(key, result) => writes::limited(held, key, result, prompt),
         Event::Moved(key, result) => recovery::moved(held, key, result, prompt),
+        Event::Removed(key, result) => removal::answered(held, key, result, prompt),
         Event::Reread(result) => recovery::reread(held, result),
-        Event::Setup(computer, sent, result) => setup::answered(held, computer, sent, result),
-        Event::SetupRead(computer, read, result) => setup::read(held, computer, read, result),
+        Event::Setup(computer, sent, result) => setup::answered(held, computer, sent, result, now),
+        Event::SetupRead(computer, read, result) => setup::read(held, computer, read, result, now),
         Event::PeerOverview(computer, number, overview) => {
-            setup::peer_overview(held, computer, number, overview)
+            setup::peer_overview(held, computer, number, overview, now)
         }
         Event::PeerDeclined(computer, number) => setup::peer_declined(held, &computer, number),
     }
@@ -975,7 +1044,13 @@ fn listed<T: PartialEq>(
     rows: impl Fn(&mut Listing) -> &mut Vec<T>,
 ) -> bool {
     listing.out = false;
+    let earlier = cursor.is_none() && std::mem::take(&mut listing.earlier);
     match result {
+        // The first page is as it was on the earlier visit, so what was read
+        // after it stands as well.
+        Ok(page) if earlier && rows(listing).starts_with(&page.items) && page.next.is_some() => {
+            false
+        }
         Ok(page) => {
             let before = (listing.read, listing.next.clone(), listing.failure.clone());
             if cursor.is_none() {
@@ -989,7 +1064,17 @@ fn listed<T: PartialEq>(
             added || before != (listing.read, listing.next.clone(), listing.failure.clone())
         }
         Err(failure) => {
-            listing.next = None;
+            let code = failure.code();
+            if code == Some("invalid_cursor") {
+                // The list changed under its cursor, so only its start leads
+                // on. What was read stands until that has come.
+                listing.read = false;
+                listing.next = None;
+            }
+            // A first page that was to be read afresh still is.
+            listing.earlier = earlier;
+            listing.settled =
+                matches!(code, Some("browse_path_not_found" | "browse_not_directory"));
             replace(
                 &mut listing.failure,
                 jobs::read_failure("this restore point", &failure),
@@ -1013,8 +1098,33 @@ pub(crate) struct Wanted {
     pub more_points: bool,
 }
 
+/// While the 30-second pause after a "no" runs, asks the window for one timer
+/// wake at its end and no ticks in between; when a poll finds that pause has
+/// ended, marks the backup state written so every pane drawing the card
+/// builds again with the button back. True when the pause's active flag
+/// changed (so the window draws even before the pane pass).
+pub(crate) fn decline_pause_poll(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let now = crate::gate::now(s);
+    let left = Shown::peek(&s.data.backup).setup.decline_pause_left(now);
+    if let Some(left) = left {
+        // A hair past the end, so the single timer wake lands after the 30
+        // seconds rather than a nanosecond before them. `tx.clock()` and the
+        // pause's clock measure the same length of time.
+        tx.wake_at(tx.clock() + left.as_secs_f64() + 0.01);
+    }
+    let active = left.is_some();
+    let mut changed = false;
+    Shown::apply(&mut s.data.backup, |held| {
+        changed = held.decline_paused_shown != active;
+        held.decline_paused_shown = active;
+        changed
+    });
+    changed
+}
+
 /// Starts the reads the windows want, opens or closes the overview's watch
-/// and the job's, and applies what arrived, at `now` on the windows' clock.
+/// and the job's, and applies what arrived, at `now` on the clock all
+/// windows share.
 /// Whether a window draws something new, and when a read that failed goes
 /// again.
 pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
@@ -1041,12 +1151,17 @@ pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>)
     if held.visible != wanted.visible {
         held.visible = wanted.visible;
         if !wanted.visible {
-            // Leaving the place closes the watch and forgets what the
-            // restore points held, which the next visit reads afresh.
+            // Leaving the place closes the watch. What the restore points
+            // held is read afresh on the next visit, and stands until then
+            // wherever it is still open.
             if let Some(watch) = held.watch.take() {
                 watch.abort();
             }
-            held.listings.clear();
+            held.listings.retain(|_, listing| listing.read);
+            for listing in held.listings.values_mut() {
+                listing.earlier = true;
+                listing.failure = None;
+            }
             held.again.clear();
             // A preview read now is stale by the next visit; a deletion
             // already sent waits for its answer.
@@ -1084,10 +1199,11 @@ pub(crate) fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>)
     }
     for (place, more) in wanted.places {
         let listing = s.data.backup.listing(&place);
-        let first = listing
-            .is_none_or(|listing| !listing.read && !listing.out && listing.failure.is_none());
+        let first = listing.is_none_or(|listing| {
+            (!listing.read || listing.earlier) && !listing.out && listing.failure.is_none()
+        });
         let next = listing
-            .filter(|listing| more && !listing.out)
+            .filter(|listing| more && !listing.out && listing.failure.is_none())
             .and_then(|listing| listing.next.clone());
         if first {
             read_listing(s, place, None);

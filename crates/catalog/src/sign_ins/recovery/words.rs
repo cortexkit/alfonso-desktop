@@ -97,7 +97,7 @@ pub const CREATE_BODY: [&str; 2] = [
 ];
 pub const REPLACE_TITLE: &str = "Replace the recovery key";
 pub const REPLACE_BODY: [&str; 2] = [
-    "The vault makes 24 new words. Once you confirm you’ve written them down, the old words stop working.",
+    "The vault makes 24 new words. Once you confirm you’ve written them down, only the new words open it. The old ones still open older backups.",
     "Nothing changes if you stop before that.",
 ];
 pub const UNREADABLE_BODY: [&str; 2] = [
@@ -130,8 +130,10 @@ pub const NOT_REACHED_YET: &str =
 
 pub const KEPT_TITLE: &str = "Recovery key kept";
 pub const KEPT_BODY: &str = "The vault opens with these words now. Keep the paper somewhere safe.";
-pub const REPLACED_BODY: &str =
-    "The vault opens with the new words now. The old words no longer work: throw them away.";
+/// The old words still open what was sealed with them: every older backup,
+/// and for up to a day the copy that Backup & Restore keeps, which it seals
+/// again once a day.
+pub const REPLACED_BODY: &str = "The vault opens with the new words now. Keep the old words, too, for one more day, and for as long as you may need an older backup.";
 pub const DONE: &str = "Done";
 
 pub const UNSURE_TITLE: &str = "Did the vault keep your words?";

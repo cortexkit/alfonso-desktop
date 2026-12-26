@@ -456,7 +456,7 @@ fn picture(props: &Props, media: &[ToolFile]) -> Result<Vec<PagePart>, Why> {
             // Only the call knows the original size. The thumbnail can be much smaller.
             if let (Some(detail), Some(bytes)) = (&mut picture.detail, media.bytes) {
                 detail.push_str(" · ");
-                detail.push_str(&crate::panes::call_dialog::byte_size(bytes));
+                detail.push_str(&crate::sizes::size(bytes));
             }
             Some(picture)
         });

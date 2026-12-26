@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::boxes::{self, Boxed};
 use super::dialog::{self, Opened};
 use crate::dialog::Dialog;
-use crate::source::backup::{Deleting, Listing, Moving, Writing};
+use crate::source::backup::{Deleting, Finishing, Listing, Moving, Writing};
 use crate::state::App;
 
 pub(super) mod setup;
@@ -70,6 +70,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("backup-recovery-none", |s| recovery(s, "none")),
     ("backup-recovery-none-local", |s| recovery(s, "none-local")),
     ("backup-out-of-credit", |s| recovery(s, "out-of-credit")),
+    ("backup-removal-owed", |s| removal(s, "itself")),
+    ("backup-removal-unfinished", |s| removal(s, "rest")),
+    ("backup-removal-checking", |s| removal(s, "checking")),
+    ("backup-removal-refused", |s| removal(s, "refused")),
     ("backup-off", |s| setup::show(s, "off")),
     ("backup-off-declined", |s| setup::show(s, "off-declined")),
     ("backup-off-no-prices", |s| setup::show(s, "off-no-prices")),
@@ -125,9 +129,27 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("backup-back-replacing", |s| {
         setup::show(s, "back-replacing")
     }),
+    ("backup-back-too-often", |s| {
+        setup::show(s, "back-too-often")
+    }),
     ("backup-back-dialog", |s| setup::show(s, "back-dialog")),
     ("backup-join-ready-dialog", |s| {
         setup::show(s, "join-ready-dialog")
+    }),
+    ("backup-account-gone", |s| setup::show(s, "account-gone")),
+    ("backup-copied", |s| setup::show(s, "copied")),
+    ("backup-copied-waiting", |s| {
+        setup::show(s, "copied-waiting")
+    }),
+    ("backup-copied-declined", |s| {
+        setup::show(s, "copied-declined")
+    }),
+    ("backup-copied-nobody-can-confirm", |s| {
+        setup::show(s, "copied-nobody-can-confirm")
+    }),
+    ("backup-copied-dialog", |s| setup::show(s, "copied-dialog")),
+    ("backup-copied-long-dialog", |s| {
+        setup::show(s, "copied-long-dialog")
     }),
 ];
 
@@ -293,7 +315,7 @@ pub(crate) fn story(s: &mut App, state: &str) {
             let computer = rules::name_of(
                 &point.computer,
                 point.this_computer,
-                s.data.backup.computers.as_deref(),
+                super::computers(s).as_deref(),
                 now,
                 zone,
             );
@@ -303,6 +325,7 @@ pub(crate) fn story(s: &mut App, state: &str) {
                 name,
                 return_focus: dialog::row_button(0, 0),
                 picker_problem: None,
+                sent: None,
             })));
         }
         "paused-waits" => {
@@ -559,6 +582,34 @@ fn long_named(s: &mut App) {
         );
     }
 }
+
+/// A computer was removed and the backup keys haven't changed since, from the
+/// v5 samples: engram finishes it by itself, or a person has to, with the
+/// press on its row under way or refused.
+pub(crate) fn removal(s: &mut App, state: &str) {
+    if state == "itself" {
+        return fill(s, "overview-key-change-owed", "computers-with-names");
+    }
+    fill(
+        s,
+        "overview-key-change-needs-person",
+        "computers-key-change-needs-person",
+    );
+    let refused = Failure::Refused(Refusal {
+        code: "recovery_key_outdated".into(),
+        message: String::new(),
+        detail: None,
+    });
+    let pressed = |out, said| Some(Finishing::seeded(REMOVED_COMPUTER, out, said));
+    s.data.backup.removal = match state {
+        "checking" => pressed(true, None),
+        "refused" => pressed(false, Some(rules::removal::after(&refused))),
+        _ => None,
+    };
+}
+
+/// The removed computer of the samples.
+pub(crate) const REMOVED_COMPUTER: &str = "66666666666666666666666666666666";
 
 /// The Recovery card's states, and the head of an account out of credit, from
 /// the v5 samples. `overview-recovery-move-ready` is the one recorded move; the

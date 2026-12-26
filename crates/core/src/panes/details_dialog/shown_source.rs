@@ -88,9 +88,9 @@ pub struct Facts<'a> {
     /// The registration id of the pairing with a paired computer, by
     /// fingerprint, when known.
     pub pairing_id: &'a dyn Fn(&str) -> Option<String>,
-    /// The name the paired computer is listed under, by fingerprint, for a
-    /// place that names none.
-    pub computer_name: &'a dyn Fn(&str) -> Option<String>,
+    /// What the paired computer with a fingerprint is called, given the name
+    /// its place has for it.
+    pub computer_name: &'a dyn Fn(&str, Option<&str>) -> Option<String>,
 }
 
 /// The one rule for where the dialog shows an Alfonso from. An Alfonso held
@@ -126,11 +126,7 @@ pub fn shown_source(facts: &Facts<'_>) -> ShownSource {
                     fingerprint: fingerprint.clone(),
                     pairing_id: (facts.pairing_id)(fingerprint),
                     agent_binding: binding.number,
-                    name: place
-                        .holder_name
-                        .clone()
-                        .filter(|name| !name.trim().is_empty())
-                        .or_else(|| (facts.computer_name)(fingerprint)),
+                    name: (facts.computer_name)(fingerprint, place.holder_name.as_deref()),
                 })
             }
             Computer::Paired { .. } => ShownSource::Unavailable(Unavailable::Stale),

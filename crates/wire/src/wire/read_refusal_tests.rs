@@ -1,4 +1,4 @@
-use super::read_refusal;
+use super::{not_offered, read_refusal};
 
 #[test]
 fn read_refusal_during_restart_says_the_module_is_not_running() {
@@ -60,16 +60,24 @@ fn read_refusal_missing_item_codes_say_it_is_gone() {
 fn read_refusal_unsupported_operation_codes_are_not_missing_items() {
     for code in [
         "unknown_method",
-        "unknown_operation",
         "unknown_op",
+        "unknown_operation",
+        "unsupported_operation",
+        "unsupported_method",
+        "unsupported_request",
         "method_not_found",
-        "not_implemented",
+        "unsupported_op",
     ] {
         assert_eq!(
             read_refusal("insula", "the quotas", code, "Rejected", false, None),
             "Usage Limits on this computer doesn’t give the quotas yet.",
             "{code}"
         );
+        assert!(not_offered(code), "{code}");
+    }
+    // Codes that sound alike and say something else, or that nothing sends.
+    for code in ["not_implemented", "unknown_control_op", "unsupported"] {
+        assert!(!not_offered(code), "{code}");
     }
 }
 

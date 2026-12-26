@@ -181,3 +181,18 @@ fn while_nothing_runs_only_the_key_that_sends_unmodified_is_named() {
         [("Shift+Enter", "Send"), ("Enter", "New line")]
     );
 }
+
+#[test]
+fn the_key_that_sends_is_called_what_each_systems_keyboards_call_it() {
+    for (listed, mac, other) in [
+        ("Return", "Return", "Enter"),
+        ("Enter", "Return", "Enter"),
+        ("Shift+Return", "Shift+Return", "Shift+Enter"),
+        ("Space Enter", "Space Return", "Space Enter"),
+        ("Hold Enter", "Hold Return", "Hold Enter"),
+        ("Tab", "Tab", "Tab"),
+    ] {
+        assert_eq!(key_name_on(listed, true), mac);
+        assert_eq!(key_name_on(listed, false), other);
+    }
+}

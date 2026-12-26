@@ -1,5 +1,6 @@
-//! A session's transcript as a virtual list of steps: an Alfonso's home, or
-//! a quick session.
+//! A session's chat as a virtual list of steps: an Alfonso's home, or a quick
+//! session. The steps are the messages of the chat's list ([`stand`] says which
+//! part of it).
 
 use std::{
     borrow::Cow,
@@ -9,20 +10,24 @@ use std::{
     sync::Arc,
 };
 
+use alfonso_chat::list::messages::Messages;
+use alfonso_chat::list::shown::Edge;
 use alfonso_core::step_log;
 use alfonso_core::wire::quick_chat::QuickChatKey;
-use alfonso_core::wire::transcript::{self, Key as ChatKey};
+use alfonso_core::wire::transcript::Key as ChatKey;
 use rune::{El, GrowthSpec, Key, KeyEvent, Keybind, Mods, ScrollSpec, Tx, col, el};
 
 use super::{About, Drawn};
 use crate::holder::pane_key;
 use crate::shown::{Shown, ShownBy};
-use crate::state::{App, InWindow};
+use crate::source::chat_messages::Around;
+use crate::state::{App, InWindow, Which};
 use crate::views::Component;
 
 pub(crate) mod draw;
 pub(crate) mod preview;
 pub(crate) mod scene;
+pub(crate) mod stand;
 #[cfg(test)]
 mod tests;
 
@@ -39,7 +44,8 @@ const LOG_TIME: f32 = 58.;
 /// "reasoning not reported" on one line. A narrow card gives it less, and
 /// the note wraps.
 const FIGURE_NOTE: f32 = LOG_TIME * 2.5;
-const OLDER_AHEAD: usize = 30;
+
+pub(crate) use stand::{Sight, Stand, say_reads, settle};
 
 /// The usage rows joined for one chat, shared with the list's row builder.
 type Counts = Rc<step_log::Counts>;
@@ -66,13 +72,32 @@ pub(crate) enum Log {
     Quick(QuickChatKey),
 }
 
+/// The steps a log lists, for one draw.
+pub(crate) struct Steps<'a> {
+    pub(crate) messages: &'a Messages,
+    pub(crate) in_turn: bool,
+}
+
 impl Log {
-    /// The transcript the steps are in, as far as the app holds it.
-    pub(crate) fn transcript<'a>(&self, s: &'a App) -> Option<&'a transcript::Transcript> {
+    /// The name the chat's list goes by. A quick session's has its computer.
+    pub(crate) fn listed(&self) -> ChatKey {
         match self {
-            Self::Chat(key) => s.data.transcript(key),
-            Self::Quick(chat) => s.data.quick_sessions.transcript(chat),
+            Self::Chat(key) => key.clone(),
+            Self::Quick(chat) => chat.listed(),
         }
+    }
+
+    /// The steps of the part of the chat that `around` names, as far as the app
+    /// holds them. None of a chat that no app may read.
+    pub(crate) fn steps<'a>(&self, s: &'a App, around: &Around) -> Option<Steps<'a>> {
+        let chat = self.listed();
+        if s.data.chat_list_is_forbidden(&chat) {
+            return None;
+        }
+        Some(Steps {
+            messages: s.data.messages(&chat, around.as_deref())?,
+            in_turn: s.data.told_in_turn(&chat),
+        })
     }
 
     /// The chat's own key, for what is asked for by it.
@@ -133,11 +158,10 @@ struct Joined {
 struct PaneLog {
     log: Log,
     picked: Option<String>,
-    short_or_at_top: Option<usize>,
-    visible_start: Option<(usize, usize)>,
-    /// How many messages the chat held when an older page was last asked for
-    /// from here.
-    asked: Option<usize>,
+    stand: Stand,
+    /// The step a run's list was opened at, once it began to go there.
+    went: Option<String>,
+    sight: Option<Sight>,
     /// Whether the list is scrolled away from its end.
     away: bool,
     scene_focus: bool,
@@ -148,9 +172,9 @@ impl PaneLog {
         Self {
             log,
             picked: None,
-            short_or_at_top: None,
-            visible_start: None,
-            asked: None,
+            stand: Stand::default(),
+            went: None,
+            sight: None,
             away: false,
             scene_focus: false,
         }
@@ -158,15 +182,6 @@ impl PaneLog {
 }
 
 impl State {
-    #[cfg(test)]
-    pub(crate) fn count_cell_names(&self) -> impl Iterator<Item = (u64, &'static str)> {
-        let cell = &self.0.by_chat;
-        ShownBy::key_ids(cell)
-            .into_iter()
-            .chain([Shown::id(ShownBy::snapshot(cell, false))])
-            .map(|id| (id, "States::step_log counts"))
-    }
-
     fn counts(&self, s: &App, log: &Log) -> Counts {
         // The step feed knows a session by its harness and id alone, so what
         // it says may be another session's than a quick one.
@@ -229,83 +244,19 @@ impl Logs {
             .map(|held| rows_key(&log_viewport(pane, &held.log)))
     }
 
-    /// Whether the log of a quick session in `pane` wants the page before
-    /// the messages `chat` holds: by [`Self::near_top`], and only once for
-    /// the messages held, so a page that brought none, or failed, isn't
-    /// asked for in a loop.
-    pub(crate) fn wants_older(
-        &self,
-        pane: u64,
-        log: &QuickChatKey,
-        chat: &transcript::Transcript,
-    ) -> bool {
-        self.near_top(pane, log, chat)
-            && self
-                .of(pane, log)
-                .is_some_and(|held| held.asked != Some(chat.messages.len()))
+    /// Which part of its chat the log in `pane` shows.
+    pub(crate) fn around(&self, pane: u64, log: &Log) -> Around {
+        let held = self.of(pane, log);
+        held.and_then(|held| held.stand.around().clone())
     }
 
-    /// That page was asked for.
-    pub(crate) fn asked_older(&mut self, pane: u64, messages: usize) {
-        if let Some(held) = self.0.get_mut(&pane) {
-            held.asked = Some(messages);
-        }
-    }
-
-    /// The page asked for was let go of with the pane out of sight, so the
-    /// pane may ask again.
-    pub(crate) fn older_let_go(&mut self, pane: u64) {
-        if let Some(held) = self.0.get_mut(&pane) {
-            held.asked = None;
-        }
-    }
-
-    pub(crate) fn near_top<K>(&self, pane: u64, key: &K, chat: &transcript::Transcript) -> bool
-    where
-        Log: PartialEq<K>,
-    {
-        // At its last draw the pane noted how many steps it had laid out when
-        // it found the log short or near its top. That only says "read an
-        // older page" while the chat still holds that many steps: once a
-        // page has arrived, wait for the draw that lays its rows out, or the
-        // old measure asks for one page too many.
-        self.of(pane, key)
-            .and_then(|log| log.short_or_at_top)
-            .is_some_and(|count| count == step_log::steps_of(&chat.messages).count())
-    }
-
-    fn saw(&mut self, pane: u64, key: &Log, first: usize, count: usize) -> bool {
-        let next = (first < OLDER_AHEAD).then_some(count);
-        let log = self.for_log(pane, key);
-        // Scrolling there again asks again for a page that failed.
-        if log.visible_start.replace((first, count)) != Some((first, count)) {
-            log.asked = None;
-        }
-        std::mem::replace(&mut log.short_or_at_top, next) != next
-    }
-
-    pub(crate) fn shows_none_of(
-        &self,
-        pane: u64,
-        key: &ChatKey,
-        chat: &transcript::Transcript,
-        dropped: &HashSet<&str>,
-    ) -> bool {
-        let Some((first, count)) = self.of(pane, key).and_then(|log| log.visible_start) else {
-            return false;
-        };
-        step_log::steps_of(&chat.messages).count() == count
-            && step_log::steps_of(&chat.messages)
-                .skip(first)
-                .all(|(_, row)| !dropped.contains(row.message_id.as_str()))
-    }
-
-    pub(crate) fn retain_steps(&mut self, key: &ChatKey, held: impl Fn(&str) -> bool) {
-        for log in self.0.values_mut().filter(|held| held.log == *key) {
-            if log.picked.as_deref().is_some_and(|id| !held(id)) {
-                log.picked = None;
-            }
-        }
+    /// The rows in sight now. True when the log has something else to say of
+    /// what it reads.
+    fn saw(&mut self, pane: u64, log: &Log, sight: Option<Sight>) -> bool {
+        let held = self.for_log(pane, log);
+        let changed = held.sight != sight;
+        held.sight = sight;
+        changed
     }
 
     /// Sets up the recorded scenes without dispatching any read.
@@ -425,24 +376,26 @@ fn focused_step(pane: u64, tx: &Tx) -> Option<String> {
 /// as that transcript's list of steps does ([`step_log::run_line`]).
 pub(crate) fn step(
     s: &App,
-    key: &Log,
+    (key, around): (&Log, &Around),
     id: &str,
     run: bool,
     expanded: impl Fn(usize) -> bool,
 ) -> Option<(step_log::Line, Option<step_log::OpenedStep>)> {
-    let chat = key.transcript(s)?;
-    let (at, message) = step_log::steps_of(&chat.messages).find(|(_, m)| m.message_id == id)?;
+    let Steps { messages, in_turn } = key.steps(s, around)?;
+    let all = messages.all();
+    let (at, message) = step_log::steps_of(all).find(|(_, m)| m.message_id == id)?;
     let Log::Chat(key) = key else {
-        let line = step_log::line(&chat.messages, at, chat.in_turn(), None, s.zone())?;
-        let body = step_log::held_details(message, &line, expanded);
+        let line = step_log::line(all, at, in_turn, None, s.zone())?;
+        let exact = s.data.exact_steps.of(&key.listed(), id);
+        let body = step_log::held_details(message, &line, exact, expanded);
         return Some((line, body));
     };
     let counts = s.panes.step_log.counts(s, &key.into());
     let counts = counts.get(&(key.clone(), id.into())).map(Arc::as_ref);
     let line = if run {
-        step_log::run_line(&chat.messages, at, chat.in_turn(), counts, s.zone())
+        step_log::run_line(all, at, in_turn, counts, s.zone())
     } else {
-        step_log::line(&chat.messages, at, chat.in_turn(), counts, s.zone())
+        step_log::line(all, at, in_turn, counts, s.zone())
     }?;
     let exact = s.data.exact_steps.of(key, id);
     let body = step_log::details(message, &line, counts, exact, expanded);
@@ -474,6 +427,13 @@ fn log_of(s: &App, about: &About) -> Option<Log> {
         About::Agent(agent) => home(s, agent).filter(|_| !s.sample()).map(Log::Chat),
         About::Quick(chat, _) => Some(Log::Quick(chat.clone())),
     }
+}
+
+/// Whether any message of the Fonso's session was read.
+pub(super) fn lists_any(s: &InWindow, agent: &alfonso_core::model::Agent) -> bool {
+    let home = home(s, &agent.id);
+    home.and_then(|chat| s.data.messages(&chat, None))
+        .is_some_and(|messages| !messages.all().is_empty())
 }
 
 pub(super) fn pane(s: &InWindow, pane: u64, about: &About, headed: bool) -> Option<Drawn> {
@@ -542,45 +502,75 @@ fn marked_rows(
     name: &str,
     run: Option<RunSteps>,
 ) -> Result<(El, usize), String> {
-    if key.chat().is_some_and(|key| s.data.chat_refused(key)) {
-        return Err(transcript::NotReadable::WORDS.into());
-    }
-    let chat = key.transcript(s);
+    let why = || s.data.chat_list_words(&key.listed());
+    let held = s.window().panes.step_log.of(pane, key);
+    let around = held.and_then(|held| held.stand.around().clone());
+    let steps = key.steps(s, &around);
+    let at: Vec<usize> = steps.iter().flat_map(|steps| places(steps)).collect();
     // A quick session's steps stay shown while it can't be read; with none
     // held, the pane says that it can't be.
     if key.chat().is_none()
-        && chat.is_none_or(|chat| step_log::steps_of(&chat.messages).next().is_none())
+        && at.is_empty()
         && let Some(why) = super::out_of_reach(s, s.id())
     {
         return Err(why.to_owned());
     }
-    let chat = chat.ok_or_else(|| step_log::READING_CHAT.to_owned())?;
-    let at: Vec<_> = step_log::steps_of(&chat.messages)
-        .map(|(at, _)| at)
-        .collect();
-    if let Some(why) = step_log::empty_line(!at.is_empty(), chat) {
-        return Err(why);
+    let is_read = steps
+        .as_ref()
+        .is_some_and(|steps| steps.messages.above() != Edge::Unknown);
+    let steps = steps.filter(|_| !at.is_empty());
+    let Some(steps) = steps else {
+        return Err(step_log::empty_line(why(), is_read));
+    };
+    // The end of the chat isn't where the list opens, so it isn't shown on
+    // the way.
+    if held.is_some_and(|held| held.stand.goes()) {
+        return Err(step_log::empty_line(why(), false));
     }
     let count = at.len();
-    Ok((rows(s, pane, key.clone(), name, chat, at, run), count))
+    let shows = Shows {
+        key: key.clone(),
+        around,
+        run,
+    };
+    Ok((rows(s, pane, shows, name, steps, at), count))
+}
+
+/// The first row of a list that older steps are still to join. The line that
+/// names its day can go or come with the step that joins above it, so the row
+/// changes its height. The rows below it are the ones that stay where they are.
+pub(crate) fn holds_no_place(row: El) -> El {
+    row.no_scroll_anchor()
+}
+
+/// Where the steps stand among the messages.
+fn places<'a>(steps: &Steps<'a>) -> impl Iterator<Item = usize> + use<'a> {
+    step_log::steps_of(steps.messages.all()).map(|(at, _)| at)
+}
+
+/// Which steps a list shows, and how.
+struct Shows {
+    key: Log,
+    around: Around,
+    run: Option<RunSteps>,
 }
 
 fn rows(
     s: &InWindow,
     pane: u64,
-    key: Log,
+    Shows { key, around, run }: Shows,
     name: &str,
-    chat: &transcript::Transcript,
+    Steps { messages, in_turn }: Steps<'_>,
     at: Vec<usize>,
-    run: Option<RunSteps>,
 ) -> El {
     let window = s.id();
+    let held = messages.all();
     // A row shows its step's time alone under a line naming the step's day,
     // so the rows are built again when today becomes another day.
     let today = alfonso_core::panes::room::day_of(s.fleet_model().now, s.zone());
     let version = (
-        key.clone(),
-        chat.revision(),
+        (key.clone(), around.clone()),
+        (messages.version(), in_turn),
         name.to_owned(),
         today,
         run.clone(),
@@ -588,9 +578,10 @@ fn rows(
     let count = at.len();
     let at = Arc::new(at);
     let by_key = at.clone();
-    let keys = key.clone();
-    let build = key.clone();
-    let seen = key.clone();
+    let by_sight = at.clone();
+    let keys = (key.clone(), around.clone());
+    let build = (key.clone(), around.clone());
+    let seen = (key.clone(), around);
     let name = Rc::<str>::from(name);
     let scroller = log_viewport(pane, &key);
     let room = rune::memo::layout_size(&scroller);
@@ -606,7 +597,7 @@ fn rows(
         let zone = s.zone();
         let mut days = at
             .iter()
-            .filter_map(|&message| chat.messages.get(message)?.created_at_ms)
+            .filter_map(|&message| held.get(message)?.created_at_ms)
             .filter_map(|ms| alfonso_core::panes::room::day_of(ms, zone));
         let first = days.next();
         days.any(|day| Some(day) != first)
@@ -632,19 +623,22 @@ fn rows(
             count,
             LOG_ROW + 1.,
             move |s: &App, row| {
-                let id = keys
-                    .transcript(s)
-                    .and_then(|chat| chat.messages.get(by_key[row]))
+                let (key, around) = &keys;
+                let id = key
+                    .steps(s, around)
+                    .and_then(|steps| steps.messages.all().get(by_key[row]))
                     .map(|message| row_key(pane, &message.message_id))
                     .unwrap_or_default();
                 Cow::Owned(id)
             },
             move |s: &App, row| {
-                let Some(chat) = build.transcript(s) else {
+                let (build, around) = &build;
+                let Some(steps) = build.steps(s, around) else {
                     return el();
                 };
+                let messages = steps.messages.all();
                 let message_at = at[row];
-                let Some(message) = chat.messages.get(message_at) else {
+                let Some(message) = messages.get(message_at) else {
                     return el();
                 };
                 let id = &message.message_id;
@@ -652,7 +646,7 @@ fn rows(
                     .chat()
                     .and_then(|key| counts.get(&(key.clone(), id.clone())))
                     .map(Arc::as_ref);
-                let (messages, in_turn, zone) = (&chat.messages, chat.in_turn(), s.zone());
+                let zone = s.zone();
                 let line = match &run_line {
                     Some(_) => step_log::run_line(messages, message_at, in_turn, counts, zone),
                     None => step_log::line(messages, message_at, in_turn, counts, zone),
@@ -661,8 +655,9 @@ fn rows(
                     return el();
                 };
                 let around = draw::Around {
+                    time: &|_| None,
                     pane,
-                    key: &build,
+                    key: build,
                     id,
                     p: &s.palette,
                 };
@@ -674,7 +669,7 @@ fn rows(
                 let day = several_days
                     .then(|| {
                         let now = s.fleet_model().now;
-                        step_log::day_line(&chat.messages, message_at, now, s.zone())
+                        step_log::day_line(messages, message_at, now, s.zone())
                     })
                     .flatten();
                 let step = draw::render_row(
@@ -688,7 +683,7 @@ fn rows(
                     .as_ref()
                     .filter(|run| run.at == *id)
                     .map(|run| draw::run_divider(run.words.clone(), &s.palette));
-                match (day, marked) {
+                let whole = match (day, marked) {
                     (None, None) => step,
                     (day, marked) => col()
                         .w_full()
@@ -701,6 +696,10 @@ fn rows(
                                 .child(line)
                         }))
                         .child(step),
+                };
+                match row == 0 && steps.messages.above() == Edge::More {
+                    true => holds_no_place(whole),
+                    false => whole,
                 }
             },
         )
@@ -711,10 +710,13 @@ fn rows(
         // built when the log rests at its end.
         .virtual_overscan(0.0, 0.0)
         .on_visible_rows(move |s: &mut App, visible| {
+            let (log, around) = &seen;
+            let steps = log.steps(s, around);
+            let sight = steps.and_then(|steps| Sight::new(steps.messages, &by_sight, &visible));
             // A window that has just closed can still lay out its last frame.
             if s.windows
                 .live_mut(window)
-                .is_some_and(|own| own.panes.step_log.saw(pane, &seen, visible.start, count))
+                .is_some_and(|own| Shown::quiet(&mut own.panes.step_log).saw(pane, log, sight))
             {
                 s.wake_for_poll();
             }
@@ -728,36 +730,28 @@ fn rows(
         let height = room.map_or(0., |[_, h]| h);
         col().min_h(height).justify_end().child(list)
     };
-    let (page, _) = s.pane_chat_key(s.id(), pane);
-    let scope = scroller.clone();
     let scope_of_rows = scroller.clone();
-    let upward = scope.clone();
-    let ends = matches!(key, Log::Quick(_)).then(|| key.clone());
+    let ends = key.clone();
+    // Where the chat goes on below the rows, their end is no place to rest at:
+    // the steps that come there must not carry the list along.
+    let scrolls = match messages.below() {
+        Edge::More => ScrollSpec::default(),
+        _ => ScrollSpec::stick_bottom(),
+    };
     let scroller = col()
         .key(scroller)
         .w_full()
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .scroll(ScrollSpec::stick_bottom())
-        .on_wheel(move |s: &mut App, ev: rune::WheelEvent, tx| {
-            if ev.dy > 0. && !ev.momentum && !ev.touch && s.windows.has(tx.window_key()) {
-                s.resume_history(tx.window_key(), &upward);
-            }
-            false
-        })
+        .scroll(scrolls)
         .on_at_bottom_if(move |s: &mut App, at| {
             // A window that has just closed can still lay out its last frame.
             if s.windows.has(window) {
-                match &ends {
-                    // Where it stands is only for Back: no draw reads it.
-                    Some(log) => {
-                        Shown::quiet(&mut s.windows.get_mut(window).panes.step_log)
-                            .for_log(pane, log)
-                            .away = !at;
-                    }
-                    None => s.note_chat_position(window, &page, &scope, at),
-                }
+                // Where it stands is only for Back: no draw reads it.
+                Shown::quiet(&mut s.windows.get_mut(window).panes.step_log)
+                    .for_log(pane, &ends)
+                    .away = !at;
             }
             false
         })
@@ -806,7 +800,8 @@ pub(super) fn key(s: &mut App, pane: u64, about: &About, ev: &KeyEvent, tx: &mut
     let Some(chat_key) = log_of(s, about) else {
         return false;
     };
-    if chat_key.transcript(s).is_none() {
+    let around = around_in(s, tx.window_key(), pane, &chat_key);
+    if chat_key.steps(s, &around).is_none() {
         return false;
     }
     let picked = s
@@ -833,9 +828,6 @@ pub(super) fn key(s: &mut App, pane: u64, about: &About, ev: &KeyEvent, tx: &mut
         Key::Text(letter) if matches!(letter.as_str(), "h" | "k") => -1,
         Key::Text(letter) if matches!(letter.as_str(), "j" | "l") => 1,
         Key::PageUp | Key::PageDown => {
-            if ev.key == Key::PageUp {
-                s.resume_history(tx.window_key(), &log_viewport(pane, &chat_key));
-            }
             tx.scroll_page(
                 log_viewport(pane, &chat_key),
                 if ev.key == Key::PageUp { -1 } else { 1 },
@@ -864,11 +856,13 @@ pub(super) fn key(s: &mut App, pane: u64, about: &About, ev: &KeyEvent, tx: &mut
         }
         _ => return false,
     };
-    if by < 0 {
-        s.resume_history(tx.window_key(), &log_viewport(pane, &chat_key));
-    }
     move_pick_in(s, pane, &chat_key, by, tx);
     true
+}
+
+/// Which part of its chat the log in `pane` shows.
+pub(crate) fn around_in(s: &App, window: impl Which, pane: u64, key: &Log) -> Around {
+    s.windows.get(window).panes.step_log.around(pane, key)
 }
 
 /// Opens the step picked in the session shown.
@@ -897,7 +891,8 @@ pub(crate) fn move_pick(s: &mut App, pane: u64, key: &ChatKey, by: isize, tx: &m
 }
 
 fn move_pick_in(s: &mut App, pane: u64, key: &Log, by: isize, tx: &mut Tx) {
-    let Some(chat) = key.transcript(s) else {
+    let around = around_in(s, tx.window_key(), pane, key);
+    let Some(steps) = key.steps(s, &around) else {
         return;
     };
     let picked = s
@@ -907,7 +902,7 @@ fn move_pick_in(s: &mut App, pane: u64, key: &Log, by: isize, tx: &mut Tx) {
         .step_log
         .of(pane, key)
         .and_then(|log| log.picked.as_ref());
-    let ids: Vec<_> = step_log::steps_of(&chat.messages)
+    let ids: Vec<_> = step_log::steps_of(steps.messages.all())
         .map(|(_, m)| &m.message_id)
         .collect();
     if let Some(last) = ids.len().checked_sub(1) {

@@ -3,8 +3,8 @@
 
 pub use alfonso_chat::rows::Room;
 pub use alfonso_chat::rows::steps::{
-    Above, Change, ChangeSet, Held, List, Parts, Row, Summary, Touched, View as Steps, ViewChange,
-    What,
+    Above, Change, ChangeSet, Held, List, Part, Parts, Row, Summary, Thing, Touched, View as Steps,
+    ViewChange, What,
 };
 
 use super::fold::Now;

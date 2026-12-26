@@ -14,7 +14,7 @@ umask 022
 # for a tag build.
 unset GITHUB_EVENT_NAME
 
-# Three of the four ELF fixtures require different glibc symbols. The embedded fake
+# Three of the five ELF fixtures require different glibc symbols. The embedded fake
 # requirement must not count: the floor comes from imports, not arbitrary text.
 cc -shared -fPIC -x c -o "$source/alfonso-desktop" - <<'C'
 #include <unistd.h>
@@ -31,7 +31,8 @@ cc -shared -fPIC -x c -o "$source/alfonso-desktop-pdf" - <<'C'
 ssize_t pdf_reader(void *buffer, size_t length) { return getrandom(buffer, length, 0); }
 C
 cp "$source/alfonso-desktop" "$source/alfonso-desktop-bus"
-linux_programs=(alfonso-desktop alfonso-desktop-bus alfonso-desktop-page-view alfonso-desktop-pdf)
+cp "$source/alfonso-desktop" "$source/alfonso-launcher"
+linux_programs=(alfonso-desktop alfonso-launcher alfonso-desktop-bus alfonso-desktop-page-view alfonso-desktop-pdf)
 notices=THIRD-PARTY-NOTICES.md
 printf 'License texts fixture: caf\303\251\n' > "$source/$notices"
 ck_notices="ck-$notices"
@@ -226,6 +227,7 @@ grep -Fxq 'alfonso-desktop-pdf: highest required GLIBC_2.25' floor
 mkdir 'reader floor'
 cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop'
 cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop-bus'
+cp "$source/alfonso-desktop" 'reader floor/alfonso-launcher'
 cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop-page-view'
 cp "$source/alfonso-desktop-page-view" 'reader floor/alfonso-desktop-pdf'
 [[ $(bash "$scripts/check-glibc.sh" 'reader floor' 2> /dev/null) == 2.27 ]]
@@ -269,6 +271,22 @@ grep -Fq 'Missing release executable: build output/alfonso-desktop-bus' error
 [[ ! -e incomplete ]]
 mv bus-aside "$source/alfonso-desktop-bus"
 
+# Without the launcher the applications menu could not say why Alfonso didn't
+# open. What it needs of glibc counts toward the floor, too.
+mv "$source/alfonso-launcher" launcher-aside
+if bash "$scripts/package-unix-archives.sh" linux arm64 "$source" incomplete 2> error; then
+    echo 'Packaged a Linux archive without its launcher' >&2
+    exit 1
+fi
+grep -Fq 'Missing release executable: build output/alfonso-launcher' error
+[[ ! -e incomplete ]]
+if bash "$scripts/check-glibc.sh" "$source" 2> error; then
+    echo 'Measured the glibc floor without the launcher' >&2
+    exit 1
+fi
+grep -Fq 'alfonso-launcher: cannot read ELF version requirements: build output/alfonso-launcher' error
+mv launcher-aside "$source/alfonso-launcher"
+
 # An archive never goes out without the license texts, or with an empty file.
 mv "$source/$notices" notices-aside
 for state in missing empty; do
@@ -292,7 +310,7 @@ if bash "$scripts/package-unix-archives.sh" linux arm64 "$source" incomplete 2> 
 fi
 grep -Fq 'Missing release executable: build output/alfonso-desktop-page-view' error
 [[ ! -e incomplete ]]
-echo 'Passed: both Linux archive tuples, layout, executable mode, digests, glibc floor, missing viewer, missing PDF reader, missing bus helper, missing license texts'
+echo 'Passed: both Linux archive tuples, layout, executable mode, digests, glibc floor, missing viewer, missing PDF reader, missing bus helper, missing launcher, missing license texts'
 
 if ! command -v pwsh >/dev/null; then
     echo 'Skipped: Windows packaging tests require PowerShell'

@@ -3,7 +3,7 @@
 //! the workspace.
 
 use super::*;
-use crate::module_health::copy_refused::{PRIMARY, RELEASED};
+use crate::module_health::copy_refused::{PRIMARY, REFUSED, RELEASED};
 use crate::screen_tests::{keyboard_at, rect_of};
 use crate::state::App;
 use alfonso_core::wire::conn::Conn;
@@ -53,7 +53,7 @@ fn ask(rt: &mut rune::Runtime<App>, op: Op) {
 }
 
 fn stands(rt: &rune::Runtime<App>) -> bool {
-    rect_of(rt, "no-link").is_some()
+    rect_of(rt, REFUSED).is_some()
 }
 
 fn press(rt: &mut rune::Runtime<App>, key: Key) {
@@ -119,8 +119,9 @@ fn check_again_connects_anew_and_the_notice_goes_when_a_route_opens() {
 
     daemon.held().script.refuse_route = |_| None;
     press(&mut rt, Key::Enter);
-    frames_until(&mut rt, "a route that opens", |s| {
-        s.data.copy_refused.is_none()
+    // The old connection may open a route before it is closed for the new one.
+    frames_until(&mut rt, "a route that opens on a new connection", |s| {
+        s.data.copy_refused.is_none() && daemon.held().connections.len() > 2
     });
     pass(&mut rt, 0.);
     assert!(!stands(&rt));
@@ -154,4 +155,34 @@ fn check_again_in_a_window_that_only_looks_changes_nothing() {
     press(&mut rt, Key::Enter);
     assert!(!*rt.state.data.trying_link);
     assert_eq!(daemon.held().connections.len(), 1);
+}
+
+/// The client makes a broken connection anew by itself, and Try now has it do
+/// so at once.
+#[test]
+fn try_now_makes_a_connection_that_broke_anew() {
+    use crate::module_health::no_link::{NO_LINK, TRY_NOW};
+    let (daemon, mut rt) = opened(|_| None);
+    rt.update(|s, _| s.data.health.connection_changed(ConnectionState::Dropped));
+    for seconds in [0., 2., 15., 0.] {
+        pass(&mut rt, seconds);
+    }
+    assert!(rect_of(&rt, NO_LINK).is_some());
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(TRY_NOW));
+    let before = daemon.held().connections.len();
+    // The frame that takes the key also takes in what arrived, and no module
+    // has to be asked first, since none refused this copy. So the new
+    // connection may stand by the end of that frame, and the mark that one is
+    // being made be gone again.
+    let marked = Shown::version(&rt.state.data.trying_link);
+    press(&mut rt, Key::Enter);
+    assert_ne!(Shown::version(&rt.state.data.trying_link), marked);
+    frames_until(&mut rt, "the connection made anew", |s| {
+        !*s.data.trying_link
+            && !s.data.health.link_dropped()
+            && daemon.held().connections.len() > before
+    });
+    pass(&mut rt, 0.);
+    assert_eq!(daemon.held().connections.len(), before + 1);
+    assert!(rect_of(&rt, NO_LINK).is_none());
 }

@@ -1,4 +1,4 @@
-//! Save from Made of's Flows tab, in a window over Prefrontal's pinned
+//! Save from the details' Automations page, in a window over Prefrontal's pinned
 //! v1.8 `installed_unlisted_catalog_flow` read, whose one Catalog flow
 //! (`@cortexkit/flow-memory-keeper-list`, in `other.flows`) the tab shows
 //! under Ready to add from the Catalog. A press on that row's check and one
@@ -132,10 +132,13 @@ fn save_window(
         }));
     });
     show(&mut rt, &id);
-    wait_for(&mut rt, "the Made of row", |rt| {
-        rect_of(rt, crate::dialog::details::MADE_OF).is_some()
+    wait_for(&mut rt, "what it is made of", |rt| {
+        crate::dialog::details::tests::made_of_shown(rt)
     });
-    press(&mut rt, crate::dialog::details::MADE_OF);
+    crate::dialog::details::tests::turn_to(
+        &mut rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
     wait_for(&mut rt, "the page's read", |rt| {
         page_open(rt)
             && opened(&rt.state, crate::state::FIRST).is_some_and(|page| page.draft.is_some())
@@ -239,7 +242,7 @@ fn says(refused: &Refused) -> String {
 }
 
 fn details_again(rt: &Runtime<App>) -> bool {
-    matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+    super::page_done(rt)
 }
 
 /// The Ready row's check, pressed by pointer, only changes the draft and
@@ -439,7 +442,12 @@ fn a_second_windows_save_meets_pending_and_each_opening_keeps_its_key() {
     let agent = id.clone();
     rt.with_window(&b, |window| {
         window.update(|s, tx| {
-            crate::dialog::persona_config::open(s, &agent, "back", tx);
+            crate::dialog::persona_config::scenes::on_tab(
+                s,
+                &agent,
+                alfonso_core::panes::persona_config::Tab::Tools,
+                tx,
+            );
             pick_tab(s, Tab::Flows, tx);
         });
         wait_for(window, "the second window's Ready row", |w| {
@@ -578,7 +586,10 @@ fn a_newer_revision_settles_an_unconfirmed_save_or_makes_the_next_press_new() {
             assert_eq!((kind.row.check, kind.row.changed), (Check::On, false));
             crate::gate::take_attempted();
             later(&mut rt);
-            press(&mut rt, SAVE);
+            // The details take the bar away with the last change.
+            if rect_of(&rt, SAVE).is_some() {
+                press(&mut rt, SAVE);
+            }
             settle(&mut rt, 10);
             assert_eq!(
                 sent(&calls, Op::CoreAgentConfigure).len(),
@@ -669,7 +680,7 @@ fn a_ready_check_with_a_plugin_switch_sends_a_one_entry_batch() {
         if let Some(declined) = declined.clone() {
             stand.borrow_mut().switch = declined;
         }
-        show_tab(&mut rt, Tab::Plugins);
+        show_tab(&mut rt, Tab::Abilities);
         wait_for(&mut rt, "the plugins", |rt| {
             rect_of(rt, &plugin_key(DRIVE, "check")).is_some()
         });
@@ -709,9 +720,12 @@ fn a_ready_check_with_a_plugin_switch_sends_a_one_entry_batch() {
         assert_eq!(named[0]["method"], "agent.configure", "{outcome}");
         assert_eq!(named[1]["method"], "plugin_access.grant", "{outcome}");
         if declined.is_some() {
-            show_tab(&mut rt, Tab::Plugins);
+            show_tab(&mut rt, Tab::Abilities);
             wait_for(&mut rt, "the plugin's refusal", |rt| {
-                crate::dialog::details::tests::text(rt, "Not confirmed, so plugin-drive stays off.")
+                crate::dialog::details::tests::text(
+                    rt,
+                    "Verifying it\u{2019}s you didn\u{2019}t complete, so plugin-drive stays off.",
+                )
             });
             wait_for(&mut rt, "the configuration read again", |_| {
                 sent(&calls, Op::CoreAgentConfiguration).len() > reads

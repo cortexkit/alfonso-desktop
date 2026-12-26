@@ -197,7 +197,6 @@ fn answered(source: &str, detail: Value) -> Runtime<App> {
     let (document, digest) = template(source);
     views(&mut rt, &digest);
     template_read(&mut rt, document, digest);
-    records(&mut rt, json!({}));
     super::detail(&mut rt, Ok(detail));
     reached(&mut rt, |rt| !opened(rt).reads.reading_page());
     settle(&mut rt, 3);

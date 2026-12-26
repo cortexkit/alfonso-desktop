@@ -49,9 +49,6 @@ pub(super) fn watch(consumer: &SubcConsumer) -> mpsc::UnboundedReceiver<Connecti
 /// is asked about at once, since the readers that were refused can wait for
 /// minutes.
 pub(super) fn watch_refusals(consumer: &Arc<SubcConsumer>, out: &Out) {
-    if !copy_refused::offered() {
-        return;
-    }
     let to = out.clone();
     copy_refused::watch(consumer, move |refusal| {
         to.change(move |data| {
@@ -457,6 +454,7 @@ fn reads_go_again(data: &mut Data) {
     super::backup::link_changed(data);
     super::archive_fleet::link_changed(data);
     super::magic_context::link_changed(data);
+    super::projects::link_changed(data);
 }
 
 /// The connection dropped or came back, and messages that waited for it go.
@@ -467,9 +465,9 @@ pub(crate) fn connection_changed(data: &mut Data, state: ConnectionState) {
 /// The connection dropped or came back. With `asks`, a return is asked first
 /// whether this copy is still recognised, and waiting messages go only then.
 pub(super) fn changed(data: &mut Data, state: ConnectionState, asks: bool) {
-    // Each read and live watch of an open call belongs to the link it went
+    // Each read of an open call belongs to the link it went
     // over; this computer's address stays the same across a reconnect.
-    data.call_live.relink();
+    data.call_link.relink();
     data.stop_media_approvals(None);
     super::approval_key::operator_local::clear(data);
     super::settings_reads::eligibility::catalog_suspended(data);
@@ -747,6 +745,7 @@ impl Driver {
     }
 }
 
+#[cfg(tests_in = "source")]
 #[cfg(test)]
 mod tests {
     use super::testing::LinkControl;
@@ -1087,6 +1086,7 @@ pub(crate) mod testing {
 
 /// The check of a new connection, and what a drop does to it, with the app's
 /// real client on a private socket that a stand-in for Subconscious serves.
+#[cfg(tests_in = "source")]
 #[cfg(test)]
 mod check_tests {
     use super::*;
@@ -2281,11 +2281,9 @@ mod check_tests {
             });
             let row = serde_json::from_value(row).unwrap();
             s.data.residences.rows.insert("agent-1".into(), row);
-            s.data.transcripts.apply_test(
+            s.data.hold_chat_page(
                 &("broca".into(), "ses_waiting".into()),
-                alfonso_core::wire::transcript::Update::Readable(
-                    alfonso_core::wire::transcript::Readable::Ready,
-                ),
+                &json!({"messages": []}),
             );
             Shown::quiet(&mut s.data.outbox).restore_kept(
                 "agent-1",

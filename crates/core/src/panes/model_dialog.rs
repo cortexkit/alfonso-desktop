@@ -5,7 +5,8 @@
 //!
 //! The same picker chooses a model for a form that starts or makes a chat
 //! ([`Picker::for_form`]). Nothing is in use there yet, and a pick only goes
-//! into the form.
+//! into the form. And it changes the model of a quick session that runs
+//! ([`Picker::for_session`]), whose computer takes the pick.
 
 pub use alfonso_wire::model_options::Options;
 use std::collections::{BTreeSet, HashMap};
@@ -71,6 +72,12 @@ pub fn chat_hint(changeable: bool) -> &'static str {
         "The model this Fonso’s next message uses. It can’t be changed from the app for this Fonso."
     }
 }
+
+/// The line under a quick session's message box says this of its model where
+/// that can be changed.
+pub const SESSION_HINT: &str = "The model for your next message. Press to change it.";
+/// Stands above the buttons of the picker over a quick session.
+pub const SESSION_COUNTS: &str = "Counts from your next message.";
 
 /// The title over the model picker for the named Alfonso.
 pub fn title(name: &str) -> String {
@@ -1009,6 +1016,7 @@ impl Offers<'_> {
             Self::Listed(choices) => choices.clone(),
             Self::Named(models) => Choices {
                 catalog_version: String::new(),
+                empty_reason: None,
                 runner_module: String::new(),
                 models: models
                     .iter()
@@ -1052,6 +1060,9 @@ enum For {
         /// Whether the form's request can name an effort and a level.
         options: bool,
     },
+    /// A quick session that runs, whose computer takes the pick. Its request
+    /// names an effort and a level as a form's does: only those chosen.
+    Session,
 }
 
 /// The dialog's current selection, search, filters, choices and change
@@ -1072,6 +1083,19 @@ pub struct Picker {
     tier: Option<String>,
     sending: bool,
     note: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn empty_model_reasons_in_model_change_require_a_returned_list() {
+    for (choices, open) in super::empty_models::examples() {
+        let mut picker = Picker::new(Selection::plain("example", "existing"));
+        assert!(picker.empty_models("pi", None).is_none());
+        picker.show_choices(choices, &Names::default());
+        let notice = picker.empty_models("pi", None).unwrap();
+        assert!(notice.words.contains("Pi"));
+        assert_eq!(notice.open, open);
+    }
 }
 
 impl Picker {
@@ -1115,6 +1139,22 @@ impl Picker {
         picker
     }
 
+    /// A picker for a quick session that uses `current` now, before its
+    /// computer has said which models there are.
+    pub fn for_session(current: Selection) -> Self {
+        Self {
+            chooses: For::Session,
+            variant: current.variant.clone(),
+            tier: current.service_tier.clone(),
+            current: Some(current),
+            listed: Listed::Reading,
+            model: None,
+            listing: Listing::default(),
+            sending: false,
+            note: None,
+        }
+    }
+
     /// Whether the list held was made of exactly `offers`. One that wasn't
     /// is taken with [`Self::refresh_choices`].
     pub fn holds(&self, offers: Offers<'_>) -> bool {
@@ -1126,7 +1166,9 @@ impl Picker {
         self.chooses != For::Form { options: false }
     }
 
-    fn for_a_form(&self) -> bool {
+    /// Whether the pick leaves an effort or a level nobody chose out, as the
+    /// request of a form or of a quick session does.
+    fn names_only_chosen(&self) -> bool {
         self.chooses != For::Alfonso
     }
 
@@ -1254,6 +1296,16 @@ impl Picker {
         false
     }
 
+    /// Whether the picker has a list, or says already that reading one failed
+    /// with `reason`, so a failed read changes nothing in it.
+    pub fn says_failed(&self, reason: &str) -> bool {
+        match &self.listed {
+            Listed::Read(_) => true,
+            Listed::Failed(said) => said == reason,
+            Listed::Reading => false,
+        }
+    }
+
     /// The dialog's notice until there is a nonempty list to draw.
     pub fn notice(&self) -> Option<Notice<'_>> {
         match &self.listed {
@@ -1264,6 +1316,26 @@ impl Picker {
             }
             Listed::Read(_) => None,
         }
+    }
+
+    pub fn empty_models(
+        &self,
+        harness: &str,
+        computer: Option<&str>,
+    ) -> Option<super::empty_models::Notice> {
+        let Listed::Read(choices) = &self.listed else {
+            return None;
+        };
+        super::empty_models::for_list(choices, harness, computer)
+    }
+
+    pub fn pending_models(&self) -> bool {
+        matches!(&self.listed, Listed::Read(choices)
+            if choices.empty_reason == Some(head_model::EmptyReason::ListPending))
+    }
+
+    pub fn no_empty_reason(&self) -> bool {
+        matches!(&self.listed, Listed::Read(choices) if choices.empty_reason.is_none())
     }
 
     fn choices(&self) -> Option<&Choices> {
@@ -1387,7 +1459,7 @@ impl Picker {
             model,
             billing: choice.billing,
             picked: self.model == Some(at),
-            in_use: !self.for_a_form() && self.is_current(choice),
+            in_use: !matches!(self.chooses, For::Form { .. }) && self.is_current(choice),
         })
     }
 
@@ -1505,7 +1577,7 @@ impl Picker {
             Options::Speed => {
                 // A form's request that names no level runs at the usual one.
                 self.tier = Some(option.to_owned())
-                    .filter(|tier| !self.for_a_form() || tier != head_model::STANDARD);
+                    .filter(|tier| !self.names_only_chosen() || tier != head_model::STANDARD);
             }
         }
     }
@@ -1521,7 +1593,7 @@ impl Picker {
         let at = options.iter().position(|o| o == picked);
         let next = match key {
             // A form starts with no effort picked: either key picks the first.
-            "right" | "left" if at.is_none() && self.for_a_form() => 0,
+            "right" | "left" if at.is_none() && self.names_only_chosen() => 0,
             "right" => (at.unwrap_or(0) + 1).min(options.len() - 1),
             "left" => at.unwrap_or(0).saturating_sub(1),
             _ => return false,
@@ -1556,11 +1628,14 @@ impl Picker {
     }
 
     /// An Alfonso's runner is sent only a different selection the list
-    /// shows, one change at a time. A form takes any pick the list shows.
+    /// shows, one change at a time. A form takes any pick the list shows, and
+    /// so does the picker of a quick session while no change is out: the
+    /// model it has only closes the dialog.
     pub fn can_change(&self) -> bool {
         match self.chooses {
             For::Alfonso => !self.sending && self.differs(),
             For::Form { .. } => self.selection().is_some(),
+            For::Session => !self.sending && self.selection().is_some(),
         }
     }
 
@@ -1575,7 +1650,8 @@ impl Picker {
         self.choices()?;
         Some(match self.chooses {
             For::Form { .. } => USE,
-            For::Alfonso if self.sending => CHANGING,
+            For::Alfonso | For::Session if self.sending => CHANGING,
+            For::Session => USE,
             For::Alfonso => CHANGE,
         })
     }
@@ -1589,7 +1665,7 @@ impl Picker {
     /// must authorize before the change is sent. Nothing when the button
     /// takes no press.
     pub fn change(&self, agent: &str) -> Option<(Operation, Selection)> {
-        if self.for_a_form() {
+        if self.chooses != For::Alfonso {
             return None;
         }
         let to = self.offered_change()?;
@@ -1607,6 +1683,12 @@ impl Picker {
         Some((operation, to))
     }
 
+    /// Whether a change was sent whose answer hasn't come, or came as a
+    /// refusal or as unknown.
+    pub fn unsettled(&self) -> bool {
+        self.sending || self.note.is_some()
+    }
+
     /// What to draw once the gate has let the change through and it is sent.
     pub fn start(&mut self) {
         self.sending = true;
@@ -1617,6 +1699,24 @@ impl Picker {
     pub fn disconnected(&mut self) {
         self.sending = false;
         self.note = Some(DISCONNECTED.into());
+    }
+
+    /// How the change of a quick session's model stands now: whether one is
+    /// on its way, and what became of the last one, where it changed nothing.
+    pub fn stands(&mut self, sending: bool, note: Option<String>) {
+        self.sending = sending;
+        self.note = note;
+    }
+
+    /// Whether the model a quick session has is `current`.
+    pub fn uses(&self, current: &Selection) -> bool {
+        self.current.as_ref() == Some(current)
+    }
+
+    /// The model a quick session has now, which another window may have
+    /// changed.
+    pub fn has_now(&mut self, current: &Selection) {
+        self.current = Some(current.clone());
     }
 
     /// Records a refusal, or returns the selection to show until the
@@ -1630,6 +1730,10 @@ impl Picker {
             Ok(changed) => Some(changed.model),
             Err(Refused::Unsupported(words) | Refused::Declined(words)) => {
                 self.note = Some(words);
+                None
+            }
+            Err(Refused::Move(refusal)) => {
+                self.note = Some(super::change_move::words("This Fonso", &refusal, None));
                 None
             }
             Err(Refused::Unknown(words)) => {
@@ -1866,6 +1970,7 @@ mod tests {
     fn list(models: Vec<Choice>) -> Choices {
         Choices {
             catalog_version: "41".into(),
+            empty_reason: None,
             runner_module: "thalamus-harness".into(),
             models,
         }
@@ -2621,6 +2726,47 @@ mod tests {
         assert!(again.holds(Offers::Listed(&list)));
         assert!(again.pick_shown("openai", "gpt-5.4-mini"));
         assert_eq!(again.selection().unwrap().variant, None);
+    }
+
+    #[test]
+    fn a_quick_sessions_picker_opens_on_its_model_and_waits_for_its_change() {
+        let held = selection("openai", "gpt-5.4", Some("high"), None);
+        let mut picker = Picker::for_session(held.clone());
+        assert!(matches!(picker.notice(), Some(Notice::Quiet(_))));
+        assert!(picker.button().is_none(), "nothing to press before a list");
+        assert!(picker.refresh_choices(sample(), &sample_names()));
+        let row = picker.picked_row().unwrap();
+        assert!(row.model_id == "gpt-5.4" && row.in_use);
+        assert_eq!(picker.options(Options::Effort).unwrap().1, "high");
+        assert_eq!(picker.button(), Some(USE));
+        assert_eq!(
+            picker.offered_change(),
+            Some(held.clone()),
+            "also unchanged"
+        );
+        assert!(picker.change("agent").is_none(), "no Fonso is changed");
+
+        // As in a form, no effort is put in for the person.
+        assert!(picker.pick_shown("anthropic", "claude-sonnet-5-5"));
+        let to = picker.selection().unwrap();
+        assert_eq!(to.service_tier, None);
+        picker.stands(true, None);
+        assert_eq!(picker.button(), Some(CHANGING));
+        assert_eq!(picker.offered_change(), None, "one change at a time");
+        picker.stands(false, Some("Not now.".into()));
+        assert_eq!(picker.note(), Some("Not now."));
+        assert_eq!(picker.offered_change(), Some(to.clone()), "the pick stays");
+        // Another window changed it: the mark moves, the pick stays.
+        assert!(picker.uses(&held));
+        picker.has_now(&to);
+        assert!(picker.uses(&to) && picker.picked_row().unwrap().in_use);
+
+        // A read that failed is told only where there is no list.
+        assert!(picker.says_failed("No list."));
+        let mut empty = Picker::for_session(held);
+        assert!(!empty.says_failed("No list."));
+        empty.read_failed("No list.");
+        assert!(empty.says_failed("No list."));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::pressable;
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 /// The page on a computer that already has CortexKit.

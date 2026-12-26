@@ -191,6 +191,7 @@ fn cancel_allow(w: &mut Window) {
     });
     let prompt = prompt(w);
     let _ = crate::gate::take_authorized();
+    read(w);
     press(w, "permission-answer-1");
     w.until("the key store's check", |_| prompt.asked() == 1);
     prompt.answer(CheckOutcome::CancelledOrDeclined);

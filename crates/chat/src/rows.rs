@@ -6,12 +6,13 @@
 //! the list places rows by their own heights, and room given any other way
 //! would not be counted.
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod call_facts;
-pub mod call_row;
-mod excerpt;
+pub mod ending;
+pub(crate) mod excerpt;
 pub mod fold;
 pub mod items;
-pub mod live;
+pub mod running;
 pub mod steps;
 pub mod tools;
 
@@ -21,7 +22,6 @@ use crate::transcript::CallFacts;
 
 use self::fold::{How, Now, Part, Shown, Summary, shown_with};
 use self::items::{Entry, Item, Sending};
-use self::live::Origins;
 use crate::chat_levels::View;
 
 /// The room above a row, by what the row follows. How many points each is,
@@ -81,20 +81,6 @@ impl Row {
         match &self.what {
             What::Item(item) => Some(item),
             _ => None,
-        }
-    }
-
-    pub fn represents(&self, message: &str, origins: &Origins) -> bool {
-        self.has_origin(origins, |id| id == message)
-    }
-
-    pub fn has_origin(&self, origins: &Origins, matches: impl Fn(&str) -> bool) -> bool {
-        let came_from = |key: &str| origins.get(key).is_some_and(|id| matches(id));
-        match &self.what {
-            What::Item(item) => came_from(item.id()),
-            What::Block(entries) => entries.iter().any(|entry| came_from(entry.id())),
-            What::Stretch { folded, .. } => folded.iter().any(|key| came_from(key)),
-            What::Now(_) | What::End => false,
         }
     }
 }
@@ -280,6 +266,7 @@ mod tests {
             id: id.into(),
             text: id.into(),
             quote: None,
+            changed_by: Vec::new(),
             about: None,
             photos: 0,
             files: Vec::new(),

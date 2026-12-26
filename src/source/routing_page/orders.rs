@@ -12,8 +12,10 @@ use alfonso_core::wire::routing_page::{Base, Catalog, Page};
 pub(crate) enum Choices {
     /// No answer yet.
     Reading,
+    /// The only answer so far was a failure.
     Failed,
-    /// The answer, which can name no model at all.
+    /// The last answer, which can name no model at all. It stands while they
+    /// are read again and when that fails.
     Read(ladder_choices::Choices),
 }
 
@@ -104,8 +106,10 @@ impl Orders {
             if !order.due {
                 continue;
             }
-            changed |= order.choices != Choices::Reading;
-            order.choices = Choices::Reading;
+            if order.choices == Choices::Failed {
+                order.choices = Choices::Reading;
+                changed = true;
+            }
             // An answer still on its way is to an older question.
             order.out = None;
             if asks {
@@ -131,7 +135,10 @@ impl Orders {
             return false;
         };
         order.out = None;
-        order.choices = reply.map_or(Choices::Failed, Choices::Read);
+        match (reply, &order.choices) {
+            (Err(_), Choices::Read(_)) => return true,
+            (reply, _) => order.choices = reply.map_or(Choices::Failed, Choices::Read),
+        }
         true
     }
 }

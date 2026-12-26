@@ -309,7 +309,7 @@ fn a_bracket_typed_while_a_file_goes_up_does_not_stop_its_message() {
     let edited = chat.clone();
     rig.rt.update(move |s, _| {
         let chats = &mut s.data.quick_sessions.chats;
-        chats.draft_mut(1, &edited).files = vec![picture];
+        chats.draft_mut(1, &edited).files.staged = vec![picture];
         chats.edited(1, &edited);
     });
     type_words(&mut rig.rt, &chat, "What's on this picture?");

@@ -195,11 +195,9 @@ fn table(s: &InWindow, params: &[Param], width: f32) -> El {
                         cell()
                             .w(name)
                             .child(mono(&param.name, 12., REGULAR, p.ink).wrap_anywhere())
-                            .children(
-                                param.required.then(|| {
-                                    words("required", 11., REGULAR, p.warn).wrap_anywhere()
-                                }),
-                            ),
+                            .children(param.required.then(|| {
+                                words("required", 11., REGULAR, p.page_warning).wrap_anywhere()
+                            })),
                     )
                     .child(
                         cell()

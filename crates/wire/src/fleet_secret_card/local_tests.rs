@@ -590,16 +590,17 @@ fn spelling_out_round_zero_neither_reopens_a_request_nor_matches_its_reply() {
             held.hand_on("B", second.clone().issue(at).unwrap(), at)
                 .is_err()
         );
-        assert_eq!(held.committed(&other, &Committed::Granted), None);
-        assert_eq!(held.committed(&key, &Committed::Uncertain), Some("A"));
+        assert!(!held.committed(&other, &Committed::Granted));
+        assert_eq!(held.owner(&key), Some(&"A"));
+        assert!(held.committed(&key, &Committed::Uncertain));
         assert!(held.hand_on("B", second.issue(at).unwrap(), at).is_err());
         let unknown = AttemptKey::decline(&replacement, None).unwrap();
-        assert!(!held.decline(&unknown, &replacement));
+        assert!(!held.decline(&unknown));
 
         let mut declined = Attempts::<&str>::default();
-        assert!(declined.decline(&unknown, &replacement));
+        assert!(declined.decline(&unknown));
         assert!(!declined.free(&key, at));
-        assert!(!declined.declines(&key, &current));
+        assert!(!declined.declines(&key));
         declined.undecline(&unknown);
         assert!(declined.free(&key, at));
     }
@@ -638,20 +639,27 @@ fn each_filings_allow_is_held_once_for_the_whole_app() {
     assert_eq!(refused.issued_at_ms(), at + 1, "given back, held nowhere");
     let kept: Vec<_> = held.handed_on().collect();
     assert_eq!(kept.len(), 1);
-    assert_eq!(*kept[0].0, "window A");
+    assert_eq!(kept[0].0, Some(&"window A"));
     assert_eq!(kept[0].1.issued_at_ms(), at, "the first, as issued");
     for other in others {
         let handoff = other.issue(at).unwrap();
         assert!(held.hand_on("window B", handoff, at).is_ok(), "its own");
     }
     assert_eq!(held.handed_on().count(), 3);
-    held.release(&key, None);
+    held.release(&key);
     assert!(held.free(&key, at));
     assert!(
         held.hand_on("window B", first.clone().issue(at).unwrap(), at)
             .is_ok()
     );
-    held.release(&key, Some(at + 2_500));
+    let turned_down = super::local::replies::Committed::Cancelled {
+        refusal: crate::wire::vault_cards::ConfirmationRefusal::Declined {
+            reason: "backoff",
+            retry_after_ms: Some(2_500),
+        },
+        retry_at_ms: Some(at + 2_500),
+    };
+    assert!(held.committed(&key, &turned_down));
     assert!(!held.free(&key, at + 2_499));
     let early = first.clone().issue(at + 2_499).unwrap();
     assert!(held.hand_on("window A", early, at + 2_499).is_err());

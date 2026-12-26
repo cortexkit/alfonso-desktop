@@ -196,6 +196,12 @@ pub fn waits_for_an_answer(card: &Card) -> bool {
     card.kind == KIND && card.expires_at.is_none()
 }
 
+/// What a card without an end says once it ended although nobody answered it.
+/// The changes stand in the settings files, and the service asks for them
+/// again with a new card. A card with an end can belong to a change that is
+/// dropped with it, so it never says this.
+pub const ENDED_UNANSWERED: &str = "This request ended without an answer. The changes still wait, and a new request comes for them.";
+
 /// The card and the names on it, when this computer could approve it
 /// given a registration.
 fn readable<'a>(current: &Current<'a>) -> Result<(&'a Card, Names), Refusal> {

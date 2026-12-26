@@ -7,7 +7,7 @@ use super::*;
 use crate::panes::settings::levels::{Half, Reads};
 use crate::panes::settings::rows::LevelRows;
 use crate::panes::settings::state::SettingsState;
-use crate::panes::settings::{Listed, form_sections, forms, search, setting_count};
+use crate::panes::settings::{Listed, form_sections, forms, search};
 use crate::wire::health::ModuleNames;
 use crate::wire::settings::{
     DraftKey, EditAction, Level, Show, decode_modules, decode_schema, decode_show,
@@ -390,7 +390,6 @@ fn a_hidden_setting_is_on_no_page_and_in_no_search_or_count() {
         ],
         "the setting marked hidden is on no page"
     );
-    assert_eq!(setting_count(&schema), "5 settings");
 
     // Read with the shortcut's condition holding, so only the hidden mark
     // keeps a setting out of the search.

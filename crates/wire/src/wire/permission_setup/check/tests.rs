@@ -138,7 +138,28 @@ fn every_example_reply_and_snapshot_reads() {
 /// The status request the app sends is the producer's example, byte for
 /// byte in its meaning: the same method and the same rows.
 #[tokio::test]
-async fn a_check_asks_each_module_once_for_its_verified_rows() {
+async fn a_check_asks_each_module_once_as_the_example_does() {
+    let calls = Played::new(
+        [
+            inventory(7, &[ACCESSIBILITY]),
+            inventory(7, &[ACCESSIBILITY]),
+        ],
+        [Ok(serde_json::from_str(example(12)).unwrap())],
+    );
+    assert!(check(&calls).await.unwrap().was_checked());
+    assert_eq!(
+        calls.asked(),
+        [json!({
+            "spawn": 7,
+            "body": serde_json::from_str::<Value>(example(11)).unwrap(),
+        })]
+    );
+}
+
+/// A program that Subconscious couldn't verify is asked about with the
+/// others: macOS can allow it already.
+#[tokio::test]
+async fn a_check_asks_about_a_program_that_is_not_verified_too() {
     let rows = [
         ACCESSIBILITY,
         ("mail", "full-disk-access", "ck-cerebellum-fda", None),
@@ -148,14 +169,16 @@ async fn a_check_asks_each_module_once_for_its_verified_rows() {
         [Ok(serde_json::from_str(example(12)).unwrap())],
     );
     let reading = check(&calls).await.unwrap();
-    assert!(reading.was_checked());
-    assert_eq!(
-        calls.asked(),
-        [json!({
-            "spawn": 7,
-            "body": serde_json::from_str::<Value>(example(11)).unwrap(),
-        })]
-    );
+    let [asked] = &calls.asked()[..] else {
+        panic!("asked once");
+    };
+    let asked: Vec<_> = asked["body"]["params"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["permission"].as_str().unwrap())
+        .collect();
+    assert_eq!(asked, ["accessibility", "full-disk-access"]);
     assert_eq!(
         states(&reading),
         [Some(PermissionStatusState::Granted), None]

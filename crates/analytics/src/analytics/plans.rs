@@ -13,6 +13,7 @@
 //! (a call to a model with a limit of its own also counts against the
 //! all-models one), so a plan's limits are listed under it and never added.
 
+use crate::phrases::capitalized;
 use crate::wire::analytics::multiplier::{Observation, Report};
 use crate::wire::model_names::Names;
 
@@ -22,7 +23,9 @@ pub struct Plan {
     /// "Claude · Max 20x".
     pub title: String,
     /// The fee over the observation's seven days, in billionths of a dollar.
-    pub fee_nanos: i64,
+    /// None when it isn't known: the plan has no known price, or none of its
+    /// limits has been measured yet.
+    pub fee_nanos: Option<i64>,
     /// The all-models limit first, then the others in Astrocyte's order.
     pub limits: Vec<Limit>,
 }
@@ -113,7 +116,7 @@ pub fn plans(report: &Report) -> Vec<Plan> {
                 key,
                 Plan {
                     title: plan_title(&latest.quota_provider, plan),
-                    fee_nanos: 0,
+                    fee_nanos: None,
                     limits: Vec::new(),
                 },
             ));
@@ -122,7 +125,7 @@ pub fn plans(report: &Report) -> Vec<Plan> {
         let held = &mut plans[at].1;
         // Every measured limit of a plan carries the plan's whole fee; one
         // that isn't measured yet carries none.
-        held.fee_nanos = held.fee_nanos.max(latest.fee_paid_nanos);
+        held.fee_nanos = held.fee_nanos.max(fee(latest));
         held.limits.push(limit);
     }
     plans
@@ -133,6 +136,16 @@ pub fn plans(report: &Report) -> Vec<Plan> {
             plan
         })
         .collect()
+}
+
+/// The plan's fee as one head gives it. Astrocyte must send a number, so it
+/// sends 0 for a price it doesn't know and for a limit it hasn't measured. A
+/// plan that really is free sends 0 as well, with the reason a measured limit
+/// always has then: nothing was paid, so there is no multiple.
+fn fee(head: &Observation) -> Option<i64> {
+    let because = |code: &str| head.eligibility_reasons.iter().any(|reason| reason == code);
+    let free = because("nonpositive_ratio") && !because("unpriced_plan");
+    (head.fee_paid_nanos > 0 || free).then_some(head.fee_paid_nanos)
 }
 
 /// Which calls a head's limit counts. A head with no scope is from before
@@ -227,12 +240,11 @@ fn period_words(minutes: u64) -> Option<String> {
 /// "anthropic/max_20x" of `claude` reads "Claude · Max 20x".
 pub fn plan_title(provider: &str, plan: &str) -> String {
     let name = plan.rsplit('/').next().unwrap_or(plan).replace('_', " ");
-    let mut chars = name.chars();
-    let name: String = chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default();
-    format!("{} \u{b7} {name}", super::provider_name(provider))
+    format!(
+        "{} \u{b7} {}",
+        super::provider_name(provider),
+        capitalized(&name)
+    )
 }
 
 /// A reason Astrocyte gives for not trusting a plan's quota multiple yet,
@@ -306,7 +318,7 @@ mod tests {
 
         // The all-models limit first, though Astrocyte serves it second.
         let claude = &plans[1];
-        assert_eq!(claude.fee_nanos, 7_000_000_000);
+        assert_eq!(claude.fee_nanos, Some(7_000_000_000));
         assert!(claude.whole().is_none(), "two limits are two lines");
         let said: Vec<(String, Option<f64>)> = claude
             .limits
@@ -334,7 +346,7 @@ mod tests {
         // that isn't measured yet carries no fee and is still listed, and one
         // whose models Astrocyte doesn't list says so.
         let antigravity = &plans[0];
-        assert_eq!(antigravity.fee_nanos, 7_000_000_000);
+        assert_eq!(antigravity.fee_nanos, Some(7_000_000_000));
         assert!(antigravity.whole().is_none());
         let said: Vec<String> = antigravity
             .limits
@@ -353,6 +365,42 @@ mod tests {
 
         // One all-models limit is the plan's own figure, on the plan's line.
         assert!(plans[2].whole().is_some());
+    }
+
+    // Astrocyte's 0 means three things, and only a free plan costs nothing.
+    #[test]
+    fn a_fee_of_zero_is_only_shown_for_a_plan_that_is_free() {
+        let fees = |edit: &dyn Fn(&mut Observation)| -> Vec<Option<i64>> {
+            let mut report =
+                report(fixture_bytes!("spend-multiplier-report-v3/pool-heads.json")).unwrap();
+            report
+                .latest
+                .retain(|head| head.plan.as_deref() == Some("anthropic/max_20x"));
+            assert_eq!(report.latest.len(), 2, "two limits of one plan");
+            report.latest.iter_mut().for_each(edit);
+            plans(&report).iter().map(|plan| plan.fee_nanos).collect()
+        };
+        let zero = |reasons: &[&str]| {
+            let reasons: Vec<String> = reasons.iter().map(|code| code.to_string()).collect();
+            fees(&|head| {
+                head.fee_paid_nanos = 0;
+                head.fee_multiplier = None;
+                head.eligibility_reasons = reasons.clone();
+            })
+        };
+        assert_eq!(zero(&["unpriced_plan", "nonpositive_ratio"]), [None]);
+        assert_eq!(zero(&["pool_list_missing"]), [None], "nothing measured");
+        assert_eq!(zero(&["nonpositive_ratio"]), [Some(0)], "a free plan");
+        // One limit still to be measured doesn't hide the plan's fee.
+        assert_eq!(
+            fees(&|head| {
+                if head.pool_scope.as_deref() == Some("subset") {
+                    head.fee_paid_nanos = 0;
+                    head.eligibility_reasons = vec!["pool_list_missing".into()];
+                }
+            }),
+            [Some(7_000_000_000)]
+        );
     }
 
     // A limit's trend is its own days. The plan's other limit has a head for

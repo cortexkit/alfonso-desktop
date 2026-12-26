@@ -1,7 +1,6 @@
-//! Entorhinal's reads of the kinds of project (`project.kinds`), one
-//! project's kind (`project.get_domain`) and the catalog packages this
-//! computer has recorded (`catalog.installed`). They come with Entorhinal
-//! 0.1.123. An older Entorhinal refuses each as an operation it doesn't
+//! Entorhinal's reads of the kinds of project (`project.kinds`) and the
+//! catalog packages this computer has recorded (`catalog.installed`). They
+//! come with Entorhinal 0.1.123. An older Entorhinal refuses each as an operation it doesn't
 //! offer, which [`Answer::NotYet`] keeps apart from a read that failed.
 
 mod words;
@@ -12,14 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
-use super::{Domain, Op, Request, decode};
+use super::{Op, Request, decode};
 
 pub fn kinds() -> Request {
     Request::new(Op::ProjectKinds, json!({}))
-}
-
-pub fn get_domain(project_id: &str) -> Request {
-    Request::new(Op::ProjectGetDomain, json!({"project_id": project_id}))
 }
 
 pub fn installed() -> Request {
@@ -135,13 +130,6 @@ pub fn kinds_reply(bytes: &[u8]) -> serde_json::Result<Vec<Kind>> {
                 .ok()
         })
         .collect())
-}
-
-/// `project.get_domain` answers with the same members as the project
-/// context's domain: the project's id and its domain, `null` when it has
-/// none.
-pub fn domain_reply(bytes: &[u8]) -> serde_json::Result<Domain> {
-    decode(bytes)
 }
 
 /// A catalog package this computer has recorded, with what uses it.

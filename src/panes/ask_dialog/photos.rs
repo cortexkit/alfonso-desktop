@@ -112,12 +112,45 @@ pub(super) fn remove(s: &mut App, which: impl Which, ask: &str, field: &str, ind
     }
 }
 
+/// Has the question say `reason` if the window `which` shows it, also while
+/// another dialog, such as one of its photos opened large, covers it.
 fn failure(s: &mut App, which: impl Which, ask: &str, reason: Option<String>) {
-    if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(which).dialog
-        && opened.id == ask
-    {
+    let which = s.windows.id_of(which);
+    let shows = |dialog: &Dialog| matches!(dialog, Dialog::Ask(opened) if opened.id == ask);
+    // Looked at first: borrowing a dialog mutably is a write, which builds
+    // every pane that reads it again.
+    let window = s.windows.get(which);
+    let dialog = if window.dialog.as_ref().is_some_and(shows) {
+        s.windows.get_mut(which).dialog.as_mut()
+    } else {
+        let covered = window
+            .covered_dialogs
+            .iter()
+            .position(|(dialog, _)| shows(dialog));
+        covered.map(|at| &mut s.windows.get_mut(which).covered_dialogs[at].0)
+    };
+    if let Some(Dialog::Ask(opened)) = dialog {
         opened.exchange.failure = reason;
     }
+}
+
+/// Says why files chosen in the system's dialog weren't taken: the question
+/// took files when that dialog opened, and no longer does.
+fn not_taken(s: &mut App, which: impl Which, ask: &str) {
+    let which = s.windows.id_of(which);
+    let computer = super::relink::between(s, which)
+        .then(|| match &*s.windows.get(which).dialog {
+            Some(Dialog::Ask(opened)) => opened.write_at.as_ref()?.place.computer(),
+            _ => None,
+        })
+        .flatten()
+        .map(|computer| send::shown_computer(s, computer));
+    failure(
+        s,
+        which,
+        ask,
+        Some(rules::not_attached(computer.as_deref())),
+    );
 }
 
 pub(super) fn prepare<T: Send + 'static>(
@@ -164,7 +197,6 @@ pub(super) fn prepare<T: Send + 'static>(
 /// the front so a quick paste cannot overtake an earlier, larger drop.
 pub(crate) fn ready(
     s: &mut App,
-    which: impl Which,
     ask: &str,
     field: &'static str,
     id: u64,
@@ -191,8 +223,12 @@ pub(crate) fn ready(
         }
     }
     let done = draft.preparing.is_empty();
-    if refused.is_some() {
-        failure(s, which, ask, refused);
+    if let Some(reason) = refused {
+        // The window that hears of the photos first needn't be the one that
+        // shows the question.
+        for window in s.windows.ids() {
+            failure(s, window, ask, Some(reason.clone()));
+        }
     }
     if done {
         settle_waits(s, ask, field);
@@ -283,10 +319,12 @@ fn paths(s: &mut App, ask: &str, target: Destination, paths: Vec<PathBuf>, tx: &
     let editor = target.editor(opened.form.as_ref(), tx);
     let place = editor
         .as_ref()
-        .and_then(|_| chat_files::elsewhere(s.data.place_of(&opened.agent)));
-    let name = place.map(|_| asker_name(opened, s.model.agent(&opened.agent)));
+        .and_then(|_| chat_files::elsewhere(s.data.place_of(&opened.agent), &s.data.machines()));
+    let name = place
+        .as_ref()
+        .map(|_| asker_name(opened, s.model.agent(&opened.agent)));
     let takes = can_stage(s, tx.window_key(), ask, field);
-    let split = rules::split_paths(paths, takes, name.as_deref().zip(place));
+    let split = rules::split_paths(paths, takes, name.as_deref().zip(place.as_deref()));
     prepare(s, tx.window_key(), ask, field, split.photos, |path| {
         let (name, bytes) = rules::read(&path)?;
         rules::stage(&name, bytes)
@@ -361,10 +399,11 @@ pub(super) fn attach(
     // opened again has it whether the question took photos or not, since
     // its message goes to a chat.
     let kept = super::closed_draft::writable(s, s.id(), ask, field);
+    let between = super::relink::between(s, s.id());
     if opened.id != ask
         || !rules::shows_paperclip(
             opened.taken.answer_photos || (kept && opened.closed.is_some()),
-            kept || send::can_act(s, s.id()),
+            kept || send::can_act(s, s.id()) || between,
             opened.exchange.sending,
             s.panes.ask_dialog.kept_send(ask, field).is_some(),
         )
@@ -373,8 +412,9 @@ pub(super) fn attach(
     }
     // While a send is on its way the paperclip keeps its place and a press
     // on it adds nothing. It dims with the ways to answer while an answer
-    // is on its way, and looks as it did while a question is.
-    let live = kept || opened.exchange.looks_live(opened.closed.is_some());
+    // is on its way or there is no link to answer over, and looks as it did
+    // while a question is.
+    let live = kept || (!between && opened.exchange.looks_live(opened.closed.is_some()));
     let ask = ask.to_string();
     let button = row()
         .key(key)
@@ -405,7 +445,13 @@ pub(super) fn attach(
                 failure(s, window, &ask, None);
             }
             files::pick_files(s, tx, "Attach photos", move |s, answer, tx| match answer {
-                Ok(Some(picked)) => paths(s, &ask, target, picked, tx),
+                Ok(Some(picked)) => {
+                    if writable(s, tx.window_key(), &ask, field).is_some() {
+                        paths(s, &ask, target, picked, tx);
+                    } else if !picked.is_empty() {
+                        not_taken(s, tx.window_key(), &ask);
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => failure(
                     s,

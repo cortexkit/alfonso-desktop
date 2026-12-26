@@ -7,12 +7,13 @@
 //! row the Sessions list holds for that row's computer: never from the model
 //! picked now, an Alfonso's binding or another computer's row. The chat is
 //! read and written only while that very row is proved to name it
-//! ([`super::proof`]). Everything kept of the chat is kept under that key,
-//! apart from the ordinary chats' stores:
+//! ([`super::proof`]).
 //!
-//! - its transcript, in [`QuickTranscripts`], read over the link proven for
-//!   the computer that owns it and resumed from the claim it held ([`poll`]);
-//!   while there is no such link the chat is away and its last copy stays;
+//! Its messages are a list like any other chat's (`source/chat_list.rs`), held
+//! under a name that has its computer in it ([`QuickChatKey::listed`]) and read
+//! over the link proven for that computer. While there is no such link the chat
+//! is away and what is held of it stays. Kept here, under the chat's whole key:
+//!
 //! - what its details say it lets this app do ([`details`]);
 //! - each window's unsent words and files for it, with a revision every
 //!   edit raises ([`DraftRevision`]), never saved and never restored;
@@ -23,44 +24,43 @@
 //!   that pressed shows something else, or the row's proof goes, no further
 //!   step of it goes ([`Chats::departed`], [`Chats::withdraw`]). Nothing is
 //!   ever sent again on its own;
-//! - Stop's hold and the stop it sends ([`stop`]);
-//! - its saved copy, in the quick chats' folder of the isolated cache
-//!   ([`save`], [`restore`]), deleted when its row retires
-//!   ([`super::deletes`]).
-//!
-//! What a window draws of the chat is made from its transcript under its
-//! own subject ([`fill`]).
+//! - each message its computer took, until the chat's list has it ([`sent`]);
+//! - Stop's hold and the stop it sends ([`stop`]).
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
+use alfonso_chat::list::follow::Follow;
+use alfonso_chat::list::words;
 use alfonso_core::attachments::Staged;
+use alfonso_core::chat_levels::Level;
 use alfonso_core::drafts::Draft as Words;
+use alfonso_core::panes::chat_files::ChatFiles;
 use alfonso_core::panes::quick_sessions::{OwnerKey, Retired, RowKey};
-use alfonso_core::wire::quick_chat::{QuickChatKey, QuickTranscripts, follow_quick_session};
+use alfonso_core::wire::outbox::Outbox;
+use alfonso_core::wire::quick_chat::{QuickChatKey, listed_session};
 use alfonso_core::wire::quick_sessions::Row;
-use alfonso_core::wire::transcript::{Held, Reading, cache};
-use alfonso_core::wire::{notices, wake};
+use alfonso_core::wire::transcript::Key;
 use rune::TextEdit;
-use tokio::sync::mpsc;
 
-use super::{App, Live, Which, area, proof};
-use crate::source::reach::{QuickReached, reach_quick_chat};
+use super::{App, Which, area, proof};
+use crate::shown::Shown;
+use crate::source::reach::{QuickReached, Reached, reach_quick_chat};
 
 pub(crate) mod details;
 pub(crate) mod files;
-pub(crate) mod fill;
-mod older;
 pub(crate) mod send;
+pub(crate) mod sent;
 pub(crate) mod stop;
 
-pub(super) use older::OlderRead;
-pub(crate) use older::read as read_older;
 pub(crate) use send::press_send;
 #[cfg(test)]
 pub(crate) use send::{Step, dispatch_step};
 pub(crate) use stop::poll_window;
+
+/// The level a quick session's chat shows until the person picks another
+/// in its header: its messages and each call of its work.
+pub(crate) const LEVEL: Level = Level::Work;
 
 /// The quick session's chat a window shows: the row a press opened it from
 /// and the chat that row named.
@@ -84,11 +84,9 @@ pub(crate) struct DraftRevision {
 #[derive(Default)]
 pub(crate) struct QuickDraft {
     pub(crate) words: crate::quote_box::Draft,
-    /// The files to go with the words, in the order they were added. A
-    /// quick session has no project folder, so each goes into the prompt.
-    pub(crate) files: Vec<Staged>,
-    /// Why a file was left out, until the files change.
-    pub(crate) note: Option<String>,
+    /// The files to go with the words, and why one was left out. A quick
+    /// session has no project folder, so each goes into the prompt.
+    pub(crate) files: ChatFiles,
     /// How the last message pressed for from this box ended, until the box
     /// changes or another press is taken.
     pub(crate) outcome: Option<Outcome>,
@@ -105,7 +103,12 @@ pub(crate) struct QuickDraft {
 impl QuickDraft {
     /// Whether the box holds something to send: words or a file.
     pub(crate) fn has_message(&self) -> bool {
-        !self.files.is_empty() || self.has_words()
+        self.files.has_message(self.has_words())
+    }
+
+    /// Whether Send waits for a file that is still being read or prepared.
+    pub(crate) fn waits_for_file(&self) -> bool {
+        self.files.preparing() > 0
     }
 
     fn has_words(&self) -> bool {
@@ -161,6 +164,8 @@ pub(crate) struct PendingSend {
     /// The id the message goes out under, the same for every press of one
     /// attempt, so the session takes it at most once.
     client_id: String,
+    /// When the person pressed for it first.
+    at: i64,
     /// The link the press was reviewed on. A step goes out only over it.
     route: QuickReached,
     /// What the press was made under. A step goes out only while the window
@@ -246,11 +251,16 @@ pub(crate) enum Settled {
 }
 
 /// Everything the app keeps of quick sessions' chats.
+#[derive(Default)]
 pub(crate) struct Chats {
-    /// Their transcripts, beside the ordinary chats' store and never in it.
-    pub(crate) transcripts: QuickTranscripts,
+    /// The messages that the sessions' computers took and that the chats' lists
+    /// may not have yet ([`sent`]).
+    pub(crate) sent: Shown<Outbox>,
     /// The chats some window shows.
     held: HashMap<QuickChatKey, Followed>,
+    /// The chats whose session is gone. What is held of one stays for as long as
+    /// a window shows it, and nothing reads it or writes to it again.
+    retired: HashSet<QuickChatKey>,
     /// Kept for as long as the app runs, so a number never comes back.
     serials: HashMap<QuickChatKey, Serials>,
     /// What each chat's details say it lets this app do, as last read over
@@ -260,12 +270,10 @@ pub(crate) struct Chats {
     stops: HashMap<QuickChatKey, stop::Asked>,
     /// Each window's hold on a chat's Stop, by window number.
     holding: HashMap<u64, stop::Holding>,
-    /// What each chat was last drawn from ([`fill`]).
-    made: HashMap<QuickChatKey, fill::Made>,
     /// The level each chat is shown at, where the person picked one; every
-    /// other chat shows at [`fill::LEVEL`]. Kept for as long as the app
+    /// other chat shows at [`LEVEL`]. Kept for as long as the app
     /// runs, and never saved.
-    levels: HashMap<QuickChatKey, alfonso_core::chat_levels::Level>,
+    levels: HashMap<QuickChatKey, Level>,
     /// The chat each row the Sessions list holds names, so a row's
     /// retirement reaches its chat.
     rows: HashMap<RowKey, QuickChatKey>,
@@ -277,29 +285,6 @@ pub(crate) struct Chats {
     /// of fresh ones, so what goes out can be compared with a recording.
     #[cfg(test)]
     pub(crate) next_ids: std::collections::VecDeque<String>,
-}
-
-impl Default for Chats {
-    fn default() -> Self {
-        Self {
-            // Read with the same records beside them as every other chat.
-            transcripts: QuickTranscripts::with_notice_records(true),
-            held: HashMap::new(),
-            serials: HashMap::new(),
-            details: HashMap::new(),
-            stops: HashMap::new(),
-            holding: HashMap::new(),
-            made: HashMap::new(),
-            levels: HashMap::new(),
-            rows: HashMap::new(),
-            drafts: HashMap::new(),
-            pending: Vec::new(),
-            attempts: 0,
-            settled: Vec::new(),
-            #[cfg(test)]
-            next_ids: std::collections::VecDeque::new(),
-        }
-    }
 }
 
 /// Whether window `which` shows a session's chat whose box holds words that
@@ -322,6 +307,19 @@ impl Chats {
     /// Window `window`'s box over `chat`, made empty if it has none.
     pub(crate) fn draft_mut(&mut self, window: u64, chat: &QuickChatKey) -> &mut QuickDraft {
         self.drafts.entry((window, chat.clone())).or_default()
+    }
+
+    /// The files of window `window`'s box over `chat`, to change, where the chat
+    /// still takes a message. A file that is read only after its session was
+    /// deleted goes nowhere, and nothing waits for it any more.
+    pub(crate) fn files_mut(&mut self, window: u64, chat: &QuickChatKey) -> Option<&mut ChatFiles> {
+        let sendable = self.sendable(chat);
+        let draft = self.drafts.get_mut(&(window, chat.clone()))?;
+        if !sendable {
+            draft.files.give_up_all();
+            return None;
+        }
+        Some(&mut draft.files)
     }
 
     /// The words or the files of window `window`'s box over `chat` changed:
@@ -349,8 +347,8 @@ impl Chats {
     }
 
     /// The level `chat` is shown at.
-    pub(crate) fn level_of(&self, chat: &QuickChatKey) -> alfonso_core::chat_levels::Level {
-        self.levels.get(chat).copied().unwrap_or(fill::LEVEL)
+    pub(crate) fn level_of(&self, chat: &QuickChatKey) -> Level {
+        self.levels.get(chat).copied().unwrap_or(LEVEL)
     }
 
     /// Window `window` closed: its words for every quick chat go with it,
@@ -370,7 +368,8 @@ impl Chats {
 
     /// Whether any box holds a file that wasn't sent.
     pub(crate) fn holds_files(&self) -> bool {
-        self.drafts.values().any(|draft| !draft.files.is_empty())
+        let holds = |files: &ChatFiles| !files.staged.is_empty() || files.preparing() > 0;
+        self.drafts.values().any(|draft| holds(&draft.files))
     }
 
     /// Whether window `window`'s box over `chat` holds something to send.
@@ -393,7 +392,7 @@ impl Chats {
     }
 
     /// The claim a read of `chat` goes out under now.
-    pub(super) fn claim(&self, chat: &QuickChatKey) -> u64 {
+    pub(crate) fn claim(&self, chat: &QuickChatKey) -> u64 {
         self.serials.get(chat).map_or(0, |serials| serials.reads)
     }
 
@@ -411,7 +410,7 @@ impl Chats {
 
     /// Whether an answer to a read of `chat` that went out under `claim` may
     /// still be kept: a window has shown the chat, proved, ever since.
-    pub(super) fn claims(&self, chat: &QuickChatKey, claim: u64) -> bool {
+    pub(crate) fn claims(&self, chat: &QuickChatKey, claim: u64) -> bool {
         self.claim(chat) == claim
             && self
                 .held
@@ -496,7 +495,7 @@ impl Chats {
     /// Whether a message may be pressed for in `chat`: not once its session
     /// is gone. The words stay in the box, to copy, all the same.
     pub(crate) fn sendable(&self, chat: &QuickChatKey) -> bool {
-        !self.transcripts.is_retired(chat)
+        !self.retired.contains(chat)
     }
 
     /// A fresh id for a message or a stop to go out under.
@@ -519,15 +518,19 @@ impl Chats {
         from: &DraftRevision,
         route: &QuickReached,
         authority: Authority,
+        at: i64,
     ) -> Option<Attempt> {
         if !self.sendable(&from.chat) || self.unsettled(from) {
             return None;
         }
         let draft = self.draft(from.window, &from.chat)?;
-        if draft.revision != from.revision || draft.possibly_received || !draft.has_message() {
+        if draft.revision != from.revision
+            || draft.possibly_received
+            || !draft.files.can_send(draft.has_words())
+        {
             return None;
         }
-        let (words, files) = (draft.words.saved(), draft.files.clone());
+        let (words, files) = (draft.words.saved(), draft.files.staged.clone());
         self.attempts += 1;
         let attempt = Attempt {
             chat: from.chat.clone(),
@@ -541,6 +544,7 @@ impl Chats {
             words,
             files,
             client_id,
+            at,
             route: route.clone(),
             authority,
             stopped: false,
@@ -548,7 +552,9 @@ impl Chats {
             not_sent: false,
             progress: send::Progress::default(),
         });
-        self.draft_mut(from.window, &from.chat).outcome = None;
+        let draft = self.draft_mut(from.window, &from.chat);
+        draft.outcome = None;
+        draft.files.note = None;
         Some(attempt)
     }
 
@@ -655,11 +661,13 @@ impl Chats {
                         || draft.words.quotes.iter().any(|part| part.before.focused);
                     draft.words = crate::quote_box::Draft::default();
                     draft.words.after.focused = typing;
-                    draft.files.clear();
-                    draft.note = None;
+                    draft.files.sent();
                     draft.revision += 1;
                 }
                 self.note(from, None, false);
+                let (words, files) = (pending.words.message(), pending.files);
+                let id = pending.client_id;
+                self.took(&pending.attempt.chat, id, words, files, pending.at);
                 Settled::Sent(pending.attempt)
             }
             send::Ended::Refused(reason) => {
@@ -695,7 +703,6 @@ impl Chats {
     fn let_go(&mut self, chat: &QuickChatKey) {
         if self.held.remove(chat).is_some() {
             self.serials.entry(chat.clone()).or_default().end_reads();
-            self.transcripts.release(chat);
         }
     }
 
@@ -774,23 +781,23 @@ impl Chats {
         }
     }
 
-    /// Each of `retired` rows' sessions is gone: its chat is never read,
-    /// saved or sent to again, its saved copy in `cache` is deleted, and
-    /// what was pressed for in it settles. A window showing the chat keeps
-    /// its last copy and its words.
-    pub(crate) fn retire_rows(&mut self, retired: &[Retired], cache: Option<&Path>) {
-        for gone in retired {
-            if let Some(chat) = self.rows.remove(&gone.key) {
-                self.retire(&chat, cache);
-            }
+    /// Each of `retired` rows' sessions is gone: its chat is never read or
+    /// sent to again, and what was pressed for in it settles. A window showing
+    /// the chat keeps its last copy and its words. Returns the chats, whose
+    /// copies on disk have to go.
+    pub(crate) fn retire_rows(&mut self, retired: &[Retired]) -> Vec<QuickChatKey> {
+        let gone = retired
+            .iter()
+            .filter_map(|gone| self.rows.remove(&gone.key));
+        let gone: Vec<QuickChatKey> = gone.collect();
+        for chat in &gone {
+            self.retire(chat);
         }
+        gone
     }
 
-    fn retire(&mut self, chat: &QuickChatKey, saved: Option<&Path>) {
-        self.transcripts.retire(chat);
-        if let Some(saved) = saved {
-            cache::remove_quick(&cache::quick_dir(saved), chat);
-        }
+    fn retire(&mut self, chat: &QuickChatKey) {
+        self.retired.insert(chat.clone());
         let ended: Vec<(Attempt, send::Ended)> = self
             .pending(chat)
             // One already settled as never sent was reported then.
@@ -821,8 +828,40 @@ impl Chats {
     fn forget_beside(&mut self, chat: &QuickChatKey) {
         self.details.remove(chat);
         self.stops.remove(chat);
-        self.made.remove(chat);
         self.levels.remove(chat);
+        self.let_sent_go(chat);
+    }
+
+    /// The chats that are known under a name of their own: those some window
+    /// shows.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = &QuickChatKey> {
+        self.held.keys()
+    }
+
+    /// Has `chat` be one that some window shows, for a test without one.
+    #[cfg(test)]
+    pub(crate) fn show_for_test(&mut self, chat: &QuickChatKey) {
+        let (route, claim) = (None, 0);
+        self.held.insert(chat.clone(), Followed { route, claim });
+    }
+
+    /// The shown chat that goes by `listed` ([`QuickChatKey::listed`]).
+    pub(crate) fn listed(&self, listed: &Key) -> Option<&QuickChatKey> {
+        if listed_session(listed) == listed.1 {
+            return None;
+        }
+        self.held.keys().find(|chat| chat.listed() == *listed)
+    }
+
+    /// The way a read of `chat` goes now, with what must still hold when its
+    /// answer comes. None while the chat is away, isn't proved or its session
+    /// is gone.
+    pub(crate) fn way_to(&self, chat: &QuickChatKey) -> Option<Reached> {
+        let claim = self.claim(chat);
+        if !self.sendable(chat) || !self.claims(chat, claim) {
+            return None;
+        }
+        Some(Reached::quick(chat.clone(), claim, self.held_route(chat)?))
     }
 
     /// The route `chat`'s follow reads over, while a window shows the chat,
@@ -902,7 +941,11 @@ pub(crate) fn begin_send(
     if !now.same_route(route) {
         return None;
     }
-    s.data.quick_sessions.chats.begin(from, route, authority)
+    let at = s.app_clock_ms();
+    s.data
+        .quick_sessions
+        .chats
+        .begin(from, route, authority, at)
 }
 
 /// A new press, through the input gate, to send again `attempt`, which was
@@ -934,7 +977,9 @@ pub(crate) fn retry(s: &mut App, attempt: &Attempt, route: &QuickReached) -> Opt
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Head {
     pub(crate) title: String,
-    pub(crate) computer: String,
+    pub(crate) owner: OwnerKey,
+    /// The name the row gives the computer. Show [`Self::computer`] instead.
+    sent: String,
     /// The folder's whole path. Show [`Self::place`] or
     /// [`Self::place_name`] instead: a folder of the session's own has an id
     /// in its path.
@@ -949,6 +994,11 @@ pub(crate) struct Head {
 }
 
 impl Head {
+    /// What the computer that owns the session is called now.
+    pub(crate) fn computer(&self, s: &App) -> String {
+        super::forms::owner_called(s, &self.owner, &self.sent)
+    }
+
     /// Where the session works, in full: its folder's path, or No project.
     pub(crate) fn place(&self) -> &str {
         if self.own_folder {
@@ -992,7 +1042,8 @@ pub(crate) fn head(s: &App, shown: &ShownChat) -> Option<Head> {
                 folder_name(&row.folder).to_owned()
             }
         }),
-        computer: row.computer.name.clone(),
+        owner: shown.row.owner.clone(),
+        sent: row.computer.name.clone(),
         folder: row.folder.clone(),
         own_folder: row.own_folder,
         in_project: row.project_id.is_some(),
@@ -1021,29 +1072,59 @@ pub(crate) fn proved(s: &App, shown: &ShownChat) -> bool {
 }
 
 /// Whether `chat` is away: its owner has no link this app may read it over
-/// now, or its own read failed because that link couldn't be reached. Its
-/// last copy and every window's words stay. A read refused for another
-/// reason, one still going, or a row no longer proved is not away: the
-/// computer can be reached all the same.
+/// now, or that link doesn't reach the service that has the chat. What is held
+/// of it and every window's words stay. A read refused for another reason, one
+/// still going, or a row no longer proved is not away: the computer can be
+/// reached all the same.
 pub(crate) fn away(s: &App, chat: &QuickChatKey) -> bool {
-    let chats = &s.data.quick_sessions.chats;
     if reach_quick_chat(s, chat).is_none() {
         return true;
     }
-    matches!(
-        chats.transcripts.of(chat).map(|transcript| &transcript.state),
-        Some(alfonso_core::wire::transcript::State::Failed(reason)) if unreachable(reason)
-    )
+    let listed = chat.listed();
+    let failure = s.data.held_chat_list(&listed).and_then(|follow: &Follow| {
+        let refused = follow.refused();
+        refused.or(follow.trouble())
+    });
+    // An older service is reached, and the chat says itself what to do then.
+    failure.is_some_and(|failure| !words::is_too_old(failure))
+        && s.data
+            .chat_list_words(&listed)
+            .is_some_and(|reason| unreachable(&reason))
 }
 
-/// Whether a failed read's `reason` says its link couldn't be reached, didn't
-/// answer or needs an update first, as the transcript's reader words those
-/// failures.
+/// Whether the sentence `reason` says that a link couldn't be reached, didn't
+/// answer or needs an update first.
 fn unreachable(reason: &str) -> bool {
     reason.ends_with("can\u{2019}t be reached right now.")
         || reason.ends_with("didn\u{2019}t answer in time.")
         || alfonso_core::wire::conn::says_too_old(reason)
         || reason == alfonso_core::wire::update_restart::RESTARTING
+}
+
+/// What a line in `chat` calls the computer that serves it. The chat names
+/// that computer by its machine id, and a paired one's name is kept by the
+/// fingerprint of its pairing.
+pub(crate) fn serving(data: &crate::source::Data, chat: &QuickChatKey) -> String {
+    let here = Shown::peek(&data.project_computers).this_computer();
+    let paired = data
+        .links
+        .paired_entries()
+        .into_iter()
+        .find(|paired| paired.box_id == Some(chat.computer()));
+    let (name, paired) = match paired {
+        Some(paired) if here != Some(chat.computer()) => {
+            (data.computer_label(paired.fingerprint), true)
+        }
+        _ => (data.this_label(), false),
+    };
+    alfonso_core::wire::transcript::computer_label(name, paired).to_owned()
+}
+
+/// Whether window `which` could write to `chat` now: it shows the chat, whose
+/// row is proved, and no script drives it.
+pub(crate) fn writes_in(s: &App, which: impl Which, chat: &QuickChatKey) -> bool {
+    let window = s.windows.id_of(which);
+    !s.windows.get(window).gate.looks_only() && authority(s, window, chat).is_some()
 }
 
 /// The chats every window shows, each once, with the route it may be read
@@ -1068,9 +1149,9 @@ fn wanted(s: &App) -> Vec<(QuickChatKey, Option<QuickReached>)> {
     wanted
 }
 
-/// Follows each quick chat a window shows over the link proven for its
-/// owner, restarting it when that link changes or the proof went since, and
-/// stopping it while there is none, and lets go of the chats no window
+/// Settles over which link each quick chat a window shows is read: the one
+/// proven for its owner, or none. When that link changes or the proof went
+/// since, the chat is read under another claim. Lets go of the chats no window
 /// shows. Returns whether a chat's route changed.
 pub(super) fn poll(s: &mut App) -> bool {
     let wanted = wanted(s);
@@ -1107,7 +1188,7 @@ pub(super) fn poll(s: &mut App) -> bool {
         .collect();
     for chat in gone {
         chats.let_go(&chat);
-        if chats.transcripts.is_retired(&chat) {
+        if chats.retired.contains(&chat) {
             chats.forget_beside(&chat);
         }
         changed = true;
@@ -1116,7 +1197,11 @@ pub(super) fn poll(s: &mut App) -> bool {
         // A chat whose session is gone keeps the copy its window shows, if
         // it has one, and is never read again, whatever its owner's link
         // does.
-        if chats.transcripts.is_retired(&chat) {
+        if chats.retired.contains(&chat) {
+            chats.held.entry(chat).or_insert(Followed {
+                route: None,
+                claim: 0,
+            });
             continue;
         }
         let claim = chats.claim(&chat);
@@ -1132,13 +1217,12 @@ pub(super) fn poll(s: &mut App) -> bool {
             continue;
         }
         changed = true;
-        // A follow over another link, or one with none, stops; the chat
-        // keeps its last copy, and a new follow resumes from its claim.
+        // What was asked for over another link counts no more. The chat keeps
+        // what is held of it, and its list goes on from there.
         if chats.held.contains_key(&chat) {
             chats.let_go(&chat);
         }
         let claim = chats.claim(&chat);
-        let resume = chats.transcripts.acquire(&chat, route.is_some());
         chats.held.insert(
             chat.clone(),
             Followed {
@@ -1146,20 +1230,17 @@ pub(super) fn poll(s: &mut App) -> bool {
                 claim,
             },
         );
-        if let (Some(route), Some(resume)) = (route, resume) {
+        if let Some(route) = route {
             // What the chat lets this app do is read again over each new
             // route, beside its messages.
             details::read(live, chats, &chat, &route, claim);
-            follow(live, chats, &chat, route, claim, resume);
         }
     }
-    read_beside(live, chats);
-    save(s);
     changed
 }
 
 /// Check again on window `which`'s chat, while it is away: that same chat is
-/// read again from its claim, over its owner's link as it stands now, and
+/// read on from what is held of it, over its owner's link as it stands now, and
 /// nothing is written. A chat with no route stays away until one comes.
 pub(crate) fn check_again(s: &mut App, which: impl Which) {
     let Some(chat) = area::visit(s, which).map(|visit| visit.shown.chat.clone()) else {
@@ -1167,145 +1248,6 @@ pub(crate) fn check_again(s: &mut App, which: impl Which) {
     };
     s.data.quick_sessions.chats.let_go(&chat);
     s.wake_for_poll();
-}
-
-/// Reads what stands beside each followed quick chat's messages where a
-/// read is due, as for any chat and over the same link as its follow: the
-/// record of what each message was, which its rows wait for before they
-/// show, and what came with a call's result.
-fn read_beside(live: &Live, chats: &mut Chats) {
-    let accept = chats.transcripts.accepts_notice_records();
-    for (chat, held) in &chats.held {
-        let claim = held.claim;
-        let Some(route) = &held.route else {
-            continue;
-        };
-        let now = std::time::Instant::now();
-        if let Some(Some(asked)) = chats
-            .transcripts
-            .update(chat, |store, pair| store.begin_wakes(pair, now))
-        {
-            let (route, out, chat) = (route.clone(), live.out.clone(), chat.clone());
-            live.runtime.spawn(async move {
-                let read = wake::read(&route.conn, &chat.pair(), &asked.message_ids, accept).await;
-                out.change(move |data| {
-                    if route.current(data) && data.quick_sessions.chats.claims(&chat, claim) {
-                        data.quick_sessions
-                            .chats
-                            .transcripts
-                            .update(&chat, |store, pair| {
-                                store.apply_wakes(pair, &asked, read, std::time::Instant::now())
-                            });
-                    }
-                });
-            });
-        }
-        let Some(Some(asked)) = chats
-            .transcripts
-            .update(chat, |store, pair| store.begin_follow_notices(pair))
-        else {
-            continue;
-        };
-        let (route, out, chat) = (route.clone(), live.out.clone(), chat.clone());
-        live.runtime.spawn(async move {
-            let read = notices::read(&route.conn, &chat.pair(), &asked.calls, accept).await;
-            out.change(move |data| {
-                if route.current(data) && data.quick_sessions.chats.claims(&chat, claim) {
-                    data.quick_sessions
-                        .chats
-                        .transcripts
-                        .update(&chat, |store, pair| {
-                            store.apply_follow_notices(pair, &asked, read)
-                        });
-                }
-            });
-        });
-    }
-}
-
-/// Starts the follow of `chat` over `route` under claim `claim`. Its answers
-/// land in `chat`'s own store, and only while `route` is still its owner's
-/// link and the claim stands.
-fn follow(
-    live: &Live,
-    chats: &mut Chats,
-    chat: &QuickChatKey,
-    route: QuickReached,
-    claim: u64,
-    resume: Option<Held>,
-) {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let (shown, shown_rx) = tokio::sync::watch::channel(true);
-    let task = live
-        .runtime
-        .spawn(follow_quick_session(
-            route.conn.clone(),
-            chat.clone(),
-            resume,
-            shown_rx,
-            tx,
-        ))
-        .abort_handle();
-    let Some(generation) = chats.transcripts.update(chat, |store, pair| {
-        store.begin_follow(pair, Reading::new(task.clone(), shown, None))
-    }) else {
-        task.abort();
-        return;
-    };
-    let (out, chat) = (live.out.clone(), chat.clone());
-    // Ends once the follow does, which drops its end of the channel.
-    live.runtime.spawn(async move {
-        while let Some(update) = rx.recv().await {
-            let (chat, route) = (chat.clone(), route.clone());
-            let sent = out.change_at(move |data, received| {
-                if !route.current(data) || !data.quick_sessions.chats.claims(&chat, claim) {
-                    return;
-                }
-                let host = &mut data.quick_sessions;
-                let held = host.chats.transcripts.of(&chat);
-                host.readers
-                    .turns(&chat)
-                    .arriving(claim, &update, received, held);
-                host.chats.transcripts.update(&chat, |store, pair| {
-                    store.apply_update_at(pair, generation, update, received);
-                });
-            });
-            if !sent {
-                return;
-            }
-        }
-    });
-}
-
-/// Saves every quick chat changed since it was last saved into the quick
-/// chats' folder of the isolated cache. Outside a test there is none, and
-/// nothing is saved.
-pub(crate) fn save(s: &mut App) {
-    let host = &mut s.data.quick_sessions;
-    let Some(saved) = host.interactions.cache() else {
-        return;
-    };
-    let writes = cache::take_changed_quick(&mut host.chats.transcripts);
-    cache::write_all(&cache::quick_dir(saved), writes);
-}
-
-/// Reads back the quick chats saved in the isolated cache, as kept chats.
-/// Only their messages and claims come back: no words being written and
-/// nothing pressed for, and each is read again only over its owner's link
-/// as that link stands now.
-#[allow(
-    dead_code,
-    reason = "no cache folder outside a test; nothing outside one reads"
-)]
-pub(crate) fn restore(s: &mut App) {
-    let host = &mut s.data.quick_sessions;
-    let Some(saved) = host.interactions.cache() else {
-        return;
-    };
-    cache::restore_quick(
-        &mut host.chats.transcripts,
-        cache::read_saved(&cache::quick_dir(saved)),
-    );
 }
 
 /// The destination a quick chat's message box was drawn with: the words, the
@@ -1426,12 +1368,7 @@ pub(crate) fn review(
 /// window `which`'s detail control asks: only while `which` still shows that
 /// very chat, so a pick in a panel opened over another chat changes nothing.
 /// Returns whether the level changed.
-pub(crate) fn set_level(
-    s: &mut App,
-    which: impl Which,
-    chat: &QuickChatKey,
-    level: alfonso_core::chat_levels::Level,
-) -> bool {
+pub(crate) fn set_level(s: &mut App, which: impl Which, chat: &QuickChatKey, level: Level) -> bool {
     let shows = area::visit(s, which).is_some_and(|visit| &visit.shown.chat == chat);
     if !shows || s.data.quick_sessions.chats.level_of(chat) == level {
         return false;
@@ -1441,7 +1378,6 @@ pub(crate) fn set_level(
         .chats
         .levels
         .insert(chat.clone(), level);
-    fill::fill(s);
-    s.sync_quick_panes();
+    s.draw_chat_lists();
     true
 }

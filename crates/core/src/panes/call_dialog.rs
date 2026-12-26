@@ -13,14 +13,42 @@ pub const NOT_SENT_SHORT: &str = "not sent";
 
 use crate::context_parts::{self, Body, EntryBody, Param, Tokens};
 use crate::model;
+use crate::sizes::size;
 use crate::step_log::{self, ExactRead, Syntax};
-use crate::wire::transcript::{Message, Part, Role};
+use crate::wire::shells::names_call;
+use crate::wire::transcript::{Message, Part};
+use alfonso_chat::list::messages::{Call, Messages};
+use alfonso_chat::list::shown::Edge;
+use alfonso_chat::rows::ending::unanswered_words;
+use alfonso_chat::rows::fold::lasted;
 
 pub mod cache;
 pub mod hunk;
 pub mod page;
 
-/// One stored call, even on a runner that supplies no tool-call key.
+/// What a call is opened with.
+///
+/// The dialog holds on to the entry's name from the moment it has found it: a
+/// call keeps that name when its reply is stored and when the message gets
+/// another name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallRef {
+    /// The name of its entry in the chat's list.
+    Entry(String),
+    /// What another module calls it, or a row that names no entry.
+    Key {
+        /// The key the runner gave the call. It can also be the bare id the
+        /// model gave it.
+        key: String,
+        /// The name of the message it is in, where whoever opens it knows
+        /// that.
+        message: Option<String>,
+    },
+}
+
+/// Where a call is stored, by which it is read whole. A runner needn't give a
+/// call a key. The message can get another name when it is stored, so a dialog
+/// holds on to the call by its entry ([`CallRef`]) and not by this.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallId {
     pub message: String,
@@ -28,11 +56,20 @@ pub struct CallId {
 }
 
 impl CallId {
-    /// Locate the call without relying on the position of a loaded chat page.
-    pub fn find<'a>(&self, messages: &'a [Message]) -> Option<(&'a Message, &'a Part)> {
-        let message = messages.iter().find(|m| m.message_id == self.message)?;
-        let part = message.parts.get(self.part)?;
-        matches!(part, Part::Tool { .. }).then_some((message, part))
+    /// Where the stored message has this call of the list. A stored message can
+    /// have parts that no entry stands for, and they count.
+    pub fn of(messages: &Messages, call: &Call<'_>) -> Self {
+        let place = || {
+            let mut parts = call.message.parts.iter();
+            parts.position(|part| std::ptr::eq(part, call.part))
+        };
+        Self {
+            message: call.message.message_id.clone(),
+            part: messages
+                .stored_part(call.entry)
+                .or_else(place)
+                .unwrap_or_default(),
+        }
     }
 
     /// Locate the same call in the whole message. The runner's call key can
@@ -57,11 +94,25 @@ impl CallId {
         else {
             return None;
         };
+        // A key that only one of the two has tells nothing.
+        let is_it = |key: &Option<String>| match (key, part_key) {
+            (Some(key), Some(own)) => key == own,
+            _ => true,
+        };
         let matches = |part: &Part| {
             matches!(part, Part::Tool { tool: candidate, call_id: id, part_key: key, .. }
-                if candidate == tool && call_id == id && part_key == key)
+                if candidate == tool && call_id == id && is_it(key))
         };
-        if call_id.is_some() || part_key.is_some() {
+        let is_keyed = |part: &Part| {
+            matches!(
+                part,
+                Part::Tool {
+                    part_key: Some(_),
+                    ..
+                }
+            )
+        };
+        if call_id.is_some() || part_key.is_some() && whole.parts.iter().any(is_keyed) {
             whole.parts.iter().find(|part| matches(part))
         } else {
             whole.parts.get(self.part).filter(|part| matches(part))
@@ -69,68 +120,69 @@ impl CallId {
     }
 }
 
-/// One-based position and neighbours in the held transcript, without wrapping.
-#[derive(Debug, PartialEq, Eq)]
+/// Where a call stands among those of the part of the chat that is held, from
+/// one and without wrapping. The calls before and after it are named by their
+/// entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Position {
     pub number: usize,
     pub total: usize,
-    pub before: Option<CallId>,
-    pub after: Option<CallId>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// There is no call on one side of it yet, and the chat goes on there.
+    /// It is being read.
+    pub reads_on: bool,
 }
 
 impl Position {
     pub fn label(&self) -> String {
         format!("{} of {}", self.number, self.total)
     }
+
+    /// None when `messages` doesn't have the call.
+    pub fn of(messages: &Messages, entry: &str) -> Option<Self> {
+        messages.call(entry)?;
+        let near = messages.neighbours(entry);
+        let reads_on = near.before.is_none() && messages.above() == Edge::More
+            || near.after.is_none() && messages.below() == Edge::More;
+        Some(Self {
+            number: near.number,
+            total: near.total,
+            before: near.before.map(str::to_owned),
+            after: near.after.map(str::to_owned),
+            reads_on,
+        })
+    }
 }
 
-/// Work folds and scroll position do not change which calls can be stepped to.
-pub fn position(messages: &[Message], selected: &CallId) -> Option<Position> {
-    let (calls, at) = call_order(messages, selected)?;
-    Some(Position {
-        number: at + 1,
-        total: calls.len(),
-        before: at.checked_sub(1).and_then(|i| call_at(&calls, i)),
-        after: call_at(&calls, at + 1),
-    })
-}
-
-type OrderedCalls<'a> = Vec<(&'a str, usize)>;
-
-fn call_at(calls: &[(&str, usize)], at: usize) -> Option<CallId> {
-    let &(message, part) = calls.get(at)?;
-    Some(CallId {
-        message: message.to_owned(),
-        part,
-    })
-}
-
-fn call_order<'a>(messages: &'a [Message], selected: &CallId) -> Option<(OrderedCalls<'a>, usize)> {
-    let calls: Vec<_> = messages
-        .iter()
-        .filter(|m| m.role == Role::Assistant)
-        .flat_map(|m| {
-            m.parts.iter().enumerate().filter_map(|(index, part)| {
-                matches!(part, Part::Tool { .. }).then_some((m.message_id.as_str(), index))
-            })
+/// The call that `call` names in this part of the chat, by its entry.
+///
+/// AFT's row of a command can have the bare id that the model gave the call,
+/// so where no call has the key, that is looked for as well. Two messages can
+/// each have a call of that id. The one in `message` is meant then, and
+/// without a message, or without that message, neither.
+pub fn find<'a>(messages: &'a Messages, call: &CallRef) -> Option<&'a str> {
+    let (key, message) = match call {
+        CallRef::Entry(entry) => return messages.call(entry).map(|call| call.entry),
+        CallRef::Key { key, .. } if key.is_empty() => return None,
+        CallRef::Key { key, message } => (key, message.as_deref()),
+    };
+    let keyed = messages.by_key(key);
+    if let Some(call) = keyed.and_then(|entry| messages.call(entry)) {
+        return Some(call.entry);
+    }
+    let named: Vec<Call> = messages
+        .calls()
+        .filter(|call| {
+            matches!(call.part, Part::Tool { call_id: Some(id), .. }
+                if names_call(key, &call.message.message_id, id))
         })
         .collect();
-    let at = calls
-        .iter()
-        .position(|&(message, part)| message == selected.message && part == selected.part)?;
-    Some((calls, at))
-}
-
-/// Nearest calls first, breaking ties in transcript order.
-pub fn neighbours(messages: &[Message], selected: &CallId) -> Vec<CallId> {
-    let Some((calls, at)) = call_order(messages, selected) else {
-        return Vec::new();
-    };
-    (1..=2)
-        .flat_map(|distance| [at.checked_sub(distance), Some(at + distance)])
-        .flatten()
-        .filter_map(|index| call_at(&calls, index))
-        .collect()
+    let its = |call: &&Call| message == Some(call.message.message_id.as_str());
+    match (named.iter().find(its), named.as_slice()) {
+        (Some(call), _) | (None, [call]) => Some(call.entry),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,7 +260,9 @@ pub struct Outcome {
     pub running: bool,
 }
 
-pub fn outcome(part: &Part) -> Option<Outcome> {
+/// How a call stands. `runs` is what the chat's list says of its entry. A part
+/// alone can't tell a call that runs from one whose end nobody recorded.
+pub fn outcome(part: &Part, runs: bool) -> Option<Outcome> {
     let Part::Tool {
         finished_at_ms,
         status,
@@ -219,25 +273,38 @@ pub fn outcome(part: &Part) -> Option<Outcome> {
     else {
         return None;
     };
+    if runs {
+        return Some(Outcome {
+            label: "Running".into(),
+            tone: Tone::Muted,
+            running: true,
+        });
+    }
     let status = status.as_deref();
-    let (label, tone, running) = match (status, unanswered.as_deref(), *is_error, finished_at_ms) {
-        (Some("refused" | "denied"), _, _, _) | (_, Some("denied" | "refused"), _, _) => {
-            ("Refused", Tone::Danger, false)
-        }
-        (_, Some("interrupted"), _, _) => ("Interrupted", Tone::Danger, false),
-        (Some("error" | "failed"), _, _, _) | (_, _, Some(true), _) => {
-            ("Failed", Tone::Danger, false)
-        }
-        (_, Some(_), _, _) => ("No answer", Tone::Danger, false),
-        (Some("running" | "pending"), _, _, None) => ("Running", Tone::Muted, true),
-        (Some("completed"), _, _, _) | (_, _, _, Some(_)) => ("Done", Tone::Muted, false),
-        _ => return None,
-    };
+    let (label, tone): (Cow<'static, str>, Tone) =
+        match (status, unanswered.as_deref(), *is_error, finished_at_ms) {
+            (Some("refused" | "denied"), _, _, _) | (_, Some("denied" | "refused"), _, _) => {
+                ("Refused".into(), Tone::Danger)
+            }
+            // An error can stand beside the reason, for the model to read.
+            (_, Some(why), _, _) => (unanswered_words(why).into(), Tone::Muted),
+            (Some("error" | "failed"), _, _, _) | (_, _, Some(true), _) => {
+                ("Failed".into(), Tone::Danger)
+            }
+            (Some("completed"), _, _, _) | (_, _, _, Some(_)) => ("Done".into(), Tone::Muted),
+            _ => return None,
+        };
     Some(Outcome {
-        label: label.into(),
+        label,
         tone,
-        running,
+        running: false,
     })
+}
+
+/// Whether the part itself says that its call has ended. A whole message was
+/// read at one moment, so its part can be of a call that still ran then.
+pub fn has_ended(part: &Part) -> bool {
+    outcome(part, false).is_some()
 }
 
 /// The caller supplies the exact title and subtitle its chat row uses.
@@ -257,7 +324,7 @@ pub fn header<'a>(
     title: &'a str,
     subtitle: &'a str,
     author: &'a str,
-    part: &Part,
+    (part, runs): (&Part, bool),
     now: u64,
     zone: crate::clock::Zone,
 ) -> Header<'a> {
@@ -268,7 +335,7 @@ pub fn header<'a>(
         clock: None,
         duration: None,
         elapsed: None,
-        outcome: outcome(part),
+        outcome: outcome(part, runs),
     };
     if let Part::Tool {
         started_at_ms: Some(start),
@@ -292,12 +359,17 @@ pub fn header<'a>(
     head
 }
 
+/// A call's length of time, in the words of its line in the chat.
 pub(super) fn duration(ms: u64) -> String {
-    match ms {
-        0..1000 => format!("{ms} ms"),
-        1000..10000 => format!("{:.1} s", ms as f64 / 1000.),
-        10000..60000 => format!("{:.0} s", ms as f64 / 1000.),
-        _ => format!("{:.0} min", ms as f64 / 60000.),
+    lasted(i64::try_from(ms).unwrap_or(i64::MAX))
+}
+
+/// How long a call may take at most. A limit is mostly set in whole minutes,
+/// and then names no seconds.
+pub(super) fn limit(ms: u64) -> String {
+    match ms / 60_000 {
+        minutes @ 1..60 if ms.is_multiple_of(60_000) => format!("{minutes} min"),
+        _ => duration(ms),
     }
 }
 
@@ -319,16 +391,7 @@ pub struct RawValue {
 
 impl RawValue {
     pub fn size(&self) -> String {
-        self.bytes.map_or_else(|| "Not reported".into(), byte_size)
-    }
-}
-
-/// Byte counts in the call's View and Raw tabs use the same units.
-pub(super) fn byte_size(n: u64) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else {
-        format!("{:.1} KB", n as f64 / 1024.)
+        self.bytes.map_or_else(|| "Not reported".into(), size)
     }
 }
 
@@ -552,4 +615,4 @@ pub fn tool<'a>(plan: &'a context_parts::Part, name: &str) -> Option<ToolInfo<'a
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

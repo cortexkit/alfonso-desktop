@@ -41,7 +41,7 @@ fn queue(outbox: &mut Outbox, id: &str, text: &str) {
 }
 
 fn step(outbox: &mut Outbox, now: f64, readers: &MoveReaders) -> Advance {
-    outbox.advance("a", now, readers.clone(), &Transcripts::default())
+    outbox.advance("a", now, readers.clone(), |_| None)
 }
 
 fn reply(outbox: &mut Outbox, id: &str, fixture: Option<&[u8]>) {

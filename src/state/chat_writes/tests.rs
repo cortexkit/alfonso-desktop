@@ -7,8 +7,7 @@ use alfonso_core::gate::{DWELL, Gate, Operation, Press};
 use alfonso_core::model::{DndLayer, HoldClaim};
 use alfonso_core::wire::Link;
 use alfonso_core::wire::outbox;
-use alfonso_core::wire::residence::Activity;
-use alfonso_core::wire::transcript::{Key as ChatKey, Readable, Sender, Transcript, Update};
+use alfonso_core::wire::transcript::Key as ChatKey;
 use rune::accesskit::Action;
 use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
@@ -47,9 +46,8 @@ fn chat() -> (Runtime<App>, String) {
         }))
         .unwrap();
         s.data.residences.rows.insert(id.clone(), row);
-        let mut transcript = Transcript::default();
-        transcript.readable = Readable::Ready;
-        s.data.transcripts.hold_for_test(chat_key(), transcript);
+        s.data
+            .hold_chat_page(&chat_key(), &serde_json::json!({"messages": []}));
         s.chat_sends = Some(Vec::new());
         s.chat_promotions = Some(Vec::new());
         *s.data.link = Link::Connected {
@@ -234,17 +232,10 @@ fn focus_box(rt: &mut Runtime<App>, agent: &str) {
 /// and lets this app move a queued message into it.
 fn running(s: &mut App) {
     let key = chat_key();
+    s.data.chat_works(&key, true);
+    let sender = serde_json::json!({"modes": ["steer"], "interrupt": false, "promote": true});
     s.data
-        .transcripts
-        .apply_test(&key, Update::Activity(Activity::Busy));
-    s.data.transcripts.apply_test(
-        &key,
-        Update::Sender(Sender {
-            modes: vec!["steer".into()],
-            interrupt: false,
-            promote: true,
-        }),
-    );
+        .chat_says(&key, serde_json::json!({"sender": sender}));
 }
 
 /// The person's own sleep claim on a Fonso.

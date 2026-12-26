@@ -10,12 +10,13 @@
 //! out only at a press on the box's action, after it passed the input gate,
 //! and names the plan the box showed.
 
-use alfonso_core::panes::catalog::remove::{self as removal, Removing, Tone};
+use alfonso_core::panes::catalog::remove::{self as removal, Also, Removing, Tone};
 use alfonso_core::panes::catalog::update::service::Choice;
 use alfonso_core::panes::catalog::used_by::{self as rules, Group};
 use alfonso_core::panes::catalog::{Pick, flow_hint, selection, update};
 use alfonso_core::wire::cloud_catalog::browse::Package;
 use alfonso_core::wire::outbox;
+use alfonso_core::wire::projects::catalog_remove::Leaving;
 use alfonso_core::wire::projects::catalog_uses::{User, UserKind};
 use alfonso_core::wire::projects::kinds::Installed;
 use rune::{Cursor, El, Tx, col, row};
@@ -25,10 +26,10 @@ use super::Open;
 use crate::icons;
 use crate::palette::Palette;
 use crate::shown::Shown;
-use crate::source::catalog_reads::{can_write, discovered_updates, manage as send};
+use crate::source::catalog_reads::{can_write, drawn_updates, manage as send};
 use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{S2, S6, S8, S10, S12};
+use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 pub(super) fn review_key(pane: u64) -> String {
@@ -124,35 +125,14 @@ pub(super) fn user_name(s: &App, user: &User) -> String {
                     .map(|(_, name)| name)
             })
             .unwrap_or_else(|| "a project".into()),
-        UserKind::Computer => computer_name(s, &user.id).unwrap_or_else(|| "a computer".into()),
+        UserKind::Computer => s
+            .data
+            .computer_label(&user.id)
+            .unwrap_or("a computer")
+            .to_owned(),
         UserKind::Kind => rules::kind_name(&user.id, crate::panes::projects::kinds(s)),
         UserKind::Other => "something else".into(),
     }
-}
-
-fn computer_name(s: &App, id: &str) -> Option<String> {
-    let computers = &s.data.computers;
-    if computers
-        .inventory
-        .as_ref()
-        .and_then(|inventory| inventory.fingerprint.as_deref())
-        == Some(id)
-    {
-        return computers
-            .inventory
-            .as_ref()
-            .and_then(|inventory| inventory.name.as_deref())
-            .map(|name| s.data.display_computer_name(name).to_owned());
-    }
-    computers
-        .read
-        .as_ref()?
-        .as_ref()
-        .ok()?
-        .devices
-        .iter()
-        .find(|device| device.fingerprint == id)
-        .map(|device| s.data.display_computer_name(&device.name).to_owned())
 }
 
 /// A package's short name, from its full one.
@@ -293,6 +273,8 @@ pub(super) fn used_by(s: &InWindow, pane: u64, package: &Package, installed: &In
                     .iter()
                     .map(|group| group_row(s, pane, group)),
             );
+            let here = super::plugin_enabled_for(s, &package.name);
+            body.extend(rules::not_here(package.kind, uses, here).map(|words_| quiet(words_, p)));
         }
     }
     body.extend(
@@ -335,7 +317,7 @@ pub(super) fn update_section(
     let p = &s.palette;
     let choice = offered(s, package)?;
     let mut offer = update::offer(package, &choice, this_year);
-    if let Some(reason) = discovered_updates(s)?
+    if let Some(reason) = drawn_updates(s)?
         .rows()
         .iter()
         .find(|row| row.choice() == Some(&choice))
@@ -355,21 +337,22 @@ pub(super) fn update_section(
     ))
 }
 
-/// The service's current offer to update `package`, while the side can
-/// act on it. None while the service offers none it can vouch for now (a
-/// read it hasn't verified, or one from before the connection dropped or
-/// the stream of changes to what's installed was interrupted), when the
-/// offer is for another kind of package or another installed version than
-/// the list of what's installed selects, while a removal of the package is
-/// out, and while a change of it sent this session hasn't ended.
+/// The service's offer to update `package`, as it was last current. It
+/// stands while the offers are read again, after the connection dropped or
+/// the stream of changes to what's installed was interrupted; a press then
+/// opens nothing, since opening asks whether the offer is current now. None
+/// when no read ever vouched for one, when the offer is for another kind of
+/// package or another installed version than the list of what's installed
+/// selects, while a removal of the package is out, and while a change of it
+/// sent this session hasn't ended.
 fn offered(s: &App, package: &Package) -> Option<Choice> {
-    let choice = discovered_updates(s)?
+    let choice = drawn_updates(s)?
         .rows()
         .iter()
         .filter_map(|row| row.choice())
         .find(|choice| choice.package == package.name)?;
     (choice.kind == package.kind
-        && super::review::update_current(s, choice)
+        && super::review::update_fits(s, choice)
         && super::install::unresolved(s, &package.name).is_none())
     .then(|| choice.clone())
 }
@@ -486,8 +469,9 @@ pub(super) fn remove_box(s: &InWindow, pane: u64, package: &Package) -> El {
         .children(shown.lines.into_iter().map(|(tone, words_)| match tone {
             Tone::Text => words(words_, p),
             Tone::Quiet => quiet(words_, p),
-            Tone::Notice => line(words_, 12., REGULAR, p.warn).min_w(0.).wrap(),
+            Tone::Notice => line(words_, 12., REGULAR, p.page_warning).min_w(0.).wrap(),
         }))
+        .children(also_removed(s, pane, &package.name, removing))
         .child(
             row()
                 .w_full()
@@ -497,6 +481,52 @@ pub(super) fn remove_box(s: &InWindow, pane: u64, package: &Package) -> El {
                 .children(action)
                 .child(close),
         )
+}
+
+/// The key of the button that names every package that goes along.
+fn leaving_key(pane: u64) -> String {
+    format!("catalog-{pane}-remove-leaving")
+}
+
+/// The line naming the packages that go along with the one named `package`,
+/// by the titles this computer's installed list gives them.
+fn also_removed(s: &InWindow, pane: u64, package: &str, removing: &Removing) -> Option<El> {
+    let p = &s.palette;
+    let installed = s.data.cloud_catalog.installed.as_ref();
+    let installed = installed.and_then(|answer| answer.read());
+    let title = |leaving: &Leaving| {
+        installed
+            .into_iter()
+            .flatten()
+            .find(|one| one.name == leaving.name && one.version == leaving.version)
+            .and_then(|one| one.title.clone())
+            .unwrap_or_else(|| short(&leaving.name))
+    };
+    Some(match removal::also_removed(package, removing, title)? {
+        Also::Whole(words_) => quiet(words_, p),
+        Also::Cut { start, more, end } => {
+            let name = package.to_owned();
+            row()
+                .w_full()
+                .min_w(0.)
+                .gap(S4)
+                .flex_wrap()
+                .center_y()
+                .child(quiet(start, p).shrink())
+                .child(
+                    super::command(p, &more, Weight::Plain, Size::Compact, true)
+                        .key(leaving_key(pane))
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                            s.data.cloud_catalog.removals.show_all_leaving(&name);
+                            // The button is gone now: the keyboard goes to the
+                            // one that changes nothing.
+                            crate::ui::focus(tx, close_key(pane));
+                        })
+                        .press_on_return(),
+                )
+                .child(quiet(end, p).shrink())
+        }
+    })
 }
 
 /// A press on the box's action for the package named `name`, drawn for

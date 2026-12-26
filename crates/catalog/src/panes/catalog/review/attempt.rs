@@ -9,11 +9,18 @@
 //!
 //! While an approval's ending is unknown (its answer is out, was lost, or
 //! the service says it is still being saved), it is the one unresolved
-//! approval of its package on its computer for the rest of the session:
-//! every opening of that package on that computer shows its status, and no
-//! new review is prepared and no new key made until the service says it
-//! was saved or refused. Its status is read only by its own key, never by
-//! the review's id, and only at the person's press of Check status.
+//! approval of its package on its computer: every opening of that package
+//! on that computer shows its status, and no new review is prepared and no
+//! new key made until it has ended. Its status is read only by its own key,
+//! never by the review's id, and only at the person's press of Check status.
+//!
+//! The service saying that it was saved or refused ends it. So does the
+//! service having no record of its key, once it is asked over a newer
+//! connection than the approval's own or after it started again: what the
+//! approval went out to is gone then, so it never arrived. Should it get
+//! through after all, the next review finds the package installed, or is
+//! refused as changed. Asked over the approval's own connection, no record
+//! says nothing yet: the request may still be on its way.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -64,6 +71,16 @@ impl AttemptOrigin {
 
     fn proven_different(&self, current: &Self) -> bool {
         matches!((&self.computer, &current.computer), (Some(a), Some(b)) if a != b)
+    }
+
+    /// Whether `later`, seen after this, is a newer connection to the same
+    /// computer, or its service after a newer start: whatever was still out
+    /// over this one can't arrive any more.
+    fn is_over_by(&self, later: &Self) -> bool {
+        let started_again = matches!((&self.service, &later.service),
+            (Some(then), Some(now)) if then.incarnation != now.incarnation);
+        !self.proven_different(later)
+            && (self.connection != later.connection || self.epoch != later.epoch || started_again)
     }
 }
 
@@ -261,6 +278,9 @@ pub enum State {
     Refused(Refusal),
     /// The status read says the apply was refused, for this reason.
     StatusRefused(Code),
+    /// The service has no record of the apply although what it went out over
+    /// is gone: it never arrived, and nothing was saved.
+    NeverArrived,
     /// The service says the key belongs to another request: nothing about
     /// this approval can be learned from it, and nothing is read by it.
     Conflict,
@@ -316,6 +336,9 @@ pub struct Attempt {
     pub state: State,
     reserved: Vec<String>,
     receipt_revision: Option<u64>,
+    /// The connection and service the status read that is out, or was last
+    /// answered, was asked of.
+    asked_of: Option<AttemptOrigin>,
     /// When it was sent among the session's approvals.
     order: u64,
 }
@@ -482,6 +505,7 @@ impl Attempt {
             reserved,
             state: State::Sent,
             receipt_revision: None,
+            asked_of: None,
             order: 0,
         }
     }
@@ -515,6 +539,7 @@ impl Attempt {
             reserved: packages.iter().map(|line| line.name.clone()).collect(),
             state: State::Sent,
             receipt_revision: None,
+            asked_of: None,
             order: 0,
         }
     }
@@ -759,14 +784,16 @@ impl Attempts {
             .filter(|attempt| matches!(attempt.state, State::Lost | State::Applying))
             .filter(|attempt| attempt.tuple.operation.is_fleet() || attempt.is_on(current))?;
         attempt.state = State::Checking;
+        attempt.asked_of = current.cloned();
         Some((attempt.tuple.route.clone(), wire::status(key)))
     }
 
     /// Takes the answer to the status read of `key`; true when it changed
     /// how the approval stands. Saved ends it; refused ends it with nothing
-    /// saved; anything else (no record of the key, a status the app can't
-    /// read, no answer) leaves it unknown, to check again. Unknown is
-    /// never success.
+    /// saved, and so does no record of the key once what the approval went
+    /// out over is gone. Anything else (no record before that, a status the
+    /// app can't read, no answer) leaves it unknown, to check again. Unknown
+    /// is never success.
     pub fn status_answered(&mut self, key: &str, reply: Reply<Status>) -> bool {
         let Some(attempt) = self
             .by_key
@@ -775,7 +802,13 @@ impl Attempts {
         else {
             return false;
         };
+        let gone = attempt
+            .origin
+            .as_ref()
+            .zip(attempt.asked_of.as_ref())
+            .is_some_and(|(original, asked)| original.is_over_by(asked));
         attempt.state = match reply {
+            Reply::Read(Status::Unknown) if gone => State::NeverArrived,
             Reply::Read(Status::Applied { generation }) => State::Applied { generation },
             Reply::Read(Status::Refused(code)) => State::StatusRefused(code),
             Reply::Read(Status::Unknown | Status::Malformed(_))

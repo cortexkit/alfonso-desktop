@@ -5,6 +5,7 @@
 //! rounded to the cent, and a period a list leaves out is never shown as a
 //! zero.
 
+use crate::phrases::{and_list, capitalized};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -94,13 +95,6 @@ pub fn count_words(count: usize) -> String {
     WORDS
         .get(count)
         .map_or_else(|| count.to_string(), |word| (*word).to_owned())
-}
-
-fn capital(words: &str) -> String {
-    let mut chars = words.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -511,7 +505,7 @@ fn sum_up(labels: &Labels, changes: &[Changed<'_>], sides: [Side; 2], none: &str
                 one_span(changes).map_or(String::new(), |span| format!("{} ", period_word(span)));
             format!(
                 "{} {span}{} will change here.",
-                capital(&count_words(changes.len())),
+                capitalized(&count_words(changes.len())),
                 if changes.len() == 1 {
                     "limit"
                 } else {
@@ -661,7 +655,7 @@ pub fn restore(
                 one_span(&changes).map_or(String::new(), |span| format!("{} ", period_word(span)));
             format!(
                 "{} {span}{} will change here.",
-                capital(&count_words(count)),
+                capitalized(&count_words(count)),
                 if count == 1 { "limit" } else { "limits" }
             )
         }
@@ -704,7 +698,7 @@ fn unchanged(labels: &Labels, whole: &Comparison, category: Category) -> Option<
         [] => {}
         rows if rows.len() <= 3 => {
             let names: Vec<&str> = rows.iter().map(|row| labels.name(&row.id)).collect();
-            parts.push((join(&names), names.len() > 1));
+            parts.push((and_list(&names), names.len() > 1));
         }
         rows => parts.push((
             format!("{} other {}", count_words(rows.len()), nouns(category).many),
@@ -752,19 +746,10 @@ fn unchanged(labels: &Labels, whole: &Comparison, category: Category) -> Option<
     (!names.is_empty()).then(|| {
         format!(
             "{} {} the same amounts.",
-            capital(&join(&names)),
+            capitalized(&and_list(&names)),
             if many { "have" } else { "has" }
         )
     })
-}
-
-/// Names in a sentence: "A", "A and B", "A, B and C".
-fn join(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// What a stale review says: the shared list changed after it was shown,
@@ -814,7 +799,7 @@ pub fn stale(
                 }
                 _ => format!(
                     "{} shared limits changed.",
-                    capital(&count_words(changes.len()))
+                    capitalized(&count_words(changes.len()))
                 ),
             }
         }

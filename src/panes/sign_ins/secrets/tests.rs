@@ -6,8 +6,11 @@ use serde_json::Value;
 use std::cell::RefCell;
 
 use super::super::tests::{after_commits, in_sight};
-use crate::screen_tests::{click, labelled, rect_of, settle, window_of};
+use crate::screen_tests::window_draws::{in_window, two_windows};
+use crate::screen_tests::{click, labelled, offered, rect_of, settle, window_of};
 use driver::{Call, Purpose};
+
+mod unanswered;
 
 const HOME: &str = include_str!("../../../../fixtures/secret-home-desktop-v1/home.confirm.json");
 const ELSEWHERE: &str =
@@ -106,6 +109,17 @@ fn quiet(message: &str) {
     REQUESTS.with_borrow(|calls| assert!(calls.is_empty(), "{message}"));
 }
 
+/// Records the Secrets driver's calls instead of sending them, and lets the
+/// first window's presses count.
+fn stand_in(s: &mut App) {
+    *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    let held = &mut s.panes.sign_ins.secrets.driver;
+    held.run = Some(record);
+    held.test_now = Some(1_700_000_000_000);
+    // The place's read of the vault's sync setting is answered by the test.
+    s.panes.sign_ins.sync.asks = Some(Vec::new());
+}
+
 /// The Sign-ins & keys place in a window `size` points wide and high, on its
 /// first tab, with the Secrets driver's calls recorded instead of sent.
 fn place(size: (f32, f32)) -> Runtime<App> {
@@ -113,13 +127,7 @@ fn place(size: (f32, f32)) -> Runtime<App> {
     let mut rt = window_of(size);
     rt.update(|s, _| {
         s.show_view_keyed(super::super::TITLE);
-        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
-        let held = &mut s.panes.sign_ins.secrets.driver;
-        held.run = Some(record);
-        held.test_now = Some(1_700_000_000_000);
-        // The place's read of the vault's sync setting is answered by the
-        // test.
-        s.panes.sign_ins.sync.asks = Some(Vec::new());
+        stand_in(s);
     });
     wait(&mut rt, "the Secrets choice is visible", |rt| {
         labelled(rt, "Secrets").is_some()
@@ -514,7 +522,7 @@ fn secrets_window_input_centers_the_text_line_in_its_frame() {
 /// [`reply`] takes a sample.
 fn ports_list(case: usize) -> String {
     let cases: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/secret-rule-port-vault-v1-pretag/list.json"
+        "../../../../fixtures/secret-rule-port-vault-v1/list.json"
     ))
     .unwrap();
     cases[case].to_string()
@@ -1570,4 +1578,63 @@ fn secrets_service_key_unusable_scenes_draw_their_lines_at_wide_and_narrow_sizes
             assert!(has_words(&rt, words), "{scene} at {size:?} draws {words}");
         }
     }
+}
+
+/// A secret being typed, and one the vault is storing, stand while another
+/// window leaves the page or closes, and the answer still arrives.
+#[test]
+fn a_secret_and_its_answer_stand_while_another_window_leaves_or_closes() {
+    REQUESTS.with_borrow_mut(Vec::clear);
+    let (mut rt, b) = two_windows();
+    rt.use_clipboard(&rune::clipboard::memory());
+    rt.update(|s, tx| {
+        s.open_view_keyed(super::super::TITLE, tx);
+        stand_in(s);
+    });
+    in_window(&mut rt, &b, |s, tx| {
+        s.open_view(crate::views::place_key(super::super::TITLE), tx);
+    });
+    settle(&mut rt, 3);
+    open_secrets(&mut rt, HOME);
+    reply(&mut rt, "secret.list", LIST);
+    press(&mut rt, draw::ADD_KEY);
+    type_at(&mut rt, form::NAME, "new-key");
+    type_at(&mut rt, "secrets-host-0", "x.test");
+    type_at(&mut rt, form::VALUE, "desktop-store-test-value");
+
+    in_window(&mut rt, &b, |s, tx| {
+        s.press_view(crate::views::place_key("Fleet"), tx);
+    });
+    settle(&mut rt, 3);
+    let typed = rt.state.panes.sign_ins.secrets.add.as_ref();
+    let typed = typed.expect("the form was thrown away as the other window left");
+    assert_eq!(typed.value.text, "desktop-store-test-value");
+
+    press(&mut rt, form::VALUE);
+    key(&mut rt, Key::Enter);
+    wait(&mut rt, "the Store question opened", |rt| {
+        has_words(rt, "Store new-key?")
+    });
+    press(&mut rt, draw::CONFIRM);
+    assert!(rt.request_close_window(&b));
+    settle(&mut rt, 2);
+    reply(&mut rt, "operator.op", STORED);
+    reply(&mut rt, "secret.list", LIST);
+    wait(&mut rt, "Store closed the form", |rt| {
+        rect_of(rt, form::VALUE).is_none()
+    });
+}
+
+/// Nothing keeps a half-typed secret, so the question before a restart names
+/// its form, and the page with it stays in sight.
+#[test]
+fn a_secret_being_typed_is_named_before_a_restart() {
+    use alfonso_core::app_update::Unfinished;
+
+    let mut rt = local_window();
+    assert!(crate::unfinished::list(&rt.state).is_empty());
+    press(&mut rt, draw::ADD_KEY);
+    type_at(&mut rt, form::VALUE, "half a secret");
+    assert_eq!(crate::unfinished::list(&rt.state), [Unfinished::Form]);
+    assert!(crate::unfinished::on_page(&rt.state, crate::state::FIRST));
 }

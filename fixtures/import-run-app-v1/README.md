@@ -14,11 +14,44 @@ A project can be imported without a chat, for its memories and notes only. Such
 a project has one row, `kind: "project"`. Send it only to a version that
 declares `import-knowledge-only/v1`.
 
+`oldProjects` on a project names old Magic Context projects whose folder is
+gone, by the ids from Magic Context's own list. Their memories and notes come
+into this project. A project takes at most 200, and each id may stand in one
+project only; anything else is refused with `field: "oldProjects"`. Send the
+member only to a version that declares `import-old-projects/v1`.
+
+A chat's `model` takes `provider`, `model` and `variant`, and its `service_tier`
+from a version on that declares `import-model-service-tier/v1`. An older one
+refuses the whole import when that member is there.
+
 The finished row of every project, with chats or without, has `brought`: how many
 memories and notes of the project are here now. A second import counts those that
 were here already, too. The member is missing while the row runs, after a stop,
 and for an import by an older version.
 
+Every imported chat becomes a Fonso, an agent with a persona, and needs that
+persona's package on the computer. Creating the first Fonso installs it, which
+can take a minute, and the other chats wait for that. Such a row has
+`installing: {"package": …}` until its Fonso exists; otherwise the member
+is missing. When the install fails, the row stops with `persona_install_failed`,
+nothing was created for that chat, and Try again repeats the install. Its
+`stopped.detail` has the `package` and the `reason`, the refusal's own code.
+`publisher_trust_required`, `publisher_not_trusted`, `hire_catalog_pick_required`,
+`pick_invalid` and `review_too_large` need the person: the package's review in the
+Catalog asks what an import can't, and then Try again goes on. An older version
+sends the `reason` without the `package`.
+
+A chat from OpenCode 1 is converted during `prepare`, which can take minutes. Its
+row then has `converting`: `{"done_messages": …, "all_messages": …}` once the
+counts are known, `{}` before. They change at most every five seconds. The member
+is missing outside that, also after a refusal and after Try again.
+
+- `status-installing-persona.json`: a chat whose persona is being installed.
+- `status-persona-needs-the-person.json`: a persona that brings something from a
+  publisher the person hasn't confirmed.
+- `status-converting.json`: a chat at `prepare` whose conversion reports counts.
+- `status-converting-waits.json`: the same without counts, such as while the chat
+  waits for another chat's conversion to end.
 - `start-knowledge-only.json`: one project with only its `projectId`; `hires`
   may be left out, too.
 - `status-knowledge-only-{running,done,stopped}.json`: that run under way,

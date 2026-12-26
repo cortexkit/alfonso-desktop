@@ -8,6 +8,8 @@
 //! approval: the apply names exactly what was picked, by each list's key.
 
 use serde::Deserialize;
+use serde::de::{Deserializer, Error as _};
+use serde_json::Value;
 
 use super::body::PackageRef;
 use super::handle::ConnectRef;
@@ -72,6 +74,10 @@ pub struct Pick {
     /// update ends. The person can change them, and only what is picked at
     /// approval counts. The member is left out when nothing starts picked.
     pub preselected: Option<Vec<String>>,
+    /// The permissions its ticks give, as served, for the person to sign
+    /// ([`crate::permission_sign::review`]). Only an app that says it accepts
+    /// them gets a list with them ([`super::accepting_signed_picks`]).
+    pub grant: Option<Value>,
 }
 
 /// A list as sent. It names its one package in `package` and `version`, or
@@ -98,6 +104,17 @@ struct RawPick {
     note: Option<String>,
     #[serde(default)]
     preselected: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "grant")]
+    grant: Option<Value>,
+}
+
+/// Without the switch this app never asks for such a list, and reads one as
+/// a member it doesn't know.
+fn grant<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    if !crate::permission_sign::offered() {
+        return Err(D::Error::unknown_field("grant", &[]));
+    }
+    Value::deserialize(d).map(Some)
 }
 
 impl From<RawPick> for Pick {
@@ -125,6 +142,7 @@ impl From<RawPick> for Pick {
             provider_module: raw.provider_module,
             note: raw.note,
             preselected: raw.preselected,
+            grant: raw.grant,
         }
     }
 }

@@ -70,10 +70,5 @@ pub fn unlisted(asked: Option<&str>, home: &Home) -> Unlisted {
     }
 }
 
-/// Said in place of a review that may be on another computer and can't be
-/// read there now.
-pub const ELSEWHERE: &str =
-    "This review may be on another computer now. It can\u{2019}t be read right now.";
-
 #[cfg(test)]
 mod tests;

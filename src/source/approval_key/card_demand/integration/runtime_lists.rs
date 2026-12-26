@@ -219,7 +219,7 @@ fn local_transcript(daemon: &StatusService, status: usize, lists: &[Value]) {
     assert!(
         operations.iter().all(|op| matches!(
             op.as_str(),
-            LOCAL | LIST | "route.open" | "server.describe" | DEVICES
+            LOCAL | LIST | "route.open" | "server.describe" | DEVICES | COMPUTERS
         )),
         "unexpected local operations: {operations:?}"
     );

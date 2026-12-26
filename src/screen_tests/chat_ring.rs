@@ -150,15 +150,17 @@ fn moving_escape_and_leaving_the_pane_cancel_the_working_hold() {
 
 #[test]
 fn a_working_line_out_of_sight_is_revealed_without_starting_the_hold() {
-    let (mut rt, agent, _) = working(false, false);
-    rt.update(|s, _| {
-        let mut items = messages(50);
-        items.push(reply("last", "Here are the final readings."));
-        s.put_chat(
-            &agent,
-            Chat::new(items, true, "1 m".into(), Level::Activity),
-        );
-    });
+    let (mut rt, agent, chat) = working(false, false);
+    let long: Vec<transcript::Message> = (0..50)
+        .map(|at| {
+            let row = serde_json::json!({
+                "messageId": format!("long-{at}"), "ordinal": 100 + at, "role": "user",
+                "parts": [{"type": "text", "text": format!("Reading {at}")}],
+            });
+            serde_json::from_value(row).unwrap()
+        })
+        .collect();
+    rt.update(|s, _| s.data.chat_stores(&chat, &long));
     settle(&mut rt, 4);
     press_key(&mut rt, Key::Home);
     assert!(!sight(&rt, "now"));

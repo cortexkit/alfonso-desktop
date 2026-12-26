@@ -444,7 +444,7 @@ fn the_tool_area_shows_the_hand_only_over_what_a_press_acts_on_at_its_picture_si
     );
 }
 
-/// The kinds of control Made of's Flows tab draws, each by how its key
+/// The kinds of control the details' Automations page draws, each by how its key
 /// starts and ends, and whether it is the one drawn disabled.
 const FLOWS_TAB_CONTROLS: &[(&str, &str, &str, bool)] = &[
     (
@@ -488,7 +488,7 @@ const FLOWS_TAB_CONTROLS: &[(&str, &str, &str, bool)] = &[
     ),
 ];
 
-/// Made of's Flows tab in each of its scenes, at both reference sizes and
+/// the details' Automations page in each of its scenes, at both reference sizes and
 /// scrolled from its top to its end: the hand over every control it draws
 /// (section and group headings, a group's total, copies, kinds' checks and
 /// counts, a copy's switch and its link), the arrow over the link while it

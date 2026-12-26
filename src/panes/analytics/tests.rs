@@ -73,11 +73,14 @@ fn pinned_overview_draws_ledger_figures_chart_and_lists_in_order() {
         "the served sum is spoken as an estimate"
     );
     let card = top_of(&rt, "≈ $0.65").expect("cost draw from totals");
-    let coverage =
-        top_of(&rt, "All of the span’s 2 calls are attributed.").expect("attribution coverage");
+    // Every call of the sample names whom it was for, so nothing is said of it.
+    assert!(!rt.elements().iter().any(|el| {
+        let words = el.text.as_deref().unwrap_or_default();
+        words.contains("which Fonso or project")
+    }));
     let chart = top_of(&rt, "Deduced cost per day").expect("chart header");
     let lists = top_of(&rt, "Fonsos").expect("first ranked list");
-    assert!(card < coverage && coverage < chart && chart < lists);
+    assert!(card < chart && chart < lists);
     assert!(
         rt.elements().iter().any(|el| {
             el.key
@@ -231,7 +234,6 @@ fn pinned_explore_draws_the_crossed_report_and_totals() {
     settle(&mut rt, 3);
     let pane = pane_id(&rt);
     assert!(recessed(&rt, pane));
-    let coverage = top_of(&rt, "All of the span’s 2 calls are attributed.").unwrap();
     let heading = top_of(&rt, "Model ↓ Fonso →").unwrap();
     let first = top_of(&rt, "beta").unwrap();
     let second = top_of(&rt, "alpha").unwrap();
@@ -243,7 +245,7 @@ fn pinned_explore_draws_the_crossed_report_and_totals() {
         .filter(|el| !el.exiting && el.text.as_deref() == Some("≈ $0.65"))
         .map(|el| el.rect[1])
         .fold(f32::MIN, f32::max);
-    assert!(coverage < heading && heading < first && first < second && second < total);
+    assert!(heading < first && first < second && second < total);
     for (words, count) in [("≈ $0.43", 3), ("≈ $0.22", 3), ("≈ $0.65", 2)] {
         assert_eq!(
             rt.elements()
@@ -311,6 +313,7 @@ fn standalone_fonso_names_carry_ids_and_known_avatars_but_unknown_names_stay_alo
     let model = spend::overview(
         &rt.state.data.analytics,
         &names,
+        &rt.state.data.machines(),
         rt.state.sample(),
         at(&rt.state),
     )
@@ -357,9 +360,14 @@ fn standalone_fonso_names_carry_ids_and_known_avatars_but_unknown_names_stay_alo
     let mut rt = explore_window((1400., 900.));
     let pane = pane_id(&rt);
     let names = spend::Names::of(&rt.state.data.fleet);
-    let table = spend::explore(&rt.state.data.analytics, &names, rt.state.sample())
-        .table
-        .unwrap();
+    let table = spend::explore(
+        &rt.state.data.analytics,
+        &names,
+        &rt.state.data.machines(),
+        rt.state.sample(),
+    )
+    .table
+    .unwrap();
     let heading = table
         .columns
         .iter()
@@ -375,6 +383,7 @@ fn standalone_fonso_names_carry_ids_and_known_avatars_but_unknown_names_stay_alo
     let table = spend::explore(
         &rt.state.data.analytics,
         &spend::Names::of(&rt.state.data.fleet),
+        &rt.state.data.machines(),
         rt.state.sample(),
     )
     .table
@@ -431,9 +440,14 @@ fn explore_swap_transposes_the_selected_figure_with_mouse_and_keyboard() {
 
     let held = &rt.state.data.analytics;
     let before = held.choices();
-    let table = spend::explore(held, &spend::Names::default(), true)
-        .table
-        .unwrap();
+    let table = spend::explore(
+        held,
+        &spend::Names::default(),
+        &rt.state.data.machines(),
+        true,
+    )
+    .table
+    .unwrap();
     let first = table.rows[0].cells[0].pick.as_ref().unwrap().target.clone();
     click_control(&mut rt, &target_key(pane, &first));
     assert_eq!(rt.state.data.analytics.picked.as_ref(), Some(&first));
@@ -442,11 +456,16 @@ fn explore_swap_transposes_the_selected_figure_with_mouse_and_keyboard() {
     assert!(top_of(&rt, "Model ↓ Fonso →").is_none());
     let held = &rt.state.data.analytics;
     assert_eq!(held.explore(), (Grouping::Alfonso, Grouping::Model));
-    let swapped = spend::explore(held, &spend::Names::default(), true)
-        .table
-        .unwrap();
+    let swapped = spend::explore(
+        held,
+        &spend::Names::default(),
+        &rt.state.data.machines(),
+        true,
+    )
+    .table
+    .unwrap();
     assert_eq!(swapped.total, table.total);
-    assert_eq!(swapped.path.figure, table.rows[0].cells[0].value);
+    assert_eq!(swapped.path.figure, table.rows[0].cells[0].value.words);
     assert_eq!(
         swapped.path.steps,
         [first.steps[1].clone(), first.steps[0].clone()]
@@ -475,9 +494,14 @@ fn explore_swap_keeps_the_same_subtotal_and_fits_the_narrow_pane() {
     let mut rt = explore_window((560., 650.));
     let pane = pane_id(&rt);
     let key = format!("analytics-{pane}-swap");
-    let table = spend::explore(&rt.state.data.analytics, &spend::Names::default(), true)
-        .table
-        .unwrap();
+    let table = spend::explore(
+        &rt.state.data.analytics,
+        &spend::Names::default(),
+        &rt.state.data.machines(),
+        true,
+    )
+    .table
+    .unwrap();
     let row = table.rows[0].heading.pick.as_ref().unwrap().target.clone();
     click_control(&mut rt, &target_key(pane, &row));
     for _ in 0..2 {
@@ -486,10 +510,15 @@ fn explore_swap_keeps_the_same_subtotal_and_fits_the_narrow_pane() {
         click_control(&mut rt, &key);
         let held = &rt.state.data.analytics;
         assert_eq!(held.picked.as_ref().unwrap().steps, row.steps);
-        let current = spend::explore(held, &spend::Names::default(), true)
-            .table
-            .unwrap();
-        assert_eq!(current.path.figure, table.rows[0].total);
+        let current = spend::explore(
+            held,
+            &spend::Names::default(),
+            &rt.state.data.machines(),
+            true,
+        )
+        .table
+        .unwrap();
+        assert_eq!(current.path.figure, table.rows[0].total.words);
     }
     assert_eq!(rt.state.data.analytics.picked, Some(row));
 }
@@ -502,7 +531,12 @@ fn each_dimension_menu_checks_the_current_choice_and_omits_the_other_in_core_ord
     let pane = pane_id(&rt);
     for (side, omitted) in [("rows", "Fonso"), ("columns", "Model")] {
         let names = spend::Names::of(&rt.state.data.fleet);
-        let model = spend::explore(&rt.state.data.analytics, &names, rt.state.sample());
+        let model = spend::explore(
+            &rt.state.data.analytics,
+            &names,
+            &rt.state.data.machines(),
+            rt.state.sample(),
+        );
         let picker = if side == "rows" {
             model.rows
         } else {
@@ -753,6 +787,7 @@ fn explore_totals_pick_one_axis_and_the_grand_total_and_escape_clear_the_pick() 
     let table = spend::explore(
         held,
         &spend::Names::of(&rt.state.data.fleet),
+        &rt.state.data.machines(),
         rt.state.sample(),
     )
     .table
@@ -959,6 +994,7 @@ fn explore_and_plans_keep_their_controls_and_say_why_reads_are_missing() {
     rt.update(|s, _| {
         crate::pane_alone(s, Component::Analytics);
         s.model.source = Source::Live;
+        *s.data.analytics = Analytics::this_computer();
         s.data.analytics.tab = Tab::Explore;
     });
     settle(&mut rt, 2);
@@ -1432,4 +1468,190 @@ fn the_range_arrows_step_a_day_at_a_time_and_never_past_today() {
     press(&mut rt, Key::Text(key_for(Step::Later).into()));
     assert_eq!(span(&rt), rules::Span::Today, "a step passed today");
     assert!(disabled(&rt, Step::Later));
+}
+
+fn help_over(rt: &mut Runtime<App>, key: &str) -> Option<String> {
+    let [x, y, w, h] = rect_of(rt, key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    rt.frame(0.);
+    rt.help_tooltip().map(|(help, _)| help.to_owned())
+}
+
+/// A plan's fee for today comes when the day is over. The cards say what is
+/// known until then and why there is no more.
+#[test]
+fn the_overview_says_what_todays_missing_fee_leaves_open() {
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| crate::analytics_scenes::analytics_open_day_scene(s));
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "at least").is_some());
+    let until = top_of(&rt, "until 24 Dec").expect("the days the saving covers");
+    let note = rt
+        .elements()
+        .into_iter()
+        .filter(|el| !el.exiting)
+        .find(|el| {
+            el.text.as_deref().is_some_and(|words| {
+                words.starts_with("A plan’s fee for today is added when the day has ended, at ")
+            })
+        })
+        .expect("why the cost is a lower bound");
+    let plot = top_of(&rt, "Deduced cost per day").expect("the plot");
+    assert!(until < note.rect[1] && note.rect[1] < plot);
+}
+
+/// "Not yet valued" doesn't fit a column of the table, which shows a dash: the
+/// pointer and a screen reader get the words, and the total says them.
+#[test]
+fn a_dash_in_explore_says_what_it_stands_for() {
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| crate::analytics_scenes::analytics_explore_open_day_scene(s));
+    settle(&mut rt, 3);
+    let pane = pane_id(&rt);
+    let names = spend::Names::default();
+    let table = spend::explore(
+        &rt.state.data.analytics,
+        &names,
+        &rt.state.data.machines(),
+        false,
+    )
+    .table
+    .unwrap();
+    let (cell, row) = table
+        .rows
+        .iter()
+        .flat_map(|row| row.cells.iter().map(move |cell| (cell, row)))
+        .find(|(cell, _)| cell.value.help.is_some())
+        .expect("work of a plan, not valued yet");
+    assert_eq!(cell.value.words, "—");
+    let key = target_key(pane, &cell.pick.as_ref().unwrap().target);
+    assert_eq!(help_over(&mut rt, &key).as_deref(), Some("Not yet valued"));
+    let total = format!(
+        "subtotal-{}",
+        target_key(pane, &row.heading.pick.as_ref().unwrap().target)
+    );
+    assert_eq!(
+        help_over(&mut rt, &total).as_deref(),
+        Some("Not yet valued")
+    );
+    assert!(rt.elements().iter().any(|el| {
+        !el.exiting
+            && el
+                .label
+                .as_deref()
+                .is_some_and(|label| label.ends_with(": Not yet valued"))
+    }));
+    // What the API key was charged is known, so the total says it is a part.
+    assert!(table.total.starts_with("≥ $"), "{}", table.total);
+}
+
+/// A finished project has work and no Fonso, so Overview and Explore ask for
+/// the list of projects, which has its name.
+#[test]
+fn overview_names_a_project_no_fonso_works_in() {
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| crate::analytics_scenes::analytics_open_day_scene(s));
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "pj-bakery").is_some(), "no list yet");
+    for (tab, wanted) in [
+        (Tab::Overview, true),
+        (Tab::Explore, true),
+        (Tab::Plans, false),
+    ] {
+        rt.state.data.analytics.tab = tab;
+        assert_eq!(wants_registry(&rt.state), wanted, "{tab:?}");
+    }
+    rt.update(|s, _| {
+        s.data.analytics.tab = Tab::Overview;
+        s.data.projects.registry = Some(
+            serde_json::from_value(serde_json::json!({
+                "workspaces": [],
+                "projects": [{"projectId": "pj-bakery", "name": "Bakery"}],
+            }))
+            .unwrap(),
+        );
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Bakery").is_some());
+    assert!(top_of(&rt, "pj-bakery").is_none());
+}
+
+/// In India the hours of a day can't be counted, so Today is shown by the
+/// day. There is nothing whole to compare it with, and the switch says so.
+#[test]
+fn the_compare_switch_says_why_a_day_in_progress_cannot_be_compared() {
+    use alfonso_core::wire::analytics::computers::Computers;
+    use alfonso_core::wire::analytics::report::{Grain, report_scoped};
+
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| {
+        crate::analytics_scenes::analytics_open_day_scene(s);
+        let now = at(s);
+        let (zone, clock) = ("Asia/Kolkata", std::time::Instant::now());
+        let held: &mut Analytics = &mut s.data.analytics;
+        *held = Analytics::this_computer();
+        held.set_span(rules::Span::Today);
+        for ask in held.begin_reads_on(now, zone, clock, 1).reports {
+            if ask.request.grain() == Grain::Hour {
+                let refusal = include_bytes!(
+                    "../../../fixtures/analytics-reads-v7/hour-timezone-unsupported.json"
+                );
+                let refusal = report_scoped(refusal, Computers::This);
+                assert!(!held.apply_report_at(&ask, refusal, 1, now, zone));
+            }
+        }
+        let by_day = held.begin_reads_on(now, zone, clock, 1).reports;
+        assert_eq!(by_day.len(), 2, "today and the day before");
+        for ask in by_day {
+            let day = include_bytes!("../../../fixtures/analytics-reads-v7/plan.json");
+            let day = report_scoped(day, Computers::This);
+            assert!(held.apply_report_at(&ask, day, 1, now, zone));
+        }
+    });
+    settle(&mut rt, 3);
+    let note = "Shown by the day: this computer’s time zone can’t be counted by the hour.";
+    assert!(top_of(&rt, note).is_some());
+    let why = "Compare needs figures by the hour, which this computer’s time zone doesn’t allow.";
+    let switch = format!("analytics-{}-compare", pane_id(&rt));
+    assert_eq!(help_over(&mut rt, &switch).as_deref(), Some(why));
+    let spoken = format!("Compare with the period before. {why}");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.label.as_deref() == Some(&spoken))
+    );
+}
+
+/// Two windows on the Analytics page: each opens and closes its own calendar.
+#[test]
+fn a_calendar_opens_only_in_the_window_that_asked_for_it() {
+    use crate::screen_tests::window_draws::{in_window, two_windows};
+
+    let (mut rt, b) = two_windows();
+    rt.update(|s, _| crate::analytics_scenes::live_analytics_scene(s));
+    let page = rt.state.windows.first().pages.shown.clone();
+    in_window(&mut rt, &b, |s, tx| s.open_view(&page, tx));
+    settle(&mut rt, 3);
+    let button = format!("analytics-{}-range", pane_id(&rt));
+    let shows = |rt: &Runtime<App>| rect_of(rt, "analytics-range-panel").is_some();
+    let open = |rt: &mut Runtime<App>| {
+        settle(rt, 3);
+        let at = rect_of(rt, &button).expect("the date button");
+        click(rt, at);
+        settle(rt, 2);
+        assert!(shows(rt));
+    };
+    rt.with_window(&b, open).expect("window b is open");
+    settle(&mut rt, 3);
+    assert!(!shows(&rt), "the calendar opened in both windows");
+
+    open(&mut rt);
+    press(&mut rt, Key::Escape);
+    settle(&mut rt, 2);
+    assert!(!shows(&rt));
+    rt.with_window(&b, |window| {
+        settle(window, 2);
+        assert!(shows(window), "the other window's Escape closed it");
+    })
+    .expect("window b is open");
 }

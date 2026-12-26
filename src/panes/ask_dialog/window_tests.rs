@@ -8,14 +8,16 @@
 //! window too.
 
 use alfonso_core::gate::{Gate, Press, Refusal};
-use alfonso_core::model::AskKind;
+use alfonso_core::model::{AskKind, Source};
 use alfonso_core::one_holder::Activation;
+use alfonso_core::panes::ask_dialog::answer::ARMED_FOR;
 use rune::{Runtime, TextEdit};
 
+use super::answer_tests::list_asks;
 use super::{ASKED, Armed, Dialog};
 use crate::dialog::one_holder::{By, answer_raises, take_raised};
-use crate::screen_tests::settle;
 use crate::screen_tests::window_draws::{in_window, two_windows};
+use crate::screen_tests::{click, rect_of, settle};
 use crate::state::App;
 
 /// The main window, as a handler running in a headless main window names
@@ -167,6 +169,46 @@ fn an_ask_moves_to_the_other_window_with_its_words_and_each_keeps_its_own_caret_
     let b_field = question(&rt, in_b, &id);
     assert_eq!((b_field.anchor, b_field.focus), (words.len(), words.len()));
     assert!(b_field.has_history(), "B keeps the undo of what B typed");
+}
+
+/// A readied option goes along when its ask moves to a window opened later,
+/// whose own clock is far behind the first one's. It is let go there after
+/// the same few seconds, so that a press long after can't answer.
+#[test]
+fn a_readied_option_is_let_go_in_time_in_the_younger_window_its_ask_moved_to() {
+    let (mut rt, b) = two_windows();
+    let in_b = Some(b.as_str());
+    let id = {
+        let mut asks = rt.state.model.asks.iter();
+        let ask = asks
+            .find(|ask| ask.kind == AskKind::Ask && ask.hire.is_none() && !ask.options.is_empty());
+        ask.expect("the sample has an ask with options").id.clone()
+    };
+    rt.update(|s, _| {
+        list_asks(s);
+        s.model.source = Source::Live;
+    });
+    rt.frame(30.);
+    open(&mut rt, A, &id);
+    settle(&mut rt, 3);
+    let option = rect_of(&rt, "option-1").expect("the first option");
+    click(&mut rt, option);
+    let readied =
+        |rt: &Runtime<App>, window: Option<&str>| shown(rt, window).and_then(|(_, armed)| armed);
+    assert!(readied(&rt, A).is_some(), "one press readies it");
+
+    answer_raises(Activation::Unsupported);
+    take_raised();
+    open(&mut rt, in_b, &id);
+    take_raised();
+    draw_b(&mut rt, &b);
+    assert!(readied(&rt, in_b).is_some(), "it came readied");
+    rt.with_window(&b, |window| {
+        window.frame(ARMED_FOR.as_secs_f64() + 0.2);
+        settle(window, 1);
+    })
+    .expect("the second window is open");
+    assert_eq!(shown(&rt, in_b), Some((id, None)), "it stayed readied");
 }
 
 /// An ask one window shows is brought forward when the other opens it, and

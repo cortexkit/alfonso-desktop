@@ -19,6 +19,14 @@ pub(crate) fn token(s: &App) -> Option<Token> {
     held.auto_updates.token(&held.local.route_facts()?)
 }
 
+/// Whether the switch is drawn on, and the serial that names it, whether or
+/// not it can be changed now. While the link is new or a read failed it is
+/// drawn as it last was, and a press on it does nothing.
+pub(crate) fn drawn(s: &App) -> Option<(bool, u64)> {
+    let switch = &s.data.cloud_catalog.auto_updates;
+    Some((switch.drawn()?.on(), switch.serial()))
+}
+
 /// What stands in the switch's place while a change is out, or while the
 /// read sent after its answer has not come back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

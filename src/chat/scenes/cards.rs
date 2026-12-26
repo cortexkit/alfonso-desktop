@@ -1,16 +1,10 @@
 //! Invented arrivals for pictures and window tests, decoded as real chat records.
 
-use std::collections::HashMap;
-
-use alfonso_core::wire::{
-    ask_calls::Standing, notices::NoticeRecord, transcript::Message, wake::WakeRecord,
-};
+use alfonso_chat::rows::steps::Thing;
+use alfonso_core::wire::notices::NoticeRecord;
 use serde_json::{Value, json};
 
-use crate::{
-    chat::{levels::Level, live, pane::Chat},
-    state::App,
-};
+use crate::{chat::levels::Level, state::App};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Card {
@@ -68,11 +62,9 @@ impl Card {
 
     pub(crate) fn key(self) -> String {
         match self {
-            Self::Module | Self::Command | Self::Running | Self::Watch => {
-                format!("message-{}:record", self.message())
-            }
-            Self::Batch => format!("message-{}:wake:1", self.message()),
-            _ => format!("message-{}:wake:0", self.message()),
+            Self::Batch => format!("message-{}:arrival:1", self.message()),
+            Self::Ask => format!("message-{}:askAnswer:0", self.message()),
+            _ => format!("message-{}:arrival:0", self.message()),
         }
     }
 }
@@ -301,32 +293,13 @@ fn record(card: Card, at: i64) -> (Vec<Value>, String, Option<NoticeRecord>) {
     (vec![one], delivered, None)
 }
 
-/// Put the made-up deliveries through the same projection the live chat uses.
-pub(crate) fn setup(
-    s: &mut App,
-    cards: &[Card],
-    level: Level,
-) -> Option<crate::chat::items::Arrival> {
-    if !s.sample() {
-        return None;
-    }
-    let agent = crate::rail::order(&s.model, None)[0].id.clone();
-    s.show_alone(agent.clone());
-    let at = s.model.now;
-    let mut messages = Vec::new();
-    let mut wakes = HashMap::new();
-    let mut notice_records = HashMap::new();
-    for (index, card) in cards.iter().enumerate() {
-        let id = card.message();
+/// The deliveries of `cards` at `at`, one message for each as a chat's page
+/// gives them, the first numbered `first`, with what is recorded beside the
+/// page in `wake` and `noticeRecord`.
+pub(crate) fn deliveries(cards: &[Card], at: i64, first: usize) -> Vec<Value> {
+    let message = |(index, card): (usize, &Card)| {
         let (items, delivered, module) = record(*card, at);
-        if !items.is_empty() {
-            let wake: WakeRecord = serde_json::from_value(json!({"items": items})).unwrap();
-            wakes.insert(id.clone(), Some(wake));
-        }
-        if let Some(module) = module {
-            notice_records.insert(id.clone(), Some(module));
-        }
-        let parts = if *card == Card::Peer {
+        let parts: Vec<Value> = if *card == Card::Peer {
             delivered
                 .split("\n\n")
                 .map(|text| json!({"type":"injected","text":text}))
@@ -338,32 +311,47 @@ pub(crate) fn setup(
                 json!({"type":"injected","text":format!("<system-reminder>\n{delivered}\n</system-reminder>")}),
             ]
         };
-        messages.push(
-            serde_json::from_value::<Message>(json!({
-                "messageId":id,"ordinal":index+1,"role":"user","createdAtMs":at,
-                "notice":{"sender":"prefrontal","deliveredAs":"idle_start"},"parts":parts,
-            }))
-            .unwrap(),
-        );
-    }
-    let held = live::Held {
-        zone: s.zone(),
-        now: at,
-        messages: &messages,
-        wakes: &wakes,
-        notice_records: &notice_records,
-        rode: &HashMap::new(),
-        writing: &[],
-        standing: &|_, _| (Standing::Checking, None),
-        recipient: &|_, _| None,
-        live: false,
+        // A module's own notice comes from it, and everything else from Prefrontal.
+        let sender = module
+            .as_ref()
+            .map_or("prefrontal", |record| &record.sender);
+        let mut message = json!({
+            "messageId":card.message(),"ordinal":first+index,"role":"user","createdAtMs":at,
+            "notice":{"sender":sender,"deliveredAs":"idle_start"},"parts":parts,
+        });
+        if !items.is_empty() {
+            message["wake"] = json!({"items": items});
+        }
+        if let Some(module) = module {
+            message["noticeRecord"] = json!(module);
+        }
+        message
     };
-    let items = live::items_with_origins(&held, "NORTH", &|_| None).0;
-    let first = items.iter().find_map(|item| match item {
-        crate::chat::items::Item::Arrivals(arrivals) => arrivals.rows.first().cloned(),
+    cards.iter().enumerate().map(message).collect()
+}
+
+/// Gives the first Fonso the made-up deliveries as its chat, and returns the first.
+pub(crate) fn setup(
+    s: &mut App,
+    cards: &[Card],
+    level: Level,
+) -> Option<crate::chat::items::Arrival> {
+    if !s.sample() {
+        return None;
+    }
+    let agent = crate::rail::order(&s.model, None)[0].id.clone();
+    s.show_alone(agent.clone());
+    let at = s.model.now;
+    let page = json!({"messages": deliveries(cards, at, 1)});
+    let things = super::Sample::of_page(&page).things_at(at, s.zone());
+    let first = things.iter().find_map(|thing| match thing {
+        Thing::Item(item) => match &**item {
+            crate::chat::items::Item::Arrivals(arrivals) => arrivals.rows.first().cloned(),
+            _ => None,
+        },
         _ => None,
     });
-    s.put_chat(&agent, Chat::new(items, false, String::new(), level));
+    super::give_page(s, &agent, &page, level);
     s.pane_focus(None, 2, true);
     first
 }
@@ -373,7 +361,7 @@ pub(crate) fn picture(s: &mut App, card: Card) {
         return;
     };
     let reason = (card == Card::MissingWork).then_some(crate::dialog::work::lookup::NOT_FOUND);
-    let page = crate::chat::arrival::page(&arrival, reason);
+    let page = crate::chat::arrival::page(&arrival, reason, Default::default());
     crate::dialog::words::picture(s, s.windows.first_id(), page, card.key());
 }
 

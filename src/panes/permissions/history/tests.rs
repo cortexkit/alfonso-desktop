@@ -141,6 +141,45 @@ fn history_row_opens_by_keyboard_esc_closes_it_and_lasting_goes_to_allowed_now()
     );
 }
 
+/// The list an answer led to says whose permissions it shows, and never that
+/// nobody has any while others hold some. Its button brings everybody's back,
+/// and so does the tab in use.
+#[test]
+fn one_fonsos_permissions_say_so_and_give_way_to_everybodys() {
+    let shows = |rt: &Runtime<App>, words: &str| {
+        rt.elements().iter().any(|element| {
+            !element.exiting
+                && [&element.text, &element.label]
+                    .iter()
+                    .any(|said| said.as_deref().is_some_and(|said| said.contains(words)))
+        })
+    };
+    let none = "Marble has no standing permissions on this computer.";
+    let mut rt = scene((980., 700.), "permission-history-only-none");
+    wait(&mut rt, "that Marble has none", |rt| {
+        top_of(rt, none).is_some()
+    });
+    assert!(top_of(&rt, "Only Marble's permissions").is_some());
+    assert!(!shows(&rt, "No standing permissions"));
+    assert!(!shows(&rt, "Review bot"), "Mika's isn't Marble's");
+    click_key(&mut rt, &part(PANE, "show-all"));
+    wait(&mut rt, "everybody's permissions", |rt| {
+        shows(rt, "Review bot") && !shows(rt, "Only Marble's permissions")
+    });
+    assert!(top_of(&rt, none).is_none());
+
+    let mut rt = scene((980., 700.), "permission-history-only");
+    wait(&mut rt, "Cedar's permissions", |rt| {
+        shows(rt, "Orchard bot") && top_of(rt, "Only Cedar's permissions").is_some()
+    });
+    assert!(!shows(&rt, "Review bot"));
+    let tab = labelled(&rt, "Allowed now").expect("the tab in use");
+    click(&mut rt, tab);
+    wait(&mut rt, "everybody's permissions by the tab", |rt| {
+        shows(rt, "Review bot") && !shows(rt, "Only Cedar's permissions")
+    });
+}
+
 #[test]
 fn history_in_a_fonsos_group_asks_for_that_fonso_alone() {
     let mut rt = window_starting((980., 640.), |s| {

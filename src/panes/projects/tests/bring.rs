@@ -477,7 +477,7 @@ fn a_preview_shows_its_counts_and_a_lists_names_and_escape_steps_back_a_part_at_
         "Keep local changes 1",
         "Removed on Desk 1",
         "2 unchanged \u{b7} None skipped",
-        "Workshop checks each file again before copying. Nothing will be deleted. Confirm on Workshop to continue.",
+        "Workshop checks each file again before copying. Nothing will be deleted. Verify it\u{2019}s you on Workshop to continue.",
     ] {
         assert!(
             said.iter().any(|said| said.eq_ignore_ascii_case(line)),

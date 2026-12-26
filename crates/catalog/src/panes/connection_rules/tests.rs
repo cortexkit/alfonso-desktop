@@ -84,7 +84,7 @@ fn a_mail_send_does_not_inherit_general_authorization() {
                 .find(|r| r.action == "send_message")
                 .unwrap()
                 .from,
-            Some("Manage email rules in Permissions.")
+            Some("Allowed by address, on an email\u{2019}s card. Permissions lists them.")
         );
         assert_eq!(
             rows.iter()
@@ -101,7 +101,7 @@ fn a_mail_send_does_not_inherit_general_authorization() {
     assert_eq!(refusal, Refusal::EmailRuleRequired);
     assert_eq!(
         setting_line(&refusal),
-        "Not changed. Set up an email rule in Permissions."
+        "Not changed. This tool sends email. You can allow that on the card of an email, or block the tool here."
     );
 }
 
@@ -161,7 +161,7 @@ fn unavailable_actions_never_enter_a_new_rule_but_saved_access_can_be_removed() 
         policies["rules"][0]["effect"] = json!(effect);
         let row = rule_row(&listed_from(&policies).rules[0], &name);
         assert!(row.under.ends_with(" · Unavailable"));
-        assert_eq!(row.button(), button);
+        assert_eq!(row.button(), Some(button));
     }
     for setting in [Value::Null, json!("ask_first"), json!("block")] {
         policies["policies"][1]["setting"] = setting;
@@ -200,15 +200,10 @@ fn a_keys_row_opens_the_connection_that_uses_it() {
         .try_into()
         .unwrap();
     assert_eq!(brave.connection_id, "brave");
-    assert_eq!(
-        connection_name("Brave Search", brave),
-        "Brave Search \u{b7} work"
-    );
     // Exa's connection names no key; Exa's search provider names it, with
     // Exa's key.
     let [exa]: [&Connection; 1] = connections_for(&overview, "apikey:exa").try_into().unwrap();
     assert_eq!(exa.connection_id, "exa");
-    assert_eq!(connection_name("Exa", exa), "Exa");
     assert!(connections_for(&overview, "apikey:nothing").is_empty());
     let mut changed = overview.clone();
     let mut another = brave.clone();
@@ -520,6 +515,54 @@ fn the_setting_menu_asks_to_verify_its_you_for_allow() {
     ));
 }
 
+/// Service Connections' recorded list with a "Don't allow" of two computers:
+/// it stands without a button, because only Approvals takes it back.
+#[test]
+fn a_rule_that_counts_on_several_computers_is_changed_in_permissions() {
+    let sample: Value =
+        serde_json::from_str(fixture!("shared-dont-allow-v1-pretag/policies-list.json")).unwrap();
+    let mut listed = decode_policies(&serde_json::to_vec(&sample["reply"]).unwrap()).unwrap();
+    let rows: Vec<_> = (listed.rules.iter())
+        .map(|rule| rule_row(rule, &|_| Some("Cedar".into())))
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].title, "press@example.com");
+    assert_eq!(rows[0].under, "Any Fonso \u{b7} Send email");
+    for row in &rows[..2] {
+        assert_eq!((row.tag(), row.button()), (NOT_ALLOWED, None));
+        assert_eq!(row.elsewhere, Some(SHARED));
+    }
+    // This computer's own permission, which the "Don't allow" stops.
+    assert_eq!(
+        (rows[2].tag(), rows[2].button(), rows[2].elsewhere),
+        (ALLOWED, Some(REVOKE), None)
+    );
+    assert_eq!(
+        rows[2].under,
+        format!("Cedar \u{b7} Save_note \u{b7} {STOPPED}")
+    );
+    // A record that names several actions has `*` for them.
+    listed.rules[1].action = "*".into();
+    listed.rules[1].title = Some("Save or delete a note".into());
+    let several = rule_row(&listed.rules[1], &|_| None);
+    assert_eq!(several.title, "Save or delete a note");
+}
+
+/// An "Always allow" for one tool that counts on two computers stands in the
+/// plugin's list as allowed, without a button either.
+#[test]
+fn an_allowed_tool_that_counts_on_several_computers_is_changed_in_permissions() {
+    let sample: Value =
+        serde_json::from_str(fixture!("shared-always-allow-v1.1/policies-list.json")).unwrap();
+    let listed = decode_policies(&serde_json::to_vec(&sample["reply"]).unwrap()).unwrap();
+    let [rule] = listed.rules.as_slice() else {
+        panic!("one rule: {:?}", listed.rules.len());
+    };
+    let row = rule_row(rule, &|_| Some("Cedar".into()));
+    assert_eq!((row.tag(), row.button()), (ALLOWED, None));
+    assert_eq!(row.elsewhere, Some(SHARED));
+}
+
 #[test]
 fn each_rule_reads_its_target_who_and_action() {
     let listed = listed();
@@ -529,11 +572,18 @@ fn each_rule_reads_its_target_who_and_action() {
         .map(|rule| rule_row(rule, &name))
         .collect();
     assert_eq!(rows[0].title, "Anyone at example.com");
-    assert_eq!((rows[0].tag(), rows[0].button()), (NOT_ALLOWED, REMOVE));
+    assert_eq!(
+        (rows[0].tag(), rows[0].button()),
+        (NOT_ALLOWED, Some(REMOVE))
+    );
     assert_eq!(rows[1].title, "bob@example.com");
-    assert_eq!(rows[1].under, "Any Fonso \u{b7} Send mail");
+    // What nobody may do at example.com, bob@example.com can't be allowed.
+    assert_eq!(
+        rows[1].under,
+        format!("Any Fonso \u{b7} Send mail \u{b7} {STOPPED}")
+    );
     assert_eq!(rows[1].lead, Lead::Group);
-    assert_eq!((rows[1].tag(), rows[1].button()), (ALLOWED, REVOKE));
+    assert_eq!((rows[1].tag(), rows[1].button()), (ALLOWED, Some(REVOKE)));
 
     let mut rule = listed.rules[1].clone();
     rule.holder = Holder {
@@ -542,6 +592,7 @@ fn each_rule_reads_its_target_who_and_action() {
         label: None,
     };
     rule.card_ref = Some("card-42".into());
+    rule.stopped_by = None;
     rule.target.as_mut().unwrap().scope = Scope::Domain;
     rule.target.as_mut().unwrap().value = "example.com".into();
     let row = rule_row(&rule, &name);
@@ -886,14 +937,14 @@ fn each_answer_to_adding_leaves_its_line() {
         ),
         Some(AddLine::Danger(
             "Not added. A \u{201c}Don\u{2019}t allow\u{201d} that covers this is in force. \
-             Remove it first."
+             It has to go first."
                 .into()
         ))
     );
     assert_eq!(
         setting_line(&Refusal::StoppedByDeny),
-        "Not changed. A \u{201c}Don\u{2019}t allow\u{201d} that covers this is in force. Remove \
-         it first."
+        "Not changed. A \u{201c}Don\u{2019}t allow\u{201d} that covers this is in force. It has \
+         to go first."
     );
     assert_eq!(
         line(Err(Refusal::PublicMailDomain), Some("email"), "gmail.com"),

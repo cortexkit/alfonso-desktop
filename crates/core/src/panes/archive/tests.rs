@@ -235,12 +235,16 @@ fn archive_before_press_uses_answered_work_protection_and_both_passwords() {
     let different = PasswordEntry::typed("first".into(), "second".into());
     let empty = PasswordEntry::typed(String::new(), String::new());
     let entered = PasswordEntry::typed("first".into(), "first".into());
+    let before = |work, protection, password: Option<&PasswordEntry>, turn_running| {
+        let confirmed = password.is_some_and(PasswordEntry::confirmed);
+        before_archive_with_confirmation(work, protection, confirmed, turn_running)
+    };
     assert_eq!(
-        before_archive(None, Some(Protection::Password), None, false),
+        before(None, Some(Protection::Password), None, false),
         BeforeArchive::CheckingWork
     );
     assert_eq!(
-        before_archive(
+        before(
             Some(&busy),
             Some(Protection::Password),
             Some(&entered),
@@ -249,17 +253,17 @@ fn archive_before_press_uses_answered_work_protection_and_both_passwords() {
         BeforeArchive::Blocked(&busy)
     );
     assert_eq!(
-        before_archive(Some(&clear), None, None, false),
+        before(Some(&clear), None, None, false),
         BeforeArchive::CheckingProtection
     );
     for password in [None, Some(&empty), Some(&different)] {
         assert_eq!(
-            before_archive(Some(&clear), Some(Protection::Password), password, false),
+            before(Some(&clear), Some(Protection::Password), password, false),
             BeforeArchive::PasswordNeeded
         );
     }
     assert_eq!(
-        before_archive(
+        before(
             Some(&clear),
             Some(Protection::Password),
             Some(&entered),

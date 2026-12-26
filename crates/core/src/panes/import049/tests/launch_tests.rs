@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use serde_json::{Value, json};
 
-use super::super::launch::launch;
+use super::super::launch::{Served, launch};
 use super::super::setup::Workspace;
 use super::*;
 use crate::wire::projects::Listing as Registry;
@@ -109,6 +109,60 @@ fn import_registers_a_new_project_then_starts() {
     assert_eq!(launch.avatars.len(), 5);
 }
 
+/// The old store knows which of its projects each chat was in. Their ids go
+/// with the new project that the chat goes to, so its memories come also where
+/// the folder has become another project since. An import takes each once: one
+/// whose chats go two ways goes where most of them go. Modules that don't take
+/// the ids get none.
+#[test]
+fn the_picked_chats_bring_their_old_projects() {
+    let (mut scan, known) = (scan(), known());
+    let setup = set_up(&scan, &known);
+    let first = setup.projects[0].ordered().len();
+    assert_eq!((first, setup.projects[1].ordered().len()), (3, 2));
+    let mut was_in = |project: usize, at: usize, olds: &[&str]| {
+        let chat = &setup.projects[project].ordered()[at].chat;
+        let chat = scan.chats.iter_mut().find(|one| chats::key(one) == *chat);
+        chat.unwrap().old_projects = olds.iter().map(|&old| old.into()).collect();
+    };
+    was_in(0, 0, &["billing-before-git", "billing"]);
+    was_in(0, 1, &["billing", "shared"]);
+    was_in(1, 0, &["shared"]);
+    was_in(1, 1, &["shared", "notes"]);
+    let groups = chats::groups(&scan, &known);
+    let named = |old_projects: bool| {
+        let served = Served {
+            old_projects,
+            ..Served::default()
+        };
+        let launch = super::super::launch::Launch::from_review(
+            &setup,
+            &groups,
+            &registry(),
+            &models(),
+            keys(),
+            None,
+            served,
+        );
+        let sent = parts(&launch.unwrap().operation().choice);
+        let start = &sent.last().unwrap().1;
+        [0, 1].map(|at| start["projects"][at]["oldProjects"].clone())
+    };
+    let mut both = named(true);
+    for olds in &mut both {
+        let olds = olds.as_array_mut().unwrap();
+        olds.sort_by_key(|old| old.as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        both,
+        [
+            json!(["billing", "billing-before-git"]),
+            json!(["notes", "shared"])
+        ]
+    );
+    assert_eq!(named(false), [Value::Null, Value::Null]);
+}
+
 /// A workspace the page makes is made by the move of its project into it,
 /// as the Projects place makes one; two projects naming the same new
 /// workspace share it; an existing project moved elsewhere is assigned.
@@ -168,25 +222,10 @@ fn import_waits_for_every_choice_and_resumes_after_a_failure() {
     setup.projects[1].workspace = Workspace::Existing("wk-personal".into());
     assert!(launch(&setup, &groups, &registry(), &Models::new(), keys(), "x").is_none());
     let mut launched = launch(&setup, &groups, &registry(), &models(), keys(), "x").unwrap();
-    let registered = json!({"result": {"projectId": "pj-field-notes", "name": "field-notes",
+    let registered = json!({"projectId": "pj-field-notes", "name": "field-notes",
         "roots": ["/home/ada/Work/field-notes"], "folderApprovals": null,
-        "generation": 3, "noop": false}});
-    let write = &mut launched.writes_mut()[0];
-    let sent = {
-        use std::task::{Context, Poll, Waker};
-        let mut future = std::pin::pin!(write.send_with(|_| {
-            std::future::ready(Ok::<_, subc_client_rs::CallError>(
-                registered.to_string().into_bytes(),
-            ))
-        }));
-        match future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(result) => result,
-            Poll::Pending => unreachable!(),
-        }
-    };
+        "generation": 3, "noop": false});
+    let sent = super::walk_tests::register(&mut launched, |_, _| Ok(registered.clone()));
     assert_eq!(sent, Ok(()));
     let remaining = parts(&launched.operation().choice);
     assert_eq!(remaining.len(), 1);
@@ -201,6 +240,7 @@ fn import_waits_for_every_choice_and_resumes_after_a_failure() {
             &models(),
             || format!("{prefix}-{}", next()),
             Some(old),
+            Served::default(),
         )
         .unwrap()
     };
@@ -255,6 +295,7 @@ fn a_revised_workspace_never_reuses_an_assignment_for_another_workspace() {
         &models(),
         || format!("new-{}", next()),
         Some(&first),
+        Served::default(),
     )
     .unwrap();
     let sent = parts(&revised.operation().choice);
@@ -312,13 +353,26 @@ fn a_refused_start_says_why_in_plain_words() {
         "Only the desktop app on this computer can import chats."
     );
     let again = "The import couldn't start. Try again in a moment.";
-    let unknown = StartFailure::Refused {
-        code: "unknown".into(),
-        message: "backend refusal".into(),
-        project: None,
-        import: None,
+    let refused = |code: &str| {
+        let failure = StartFailure::Refused {
+            code: code.into(),
+            message: "backend refusal".into(),
+            project: None,
+            import: None,
+        };
+        refusal(&failure, &names)
     };
-    assert_eq!(refusal(&unknown, &names), again);
+    for code in ["operator_declined", "operator_presence_unavailable"] {
+        assert_eq!(
+            refused(code),
+            "Verifying it’s you didn’t complete, so nothing was imported. Try again."
+        );
+    }
+    assert_eq!(
+        refused("operator_confirmation_busy"),
+        "Verify it\u{2019}s you is already open for something else. Answer it, then try again."
+    );
+    assert_eq!(refused("unknown"), again);
     assert_eq!(refusal(&StartFailure::Unanswered, &names), again);
 }
 
@@ -453,6 +507,7 @@ fn a_press_names_the_program_it_installs_before_the_import() {
             &models(),
             || key.into(),
             before,
+            Served::default(),
         )
         .unwrap()
     };

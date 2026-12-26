@@ -81,7 +81,8 @@ fn an_unverified_outer_envelope_never_requests_a_decline_check() {
     let (mut w, link, _) = Window::paired(false);
     let mut record = card(ID);
     record["grant"]["record_b64url"] = json!("broken!");
-    record["requesterLabel"] = json!("reserved:plexus");
+    // A service whose permission cards this app never answers.
+    record["requesterLabel"] = json!("reserved:cerebellum");
     w.rt.update(|s, _| display(s, Some(A), vec![decode(&record)]));
     w.open(ID);
     w.no_card_read(&link, 1);

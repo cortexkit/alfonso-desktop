@@ -25,9 +25,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use alfonso_core::panes::catalog::ask_for_access::{Changes, SignIn};
 use alfonso_core::panes::connections::Follow;
 use alfonso_core::panes::connections::tools::shared::Stamp;
 use alfonso_core::panes::connections::tools::target::Target;
+use alfonso_core::wire::connections::ask_for_access::{self, SetError};
 use alfonso_core::wire::connections::tools::{List, ListError, Refusal, Refused};
 use alfonso_core::wire::connections::{
     self as wire, LimitRefusal, LimitSet, Overview, ToolTargets,
@@ -55,6 +57,7 @@ pub(crate) enum Event {
     Ended(u64),
     /// How the monthly limit's write numbered first ended.
     Limit(u64, Result<LimitSet, LimitRefusal>),
+    AccessPreference(SignIn, Result<bool, SetError>),
     /// What the tool list of a target, sent at the stamp given, came to.
     Tools(Target, Stamp, Result<List, ListError>),
     /// What the change to a tool, sent at the stamp given, came to.
@@ -126,6 +129,7 @@ pub(crate) struct Held {
     /// The number of the last monthly limit's write, so an answer finds the
     /// write it answers.
     pub(crate) writes: u64,
+    pub(crate) access_preferences: Changes,
     /// The servers being added at an address, and their holds.
     pub(crate) adding: add_server::Adding,
     events: Vec<Event>,
@@ -254,7 +258,7 @@ pub(super) fn send_with<F>(
 where
     F: FnOnce(Result<Vec<u8>, CallError>) -> Event + Send + 'static,
 {
-    send_until(s, request, after, options, None, answer)
+    send_until(s, request, after, options, None, false, answer)
 }
 
 /// [`send_with`], given up while it waits out `after` once `stopped` ends:
@@ -265,6 +269,7 @@ fn send_until<F>(
     after: Duration,
     options: CallOptions,
     stopped: Option<oneshot::Receiver<()>>,
+    once: bool,
     answer: F,
 ) -> bool
 where
@@ -306,6 +311,7 @@ where
         return false;
     };
     let out = live.out.clone();
+    let epoch = consumer.current_epoch();
     live.runtime.spawn(async move {
         if !after.is_zero() {
             let pause = tokio::time::sleep(after);
@@ -318,7 +324,25 @@ where
             }
         }
         let (target, identity, body) = request;
-        let reply = call(&consumer, target, identity, body, options).await;
+        let reply = if once {
+            // A request sent on an open route cannot be resent by the client
+            // after the daemon says it was never forwarded.
+            let send_once = async {
+                if consumer.current_epoch() != epoch {
+                    return Err(alfonso_core::wire::withheld("the connection changed"));
+                }
+                let route = consumer
+                    .open_route(target, identity, options.clone())
+                    .await?;
+                if consumer.current_epoch() != epoch {
+                    return Err(alfonso_core::wire::withheld("the connection changed"));
+                }
+                consumer.request(&route, body, options).await
+            };
+            send_once.await
+        } else {
+            call(&consumer, target, identity, body, options).await
+        };
         let event = answer(reply);
         out.change(move |data| Shown::quiet(&mut data.connections).events.push(event));
     });
@@ -341,6 +365,7 @@ fn read(s: &mut App, after: Duration) {
         after,
         call_options(),
         paused.then_some(stopped),
+        false,
         move |reply| Event::Overview(sent, wire::overview_and_targets(reply)),
     ) {
         // No read went: the next poll that can read starts over.
@@ -394,6 +419,33 @@ pub(crate) fn send_limit(s: &mut App, id: u64, provider: &str, limit: Option<u64
         Duration::ZERO,
         move |reply| Event::Limit(id, wire::limit_reply(reply)),
     )
+}
+
+/// Sends the choice the person's press authorized, once.
+pub(crate) fn set_access_preference(s: &mut App, sign_in: SignIn, on: bool) {
+    let request = ask_for_access::set(&sign_in.connection_id, on);
+    Shown::apply(&mut s.data.connections, |held| {
+        held.access_preferences.sending(sign_in.clone());
+        true
+    });
+    let pending = sign_in.clone();
+    if !send_until(
+        s,
+        request,
+        Duration::ZERO,
+        call_options(),
+        None,
+        true,
+        move |reply| {
+            let answer = ask_for_access::set_reply(&pending.connection_id, reply);
+            Event::AccessPreference(pending, answer)
+        },
+    ) {
+        Shown::apply(&mut s.data.connections, |held| {
+            held.access_preferences
+                .settled(&sign_in, Err(SetError::Unreached), None)
+        });
+    }
 }
 
 /// A frame of the watch, as a test's stand-in for Service Connections
@@ -774,6 +826,8 @@ fn arrivals(s: &mut App) -> bool {
                     let differs = match result {
                         Ok((overview, targets)) => {
                             held.failures = 0;
+                            let changed_preferences =
+                                held.access_preferences.overview(sent, &overview);
                             // A malformed duplicate can revoke a target even
                             // when the decoded connection rows look unchanged.
                             let changed_targets = held.targets != targets;
@@ -795,11 +849,11 @@ fn arrivals(s: &mut App) -> bool {
                                 });
                             held.failed = false;
                             held.overview = Some(overview);
-                            if differs && unshown {
+                            if differs && unshown && !changed_preferences {
                                 held.unshown = true;
                                 false
                             } else {
-                                differs
+                                differs || changed_preferences
                             }
                         }
                         // A failed read keeps the last good overview.
@@ -841,6 +895,18 @@ fn arrivals(s: &mut App) -> bool {
                 changed |= crate::panes::sign_ins::limit_answered(s, id, &answer);
                 // What Service Connections has now, whatever the answer.
                 start |= Shown::quiet(&mut s.data.connections).follow.read();
+            }
+            Event::AccessPreference(sign_in, answer) => {
+                Shown::apply(&mut s.data.connections, |held| {
+                    let settled = held
+                        .access_preferences
+                        .settled(&sign_in, answer, held.reading);
+                    if settled {
+                        start |= held.follow.read();
+                    }
+                    changed |= settled;
+                    settled
+                });
             }
             Event::Tools(target, sent, answer) => {
                 changed |= connection_tools::list_answered(s, &target, sent, answer);

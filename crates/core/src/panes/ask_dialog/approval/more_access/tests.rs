@@ -146,3 +146,10 @@ fn every_recorded_card_opens_only_what_it_was_drawn_for() {
         }
     }
 }
+
+/// The line that sends the person to the place where the open sign-in stands
+/// names that place as the app does.
+#[test]
+fn the_line_about_another_sign_in_names_its_place() {
+    assert!(ANOTHER_OPEN.contains(crate::views::SIGN_INS_PLACE));
+}

@@ -80,6 +80,13 @@ impl Request {
         super::call(consumer, target, identity, body, read_options(self.op)).await
     }
 
+    /// Sends a change to this computer's Entorhinal, for a place that says
+    /// what became of its check of the person: a refusal keeps the reason the
+    /// check gave.
+    pub async fn call_checked(&self, consumer: &SubcConsumer) -> Result<Vec<u8>, CheckedCall> {
+        self.call_write(consumer).await.map_err(CheckedCall)
+    }
+
     async fn call_write(&self, consumer: &SubcConsumer) -> Result<Vec<u8>, CallError> {
         let (target, identity, body) = super::request(self.op, &self.params);
         consumer.call(target, identity, body, write_options()).await
@@ -293,8 +300,8 @@ pub struct Domain {
     #[serde(default, deserialize_with = "present")]
     pub domain: Option<Option<String>>,
     /// The project's memory pack, which the project's context
-    /// (`context.project`) gives beside its domain. None from
-    /// `project.get_domain`, and where the context's pack can't be read.
+    /// (`context.project`) gives beside its domain. None where that pack
+    /// can't be read.
     #[serde(default, deserialize_with = "readable")]
     pub project_pack: Option<PackRead>,
 }

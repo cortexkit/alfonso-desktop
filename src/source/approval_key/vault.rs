@@ -284,6 +284,9 @@ impl Live {
                 .call(Op::VaultAccessApprove, &params(&body), call_options())
                 .await;
             let not_sent = matches!(reply, Err(CallError::NotSent(_)));
+            let vault_held = reply
+                .as_ref()
+                .is_err_and(alfonso_core::wire::call_is_vault_hold);
             // Known not sent: settled as no grant, and said as not sent.
             let outcome = if not_sent {
                 VaultOutcome::Refused
@@ -295,6 +298,16 @@ impl Live {
                     data.approval_keys
                         .vault_notes
                         .insert(card.clone(), words::UNSENT.into());
+                } else if vault_held {
+                    // The computer held the vault back rather than judging the
+                    // answer, so say how a person there lets it through instead
+                    // of that the vault didn't accept the answer.
+                    let other = data.approval_computer_name(&computer);
+                    let app = data.approval_keys.view(&computer).app;
+                    data.approval_keys.vault_notes.insert(
+                        card.clone(),
+                        words::held_back_try_again(&other, app.as_deref()),
+                    );
                 }
                 data.vault_answered(receipt, outcome, card, link, now)
             });

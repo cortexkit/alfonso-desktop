@@ -459,28 +459,59 @@ fn without_an_answer_the_page_waits_for_an_open_form() {
     }
 }
 
-/// The answer comes in with the frame in which the person's press opens a
-/// form: Rune polls the app before it runs the press.
+/// What the person picked in the command list opens a frame after the list has
+/// closed, and the news can come in between. The page that takes the window
+/// while nothing is unfinished doesn't keep it from opening.
 #[test]
-fn a_form_that_opens_with_the_very_answer_isnt_closed_by_it() {
-    use crate::rail::panel::{FIRST_LINE, NEW_BUTTON};
+fn a_form_picked_just_before_the_news_still_opens_and_holds() {
+    use crate::panes::commands::Pending;
     let mut rt = window();
-    let asked = restart(&mut rt);
-    let button = rect_of(&rt, NEW_BUTTON).expect("the rail stays");
-    click(&mut rt, button);
-    settle(&mut rt, 2);
-    let [x, y, w, h] = rect_of(&rt, FIRST_LINE).expect("the menu's first line");
-    let (x, y) = (x + w / 2., y + h / 2.);
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
+    let mut asked = None;
+    rt.update(|s, _| {
+        asked = Some(Asked::stand_in(s));
+        s.data.recognised = true;
+    });
     settle(&mut rt, 1);
-    asked.answer(Some(&state("started")));
-    rt.pointer_up(x, y);
-    rt.frame(0.);
-    assert_eq!(rt.state.restarted.stage, Stage::Answered(Next::Helper));
+    rt.frame(60.);
+    rt.update(|s, tx| {
+        let picked = Pending::Page(alfonso_core::views::PageAction::Rename);
+        // It waits past the next frame, whose poll takes in the news.
+        *s.windows.first_mut().pending_command = Some((picked, tx.clock() + 0.02));
+        *s.data.link = Link::Recovery(Recovery::Installed);
+    });
     settle(&mut rt, 5);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(crate::dialog::Dialog::RenamePage(_))
+    ));
     assert_eq!(rt.state.restarted.unfinished, [Unfinished::Form]);
-    assert!(!quits(&rt), "New Fonso was open");
+    assert!(rect_of(&rt, "rail").is_some(), "the page hides the form");
+    assert_eq!((asked.unwrap().count(), quits(&rt)), (0, false));
+}
+
+/// While something is unfinished the window keeps its frame, with the notice
+/// for its panes. Once nothing is unfinished, no part of that frame is left.
+#[test]
+fn the_window_keeps_its_frame_only_while_something_is_unfinished() {
+    let mut rt = window();
+    rt.update(|s, _| crate::dialog::restart::scenes::record(s));
+    let frame = ["title-bar", "rail", "status", "no-link"];
+    is_named_until(&mut rt, Unfinished::Recording, |rt| {
+        for part in frame {
+            assert!(rect_of(rt, part).is_some(), "{part}");
+        }
+        assert!(rect_of(rt, REOPENING).is_none());
+        rt.update(|s, _| {
+            let agent = agent(s);
+            s.voice.forget_for_test(&VoiceBox::Chat { agent });
+        });
+        settle(rt, 2);
+        for part in frame {
+            assert!(rect_of(rt, part).is_none(), "{part}");
+        }
+        assert!(rect_of(rt, REOPENING).is_some());
+        assert!(says(rt, "Alfonso opens again in a moment."));
+    });
 }
 
 #[test]
@@ -573,6 +604,37 @@ fn a_copy_not_recognised_for_a_minute_gets_the_page() {
         settle(&mut rt, 3);
         assert!(rect_of(&rt, PRIMARY).is_some(), "{name}");
         assert_eq!((asked.unwrap().count(), quits(&rt)), (0, false), "{name}");
+    }
+}
+
+/// The page's button asks for a version that waits before Alfonso quits, so
+/// that the same program doesn't open again. Nobody can press it twice.
+#[test]
+fn the_button_of_the_page_lets_a_waiting_version_in() {
+    for (answer, helper) in [("started", true), ("nothing", false)] {
+        let mut rt = window();
+        rt.update(|s, _| {
+            *s.data.link = Link::Recovery(Recovery::Installed);
+            s.restarted.stage = Stage::Page;
+        });
+        let mut asked = None;
+        rt.update(|s, _| {
+            asked = Some(Asked::stand_in(s));
+            for_a_press(s);
+        });
+        let asked = asked.unwrap();
+        settle(&mut rt, 3);
+        assert_eq!((asked.count(), quits(&rt)), (1, false), "{answer}");
+        assert!(rect_of(&rt, PRIMARY).is_none(), "{answer}");
+        assert!(says(&rt, "Alfonso opens again in a moment."), "{answer}");
+        asked.answer(Some(&state(answer)));
+        // No time passes, so no frame comes after the one that quits.
+        for _ in 0..4 {
+            rt.frame(0.);
+        }
+        assert!(quits(&rt), "{answer}");
+        let asks = by_hand(&mut rt).is_some();
+        assert_eq!(asks, !helper, "{answer}");
     }
 }
 

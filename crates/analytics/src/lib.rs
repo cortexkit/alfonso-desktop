@@ -22,7 +22,9 @@ macro_rules! fixture_bytes {
 extern crate alfonso_wire;
 
 #[allow(unused_imports)]
-use alfonso_wire::{clock, computer_labels, model, module_name, module_names, times, wire};
+use alfonso_wire::{
+    clock, computer_labels, model, module_name, module_names, phrases, times, wire,
+};
 
 pub mod analytics;
 

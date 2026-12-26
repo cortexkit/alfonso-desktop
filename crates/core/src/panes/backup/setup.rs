@@ -1,6 +1,7 @@
 //! What the Backup & Restore place says and offers while backup is being set up.
 
 use super::Tone;
+use crate::computer_labels::{Called, Machines};
 use crate::{clock::Zone, model::money};
 use chrono::Datelike;
 
@@ -46,8 +47,19 @@ pub fn status(state: State) -> (&'static str, Tone) {
     match state {
         State::WaitingForPerson | State::SettingUp => ("Turning on backup", Tone::Quiet),
         State::On => ("Backup is on. The first backup is running.", Tone::Ok),
+        State::Copied => ("Paused", Tone::Warn),
         _ => (BACKUP_OFF, Tone::Quiet),
     }
+}
+
+/// The page head's line and tone while `setup` says backup isn't on yet.
+/// While a computer whose entry is shared asks on itself, nothing has
+/// changed before the answer: backups are still paused, as for `copied`.
+pub fn head_status(setup: &Setup) -> (&'static str, Tone) {
+    if setup.state == State::WaitingForPerson && setup.only_here {
+        return ("Paused", Tone::Warn);
+    }
+    status(setup.state)
 }
 
 /// A storage choice in decimal GB (1,000,000,000 bytes).
@@ -98,6 +110,9 @@ pub enum Button {
     UseRecoveryKey,
     UnknownComputer,
     Done,
+    /// Gives this computer a backup of its own, apart from the computer it
+    /// was copied from: `engram.backup_join` without a computer.
+    OwnBackup,
 }
 
 impl Button {
@@ -117,6 +132,7 @@ impl Button {
             Self::UseRecoveryKey => "Use my recovery key…".into(),
             Self::UnknownComputer => "I don’t know this computer".into(),
             Self::Done => "Done".into(),
+            Self::OwnBackup => "Give this computer its own backup".into(),
         }
     }
 }
@@ -134,7 +150,7 @@ pub enum Body {
     },
     Running {
         heading: String,
-        line: &'static str,
+        line: String,
     },
     Approval(Approval),
     /// The account has backups, and it isn't known yet which paired computer
@@ -145,6 +161,23 @@ pub enum Body {
         failure: Option<String>,
     },
     Message(String, Tone),
+    /// A computer that shares its backup entry with another one (`copied`),
+    /// and the question it asks on itself before getting a backup of its own.
+    Copied(Copied),
+}
+
+/// The card of a computer whose backup entry is shared with a copied one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Copied {
+    /// "Verify it’s you" while the computer asks; none on the card itself.
+    pub heading: Option<&'static str>,
+    pub paragraph: String,
+    /// The quiet line under the button's place: why the last try ended, or
+    /// how long after a no the button stays off. None at the start and after
+    /// `interrupted`, where nothing is said about the last try.
+    pub note: Option<String>,
+    /// On a paired computer's card, what stands in place of the button.
+    pub in_button_place: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,6 +210,12 @@ pub struct Known<'a> {
     /// The computer named by an attempt whose answer was lost. Another press
     /// is the same attempt only if it names the same one.
     pub asking: Option<&'a str>,
+    /// The service's own advice for a computer that can't ask "Verify it's
+    /// you", shown after the sentence saying it can't check who is there.
+    pub prompt: Option<&'a crate::wire::settings::lifecycle::OperatorPrompt>,
+    /// Whether the 30 seconds after a "no" on a `copied` computer are still
+    /// running, during which its button rests off.
+    pub decline_paused: bool,
 }
 
 /// The computer that a press on the card asks for the keys.
@@ -298,15 +337,18 @@ pub fn card(
                 if here { &[B::CreateRecoveryKey] } else { &[] },
             )
         }
+        State::WaitingForPerson if setup.only_here => copied_parts(setup, known, here, name),
         State::WaitingForPerson => (
             Body::Waiting {
                 heading: "Verify it’s you",
                 // With no other computer to ask, the one that turns its
                 // backup on asks the person itself.
                 line: match waiting_name {
-                    Some(name) => format!("Confirm on {name}, or in Alfonso on your phone."),
-                    None if here => "Confirm on this computer.".into(),
-                    None => format!("Confirm on {name}."),
+                    Some(name) => {
+                        format!("Verify it\u{2019}s you on {name}, or in Alfonso on your phone.")
+                    }
+                    None if here => "Verify it\u{2019}s you on this computer.".into(),
+                    None => format!("Verify it\u{2019}s you on {name}."),
                 },
                 until: setup.confirm_by_ms.and_then(|ms| {
                     if join_wait {
@@ -325,7 +367,34 @@ pub fn card(
                     "Waiting for {}…",
                     waiting_name.unwrap_or("the other computer")
                 ),
-                line: "Turn it on again, and this goes on by itself.",
+                line: "Turn it on again, and this goes on by itself.".into(),
+            },
+            &[B::Cancel],
+        ),
+        // Nothing to press but Cancel: until then the other computer would
+        // turn down every request.
+        State::SettingUp if setup.reason == Some(Reason::AskedTooOften) => {
+            let who = if here { "This computer" } else { name };
+            let again = setup
+                .retry_at_ms
+                .filter(|at| *at > now)
+                .and_then(|at| day_and_time(at, now, zone))
+                .map(|at| format!(" after {at}"))
+                .unwrap_or_default();
+            (
+                Body::Running {
+                    heading: "Waiting to ask again…".into(),
+                    line: format!(
+                        "The last requests weren’t allowed. {who} asks again by itself{again}."
+                    ),
+                },
+                &[B::Cancel],
+            )
+        }
+        State::SettingUp if let Some(trouble) = proxy_trouble(setup.reason, here, name) => (
+            Body::Running {
+                heading: "Waiting for the proxy…".into(),
+                line: format!("{trouble} This goes on by itself once that changes."),
             },
             &[B::Cancel],
         ),
@@ -338,7 +407,8 @@ pub fn card(
                 } else {
                     format!("Waiting for the Credential Vault on {name}…")
                 },
-                line: "It’s locked or still starting. This goes on by itself once it answers.",
+                line: "It’s locked or still starting. This goes on by itself once it answers."
+                    .into(),
             },
             if setup.request_key.is_some() {
                 &[B::Cancel]
@@ -349,7 +419,7 @@ pub fn card(
         State::SettingUp => (
             Body::Running {
                 heading: "Setting up…".into(),
-                line: "This takes less than a minute.",
+                line: "This takes less than a minute.".into(),
             },
             if known.asked_person {
                 &[]
@@ -412,7 +482,7 @@ pub fn card(
         }
         State::Failed if setup.reason == Some(Reason::OldBackupCleanup) => {
             let free = setup.cleanup_until_ms.filter(|until| *until > now);
-            let free = free.and_then(|until| cleanup_end(until, now, zone));
+            let free = free.and_then(|until| day_and_time(until, now, zone));
             let then = match &free {
                 Some(at) => format!("You can turn on backup again after {at}."),
                 None => "Please try again later.".into(),
@@ -427,21 +497,31 @@ pub fn card(
             )
         }
         State::Failed => (
-            Body::Message(failure(setup.reason).into(), Tone::Danger),
+            Body::Message(failure(setup.reason, here, name), Tone::Danger),
             if setup.reason == Some(Reason::Unknown) {
                 &[]
             } else {
                 &[B::TryAgain]
             },
         ),
+        State::Copied => copied_parts(setup, known, here, name),
         State::On | State::Unknown => (
             message("Update Alfonso to see how this computer’s backup stands."),
             &[],
         ),
     };
     let who = if here { "this computer" } else { name };
+    let title = if matches!(body, Body::Copied(_)) {
+        if here {
+            COPIED_TITLE_HERE.to_owned()
+        } else {
+            format!("{name} looks like a copy of another one")
+        }
+    } else {
+        format!("Back up {who}")
+    };
     Some(Card {
-        title: format!("Back up {who}"),
+        title,
         body,
         buttons,
     })
@@ -449,6 +529,85 @@ pub fn card(
 
 /// While it isn't known yet whether the account has backups already.
 const CHECKING: &str = "Looking for your backups…";
+
+const COPIED_TITLE_HERE: &str = "This computer looks like a copy of another one";
+const COPIED_PARAGRAPH_HERE: &str = "The other one already uses this backup, so backups are paused here. Go on, and this computer gets a backup of its own. The other one keeps what it has.";
+const COPIED_TRY_AGAIN_IN_A_MOMENT: &str = "You said no. You can try again in a moment.";
+const COPIED_SAID_NO: &str = "You said no. Nothing changed.";
+const CANNOT_CONFIRM_HERE: &str =
+    "This computer can’t ask you to verify it’s you, so nothing was changed.";
+
+/// The card of a computer that shares its backup entry with a copied one
+/// (`State::Copied`), or one waiting for an answer on itself (`only_here`).
+/// Only this computer's own card offers the button that calls
+/// `engram.backup_join` without a computer: engram refuses that call from
+/// another computer (`caller_forbidden`), so a paired computer's card says
+/// where to go on instead.
+fn copied_parts(setup: &Setup, known: Known, here: bool, name: &str) -> (Body, &'static [Button]) {
+    if setup.state == State::WaitingForPerson {
+        return (
+            Body::Copied(Copied {
+                heading: Some("Verify it’s you"),
+                paragraph: if here {
+                    "Answer the question on this computer.".into()
+                } else {
+                    format!("Answer the question on {name}.")
+                },
+                note: None,
+                in_button_place: None,
+            }),
+            // The question can be answered with no on that computer itself.
+            // Nobody has said Cancel is allowed from another computer.
+            if here { &[Button::Cancel] } else { &[] },
+        );
+    }
+    let note = if here {
+        match setup.reason {
+            Some(Reason::Declined) => Some(if known.decline_paused {
+                COPIED_TRY_AGAIN_IN_A_MOMENT.into()
+            } else {
+                COPIED_SAID_NO.into()
+            }),
+            // engram's check on this computer alone couldn't run; when the
+            // service gave a sentence naming how to set that up, it follows.
+            Some(Reason::NobodyCanConfirm) => Some(
+                crate::wire::projects::cannot_ask_words(
+                    crate::wire::projects::presence_words(
+                        crate::wire::projects::PRESENCE_UNAVAILABLE,
+                    )
+                    .unwrap_or(CANNOT_CONFIRM_HERE),
+                    known.prompt,
+                )
+                .into_owned(),
+            ),
+            Some(Reason::TimedOut) => {
+                Some("Verifying it\u{2019}s you took too long, so nothing changed.".into())
+            }
+            Some(Reason::Cancelled) => Some("Cancelled. Nothing changed.".into()),
+            Some(Reason::Internal) => Some("It didn’t work. Try again in a minute.".into()),
+            // Alfonso closed while the question was open: the card as at the
+            // start, with nothing said about an error.
+            _ => None,
+        }
+    } else {
+        None
+    };
+    (
+        Body::Copied(Copied {
+            heading: None,
+            paragraph: if here {
+                COPIED_PARAGRAPH_HERE.into()
+            } else {
+                format!(
+                    "The other one already uses this backup, so backups are paused on {name}. Give {name} a backup of its own there; the other one keeps what it has."
+                )
+            },
+            note,
+            in_button_place: (!here).then(|| format!("Open Alfonso on {name} to go on.")),
+        }),
+        if here { &[Button::OwnBackup] } else { &[] },
+    )
+}
 
 /// What another computer's row says in place of its last backup while backup
 /// isn't on there, and whether the row has its own [`TURN_ON_OTHER`] button.
@@ -462,6 +621,9 @@ pub fn row_words(setup: &Setup) -> (&'static str, bool) {
         State::Removed => ("Removed from your backups", true),
         // With no other computer in the backup, nothing can be started there.
         State::KeysLost => ("Lost its backup keys", !setup.alone),
+        // Paused because another computer uses its entry; its row opens the
+        // dialog, which says where to go on.
+        State::Copied => ("Backups are paused", false),
         // What is missing first is said in the dialog.
         _ => (BACKUP_OFF, true),
     }
@@ -515,7 +677,10 @@ fn price(offer: &Offer, limit: Limit) -> String {
 fn off_note(reason: Reason) -> Option<(&'static str, Tone)> {
     let note = match reason {
         Reason::Declined => ("You declined, so nothing changed.", Tone::Quiet),
-        Reason::TimedOut => ("Nobody confirmed in time, so nothing changed.", Tone::Quiet),
+        Reason::TimedOut => (
+            "Verifying it\u{2019}s you took too long, so nothing changed.",
+            Tone::Quiet,
+        ),
         Reason::NobodyCanConfirm => (
             "Nothing here can check that it’s you. Set up a password or fingerprint check on the computer, or open Alfonso on your phone.",
             Tone::Danger,
@@ -530,8 +695,8 @@ fn off_note(reason: Reason) -> Option<(&'static str, Tone)> {
     Some(note)
 }
 
-/// The day and time at which a deleted backup is gone.
-fn cleanup_end(ms: i64, now: i64, zone: Zone) -> Option<String> {
+/// "14:20 today", or "27 December at 14:20".
+fn day_and_time(ms: i64, now: i64, zone: Zone) -> Option<String> {
     let at = zone.at(ms)?;
     let time = at.format("%H:%M");
     Some(if at.date_naive() == zone.at(now)?.date_naive() {
@@ -541,9 +706,32 @@ fn cleanup_end(ms: i64, now: i64, zone: Zone) -> Option<String> {
     })
 }
 
-fn failure(reason: Option<Reason>) -> &'static str {
-    match reason {
-        Some(Reason::UpdateRequired) => "Update CortexKit on this computer first.",
+/// What the proxy set on the computer does, when that is why its backup gets
+/// nowhere: nothing works until somebody changes it there.
+fn proxy_trouble(reason: Option<Reason>, here: bool, name: &str) -> Option<String> {
+    let there = place(here, name).0;
+    Some(match reason? {
+        Reason::CloudProxyUnreachable => {
+            format!("Backup and Restore can’t reach the proxy that’s set on {there}.")
+        }
+        Reason::CloudProxyRefused => format!(
+            "The proxy that’s set on {there} doesn’t let Backup and Restore reach the backup service."
+        ),
+        Reason::CloudProxySignIn => format!(
+            "The proxy that’s set on {there} wants a sign-in that Backup and Restore doesn’t have."
+        ),
+        _ => return None,
+    })
+}
+
+/// Why backup couldn't be turned on, on the computer it was started for.
+fn failure(reason: Option<Reason>, here: bool, name: &str) -> String {
+    if let Some(trouble) = proxy_trouble(reason, here, name) {
+        return trouble;
+    }
+    let there = place(here, name).0;
+    let words = match reason {
+        Some(Reason::UpdateRequired) => return format!("Update CortexKit on {there} first."),
         Some(Reason::AccountNotActive) => {
             "Your account isn’t active, so backup can’t be turned on."
         }
@@ -554,7 +742,8 @@ fn failure(reason: Option<Reason>) -> &'static str {
             "CortexKit’s servers don’t answer. Try again in a minute."
         }
         _ => "Backup couldn’t be turned on.",
-    }
+    };
+    words.to_owned()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -783,6 +972,32 @@ fn away_line(computers: &[&PairedComputer], what: &str, location: &str) -> Strin
     }
 }
 
+/// `setup` with each computer called what every page calls it. The first
+/// computer and the one asked come without an id, so where another has the
+/// same name, nothing here tells the two apart.
+pub fn labelled(setup: &Setup, called: &Machines<'_>) -> Setup {
+    let alone = |name: &Option<String>| called.label("", name.as_deref());
+    let mut setup = setup.clone();
+    if let Some(computers) = &mut setup.computers {
+        let sent = computers.iter();
+        let labels = called.list(sent.map(|one| (one.id.as_str(), one.name.as_deref())));
+        for computer in computers {
+            let label = labels.get(&computer.id).map(Called::label);
+            computer.name = label.map(str::to_owned);
+        }
+    }
+    if let Some(first) = &mut setup.first_computer {
+        first.name = alone(&first.name);
+    }
+    // An empty name says that somebody is asked, on a computer without one.
+    if let Some(asked) = &mut setup.waiting_for
+        && let Some(label) = alone(&Some(asked.clone()))
+    {
+        *asked = label;
+    }
+    setup
+}
+
 /// A name the person can read, or none for a blank one.
 pub(super) fn named(name: Option<&str>) -> Option<&str> {
     name.filter(|name| !name.trim().is_empty())
@@ -848,7 +1063,7 @@ fn approval_failure(
     let computers = setup.computers.as_deref().unwrap_or_default();
     let words = match setup.reason {
         Some(Reason::Declined) => "You declined, so nothing changed.".into(),
-        Some(Reason::TimedOut) => "Nobody confirmed in time, so nothing changed.".into(),
+        Some(Reason::TimedOut) => "Verifying it\u{2019}s you took too long, so nothing changed.".into(),
         Some(Reason::Cancelled) => "Cancelled. Nothing changed.".into(),
         Some(Reason::ComputersDisagree) => {
             let what =
@@ -888,9 +1103,12 @@ fn approval_failure(
             reason @ (Reason::AccountNotActive
             | Reason::VaultUnavailable
             | Reason::CloudUnavailable
+            | Reason::CloudProxyUnreachable
+            | Reason::CloudProxyRefused
+            | Reason::CloudProxySignIn
             | Reason::Internal
             | Reason::Unknown),
-        ) => failure(Some(reason)).into(),
+        ) => failure(Some(reason), here, name),
         _ => return None,
     };
     Some(words)

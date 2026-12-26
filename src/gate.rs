@@ -29,7 +29,7 @@
 
 use std::time::{Duration, Instant};
 
-use alfonso_core::gate::{Operation, PickToken, Press};
+use alfonso_core::gate::{Gate, Operation, PickToken, Press};
 use rune::Tx;
 
 use crate::source::screen_reader;
@@ -174,29 +174,34 @@ pub fn placed(s: &mut App, window: impl Which, rect: [f32; 4]) {
         return;
     }
     if s.windows.get(window).placed.is_some_and(|was| was != rect) {
-        let at = now(s);
-        s.screen_reader.moved(s.windows.id_of(window));
-        let number = s.windows.number(window);
-        s.windows.get_mut(window).gate.moved(number, at);
-        s.cancel_stop_everything(window);
-        s.cancel_command_hold(window);
-        crate::source::quick_sessions::chats::stop::release(s, window, None);
-        crate::source::settings_reads::Driver::window_unsettled(s, window);
-        let window = s.windows.id_of(window);
-        crate::source::settings_reads::shared::window_unsettled(s, window);
-        crate::source::approval_key::first_allow::window_unsettled(s, window);
+        rest_again(s, s.windows.id_of(window));
     }
     *s.windows.get_mut(window).placed = Some(rect);
 }
 
-/// The page for a copy Subconscious doesn't recognise
-/// ([`crate::module_health::recovery`]) hides the workspace in the window
-/// `window`: what the person pressed there and nothing has used yet is
-/// dropped, with whatever still waits to use it. Otherwise an answer that
-/// comes after the page has gone could send a write the person can no longer
-/// see, or use up a press they have made since. What was already sent goes
-/// on. A doctor open over the page isn't part of the workspace, and keeps a
-/// hold on one of its fixes.
+/// The window's gate starts its wait over, and what was pressed or held
+/// there and nothing has used yet is dropped: the window moved, or its
+/// controls now send over another link than the one they were pressed for.
+pub(crate) fn rest_again(s: &mut App, window: WindowId) {
+    let at = now(s);
+    s.screen_reader.moved(window);
+    let number = s.windows.number(window);
+    s.windows.get_mut(window).gate.moved(number, at);
+    s.cancel_stop_everything(window);
+    s.cancel_command_hold(window);
+    crate::source::quick_sessions::chats::stop::release(s, window, None);
+    crate::source::settings_reads::Driver::window_unsettled(s, window);
+    crate::source::settings_reads::shared::window_unsettled(s, window);
+    crate::source::approval_key::first_allow::window_unsettled(s, window);
+}
+
+/// A page that takes the whole window ([`crate::module_health::page`]) hides
+/// the workspace in the window `window`: what the person pressed there and
+/// nothing has used yet is dropped, with whatever still waits to use it.
+/// Otherwise an answer that comes after the page has gone could send a write
+/// the person can no longer see, or use up a press they have made since. What
+/// was already sent goes on. A doctor open over the page isn't part of the
+/// workspace, and keeps a hold on one of its fixes.
 pub(crate) fn workspace_hidden(s: &mut App, window: WindowId) {
     if !s.windows.has(window) {
         return;
@@ -309,6 +314,19 @@ impl App {
             .is_ok()
     }
 
+    /// The gate of the window `which`, for a press that makes `operation`. It
+    /// is told first whether the press answers an approval card whose end the
+    /// person hasn't had in sight there, which it then refuses. Every press
+    /// that comes to a gate for an answer comes to it here, so no control, key
+    /// or screen reader has a way around that.
+    pub(crate) fn gate_for(&mut self, which: impl Which, operation: &Operation) -> &mut Gate {
+        let window = self.windows.id_of(which);
+        let unread = crate::panes::ask_dialog::sight::withholds(self, window, operation);
+        let gate = &mut self.windows.get_mut(window).gate;
+        gate.set_unread(unread);
+        gate
+    }
+
     /// [`App::allows_press`] for Approve on a full review, whose answer
     /// opens the system's check of the person: the window's gate lets the
     /// press through and, in the same step, it takes the app's one check
@@ -359,12 +377,7 @@ impl App {
         crate::source::settings_reads::shared::window_unsettled(self, window);
         #[cfg(test)]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
-        match self
-            .windows
-            .get_mut(which)
-            .gate
-            .press(operation, press, now)
-        {
+        match self.gate_for(which, operation).press(operation, press, now) {
             Ok(()) => {
                 #[cfg(test)]
                 passed(operation.clone());
@@ -411,9 +424,7 @@ impl App {
         #[cfg(test)]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
         let authorized = self
-            .windows
-            .get_mut(which)
-            .gate
+            .gate_for(which, operation)
             .authorize(operation.clone(), press, now)
             .inspect_err(|refusal| {
                 alfonso_core::log_line!("gate: the press on {control} did nothing: {refusal:?}");
@@ -444,23 +455,6 @@ impl App {
                 );
                 false
             }
-        }
-    }
-
-    /// Drops, unused, the authorization a press in the window `which` gave
-    /// for exactly `operation` ([`App::authorizes`]), when the write it was
-    /// for will not go: the press was let go before its last checks. An
-    /// authorization for any other operation stays, and nothing is counted
-    /// as passed by the gate. A window that has closed holds nothing.
-    // Only the email rule form's save withdraws an authorization.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn withdraw(&mut self, which: impl Which, operation: &Operation) {
-        let now = now(self);
-        let Some(window) = self.windows.find_mut(which) else {
-            return;
-        };
-        if window.gate.authorized(operation, now) {
-            let _ = window.gate.consume(operation, now);
         }
     }
 

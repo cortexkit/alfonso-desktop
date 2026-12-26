@@ -4,6 +4,7 @@
 
 use crate::model::{Agent, Ask, AskKind, ClosedAsk, Model, Source, Thread, ago, left_phrase};
 use crate::panes::empty::{Empty, Quiet};
+use crate::phrases::capitalized;
 
 pub const CAPTION: &str = "Asks";
 pub const CLOSED_KEY: &str = "c";
@@ -259,12 +260,7 @@ pub fn closed_meta(q: &ClosedAsk, now: i64) -> ClosedCard {
 /// Sentence-case the outcome from the closed-ask read, so a word the app
 /// hasn't seen still reads.
 fn closed_outcome(outcome: &str) -> String {
-    let mut words = outcome.replace('_', " ");
-    if let Some(first) = words.get(0..1) {
-        let upper = first.to_uppercase();
-        words.replace_range(0..1, &upper);
-    }
-    words
+    capitalized(&outcome.replace('_', " "))
 }
 
 fn ask_age(q: &Ask, now: i64) -> String {

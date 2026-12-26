@@ -12,6 +12,7 @@
 
 use super::super::shown_source::ComputerLink;
 use super::{ANOTHER, Follow, Listing, Picker, Tile, tiles};
+use crate::computer_labels::Machines;
 use crate::panes::approval_key;
 use crate::wire::agent_move::{self as wire, Failure, Move, SOURCE};
 use crate::wire::archive::{Target, Targets};
@@ -96,13 +97,18 @@ pub(super) enum Found {
 /// The computers an Alfonso held on the paired computer `holder` may move
 /// to: every member that computer lists but itself, by member id. This
 /// computer is one of them.
-pub fn holder_tiles(targets: &Targets, holder: &str, names: &ModuleNames) -> Vec<Tile> {
-    tiles(targets, Some(holder), None, names)
+pub fn holder_tiles(
+    targets: &Targets,
+    holder: &str,
+    computers: &Machines<'_>,
+    names: &ModuleNames,
+) -> Vec<Tile> {
+    tiles(targets, Some(holder), None, computers, names)
 }
 
 /// What the move does, as the person confirms it on this computer.
 pub fn sentence_from(name: &str, from: &str, to: &str) -> String {
-    format!("Move {name} from {from} to {to}. Confirm on this computer.")
+    format!("Move {name} from {from} to {to}. This computer asks you to verify it\u{2019}s you.")
 }
 
 /// The words for a move a fresh opening couldn't place: checking while one
@@ -186,9 +192,14 @@ impl Follow {
     }
 
     /// The tiles of the list once read from the paired holder `holder`.
-    pub fn holder_tiles(&self, holder: &str, names: &ModuleNames) -> Vec<Tile> {
+    pub fn holder_tiles(
+        &self,
+        holder: &str,
+        computers: &Machines<'_>,
+        names: &ModuleNames,
+    ) -> Vec<Tile> {
         match &self.targets {
-            Listing::Read(targets) => holder_tiles(targets, holder, names),
+            Listing::Read(targets) => holder_tiles(targets, holder, computers, names),
             _ => Vec::new(),
         }
     }

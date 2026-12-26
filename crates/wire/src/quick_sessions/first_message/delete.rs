@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{Generation, OwnerKey, RetirementCause, RowKey, Sessions};
-use crate::wire::quick_sessions::{self as wire, Failure, Refusal, Request};
+use crate::wire::quick_sessions::{self as wire, Failure, Refusal, RefusalCode, Request};
 use subc_client_rs::CallError;
 
 /// A reviewed deletion for the exact owner, row and current link. It cannot
@@ -61,6 +61,16 @@ pub enum DeleteState {
     NotSent,
     /// The call may have reached the service. An explicit retry is allowed.
     Ambiguous,
+    /// The service has it and finishes it by itself. Nothing is to be sent
+    /// again, and the row's retirement ends it.
+    Continues,
+}
+
+impl DeleteState {
+    /// Whether a press may send the same request again.
+    fn is_retryable(self) -> bool {
+        matches!(self, Self::NotSent | Self::Ambiguous)
+    }
 }
 
 /// The result of an accepted delete reply.
@@ -70,6 +80,8 @@ pub enum DeleteOutcome {
     Refused(Refusal),
     /// The row is unchanged. An explicit retry is allowed.
     Retryable(DeleteState),
+    /// The service finishes the delete by itself ([`DeleteState::Continues`]).
+    Continues,
     /// A positive receipt retired the row; drain the rail's `Retired` event.
     Received,
 }
@@ -179,7 +191,7 @@ impl Sessions {
             .deletes
             .attempts
             .get(row)
-            .filter(|attempt| attempt.state != DeleteState::Sending)
+            .filter(|attempt| attempt.state.is_retryable())
             .ok_or(DeleteBlock::NotRetryable)?;
         Ok(self.remember_delete_review(row, Some(attempt.number)))
     }
@@ -197,9 +209,7 @@ impl Sessions {
             .deletes
             .attempts
             .get_mut(&press.row)
-            .filter(|attempt| {
-                attempt.state != DeleteState::Sending && Some(attempt.number) == press.attempt
-            })
+            .filter(|attempt| attempt.state.is_retryable() && Some(attempt.number) == press.attempt)
             .ok_or(DeleteBlock::NotRetryable)?;
         attempt.issued = Some(issued);
         attempt.state = DeleteState::Sending;
@@ -240,6 +250,16 @@ impl Sessions {
         }
         attempt.issued = None;
         attempt.state = match result {
+            Err(Failure::Refused(refusal)) if refusal.code == RefusalCode::SessionDeleteWaiting => {
+                attempt.state = DeleteState::Continues;
+                return Some(DeleteOutcome::Continues);
+            }
+            // It may have begun: only the same key finds that out.
+            Err(Failure::Refused(refusal))
+                if refusal.code == RefusalCode::SessionStoreUnavailable =>
+            {
+                DeleteState::Ambiguous
+            }
             Err(Failure::Refused(refusal)) => {
                 self.writes.deletes.retire(&ticket.row);
                 return Some(DeleteOutcome::Refused(refusal));

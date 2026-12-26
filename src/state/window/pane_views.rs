@@ -12,14 +12,16 @@
 
 use crate::magic_context::notes;
 use crate::panes::{
-    artifacts, asks, backup, board, breakdown, cache, catalog, computers, detail_end,
-    device_approvals, fleet, flow_details, flows, needs, permissions, projects, quotas, reader,
-    room_list, room_members, room_posts, settings, shells, stats, status_page, step_log, work,
+    analytics, artifacts, asks, backup, board, breakdown, cache, catalog, computers, context_map,
+    detail_end, device_approvals, fleet, flow_details, flows, needs, permissions, projects, quotas,
+    reader, room_list, room_members, room_posts, settings, shells, stats, status_page, step_log,
+    work,
 };
 use crate::shown::Shown;
 
 #[derive(Default)]
 pub struct PaneViews {
+    pub(crate) analytics: Shown<analytics::Views>,
     pub(crate) artifacts: Shown<artifacts::Views>,
     pub(crate) asks: Shown<asks::State>,
     pub(crate) backup: Shown<backup::State>,
@@ -30,6 +32,7 @@ pub struct PaneViews {
     pub(crate) cache: Shown<cache::State>,
     pub(crate) catalog: Shown<catalog::State>,
     pub(crate) computers: Shown<computers::Views>,
+    pub(crate) context_map: Shown<context_map::State>,
     pub(crate) detail_end: Shown<detail_end::State>,
     pub(crate) device_approvals: Shown<device_approvals::State>,
     pub(crate) fleet: Shown<fleet::State>,
@@ -64,6 +67,7 @@ impl PaneViews {
             PaneViews,
             self,
             touch,
+            analytics,
             artifacts,
             asks,
             backup,
@@ -73,6 +77,7 @@ impl PaneViews {
             cache,
             catalog,
             computers,
+            context_map,
             detail_end,
             device_approvals,
             fleet,

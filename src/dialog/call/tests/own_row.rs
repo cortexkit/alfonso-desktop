@@ -3,14 +3,13 @@
 //! decides how it went, including when a detached command is opened after
 //! it ended.
 
-use alfonso_core::wire::{
-    shells::{OutputFrame, WatchFrame},
-    transcript::{self, Live, LiveCall, Phase, Update},
-};
+use alfonso_chat::list::sample::Sample;
+use alfonso_core::wire::shells::{OutputFrame, WatchFrame};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::shells::{send_output, send_watch, watch};
 use super::*;
+use crate::chat::served;
 
 const SESSION: &str = "ses_ff62ce462ffe6w3gKG1wPcHK6N";
 const MESSAGE: &str = "msg_Example000000000000000002";
@@ -77,41 +76,14 @@ fn asked() -> Message {
     .unwrap()
 }
 
-fn open_streamed_command() -> Runtime<App> {
+fn open_streamed_command() -> (Runtime<App>, Sample) {
     let mut rt = window_for_session((900., 700.), asked(), SESSION);
-    // The reply that runs the command is still being written: the chat
-    // holds its call only as the display stream shows it.
-    rt.update(|s, _| {
-        let agent = crate::rail::order(&s.model, None)[0].id.clone();
-        let key = s.data.chat_of(&agent).unwrap();
-        let mut transcript = Transcript::default();
-        transcript.messages.push(asked());
-        transcript.readable = Readable::Ready;
-        let mut call = transcript::Block::passage(0, transcript::BlockKind::Tool, "");
-        call.call_id = Some(CALL.into());
-        call.tool = Some("bash".into());
-        call.call = Some(LiveCall {
-            message_id: MESSAGE.into(),
-            order: Some(0),
-            call_id: CALL.into(),
-            tool: "bash".into(),
-            input: Some(json!({"command":COUNT,"description":COUNT_TITLE}).to_string()),
-            phase: Phase::Running,
-            started_at_ms: Some(STARTED),
-            finished_at_ms: None,
-            output_bytes: None,
-            is_error: false,
-            unanswered: None,
-            call_key: None,
-            schema_pin: None,
-            ran_ms: None,
-            received: None,
-        });
-        transcript.live = Some(Live::of_blocks(MESSAGE, vec![call], false));
-        s.data.transcripts.hold_for_test(key, transcript);
-        s.sync_home_chat_for_test(&agent);
-    });
-    let row = format!("row-{}", call_row::id(MESSAGE, CALL));
+    let mut sample = hold_list(&mut rt);
+    let part = json!({"type":"tool","tool":"bash","callId":CALL,"startedAtMs":STARTED,
+        "input":{"command":COUNT,"description":COUNT_TITLE}});
+    let step = json!({"messageId":MESSAGE,"role":"assistant","parts":[part]});
+    hear(&mut rt, &sample.writes(&step));
+    let row = format!("row-{}", served::call(MESSAGE, CALL));
     reached(&mut rt, |rt| rect_of(rt, &row).is_some());
     hit(&mut rt, &row);
 
@@ -144,26 +116,42 @@ fn open_streamed_command() -> Runtime<App> {
     reached(&mut rt, |rt| {
         has_text(rt, "count 1") && has_text(rt, "count 2")
     });
-    rt
+    (rt, sample)
+}
+
+/// Holds the Alfonso's chat with what was asked in it, as a list that a step
+/// can be written to.
+fn hold_list(rt: &mut Runtime<App>) -> Sample {
+    let mut sample = None;
+    rt.update(|s, _| {
+        let agent = crate::rail::order(&s.model, None)[0].id.clone();
+        let key = s.data.chat_of(&agent).unwrap();
+        sample = Some(s.data.hold_messages(&key, &[asked()]));
+    });
+    sample.unwrap()
+}
+
+/// The chat's list says what comes next.
+fn hear(rt: &mut Runtime<App>, answer: &alfonso_chat::list::shared::Answer) {
+    rt.update(|s, _| {
+        let agent = crate::rail::order(&s.model, None)[0].id.clone();
+        let key = s.data.chat_of(&agent).unwrap();
+        s.data.hear_chat_list(&key, answer);
+        s.wake_for_poll();
+    });
+}
+
+/// The entry the dialog holds on to.
+fn entry(rt: &Runtime<App>) -> String {
+    opened(rt).entry().expect("the call was found").to_owned()
 }
 
 #[test]
 fn a_running_command_opened_from_the_streaming_reply_shows_its_command_and_printed_lines() {
-    let rt = open_streamed_command();
+    let (rt, _) = open_streamed_command();
     assert!(has_text(&rt, "2 lines so far"));
     assert!(has_text(&rt, "COMMAND"));
     assert!(opened(&rt).reads.unstored, "the call is not stored yet");
-}
-
-fn chat_arrival(rt: &mut Runtime<App>, update: Update) {
-    rt.update(|s, _| {
-        let agent = crate::rail::order(&s.model, None)[0].id.clone();
-        let key = s.data.chat_of(&agent).unwrap();
-        s.data
-            .update_transcript(&key, |held| held.apply_test(&key, update));
-        s.sync_home_chat_for_test(&agent);
-        s.wake_for_poll();
-    });
 }
 
 fn exact_reads(rt: &Runtime<App>) -> impl Iterator<Item = &Recorded> {
@@ -172,8 +160,8 @@ fn exact_reads(rt: &Runtime<App>) -> impl Iterator<Item = &Recorded> {
         .filter(|read| matches!(read, Recorded::Exact(..)))
 }
 
-fn assert_same_command_dialog(rt: &Runtime<App>, id: &CallId) {
-    assert_eq!(&opened(rt).id, id, "the dialog stepped to another call");
+fn assert_same_command_dialog(rt: &Runtime<App>, id: &str) {
+    assert_eq!(entry(rt), id, "the dialog stepped to another call");
     assert!(opened(rt).pending_step.is_none(), "a step is pending");
     assert_eq!(selected(rt), Tab::View, "the dialog changed tabs");
     assert!(rt.state.windows.first().covered_dialogs.is_empty());
@@ -210,8 +198,8 @@ fn command_head_finished(rt: &Runtime<App>) -> bool {
 #[test]
 fn a_streamed_command_reads_its_stored_result_without_leaving_the_dialog() {
     const STORED_OUTPUT: &str = "The stored count reached thirty.";
-    let mut rt = open_streamed_command();
-    let id = opened(&rt).id.clone();
+    let (mut rt, mut sample) = open_streamed_command();
+    let id = entry(&rt);
     assert_same_command_dialog(&rt, &id);
     assert!(opened(&rt).reads.unstored);
     assert!(exact_reads(&rt).next().is_none());
@@ -234,16 +222,16 @@ fn a_streamed_command_reads_its_stored_result_without_leaving_the_dialog() {
     );
     assert_eq!(exact_reads(&rt).count(), 0, "no stored message to read yet");
 
-    let mut finished: Message = serde_json::from_value(json!({
+    let row = json!({
         "messageId":MESSAGE,"ordinal":7,"role":"assistant","parts":[
             {"type":"text","text":"Counting finished."},
-            {"type":"tool","tool":"bash","status":"completed","callId":CALL,
+            {"type":"tool","tool":"bash","callId":CALL,
              "arguments":{"command":COUNT,"description":COUNT_TITLE},
-             "content":"count 30","startedAtMs":STARTED,"finishedAtMs":ENDED}
+             "outputBytes":8,"startedAtMs":STARTED,"finishedAtMs":ENDED}
         ]
-    }))
-    .unwrap();
-    chat_arrival(&mut rt, Update::Turns(vec![finished.clone()]));
+    });
+    let mut finished: Message = serde_json::from_value(row.clone()).unwrap();
+    hear(&mut rt, &sample.stores(&[row]));
     reached(&mut rt, |rt| {
         assert_same_command_dialog(rt, &id);
         exact_reads(rt).next().is_some()
@@ -304,53 +292,31 @@ fn a_streamed_command_reads_its_stored_result_without_leaving_the_dialog() {
     assert!(exact_reads(&rt).count() <= 2, "repeated terminal refresh");
 }
 
-#[test]
-fn a_sparse_call_opens_its_stored_part_not_the_index_of_its_order() {
-    let mut chat = Transcript::default();
-    let message: Message = serde_json::from_value(json!({
-        "messageId":"pi:step","ordinal":2,"role":"assistant","parts":[
-            {"type":"text","text":"Checking","order":1},
-            {"type":"tool","tool":"read","callId":"first","order":2},
-            {"type":"tool","tool":"work","callId":"second","order":3}
-        ]
-    }))
-    .unwrap();
-    chat.messages.push(message);
-    let (id, part, live) = row_call(&chat, "pi:step:o2").unwrap();
-    assert_eq!(id.part, 1);
-    assert!(matches!(part, Part::Tool {call_id:Some(call), ..} if call.as_ref() == "first"));
-    assert!(live.is_none());
-    assert!(row_call(&chat, "pi:step:o0").is_none());
-    assert!(row_call(&chat, "pi:step:o1").is_none());
-}
-
-/// The transcript the window holds for its Alfonso's chat.
-fn held(rt: &Runtime<App>) -> &Transcript {
-    let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
-    let key = rt.state.data.chat_of(&agent).unwrap();
-    rt.state.data.transcripts.of(&key).unwrap()
-}
-
 /// The ids of the call rows the chat shows, in order.
 fn call_rows(rt: &Runtime<App>) -> Vec<String> {
-    use crate::chat::items::{Entry, Item};
     let agent = &crate::rail::order(&rt.state.model, None)[0].id;
-    let mut rows = Vec::new();
-    for item in rt.state.chats[agent].projected().0 {
-        if let Item::Work { entries, .. } = item {
-            for entry in entries {
-                if let Entry::Call(call) = entry {
-                    rows.push(call.id.clone());
-                }
-            }
-        }
-    }
-    rows
+    let reader = rt.state.chat_reader(crate::state::FIRST, 2, agent).unwrap();
+    let rows = reader.row_keys().into_iter();
+    rows.filter(|row| row.ends_with(":call")).collect()
 }
 
-/// The stored call `row_call` opens from `row`: its message and index.
-fn opens(rt: &Runtime<App>, row: &str) -> Option<(String, usize, Option<String>)> {
-    row_call(held(rt), row).map(|(id, _, live)| (id.message, id.part, live))
+/// The call that `row` opens: its message, its place there and its key.
+fn opens(rt: &mut Runtime<App>, row: &str) -> Option<(String, usize, String)> {
+    let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
+    let chat = rt.state.data.chat_of(&agent).unwrap();
+    let entry = alfonso_chat::list::thing::entry_of(row);
+    // The chat's messages are put together only for a page that reads them, and
+    // none is open here.
+    rt.update(|s, _| s.data.tell_chat(&chat, &None));
+    let messages = rt.state.data.peek_messages(&chat, None).unwrap();
+    let call = messages.calls().find(|call| call.entry == entry)?;
+    let Part::Tool { call_id, .. } = call.part else {
+        return None;
+    };
+    let mut parts = call.message.parts.iter();
+    let at = parts.position(|part| std::ptr::eq(part, call.part))?;
+    let key = call_id.as_deref()?.to_owned();
+    Some((call.message.message_id.clone(), at, key))
 }
 
 /// Pi streams a reply under an id it makes up and stores it under another.
@@ -359,42 +325,21 @@ fn opens(rt: &Runtime<App>, row: &str) -> Option<(String, usize, Option<String>)
 /// stored message and the part's index, even with the calls stored in
 /// another order than the stream gave them, after parts the stream never
 /// showed, and with another message reusing a call's id. Each call's row
-/// keeps its id, and opening a row opens its own call.
+/// keeps its id and its place, and opening a row opens its own call.
 #[test]
 fn a_call_opened_from_the_stream_keeps_its_stored_part_through_a_rename() {
     const LIVE: &str = "live-pi:reply";
     const STORED: &str = "pi:stored";
     const OTHER: &str = "pi:other";
-    let tool = |message: &str, order: u64, call: &str, phase: &str, text: &str| {
-        json!({"kind": "tool", "messageID": message, "order": order, "callId": call,
-            "tool": "echo", "input": {"text": text}, "phase": phase,
-            "startedAtMs": STARTED, "asOfMs": STARTED + 100})
-    };
-    let notice = |from: u64, frames: Vec<Value>| {
-        let seq = from + frames.len() as u64 - 1;
-        let frames: Vec<Value> = frames
-            .into_iter()
-            .enumerate()
-            .map(|(n, frame)| json!({"seq": from + n as u64, "frame": frame}))
-            .collect();
-        Update::Display(
-            transcript::display(
-                &serde_json::to_vec(&json!({"seq": seq, "frames": frames})).unwrap(),
-            )
-            .unwrap(),
-        )
-    };
-    // Opens the running call from its real row: the call as the stream has
-    // it, in the reply as the stream names it now.
-    let open = |rt: &mut Runtime<App>, row: &str, message: &str| {
+    // Opens the running call from its real row. The list has it under the name
+    // the reply began with.
+    let open = |rt: &mut Runtime<App>, row: &str| {
         let picked = format!("row-{row}");
         reached(rt, |rt| rect_of(rt, &picked).is_some());
         hit(rt, &picked);
-        let id = opened(rt).id.clone();
-        assert_eq!((id.message.as_str(), id.part), (message, usize::MAX));
-        assert_eq!(opened(rt).live_id.as_deref(), Some("second"));
+        assert_eq!(opened(rt).id.message, LIVE);
         assert!(opened(rt).reads.unstored);
-        id
+        entry(rt)
     };
     for after_rename in [false, true] {
         let case = if after_rename {
@@ -403,67 +348,40 @@ fn a_call_opened_from_the_stream_keeps_its_stored_part_through_a_rename() {
             "opened before the rename"
         };
         let mut rt = window_for_session((900., 700.), asked(), "ses_pi");
-        chat_arrival(
-            &mut rt,
-            notice(
-                2,
-                vec![
-                    json!({"kind": "block", "messageID": LIVE, "order": 0, "blockKind": "text"}),
-                    json!({"kind": "display", "messageID": LIVE, "order": 0, "partType": "text",
-                        "chunk": "Echoing twice."}),
-                    json!({"kind": "block", "messageID": LIVE, "order": 1, "blockKind": "tool",
-                        "callId": "call:first", "tool": "echo"}),
-                    tool(LIVE, 1, "call:first", "running", "one"),
-                    json!({"kind": "block", "messageID": LIVE, "order": 2,
-                        "blockKind": "tool_result", "callId": "call:first"}),
-                    json!({"kind": "block", "messageID": LIVE, "order": 3, "blockKind": "tool",
-                        "callId": "second", "tool": "echo"}),
-                    tool(LIVE, 3, "second", "running", "two"),
-                ],
-            ),
-        );
+        let mut sample = hold_list(&mut rt);
+        let echo = |call: &str, text: &str| {
+            json!({"type": "tool", "tool": "echo", "callId": call, "input": {"text": text},
+                "startedAtMs": STARTED})
+        };
+        let words = json!({"type": "text", "text": "Echoing twice."});
+        let step = json!({"messageId": LIVE, "role": "assistant",
+            "parts": [words, echo("call:first", "one"), echo("second", "two")]});
+        hear(&mut rt, &sample.writes(&step));
         reached(&mut rt, |rt| call_rows(rt).len() == 2);
         let rows = call_rows(&rt);
         assert_eq!(
             rows,
             [
-                call_row::id(LIVE, "call:first"),
-                call_row::id(LIVE, "second")
+                served::call(LIVE, "call:first"),
+                served::call(LIVE, "second")
             ],
             "{case}"
         );
-        let mut id = (!after_rename).then(|| open(&mut rt, &rows[1], LIVE));
+        let mut id = (!after_rename).then(|| open(&mut rt, &rows[1]));
 
-        // Renamed but not stored yet: the row opens the renamed reply's call.
-        chat_arrival(
-            &mut rt,
-            notice(
-                9,
-                vec![
-                    json!({"kind": "rekey", "liveID": LIVE, "messageID": STORED}),
-                    tool(STORED, 3, "second", "answered", "two"),
-                ],
-            ),
-        );
-        settle(&mut rt, 3);
+        // The runner has renamed its reply, which nobody hears of until it is
+        // stored: the row goes on opening the call by the name it began with.
         assert_eq!(
-            call_rows(&rt),
-            rows,
-            "{case}: the rename changed a row's id"
-        );
-        assert_eq!(
-            opens(&rt, &rows[1]),
-            Some((STORED.into(), usize::MAX, Some("second".into()))),
+            opens(&mut rt, &rows[1]).map(|it| (it.0, it.2)),
+            Some((LIVE.into(), "second".into())),
             "{case}"
         );
-        let id = id
-            .get_or_insert_with(|| open(&mut rt, &rows[1], STORED))
-            .clone();
+        let id = id.get_or_insert_with(|| open(&mut rt, &rows[1])).clone();
 
         // Stored with no orders: an empty passage first, the calls the
         // other way round, and another message reusing the open call's id.
-        let stored: Message = serde_json::from_value(json!({
-            "messageId": STORED, "ordinal": 7, "role": "assistant", "parts": [
+        let stored = json!({
+            "messageId": STORED, "liveID": LIVE, "ordinal": 7, "role": "assistant", "parts": [
                 {"type": "text", "text": ""},
                 {"type": "text", "text": "Echoing twice."},
                 {"type": "tool", "tool": "echo", "status": "completed", "callId": "second",
@@ -471,66 +389,57 @@ fn a_call_opened_from_the_stream_keeps_its_stored_part_through_a_rename() {
                 {"type": "tool", "tool": "echo", "status": "completed", "callId": "call:first",
                  "arguments": {"text": "one"}, "startedAtMs": STARTED, "finishedAtMs": ENDED}
             ]
-        }))
-        .unwrap();
-        let other: Message = serde_json::from_value(json!({
+        });
+        let other = json!({
             "messageId": OTHER, "ordinal": 8, "role": "assistant", "parts": [
                 {"type": "tool", "tool": "echo", "status": "completed", "callId": "second",
                  "arguments": {"text": "three"}, "startedAtMs": STARTED, "finishedAtMs": ENDED}
             ]
-        }))
-        .unwrap();
-        chat_arrival(&mut rt, Update::Turns(vec![stored, other]));
+        });
+        let rows_stored = [stored, other];
+        hear(&mut rt, &sample.stores(&rows_stored));
         reached(&mut rt, |rt| call_rows(rt).len() == 3);
         settle(&mut rt, 3);
         let after = call_rows(&rt);
         assert_eq!(
             after,
             [
-                rows[1].clone(),
                 rows[0].clone(),
-                call_row::id(OTHER, "second")
+                rows[1].clone(),
+                served::call(OTHER, "second")
             ],
             "{case}: each call keeps its row; the other message's call has its own"
         );
         assert_eq!(
-            opens(&rt, &after[0]),
-            Some((STORED.into(), 2, None)),
+            opens(&mut rt, &after[1]),
+            Some((STORED.into(), 2, "second".into())),
             "{case}"
         );
         assert_eq!(
-            opens(&rt, &after[1]),
-            Some((STORED.into(), 3, None)),
+            opens(&mut rt, &after[0]),
+            Some((STORED.into(), 1, "call:first".into())),
             "{case}"
         );
         assert_eq!(
-            opens(&rt, &after[2]),
-            Some((OTHER.into(), 0, None)),
+            opens(&mut rt, &after[2]),
+            Some((OTHER.into(), 0, "second".into())),
             "{case}"
         );
 
         // The open dialog is the same one, now on the stored part.
+        assert_eq!(entry(&rt), id, "{case}: the dialog stepped to another call");
+        assert!(rt.state.windows.first().covered_dialogs.is_empty());
+        reached(&mut rt, |rt| !opened(rt).reads.unstored);
+        // The empty text before the calls has no entry, and still counts.
+        let place = CallId {
+            message: STORED.into(),
+            part: 2,
+        };
         assert_eq!(
             opened(&rt).id,
-            id,
-            "{case}: the dialog stepped to another call"
-        );
-        assert!(rt.state.windows.first().covered_dialogs.is_empty());
-        let found = opened(&rt)
-            .stored(held(&rt))
-            .map(|(id, message, _)| (id, message.message_id.clone()));
-        assert_eq!(
-            found,
-            Some((
-                CallId {
-                    message: STORED.into(),
-                    part: 2
-                },
-                STORED.into()
-            )),
+            place,
             "{case}: the open call lost its stored part"
         );
-        reached(&mut rt, |rt| !opened(rt).reads.unstored);
         let read_of = |rt: &Runtime<App>| -> Vec<String> {
             exact_reads(rt)
                 .filter_map(|read| match read {
@@ -550,44 +459,33 @@ fn a_call_opened_from_the_stream_keeps_its_stored_part_through_a_rename() {
 
 #[test]
 fn a_streamed_echo_reads_the_stored_result_in_its_open_dialog() {
-    // The reply recorded in `phone-reader-claude-code-v1/10-watch-notice.json`,
-    // up to its call
-    // starting, so it can be opened while running, as the ordered feed
-    // sends it: its text and its call announced at their places first. The
-    // recording predates the ordered feed, so these frames are built here.
-    let capture = json!({"seq": 5, "frames": [
-        {"seq": 2, "frame": {"kind": "block", "messageID": "msg_long_call", "order": 0,
-            "blockKind": "text"}},
-        {"seq": 3, "frame": {"kind": "display", "messageID": "msg_long_call", "order": 0,
-            "partType": "text", "chunk": "Calling echo; it runs a while."}},
-        {"seq": 4, "frame": {"kind": "block", "messageID": "msg_long_call", "order": 1,
-            "blockKind": "tool", "callId": "toolu_long_call", "tool": "echo"}},
-        {"seq": 5, "frame": {"kind": "tool", "messageID": "msg_long_call", "order": 1,
-            "callId": "toolu_long_call", "callKey": "msg_long_call/toolu_long_call",
-            "input": {"text": "slow"}, "phase": "running", "startedAtMs": 1794208722966_u64,
-            "asOfMs": 1794208800000_u64, "tool": "echo"}}
-    ]});
-    let display = transcript::display(&serde_json::to_vec(&capture).unwrap()).unwrap();
     let mut rt = window_for_session((900., 700.), asked(), "ses_head");
-    chat_arrival(&mut rt, Update::Display(display));
-    let row = format!("row-{}", call_row::id("msg_long_call", "toolu_long_call"));
+    let mut sample = hold_list(&mut rt);
+    let words = json!({"type": "text", "text": "Calling echo; it runs a while."});
+    let echo = json!({"type": "tool", "tool": "echo", "callId": "toolu_long_call",
+        "callKey": "msg_long_call/toolu_long_call", "input": {"text": "slow"},
+        "startedAtMs": 1794208722966_u64});
+    let step = json!({"messageId": "msg_long_call", "role": "assistant", "parts": [words, echo]});
+    hear(&mut rt, &sample.writes(&step));
+    let row = format!("row-{}", served::call("msg_long_call", "toolu_long_call"));
     reached(&mut rt, |rt| rect_of(rt, &row).is_some());
     hit(&mut rt, &row);
     letter(&mut rt, "2");
     assert!(has_text(&rt, "slow"));
     assert!(opened(&rt).reads.unstored);
     assert!(exact_reads(&rt).next().is_none());
-    let id = opened(&rt).id.clone();
+    let id = entry(&rt);
 
-    let mut finished: Message = serde_json::from_value(json!({
+    let row = json!({
         "messageId":"msg_long_call","ordinal":7,"role":"assistant","parts":[
             {"type":"text","text":"Calling echo; it runs a while."},
             {"type":"tool","tool":"echo","status":"completed","callId":"toolu_long_call",
+             "callKey":"msg_long_call/toolu_long_call",
              "arguments":{"text":"slow"},"finishedAtMs":1794208725045_u64}
         ]
-    }))
-    .unwrap();
-    chat_arrival(&mut rt, Update::Turns(vec![finished.clone()]));
+    });
+    let mut finished: Message = serde_json::from_value(row.clone()).unwrap();
+    hear(&mut rt, &sample.stores(&[row]));
     reached(&mut rt, |rt| exact_reads(rt).next().is_some());
     let [Recorded::Exact(Request::Exact(_, 7, message), reply)] =
         exact_reads(&rt).collect::<Vec<_>>()[..]
@@ -607,7 +505,7 @@ fn a_streamed_echo_reads_the_stored_result_in_its_open_dialog() {
         .unwrap();
     reached(&mut rt, |rt| has_text(rt, "Echo's stored result."));
     assert_eq!(exact_reads(&rt).count(), 1);
-    assert_eq!(opened(&rt).id, id);
+    assert_eq!(entry(&rt), id);
     assert_eq!(selected(&rt), Tab::Raw);
 }
 
@@ -644,7 +542,10 @@ fn open_detached() -> (Runtime<App>, usize, UnboundedSender<WatchFrame>) {
     let mut rt = window_for_session((900., 700.), detached(), SESSION);
     // The chat's own row says what the runner said of the call.
     let baseline = count_failed(&rt);
-    hit(&mut rt, &format!("row-{}", call_row::id(MESSAGE, CALL)));
+    let written = json!({"command": COUNT, "description": "Count to thirty", "workdir": "/work"});
+    let written = json!({"detail": false, "record": written});
+    super::record(&mut rt, KEY, written);
+    hit(&mut rt, &format!("row-{}", served::call(MESSAGE, CALL)));
     assert_eq!(count_failed(&rt), baseline, "Failed before any read");
     let exact = reads(&rt)
         .iter()
@@ -676,26 +577,15 @@ fn open_detached() -> (Runtime<App>, usize, UnboundedSender<WatchFrame>) {
         }
     }
     reached(&mut rt, |rt| {
-        assert_eq!(count_failed(rt), baseline, "Failed before the record");
-        reads(rt).iter().any(|read| {
-            matches!(read, Recorded::Page(Request::Page(Read::Records(_, calls)), _) if calls == &[KEY])
-        })
+        assert_eq!(count_failed(rt), baseline, "Failed before the page");
+        let is_template =
+            |read: &Recorded| matches!(read, Recorded::Page(Request::Page(Read::Template(_)), _));
+        reads(rt).iter().any(is_template)
     });
     for read in reads(&rt) {
         let (bytes, send) = match read {
             Recorded::Page(Request::Page(Read::Template(_)), send) => (
                 serde_json::to_vec(&json!({"result":{"template":template}})).unwrap(),
-                send,
-            ),
-            Recorded::Page(Request::Page(Read::Records(..)), send) => (
-                serde_json::to_vec(&json!({"result":{"calls":{KEY:{"detail":false,"record":{
-                    "command":COUNT,"description":"Count to thirty","workdir":"/work"
-                }}},"loadingWindowMs":5000}}))
-                .unwrap(),
-                send,
-            ),
-            Recorded::Page(Request::Page(Read::Detail(..)), send) => (
-                serde_json::to_vec(&json!({"result":{"detail":{}}})).unwrap(),
                 send,
             ),
             _ => continue,

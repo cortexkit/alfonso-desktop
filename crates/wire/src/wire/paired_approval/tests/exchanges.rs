@@ -3,7 +3,7 @@ use crate::{approval_registration::ApprovalKey, wire::conn::fake::Sent};
 use subc_protocol::ErrorBody;
 
 fn exchanges() -> Value {
-    cases(fixture!("callosum-desktop-approver-v2.1/cases.json").as_bytes())
+    cases(fixture!("callosum-desktop-approver-v2.6/cases.json").as_bytes())
 }
 
 fn rsa_vectors() -> Value {
@@ -34,7 +34,7 @@ fn assert_registered(exchange: &Value) {
 }
 
 #[test]
-fn callosum_v21_p256_confirmation_and_refusals() {
+fn callosum_v26_p256_confirmation_and_refusals() {
     let sample = exchanges();
     let group = &sample["approval_key_confirm"];
     let initial = recorded(&group["p256"], "request");
@@ -133,7 +133,7 @@ fn read_frame_part(bytes: &[u8]) -> (&[u8], &[u8]) {
 }
 
 #[tokio::test]
-async fn callosum_v21_watch_matches_the_subscribe_frame_and_decodes_the_notices() {
+async fn callosum_v26_watch_matches_the_subscribe_frame_and_decodes_the_notices() {
     let sample = exchanges();
     let watch = &sample["presence_watch"];
     let frame = hex::decode(text(watch, "subscribe_frame_hex")).unwrap();
@@ -222,7 +222,7 @@ async fn callosum_v21_watch_matches_the_subscribe_frame_and_decodes_the_notices(
 }
 
 #[test]
-fn callosum_v21_presence_answer_exchanges_use_the_recorded_statement_bytes() {
+fn callosum_v26_presence_answer_exchanges_use_the_recorded_statement_bytes() {
     let sample = exchanges();
     let answers = &sample["presence_answer"];
     let conn = paired(FINGERPRINT);
@@ -266,7 +266,7 @@ fn callosum_v21_presence_answer_exchanges_use_the_recorded_statement_bytes() {
 }
 
 #[test]
-fn callosum_v21_vault_hold_refuses_the_same_call_that_is_admitted_after_clear() {
+fn callosum_v26_vault_hold_refuses_the_same_call_that_is_admitted_after_clear() {
     let sample = exchanges();
     let hold = &sample["vault_hold"];
     assert_eq!(hold["module"], "claustrum");
@@ -277,13 +277,120 @@ fn callosum_v21_vault_hold_refuses_the_same_call_that_is_admitted_after_clear() 
         json!({"method": "secret.list", "params": {}})
     );
     assert_eq!(recorded(held, "request"), recorded(cleared, "request"));
-    let refusal: ErrorBody = serde_json::from_str(text(held, "reply")).unwrap();
+    let body = text(held, "reply");
+    let refusal: ErrorBody = serde_json::from_str(body).unwrap();
+    assert_eq!(refusal.detail.as_ref().unwrap()["reason"], "vault_hold");
     assert_eq!(
-        PhoneKeysRefusal::from_code(&refusal.code),
-        PhoneKeysRefusal::NotExposed
+        PhoneKeysRefusal::from_error(&refusal.code, refusal.detail.as_ref()),
+        PhoneKeysRefusal::VaultHeld
+    );
+    assert_eq!(
+        decode_phone_keys(body.as_bytes()),
+        Err(ReplyError::Refused(PhoneKeysRefusal::VaultHeld))
     );
     // The test handler returns this marker only when the call reaches it.
     assert_eq!(text(cleared, "reply"), "vault reply");
+}
+
+/// Both refusals Connected Devices records with `detail.reason` `"vault_hold"`
+/// read as the hold, through both byte decoders and the transport error's
+/// code and detail, bare and wrapped in `error` as a reply or a call error.
+#[test]
+fn both_recorded_vault_hold_refusals_read_as_held() {
+    let ops: Value = serde_json::from_str(fixture!("remote-pairing-ops-v2/ops.json")).unwrap();
+    let from_ops = ops["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "vault-hold-dispatch-refused")
+        .unwrap()["outcome"]["error"]
+        .clone();
+    let from_approver: Value =
+        serde_json::from_str(text(&exchanges()["vault_hold"]["held"], "reply")).unwrap();
+    for value in [from_approver, from_ops] {
+        let bare = serde_json::to_vec(&value).unwrap();
+        let wrapped = serde_json::to_vec(&json!({ "error": value })).unwrap();
+        let refusal: ErrorBody = serde_json::from_value(value).unwrap();
+        assert_eq!(refusal.code, "fed_not_exposed");
+        assert_eq!(
+            PhoneKeysRefusal::from_error(&refusal.code, refusal.detail.as_ref()),
+            PhoneKeysRefusal::VaultHeld
+        );
+        assert_eq!(
+            StatusRefusal::from_error(&refusal.code, refusal.detail.as_ref()),
+            StatusRefusal::VaultHeld
+        );
+        assert!(crate::wire::vault_hold_refusal(
+            &refusal.code,
+            refusal.detail.as_ref()
+        ));
+        assert!(crate::wire::call_is_vault_hold(
+            &crate::wire::conn::CallError::Module(refusal)
+        ));
+        for bytes in [&bare, &wrapped] {
+            assert_eq!(
+                decode_phone_keys(bytes),
+                Err(ReplyError::Refused(PhoneKeysRefusal::VaultHeld))
+            );
+            assert_eq!(
+                decode_status(bytes),
+                Err(ReplyError::Refused(StatusRefusal::VaultHeld))
+            );
+        }
+    }
+}
+
+/// Without `detail.reason` `"vault_hold"` a refusal stays `NotExposed`, as on
+/// an older computer or one that could not read the hold from its store.
+#[test]
+fn refusals_without_the_hold_reason_stay_not_exposed() {
+    let older_approver: Value =
+        serde_json::from_str(fixture!("callosum-desktop-approver-v2.1/cases.json")).unwrap();
+    let older_reply = older_approver["vault_hold"]["held"]["reply"]
+        .as_str()
+        .unwrap();
+    let older_ops: Value =
+        serde_json::from_str(fixture!("remote-pairing-ops-v1/ops.json")).unwrap();
+    let older_ops_error = older_ops["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "vault-hold-dispatch-refused")
+        .unwrap()["outcome"]["error"]
+        .clone();
+    for value in [
+        serde_json::from_str::<Value>(older_reply).unwrap(),
+        older_ops_error,
+        json!({"code": "fed_not_exposed", "message": "not exposed"}),
+        json!({"code": "fed_not_exposed", "message": "busy", "detail": {"reason": "module_warming"}}),
+        json!({"code": "fed_not_exposed", "message": "null detail", "detail": null}),
+    ] {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let refusal: ErrorBody = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            PhoneKeysRefusal::from_error(&refusal.code, refusal.detail.as_ref()),
+            PhoneKeysRefusal::NotExposed
+        );
+        assert_eq!(
+            StatusRefusal::from_error(&refusal.code, refusal.detail.as_ref()),
+            StatusRefusal::NotExposed
+        );
+        assert!(!crate::wire::vault_hold_refusal(
+            &refusal.code,
+            refusal.detail.as_ref()
+        ));
+        assert!(!crate::wire::call_is_vault_hold(
+            &crate::wire::conn::CallError::Module(refusal)
+        ));
+        assert_eq!(
+            decode_phone_keys(&bytes),
+            Err(ReplyError::Refused(PhoneKeysRefusal::NotExposed))
+        );
+        assert_eq!(
+            decode_status(&bytes),
+            Err(ReplyError::Refused(StatusRefusal::NotExposed))
+        );
+    }
 }
 
 #[test]
@@ -351,7 +458,7 @@ fn claustrum_rsa_spki_builds_the_recorded_vault_registration_request() {
 }
 
 #[test]
-fn callosum_v21_status_exchanges_use_the_paired_computer() {
+fn callosum_v26_status_exchanges_use_the_paired_computer() {
     let sample = exchanges();
     for name in ["none", "registered"] {
         let exchange = &sample["consent_key_status"][name];

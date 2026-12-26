@@ -5,7 +5,8 @@
 //! every window: the daemon's data, the pages and their layouts, unsent
 //! drafts and the person's settings.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use alfonso_core::gate::Gate;
@@ -17,7 +18,7 @@ use alfonso_core::wire::transcript::Key;
 use rune::TextEdit;
 use rune_kit::shell::TabDragState;
 
-use super::{GapDrag, Holding, chat_retention, reset_hold};
+use super::{GapDrag, Holding, reset_hold};
 use crate::chat::pane::PaneChat;
 use crate::gate::Presses;
 use crate::layout_mode::PaneDrag;
@@ -355,16 +356,17 @@ impl Windows {
 // | Field | Reason |
 // | --- | --- |
 // | WindowState::chat_arrivals | Only the poll reads it, to tell Rune which lists had something arrive. |
-// | WindowState::chat_gliding | Only the draw that the same poll's arrival causes reads it. |
+// | WindowState::chat_gliding | A poll writes it with what arrived, which draws the chat by itself, and lets it go once the rows rest, which changes nothing. |
 // | WindowState::chat_ring_positions | Layout records stop bounds for key events; no view draws from the bounds. |
-// | WindowState::chat_retention | Scroll reports and the poll track when readers are at the end; no view draws from the measurements. |
-// | WindowState::chat_folds | Hidden readers keep only fold choices, which the poll restores into the reader's own cell when it is shown again. |
 // | WindowState::work_search | Only the status line is drawn; it has its own cell. Handlers own the reads and cached rows. |
+// | WindowState::arrival_read_failure | Only the handlers that open and close this window's dialogs, and its poll, hold or use the fallback. |
 // | WindowState::title_layout | The last tab hit boxes are read only when a tab drag ends. |
 // | WindowState::blur_due | Read only by the window's next poll, which then takes the keyboard back; no view draws it. |
 // | WindowState::left_pane | Read only by the press that opens a quick session over the page, for Back; no view draws it. |
 // | WindowState::pressed_at | Read only by a press of a dialog's ×, to tell one meant for it; no view draws it. |
 // | WindowState::kept | Written and read only by the presses that open and leave a quick session; no view draws it. |
+// | WindowState::scrolls_kept | Written and read only by the window's own poll, which tells Rune; no view draws it. |
+// | WindowState::scale | The window's own draw notes it, to work out what the shared avatars are drawn for; no view reads it. |
 // | WindowState::on_screen | Read only by the poll's demand, which every window's poll works out alike; no view draws it. |
 // | WindowState::panes | Each pane's own view state has its own cell inside PaneViews. |
 // | WindowState::boxes | A group of cells, one for each kind of message box or dialog width; `Boxes` lists them. |
@@ -375,6 +377,7 @@ impl Windows {
 // | WindowState::least_size | Read and written only by the window's own poll, which tells the system the least size it keeps the window at; no view draws it. |
 // | WindowState::analytics_switches | Read only when the window's place is worked out for its history; no view draws it, and every switch also changes the shared tab, which redraws. |
 // | WindowState::departures | Read only by the computer check's poll and press, which compare it with the count at the press; no view draws it. |
+// | WindowState::hovered_link | Read only by the press that opens a menu, which offers the commands of the link under it; no view draws it. |
 pub struct WindowState {
     /// The view tabs' drag, which the kit's tab strip keeps here between
     /// frames.
@@ -440,18 +443,18 @@ pub struct WindowState {
     /// Windows of different heights want the line in different places, so
     /// each keeps its own, saved in its record.
     pub(crate) rail_split: Shown<crate::rail::split::RailSplit>,
-    /// One reader for each Chat pane, keyed by page and leaf id.
-    pub(super) pane_chats: ShownBy<(String, u64), HashMap<(String, u64), PaneChat>>,
+    /// The reader of each Chat pane, and of the transcript a dialog shows, by
+    /// page and pane number.
+    pub(super) pane_chats:
+        ShownBy<super::chat_readers::ReaderKey, HashMap<super::chat_readers::ReaderKey, PaneChat>>,
     /// How far each Chat pane had followed its chat when this window last
     /// drew it, by the pane's number.
     pub(super) chat_arrivals: HashMap<u64, (u64, u64)>,
-    /// The Chat panes in which the last poll had something arrive. Their
-    /// lists may move in the draw it causes, though the window's root lands
-    /// every other change at once.
-    pub(crate) chat_gliding: HashSet<u64>,
+    /// The Chat panes whose rows may still move for something that arrived.
+    /// Their lists may glide in every draw until then, though the window's root
+    /// lands every other change at once.
+    pub(crate) chat_gliding: HashMap<u64, super::chat_readers::Glide>,
     pub(crate) chat_ring_positions: crate::chat::ring::Positions,
-    pub(super) chat_retention: chat_retention::Readers,
-    pub(super) chat_folds: chat_retention::Folds,
     pub(crate) chat_detail_open: Shown<Option<crate::chat::detail::Opened>>,
     /// The Chat or Room pane whose message box holds the keyboard, so the
     /// status bar names the keys that work while the person types there.
@@ -462,9 +465,9 @@ pub struct WindowState {
     /// Only while the keyboard is showing a chat card's time. Moving the
     /// pointer restores normal hover help without moving the keyboard ring.
     pub(crate) chat_time_by_key: Shown<Option<u64>>,
-    /// The message a context map asked to show, by Alfonso, until a row holds it.
-    pub(crate) chat_reveals: Shown<HashMap<String, String>>,
-    pub(crate) said_reveal: Shown<Option<crate::notices_panel::chat::Reveal>>,
+    /// The Chat panes on their way to a message, and those that say why they
+    /// didn't get to one.
+    pub(crate) going: Shown<crate::chat::going::Goings>,
     /// Takes what is typed for a chat the window no longer holds, so a key
     /// that arrives after its chat went has somewhere to land.
     pub(super) stray_draft: Shown<TextEdit>,
@@ -503,7 +506,12 @@ pub struct WindowState {
     /// The import sheet while it is closed: its picks and choices, which
     /// opening it again in this window finds.
     pub(crate) import049: Shown<Option<Box<crate::dialog::import049::Opened>>>,
+    /// The hire form that opened Sign-ins & keys or AI Model Routing.
+    pub(crate) hire_away: Shown<Option<Box<crate::dialog::hire::Opened>>>,
     pub(crate) work_search: crate::dialog::work::lookup::Search,
+    /// The words of the chat card this window's work or chart was opened
+    /// from, shown in its place if its first read fails.
+    pub(crate) arrival_read_failure: Option<crate::chat::arrival::ReadFailure>,
     pub(crate) covered_dialogs: Shown<Vec<(crate::dialog::Dialog, Option<String>)>>,
     pub(crate) native_pages: Shown<crate::panes::document::native_page::Host>,
     /// The short menu open above the window's body, if any.
@@ -536,6 +544,12 @@ pub struct WindowState {
     /// stored state, so frames that alternate between windows work out the
     /// same reads.
     pub(crate) on_screen: bool,
+    /// How many pixels a point had on the window's screen when it last drew;
+    /// 0 before its first frame.
+    pub(crate) scale: Cell<f32>,
+    /// Whether Rune keeps the places of this window's lists for now, because
+    /// a page stands where the workspace was.
+    pub(crate) scrolls_kept: bool,
     /// What this window's status page shows, for the live poll rather than the draw.
     pub(crate) status_page_sight: Option<crate::source::status_page::Sight>,
     /// The place the window's mount hook last recorded, and which of the
@@ -556,7 +570,7 @@ pub struct WindowState {
     /// the person used last. A notification belongs to no window, so its
     /// click opens what it names here, in this window's own poll, and never
     /// in whichever window's frame happened to hear the click.
-    pub(crate) notice_clicks: Vec<alfonso_core::notify::Opens>,
+    pub(crate) notice_clicks: Vec<crate::notifications::Pressed>,
     /// Set when a reply changed the sign-ins panel while this window was
     /// the one used last but another window's frame took the reply: this
     /// window's next poll moves its keyboard to the panel.
@@ -576,6 +590,8 @@ pub struct WindowState {
     /// reader action waiting for system confirmation, even if the person
     /// returns to the original page before the answer arrives.
     pub(crate) departures: u64,
+    /// The link the pointer rests on in this window, if it rests on one.
+    pub(crate) hovered_link: Option<crate::ui::links::Hovered>,
     /// Whether the rail lists sessions here, and the session selected.
     /// Never saved: a window always opens on its Fonsos.
     pub(crate) quick_sessions: Shown<crate::source::quick_sessions::WindowChoice>,
@@ -642,16 +658,13 @@ impl WindowState {
             rail_split: crate::rail::split::RailSplit::new(opening.rail_place_rows).into(),
             pane_chats: ShownBy::default(),
             chat_arrivals: HashMap::new(),
-            chat_gliding: HashSet::new(),
+            chat_gliding: HashMap::new(),
             chat_ring_positions: crate::chat::ring::Positions::default(),
-            chat_retention: chat_retention::Readers::default(),
-            chat_folds: HashMap::new(),
             chat_detail_open: Shown::default(),
             chat_typing: Shown::default(),
             chat_selected: Shown::default(),
             chat_time_by_key: Shown::default(),
-            chat_reveals: HashMap::new().into(),
-            said_reveal: None.into(),
+            going: Default::default(),
             stray_draft: TextEdit::new("").into(),
             alone: opening.alone.into(),
             wake_at: None.into(),
@@ -666,7 +679,9 @@ impl WindowState {
             hint_due: Vec::new().into(),
             dialog: None.into(),
             import049: None.into(),
+            hire_away: None.into(),
             work_search: Default::default(),
+            arrival_read_failure: None,
             covered_dialogs: Vec::new().into(),
             native_pages: Default::default(),
             menu: None.into(),
@@ -682,6 +697,8 @@ impl WindowState {
             palette_previews: Default::default(),
             blur_due: false,
             on_screen: false,
+            scale: Cell::new(0.),
+            scrolls_kept: false,
             history_observed: (None, false).into(),
             magic: MagicView::default().into(),
             panes: PaneViews::default(),
@@ -692,6 +709,7 @@ impl WindowState {
             least_size: None,
             analytics_switches: 0,
             departures: 0,
+            hovered_link: None,
             // Only a build made with `sessions-preview`, for trying the
             // Sessions list on a real computer, offers it in every window
             // it opens, restored or new; any other build offers it in none.
@@ -785,8 +803,7 @@ impl WindowState {
             chat_typing,
             chat_selected,
             chat_time_by_key,
-            chat_reveals,
-            said_reveal,
+            going,
             stray_draft,
             alone,
             wake_at,
@@ -801,6 +818,7 @@ impl WindowState {
             hint_due,
             dialog,
             import049,
+            hire_away,
             covered_dialogs,
             native_pages,
             menu,

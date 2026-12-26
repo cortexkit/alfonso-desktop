@@ -566,6 +566,21 @@ pub fn offers_send_answers(ask: &Ask, closed: bool) -> bool {
 /// The words and spoken label of the button that sends a form's answers.
 pub const SEND_ANSWERS: &str = "Send answers";
 
+/// What that button says instead until the form's last question was in sight:
+/// how many questions are still below the edge.
+pub fn more_questions(left: usize) -> String {
+    match left {
+        1 => "1 more question".into(),
+        left => format!("{left} more questions"),
+    }
+}
+
+/// What resting the pointer on it says then.
+pub const READ_ON_TIP: &str = "Read to the last question to send your answers";
+
+/// What the form's keys do then, in the foot.
+pub const NEXT_QUESTIONS: &str = "Next questions";
+
 /// What resting the pointer on the button that sends a form's answers
 /// says, with the keys for moving through the form. `mac` names the Command
 /// key as macOS draws it; elsewhere the key is Ctrl.
@@ -718,13 +733,17 @@ pub const SEND_ANSWER: &str = "Send answer";
 /// with the answer.
 pub fn send_answer_tip(going: crate::wire::notes::Waiting) -> String {
     let send = notes_with_answer::with_notes("Send your answer", going);
-    format!("{send} \u{b7} Enter")
+    format!("{send} \u{b7} {}", crate::input::RETURN)
 }
 
 /// The spoken label and the tip of the button that sends a question to the
 /// agent.
 pub const SEND_QUESTION: &str = "Send question";
-pub const SEND_QUESTION_TIP: &str = "Send the question \u{b7} Enter. q reaches this field.";
+pub const SEND_QUESTION_TIP: &str = if cfg!(target_os = "macos") {
+    "Send the question \u{b7} Return. q reaches this field."
+} else {
+    "Send the question \u{b7} Enter. q reaches this field."
+};
 
 // ---------------------------------------------------------------------------
 // An ask's options.
@@ -1180,12 +1199,12 @@ pub fn thread(
 // Attachments.
 
 /// A file attachment's type and size, in the words the Artifacts list uses:
-/// "Markdown · 27.6 KB" rather than "text/markdown". Without a type, the
+/// "Markdown · 28 KB" rather than "text/markdown". Without a type, the
 /// title's extension decides it, as it does for an artifact.
 pub fn file_detail(mime: Option<&str>, bytes: Option<u64>, title: &str) -> String {
     let kind = artifacts::kind_for("file", mime.unwrap_or_default(), title);
     let mut words = vec![artifacts::kind_word(kind).to_string()];
-    words.extend(bytes.map(artifacts::size));
+    words.extend(bytes.map(crate::sizes::size));
     words.join(" \u{b7} ")
 }
 
@@ -1807,7 +1826,6 @@ mod tests {
             deadline_ms: None,
             items: Vec::new(),
             flow_version: None,
-            binding: None,
             problem: None,
         });
         assert_eq!(
@@ -2088,7 +2106,7 @@ mod tests {
     fn a_file_attachment_names_its_type_as_the_artifacts_list_does() {
         assert_eq!(
             file_detail(Some("text/markdown"), Some(27_600), "Design draft"),
-            "Markdown \u{b7} 27.6 KB"
+            "Markdown \u{b7} 28 KB"
         );
         assert_eq!(file_detail(Some("application/pdf"), None, "Spec"), "PDF");
         assert_eq!(
@@ -2098,7 +2116,7 @@ mod tests {
         // An HTML file opens as a page, by its type or its name.
         assert_eq!(
             file_detail(Some("text/html"), Some(6_900), "All styles side by side"),
-            "HTML page \u{b7} 6.9 KB"
+            "HTML page \u{b7} 7 KB"
         );
         assert_eq!(file_detail(None, None, "report.htm"), "HTML page");
     }

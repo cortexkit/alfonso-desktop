@@ -200,7 +200,7 @@ fn memories_alone_go_the_whole_way_by_mouse() {
     says(
         &mut rt,
         BILLING,
-        "Knowledge, 812 memories and 14 notes are here.",
+        "Knowledge, 812 memories and 14 notes are here now.",
     );
     says(
         &mut rt,

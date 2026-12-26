@@ -270,7 +270,7 @@ fn a_press_on_the_notification_opens_the_same_row() {
         let open = scenes::requests(&[("r1", "computer-use", &["accessibility"])]);
         s.data.permission_setup.hints.take(Some(&open));
         let opens = alfonso_core::notify::Opens::ComputerPermissions(Feature::ComputerUse);
-        s.windows.first_mut().notice_clicks.push(opens);
+        s.windows.first_mut().notice_clicks.push(opens.into());
     });
     settle(&mut rt, 4);
     assert_eq!(shown_page(&rt), Page::ComputerPermissions);

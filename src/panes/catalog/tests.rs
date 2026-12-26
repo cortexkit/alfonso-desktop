@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::*;
 use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
 
+#[cfg(tests_in = "catalog")]
 mod marks;
 
 const BROWSE: &str = include_str!("../../../fixtures/catalog-browse-v1/browse.json");
@@ -1440,6 +1441,25 @@ fn rows_of_their_own_count_and_stand_under_a_list_still_being_read() {
     assert_eq!(count(&failed).as_deref(), Some("2"));
 }
 
+/// The MCP servers tab waits for Service Connections, and says so once it
+/// can't be reached instead of going on reading.
+#[test]
+fn the_servers_tab_says_that_service_connections_is_away() {
+    use crate::state::FIRST;
+    let mut s = App::new();
+    s.windows.first_mut().panes.catalog.chip = Chip::McpServers;
+    let note = |s: &App| match &items(s, FIRST)[0] {
+        Item::Note(words) => words.clone(),
+        _ => panic!("the tab starts with a sentence"),
+    };
+    assert_eq!(note(&s), rules::READING);
+    s.data.connections.failed = true;
+    assert_eq!(note(&s), rules::CONNECTIONS_OFFLINE);
+    // The other tabs show the catalog's packages, which it doesn't keep.
+    s.windows.first_mut().panes.catalog.chip = Chip::All;
+    assert_eq!(note(&s), rules::READING);
+}
+
 #[test]
 fn a_saved_server_never_inherits_a_local_package_approval() {
     use crate::state::FIRST;
@@ -1618,7 +1638,7 @@ fn saved_installation_to_approval(from_button: bool) {
         assert!(
             top_of(
                 &rt,
-                "Each approval covers one computer. You can confirm it on this device."
+                "Each approval covers one computer. You verify it\u{2019}s you on this device."
             )
             .is_some()
         );

@@ -17,6 +17,11 @@ use crate::{
     ui::{REGULAR, SEMIBOLD, icon},
 };
 
+/// The type size of the table's figures.
+const FIGURE: f32 = 11.5;
+/// The room above and below a figure in its cell.
+const CELL_ROOM: f32 = 5.;
+
 /// Keeps the controls above either the answered table or its read notice.
 pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
     let p = &s.palette;
@@ -254,7 +259,7 @@ fn dimension_menu(
 /// Shows the same menu as a press, over the Explore scene's recorded report.
 pub(super) fn scene_menu(s: &mut App, pane: u64, rows: bool) {
     let names = spend::Names::of(&s.data.fleet);
-    let model = spend::explore(&s.data.analytics, &names, s.sample());
+    let model = spend::explore(&s.data.analytics, &names, &s.data.machines(), s.sample());
     let picker = if rows { model.rows } else { model.columns };
     *s.windows.get_mut(s.windows.first_id()).menu =
         Some(dimension_menu(pane, rows, picker.heading, &picker.choices));
@@ -265,16 +270,20 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
     let total = model.total_heading;
     // Each total and its heading select the same target. They need distinct
     // element keys so keyboard navigation still lands on the heading.
-    let subtotal = |heading: &spend::ExploreHeading, words: String| {
-        let label = format!("{}, {total}: {words}", heading.name);
-        let item = column().child(figure(words, true, None, p));
-        let Some(pick) = &heading.pick else {
-            return item;
+    let subtotal = |heading: &spend::ExploreHeading, value: spend::ExploreFigure| {
+        let label = format!("{}, {total}: {}", heading.name, value.spoken());
+        let item = column().child(figure(value.words, true, None, p));
+        let (item, key) = match &heading.pick {
+            Some(pick) => (
+                overview::pickable(item, pane, label, Some(pick.clone()), false, p),
+                format!("subtotal-{}", super::target_key(pane, &pick.target)),
+            ),
+            None => (
+                item.role("label").label(label),
+                format!("analytics-{pane}-subtotal-{}", heading.name),
+            ),
         };
-        overview::pickable(item, pane, label, Some(pick.clone()), false, p).key(format!(
-            "subtotal-{}",
-            super::target_key(pane, &pick.target)
-        ))
+        explained(item, s, key, value.help)
     };
     let totals: Vec<_> = model
         .columns
@@ -303,6 +312,7 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
         .child(column().child(column_heading(total.into(), None, p)));
     let rows = model.rows.into_iter().flat_map(|entry| {
         let row_total = subtotal(&entry.heading, entry.total);
+        let rest = format!("analytics-{pane}-cell-{}", entry.heading.name);
         let face = overview::agent_face(
             s,
             entry.heading.agent.as_deref(),
@@ -324,9 +334,15 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
             .w_full()
             .min_w(0.)
             .child(name_item)
-            .children(entry.cells.into_iter().map(|cell| {
-                let item = column().child(figure(cell.value, false, cell.weight, p));
-                overview::pickable(item, pane, cell.label, cell.pick, ring, p)
+            .children(entry.cells.into_iter().enumerate().map(|(at, cell)| {
+                let key = match &cell.pick {
+                    Some(pick) => super::target_key(pane, &pick.target),
+                    None => format!("{rest}-{at}"),
+                };
+                let help = cell.value.help;
+                let item = column().child(figure(cell.value.words, false, cell.weight, p));
+                let item = overview::pickable(item, pane, cell.label, cell.pick, ring, p);
+                explained(item, s, key, help)
             }))
             .child(row_total);
         [entry, rule(p)]
@@ -344,7 +360,7 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
                 .focusable(false)
                 .cursor(Cursor::Pointer)
                 .hover_fill(p.sheet_3)
-                .child(figure(model.total, true, None, p))
+                .child(grand_total(model.total, p))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if s.data.analytics.tab == Tab::Explore {
                         s.data.analytics.picked = None;
@@ -405,17 +421,39 @@ fn column_heading(words: String, face: Option<El>, p: &Palette) -> El {
         )
 }
 
+/// Gives a column's figure its key, and what its dash stands for when the
+/// pointer rests on it.
+fn explained(item: El, s: &App, key: String, help: Option<&'static str>) -> El {
+    match help {
+        Some(words) => immediate_help(item, s, key, words.into()),
+        None => item.key(key),
+    }
+}
+
+/// The table's own total, which wraps in a narrow column: it alone says in
+/// words that nothing is valued yet.
+fn grand_total(words: String, p: &Palette) -> El {
+    row().w_full().min_w(0.).px(S8).py(CELL_ROOM).child(
+        line(words, FIGURE, SEMIBOLD, p.ink)
+            .w_full()
+            .min_w(0.)
+            .shrink()
+            .align(Align::End)
+            .wrap(),
+    )
+}
+
 /// Paints a right-aligned value; the shading uses the supplied share of the largest cell.
 fn figure(words: String, bold: bool, weight: Option<f64>, p: &Palette) -> El {
     let cell = row()
         .w_full()
         .min_w(0.)
         .px(S8)
-        .py(5.)
+        .py(CELL_ROOM)
         .justify_end()
         .child(line(
             words,
-            11.5,
+            FIGURE,
             if bold { SEMIBOLD } else { REGULAR },
             p.ink,
         ));

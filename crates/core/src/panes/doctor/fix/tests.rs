@@ -155,7 +155,7 @@ fn offers_steps_for_safe_and_risky_fixes() {
                 risky: risk,
                 apply: label,
                 cancel: "Cancel",
-                quiet: "This computer asks you to confirm."
+                quiet: "This computer asks you to verify it\u{2019}s you."
             })
         );
     }
@@ -346,7 +346,7 @@ fn approved_waits_applies_and_rechecks_with_prior_group_headings() {
                 assert_eq!(
                     panel.action("vault/first"),
                     Some(&Action::Waiting {
-                        line: "Waiting for you to confirm on this computer.",
+                        line: "Waiting for you to verify it\u{2019}s you.",
                         quiet: "If you don't see the prompt, look for it behind this window.",
                         cancel: Some("Cancel")
                     })
@@ -511,7 +511,9 @@ fn remaining_result_and_confirmation_words_match_the_table() {
     fix.exit(Some(2), 0);
     assert_eq!(
         outcome(&shown(&session, &check, Some(&fix), None), "vault/first"),
-        &Outcome::Quiet("Nothing was changed. This computer couldn't ask you to confirm.".into())
+        &Outcome::Quiet(
+            "Nothing was changed. This computer couldn’t ask you to verify it’s you.".into()
+        )
     );
 }
 

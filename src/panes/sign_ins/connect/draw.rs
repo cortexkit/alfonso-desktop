@@ -73,6 +73,8 @@ struct Standing {
     media_answered: bool,
     /// The words of the button that leaves it.
     leave: &'static str,
+    /// Another sign-in is open, so its button can't be pressed yet.
+    waits: bool,
 }
 
 impl Of {
@@ -140,8 +142,17 @@ impl Of {
     fn free(&self, s: &App) -> bool {
         let vault = &s.panes.sign_ins.vault;
         match self {
-            Self::Card(_) => !vault.flow_key_busy(),
+            Self::Card(need) => !vault.another_open(need),
             Self::Flow(opening) => vault.flow_key_may_send(*opening),
+        }
+    }
+
+    /// Whether another sign-in is what keeps this form from sending.
+    fn waits(&self, s: &App) -> bool {
+        let vault = &s.panes.sign_ins.vault;
+        match self {
+            Self::Card(need) => vault.another_open(need),
+            Self::Flow(_) => vault.sign_in_open(),
         }
     }
 
@@ -164,6 +175,7 @@ impl Of {
                     name_caption: None,
                     media_answered: false,
                     leave: connect::CANCEL,
+                    waits: self.waits(s),
                 }
             }
             Self::Flow(opening) => {
@@ -178,6 +190,7 @@ impl Of {
                     name_caption: held.and_then(|held| held.name_caption()),
                     media_answered: flow_key::media_answered(s, *opening),
                     leave: held.map_or(connect::CANCEL, |held| held.leave_label()),
+                    waits: self.waits(s),
                 }
             }
         }
@@ -301,6 +314,11 @@ pub(super) fn row_key(need: &Need) -> String {
     format!("connect-{}-row", need_key(need))
 }
 
+/// The line under a row, or in what it opened, while another sign-in is open.
+pub(super) fn waits_key(need: &Need) -> String {
+    Of::Card(need.clone()).part("waits")
+}
+
 pub(super) fn field_key(need: &Need, at: usize) -> String {
     Of::Card(need.clone()).field_key(at)
 }
@@ -339,10 +357,29 @@ fn opened(s: &App, need: &Need) -> bool {
 /// Whether any of `needs`' rows offers a button now, so the dialog's foot
 /// names Tab for reaching it.
 pub(crate) fn hint_offered(s: &App, window: WindowId, needs: &[Need]) -> bool {
-    super::rows(s, window, needs)
-        .rows
-        .iter()
-        .any(|row| matches!(row.end, End::SignIn | End::AddKey { .. }) && !opened(s, &row.need))
+    super::rows(s, window, needs).rows.iter().any(|row| {
+        matches!(row.end, End::SignIn | End::AddKey { .. })
+            && !opened(s, &row.need)
+            && !s.panes.sign_ins.vault.another_open(&row.need)
+    })
+}
+
+/// Whether `row`'s own button waits for another sign-in to end. An open form
+/// or step under the row, and the accounts it offers, say so themselves.
+fn waits(s: &InWindow, row: &Row) -> bool {
+    let offers = match row.end {
+        End::SignIn | End::AddKey { .. } => !opened(s, &row.need),
+        _ => super::after_install::step(s, s.id(), &row.need)
+            .is_some_and(|step| !step.ask.picks && step.phase.offers(&step.ask)),
+    };
+    offers && s.panes.sign_ins.vault.another_open(&row.need)
+}
+
+/// The line that says another sign-in is open, keyed `key`.
+pub(in crate::panes::sign_ins) fn another_open(s: &App, key: String) -> El {
+    sheet_view::words(s, words::ANOTHER_OPEN, SMALL, s.palette.ink_2)
+        .key(key)
+        .role("status")
 }
 
 /// How a Connect section stands: as on an approval card, or inside a
@@ -611,7 +648,8 @@ fn line(s: &InWindow, row: &Row, tab: i32, look: Look) -> El {
             aside
                 .as_deref()
                 .map(|aside| sheet_view::words(s, aside, SMALL, p.ink_3)),
-        );
+        )
+        .children(waits(s, row).then(|| another_open(s, waits_key(&row.need))));
     rune::row()
         .w_full()
         .min_w(0.)
@@ -722,9 +760,8 @@ fn end(s: &InWindow, row: &Row, tab: i32) -> Option<El> {
                     words,
                     Weight::Plain,
                     Size::Compact,
-                    // The vault takes one sign-in or new key at a time, and
-                    // a form in Flows may hold it.
-                    !s.panes.sign_ins.vault.flow_key_busy(),
+                    // The vault takes one sign-in or new key at a time.
+                    !s.panes.sign_ins.vault.another_open(&row.need),
                     move |s: &mut App, tx: &mut rune::Tx| {
                         super::pressed(s, &need, &pressed_end, tx)
                     },
@@ -979,6 +1016,9 @@ pub(in crate::panes::sign_ins) fn key_form(
                 .role("status"),
         );
     }
+    if standing.waits {
+        body = body.child(another_open(s, of.part("waits")));
+    }
     let add_words = if lost { words::TRY_AGAIN } else { connect::ADD };
     let (adding, cancelling) = (of.clone(), of.clone());
     body.child(
@@ -1042,6 +1082,7 @@ pub(in crate::panes::sign_ins) fn media_step(
         .child(media_switch(s, &of.media_key(), on, true, tab, move |s| {
             toggling.toggle_step(s)
         }))
+        .children(of.waits(s).then(|| another_open(s, of.part("waits"))))
         .child(
             rune::row()
                 .min_w(0.)

@@ -4,8 +4,8 @@
 //! The page reads when a window comes to it, when the person comes back to
 //! a window that shows it, and on Check again; never on a timer and never
 //! while no window shows it. Only the list of what needs a permission is
-//! also read when Settings comes into sight, and when a hint appears, since
-//! the page is listed only while there is one.
+//! also read when Settings or the command list comes into sight, and when a
+//! hint appears, since the page is listed only while there is one.
 //!
 //! Only macOS keeps such permissions, so on any other system the app asks
 //! nothing here. None of these calls changes a permission: a press asks only
@@ -362,7 +362,9 @@ fn follow_windows(s: &mut App) {
         .into_iter()
         .map(|window| {
             let sight = Sight {
-                settings: page::settings_in_sight(s, window),
+                // The command list has a row for the page, too.
+                settings: page::settings_in_sight(s, window)
+                    || crate::panes::commands::is_open(s, window),
                 page: page::in_sight(s, window),
                 active: *Shown::peek(&s.windows.get(window).window_active),
             };

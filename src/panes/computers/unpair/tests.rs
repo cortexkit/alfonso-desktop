@@ -467,6 +467,62 @@ fn closing_the_row_closes_the_question() {
     assert_eq!(*sent.borrow(), [LAPTOP]);
 }
 
+/// One unpair is on its way at a time. The other computers' Unpair is off
+/// until it is answered, by its button and by its key, and why the first one
+/// didn't finish stays when the next one goes.
+#[test]
+fn another_computers_unpair_waits_for_the_one_on_its_way() {
+    const SERVER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let (mut rt, sent) = window(|_| Says::Nothing);
+    rt.update(|s, _| {
+        let mut both = list("paired");
+        both["devices"].as_array_mut().unwrap().push(json!({
+            "fingerprint": SERVER, "name": "Server", "platform": "linux", "state": "paired",
+        }));
+        let bytes = serde_json::to_vec(&both).unwrap();
+        s.data.computers.apply_read(list_reply(&bytes));
+        let mut held = devices(&BOTH);
+        held["devices"].as_array_mut().unwrap().push(json!({
+            "fingerprint": SERVER, "device_class": "computer", "name": "Server",
+            "platform": "linux", "trust": "verified", "tunnel": "dormant",
+        }));
+        read(s, &held);
+    });
+    settle(&mut rt, 2);
+    hit(&mut rt, "Unpair Laptop");
+    hit(&mut rt, "Unpair");
+    assert_eq!(*sent.borrow(), [LAPTOP]);
+
+    pass(&mut rt);
+    let row = format!("computers-{}-computer-{SERVER}", pane_of(&rt));
+    let at = rect_of(&rt, &row).unwrap();
+    click(&mut rt, at);
+    settle(&mut rt, 2);
+    let off = |rt: &Runtime<App>| {
+        let elements = rt.elements().into_iter();
+        let mut named =
+            elements.filter(|el| !el.exiting && el.label.as_deref() == Some("Unpair Server"));
+        named.next().map(|el| el.disabled)
+    };
+    assert_eq!(off(&rt), Some(true));
+    for _ in 0..2 {
+        pass(&mut rt);
+        press(&mut rt, Key::Text("u".into()));
+    }
+    assert_eq!(*sent.borrow(), [LAPTOP], "a second one went beside it");
+
+    let why = || (LAPTOP.to_owned(), "why".to_owned());
+    rt.update(move |s, _| s.data.computers.apply_unpair(LAPTOP.into(), Err(why().1)));
+    settle(&mut rt, 2);
+    assert_eq!(off(&rt), Some(false));
+    for _ in 0..2 {
+        pass(&mut rt);
+        press(&mut rt, Key::Text("u".into()));
+    }
+    assert_eq!(*sent.borrow(), [LAPTOP, SERVER]);
+    assert_eq!(rt.state.data.computers.failed, Some(why()));
+}
+
 /// This app is among what Laptop added: it never offers to unpair itself.
 #[test]
 fn this_app_is_never_named() {

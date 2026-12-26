@@ -5,8 +5,6 @@
 
 use std::time::Duration;
 
-use alfonso_core::panes::details_dialog::harness::Listing;
-
 use super::super::no_model;
 use super::super::scenes::walk::{name_workspace, prepare as prepare_walk};
 use super::super::scenes::{
@@ -139,7 +137,7 @@ fn model_menu(rt: &mut Runtime<App>) {
     panic!("no model came: {:?}", label_of(rt, &model_key(0)));
 }
 
-const NONE: Listing = Listing::Read(Vec::new());
+const NONE: Listing = Listing::EMPTY;
 
 fn empty() -> Served {
     Served {
@@ -238,15 +236,13 @@ fn the_offer_to_install_stands_once_on_a_page() {
 /// offered models that the program's own version no longer has.
 #[test]
 fn a_program_that_became_ready_has_its_list_read_again_whatever_it_held() {
-    let old = Listing::Read(vec![
-        alfonso_core::panes::details_dialog::harness::Offered {
-            model: alfonso_core::wire::harness_switch::ModelRef {
-                provider: "openai".into(),
-                model: "gpt-5".into(),
-            },
-            billing: alfonso_core::wire::head_model::Billing::Unknown,
+    let old = Listing::plain(&[alfonso_core::panes::details_dialog::harness::Offered {
+        model: alfonso_core::wire::harness_switch::ModelRef {
+            provider: "openai".into(),
+            model: "gpt-5".into(),
         },
-    ]);
+        billing: alfonso_core::wire::head_model::Billing::Unknown,
+    }]);
     let (mut rt, sent, _) = walk(Stage::Project(0), old, OPENCODE_FAILED, with_models());
     assert_eq!(lists_read(&sent), 0);
     rt.update(|s, _| {
@@ -263,7 +259,7 @@ fn an_empty_list_leads_to_the_sign_ins_and_is_read_again() {
         let (mut rt, sent, serves) = walk(Stage::Project(0), NONE, OPENCODE_READY, empty());
         rt.update(|s, _| name_workspace(s, "Home", 0));
         settle(&mut rt, 3);
-        let says = "No model is offered for OpenCode 2 yet. Sign in to a service or add a key.";
+        let says = "No sign-in or key here works with OpenCode 2. Add one, or sign in again.";
         assert_eq!(
             words_of(&rt, &no_model::key(0)).as_deref(),
             Some(says),
@@ -451,10 +447,6 @@ fn one_new_workspace_goes_through_all_three_projects() {
             words_of(&rt, "import049-review-about").as_deref(),
             Some("Import makes 4 Fonsos in 3 projects, in the new workspace Homestead.")
         );
-        assert_eq!(
-            words_of(&rt, "import049-review-checks").as_deref(),
-            Some("Your computer asks 3 times to verify it’s you, once for each new project.")
-        );
         assert_eq!(drawn(&rt, "Homestead workspace · new project"), 3);
 
         act(&mut rt, by, IMPORT);
@@ -515,7 +507,6 @@ fn an_import_declined_at_the_third_project_says_so_and_goes_on_from_there() {
             let key = format!("import049-added-{at}");
             assert_eq!(rect_of(&rt, &key).is_some(), added, "{key}");
         }
-        assert!(rect_of(&rt, "import049-review-checks").is_none());
         assert_eq!(focused(&rt).as_deref(), Some(IMPORT), "to press it again");
         assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
         assert_eq!(sent_of(&sent, Op::ProjectRegister).len(), 3);
@@ -532,6 +523,80 @@ fn an_import_declined_at_the_third_project_says_so_and_goes_on_from_there() {
             2,
             "a press for each try"
         );
+    }
+}
+
+/// Where the registry takes several projects at once, one press sends one
+/// request for all three, and nothing says that the person is asked more than
+/// once.
+#[test]
+fn one_check_adds_all_three_projects() {
+    for by in BOTH {
+        let (mut rt, sent, _) = walk(Stage::Review, NONE, OPENCODE_READY, with_models());
+        let log = sent.clone();
+        let asked = Arc::new(Mutex::new(0));
+        rt.update(move |s, _| {
+            name_workspace(s, "Home", 2);
+            source::read_again(s, "opencode2");
+            let held = Shown::quiet(&mut s.data.import049);
+            held.registers_together = true;
+            held.calls = Some(Arc::new(move |op, params| {
+                log.lock().unwrap().push((op, params.clone()));
+                if op != Op::ProjectRegisterMany {
+                    return serve(op, params, &with_models());
+                }
+                let mut asked = asked.lock().unwrap();
+                *asked += 1;
+                match *asked {
+                    1 => Err(refusal("operator_declined", "not worded for people")),
+                    2 => Ok(together(params, &[("shop", "repository_owned")])
+                        .to_string()
+                        .into_bytes()),
+                    _ => Ok(together(params, &[]).to_string().into_bytes()),
+                }
+            }));
+        });
+        settle(&mut rt, 6);
+        let sent_many = |sent: &Sent| sent_of(sent, Op::ProjectRegisterMany);
+        let back = |rt: &mut Runtime<App>| {
+            until(rt, "Review again", |s| stage(s) == Some(Stage::Review));
+            settle(rt, 4);
+        };
+        act(&mut rt, by, IMPORT);
+        back(&mut rt);
+        let declined = "You declined “Verify it’s you”.";
+        assert_eq!(foot(&rt).as_deref(), Some(declined), "{by:?}");
+        assert_eq!(
+            words_of(&rt, "import049-refused-all"),
+            Some(format!(
+                "{declined} Press Import again to go on; it asks only for what’s left."
+            ))
+        );
+        assert_eq!(focused(&rt).as_deref(), Some(IMPORT));
+
+        act(&mut rt, by, IMPORT);
+        back(&mut rt);
+        let why = "shop wasn’t added. Another project already uses this repository.";
+        assert_eq!(foot(&rt).as_deref(), Some(why));
+        assert_eq!(words_of(&rt, "import049-refused").as_deref(), Some(why));
+        assert!(rect_of(&rt, "import049-refused-all").is_none());
+        for (at, added) in [true, true, false].into_iter().enumerate() {
+            let key = format!("import049-added-{at}");
+            assert_eq!(rect_of(&rt, &key).is_some(), added, "{key}");
+        }
+        assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+
+        act(&mut rt, by, IMPORT);
+        let many = sent_many(&sent);
+        assert_eq!(many.len(), 3);
+        assert_eq!(many[0], many[1], "the declined request again");
+        assert_eq!(many[2]["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(many[2]["projects"][0]["projectId"], "pj-shop");
+        assert_eq!(many[2]["newWorkspaces"], json!([]));
+        assert!(sent_of(&sent, Op::ProjectRegister).is_empty());
+        assert!(sent_of(&sent, Op::ProjectAssignWorkspace).is_empty());
+        assert_eq!(sent_of(&sent, Op::CoreImportStart).len(), 1);
+        assert_eq!(crate::gate::take_authorized().len(), 3, "one a press");
     }
 }
 
@@ -698,7 +763,8 @@ fn a_refused_folder_can_be_changed_and_the_import_goes_on() {
     });
     settle(&mut rt, 4);
     assert_eq!(foot(&rt), None);
-    assert_eq!(drawn(&rt, gone::REMEMBERED), 1);
+    let stays = alfonso_core::panes::import049::gone::REMEMBERED;
+    assert_eq!(drawn(&rt, stays), 1);
     press(&mut rt, IMPORT);
     let registered = sent_of(&sent, Op::ProjectRegister);
     assert_eq!(registered.len(), 4, "the first two aren't sent again");
@@ -748,10 +814,10 @@ fn try_again_without_a_connection_says_so_and_the_run_is_read_anew_after_it() {
     assert_eq!(sent_of(&sent, Op::CoreImportRetry).len(), 1);
 }
 
-/// Five minutes after a program became ready, an empty list no longer counts
+/// Two minutes after a program became ready, an empty list no longer counts
 /// as one that is still to be filled, and the sign-ins are offered.
 #[test]
-fn a_program_counts_as_starting_for_five_minutes() {
+fn a_program_counts_as_starting_for_two_minutes() {
     let (mut rt, _, _) = walk(Stage::Project(0), NONE, OPENCODE_FAILED, empty());
     rt.update(|s, _| {
         s.data.harness_programs.programs =
@@ -761,10 +827,10 @@ fn a_program_counts_as_starting_for_five_minutes() {
     let words = |rt: &Runtime<App>| words_of(rt, &no_model::key(0)).unwrap();
     let starting = "OpenCode 2 is still starting. Its models show in a minute or two.";
     assert_eq!(words(&rt), starting);
-    pass(&mut rt, 295.);
+    pass(&mut rt, 115.);
     assert_eq!(words(&rt), starting);
     pass(&mut rt, 5.);
-    assert!(words(&rt).starts_with("No model is offered for OpenCode 2 yet."));
+    assert!(words(&rt).starts_with("No sign-in or key here works with OpenCode 2."));
     assert!(
         rect_of(&rt, &model_key(0)).is_some(),
         "Open Sign-ins & keys"

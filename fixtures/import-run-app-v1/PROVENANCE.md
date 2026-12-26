@@ -2,15 +2,16 @@
 
 - Producer: Prefrontal, `test-vectors/import-run-app-v1/`, recorded from its
   real `import.*` handlers by `import_run_app::tests::real_handler_samples`.
-- The files are those of the tag `import-run-app-v1.4`, commit
-  `14ade0ec13`. The set has the 61 samples of
-  tag `import-run-app-v1.3` (commit
-  `5423f4526333210c7013fc655d837d03291307a7`), 22 of which now say under
-  `brought` what a finished project holds, and ten more for a project that
-  comes with its memories and notes and no chat.
+- The files are those of the tag `import-run-app-v1.6` (commit `7406063cb1`),
+  which has the 71
+  samples of the tag `import-run-app-v1.4` (commit `14ade0ec13`), three of
+  which now say that a chat waits while its persona's package is installed, and
+  seven more: one of such a wait, one of a persona that needs the person in the
+  Catalog, two of a chat that is converted, and three starts that name old
+  projects whose folder is gone.
 - The SHA-256 of the producer's `SHA256SUMS` is
-  `720fdf780fa6d4a56c487ea92d0791a8daf369ad228142c7d507c9e23e5d7f83`.
-- The 71 samples and the README are byte-for-byte copies of the producer's
+  `454ee315d21900cda87f347c8958bf22d8193cb328719dd1b85747cace0c6c23`.
+- The 78 samples and the README are byte-for-byte copies of the producer's
   files. `wire::import_run::tests` checks each against `SHA256SUMS`.
 
 Each sample shows the request and Prefrontal's reply bodies as its handler

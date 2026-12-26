@@ -6,6 +6,7 @@ mod bring_scenes;
 mod browse;
 mod cards;
 mod changes;
+mod come_back;
 mod computers;
 
 /// Allowance reports use machine ids, not the pairing fingerprints used
@@ -64,6 +65,7 @@ use crate::{holder::pane_key, state::App, views::Component};
 pub(crate) use actions::picked_path;
 pub(crate) use bring_scenes::BRING_SCENES;
 pub(crate) use browse::{Opened as BrowseOpened, draw as draw_browser, key as browser_key};
+pub(crate) use changes::move_refused;
 pub(crate) use computers::computer_labels;
 pub(crate) use entry::{add_project, add_project_to, add_workspace, workspace_name};
 pub(crate) use folders::{
@@ -159,6 +161,9 @@ pub(crate) struct State {
     /// The windows whose removal review has asked to be polled again when
     /// its next status read falls due. Never drawn.
     removal_timers: HashSet<WindowId>,
+    /// Which windows show the list of projects, to notice when the person
+    /// comes to it. Never drawn.
+    looks: come_back::Looks,
 }
 
 impl State {
@@ -329,6 +334,38 @@ struct PackSent {
 struct Feedback {
     words: String,
     retry: Option<Pending>,
+    /// For a local refusal of `cannot_ask`, the app's own sentence before
+    /// any service advice. Draws the offer element from it so a changed
+    /// service state is seen without re-sending anything.
+    cannot_ask_first: Option<String>,
+}
+
+/// Once the service says this computer can ask after setting that check up,
+/// the old cannot-ask refusals go and the refused controls stand as before.
+pub(crate) fn drop_cannot_ask_feedback(s: &mut App) -> bool {
+    let before = s.panes.projects.feedback.len();
+    s.panes
+        .projects
+        .feedback
+        .retain(|_, feedback| feedback.cannot_ask_first.is_none());
+    s.panes.projects.feedback.len() != before
+}
+
+/// Builds the page scene's local cannot-ask refusal on a folder approval.
+#[cfg(any(feature = "tooling", test))]
+pub(crate) fn cannot_ask_refusal_scene(s: &mut App) {
+    scenes::scene(s, "refused");
+    let first = alfonso_core::wire::projects::presence_words(
+        alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
+    )
+    .unwrap_or("");
+    let target = Target::Approval("~/Work/side/field-journal".into());
+    if let Some(feedback) = s.panes.projects.feedback.get_mut(&target) {
+        feedback.words =
+            alfonso_core::wire::projects::cannot_ask_words(first, s.data.operator_prompt())
+                .into_owned();
+        feedback.cannot_ask_first = Some(first.to_owned());
+    }
 }
 
 /// The form that adds a project or a workspace. One is open at a time, in
@@ -865,24 +902,19 @@ pub(crate) fn read_kinds(s: &mut App) {
     }
 }
 
-/// Reads the list of projects for the Catalog place, whose memory packs
-/// are used for a project picked from it, unless it has been read already
-/// or a read is out.
+/// Reads the list of projects for another place in sight that needs it,
+/// when the Projects place would read it: once, and again after a failure
+/// or over a new connection.
 pub(crate) fn read_list(s: &mut App) {
-    use crate::source::projects::{ListRead, Read};
-    let held = &s.data.projects;
-    if crate::source::projects::connected(s)
-        && held.registry.is_none()
-        && held.list_pending.is_none()
-    {
-        crate::shown::Shown::quiet(&mut s.data.projects).list_pending = Some(ListRead::Initial);
-        crate::source::projects::read(s, Read::List(ListRead::Initial));
+    if crate::source::projects::connected(s) {
+        poll::read_list(s);
     }
 }
 
 /// The projects a memory pack can be used for, from the list of projects
 /// as last read: each one with an id, by its id and name, in the order of
-/// their names. None before the list has been read.
+/// their names, and of their ids for one name. None before the list has been
+/// read.
 pub(crate) fn projects(s: &App) -> Option<Vec<(String, String)>> {
     let list = s.data.projects.registry.as_ref()?;
     let mut projects: Vec<(String, String)> = list
@@ -891,7 +923,7 @@ pub(crate) fn projects(s: &App) -> Option<Vec<(String, String)>> {
         .flatten()
         .filter_map(|project| Some((project.id()?.to_owned(), project.name.clone())))
         .collect();
-    projects.sort_by_key(|(_, name)| name.to_lowercase());
+    projects.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
     Some(projects)
 }
 
@@ -910,7 +942,7 @@ pub(crate) fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.logo {
         return draw::focus_next(s, pane, ev.mods.shift, tx);
     }
-    if ev.mods != Mods::default() {
+    if ev.mods != Mods::default() && crate::ui::typed::sign(ev) != Some("/") {
         return false;
     }
     let key = match &ev.key {
@@ -1146,4 +1178,14 @@ pub(crate) fn bring_review(
 ) -> Option<(&transfer::Review, Option<&transfer::Settlement>)> {
     let bring = s.windows.get(which).panes.projects.bring.as_ref()?;
     Some((&bring.review, bring.ended.as_ref()))
+}
+
+/// Gives every refusal note on the page words that name a command and no
+/// local cannot-ask fact, as a refusal from another computer stands. For tests.
+#[cfg(test)]
+pub(crate) fn mark_feedback_all_foreign_for_test(s: &mut App, words: &str) {
+    for feedback in s.panes.projects.feedback.values_mut() {
+        feedback.words = words.to_owned();
+        feedback.cannot_ask_first = None;
+    }
 }

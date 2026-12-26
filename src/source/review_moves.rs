@@ -11,23 +11,30 @@
 
 use std::collections::HashMap;
 
+use alfonso_core::panes::change_move::cannot_read;
 use alfonso_core::wire::conn::Conn;
 use alfonso_core::wire::places::LookedUp;
-use alfonso_core::wire::review_moves::{ELSEWHERE, Home, Unlisted, unlisted};
+use alfonso_core::wire::review_moves::{Home, Unlisted, unlisted};
 use alfonso_core::wire::reviews::{self, Changes, Detail, Subject, Unread};
 
 use super::reach::WritePlace;
 use super::{Data, Live};
 use crate::shown::Shown;
 
+mod questions;
+
 #[derive(Default)]
 pub(crate) struct ReviewMoves {
+    questions: questions::Questions,
     /// The Fonso of each review the app looked for or sent notes to.
     agents: HashMap<String, String>,
     /// The computer that had a review the lists don't name it for.
     found: HashMap<String, Found>,
     /// The reads that wait to hear where their review's Fonso lives.
     waiting: Vec<Waiting>,
+    /// The finished reads requested by a refused round, not an ordinary
+    /// refresh that might still answer from the old computer.
+    round_reads: HashMap<String, Result<(), Unread>>,
 }
 
 /// Where a review was found.
@@ -48,6 +55,7 @@ struct Read {
     /// It was asked where the Fonso lives already, after another computer
     /// didn't know the review.
     followed: bool,
+    after_round: bool,
 }
 
 #[derive(Clone)]
@@ -73,7 +81,43 @@ struct Waiting {
     gone: String,
 }
 
+impl Waiting {
+    fn destination(&self, data: &Data) -> Option<Unlisted> {
+        let home = data.home_looked_up(&self.agent)?;
+        Some(unlisted(self.asked.as_deref(), &home))
+    }
+}
+
 impl Data {
+    pub(crate) fn change_move_words(
+        &self,
+        agent: &str,
+        refusal: &alfonso_core::wire::change_move::Refusal,
+        from: Option<&str>,
+    ) -> String {
+        use alfonso_core::wire::change_move::Refusal;
+        let computer = match refusal {
+            Refusal::Moving => None,
+            Refusal::Moved { holder } => holder
+                .as_deref()
+                .and_then(|holder| self.machines().label(holder, None))
+                .or_else(|| self.move_computer_after(agent, from)),
+        };
+        let name = self.fleet.name(agent).unwrap_or("This Fonso");
+        alfonso_core::panes::change_move::words(name, refusal, computer.as_deref())
+    }
+
+    /// A reply from the old computer can arrive before placement catches
+    /// up. Its own name must not be shown as the destination.
+    pub(crate) fn move_computer_after(&self, agent: &str, from: Option<&str>) -> Option<String> {
+        let home = self.home(agent)?;
+        let computer = home.computer();
+        (computer != from)
+            .then(|| self.serving_name(agent, computer))
+            .flatten()
+            .map(std::borrow::Cow::into_owned)
+    }
+
     /// The paired computer review `id` is on, as far as the app knows; none
     /// for this one.
     pub(crate) fn review_computer(&self, id: &str) -> Option<&str> {
@@ -183,21 +227,56 @@ impl Data {
         )
     }
 
-    /// Whether `agent` is known already not to live at `place`, or to be on
-    /// its way.
-    pub(crate) fn lives_elsewhere(&self, agent: &str, place: &WritePlace) -> bool {
-        let moving = self
-            .place_of(agent)
-            .is_some_and(|place| place.stale || place.moving.is_some());
-        moving
-            || self
-                .home(agent)
-                .is_some_and(|home| home.computer() != place.computer())
+    /// A refused round and a failed read both look for the review the same
+    /// way. The round stays in its draft while the review is read.
+    pub(crate) fn find_missing_review(
+        &mut self,
+        review: String,
+        agent: String,
+        asked: &WritePlace,
+        gone: String,
+    ) {
+        self.reviews.begin_read(&review);
+        Shown::quiet(&mut self.review_moves)
+            .agents
+            .insert(review.clone(), agent.clone());
+        self.follow_review(
+            Read {
+                review,
+                part: Part::Threads,
+                followed: false,
+                after_round: true,
+            },
+            agent,
+            asked.computer().map(str::to_owned),
+            gone,
+        );
+    }
+
+    pub(crate) fn take_round_review(&mut self, review: &str) -> Option<Result<(), Unread>> {
+        Shown::quiet(&mut self.review_moves)
+            .round_reads
+            .remove(review)
+    }
+
+    fn follow_review(&mut self, read: Read, agent: String, asked: Option<String>, gone: String) {
+        self.look_up_home(&agent);
+        Shown::quiet(&mut self.review_moves).waiting.push(Waiting {
+            read,
+            agent,
+            asked,
+            gone,
+        });
     }
 
     fn review_read(&mut self, read: Read, asked: Option<String>, result: Result<Brought, Unread>) {
         match result {
             Ok(brought) => {
+                if read.after_round {
+                    Shown::quiet(&mut self.review_moves)
+                        .round_reads
+                        .insert(read.review.clone(), Ok(()));
+                }
                 self.review_found(&read.review, asked.as_deref(), None);
                 match brought {
                     Brought::Threads(held) => self.apply_review(read.review, Ok(*held)),
@@ -213,28 +292,27 @@ impl Data {
                     }
                 }
             }
-            Err(Unread::Failed(reason)) => self.review_unread(read, reason),
             Err(Unread::NoReview(gone)) => {
                 let Some(agent) = self.review_agent(&read.review) else {
-                    return self.review_unread(read, ELSEWHERE.into());
+                    return self.review_unread(read, Unread::Failed(cannot_read("review")));
                 };
-                self.look_up_home(&agent);
-                Shown::quiet(&mut self.review_moves).waiting.push(Waiting {
-                    read,
-                    agent,
-                    asked,
-                    gone,
-                });
+                self.follow_review(read, agent, asked, gone);
             }
+            Err(why) => self.review_unread(read, why),
         }
     }
 
     /// Ends `read` with why it brought nothing.
-    fn review_unread(&mut self, read: Read, reason: String) {
+    fn review_unread(&mut self, read: Read, why: Unread) {
+        if read.after_round {
+            Shown::quiet(&mut self.review_moves)
+                .round_reads
+                .insert(read.review.clone(), Err(why.clone()));
+        }
         match read.part {
-            Part::Threads => self.apply_review(read.review, Err(reason)),
+            Part::Threads => self.apply_review(read.review, Err(why.words())),
             Part::Files { cursor, .. } => {
-                self.apply_review_changes(read.review, Err(reason), cursor.is_some());
+                self.apply_review_changes(read.review, Err(why), cursor.is_some());
             }
         }
     }
@@ -247,6 +325,7 @@ impl Live {
             review: id,
             part: Part::Threads,
             followed: false,
+            after_round: false,
         };
         self.start_review_read(conn, computer, read);
     }
@@ -263,6 +342,7 @@ impl Live {
             review,
             part: Part::Files { round, cursor },
             followed: false,
+            after_round: false,
         };
         self.start_review_read(conn, computer, read);
     }
@@ -297,19 +377,14 @@ impl Live {
             return;
         }
         for waiting in std::mem::take(&mut Shown::quiet(&mut data.review_moves).waiting) {
-            let Some(home) = data.home_looked_up(&waiting.agent) else {
+            let Some(destination) = waiting.destination(data) else {
                 Shown::quiet(&mut data.review_moves).waiting.push(waiting);
                 continue;
             };
-            let Waiting {
-                mut read,
-                asked,
-                gone,
-                ..
-            } = waiting;
-            let there = match unlisted(asked.as_deref(), &home) {
+            let Waiting { mut read, gone, .. } = waiting;
+            let there = match destination {
                 Unlisted::Gone => {
-                    data.review_unread(read, gone);
+                    data.review_unread(read, Unread::NoReview(gone));
                     continue;
                 }
                 Unlisted::Moved(computer) if !read.followed => self
@@ -322,7 +397,7 @@ impl Live {
                     read.followed = true;
                     self.start_review_read(conn, computer, read);
                 }
-                None => data.review_unread(read, ELSEWHERE.into()),
+                None => data.review_unread(read, Unread::Failed(cannot_read("review"))),
             }
         }
     }

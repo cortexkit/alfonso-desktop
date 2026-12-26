@@ -11,7 +11,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::*;
 use crate::shown::ShownBy;
-use crate::source::reach::scene_link;
+use crate::source::connection::testing::LinkControl;
+use crate::source::reach::fake::Recorder;
 use crate::source::reach::tests::elsewhere;
 
 const BOX: &str = "0123456789abcdef0123456789abcdef";
@@ -23,6 +24,8 @@ struct Rig {
     asked: UnboundedReceiver<Vec<(String, String)>>,
     agent: String,
     key: String,
+    shed: std::sync::Arc<Recorder>,
+    _link: LinkControl,
 }
 
 fn unlisted() -> Result<Sent, NotSent> {
@@ -35,12 +38,17 @@ impl Rig {
     fn sent(then: Vec<Result<Sent, NotSent>>) -> Self {
         let mut rt = window_of((1400., 900.));
         let (ask_places, asked) = unbounded_channel();
+        let (live, link) = LinkControl::start();
         rt.update(move |s, tx| {
             let id = scenes::ask(s);
             let agent = &s.model.asks.iter().find(|row| row.id == id).unwrap().agent;
             let list = serde_json::json!({"result":[{
                 "requestID":id, "question":"Plant peas?", "askedAt":10,
-                "askerAgentID":agent, "revision":1
+                "askerAgentID":agent, "revision":1,
+                "attachments":[{
+                    "kind":"file", "artifactId":"art_00000000", "title":"planting-plan.md",
+                    "mime":"text/markdown", "sourcePath":"/Work/garden/planting-plan.md"
+                }]
             }]});
             let (rows, _) = asks::pending(list.to_string().as_bytes()).unwrap();
             s.data.asks.apply(Update::All { rows, at: None });
@@ -57,14 +65,18 @@ impl Rig {
         let mut replies = vec![unlisted()];
         replies.extend(then);
         let calls = wire(&mut rt, replies, true);
+        rt.update(|s, _| s.documents.notes.hold_lookup = true);
         hit(&mut rt, SEND);
-        settle(&mut rt, 3);
+        review_arrives(&mut rt, &key, Ok(Some("review_path".into())));
+        rt.update(move |s, _| *s.live = Some(live));
         let rig = Self {
             rt,
             calls,
             asked,
             agent,
             key,
+            shed: Recorder::new(),
+            _link: link,
         };
         assert_eq!(rig.calls.borrow().len(), 1);
         assert!(rig.last().is_none(), "nothing is said while it asks");
@@ -81,24 +93,39 @@ impl Rig {
     fn answer(&mut self, place: Option<Place>) {
         let asked = self.asked.try_recv().expect("the Fonso's place is asked");
         let agent = self.agent.clone();
+        let shed = self.shed.clone();
         self.rt.update(move |s, _| {
-            let links = [("shed".to_owned(), Some(scene_link()))];
+            let links = [("shed".to_owned(), Some(shed.link()))];
             s.data.links.stand_in(&[("shed", BOX)], links);
-            s.data.scene_paired("shed");
             s.data.apply_places(asked, place.map(|place| vec![place]));
             s.data.decide_for_test(&agent);
             s.wake_for_poll();
         });
-        settle(&mut self.rt, 3);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.last().is_none() {
+            assert!(
+                std::time::Instant::now() < until,
+                "no answer about the missing review"
+            );
+            self.rt.frame(0.);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 
 #[test]
 fn a_moved_fonsos_note_waits_and_the_next_press_sends_it_to_the_new_computer() {
     let mut rig = Rig::sent(vec![taken()]);
+    let file = include_str!("../../../../../fixtures/fed-app-reads-v1/review.get.json");
+    let mut sample: Value = serde_json::from_str(file).unwrap();
+    sample["reply"]["result"]["id"] = "review_path".into();
+    sample["reply"]["result"]["agentId"] = rig.agent.clone().into();
+    rig.shed
+        .reply("review.get", serde_json::to_vec(&sample["reply"]).unwrap());
     let there = elsewhere(&rig.agent, BOX, "Shed");
     rig.answer(Some(there));
-    assert_eq!(rig.last(), Some(&Last::Refused(MOVED.into())));
+    assert_eq!(rig.shed.answered("review.get"), 1);
+    assert!(matches!(rig.last(), Some(Last::Refused(line)) if line.contains("has moved to")));
     assert!(held(&rig.rt).round.is_some(), "the request is kept");
     assert_eq!(rig.calls.borrow().len(), 1, "nothing goes by itself");
 
@@ -136,6 +163,11 @@ fn a_review_is_gone_only_when_the_computer_its_fonso_lives_on_says_so() {
 fn a_question_about_its_home_without_an_answer_keeps_the_round() {
     let mut rig = Rig::sent(vec![]);
     rig.answer(None);
-    assert_eq!(rig.last(), Some(&Last::Refused(MOVED.into())));
+    assert_eq!(
+        rig.last(),
+        Some(&Last::Refused(
+            "This review may be on another computer now. It can’t be read right now.".into()
+        ))
+    );
     assert!(held(&rig.rt).round.is_some());
 }

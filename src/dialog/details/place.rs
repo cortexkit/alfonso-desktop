@@ -16,11 +16,11 @@ use alfonso_core::wire::outbox;
 use rune::{El, Tx, col, el, row};
 
 use super::Opened;
-use super::draw::{button, caption, line, wrap};
+use super::draw::{button, line, wrap};
 use crate::dialog::{Weight, words};
 use crate::source::agent_dialogs::details::Call;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::scale::{S2, S4, S6, S8, S10};
 use crate::ui::{REGULAR, SEMIBOLD, avatar};
 
 /// Change… on the line directly above the Alfonso, which opens the menu of
@@ -85,8 +85,11 @@ fn show(s: &mut App, id: &str, tx: &mut rune::Tx) {
     if s.agent(id).is_none() {
         return;
     }
-    s.close_dialog(tx.window_key());
-    s.show_alfonso(id, tx);
+    let id = id.to_owned();
+    super::window::leave(s, tx, move |s, tx| {
+        s.close_dialog(tx.window_key());
+        s.show_alfonso(&id, tx);
+    });
 }
 
 /// The workspace head `agent` reports to now, by id, as its fleet row says;
@@ -305,99 +308,110 @@ fn notice(s: &App, opened: &Opened, lines: &[PlaceLine<'_>]) -> Option<(String, 
     there.filter(|_| changes).map(|(before, _)| (before, false))
 }
 
-/// The Place row of the Alfonso whose details are `opened`, or none when it
-/// has no head above it and none report to it.
-pub(super) fn section(s: &InWindow, opened: &Opened, tab: i32) -> Option<El> {
+/// The Alfonso whose details are `opened` among the heads, with what the
+/// row says under the tree; none when it has no head above it and none
+/// report to it.
+pub(super) fn tree(s: &InWindow, opened: &Opened, tab: i32) -> Option<El> {
     let agent = opened.agent();
     let lines = lines(s, agent);
     if lines.is_empty() {
         return None;
     }
     let p = &s.palette;
-    let tree = col()
-        .key("details-place-tree")
-        .min_w(0.)
-        .gap(S2)
-        .children(lines.iter().map(|line| {
-            match line {
-                PlaceLine::You { change } => node(
-                    s,
-                    0,
-                    words(rules::YOU, 12., REGULAR, p.ink_3).pl(S4),
-                    change
-                        .then(|| change_button(s, opened, tab))
-                        .into_iter()
-                        .collect(),
-                ),
-                PlaceLine::Above {
-                    id,
-                    name,
-                    words,
-                    depth,
-                    change,
-                    known,
-                } => {
-                    let held = *known && s.agent(id).is_some();
-                    let mut actions = Vec::new();
-                    if held {
-                        actions.push(open_button(s, id, name, tab));
-                    }
-                    if *change {
-                        actions.push(change_button(s, opened, tab));
-                    }
-                    node(
-                        s,
-                        *depth,
-                        person(s, held.then_some(*id), name, words.as_deref(), false),
-                        actions,
-                    )
-                }
-                PlaceLine::This { name, words, depth } => node(
-                    s,
-                    *depth,
-                    person(s, Some(agent), name, Some(words.as_str()), true),
-                    Vec::new(),
-                ),
-                PlaceLine::Report {
-                    id,
-                    name,
-                    words,
-                    depth,
-                    more,
-                } => {
-                    let held = s.agent(id).is_some();
-                    let mut actions = Vec::new();
-                    if held && *more > 0 {
-                        actions.push(more_button(s, id, name, *more, tab));
-                    }
-                    if held {
-                        actions.push(open_button(s, id, name, tab));
-                    }
-                    node(
-                        s,
-                        *depth,
-                        person(s, Some(*id), name, words.as_deref(), false),
-                        actions,
-                    )
-                }
-            }
-        }))
-        .children(notice(s, opened, &lines).map(|(notice, refused)| {
-            crate::ui::refusal_text(&notice, !s.windows.get(s.id()).gate.looks_only(), |words| {
-                wrap(words, 12., if refused { p.danger } else { p.ink_3 })
-            })
-            .key("details-place-notice")
-            .pt(S4)
-        }));
     Some(
-        row()
-            .key("details-place-row")
-            .w_full()
+        col()
+            .key("details-place-tree")
             .min_w(0.)
-            .gap(S16)
-            .px(20.)
-            .py(S12)
-            .child(caption(s, rules::PLACE))
-            .child(tree.grow(1.).min_w(0.).shrink()),
+            .gap(S2)
+            .children(lines.iter().map(|line| {
+                match line {
+                    PlaceLine::You { change } => node(
+                        s,
+                        0,
+                        words(rules::YOU, 12., REGULAR, p.ink_3).pl(S4),
+                        change
+                            .then(|| change_button(s, opened, tab))
+                            .into_iter()
+                            .collect(),
+                    ),
+                    PlaceLine::Above {
+                        id,
+                        name,
+                        words,
+                        depth,
+                        change,
+                        known,
+                    } => {
+                        let held = *known && s.agent(id).is_some();
+                        let mut actions = Vec::new();
+                        if held {
+                            actions.push(open_button(s, id, name, tab));
+                        }
+                        if *change {
+                            actions.push(change_button(s, opened, tab));
+                        }
+                        node(
+                            s,
+                            *depth,
+                            person(s, held.then_some(*id), name, words.as_deref(), false),
+                            actions,
+                        )
+                    }
+                    PlaceLine::This { name, words, depth } => node(
+                        s,
+                        *depth,
+                        person(s, Some(agent), name, Some(words.as_str()), true),
+                        Vec::new(),
+                    ),
+                    PlaceLine::Report {
+                        id,
+                        name,
+                        words,
+                        depth,
+                        more,
+                    } => {
+                        let held = s.agent(id).is_some();
+                        let mut actions = Vec::new();
+                        if held && *more > 0 {
+                            actions.push(more_button(s, id, name, *more, tab));
+                        }
+                        if held {
+                            actions.push(open_button(s, id, name, tab));
+                        }
+                        node(
+                            s,
+                            *depth,
+                            person(s, Some(*id), name, words.as_deref(), false),
+                            actions,
+                        )
+                    }
+                }
+            }))
+            .children(notice(s, opened, &lines).map(|(notice, refused)| {
+                let draw = |words: &str| {
+                    crate::ui::refusal_text(
+                        words,
+                        !s.windows.get(s.id()).gate.looks_only(),
+                        |words| wrap(words, 12., if refused { p.danger } else { p.ink_3 }),
+                    )
+                    .key("details-place-notice")
+                    .pt(S4)
+                };
+                if refused && opened.supervisor.cannot_ask() {
+                    let first = alfonso_core::wire::projects::presence_words(
+                        alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
+                    )
+                    .unwrap_or("");
+                    let line = crate::ui::setup_offer::cannot_ask(s, first, &notice);
+                    crate::ui::setup_offer::element(
+                        s,
+                        "details-place-setup-operator-prompt",
+                        &line,
+                        draw,
+                    )
+                } else {
+                    draw(&notice)
+                }
+            })),
     )
 }

@@ -8,6 +8,7 @@
 //! resolution are recorded replies, kept whole (their result envelope and
 //! every member), with this test's project and folder paths put in.
 
+use alfonso_core::panes::details_dialog::window::Part;
 use rune::{Key, KeyEvent, Mods, accesskit::Role};
 
 use super::*;
@@ -86,7 +87,7 @@ fn folders_on_workshop(
     prepare: impl FnOnce(&Recorder),
     before_open: impl FnOnce(&mut Paired, &Recorder),
 ) -> (Paired, Arc<Recorder>) {
-    let (w, workshop) = on_workshop_with(
+    let (mut w, workshop) = on_workshop_with(
         Some(offers),
         Some(ready()),
         |workshop| {
@@ -98,6 +99,7 @@ fn folders_on_workshop(
             before_open(w, workshop);
         },
     );
+    turn_to(&mut w, None, Part::Folders);
     crate::gate::take_attempted();
     crate::gate::take_authorized();
     (w, workshop.clone())
@@ -132,7 +134,7 @@ fn nothing_removable(rt: &Runtime<App>) -> bool {
     [FIRST, SECOND]
         .iter()
         .all(|root| remove_button(rt, root) != Some(true))
-        && !drawn(rt, "· where it starts")
+        && !drawn(rt, alfonso_core::panes::details_dialog::window::STARTS)
 }
 
 fn press_enter_on(w: &mut Paired, key: &str) {
@@ -556,12 +558,14 @@ fn folders_and_archive_recover_together_when_the_holder_shares_them_again() {
         .filter(|op| !matches!(op, ProjectResolve | AgentArchiveCancel))
         .collect();
     let (mut w, workshop) = folders_on_workshop(&without, |_| {}, |_, _| {});
+    let name = w.rt.state.agent(&w.agent).unwrap().name.clone();
+    let archive = format!("Archive {name}");
     w.until("both changes unavailable", |rt| {
         drawn(rt, "Change these on Workshop") && drawn(rt, "Archive it on Workshop")
     });
     workshop.offer(DETAILS_OFFERS);
     w.until("both changes back in the same dialog", |rt| {
-        offered(rt, 2) && verified(rt) && button(rt, "Archive…") == Some(true)
+        offered(rt, 2) && verified(rt) && button(rt, &archive) == Some(true)
     });
     assert_eq!(button(&w.rt, "Add folder…"), Some(true));
     assert!(!drawn(&w.rt, "Change these on Workshop"));
@@ -594,6 +598,7 @@ fn an_unmatched_holder_never_shows_the_local_projects_folders() {
         }));
     });
     open_in(&mut w, None);
+    turn_to(&mut w, None, Part::Folders);
     w.idle();
     assert!(matches!(
         w.rt.state.data.shown_source(&agent),

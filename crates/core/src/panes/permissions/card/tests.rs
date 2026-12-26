@@ -7,7 +7,7 @@ use crate::wire::permissions::Scoped;
 /// The card of the first row `held` lists.
 fn card(held: &Permissions, removals: &Removals) -> Card {
     let grant = first(held);
-    let machines = Machines::of(held.inventory.as_ref().unwrap());
+    let machines = Machines::of(held.inventory.as_ref().unwrap(), &Default::default());
     match shared_row(held, removals, &machines, &grant, true) {
         Some(SharedRow::Card(card)) => *card,
         other => panic!("no card: {other:?}"),
@@ -104,7 +104,6 @@ fn a_revised_local_answer_replaces_the_first_even_at_the_same_time() {
 
 #[test]
 fn the_folded_summary_reads_by_the_first_rule_that_holds() {
-    let label_alone = |name: &str| format!("{name} \u{b7} 00000000");
     let cases: Vec<(&str, Value, String)> = vec![
         // An unresolved removal everywhere reads as pending, refused or not.
         (
@@ -173,7 +172,7 @@ fn the_folded_summary_reads_by_the_first_rule_that_holds() {
                 ],
                 "v",
             ),
-            format!("Removed on {}", label_alone("My Computer")),
+            "Removed on My Computer \u{b7} 00000000".into(),
         ),
         // A local removal the kept row proves.
         (
@@ -185,17 +184,17 @@ fn the_folded_summary_reads_by_the_first_rule_that_holds() {
         (
             "one computer",
             recorded::reply("pending"),
-            label_alone("My Computer"),
+            "My Computer".into(),
         ),
         (
             "one computer whose name another computer has",
             listing(vec![row("pending"), namesake()], "v"),
-            label_alone("My Computer"),
+            "My Computer \u{b7} 00000000".into(),
         ),
         (
             "one computer, not this one",
             recorded::reply("unknown"),
-            label_alone("Juniper"),
+            "Juniper".into(),
         ),
         (
             "every computer applied",
@@ -258,10 +257,8 @@ fn a_kept_local_removal_then_a_removal_everywhere_reads_as_pending() {
 }
 
 #[test]
-fn the_spoken_summary_says_whether_the_computers_are_shown() {
+fn a_shared_card_without_an_answer_says_the_computer_could_not_be_checked() {
     let card = card_of(&recorded::reply("applied"));
-    assert_eq!(card.spoken(false), "1 of 2 computers confirmed, collapsed");
-    assert_eq!(card.spoken(true), "1 of 2 computers confirmed, expanded");
     assert_eq!(card.note, None);
     let unavailable = card_of(&recorded::reply("status-unavailable"));
     assert_eq!(
@@ -326,24 +323,18 @@ fn each_computer_shows_its_removal_apart_from_any_answer_time() {
 #[test]
 fn each_computer_line_names_it_and_its_answer_to_the_grant() {
     let card = card_of(&recorded::reply("mixed-outcomes"));
-    let names: Vec<(&str, Option<&str>, Option<&str>)> = card
+    let names: Vec<(&str, Option<&str>)> = card
         .computers
         .iter()
-        .map(|line| {
-            (
-                line.name.as_str(),
-                line.this_computer,
-                line.prefix.as_deref(),
-            )
-        })
+        .map(|line| (line.name.as_str(), line.this_computer))
         .collect();
-    let (a, b, c) = (machine("a"), machine("b"), machine("c"));
+    let unknown = format!("Unknown computer \u{b7} {}", machine("c"));
     assert_eq!(
         names,
         [
-            ("My Computer", Some("This computer"), Some(a.as_str())),
-            ("Juniper", None, Some(b.as_str())),
-            ("Unknown computer", None, Some(c.as_str())),
+            ("My Computer", Some("This computer")),
+            ("Juniper", None),
+            (unknown.as_str(), None),
         ]
     );
     assert_eq!(
@@ -408,16 +399,12 @@ fn sixty_four_computers_are_each_listed_with_number_sixty_four_reachable() {
     assert_eq!(card.computers.len(), 64);
     let last = &card.computers[63];
     assert_eq!(last.name, "Computer 64");
-    assert_eq!(
-        last.prefix.as_deref(),
-        Some("c0ffee00c0ffee00c0ff00000000004")
-    );
-    let prefixes: BTreeSet<&str> = card
+    let names: BTreeSet<&str> = card
         .computers
         .iter()
-        .filter_map(|line| line.prefix.as_deref())
+        .map(|line| line.name.as_str())
         .collect();
-    assert_eq!(prefixes.len(), 64);
+    assert_eq!(names.len(), 64);
 }
 
 /// What Revoke… offers for the first row of `reply`, and for an unrelated
@@ -597,7 +584,7 @@ fn a_flagged_or_incomplete_shared_row_shows_that_it_couldnt_be_read() {
     let mut contradictory = row("kept-local-removal");
     contradictory["revoke_pending"] = json!({"requested_at_ms": 1_060_000});
     let held = held(&alone(contradictory));
-    let machines = Machines::of(held.inventory.as_ref().unwrap());
+    let machines = Machines::of(held.inventory.as_ref().unwrap(), &Default::default());
     assert_eq!(
         shared_row(&held, &Removals::default(), &machines, &first(&held), true),
         Some(SharedRow::Flagged)

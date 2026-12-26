@@ -20,7 +20,6 @@ use rune::{col, el, row, text};
 
 use super::commands::new_alfonso as steps;
 use super::sign_ins;
-use crate::chat::chat_ref::ChatRef;
 use crate::dialog::hire;
 use crate::icons::{CHECK, PLUG, PLUS};
 use crate::shell::VIEW_INSET;
@@ -162,7 +161,12 @@ fn ready(s: &App) -> Ready {
 fn in_account(s: &App) -> bool {
     matches!(
         s.panes.computers.account.joining(None),
-        Some(Joining::Approving { .. } | Joining::Installing | Joining::Joined { .. })
+        Some(
+            Joining::Approving { .. }
+                | Joining::Unproven(_)
+                | Joining::Installing
+                | Joining::Joined { .. }
+        )
     )
 }
 
@@ -172,13 +176,13 @@ fn links(s: &App, page: Page) -> Vec<Later> {
 
 /// The page's buttons in reading order, and the first that is still to do:
 /// connecting a plan, or else making a Fonso once that can be done.
-fn buttons(s: &App, page: Page) -> (Vec<String>, usize) {
+fn buttons(s: &App, page: Page, which: impl crate::state::Which) -> (Vec<String>, usize) {
     let mut keys = Vec::new();
     if rules::asks_for_account(page, in_account(s)) {
         keys.push(later_key(Later::Account).to_owned());
     }
     let steps = keys.len();
-    let ready = ready(s).on();
+    let ready = ready(s).on() || s.windows.get(which).hire_away.is_some();
     if page.connects(plan(s))
         && let Ok(plans) = plans(s)
     {
@@ -208,7 +212,7 @@ pub(crate) fn tab_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(page) = shows(s, tx.window_key()) else {
         return false;
     };
-    let (keys, first) = buttons(s, page);
+    let (keys, first) = buttons(s, page, tx.window_key());
     let Some(key) = keys.get(first) else {
         return false;
     };
@@ -221,7 +225,10 @@ pub(crate) fn tab_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn press_first(s: &mut App, which: First, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    if tx.key_repeat() || !ready(s).on() || s.windows.get(window).dialog.is_some() {
+    if tx.key_repeat() || s.windows.get(window).dialog.is_some() {
+        return;
+    }
+    if hire::resume(s, tx) || !ready(s).on() {
         return;
     }
     let Some(list) = s.data.projects.registry.as_ref() else {
@@ -374,7 +381,7 @@ pub(crate) fn show_first(s: &mut App, agent: &str, tx: &mut Tx) {
         .find(|(_, component)| *component == crate::views::Component::Chat)
         .map(|(pane, _)| pane);
     if let Some(pane) = chat {
-        let key = crate::chat::composer::chat_words_key(pane, ChatRef::Agent(agent));
+        let key = crate::chat::moved_away::keyboard_key(s, pane, agent);
         crate::ui::focus_when_shown(tx, key);
     }
 }
@@ -696,14 +703,9 @@ fn make(s: &InWindow, page: Page, counted: bool) -> El {
         .w_full()
         .gap(S10)
         .child(step(s, counted.then_some(2), page.make(), line).role("status"))
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .gap(S12)
-                .items_stretch()
-                .children(First::ALL.map(|which| card(s, which, ready.on()))),
-        )
+        .child(row().w_full().min_w(0.).gap(S12).items_stretch().children(
+            First::ALL.map(|which| card(s, which, ready.on() || s.window().hire_away.is_some())),
+        ))
         .children(s.window().start_picker_problem.map(|words| {
             text(words)
                 .font(TEXT)

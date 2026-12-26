@@ -59,20 +59,6 @@ pub enum BeforeArchive<'a> {
     },
 }
 
-pub fn before_archive<'a>(
-    work: Option<&'a OpenWork>,
-    protection: Option<Protection>,
-    password: Option<&PasswordEntry>,
-    turn_running: bool,
-) -> BeforeArchive<'a> {
-    before_archive_with_confirmation(
-        work,
-        protection,
-        password.is_some_and(PasswordEntry::confirmed),
-        turn_running,
-    )
-}
-
 pub fn before_archive_with_confirmation(
     work: Option<&OpenWork>,
     protection: Option<Protection>,

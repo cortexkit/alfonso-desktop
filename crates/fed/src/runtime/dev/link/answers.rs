@@ -4,7 +4,7 @@
 //! someone decides what it means.
 
 use cortexkit_fed_client::{
-    CoordinatorError, MutationVerdict, OriginCallError, Terminal, WatchError,
+    CoordinatorError, MutationVerdict, OriginCallError, Terminal, UnknownCause, WatchError,
 };
 use fed_core::{frame::CallFrameKind, identity::PublicKey};
 
@@ -32,7 +32,9 @@ pub(super) fn terminal(peer: PublicKey, reply: Terminal) -> Result<Vec<u8>, Link
 }
 
 /// A final reply that was lost or couldn't be read isn't evidence that a
-/// change didn't run: only the pairing client's verdict says it didn't.
+/// change didn't run: only the pairing client's verdict says it didn't. An
+/// answer left out or no longer kept here says the change ran, so it is never
+/// reported as unsent either.
 pub(super) fn change_answer(
     peer: PublicKey,
     answer: Result<(Terminal, MutationVerdict), OriginCallError>,
@@ -46,11 +48,17 @@ pub(super) fn change_answer(
     };
     match answer {
         Ok((reply, MutationVerdict::Ran)) => terminal(peer, reply),
-        // Setting up approvals has to tell a vault that holds this app back
-        // from a computer that can't be reached. Every other change keeps
-        // the verdict alone, which lets it wait and go out again.
+        // A proven vault hold never runs the change, yet the person must hear
+        // of the hold rather than of a computer out of reach or a send worth
+        // retrying by itself, so it reaches the caller as the refusal it is.
+        // Setting up approvals also still reads a plain `fed_not_exposed`
+        // without that reason as a hold, as older computers send it. Every
+        // other change keeps the verdict alone, which lets it wait and go
+        // out again.
         Ok((reply, MutationVerdict::DidNotRun))
-            if method == "secret.phone_keys_register" && super::catalog::unexposed(&reply) =>
+            if super::catalog::vault_hold_reply(&reply)
+                || (method == "secret.phone_keys_register"
+                    && super::catalog::unexposed(&reply)) =>
         {
             terminal(peer, reply)
         }
@@ -88,7 +96,20 @@ pub(super) fn change_answer(
                 | OriginCallError::PayloadTooLarge
                 | OriginCallError::BodyTooLarge
                 | OriginCallError::InvalidDeadline => Err(LinkError::NotSent { timed_out }),
-                _ => Err(unknown),
+                // The change ran on the other computer and only its answer is
+                // missing: its body was left out, or this device's store no
+                // longer keeps it. Never reported as unsent or unreachable.
+                OriginCallError::OutcomeUnknown {
+                    cause: UnknownCause::AnswerLeftOut,
+                    ..
+                } => Err(LinkError::AnswerGone),
+                OriginCallError::OutcomeUnknown { .. }
+                | OriginCallError::StateUnavailable
+                | OriginCallError::InvalidCatalog(_)
+                | OriginCallError::MutationRequired
+                | OriginCallError::BodyOmitted
+                | OriginCallError::Ambiguous
+                | OriginCallError::Coordinator(_) => Err(unknown),
             }
         }
     }

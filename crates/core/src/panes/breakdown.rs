@@ -6,6 +6,7 @@
 use super::context::{DASH, Figure, UNMANAGED, count, pending};
 use crate::context_parts::Row;
 use crate::model::{Context, number, percent, tokens};
+use crate::phrases::and_list;
 use crate::wire::context::{Breakdown, SessionRef};
 use crate::wire::transcript::hosted_by_runner;
 
@@ -269,15 +270,6 @@ pub fn live_breakdown(read: Result<&Breakdown, String>) -> Result<Shown, String>
 
 pub fn hosted(session: &SessionRef) -> bool {
     hosted_by_runner(&session.runner)
-}
-
-/// `items` as a list in words: "a", "a and b", "a, b and c".
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -156,6 +156,8 @@ pub(crate) fn change(s: &mut App, request: ModelChange) -> bool {
             &request.to,
             |op, params| std::future::ready(calls(op, params)),
         ));
+        let place = s.data.write_place(&request.agent);
+        let result = model_move_words(&mut s.data, &request.agent, place.computer(), result);
         let inbox = &mut *s.data.agent_dialogs;
         inbox
             .held_model_replies
@@ -240,6 +242,7 @@ impl Live {
         let Some(write) = self.write_to(data, &request.agent) else {
             return false;
         };
+        let from = write.conn().paired_fingerprint().map(str::to_owned);
         let (out, task) = (self.out.clone(), self.runtime.handle().clone());
         self.runtime.spawn(async move {
             let (agent, to) = (request.agent.clone(), request.to.clone());
@@ -255,6 +258,7 @@ impl Live {
                     Err(Refused::Unknown(format!("The call stopped: {error}")))
                 });
             out.change(move |data| {
+                let result = model_move_words(data, &request.agent, from.as_deref(), result);
                 data.agent_dialogs
                     .replies
                     .push(Reply::Changed(request, result))
@@ -304,6 +308,28 @@ impl Live {
             out.change(move |data| data.agent_dialogs.replies.push(Reply::Stopped(id, result)));
         });
         true
+    }
+}
+
+fn model_move_words(
+    data: &mut Data,
+    agent: &str,
+    from: Option<&str>,
+    result: Result<head_model::Changed, Refused>,
+) -> Result<head_model::Changed, Refused> {
+    match result {
+        Err(Refused::Move(refusal)) => {
+            if matches!(
+                refusal,
+                alfonso_core::wire::change_move::Refusal::Moved { .. }
+            ) {
+                data.refresh_holder(agent);
+            }
+            Err(Refused::Declined(
+                data.change_move_words(agent, &refusal, from),
+            ))
+        }
+        other => other,
     }
 }
 

@@ -4,7 +4,10 @@
 
 use std::rc::Rc;
 
-use alfonso_core::sign_ins::secrets::fleet::{self, Place, Revoke};
+use alfonso_core::sign_ins::secrets::{
+    self,
+    fleet::{self, Place, Revoke},
+};
 use alfonso_core::wire::secrets::{Entry, FleetGrant, Holder, SecretState};
 use rune::{El, GrowthSpec, Tx, col, row};
 
@@ -33,20 +36,9 @@ pub(super) fn narrow(s: &App, pane: u64) -> bool {
             || crate::panes::room(pane).is_some_and(|[width, _]| width < NARROW))
 }
 
-/// The paired name of the computer the vault calls `member`, if this app
-/// knows it.
-pub(super) fn computer_name<'a>(s: &'a App, member: &str) -> Option<&'a str> {
-    let fingerprint = member.strip_prefix("fed-computer:")?;
-    s.data
-        .computers
-        .read
-        .as_ref()?
-        .as_ref()
-        .ok()?
-        .devices
-        .iter()
-        .find(|device| device.fingerprint == fingerprint)
-        .map(|device| device.name.as_str())
+/// What the computer the vault calls `member` is called, if this app knows it.
+pub(in super::super) fn computer_name<'a>(s: &'a App, member: &str) -> Option<&'a str> {
+    s.data.computer_label(member.strip_prefix("fed-computer:")?)
 }
 
 /// One line of a secret's permissions in fleet mode.
@@ -84,6 +76,21 @@ fn copy_lines(s: &App, name: &str) -> Vec<Line> {
     lines
 }
 
+/// Whether the person has other computers paired with this one, which may
+/// know of a permission that isn't listed here.
+pub(super) fn paired(s: &App) -> bool {
+    *s.data.has_paired
+}
+
+/// Under an opened secret that no Fonso may use: what happens then.
+pub(super) fn no_access(s: &App) -> El {
+    let nobody = secrets::no_access(paired(s));
+    note(
+        s,
+        &format!("{nobody} A Fonso asks first, and you approve here."),
+    )
+}
+
 /// A secret's permissions in fleet mode, after its facts in `details`.
 pub(super) fn access(s: &App, pane: u64, entry: &Entry, details: El) -> El {
     let book = &s.panes.sign_ins.secrets.book;
@@ -97,10 +104,7 @@ pub(super) fn access(s: &App, pane: u64, entry: &Entry, details: El) -> El {
     let copies = copy_lines(s, &entry.name);
     let mut details = details;
     if own.is_empty() && book.own_grants(entry).is_some() && entry.state == SecretState::Active {
-        details = details.child(note(
-            s,
-            "No Fonso may use it yet. A Fonso asks first, and you approve here.",
-        ));
+        details = details.child(no_access(s));
     }
     lines.extend(copies);
     if lines.is_empty() {
@@ -230,8 +234,9 @@ fn grant_row(
         Place::Copy { computer } => is_removing(s, computer, grant),
         Place::Own => false,
     };
-    let words = grant_words(s, &holder(s, grant), &fleet::timing(grant, now), face)
-        .children(state.map(|state| note(s, &state)));
+    let timing = fleet::timing(grant, now);
+    let words = grant_words(s, &holder(s, grant), &timing, face)
+        .children(state.as_deref().map(|state| note(s, state)));
     let control = match (&place, &grant.holder) {
         // A flow on this computer opens in Flows, as in forwarded mode.
         (Place::Own, Holder::Flow(flow)) => Some(open_flow(s, flow)),
@@ -251,6 +256,14 @@ fn grant_row(
                 grant: grant.clone(),
             };
             let control = key.clone();
+            // One grant can stand under several computers.
+            let on = match &revoke.place {
+                Place::Own => String::new(),
+                Place::Copy { computer } => computer_name(s, computer)
+                    .map_or_else(String::new, |computer| format!(" on {computer}")),
+            };
+            let who = format!("{}{on}", holder(s, grant));
+            let spoken = super::detail::revoke_name(name, &who, &timing, state.as_deref());
             Some(
                 command(
                     s,
@@ -263,7 +276,8 @@ fn grant_row(
                         || page.question.is_some()),
                     move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &revoke, tx),
                 )
-                .key(key),
+                .key(key)
+                .label(spoken),
             )
         }
         _ => None,

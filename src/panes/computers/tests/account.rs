@@ -8,13 +8,17 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::panes::device_approvals::calls::{Calls, land_op, requests};
-use crate::screen_tests::rect_of;
+use crate::screen_tests::{offering, rect_of};
 use crate::source::desktop_account::Driver;
 
 mod key_store;
 
 fn account_window(state: RuntimeState) -> Runtime<App> {
-    let mut rt = window_of((1200., 1100.));
+    account_window_in((1200., 1100.), state)
+}
+
+fn account_window_in(size: (f32, f32), state: RuntimeState) -> Runtime<App> {
+    let mut rt = window_of(size);
     rt.update(|s, _| {
         crate::live_computers_scene(s);
         s.panes.computers.account = Driver::for_test(state);
@@ -25,6 +29,13 @@ fn account_window(state: RuntimeState) -> Runtime<App> {
     rt.update(|_, tx| tx.focus(pane_key(pane), false));
     settle(&mut rt, 2);
     rt
+}
+
+/// Whether what the person types goes to the element `key`.
+pub(super) fn has_keyboard(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|el| el.key.as_deref() == Some(key) && el.focused)
 }
 
 #[test]
@@ -64,8 +75,7 @@ fn clicking_cancel_or_send_code_returns_focus_without_a_ring() {
         if control == "Send code" {
             press(&mut rt, Key::Text(Way::Email.key().into()));
             let field = format!("desktop-{pane}-field-Address");
-            let at = crate::screen_tests::rect_of(&rt, &field).expect("the email field is drawn");
-            click(&mut rt, at);
+            assert!(has_keyboard(&rt, &field), "the address goes to its field");
             rt.ime(rune::Ime::Commit("sample@example.test".into()));
             rt.frame(0.);
         }
@@ -90,6 +100,39 @@ fn clicking_cancel_or_send_code_returns_focus_without_a_ring() {
                     ))
             );
         }
+    }
+}
+
+/// The card stands below every computer and phone, so on a small window its
+/// steps would come up under the pane's edge, with nothing to say so.
+#[test]
+fn each_step_of_signing_in_comes_into_sight_whole() {
+    let mut rt = account_window_in((980., 480.), RuntimeState::NotJoined { reason: None });
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    let pane = pane_id(&rt);
+    let steps = format!("computers-{pane}-account-steps");
+    let whole = |rt: &Runtime<App>| {
+        let of = |key: &str| rect_of(rt, key).unwrap_or_else(|| panic!("{key} isn't drawn"));
+        let (pane, step) = (of(&pane_key(pane)), of(&steps));
+        step[1] >= pane[1] && step[1] + step[3] <= pane[1] + pane[3]
+    };
+    // And again after it was left: the step is new to the eye then.
+    for _ in 0..2 {
+        press(&mut rt, Key::Text("i".into()));
+        settle(&mut rt, 40);
+        assert!(labelled(&rt, "Passkey").is_some());
+        assert!(whole(&rt), "the ways to sign in");
+        press(&mut rt, Key::Text(Way::Email.key().into()));
+        settle(&mut rt, 40);
+        assert!(has_keyboard(&rt, &format!("desktop-{pane}-field-Address")));
+        assert!(whole(&rt), "the address");
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Escape);
+        rt.wheel(490., 300., 4000.);
+        settle(&mut rt, 40);
+        rt.frame(1.1);
+        settle(&mut rt, 2);
+        assert!(labelled(&rt, "Passkey").is_none());
     }
 }
 
@@ -224,6 +267,61 @@ fn approval_shows_a_spoken_code_and_scripted_cancel_cannot_send() {
     click(&mut rt, cancel);
     press(&mut rt, Key::Text("x".into()));
     assert!(rt.state.panes.computers.account.requests.is_empty());
+}
+
+/// The request was approved, but the answer to it couldn't be checked: the card
+/// says so in place of the code, and can ask again at once or cancel.
+#[test]
+fn an_approved_request_with_an_unproven_key_says_so_and_can_be_tried_again() {
+    let mut rt = account_window(RuntimeState::Pending(PendingApproval {
+        enrollment_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
+        fingerprint: "8b5391699779104ad11d3b6f1eac7bd57ff27610650560a3177a3da8b9dc8dd9".into(),
+        code: Some("418207963551".into()),
+        expires_at: None,
+        next_poll_at: None,
+    }));
+    let unproven = |rt: &mut Runtime<App>, unproven| {
+        rt.update(|s, _| s.panes.computers.account.record_key_unproven(unproven));
+        settle(rt, 3);
+    };
+    rt.update(|s, _| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    });
+    crate::gate::take_authorized();
+    let words = "This computer couldn’t check that the answer came from CortexKit, so nothing was \
+                 saved. Try again from another network.";
+    assert!(top_of(&rt, words).is_none());
+
+    unproven(&mut rt, true);
+    assert!(top_of(&rt, words).is_some() && top_of(&rt, "Joining your account").is_some());
+    assert!(top_of(&rt, "Waiting for approval").is_none());
+    assert!(top_of(&rt, "418 207 963 551").is_none());
+    let again = labelled(&rt, "Try again").expect("Try again");
+    click(&mut rt, again);
+    press(&mut rt, Key::Enter);
+    let collect = Action::Collect;
+    assert_eq!(
+        rt.state.panes.computers.account.requests,
+        [collect, collect]
+    );
+    assert!(
+        crate::gate::take_authorized().is_empty(),
+        "nothing new is asked for"
+    );
+    press(&mut rt, Key::Text("x".into()));
+    let cancel = Action::CancelJoin;
+    assert_eq!(
+        rt.state.panes.computers.account.requests,
+        [collect, collect, cancel]
+    );
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [cancel.operation("").unwrap()]
+    );
+
+    unproven(&mut rt, false);
+    assert!(top_of(&rt, words).is_none());
+    assert!(top_of(&rt, "Waiting for approval").is_some());
 }
 
 #[test]
@@ -443,10 +541,9 @@ fn shows(rt: &Runtime<App>, words: &str) -> bool {
 /// cards' buttons take no keyboard focus of their own: the pane holds the
 /// keyboard, and its shortcuts answer the card reached.
 fn button(rt: &Runtime<App>, label: &str) -> Option<[f32; 4]> {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.role == "button" && e.label.as_deref() == Some(label) && !e.exiting)
-        .map(|e| e.rect)
+    let mut buttons = rt.elements();
+    buttons.retain(|e| e.role == "button");
+    offering(&buttons, label).map(|at| buttons[at].rect)
 }
 
 const BELOW: &str = "This computer is in your account, so you can approve it below.";
@@ -599,4 +696,392 @@ fn a_screen_readers_device_approval_is_confirmed_first() {
             sent: &|rt| answers(rt).len(),
         },
     );
+}
+
+mod address_has_account {
+    use std::time::{Duration, Instant};
+
+    use alfonso_core::panes::computers::desktop::Asks;
+    use alfonso_fed::login::SecondAccount;
+
+    use super::*;
+    use crate::source::desktop_account::Started;
+    use crate::source::desktop_account::deletion::{Answer, Call};
+
+    const ONE_WAY: &str =
+        "This address already has a CortexKit account. Sign in with GitHub, as you did before.";
+    const TWO_WAYS: &str = "This address already has a CortexKit account. Sign in with GitHub or a passkey, as you did before.";
+    const SECOND: &str = "Open a second account anyway";
+
+    fn click_desktop(rt: &mut Runtime<App>, suffix: &str) {
+        let key = format!("computers-{}-{suffix}", pane_id(rt));
+        for _ in 0..15 {
+            if let Some(rect) = rect_of(rt, &key) {
+                click(rt, rect);
+                return;
+            }
+            rt.frame(0.);
+        }
+        panic!("{key} isn't drawn");
+    }
+
+    fn type_field(rt: &mut Runtime<App>, field: &str, text: &str) {
+        for _ in 0..15 {
+            if has_keyboard(rt, field) {
+                rt.ime(rune::Ime::Commit(text.into()));
+                rt.frame(0.);
+                return;
+            }
+            rt.frame(0.);
+        }
+        panic!("{field} has no keyboard");
+    }
+
+    fn device_started(handle: &str) -> Answer {
+        Answer::Started(Ok(Started::Device {
+            handle: handle.into(),
+            code: "WDJB-MJHT".into(),
+            page: "https://example.test/device".into(),
+            interval: Duration::from_secs(5),
+            ends: Instant::now() + Duration::from_secs(600),
+        }))
+    }
+
+    fn email_window(ways: Vec<Way>) -> Runtime<App> {
+        let mut rt = account_window(RuntimeState::NotJoined { reason: None });
+        rt.update(|s, _| {
+            s.panes
+                .computers
+                .account
+                .deletion_calls(move |call| match call {
+                    Call::Start(Way::Email, Some(_)) => Answer::Started(Ok(Started::Browser {
+                        handle: "email-handle".into(),
+                        page: None,
+                    })),
+                    Call::Verify(_, SecondAccount::No) => Answer::HasAccount(ways.clone()),
+                    Call::Start(Way::GitHub, None) => device_started("gh"),
+                    _ => Answer::Nothing,
+                });
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        });
+        crate::gate::take_authorized();
+        press(&mut rt, Key::Text("i".into()));
+        settle(&mut rt, 3);
+        let pane = pane_id(&rt);
+        click_desktop(&mut rt, "desktop-way-Email");
+        settle(&mut rt, 3);
+        type_field(
+            &mut rt,
+            &format!("desktop-{pane}-field-Address"),
+            "sample@example.test",
+        );
+        click_desktop(&mut rt, "desktop-email-send");
+        settle(&mut rt, 3);
+        type_field(&mut rt, &format!("desktop-{pane}-field-Code"), "123456");
+        crate::gate::take_authorized();
+        click_desktop(&mut rt, "desktop-code-send");
+        settle(&mut rt, 3);
+        rt
+    }
+
+    fn sent(rt: &Runtime<App>) -> Vec<Call> {
+        rt.state.panes.computers.account.deletion.sent.clone()
+    }
+
+    #[test]
+    fn an_emailed_code_refused_for_an_existing_account_shows_its_card_and_github_signs_in_ordinarily()
+     {
+        let mut rt = email_window(vec![Way::GitHub, Way::Passkey]);
+        let pane = pane_id(&rt);
+        assert!(
+            top_of(&rt, TWO_WAYS).is_some(),
+            "the card's sentence is shown"
+        );
+        assert!(button(&rt, SECOND).is_some());
+        assert!(button(&rt, "GitHub").is_some() && button(&rt, "Passkey").is_some());
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Action::Submit(Asks::Code).operation("").unwrap()]
+        );
+        assert_eq!(
+            rt.state.panes.computers.account.joining(None),
+            Some(Joining::HasAccount {
+                ways: vec![Way::GitHub, Way::Passkey],
+                tried: Way::Email,
+            })
+        );
+        assert!(rt.state.panes.computers.account.page.is_none());
+
+        // Tab reaches the quiet second-account button, which has no key cap.
+        rt.update(|_, tx| tx.focus(pane_key(pane), false));
+        rt.frame(0.);
+        let second_key = format!("computers-{pane}-desktop-second-account");
+        for _ in 0..20 {
+            if has_keyboard(&rt, &second_key) {
+                break;
+            }
+            press(&mut rt, Key::Tab);
+        }
+        assert!(
+            has_keyboard(&rt, &second_key),
+            "the second-account button is reached by Tab"
+        );
+
+        // Pressing GitHub runs the key-store check and starts an ordinary
+        // GitHub sign-in, not a second-account one.
+        rt.update(|_, tx| tx.focus(pane_key(pane), false));
+        rt.frame(0.);
+        let checks_before = rt.state.panes.computers.account.key_store_asked()[0];
+        crate::gate::take_authorized();
+        click_desktop(&mut rt, "desktop-way-GitHub");
+        settle(&mut rt, 3);
+        assert_eq!(
+            rt.state.panes.computers.account.key_store_asked()[0],
+            checks_before + 1,
+            "picking a way checks the key store first"
+        );
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Action::Way(Way::GitHub).operation("").unwrap()]
+        );
+        assert_eq!(
+            &sent(&rt)[sent(&rt).len() - 2..],
+            [
+                Call::Start(Way::GitHub, None),
+                Call::Poll(SecondAccount::No),
+            ]
+        );
+        assert!(shows(
+            &rt,
+            "Copy this code, then enter it on GitHub’s page."
+        ));
+    }
+
+    #[test]
+    fn second_account_for_github_polls_with_the_flag_until_cancel_leaves_no_trace() {
+        let mut starts = 0;
+        let mut refused_once = false;
+        let mut rt = account_window(RuntimeState::NotJoined { reason: None });
+        rt.update(|s, _| {
+            s.panes
+                .computers
+                .account
+                .deletion_calls(move |call| match call {
+                    Call::Start(Way::GitHub, None) => {
+                        starts += 1;
+                        device_started(&format!("gh-{starts}"))
+                    }
+                    Call::Poll(SecondAccount::No) if !refused_once => {
+                        refused_once = true;
+                        Answer::HasAccount(vec![Way::Google, Way::Passkey])
+                    }
+                    _ => Answer::Nothing,
+                });
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        });
+        crate::gate::take_authorized();
+        press(&mut rt, Key::Text("i".into()));
+        settle(&mut rt, 3);
+        click_desktop(&mut rt, "desktop-way-GitHub");
+        settle(&mut rt, 5);
+
+        let said = "This address already has a CortexKit account. Sign in with Google or a passkey, as you did before.";
+        assert!(
+            top_of(&rt, said).is_some(),
+            "GitHub's poll refusal showed its card"
+        );
+        assert_eq!(
+            sent(&rt),
+            [
+                Call::Start(Way::GitHub, None),
+                Call::Poll(SecondAccount::No),
+            ]
+        );
+        crate::gate::take_authorized();
+        click_desktop(&mut rt, "desktop-second-account");
+        settle(&mut rt, 5);
+
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Action::SecondAccount.operation("GitHub").unwrap()]
+        );
+        assert_eq!(
+            sent(&rt),
+            [
+                Call::Start(Way::GitHub, None),
+                Call::Poll(SecondAccount::No),
+                Call::Start(Way::GitHub, None),
+                Call::Poll(SecondAccount::Yes),
+            ],
+            "the second account sign-in polls with second_account set"
+        );
+        assert!(shows(
+            &rt,
+            "Copy this code, then enter it on GitHub’s page."
+        ));
+
+        // Cancel leaves nothing of the flag behind: the next sign-in's poll
+        // does not carry it.
+        crate::gate::take_authorized();
+        click_desktop(&mut rt, "desktop-signin-cancel");
+        settle(&mut rt, 3);
+        assert_eq!(
+            crate::gate::take_authorized(),
+            Vec::new(),
+            "cancel sends nothing"
+        );
+        assert_eq!(
+            rt.state.panes.computers.account.joining(None),
+            Some(Joining::NotJoined { ended: None })
+        );
+
+        press(&mut rt, Key::Text("i".into()));
+        settle(&mut rt, 3);
+        click_desktop(&mut rt, "desktop-way-GitHub");
+        settle(&mut rt, 5);
+        assert_eq!(
+            sent(&rt).last(),
+            Some(&Call::Poll(SecondAccount::No)),
+            "after Cancel a sign-in's poll has no second_account flag"
+        );
+    }
+
+    #[test]
+    fn second_account_for_email_uses_the_address_field_and_verifies_with_the_flag() {
+        let mut rt = email_window(vec![Way::GitHub]);
+        assert!(top_of(&rt, ONE_WAY).is_some());
+        crate::gate::take_authorized();
+
+        // Reach the quiet button by Tab and press it with Return.
+        let pane = pane_id(&rt);
+        let second_key = format!("computers-{pane}-desktop-second-account");
+        rt.update(|_, tx| tx.focus(pane_key(pane), false));
+        rt.frame(0.);
+        for _ in 0..20 {
+            if has_keyboard(&rt, &second_key) {
+                break;
+            }
+            press(&mut rt, Key::Tab);
+        }
+        assert!(has_keyboard(&rt, &second_key));
+        press(&mut rt, Key::Enter);
+        settle(&mut rt, 3);
+
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Action::SecondAccount.operation("Email").unwrap()]
+        );
+        assert_eq!(
+            rt.state.panes.computers.account.joining(None),
+            Some(Joining::EmailAddress),
+            "an emailed code's second account asks for the address again"
+        );
+
+        type_field(
+            &mut rt,
+            &format!("desktop-{pane}-field-Address"),
+            "sample@example.test",
+        );
+        click_desktop(&mut rt, "desktop-email-send");
+        settle(&mut rt, 3);
+        type_field(&mut rt, &format!("desktop-{pane}-field-Code"), "654321");
+        crate::gate::take_authorized();
+        click_desktop(&mut rt, "desktop-code-send");
+        settle(&mut rt, 3);
+
+        assert_eq!(
+            sent(&rt).last(),
+            Some(&Call::Verify("654321".into(), SecondAccount::Yes)),
+            "the finishing verify carries second_account true"
+        );
+        assert_eq!(
+            crate::gate::take_authorized(),
+            [Action::Submit(Asks::Code).operation("").unwrap()]
+        );
+    }
+
+    #[test]
+    fn second_account_flag_is_gone_after_a_failure_and_try_again() {
+        let mut starts = 0;
+        let mut rt = account_window(RuntimeState::NotJoined { reason: None });
+        rt.update(|s, _| {
+            s.panes
+                .computers
+                .account
+                .deletion_calls(move |call| match call {
+                    Call::Start(Way::GitHub, None) => {
+                        starts += 1;
+                        if starts == 2 {
+                            Answer::Started(Err(
+                            "The sign-in provider had a problem. Try again, or choose another way."
+                                .into(),
+                        ))
+                        } else {
+                            device_started(&format!("gh-{starts}"))
+                        }
+                    }
+                    Call::Poll(_) if starts == 1 => Answer::HasAccount(vec![Way::Passkey]),
+                    _ => Answer::Nothing,
+                });
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        });
+        crate::gate::take_authorized();
+        press(&mut rt, Key::Text("i".into()));
+        settle(&mut rt, 3);
+        click_desktop(&mut rt, "desktop-way-GitHub");
+        settle(&mut rt, 5);
+        assert!(top_of(&rt, SECOND).is_some());
+
+        click_desktop(&mut rt, "desktop-second-account");
+        settle(&mut rt, 5);
+        assert!(
+            top_of(
+                &rt,
+                "The sign-in provider had a problem. Try again, or choose another way."
+            )
+            .is_some(),
+            "a failed second-account start shows as a failure"
+        );
+
+        // Try again -> ways -> GitHub: an ordinary sign-in without the flag.
+        click_desktop(&mut rt, "desktop-join-again");
+        settle(&mut rt, 3);
+        click_desktop(&mut rt, "desktop-way-GitHub");
+        settle(&mut rt, 5);
+        assert_eq!(
+            sent(&rt).last(),
+            Some(&Call::Poll(SecondAccount::No)),
+            "after a failure the flag is gone"
+        );
+    }
+
+    #[test]
+    fn a_way_picked_from_the_refusal_card_still_adds_this_computer_too() {
+        let mut rt = email_window(vec![Way::GitHub]);
+        rt.update(|s, _| {
+            s.panes.computers.add_here = crate::source::account_login::Driver::pictured(
+                Some(alfonso_core::account_login::Standing::NotIn),
+                None,
+            );
+        });
+        settle(&mut rt, 3);
+        assert!(
+            top_of(
+                &rt,
+                alfonso_core::panes::computers::add_here::with_sign_in::JOINS_TOO
+            )
+            .is_some(),
+            "the card says this computer joins too"
+        );
+
+        crate::gate::take_authorized();
+        click_desktop(&mut rt, "desktop-way-GitHub");
+        settle(&mut rt, 5);
+        let passed = crate::gate::take_authorized();
+        assert_eq!(passed.len(), 1, "{passed:?}");
+        assert_eq!(passed[0].kind, "account.sign_in");
+        assert_eq!(passed[0].target, "GitHub");
+        assert_eq!(passed[0].choice, "account.sign_in_and_add_computer");
+        assert!(rt.state.panes.computers.account.for_computer_too());
+    }
 }

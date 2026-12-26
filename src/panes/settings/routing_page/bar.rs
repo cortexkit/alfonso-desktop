@@ -167,18 +167,35 @@ impl Bar {
         // After a discard or a save the last page still lists what its
         // draft changed, and nothing of that waits to be saved any more.
         let current = draft.page().filter(|_| holds && draft.draft().is_some());
+        let effect =
+            current.and_then(|page| Effect::of(page, &crate::source::routing_page::names(s, page)));
+        let discard = match (holds, save.can_discard(draft)) {
+            (false, _) => Button::Gone,
+            (true, false) => Button::Off,
+            (true, true) => Button::On(()),
+        };
+        // CortexKit's service restarted and doesn't know this copy any more:
+        // nothing can be saved, and Alfonso waits for these changes to go
+        // before it opens again. The bar says only that then, in place of how
+        // the draft and its save stand.
+        if holds && crate::module_health::recovery::restarted::stands(s) {
+            return Some(Self {
+                head: alfonso_core::service_restart::DISCARD_FIRST.to_owned(),
+                saved: false,
+                lines: Vec::new(),
+                again: None,
+                effect,
+                discard,
+                save: Button::Off,
+            });
+        }
         Some(Self {
             head,
             saved,
             lines,
             again,
-            effect: current
-                .and_then(|page| Effect::of(page, &crate::source::routing_page::names(s, page))),
-            discard: match (holds, save.can_discard(draft)) {
-                (false, _) => Button::Gone,
-                (true, false) => Button::Off,
-                (true, true) => Button::On(()),
-            },
+            effect,
+            discard,
             save: match operation {
                 _ if !(open || runs) => Button::Gone,
                 Ok(operation) => Button::On(operation),
@@ -395,7 +412,7 @@ fn changes(s: &InWindow, pane: u64, height: Option<f32>, effect: &Effect) -> El 
             effect
                 .warnings
                 .iter()
-                .map(|warning| wrapping(warning, BODY, p.warn)),
+                .map(|warning| wrapping(warning, BODY, p.page_warning)),
         );
     let key = part_key(pane, LIST);
     let most = height.map(|height| {

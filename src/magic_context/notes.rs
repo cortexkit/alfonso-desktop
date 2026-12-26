@@ -75,19 +75,38 @@ pub(crate) fn home(s: &App, agent: &Agent) -> Option<Home> {
     Some(Home {
         project,
         session,
-        place: place(&s.data, &agent.id)?,
+        place: place(&s.data, &agent.id),
+        computer: s.data.write_place(&agent.id).computer().map(str::to_owned),
     })
 }
 
 /// Where the Alfonso's notes are read from: none for this computer, or
 /// the paired computer and the link to it, named so that a new link is a
-/// new name. `None` while the Alfonso waits for its computer's link.
-pub(crate) fn place(data: &crate::source::Data, agent: &str) -> Option<Option<String>> {
+/// new name. While that computer has no link, the name is its own alone.
+pub(crate) fn place(data: &crate::source::Data, agent: &str) -> Option<String> {
     match data.write_place(agent) {
-        WritePlace::Here => Some(None),
-        WritePlace::Waiting(_) => None,
-        paired @ WritePlace::Paired { .. } => Some(Some(format!("{paired:?}"))),
+        WritePlace::Here => None,
+        WritePlace::Waiting(computer) => Some(computer),
+        paired @ WritePlace::Paired { .. } => Some(format!("{paired:?}")),
     }
+}
+
+/// The notes of `home`: those read over its own link, or else the ones last
+/// read from the same computer.
+pub(crate) fn list<'a>(s: &'a App, home: &Home) -> Option<&'a List> {
+    let lists = &s.panes.notes.lists;
+    lists.get(home).or_else(|| {
+        let mut held = lists.iter();
+        held.find(|(held, _)| held.same_notes(home))
+            .map(|(_, list)| list)
+    })
+}
+
+/// Whether any note of the Fonso's was read.
+pub(crate) fn lists_any(s: &App, agent: &Agent) -> bool {
+    home(s, agent)
+        .and_then(|home| list(s, &home))
+        .is_some_and(|list| !list.rows().is_empty())
 }
 
 pub(crate) fn shown(s: &App, which: impl Which) -> Vec<(u64, Home)> {
@@ -154,7 +173,7 @@ pub(crate) fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Drawn {
     };
     let held = &s.panes.notes;
     let Some((home, list)) = home(s, agent).and_then(|home| {
-        let list = held.lists.get(&home)?;
+        let list = list(s, &home)?;
         Some((home, list))
     }) else {
         drawn.body = quiet(s, "Reading…");
@@ -165,7 +184,7 @@ pub(crate) fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Drawn {
         .panes
         .notes
         .for_pane(&s.view().id, pane)
-        .filter(|view| view.home == home)
+        .filter(|view| view.home.same_notes(&home))
         .map_or_else(Selection::default, |view| view.selection);
     // The rows see the note the arrows reached only while the pane holds the
     // keyboard, so its wash shows only there.
@@ -177,6 +196,7 @@ pub(crate) fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Drawn {
     let shown_home = home.clone();
     let shown_page = s.view().id.clone();
     drawn.count = list.count();
+    let lists = !list.rows().is_empty();
     drawn.body = col()
         .key(viewport(pane))
         .w_full()
@@ -196,7 +216,10 @@ pub(crate) fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Drawn {
                     |short| quiet(s, short),
                 ))
             }
-            None => list.words().map(|message| quiet(s, message)),
+            None => list
+                .words()
+                .filter(|_| !lists)
+                .map(|message| quiet(s, message)),
         })
         .child(
             col()
@@ -232,6 +255,13 @@ pub(crate) fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Drawn {
                     }
                     false
                 }),
+        )
+        // Notes that couldn't be read again stay where they are, and the line
+        // that says so stands under the last of them.
+        .children(
+            list.words()
+                .filter(|_| lists)
+                .map(|message| quiet(s, message)),
         );
     drawn
 }
@@ -320,7 +350,7 @@ pub(crate) fn key(s: &mut App, pane: u64, agent: &str, ev: &KeyEvent, tx: &mut T
     else {
         return false;
     };
-    let Some(list) = s.panes.notes.lists.get(&home) else {
+    let Some(list) = list(s, &home) else {
         return false;
     };
     let selection = view.selection;

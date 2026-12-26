@@ -92,6 +92,7 @@ impl ApprovalKeys {
     pub(super) fn grant_list_idle(&self, route: &LiveRoute) -> bool {
         let rules = &self.registration;
         if self.cleanup_out.strong_count() != 0
+            || self.look_out.strong_count() != 0
             || self.changes.try_take().is_none()
             || self.planned.iter().any(|work| {
                 matches!(

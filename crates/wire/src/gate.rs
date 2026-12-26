@@ -96,6 +96,27 @@ pub const TRANSCRIBE: &str = "voice.transcribe";
 pub const REVIEW_APPROVE: &str = "review.approve";
 pub const REVIEW_DECLINE: &str = "review.decline";
 
+/// The kinds of operation that answer an approval card. Each can allow what
+/// the card asks for, so none passes before the end of the card was in sight
+/// ([`Gate::set_unread`]).
+const CARD_ANSWERS: &[&str] = &[
+    "ask.answer",
+    "grant.answer",
+    "approval_key.first_allow",
+    "vault_card.allow",
+    "fleet_secret_card.allow",
+    "settings_card.approve",
+    "lasting_card.allow",
+    "lasting_card.press",
+];
+
+impl Operation {
+    /// Whether this answers an approval card, in whichever way.
+    pub fn answers_card(&self) -> bool {
+        CARD_ANSWERS.contains(&self.kind)
+    }
+}
+
 /// What a request holds that is made anew at each press and says nothing of
 /// the change: the key a module knows a repeated write by, and the time an
 /// answer was given.
@@ -262,6 +283,9 @@ pub enum Refusal {
     /// computer. The gate keeps what it was for until the app asks
     /// ([`Gate::take_unconfirmed`]).
     Unconfirmed,
+    /// An answer that allows something, on a card whose end wasn't in sight in
+    /// the window yet ([`Gate::set_unread`]).
+    Unread,
 }
 
 /// What the person confirmed to the computer, for the assistive press that
@@ -390,6 +414,9 @@ pub struct Gate {
     /// The app has no connection, as it said at the press being handled
     /// ([`Gate::set_connected`]).
     unconnected: bool,
+    /// The press being handled answers a card the person hasn't seen whole, as
+    /// the app said just before it ([`Gate::set_unread`]).
+    unread: bool,
     /// The kinds that asked here since the app last looked, for its check
     /// that each has words for the question.
     #[cfg(debug_assertions)]
@@ -476,6 +503,11 @@ impl Gate {
         now: Instant,
     ) -> Result<(), Refusal> {
         self.authorization = None;
+        // Before the confirmation: the person isn't asked to confirm what the
+        // window hasn't shown them.
+        if std::mem::take(&mut self.unread) {
+            return Err(Refusal::Unread);
+        }
         self.check_press(press, now)?;
         self.check_confirmed(&operation, press, now)?;
         self.authorization = Some(Authorization {
@@ -603,6 +635,14 @@ impl Gate {
     /// operations pass unasked ([`unasked::WITHOUT_CONNECTION`]).
     pub fn set_connected(&mut self, connected: bool) {
         self.unconnected = !connected;
+    }
+
+    /// Whether the press that comes next is an answer that allows something on
+    /// a card whose end wasn't in sight in this window yet. The app says it
+    /// before every press it brings here, and the press uses it up: such an
+    /// answer is refused, however it was pressed.
+    pub fn set_unread(&mut self, unread: bool) {
+        self.unread = unread;
     }
 
     /// The kinds that asked here since [`Gate::take_heard`].
@@ -1079,6 +1119,29 @@ mod tests {
             Err(Refusal::NotAuthorized)
         );
         assert_eq!(gate.press(&answer("No"), Press::Direct, pressed), Ok(()));
+    }
+
+    /// An answer to a card that wasn't seen whole authorizes nothing, and
+    /// neither uses up what the person confirmed nor asks them to confirm. The
+    /// next press is judged on its own.
+    #[test]
+    fn an_answer_waits_until_the_end_of_its_card_was_in_sight() {
+        let start = Instant::now();
+        let mut gate = Gate::settled(start);
+        for press in [Press::Direct, Press::Assistive] {
+            gate.set_unread(true);
+            assert_eq!(
+                gate.press(&answer("Yes"), press, start),
+                Err(Refusal::Unread)
+            );
+            assert!(!gate.wants_confirmation(), "{press:?}");
+            assert_eq!(
+                gate.consume(&answer("Yes"), start),
+                Err(Refusal::NotAuthorized)
+            );
+        }
+        gate.set_unread(false);
+        assert_eq!(gate.press(&answer("Yes"), Press::Direct, start), Ok(()));
     }
 
     #[test]

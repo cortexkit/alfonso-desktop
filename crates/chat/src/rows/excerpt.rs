@@ -42,7 +42,7 @@ fn excerpt(whole: &str) -> (&str, bool) {
 /// the entry shows the opening. Copying the entry copies all of it. The
 /// entry takes its id from the first part with words; `None` for a
 /// message with no words in any part.
-pub(super) fn prompt(message: &Message, from: PromptFrom, time: String) -> Option<Prompt> {
+pub(crate) fn prompt(message: &Message, from: PromptFrom, time: String) -> Option<Prompt> {
     let mut first = None;
     let mut texts = Vec::new();
     for (n, part) in message.parts.iter().enumerate() {

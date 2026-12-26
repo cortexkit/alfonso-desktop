@@ -3,7 +3,6 @@
 use alfonso_core::model::Work;
 use alfonso_core::wire::graph::{self, Graph};
 use alfonso_core::wire::session_facts::{self, SessionFacts};
-use alfonso_core::wire::transcript::{self, Update};
 
 use super::*;
 use crate::views::Component;
@@ -60,9 +59,8 @@ pub(super) fn pages(s: &mut App, graph: &Graph) {
         .zip(PAGES)
     {
         let key = session.chat_key();
-        let page = transcript::page(bytes).expect("pinned transcript page");
-        s.data.transcripts.acquire(&key, false);
-        s.data.transcripts.apply_update(&key, 0, Update::Page(page));
+        let page = serde_json::from_slice(bytes).expect("pinned transcript page");
+        step_log::scene::hold(s, &key, &page);
     }
 }
 
@@ -112,7 +110,8 @@ pub(crate) fn show(s: &mut App, which: &str) {
         s.work_side.tab = SideTab::Steps;
     }
     let picked = picked.map(|node| node.id.clone());
-    let read = &mut s.data.run_chart.as_mut().unwrap().runs;
+    let chart = opened(s, s.windows.first_id()).unwrap().chart.clone();
+    let read = &mut s.data.run_charts.get_mut(&chart).unwrap().runs;
     read.apply(&id, Ok((graph, Vec::new())));
     read.step = picked;
 }

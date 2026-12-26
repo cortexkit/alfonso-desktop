@@ -7,8 +7,8 @@
 //! over several model runs. It works by itself as a chat grows, and runs on
 //! the whole history when the person asks with "Summarize history" (its
 //! `wrapup` command), which Magic Context accepts at once and carries out
-//! over minutes. The words are the app's own; why a run failed goes to the
-//! log, never Magic Context's text to the screen.
+//! over minutes. Only the known no-model cause carries Magic Context's own
+//! explanation; other failures keep the app's ordinary wording.
 //!
 //! Times are said as a message's time is, by [`written_at`], on the model's
 //! clock. A pause with a retry time follows a failed run, and Magic Context
@@ -21,7 +21,40 @@
 use crate::clock::Zone;
 use crate::model::{number, written_at};
 use crate::wire::commands::AttemptState;
-use crate::wire::summarizer::{Ended, How, State, StopReason, Summarizer, WaitOn, Wrapup};
+use crate::wire::summarizer::{Cause, Ended, How, State, StopReason, Summarizer, WaitOn, Wrapup};
+
+// Keep the new notice out of the shipped app until its wording and layout are approved.
+const NO_MODEL_OFFERED: bool = false;
+
+pub const NO_MODEL: &str = "No model for summaries";
+pub const MODEL_ROUTING: &str = "AI Model Routing…";
+/// What to do, for when AI Model Routing gave no sentence of its own.
+const CHOOSE_ONE: &str = "Choose a model for summaries in the settings of AI Model Routing.";
+
+/// What to show below the headline when summarizing has no model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoModel {
+    pub tone: Tone,
+    pub message: String,
+    pub retry: Option<String>,
+}
+
+pub fn no_model(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<NoModel> {
+    if !(NO_MODEL_OFFERED || scene || cfg!(any(test, feature = "test-support"))) {
+        return None;
+    }
+    let Cause::NoModel { message } = summarizer.cause.as_ref()?;
+    let (tone, until) = match summarizer.state {
+        State::Waiting { until_ms, .. } => (Tone::Wait, until_ms),
+        State::Paused { until_ms } => (Tone::Fail, until_ms),
+        _ => return None,
+    };
+    Some(NoModel {
+        tone,
+        message: message.clone().unwrap_or_else(|| CHOOSE_ONE.into()),
+        retry: until.map(|ms| format!("Tries again at {}", written_at(ms, now, zone))),
+    })
+}
 
 /// How a line looks: its mark and its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +81,7 @@ pub struct PaneLine {
     pub share: Option<f32>,
     /// A second, quieter line.
     pub sub: Option<String>,
+    pub no_model: Option<NoModel>,
 }
 
 /// The chat's line: its whole sentence ([`chat_line`]), or the few words the
@@ -68,6 +102,7 @@ pub struct Progress {
     pub count: Option<String>,
     pub share: Option<f32>,
     pub line: Option<String>,
+    pub no_model: Option<NoModel>,
     /// The summarizer still works on, so closing the sheet is worth a word.
     pub goes_on: bool,
 }
@@ -206,7 +241,7 @@ fn stop_reason(how: How) -> Option<&'static str> {
 }
 
 /// The line under the Context pane's meter, or none while nothing goes on.
-pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLine> {
+pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<PaneLine> {
     let at = |ms| written_at(ms, now, zone);
     let count = |wrapup: Option<&Wrapup>| {
         wrapup.map(done_of).or_else(|| {
@@ -215,6 +250,18 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
                 .map(|n| format!("{} waiting", number(n as f64)))
         })
     };
+    if let Some(no_model) = no_model(summarizer, now, zone, scene)
+        && let Phase::Going(_, wrapup) = phase(summarizer, None)
+    {
+        return Some(PaneLine {
+            tone: no_model.tone,
+            words: NO_MODEL.into(),
+            count: count(wrapup),
+            share: wrapup.map(share),
+            sub: None,
+            no_model: Some(no_model),
+        });
+    }
     Some(match phase(summarizer, None) {
         Phase::Going(Going::Running, wrapup) => PaneLine {
             tone: Tone::Run,
@@ -222,6 +269,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
             count: count(wrapup),
             share: wrapup.map(share),
             sub: wrapup.map(|w| format!("Started {} · run {}", at(w.started_ms), run_now(w))),
+            no_model: None,
         },
         Phase::Going(Going::Waiting { on, until_ms }, wrapup) => PaneLine {
             tone: Tone::Wait,
@@ -242,6 +290,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
             count: count(wrapup),
             share: wrapup.map(share),
             sub: None,
+            no_model: None,
         },
         Phase::Going(
             Going::Paused {
@@ -254,6 +303,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
             count: count(wrapup),
             share: wrapup.map(share),
             sub: Some(format!("Tries again at {}", at(until))),
+            no_model: None,
         },
         Phase::Going(Going::Paused { until_ms: None }, wrapup) => PaneLine {
             tone: Tone::Wait,
@@ -261,6 +311,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
             count: count(wrapup),
             share: wrapup.map(share),
             sub: None,
+            no_model: None,
         },
         Phase::Ended(wrapup, Ended { how, at_ms }) => match how {
             How::Finished => PaneLine {
@@ -269,6 +320,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
                 count: Some(messages(wrapup.done_messages)),
                 share: None,
                 sub: Some("The summaries replace them at the next request.".into()),
+                no_model: None,
             },
             How::Stopped(_) => PaneLine {
                 tone: Tone::Wait,
@@ -276,6 +328,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
                 count: Some(done_of(wrapup)),
                 share: None,
                 sub: stop_reason(how).map(str::to_owned),
+                no_model: None,
             },
         },
         Phase::Quiet => return None,
@@ -292,7 +345,21 @@ pub fn stands_in_chat(summarizer: &Summarizer) -> bool {
 /// The chat's line as a whole sentence, while the summarizer runs, waits or
 /// is paused: the spoken label and tooltip of [`box_line`]'s words. A run
 /// that has ended has no line in the chat.
-pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLine> {
+pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<ChatLine> {
+    if let Some(no_model) = no_model(summarizer, now, zone, scene) {
+        return Some(ChatLine {
+            tone: no_model.tone,
+            words: [
+                Some(NO_MODEL),
+                Some(no_model.message.as_str()),
+                no_model.retry.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        });
+    }
     let at = |ms| written_at(ms, now, zone);
     let with_count = |words: String, wrapup: Option<&Wrapup>| match wrapup {
         Some(wrapup) => format!("{words} · {}", done_of(wrapup)),
@@ -352,7 +419,13 @@ pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLi
 /// failed and when it tries again; the count of messages stands only with
 /// a "Summarize history" run that is summarizing now. None when
 /// [`chat_line`] is none.
-pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLine> {
+pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone, scene: bool) -> Option<ChatLine> {
+    if let Some(no_model) = no_model(summarizer, now, zone, scene) {
+        return Some(ChatLine {
+            tone: no_model.tone,
+            words: NO_MODEL.into(),
+        });
+    }
     let at = |ms| written_at(ms, now, zone);
     let (tone, words) = match phase(summarizer, None) {
         Phase::Going(Going::Running, Some(wrapup)) => {
@@ -393,13 +466,13 @@ pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLin
 /// report one says nothing. `earlier` is [`ended_run`] as it was when the
 /// run was sent.
 pub fn after_run(
-    module: &str,
-    id: &str,
+    (module, id): (&str, &str),
     state: Option<&AttemptState>,
     summarizer: Option<&Summarizer>,
     earlier: Option<i64>,
     now: i64,
     zone: Zone,
+    scene: bool,
 ) -> Option<Progress> {
     let accepted =
         matches!(state, Some(AttemptState::Answered(reply)) if reply.outcome == "scheduled");
@@ -414,8 +487,16 @@ pub fn after_run(
         count: wrapup.map(done_of),
         share: wrapup.map(share),
         line,
+        no_model: None,
         goes_on: true,
     };
+    if let Some(no_model) = no_model(summarizer, now, zone, scene)
+        && let Phase::Going(_, wrapup) = phase(summarizer, earlier)
+    {
+        let mut progress = going(no_model.tone, NO_MODEL.into(), wrapup, None);
+        progress.no_model = Some(no_model);
+        return Some(progress);
+    }
     Some(match phase(summarizer, earlier) {
         Phase::Going(Going::Running, Some(wrapup)) => going(
             Tone::Run,
@@ -475,6 +556,7 @@ pub fn after_run(
                     at(at_ms)
                 )),
                 goes_on: false,
+                no_model: None,
             },
             How::Stopped(_) => Progress {
                 tone: Tone::Wait,
@@ -483,6 +565,7 @@ pub fn after_run(
                 share: Some(share(wrapup)),
                 line: stop_reason(how).map(str::to_owned),
                 goes_on: false,
+                no_model: None,
             },
         },
         Phase::Quiet => return None,

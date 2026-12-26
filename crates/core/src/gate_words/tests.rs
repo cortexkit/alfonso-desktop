@@ -140,6 +140,11 @@ fn every_exception_that_can_be_asked_about_has_its_line() {
         assert!(covers(row.kind), "{}", row.kind);
     }
     assert!(!covers("no.such_kind"));
+    assert!(covers("account.sign_in_second"));
+    assert_eq!(
+        says(operation("account.sign_in_second", "GitHub", ""), &Nobody),
+        "Open a second account"
+    );
 }
 
 /// Every kind written out in the sources of the app and its rules has its

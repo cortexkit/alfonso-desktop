@@ -106,6 +106,40 @@ fn a_connection_that_ends_keeps_the_draft_until_the_next_one() {
     rig.asks(json!({}));
 }
 
+/// A connection that is gone for a moment leaves the page in sight, with its
+/// controls as they were. They ask for nothing before the next connection
+/// serves the page.
+#[test]
+fn a_page_stands_until_the_next_connection_says_who_serves_it() {
+    for unsettle in [PageDraft::link_unsettled as fn(&mut PageDraft), |draft| {
+        draft.out_of_reach();
+    }] {
+        let mut rig = Rig::new();
+        unsettle(&mut rig.draft);
+        assert!(rig.draft.stands() && rig.draft.page().is_some());
+        assert_eq!(rig.draft.drawn_off(), None);
+        assert_eq!(rig.draft.takes(&never()), Ok(()));
+        assert_eq!(
+            rig.draft.press(&never(), By::Press),
+            Err(Shut::Off(Off::NotEligible))
+        );
+        rig.later(600);
+        rig.quiet();
+        rig.draft.link_unsettled();
+        assert!(rig.draft.set_eligible(true));
+        assert!(rig.live());
+
+        unsettle(&mut rig.draft);
+        assert!(rig.draft.set_eligible(false));
+        assert!(!rig.draft.stands() && rig.draft.page().is_none());
+    }
+    // Nothing was read yet, so nothing stands.
+    let mut draft = PageDraft::default();
+    draft.set_eligible(true);
+    draft.link_unsettled();
+    assert!(!draft.stands());
+}
+
 #[test]
 fn a_stale_draft_stays_stale_on_a_new_connection() {
     let mut rig = Rig::changed();

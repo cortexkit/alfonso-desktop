@@ -105,6 +105,9 @@ fn long_names_leave_both_answers_whole_and_in_sight() {
     for size in SIZES {
         let mut rt = scene("approval-media-long-names", size);
         let at = format!("at {size:?}");
+        // Approve waits, quiet, until the end of the card was in sight.
+        crate::screen_tests::read_card(&mut rt);
+        settle(&mut rt, FADE_FRAMES);
         assert_flat(&mut rt, APPROVE_KEY, Weight::Primary, FORM);
         assert_flat(&mut rt, DENY_KEY, Weight::Plain, FORM);
         for (key, spoken) in [(APPROVE_KEY, "Approve once, 1"), (DENY_KEY, "Deny, 2")] {

@@ -43,9 +43,8 @@ fn request(name: &str, op: Op, mut params: Value) {
 #[test]
 fn only_the_call_that_returned_the_picture_draws_it() {
     let chat = ("broca".to_owned(), "alfonso:head".to_owned());
-    let history = transcript::page(&sample("01-page")).unwrap();
+    let history = transcript::page_messages(&sample("01-page"));
     let calls: Vec<_> = history
-        .messages
         .iter()
         .flat_map(|m| m.parts.iter().filter_map(Call::of))
         .collect();
@@ -53,7 +52,7 @@ fn only_the_call_that_returned_the_picture_draws_it() {
     assert_eq!(calls[0].pin, calls[1].pin);
     let mut display = ToolDisplay::default();
     let load = |display: &mut ToolDisplay, name, read: Read| {
-        let (op, params) = read.request();
+        let (op, params) = read.request().unwrap();
         request(name, op, params);
         assert!(display.landed(&read, Ok(sample(name))).is_empty(), "{name}");
     };
@@ -75,13 +74,10 @@ fn only_the_call_that_returned_the_picture_draws_it() {
         "04-template-page",
         Read::Template(view.page.unwrap()),
     );
-    load(
-        &mut display,
-        "05-records",
-        Read::Records(
-            chat.clone(),
-            calls.iter().map(|call| call.key.clone()).collect(),
-        ),
+    assert!(
+        display
+            .land_records(&chat, &sample("05-records"))
+            .is_empty()
     );
     for (name, ordinal, message_id, key) in [
         ("06-exact-read-picture", 2, "m2", "call-shot"),
@@ -141,7 +137,9 @@ fn only_the_call_that_returned_the_picture_draws_it() {
                 message: message_id.into(),
                 part: 0,
             };
-            let (_, original) = selected.find(&history.messages).unwrap();
+            let mut messages = history.iter();
+            let message = messages.find(|it| it.message_id == selected.message);
+            let original = &message.unwrap().parts[selected.part];
             assert!(selected.in_whole(original, &ambiguous.message).is_none());
             let mut partial = exact.clone();
             partial.unavailable = Some("not_recorded".into());

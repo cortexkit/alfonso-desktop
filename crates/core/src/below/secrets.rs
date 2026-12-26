@@ -298,13 +298,13 @@ fn secrets_refusals_never_turn_into_inventory_or_success() {
             "commit",
             fixture!("desktop-confirm-v1/allow.declined.json"),
             "approval_declined",
-            "The computer didn’t confirm it was you, so nothing was deleted.",
+            "Verifying it’s you didn’t complete, so nothing was deleted.",
         ),
         (
             "commit",
             fixture!("desktop-confirm-v1/allow.unavailable.json"),
             "approval_unavailable",
-            "The computer couldn’t ask you to confirm, so nothing was deleted.",
+            "The computer couldn’t ask you to verify it’s you, so nothing was deleted.",
         ),
         (
             "home",

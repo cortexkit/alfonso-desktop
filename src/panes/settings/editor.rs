@@ -120,7 +120,7 @@ impl Input {
         let end = end && !self.text.is_empty();
         frame(p, width, invalid).child(
             self.editor(s, changed)
-                .placeholder(hint, p.ink_4)
+                .placeholder(hint, p.ink_3)
                 .align(if end {
                     rune::Align::End
                 } else {
@@ -156,7 +156,7 @@ impl Input {
 
 /// The bordered box a text field stands in, `width` wide. A box holding
 /// words the setting doesn't take is drawn in the danger colour.
-pub(super) fn frame(p: &crate::palette::Palette, width: f32, invalid: bool) -> El {
+pub(crate) fn frame(p: &crate::palette::Palette, width: f32, invalid: bool) -> El {
     row()
         .min_w(0.)
         .shrink()

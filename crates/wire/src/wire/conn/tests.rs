@@ -124,6 +124,23 @@ async fn paired_failure_uses_existing_words_and_may_have_been_sent() {
     }
 }
 
+#[test]
+fn a_change_whose_answer_is_gone_is_maybe_sent_and_says_it_ran() {
+    let error: CallError = PairedError::Failed(PairedFailure::AnswerGone).into();
+    assert!(
+        matches!(&error, CallError::OutcomeUnknown(source) if source.downcast_ref::<PairedFailure>() == Some(&PairedFailure::AnswerGone))
+    );
+    assert!(maybe_sent(&error));
+    assert_eq!(
+        out_of_reach("occipital", &error),
+        crate::wire::PAIRED_ANSWER_GONE
+    );
+    assert_eq!(
+        out_of_reach("occipital", &error),
+        "The change ran on the other computer, but its answer is missing."
+    );
+}
+
 #[tokio::test]
 async fn a_paired_read_the_catalog_does_not_share_is_not_sent() {
     for (computer, expected) in [
@@ -287,11 +304,7 @@ async fn paired_watch_delivers_events_and_keeps_a_terminal_refusal() {
         )),
     ]);
     let mut watch = conn
-        .watch(
-            Op::OccipitalTranscriptWatch,
-            &(),
-            SubscribeOptions::default(),
-        )
+        .watch(Op::OccipitalChatWatch, &(), SubscribeOptions::default())
         .await
         .unwrap();
     assert_eq!(watch.next().await.as_deref(), Some(b"first".as_slice()));
@@ -309,11 +322,7 @@ async fn paired_watch_delivers_events_and_keeps_a_terminal_refusal() {
 #[tokio::test]
 async fn paired_watch_reports_a_clean_end() {
     let mut watch = streaming([Ok(b"event".to_vec())])
-        .watch(
-            Op::OccipitalTranscriptWatch,
-            &(),
-            SubscribeOptions::default(),
-        )
+        .watch(Op::OccipitalChatWatch, &(), SubscribeOptions::default())
         .await
         .unwrap();
     assert_eq!(watch.next().await.as_deref(), Some(b"event".as_slice()));
@@ -365,11 +374,7 @@ async fn asking_how_a_paired_watch_ended_before_its_end_waits_for_the_end() {
         Ok(b"event".to_vec()),
         Err(refused("not_allowed", "No", None)),
     ])
-    .watch(
-        Op::OccipitalTranscriptWatch,
-        &(),
-        SubscribeOptions::default(),
-    )
+    .watch(Op::OccipitalChatWatch, &(), SubscribeOptions::default())
     .await
     .unwrap();
     let Err(CallError::Module(body)) = watch.ended().await else {
@@ -390,7 +395,7 @@ async fn dropping_a_paired_watch_drops_its_stream() {
         ..Default::default()
     });
     let watch = conn
-        .watch(Op::OccipitalDisplayWatch, &(), SubscribeOptions::default())
+        .watch(Op::OccipitalChatWatch, &(), SubscribeOptions::default())
         .await
         .unwrap();
     assert!(

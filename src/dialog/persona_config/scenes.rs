@@ -6,10 +6,9 @@
 //! flows marked to run on their own and when needed, a flow whose module this
 //! computer doesn't run, the copies that run for the Alfonso with the Flows
 //! tab's parts open or closed (drawn by `flow_scenes`, which says what it
-//! holds), the skills (`skill_scenes`), a read with no flows at all, the
-//! memory, the page from the hire form, a read that failed over a change and
-//! before any other answered, the details' Made of row, the roles its workers
-//! run: one picked for this computer, one its persona picked, one that failed
+//! holds), the skills (`skill_scenes`), a read with no flows at all,
+//! the page from the hire form, a read that failed over a change and before any
+//! other answered, the roles its workers run: one picked for this computer, one its persona picked, one that failed
 //! its check, and none read yet; and its plugins: as listed, one switched on,
 //! one whose check was declined, and none installed, on this computer and on a
 //! paired computer (`plugin_scenes`). Every other row is Prefrontal's pinned
@@ -32,7 +31,7 @@ use alfonso_core::wire::worker_roles::{self, Contract};
 use rune::Tx;
 use serde_json::{Value, json};
 
-use super::{Opened, open};
+use super::Opened;
 use crate::dialog::Dialog;
 use crate::shown::Shown;
 use crate::state::App;
@@ -89,7 +88,6 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ),
     ("persona-config-skills-failed", super::skill_scenes::failed),
     ("persona-config-nothing", nothing),
-    ("persona-config-memory", memory),
     ("persona-config-new", new),
     ("persona-config-saving-waits", saving_waits),
     ("persona-config-read-failed", read_failed),
@@ -125,7 +123,6 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         "persona-config-long-plugins-paired",
         super::plugin_scenes::long,
     ),
-    ("details-made-of", made_of),
 ];
 
 const SAMPLES: &str = include_str!("../../../fixtures/agent-configuration-v1.5/samples.json");
@@ -162,28 +159,43 @@ pub(crate) fn sample(name: &str) -> Configuration {
         .expect("the pinned read decodes")
 }
 
-/// The details of the sample Alfonso open with the sample `read` held for
-/// it, and the page over them.
+/// The details of the sample Alfonso open at its tools, with the sample
+/// `read` held for it.
 pub(super) fn page(s: &mut App, read: &str) -> String {
     page_with(s, sample(read), false)
+}
+
+/// The details of the Alfonso `id` at the page of `tab`, opened first unless
+/// they are, for a picture or a test.
+pub(crate) fn on_tab(s: &mut App, id: &str, tab: Tab, tx: &mut Tx) {
+    if crate::dialog::details::shown_agent(s, tx.window_key()) != Some(id) {
+        crate::dialog::details::open(s, id, tx);
+    }
+    super::pick_tab(s, tab, tx);
 }
 
 pub(super) fn page_with(s: &mut App, read: Configuration, long: bool) -> String {
     crate::dialog::details::scenes::start(s, false, long);
     let id = crate::dialog::agent_scenes::agent(s, true);
+    opened(s).take_read(&read);
     Shown::apply(&mut s.data.configurations, |held| {
         held.set(&id, Ok(read));
         true
     });
-    open(s, &id, crate::dialog::details::MADE_OF, &mut Tx::default());
+    on_tab(
+        s,
+        &id,
+        alfonso_core::panes::persona_config::Tab::Tools,
+        &mut Tx::default(),
+    );
     id
 }
 
 pub(super) fn opened(s: &mut App) -> &mut Opened {
-    match &mut *s.windows.scene_mut().dialog {
-        Some(Dialog::PersonaConfig(opened)) => opened,
-        _ => panic!("the page is open"),
-    }
+    let dialog = s.windows.scene_mut().dialog.as_mut();
+    dialog
+        .and_then(super::page_in_mut)
+        .expect("the page is open")
 }
 
 fn draft(s: &mut App) -> &mut alfonso_core::panes::persona_config::Draft {
@@ -235,7 +247,58 @@ pub(super) fn templates(s: &mut App) {
 
 /// The page on the tab `tab`.
 pub(super) fn show(s: &mut App, tab: Tab) {
-    opened(s).tab = tab;
+    super::pick_tab(s, tab, &mut Tx::default());
+}
+
+/// Holds, for the Alfonso `id` whose details are open, an answer to every
+/// read about what it is made of: some of each kind on and some off.
+pub(in crate::dialog) fn fill(s: &mut App, id: &str) {
+    let mut read = super::skill_scenes::read(Some(super::skill_scenes::ordinary()));
+    read.autonomy = wire::Autonomy::Inherited;
+    let mut list = plugin_list("granted");
+    // The pinned list has one plugin on; another keeps it company.
+    if let Some(off) = list.iter_mut().find(|plugin| plugin.package == DRIVE) {
+        off.state = State::Granted;
+    }
+    Shown::apply(&mut s.data.configurations, |held| {
+        held.set(id, Ok(read));
+        true
+    });
+    hold_roles(s, id, roles(ROLES_DELEGATE));
+    hold_plugins(s, id, list);
+    catalog_with_plugins(s);
+    super::ability_scenes::hold(s, id);
+    super::flow_scenes::hold_reads(s, id, 0);
+    let read = s
+        .data
+        .configurations
+        .of(id)
+        .and_then(|held| held.read.clone())
+        .expect("the read just held");
+    opened(s).take_read(&read);
+}
+
+/// Three changes that wait for Save, on three of the pages.
+pub(in crate::dialog) fn change_three(s: &mut App) {
+    let draft = draft(s);
+    draft.toggle(&Item::capability("web.search/v1"), false);
+    let skill = draft
+        .read()
+        .skill_inventory
+        .as_ref()
+        .and_then(|inventory| inventory.items.first())
+        .map(|skill| skill.id.clone())
+        .expect("a skill to change");
+    draft.pick_skill(
+        &skill,
+        alfonso_core::wire::agent_configuration::SkillMode::Pinned,
+    );
+    let list = plugin_list("granted");
+    let mut list = list;
+    if let Some(off) = list.iter_mut().find(|plugin| plugin.package == DRIVE) {
+        off.state = State::Granted;
+    }
+    opened(s).switches.toggle(&list, DRIVE);
 }
 
 /// The flows of a read from before Prefrontal marked how each runs: all
@@ -305,12 +368,6 @@ fn nothing(s: &mut App) {
     show(s, Tab::Flows);
 }
 
-/// The memory profile the Alfonso's project gives it.
-fn memory(s: &mut App) {
-    page(s, "fresh");
-    show(s, Tab::Memory);
-}
-
 /// From the hire form, before the Alfonso exists: what a fresh hire on the
 /// persona would get. The read for a hire leaves out what only a real
 /// Alfonso has, such as the revision.
@@ -362,7 +419,12 @@ fn read_failed(s: &mut App) {
 fn first_read_failed(s: &mut App) {
     crate::dialog::details::scenes::start(s, false, false);
     let id = crate::dialog::agent_scenes::agent(s, true);
-    open(s, &id, crate::dialog::details::MADE_OF, &mut Tx::default());
+    on_tab(
+        s,
+        &id,
+        alfonso_core::panes::persona_config::Tab::Tools,
+        &mut Tx::default(),
+    );
     fail_read(s, &id);
 }
 
@@ -373,19 +435,8 @@ pub(super) fn fail_read(s: &mut App, id: &str) {
     });
 }
 
-/// The details' Made of row, counting what the sample checks.
-fn made_of(s: &mut App) {
-    crate::dialog::details::scenes::start(s, false, false);
-    let id = crate::dialog::agent_scenes::agent(s, true);
-    let read = sample("fresh");
-    Shown::apply(&mut s.data.configurations, |held| {
-        held.set(&id, Ok(read));
-        true
-    });
-}
-
 /// Long words in every place a name or a title goes, on the Tools tab.
-fn long(s: &mut App) {
+pub(in crate::dialog) fn long(s: &mut App) {
     long_on(s, Tab::Tools);
 }
 
@@ -398,7 +449,7 @@ fn long_workers(s: &mut App) {
 }
 
 fn long_plugins(s: &mut App) {
-    long_on(s, Tab::Plugins);
+    long_on(s, Tab::Abilities);
 }
 
 /// Long words in every place a name or a title goes, shown on `tab`: the
@@ -439,6 +490,7 @@ fn long_on(s: &mut App, tab: Tab) {
     list.push(Access {
         package: long.clone(),
         state: State::None,
+        shared: false,
     });
     hold_plugins(s, &id, list.clone());
     catalog_with_plugins(s);
@@ -568,7 +620,7 @@ pub(super) fn plugins(s: &mut App, case: &str) -> Vec<Access> {
     let list = plugin_list(case);
     hold_plugins(s, &id, list.clone());
     catalog_with_plugins(s);
-    show(s, Tab::Plugins);
+    show(s, Tab::Abilities);
     list
 }
 

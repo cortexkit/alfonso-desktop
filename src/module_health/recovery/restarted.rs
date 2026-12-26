@@ -2,7 +2,7 @@
 //! longer recognises it. The copy quits and has the installed one opened again
 //! by itself, as soon as closing it loses nothing ([`crate::unfinished`]).
 //! Until then its windows stay as they are, with a notice in place of the
-//! panes. The rules and the words are core's
+//! panes, and once nothing is unfinished a page takes them whole. The rules and the words are core's
 //! ([`alfonso_core::service_restart`]).
 //!
 //! It happens once in this process, and only after Subconscious recognised it
@@ -16,7 +16,8 @@
 //! the next one doesn't do it again for a while
 //! ([`app_update::reopened_lately`]).
 //!
-//! In every other case the page of [`super`] stands, with its button.
+//! In every other case the page of [`super`] stands, with its button. A press
+//! on it goes the same way from here on ([`for_a_press`]).
 
 use std::time::Instant;
 
@@ -30,6 +31,8 @@ use rune::{Align, El, TextStyle, Tx, col, row, text};
 #[cfg(test)]
 pub(crate) mod tests;
 
+use super::super::welcome::tile;
+use super::super::whole::{self, Sheet};
 use crate::icons;
 use crate::panes::LINE_HEIGHT;
 use crate::shown::Shown;
@@ -39,6 +42,8 @@ use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{RADIUS_PANEL, S4, S12, S24};
 use crate::ui::{REGULAR, SEMIBOLD, icon, pressable};
 
+/// The page while nothing holds this copy up.
+pub(crate) const REOPENING: &str = "reopening";
 /// The notice's Open Alfonso again.
 pub(crate) const OPEN_AGAIN: &str = "restarted-open-again";
 /// The notice's list of what is unfinished.
@@ -100,6 +105,22 @@ fn waits(state: &Restarted) -> bool {
 /// page.
 pub(crate) fn stands(s: &App) -> bool {
     matches!(&*s.data.link, Link::Recovery(Recovery::Installed)) && waits(&s.restarted)
+}
+
+/// Whether nothing holds this copy up any more, so that no window has to keep
+/// anything in reach and the page says that Alfonso opens again. What the
+/// person picked in the command list may still open a form.
+pub(crate) fn reopens(s: &App) -> bool {
+    stands(s)
+        && s.restarted.unfinished.is_empty()
+        && !(s.windows.iter()).any(|window| window.pending_command.is_some())
+}
+
+/// The page for [`reopens`].
+pub(crate) fn draw(s: &InWindow) -> El {
+    let mark = tile(&s.palette, &icons::REFRESH_CCW);
+    let sheet = Sheet::new(mark, rules::TITLE, rules::notice(&[]).line);
+    whole::draw(s, REOPENING, Some(sheet), Vec::new(), true)
 }
 
 /// Whether the notice stands where window `which` would show its panes. A page
@@ -221,7 +242,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             app_update::open_again(s);
         }
         Stage::Answered(next) => super::reopen::leave_by_itself(s, next, tx),
-        // The person asked for it, as on the page.
+        // The person asked for it.
         Stage::Unanswered if held_press => super::reopen::leave_by_itself(s, Next::Ask, tx),
         Stage::Unanswered => s.restarted.stage = Stage::Page,
     }
@@ -238,6 +259,22 @@ pub(crate) fn answered(s: &mut App, line: Option<&[u8]>) {
     alfonso_core::log_line!("CortexKit restarted: ck says {next:?}");
     s.restarted.stage = next.map_or(Stage::Unanswered, Stage::Answered);
     clock(s).ready = false;
+}
+
+/// The page's Open Alfonso again was pressed, or the press on Start CortexKit
+/// stands for it. The person decided, so nothing they left unfinished holds it
+/// up, only work that must never be cut off. `ck` is asked first here as well,
+/// since a version can wait for this very close.
+pub(super) fn for_a_press(s: &mut App) {
+    let mut unfinished = crate::unfinished::list(s);
+    unfinished.retain(|one| one.at_work());
+    *s.restarted = Restarted {
+        stage: Stage::Asked,
+        unfinished,
+        pressed: true,
+        alone: false,
+    };
+    app_update::open_again(s);
 }
 
 /// The quit this copy asked for didn't happen. It doesn't try again.

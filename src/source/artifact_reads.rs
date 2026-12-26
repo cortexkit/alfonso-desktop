@@ -35,6 +35,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::AbortHandle;
 
 use super::{Data, Live, Out};
+use crate::shared_clock::Now;
 use crate::shown::Shown;
 use crate::state::{App, Which};
 use crate::views::Component;
@@ -99,8 +100,8 @@ pub(super) struct Driver {
     /// The hint reads the one list's pair asked for, stopped with it.
     hint_reads: HintReads,
     running: Running,
-    /// When the watches are next told they are still wanted, on the
-    /// window's clock in seconds.
+    /// When the watches are next told they are still wanted, on the clock
+    /// all windows share.
     renew_at: Option<f64>,
 }
 
@@ -303,6 +304,7 @@ impl Live {
         data: &mut Data,
         shown: &HashSet<String>,
         more: &HashSet<String>,
+        now: Now,
         tx: &mut Tx,
     ) {
         self.set_place_demand(shown);
@@ -345,7 +347,7 @@ impl Live {
         }
         // A window at rest draws no frame. One timed poll is enough to renew
         // the watches held.
-        let now = tx.clock();
+        let now = now.seconds();
         if !shown.is_empty() && self.artifact_reads.renew_at.is_none_or(|at| at <= now) {
             self.artifact_reads.renew_at = Some(now + REREAD.as_secs_f64());
             tx.wake_after(REREAD);

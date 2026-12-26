@@ -233,6 +233,22 @@ impl Presence {
         }
     }
 
+    /// When a report is due again though nothing changes: before the last one
+    /// taken lapses, or after the wait a failure asked for. None while one is
+    /// on its way, and before the first.
+    pub fn due_again(&self) -> Option<Instant> {
+        if self.sending || self.stopped() {
+            return None;
+        }
+        let taken = self.last.as_ref().map(|(_, at)| *at + REREPORT);
+        self.wait_until.or(taken)
+    }
+
+    /// Whether Cingulate refused for good, so nothing is reported anymore.
+    pub fn stopped(&self) -> bool {
+        self.refused.is_some()
+    }
+
     /// Records a send as on its way.
     pub fn begin(&mut self) {
         self.sending = true;

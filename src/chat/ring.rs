@@ -7,13 +7,16 @@ use std::{
     sync::Arc,
 };
 
+use alfonso_chat::list::thing::entry_of;
 use alfonso_core::{
+    panes::call_dialog::CallRef,
     panes::chat_ring::{self, Arrival, Kind, Status, Stop},
     wire::ask_calls::AskCalls,
 };
 use rune::{Color, El, Tx};
 
 use super::{
+    draw,
     items::{Does, Entry, Item},
     levels::{Kind as WorkKind, View},
     rows::{Held, List, Row, What},
@@ -32,6 +35,7 @@ pub(super) enum Press {
     Arrival(usize),
     Ask,
     AskReply,
+    CallCard,
     Changes,
     ChangesLink(bool),
     File(usize),
@@ -86,9 +90,13 @@ enum Whose {
 
 /// The inputs that can change which held cards are buttons without changing their rows.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Controls {
+pub(crate) struct Controls {
     whose: Whose,
+    /// The answers to asks that open their ask, by their rows.
     ask_replies: HashSet<String>,
+    /// In a chat that is one list every answer names its ask, and all open it
+    /// but for these asks, which Prefrontal no longer keeps.
+    pruned: Option<HashSet<String>>,
 }
 
 impl Controls {
@@ -110,6 +118,26 @@ impl Controls {
                 Whose::Reader
             },
             ask_replies,
+            pruned: None,
+        }
+    }
+
+    /// The controls of a chat that is one list.
+    pub(crate) fn of_list(has_alfonso: bool, calls: &AskCalls) -> Self {
+        Self {
+            whose: match has_alfonso {
+                true => Whose::Alfonso,
+                false => Whose::Reader,
+            },
+            ask_replies: HashSet::new(),
+            pruned: Some(calls.pruned().map(str::to_owned).collect()),
+        }
+    }
+
+    fn opens(&self, reply: &super::items::AskReplyCard) -> bool {
+        match &self.pruned {
+            Some(pruned) => reply.ask.as_ref().is_some_and(|ask| !pruned.contains(ask)),
+            None => self.ask_replies.contains(&reply.id),
         }
     }
 
@@ -122,6 +150,12 @@ impl Controls {
     }
 }
 
+/// What the call of this row is opened with: the row is named after its entry in
+/// the chat's list.
+pub(super) fn call_ref(call: &super::items::Call) -> CallRef {
+    CallRef::Entry(entry_of(&call.id).to_owned())
+}
+
 pub(super) fn file_id(message: &str, at: usize) -> String {
     format!("user-{message}/message-files/message-file-{at}")
 }
@@ -130,8 +164,8 @@ pub(super) fn media_id(row: &str, index: usize) -> String {
     format!("say-media-{row}-{index}")
 }
 
-pub(super) fn status_id(message: &str, does: Does) -> String {
-    format!("sent-{}-{message}", does.key())
+pub(super) fn status_id(row: &str, does: Does) -> String {
+    format!("sent-{}-{}", does.key(), entry_of(row))
 }
 
 impl Offers<'_> {
@@ -274,12 +308,15 @@ impl Offers<'_> {
             Item::Ask(ask) if alfonso && !ask.stub && ask.opens.is_some() => {
                 add(format!("ask-{}", ask.id), Kind::Ask, Press::Ask);
             }
-            Item::AskReply(reply) if controls.ask_replies.contains(&reply.id) => {
+            Item::AskReply(reply) if controls.opens(reply) => {
                 add(
                     format!("ask-reply-{}", reply.id),
                     Kind::AskReply,
                     Press::AskReply,
                 );
+            }
+            Item::CallCard(call) if call.opens() => {
+                add(draw::call_card::key(call), Kind::VoiceCall, Press::CallCard);
             }
             Item::Changes(changes) => {
                 use alfonso_core::changes as rules;
@@ -637,7 +674,6 @@ pub(super) fn activation(
 ) -> Option<Activate> {
     // Closures keep the window's id, which outlives the key it came from.
     let which = s.windows.id_of(which);
-    use super::draw;
     let subject = key.to_owned();
     let agent = s.agent(key).map(|agent| agent.id.as_str());
     let item = match &row.what {
@@ -657,27 +693,33 @@ pub(super) fn activation(
                         .to_owned();
                     let call = call.clone();
                     Box::new(move |s, tx| {
-                        crate::dialog::call::open_row(s, &subject, &author, &call, tx);
+                        let entry = call_ref(&call);
+                        crate::dialog::call::open_row(s, &subject, &author, entry, &call, tx);
                     })
                 }
                 Entry::Reasoning(piece) => {
                     let id = piece.id.clone();
                     Box::new(move |s, _| s.chat_toggle_thinking(which, pane, &subject, &id))
                 }
-                Entry::Notice(notice) => Box::new(draw::notice_press(notice)),
+                Entry::Notice(notice) => Box::new(draw::notice_press(notice, key)),
             });
         }
         What::Now(_) | What::End => return None,
     };
     let action: Activate = match (item, target.press) {
-        (Item::Arrivals(arrivals), Press::Arrival(at)) => {
-            Box::new(super::arrival::press(arrivals.rows.get(at)?, agent, s))
-        }
+        (Item::Arrivals(arrivals), Press::Arrival(at)) => Box::new(super::arrival::press(
+            arrivals.rows.get(at)?,
+            (key, agent),
+            s,
+        )),
         (Item::Message(arrival), Press::Arrival(_)) => {
-            Box::new(super::arrival::press(arrival, agent, s))
+            Box::new(super::arrival::press(arrival, (key, agent), s))
         }
         (Item::Ask(ask), Press::Ask) => Box::new(draw::ask_press(ask, agent?)?),
         (Item::AskReply(reply), Press::AskReply) => Box::new(draw::reply_press(s, reply, agent?)?),
+        (Item::CallCard(call), Press::CallCard) => {
+            Box::new(draw::call_card::press(call, pane, agent))
+        }
         (Item::Changes(changes), Press::Changes) => {
             let media = changes.media.clone()?;
             Box::new(move |s, tx| crate::panes::document::open_changes(s, &media, Some(pane), tx))
@@ -718,7 +760,9 @@ pub(super) fn activation(
         (Item::Line(line), Press::Report) => {
             let id = line.id.clone();
             Box::new(move |s, _| {
-                s.edit_chat_reader(which, pane, &subject, |chat| chat.toggle_said(&id))
+                s.edit_chat_reader(which, pane, &subject, |chat, parts| {
+                    chat.toggle_said(&id, parts)
+                })
             })
         }
         _ => return None,

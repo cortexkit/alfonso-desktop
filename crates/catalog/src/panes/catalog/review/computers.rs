@@ -12,11 +12,11 @@
 //! the package itself unavailable. A computer that isn't connected reads as
 //! offline, not as unknown.
 
+use crate::phrases::and_list;
 use crate::wire::commands::module_name;
 use crate::wire::projects::review::{Here, InstalledList, InstalledRow, PackageRef, PendingError};
 
 use super::super::update_failed;
-use super::words::and_list;
 use super::{Attempt, AttemptOrigin, Operation};
 
 /// What the app has of one computer's installed list.

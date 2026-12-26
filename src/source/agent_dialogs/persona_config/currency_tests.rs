@@ -527,7 +527,7 @@ impl Window {
 /// Without a hint, only the opening asks for the read. After one, a read is
 /// already due, and the opening shares it.
 #[test]
-fn opening_made_of_reads_again_what_details_already_holds() {
+fn opening_the_details_again_reads_again_what_they_already_hold() {
     for (paired, after_hint) in [(false, false), (false, true), (true, false), (true, true)] {
         let case = format!("paired: {paired}, after a hint: {after_hint}");
         let mut window = Window::open();
@@ -548,7 +548,7 @@ fn opening_made_of_reads_again_what_details_already_holds() {
                     },
                 );
             }
-            crate::dialog::persona_config::open(s, &agent, "back", tx);
+            crate::dialog::details::open(s, &agent, tx);
             assert_eq!(fresh(s, &agent), None, "{case}");
             assert_eq!(begin_configure(s, &agent, held), None, "{case}");
         });
@@ -688,6 +688,7 @@ fn a_mixed_save_over_an_overtaken_read_sends_and_answers_no_part() {
                         package: "@test/plugin".into(),
                         on: false,
                         server: ServerDigest::None,
+                        signed: None,
                     }],
                 },
                 AbilityChanges {
@@ -730,6 +731,7 @@ fn a_mixed_save_over_an_overtaken_read_sends_and_answers_no_part() {
                                 "abilities"
                             }
                             Answer::GrantChecked(..) => panic!("nothing was checked"),
+                            Answer::Prepared(..) => panic!("nothing was to be signed"),
                         }
                     }
                     _ => panic!("an answer to another dialog"),
@@ -865,6 +867,7 @@ fn parts() -> (PluginSwitches, AbilityChanges) {
             package: "@test/plugin".into(),
             on: false,
             server: ServerDigest::None,
+            signed: None,
         }],
     };
     let abilities = AbilityChanges {

@@ -18,7 +18,7 @@ const RECIPES: &str = "/home/anna/recipes";
 
 fn sample(name: &str) -> Projects {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/mc-import-projects-v2-pretag")
+        .join("../../fixtures/mc-import-projects-v2")
         .join(format!("projects.{name}reply.json"));
     projects(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -135,7 +135,7 @@ fn every_recorded_reply_shows_as_it_should() {
         let read = sample(name);
         let groups = offered(&raw, &known, &[], Some(&read));
         assert_eq!(says(&groups), rows, "{name}");
-        assert_eq!(counts::notes(&read), notes, "{name}");
+        assert_eq!(counts::notes(&read, false), notes, "{name}");
     }
     assert_eq!(says(&offered(&raw, &known, &[], None)), without());
 }
@@ -306,7 +306,7 @@ fn the_lines_under_the_list_count_what_has_no_folder() {
     let mut read = made(&[]);
     let mut gone = |memories, notes| {
         read.without_folder = crate::wire::mc_import::projects::Counts { memories, notes };
-        counts::notes(&read)
+        counts::notes(&read, false)
     };
     assert!(gone(0, 0).is_empty());
     assert_eq!(
@@ -331,7 +331,7 @@ fn the_lines_under_the_list_count_what_has_no_folder() {
     );
     read.truncated = true;
     assert_eq!(
-        counts::notes(&read),
+        counts::notes(&read, false),
         [
             "Only the 500 projects you used last are listed.",
             "1,204 memories and notes belong to projects whose folder wasn’t found.",

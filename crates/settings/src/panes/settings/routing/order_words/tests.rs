@@ -354,41 +354,6 @@ fn each_strategy_says_what_the_list_does_in_each_direction() {
 }
 
 #[test]
-fn the_copy_reads_exactly_as_written() {
-    assert_eq!(
-        STICKY,
-        "For new conversations, Alfonso prefers accounts with more quota left. This list breaks ties. Changing the order won't move existing conversations."
-    );
-    assert_eq!(
-        HYBRID,
-        "For new conversations, Alfonso prefers accounts with fewer runs in progress. This list breaks ties."
-    );
-    assert_eq!(
-        ROUND_ROBIN,
-        "For each run, Alfonso prefers accounts with fewer runs in progress. This list breaks ties."
-    );
-    assert_eq!(
-        ORDERED,
-        "Alfonso tries available accounts in the order shown when it needs a new account. Changing the order won't move existing conversations."
-    );
-    let bottom_up = " Alfonso reads this list from the bottom up.";
-    assert_eq!(HYBRID_BOTTOM_UP, format!("{HYBRID}{bottom_up}"));
-    assert_eq!(ROUND_ROBIN_BOTTOM_UP, format!("{ROUND_ROBIN}{bottom_up}"));
-    assert_eq!(
-        ORDERED_BOTTOM_UP,
-        ORDERED.replace("in the order shown", "from the bottom of this list up")
-    );
-    assert_eq!(
-        UNKNOWN,
-        "Account selection determines how this list is used."
-    );
-    assert_eq!(
-        DIRECTION_IGNORED,
-        "Direction does not affect this selection method."
-    );
-}
-
-#[test]
 fn sticky_reads_the_same_and_notes_direction_whatever_the_direction() {
     let schema = served();
     for direction in [

@@ -89,6 +89,24 @@ fn row_key(pane: u64, columns: usize, first: &str) -> String {
     format!("fleet-{pane}-row-{columns}-{first}")
 }
 
+/// The controls Tab stops at: those of the archived Fonsos' cards, which
+/// stand under the fleet's own. The fleet's cards are the arrows'.
+pub(super) fn archive_stops(s: &InWindow, pane: u64) -> Vec<super::stops::Stop> {
+    let archives = archived::cards(s, s.id());
+    let unread = s.data.archive_fleet.unread();
+    if archives.is_empty() {
+        // The page may say something else in place of its cards.
+        let agents = shown(s, s.id());
+        let replaced = rules::notice(s.model.source, agents.len(), &s.data.fleet, &s.data.link)
+            .is_some()
+            || agents.is_empty() && crate::rail::filter_answered(s, s.id());
+        if replaced {
+            return Vec::new();
+        }
+    }
+    archived::stops(s, pane, &archives, unread)
+}
+
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let window = s.id();
     let agents = shown(s, s.id());
@@ -181,11 +199,16 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 let start = r * columns;
                 let members = &order[start..(start + columns).min(order.len())];
                 let below = if r + 1 < rows { rules::GRID_GAP } else { 0. };
-                el().role("listitem").w_full().pb(below).child(
-                    row()
-                        .w_full()
-                        .gap(rules::GRID_GAP)
-                        .children(members.iter().enumerate().map(|(c, &index)| {
+                // A line of the list holds the cards that stand side by side.
+                let names: Vec<&str> = members
+                    .iter()
+                    .map(|&index| s.model.agents[index].name.as_str())
+                    .collect();
+                let line = el().role("listitem").label(names.join(", "));
+                line.w_full()
+                    .pb(below)
+                    .child(row().w_full().gap(rules::GRID_GAP).children(
+                        members.iter().enumerate().map(|(c, &index)| {
                             let agent = &s.model.agents[index];
                             let content = rules::card(&s.model, agent, rep, cw, ch);
                             let at = Some(start + c);
@@ -199,8 +222,8 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                                 [cw.max(0.), ch],
                                 (selected, ringed),
                             )
-                        })),
-                )
+                        }),
+                    ))
             },
         )
         // The viewport's rows mount in the scroll frame, so there is no

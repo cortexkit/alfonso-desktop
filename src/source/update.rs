@@ -16,7 +16,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 #[cfg(not(test))]
 use std::time::Duration;
 
-use alfonso_core::panes::update::{Next, Plan, Run};
+use alfonso_core::panes::settings::updates::Row;
+use alfonso_core::panes::update::{self as rules, Next, Plan, Run};
 #[cfg(not(test))]
 use alfonso_core::setup::inputs::Ck;
 use alfonso_core::setup::upgrade::{self, RunState};
@@ -44,6 +45,19 @@ pub(crate) struct Read {
     from_here: bool,
     /// What the last answer asks for. The poll does it.
     next: Option<Next>,
+    /// The dialog has shown how the run ended.
+    seen: bool,
+}
+
+impl Read {
+    /// The Updates page's row for a run whose bad end no dialog has shown,
+    /// or that is out of sight.
+    pub(crate) fn unseen_end(&self) -> Option<Row> {
+        let run = self.run.as_ref()?;
+        (!self.seen || !run.over())
+            .then(|| rules::end_row(run))
+            .flatten()
+    }
 }
 
 /// What the window says of a run outside the dialog. It changes far less
@@ -53,6 +67,8 @@ pub(crate) struct Read {
 pub(crate) struct Outside {
     /// The Updates page's line while a run is on.
     pub(crate) line: Option<String>,
+    /// Its row for a run that ended badly while no dialog showed it.
+    pub(crate) ended: Option<Row>,
     /// The link is gone because the run restarts CortexKit.
     pub(crate) restarting: bool,
 }
@@ -107,6 +123,9 @@ pub(crate) struct Driver {
     named: Option<String>,
     /// `ck` was asked for a run since the link was last up.
     looked: bool,
+    /// No window shows the dialog. A plan that `ck` refused is then read
+    /// again only once the person opens it.
+    pub(crate) unwatched: bool,
     #[cfg(test)]
     pub(crate) live_attempts: usize,
 }
@@ -122,6 +141,7 @@ impl Default for Driver {
             restart: Restart::default(),
             named: None,
             looked: false,
+            unwatched: false,
             #[cfg(test)]
             live_attempts: 0,
         }
@@ -173,9 +193,7 @@ fn plan_answered(data: &mut Data, number: u64, answer: Answer) {
             Err(stopped) => Plan::CantAsk(
                 stopped
                     .failure()
-                    .map_or(alfonso_core::panes::update::UNREADABLE, |failure| {
-                        alfonso_core::panes::update::cant_start(failure)
-                    })
+                    .map_or(rules::UNREADABLE, rules::cant_start)
                     .into(),
             ),
         };
@@ -190,15 +208,17 @@ fn last_answered(data: &mut Data, number: u64, answer: Answer) {
             return false;
         }
         match &mut read.run {
-            Some(run) => {
+            Some(run) if !run.over() => {
                 read.next = Some(run.last_answered(last));
                 true
             }
-            // Nothing was known of any run: only one that goes on now is
-            // worth following.
-            None => {
+            // No run was known, or only one that has ended: only another
+            // that goes on now is worth following.
+            ended => {
+                let ended = ended.as_ref().and_then(Run::id);
                 read.next = last
                     .filter(|last| last.state == RunState::Running)
+                    .filter(|last| ended != Some(last.run_id.as_str()))
                     .map(|last| Next::Follow(last.run_id));
                 false
             }
@@ -374,6 +394,7 @@ impl Driver {
         let read = &mut *data.update;
         read.plan = Plan::None;
         read.run = Some(Run::started(digest));
+        read.seen = false;
         read.from_here = true;
         read.run_number = number;
         self.take(data, live, run);
@@ -400,6 +421,7 @@ impl Driver {
         let read = &mut *data.update;
         if read.run.as_ref().and_then(Run::id) != Some(id) {
             read.run = Some(Run::followed(id));
+            read.seen = false;
             read.from_here = false;
             read.plan = Plan::None;
         }
@@ -450,7 +472,8 @@ impl Driver {
         if !no_link {
             self.looked = false;
         } else if !std::mem::replace(&mut self.looked, true)
-            && Shown::peek(&data.update).run.is_none()
+            && (Shown::peek(&data.update).run.is_none()
+                || Shown::peek(&data.update).unseen_end().is_some())
             && self.may_start(live, run)
         {
             let number = self.ask(live, upgrade::last_args(), last_answered);
@@ -485,22 +508,32 @@ impl Driver {
                 Some(Next::Follow(id)) => self.follow(data, live, run, &id),
             }
         }
-        if let Some(note) = Shown::peek(&data.update)
-            .run
-            .as_ref()
-            .and_then(Run::plan_again)
+        if !self.unwatched
+            && let Some(note) = Shown::peek(&data.update)
+                .run
+                .as_ref()
+                .and_then(Run::plan_again)
         {
             self.read_plan(data, live, run, Some(note));
         }
         crate::shown::write_stamp() != before
     }
 
+    /// The dialog is shown. Once the run is over, it has shown how.
+    pub(crate) fn saw(&mut self, data: &mut Data) {
+        if !Self::running(data) && !Shown::peek(&data.update).seen {
+            Shown::quiet(&mut data.update).seen = true;
+        }
+    }
+
     /// Forgets the plan and an ended run once no window shows the dialog.
-    /// The run stays while the words about its restart still stand.
+    /// The run stays while the words about its restart still stand, and until
+    /// the person has seen an end that wasn't good.
     pub(crate) fn forget(&mut self, data: &mut Data) {
         let read = Shown::peek(&data.update);
         let nothing = read.run.is_none() && read.plan == Plan::None;
-        if !nothing && !Self::running(data) && self.restart.deadline().is_none() {
+        let kept = self.restart.deadline().is_some() || read.unseen_end().is_some();
+        if !nothing && !Self::running(data) && !kept {
             let read = &mut *data.update;
             read.run = None;
             read.plan = Plan::None;

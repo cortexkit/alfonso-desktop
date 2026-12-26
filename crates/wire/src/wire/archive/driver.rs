@@ -228,6 +228,11 @@ pub enum TargetReason {
         writes: String,
         reads: Option<Vec<String>>,
     },
+    /// The computer can take the Fonso, but this module doesn't run there:
+    /// what it keeps for the Fonso waits until it does.
+    WaitsForModule {
+        module: String,
+    },
     #[serde(other)]
     Unknown,
 }

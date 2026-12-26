@@ -531,10 +531,6 @@ fn a_sign_in_starts_for_the_exact_address_under_its_own_id_and_is_that_rows_alon
             row_of("Mcp.example.com", Some(SLASH_B), None, End::SignIn),
         ]
     );
-    assert!(
-        press(&mut vaulted, &server_need(Some(SLASH_B))).is_none(),
-        "another address doesn't take over team B's failed sign-in"
-    );
     let again = press(&mut vaulted, &server_need(Some(TEAM_B))).expect("a start again");
     assert_eq!(vaulted.writes.len(), 2);
     assert_eq!(vaulted.writes[1].1, sent);

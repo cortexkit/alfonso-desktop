@@ -153,8 +153,14 @@ const PANEL: Acts = Acts {
 pub struct Opened {
     opening: String,
     agent: String,
+    /// Where the Fonso was when the choices shown were read: Change sends
+    /// there and nowhere else.
     at: ChatAt,
+    /// The new link the choices were asked for over, to follow the Fonso's
+    /// computer once they come.
+    asked: Option<ChatAt>,
     runner: String,
+    retry_at: Option<std::time::Instant>,
     pub(super) panel: Panel,
 }
 
@@ -181,7 +187,7 @@ struct ChangeButton {
 
 pub(crate) fn open(s: &mut App, agent: &str, tx: &mut Tx) {
     // The model is chosen by the computer the Alfonso runs on.
-    if s.data.waiting_to_write(agent) {
+    if s.data.out_of_hand(agent) {
         return;
     }
     let Some((runner, current)) = rules::hosted(&s.data.details, agent).cloned() else {
@@ -207,7 +213,9 @@ pub(crate) fn open(s: &mut App, agent: &str, tx: &mut Tx) {
             opening: opening.clone(),
             agent: agent.to_owned(),
             at,
+            asked: None,
             runner: runner.clone(),
+            retry_at: None,
             panel: Panel::new(picker),
         })),
     );
@@ -227,14 +235,60 @@ pub(crate) fn open(s: &mut App, agent: &str, tx: &mut Tx) {
 }
 
 impl Opened {
+    /// Whether the Fonso is on another computer or in another chat than when
+    /// the dialog opened. A paired computer that has no link, or a new one,
+    /// is still the same by its fingerprint.
     pub(super) fn left(&self, s: &App) -> bool {
-        self.at != s.data.chat_at(&self.agent)
+        let now = s.data.chat_at(&self.agent);
+        let computer = self.at.place.computer();
+        self.at.key != now.key || computer != now.place.computer()
+    }
+
+    /// Whether Change can send: the Fonso is reached as it was when the
+    /// choices shown were read.
+    fn linked(&self, s: &App) -> bool {
+        self.at == s.data.chat_at(&self.agent)
     }
 
     /// Lets a test send a second model list to the same open dialog.
     #[cfg(test)]
     pub(super) fn opening(&self) -> &str {
         &self.opening
+    }
+}
+
+/// Reads the choices once over the new link of the Fonso's computer. The
+/// dialog keeps its search and picks meanwhile, and Change waits, dimmed.
+pub(super) fn follow_link(s: &mut App, which: WindowId, tx: &mut Tx) {
+    let Some(Dialog::Model(opened)) = s.windows.get(which).dialog.as_ref() else {
+        return;
+    };
+    let now = s.data.chat_at(&opened.agent);
+    let following = opened.at != now
+        && opened.asked.as_ref() != Some(&now)
+        && now.place.fingerprint().is_some();
+    let refreshing = opened.at == now
+        && opened.retry_at.is_some_and(|at| at <= crate::gate::now(s))
+        && opened.panel.picker.pending_models()
+        && !opened.panel.picker.unsettled();
+    if opened.left(s) || !(following || refreshing) {
+        return;
+    }
+    let read = ChoiceRead {
+        opening: opened.opening.clone(),
+        agent: opened.agent.clone(),
+        runner: opened.runner.clone(),
+        harness: runner_harness(&s.data, &opened.agent).map(str::to_owned),
+    };
+    if let Some(opened) = opened_mut(s, which) {
+        if following {
+            opened.asked = Some(now);
+        }
+        opened.retry_at = None;
+    }
+    agent_dialogs::choices(s, read);
+    if !s.data.agent_dialogs.replies.is_empty() {
+        tx.wake_after(std::time::Duration::ZERO);
     }
 }
 
@@ -334,7 +388,18 @@ pub(super) fn listed(
             .remember(&read.runner, read.harness.as_deref(), choices.clone());
     }
     let names = Shown::peek(&s.data.model_names).clone();
+    let clock = crate::gate::now(s);
+    let now = s.data.chat_at(&read.agent);
+    let same_runner = rules::hosted(&s.data.details, &read.agent)
+        .is_some_and(|(runner, _)| *runner == read.runner);
     let opened = opened_mut(s, which).expect("the opening taking the reply");
+    // A change on its way when the link went keeps its Change where it was:
+    // nobody knows whether it arrived.
+    let follows = opened.at != now
+        && opened.asked.as_ref() == Some(&now)
+        && same_runner
+        && result.is_ok()
+        && !opened.panel.picker.unsettled();
     match result {
         Ok(choices) => {
             let had_search = opened.panel.picker.notice().is_none();
@@ -357,6 +422,18 @@ pub(super) fn listed(
                 alfonso_core::log_line!("model dialog: kept the last list; routing: {reason}");
             }
         }
+    }
+    if opened.panel.picker.pending_models() {
+        let wait = alfonso_core::panes::empty_models::RETRY;
+        opened.retry_at = Some(clock + wait);
+        tx.wake_after(wait);
+    } else {
+        opened.retry_at = None;
+    }
+    if follows {
+        opened.at = now;
+        opened.panel.revision += 1;
+        crate::gate::rest_again(s, which);
     }
     true
 }
@@ -456,7 +533,8 @@ impl Reviewed {
             return None;
         };
         if opened.opening != self.opening
-            || opened.left(s)
+            || !opened.linked(s)
+            || opened.at != self.at
             || opened.panel.revision != self.revision
             || !self.facts_hold(&s.data)
             || s.agent(&self.agent).map(|agent| agent.name.as_str()) != self.shown_name.as_deref()
@@ -479,7 +557,7 @@ fn change(s: &mut App, tx: &mut Tx, shown: &Painted<head_model::Selection>) {
     if !opened.panel.shows(shown) {
         return;
     }
-    if opened.left(s)
+    if !opened.linked(s)
         || !rules::hosted(&s.data.details, &opened.agent)
             .is_some_and(|(runner, _)| runner == &opened.runner)
     {
@@ -791,6 +869,33 @@ fn paragraph(value: impl Into<String>, style: TextStyle, ink: Color) -> El {
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let agent = s.agent(&opened.agent);
     let name = agent.map_or(opened.agent.as_str(), |a| &a.name);
+    let harness = runner_harness(&s.data, &opened.agent)
+        .or_else(|| {
+            agent
+                .map(|agent| agent.harness.as_str())
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or("broca");
+    let computer = opened.at.place.fingerprint().map(|fingerprint| {
+        s.data
+            .known_computer_name(fingerprint)
+            .unwrap_or_else(|| "the paired computer".into())
+    });
+    let computer = computer.as_deref();
+    let picker = &opened.panel.picker;
+    let empty_models = picker.empty_models(harness, computer).map(|mut notice| {
+        if computer.is_none()
+            && picker.no_empty_reason()
+            && let Some(program) = alfonso_core::panes::harness_install::hire_line(
+                &s.data.harness_programs.programs,
+                harness,
+            )
+        {
+            notice.words = program.line.words;
+            notice.open = None;
+        }
+        notice
+    });
     frame(
         s,
         &opened.panel,
@@ -800,7 +905,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             subtitle: rules::SUBTITLE.into(),
             main: CHANGE,
             cancel,
-            ready: true,
+            ready: opened.linked(s),
+            above_foot: None,
+            empty_models,
         },
     )
 }
@@ -817,6 +924,9 @@ pub(super) struct Around {
     pub cancel: fn(&mut App, &mut Tx),
     /// Whether what the dialog is for can take a pick now.
     pub ready: bool,
+    /// A line over the buttons, under everything there is to pick.
+    pub above_foot: Option<&'static str>,
+    pub empty_models: Option<alfonso_core::panes::empty_models::Notice>,
 }
 
 /// The whole dialog around `panel`: its head, the search, the columns and
@@ -829,23 +939,33 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
         main,
         cancel,
         ready,
+        above_foot,
+        empty_models,
     } = around;
     let p = &s.palette;
     let picker = &panel.picker;
     let notice = picker.notice();
     let status_only = notice.is_some();
-    let body = match notice {
-        Some(Notice::Quiet(words)) => col()
+    let body = if let Some(empty) = empty_models {
+        col()
             .w_full()
             .min_w(0.)
             .padding(S16)
-            .child(paragraph(words, TEXT, p.ink_3)),
-        Some(Notice::Failed(words)) => col()
-            .w_full()
-            .min_w(0.)
-            .padding(S16)
-            .child(paragraph(words, TEXT, p.danger)),
-        None => picker_body(s, panel),
+            .child(super::empty_models::words(s, empty))
+    } else {
+        match notice {
+            Some(Notice::Quiet(words)) => col()
+                .w_full()
+                .min_w(0.)
+                .padding(S16)
+                .child(paragraph(words, TEXT, p.ink_3)),
+            Some(Notice::Failed(words)) => col()
+                .w_full()
+                .min_w(0.)
+                .padding(S16)
+                .child(paragraph(words, TEXT, p.danger)),
+            None => picker_body(s, panel, above_foot),
+        }
     };
     let mut head = Head::new(s, title.clone());
     head.tile = tile;
@@ -927,7 +1047,7 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
 /// The search and the switch, the two columns, and the effort and speed
 /// under them, where the pick can take any. The columns and the effort and speed keep their heights
 /// whatever shows, so nothing under the search moves while it narrows.
-fn picker_body(s: &InWindow, panel: &Panel) -> El {
+fn picker_body(s: &InWindow, panel: &Panel, above_foot: Option<&'static str>) -> El {
     let p = &s.palette;
     let window = s.id();
     let has_options = panel.picker.has_options();
@@ -956,6 +1076,14 @@ fn picker_body(s: &InWindow, panel: &Panel) -> El {
                 .px(INSET)
                 .pb(S12)
                 .child(paragraph(note, TEXT, p.write_failure(note)).wrap_anywhere())
+        }))
+        .children(above_foot.map(|words| {
+            col()
+                .w_full()
+                .min_w(0.)
+                .px(INSET)
+                .pb(S12)
+                .child(paragraph(words, TEXT, p.ink_3))
         }))
 }
 

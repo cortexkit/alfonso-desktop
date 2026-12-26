@@ -279,3 +279,18 @@ fn an_edit_keeps_unchanged_fields_and_moves_own_words() {
         &mut Entered::Text(String::new())
     ));
 }
+
+/// Said at the next opening of a question whose answer wasn't taken after it
+/// was closed. The reason can still be told from the sentence before it, so
+/// that a busy service is drawn as a warning and not as an error.
+#[test]
+fn an_answer_that_was_not_taken_is_named_with_its_reason() {
+    let words = not_sent(crate::wire::BUSY_WRITE);
+    assert_eq!(
+        words,
+        "Your answer wasn\u{2019}t sent. A service on this computer is starting or busy. Try again \
+         in a moment."
+    );
+    assert!(crate::wire::busy_write(reason(&words)));
+    assert_eq!(reason("Not accepted."), "Not accepted.");
+}

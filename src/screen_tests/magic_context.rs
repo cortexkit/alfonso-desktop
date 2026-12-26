@@ -14,8 +14,12 @@ use crate::{
     state::{App, window::MagicView},
 };
 
+#[path = "magic_context/changed.rs"]
+mod changed;
 #[path = "magic_context/edits.rs"]
 mod edits;
+#[path = "magic_context/pane_lists.rs"]
+mod pane_lists;
 #[path = "magic_context/simulator.rs"]
 mod simulator;
 #[path = "magic_context/windows.rs"]
@@ -1397,11 +1401,13 @@ fn magic_context_pane_corner_gives_way_to_a_long_project_name() {
 }
 
 #[test]
-fn magic_context_project_it_has_no_chat_in_reads_as_empty_not_as_a_failure() {
+fn magic_context_project_it_has_no_chat_in_is_neither_empty_nor_a_failed_read() {
     // Magic Context answers `project_unknown` for a registered project it
-    // has no chat in. That project has no memories; the You page must not
-    // say a read failed because of it, and the project folds in with the
-    // others that have none.
+    // has no chat in, and lists none of its memories. The project can have
+    // some all the same, as one shared from another computer does, so its
+    // page says why nothing is listed, and the fold it goes into doesn't say
+    // that it has none. The You page must not say a read failed because of
+    // it.
     let (mut rt, _) = window_replies(|op, params| {
         if matches!(op, Op::McMemoriesStats | Op::McDreamerStatus)
             && (params["owner"] == "pj-notes" || params["project"] == "pj-notes")
@@ -1418,9 +1424,21 @@ fn magic_context_project_it_has_no_chat_in_reads_as_empty_not_as_a_failure() {
     key(&mut rt, Key::Text("notes".into()));
     key(&mut rt, Key::Enter);
     until(&mut rt, |rt| view(&rt.state).project() == Some("pj-notes"));
+    let says = |rt: &Runtime<App>, words: &dyn Fn(&str) -> bool| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(words))
+    };
+    until(&mut rt, |rt| {
+        says(rt, &|text| {
+            text.starts_with("Magic Context has no chat in ")
+                && text.ends_with(" on this computer yet, so it can’t list its memories.")
+        })
+    });
+    assert!(!says(&rt, &|text| text == "No memories"));
     projects(&mut rt);
     until(&mut rt, |rt| {
-        labelled(rt, "1 project with no memories").is_some()
+        labelled(rt, "1 project with no known memories").is_some()
     });
     assert!(
         !rt.elements()
@@ -1792,6 +1810,8 @@ fn magic_context_opened_memory_keeps_keyboard_on_the_list() {
     assert_eq!(drawn(&rt, "mc-history-toggle").expanded, Some(false));
     tab_to(&mut rt, "mc-edit-category");
     key(&mut rt, Key::Enter);
+    // The menu has every category a memory can be put in, in the order
+    // Magic Context lists them, and opens on the one this memory is in.
     until(&mut rt, |rt| {
         rt.state.windows.first().menu.is_some()
             && rt.elements().iter().any(|e| {

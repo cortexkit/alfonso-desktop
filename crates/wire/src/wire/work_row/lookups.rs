@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 
-use super::Outcome;
+use super::{Found, Outcome};
 
 #[derive(Debug, PartialEq)]
 pub enum Lookup {
@@ -41,6 +41,27 @@ impl WorkLookups {
         true
     }
 
+    /// Forgets the answer to `id`, so that a press asks again: work that
+    /// couldn't be opened may have started since.
+    pub fn forget(&mut self, id: &str) {
+        if let Some(Lookup::Answer(_)) = self.get(id) {
+            self.by_id.remove(id);
+            self.answered.retain(|held| held != id);
+        }
+    }
+
+    /// Replaces each kept answer for the same work with `found`, its row as it
+    /// is now.
+    pub fn refresh(&mut self, found: &Found) {
+        for lookup in self.by_id.values_mut() {
+            if let Lookup::Answer(Outcome::Found(held)) = lookup
+                && held.work.id == found.work.id
+            {
+                held.as_mut().clone_from(found);
+            }
+        }
+    }
+
     pub fn answer(&mut self, id: &str, answer: Outcome) {
         let Some(lookup @ Lookup::Asking) = self.by_id.get_mut(id) else {
             return;
@@ -61,7 +82,6 @@ impl WorkLookups {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::work_row::Found;
 
     fn row() -> Outcome {
         Outcome::Found(Box::new(Found {
@@ -115,6 +135,29 @@ mod tests {
                 Some(&Lookup::Answer(row()))
             );
         }
+    }
+
+    #[test]
+    fn a_kept_row_is_replaced_by_a_newer_one_and_forgotten_for_the_next_press() {
+        let mut lookups = WorkLookups::default();
+        // An execution's id and its item's own id find the same row.
+        for id in ["bg_run", "wi_item"] {
+            assert!(lookups.ask(id));
+            lookups.answer(id, row());
+        }
+        let Outcome::Found(mut newer) = row() else {
+            unreachable!()
+        };
+        newer.work.title = "Review, again".into();
+        lookups.refresh(&newer);
+        let newer = Lookup::Answer(Outcome::Found(newer));
+        assert_eq!(lookups.get("bg_run"), Some(&newer));
+        assert_eq!(lookups.get("wi_item"), Some(&newer));
+        lookups.forget("bg_run");
+        assert_eq!(lookups.answered, ["wi_item"]);
+        assert!(lookups.ask("bg_run"));
+        lookups.forget("bg_run");
+        assert_eq!(lookups.get("bg_run"), Some(&Lookup::Asking), "on its way");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! windows only look: no press in them does anything.
 
 use alfonso_core::account_login::Secret;
+use alfonso_core::wire::computers::introductions::IntroducedBy;
 use alfonso_core::wire::computers::{
     Candidate, Device as Paired, DeviceEvent, RemotePairing, Share,
 };
@@ -38,6 +39,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         s.data.device_approvals.read = Some(Ok(vec![request_card(s.model.now)]));
     }),
     ("remove-computer-removed", |s| removed(s, "", keys(""))),
+    ("remove-computer-still-paired", |s| {
+        removed(s, "", keys(""));
+        came_through_laptop(s);
+    }),
     ("remove-computer-half", |s| {
         page(s, "");
         gone(s);
@@ -117,6 +122,7 @@ fn paired(id: &str, name: String, class: &str, platform: &str) -> Paired {
         proof: None,
         hub_conflict: None,
         introduced_by: None,
+        app_version: None,
     }
 }
 
@@ -209,6 +215,25 @@ fn gone(s: &mut App) {
     if let Some(Ok(list)) = &mut s.data.computers.read {
         list.devices.remove(0);
     }
+}
+
+/// Office was paired here through the laptop that is gone.
+fn came_through_laptop(s: &mut App) {
+    let held = &mut s.data.computers;
+    held.introduction_epoch = Some(1);
+    let Some(mut inventory) = held.inventory.clone() else {
+        return;
+    };
+    for device in &mut inventory.devices {
+        if device.fingerprint == OFFICE {
+            device.trust = Some("verified".into());
+            device.introduced_by = Some(IntroducedBy {
+                fingerprint: LAPTOP.into(),
+                name: None,
+            });
+        }
+    }
+    held.apply_devices(DeviceEvent::Snapshot(inventory));
 }
 
 fn device(tail: &str) -> Device {

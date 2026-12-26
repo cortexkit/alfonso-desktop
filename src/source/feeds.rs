@@ -69,7 +69,7 @@ pub(super) fn follow_steps(consumer: Arc<SubcConsumer>, out: &Out) {
 }
 
 impl Data {
-    pub(super) fn receive_step(&mut self, event: steps::Event) {
+    pub(crate) fn receive_step(&mut self, event: steps::Event) {
         Shown::apply(&mut self.steps, |held| held.receive(event));
     }
 
@@ -148,9 +148,6 @@ impl Data {
         if archive_changed {
             super::archive_fleet::refresh(self);
         }
-        // A press for a Fonso that moved reads nothing more, even if the
-        // Fonso moves back before the next poll.
-        super::permission_reads::email_offer::places_changed(self);
         read_again
     }
 }

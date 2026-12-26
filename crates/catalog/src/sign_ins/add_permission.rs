@@ -14,16 +14,6 @@ use crate::panes::catalog::review::rescope::{self, Account};
 use crate::sign_ins::state::State as Vault;
 use crate::wire::projects::review::Scope;
 
-/// Whether the app says that a sign-in lacks a plugin's permissions, and
-/// offers to add them. Off until its screens are approved: an installation
-/// then ends, and a plugin's page reads, as before it could.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests.
-pub fn offered() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
-}
-
 /// The part's button.
 pub const ADD_PERMISSION: &str = "Add permission";
 

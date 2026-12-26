@@ -7,6 +7,7 @@
 
 use alfonso_core::panes::reader::{DraftCard, MarkLine, ReplyLine};
 use alfonso_core::panes::review_send::{self, Bar, Tone};
+use alfonso_core::spoken;
 use alfonso_core::wire::reviews::MarkState;
 use rune::{Cursor, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text_input};
 
@@ -272,14 +273,23 @@ fn text_button(key: String, label: &'static str, colour: rune::Color) -> El {
 }
 
 /// A note's waiting state, in place of its own: "Done · not sent", with
-/// Undo while its round isn't on its way.
-pub(super) fn mark_line(pane: u64, on: &OnReview, note: &str, mark: MarkLine, p: &Palette) -> El {
+/// Undo while its round isn't on its way. `about` is the note in words.
+pub(super) fn mark_line(
+    pane: u64,
+    on: &OnReview,
+    note: &str,
+    about: &str,
+    mark: MarkLine,
+    p: &Palette,
+) -> El {
     let undo = mark.undo.then(|| {
         let (on, note, key) = (on.clone(), note.to_owned(), control(pane, "undo", note));
-        text_button(key, review_send::UNDO, p.link_ink).on_press(move |s: &mut App, tx: &mut Tx| {
-            undo(s, tx.window_key(), &on, &note);
-            crate::ui::focus(tx, crate::holder::pane_key(pane));
-        })
+        text_button(key, review_send::UNDO, p.link_ink)
+            .label(spoken::about_text(review_send::UNDO, about))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                undo(s, tx.window_key(), &on, &note);
+                crate::ui::focus(tx, crate::holder::pane_key(pane));
+            })
     });
     row()
         .gap(S4)
@@ -360,8 +370,9 @@ pub(super) fn thread_reply(
                 (on.clone(), note.to_owned(), draft.id.clone(), text.clone());
             let key = control(pane, "edit", &draft.id);
             let back = key.clone();
-            text_button(key, review_send::EDIT, p.ink_2).on_press(
-                move |s: &mut App, tx: &mut Tx| {
+            text_button(key, review_send::EDIT, p.ink_2)
+                .label(spoken::about_text(review_send::EDIT, &text))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     let field = Field::Reply {
                         on: on.clone(),
                         note: note.clone(),
@@ -371,8 +382,7 @@ pub(super) fn thread_reply(
                         back: Some(back.clone()),
                     };
                     open(s, pane, field, tx);
-                },
-            )
+                })
         };
         let delete = {
             let (on, id) = (on.clone(), draft.id.clone());
@@ -381,6 +391,7 @@ pub(super) fn thread_reply(
                 review_send::DELETE,
                 p.ink_2,
             )
+            .label(spoken::about_text(review_send::DELETE, &text))
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 change_drafts(s, tx.window_key(), &on.key, &on.subject, |notes| {
                     notes.remove_reply(&id)
@@ -635,7 +646,7 @@ pub(super) fn bar(pane: u64, drawn: &DrawnSend, bar: Bar, p: &Palette) -> El {
     let ink = match tone {
         Tone::Plain => p.ink_2,
         Tone::Refused => p.danger,
-        Tone::Unknown => p.warn,
+        Tone::Unknown => p.page_warning,
     };
     let send = send.map(|send| {
         let key = format!("reader-{pane}-send");

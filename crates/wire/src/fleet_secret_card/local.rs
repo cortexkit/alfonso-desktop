@@ -17,8 +17,8 @@
 //!   clock. The [`Handoff`] it makes is the one thing a later step may
 //!   commit; nothing here sends it.
 //! - [`Attempts`] holds, for the whole app, what became of each filing's
-//!   Allow and Decline, so two windows never start two and nothing is sent
-//!   for a filing whose outcome nobody can be sure of.
+//!   Allow and Decline, so two windows never start two, and an Allow the
+//!   vault granted or may have granted is only ever gone on with.
 //! - [`replies`] reads what the vault's commit and Approvals' choice came
 //!   back with, from the raw reply, before anything that could drop
 //!   evidence does.
@@ -29,6 +29,7 @@ use serde_json::Value;
 
 pub use super::MOST_SAFE;
 use super::{Filing, Refusal, Route, allow_eligibility};
+use crate::approvals_under_way::{self, Entry};
 use crate::wire::consent::Card;
 use crate::wire::vault_approval::{Authority, Duration};
 use crate::wire::vault_cards::home::Home;
@@ -37,7 +38,7 @@ use crate::wire::vault_cards::{ApprovalRequest, SecretUse, Statement};
 mod attempts;
 pub mod replies;
 
-pub use attempts::{AttemptKey, Attempts};
+pub use attempts::{Again, AttemptKey, Attempts, Commit, UNPROVEN};
 
 #[cfg(test)]
 mod attempts_tests;
@@ -135,12 +136,7 @@ pub fn review(card: &Card, facts: &Facts<'_>, now_ms: i64) -> Result<Review, Ref
         return Err(Refusal::Machine);
     }
     let home = facts.home.ok_or(Refusal::Home)?;
-    let Authority::Confirm(fingerprint) = home.authority() else {
-        return Err(Refusal::Home);
-    };
-    if !home.is_explicit_fleet_home()
-        || statement.member_id.strip_prefix("fed-computer:") != Some(fingerprint.as_str())
-    {
+    if !home_confirms(home, &statement.member_id) {
         return Err(Refusal::Home);
     }
     let local_program = matches!(statement.use_, SecretUse::Local(_));
@@ -173,6 +169,15 @@ pub fn review(card: &Card, facts: &Facts<'_>, now_ms: i64) -> Result<Review, Ref
         return Err(Refusal::Deadline);
     }
     Ok(review)
+}
+
+/// Whether the vault answered that it is the explicit fleet home and can
+/// confirm for the member named in the filing. This says nothing about
+/// which computer actually filed the card.
+pub fn home_confirms(home: &Home, member: &str) -> bool {
+    home.is_explicit_fleet_home()
+        && matches!(home.authority(), Authority::Confirm(fingerprint)
+            if member.strip_prefix("fed-computer:") == Some(fingerprint.as_str()))
 }
 
 impl Review {
@@ -226,9 +231,12 @@ impl Review {
 
     /// The app-wide key this filing's Allow is held under: M, the card and
     /// its round as served, an omitted round apart from an explicit zero.
+    ///
+    /// An Allow from before the app started names no M, so its key stands for
+    /// every M: the list it is on can only be this computer's own.
     pub fn key(&self) -> AttemptKey {
         AttemptKey {
-            machine: Some(self.machine.clone()),
+            machine: (!self.machine.is_empty()).then(|| self.machine.clone()),
             card: self.card.clone(),
             round: self.round,
         }
@@ -277,6 +285,80 @@ pub struct Handoff {
 }
 
 impl Handoff {
+    /// The Allow `kept` before the app started, for the filing `card` is now.
+    /// Its commit is built from the card as a press builds it, and there is
+    /// none when that doesn't give the kept one byte for byte: the card
+    /// changed, or the entry was never this app's.
+    ///
+    /// Its review names no machine and no connection. No window can show an
+    /// equal one, so it never stands for a press made now.
+    pub(super) fn continued(card: &Card, kept: &Entry) -> Option<Box<Self>> {
+        let approvals_under_way::Answer::Fleet { choice, duration } = &kept.answer else {
+            return None;
+        };
+        let fleet = allow_eligibility(card, Route::Local).ok()?;
+        let filing = card.fleet.clone()?;
+        let duration = Duration::parse(duration.as_deref()?)
+            .filter(|duration| fleet.item.decoded.durations.contains(duration))?;
+        let round = match filing.round() {
+            None => None,
+            Some(round) => Some(u64::try_from(safe(Some(round))?).ok()?),
+        };
+        let review = Review {
+            card: card.id.clone(),
+            round,
+            statement: fleet.item.clone(),
+            machine: String::new(),
+            duration,
+            created_at_ms: safe(filing.created_at_ms())?,
+            expires_at_ms: safe(filing.member("expiresAtMs"))?,
+            serving: Serving {
+                epoch: 0,
+                list: 0,
+                home: 0,
+            },
+            filing,
+        };
+        let issued_at_ms = kept.envelopes()?.first()?["issued_at_ms"].as_i64()?;
+        let handoff = review.issue(issued_at_ms).ok()?;
+        let now = handoff.entry();
+        (now.key() == kept.key()
+            && now.operation == kept.operation
+            && now.request == kept.request
+            && *choice == handoff.choice())
+        .then_some(handoff)
+    }
+
+    fn choice(&self) -> &'static str {
+        let filing = &self.review.filing;
+        filing.choice_id(super::Action::Allow, self.review.duration)
+    }
+
+    /// What is kept of this Allow in the app's file.
+    pub(super) fn entry(&self) -> Entry {
+        let review = &self.review;
+        let (_, _, body) = crate::wire::request(self.request.op, &self.request.params);
+        Entry {
+            answer: approvals_under_way::Answer::Fleet {
+                choice: self.choice().to_owned(),
+                duration: Some(review.duration.as_str().to_owned()),
+            },
+            computer: None,
+            card: review.card.clone(),
+            round: review.round,
+            digest: approvals_under_way::digest(&serde_json::json!([
+                review.card,
+                review.round,
+                review.filing.members,
+            ])),
+            stage: approvals_under_way::Stage::Asked,
+            operation: approvals_under_way::Operation::of(self.request.op)
+                .expect("a fleet commit's own operation"),
+            request: String::from_utf8(body).expect("a request is JSON"),
+            until: approvals_under_way::until(review.expires_at_ms),
+        }
+    }
+
     pub fn review(&self) -> &Review {
         &self.review
     }

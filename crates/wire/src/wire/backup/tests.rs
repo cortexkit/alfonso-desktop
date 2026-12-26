@@ -410,6 +410,8 @@ fn backup_computers_decode() {
             state: Some(ComputerState::UpToDate),
             // Recorded as null: engram can't tie the computer to the fleet.
             machine: None,
+            removed: false,
+            key_change_owed: false,
         }]
     );
 }
@@ -468,6 +470,8 @@ fn backup_computers_with_names_decode() {
                 restore_points: Some(2),
                 state: Some(ComputerState::UpToDate),
                 machine: None,
+                removed: false,
+                key_change_owed: false,
             },
             Computer {
                 computer: "22222222222222222222222222222222".into(),
@@ -479,6 +483,8 @@ fn backup_computers_with_names_decode() {
                 restore_points: Some(0),
                 state: Some(ComputerState::Behind),
                 machine: Some("0123456789abcdef0123456789abcdef".into()),
+                removed: false,
+                key_change_owed: false,
             },
         ]
     );

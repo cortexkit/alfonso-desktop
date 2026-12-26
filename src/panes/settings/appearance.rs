@@ -3,12 +3,12 @@
 use alfonso_core::input::SendKey;
 use alfonso_core::panes::settings as rules;
 use alfonso_core::panes::settings::search::Control;
-use rune::{Cursor, El, Spring, Tx, col, el, row};
+use rune::{Color, Cursor, El, Spring, Tx, col, el, row};
 
 use super::{Edge, frame, line};
 use crate::palette::{Palette, Theme};
 use crate::state::{App, InWindow};
-use crate::ui::scale::{S4, S6, S10, S12, S24, SETTINGS_ROW_MIN};
+use crate::ui::scale::{RADIUS_CARD, S4, S6, S10, S12, S24, SETTINGS_ROW_MIN};
 use crate::ui::{MEDIUM, REGULAR};
 
 const THEME: &str = "theme-choices";
@@ -199,7 +199,14 @@ fn card(s: &InWindow, pane: u64, width: f32, group: &str, swatches: El) -> El {
         .motion(Spring::NONE)
         .px(across)
         .py(down)
-        .fill(if reached { p.sheet_3 } else { p.sheet })
+        // A row at rest has no fill: a square one would paint over the
+        // card's rounded corners.
+        .radius(RADIUS_CARD)
+        .fill(if reached {
+            p.sheet_3
+        } else {
+            Color::TRANSPARENT
+        })
         .focus_selected(selected);
     if accent {
         card.focus_ring_for(crate::holder::pane_key(pane), 2., 2., p.control_ring)

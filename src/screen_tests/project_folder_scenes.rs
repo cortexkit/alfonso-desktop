@@ -59,7 +59,7 @@ const STATES: &[(&str, &[&str])] = &[
     ),
     (
         "projects-folder-remote",
-        &["Confirm here to clone the repository on Workshop."],
+        &["Verify it\u{2019}s you here to clone the repository on Workshop."],
     ),
     (
         "projects-folder-progress",
@@ -78,6 +78,17 @@ const STATES: &[(&str, &[&str])] = &[
     (
         "projects-folder-exists",
         &["A folder named notes already exists."],
+    ),
+    (
+        "projects-folder-declined",
+        &["Verifying it’s you didn’t complete, so nothing was changed."],
+    ),
+    (
+        "projects-folder-cannot-ask",
+        &[
+            "This computer can’t ask you to verify it’s you, so nothing was changed.",
+            "CortexKit can't ask whether it's you yet. Set it up with ck setup operator-prompt. It needs your administrator password once.",
+        ],
     ),
     (
         "projects-folder-private",

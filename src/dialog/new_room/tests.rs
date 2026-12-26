@@ -542,7 +542,7 @@ fn an_invited_alfonso_gone_from_the_fleet_makes_create_do_nothing() {
         rt.update(move |s, _| s.model.agents.retain(|agent| agent.id != gone));
         settle(&mut rt, 2);
         let before = fields(&rt);
-        assert_eq!(before.2, "1 agent", "{how}");
+        assert_eq!(before.2, "1 Fonso", "{how}");
         crate::gate::take_attempted();
         create(&mut rt, how);
         settle(&mut rt, 4);

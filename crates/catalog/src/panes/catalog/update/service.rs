@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{Selection, package_label, readiness};
+use super::super::{Selection, package_label, readiness};
 use crate::wire::cloud_catalog::browse::Kind;
 use crate::wire::projects::kinds::{ApprovalHere, Installed, Local, Origin};
 use crate::wire::projects::update_check::{Failure, RawRow, Snapshot, Status};

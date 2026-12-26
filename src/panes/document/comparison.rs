@@ -16,7 +16,7 @@ use alfonso_core::{
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, row, text};
 use rune_kit::markdown::{Highlight, Markdown};
 
-use super::{Opened, ReadSide, draw, open_link, read::Reply};
+use super::{Opened, ReadSide, draw, open_link, read::Reply, shown_origin};
 use crate::state::{InWindow, WindowId};
 use crate::ui::scale::{S2, S4, S6, S8, S10, S16};
 use crate::{
@@ -67,7 +67,7 @@ impl View {
     ) -> El {
         let keys = self.clone();
         let build = self.clone();
-        let (folder, from) = rules::link_context(document);
+        let folder = rules::link_folder(document);
         col()
             .key("comparison-formatted")
             .w_full()
@@ -101,10 +101,12 @@ impl View {
                     let Body::Formatted(items) = state.body() else {
                         unreachable!("formatted list")
                     };
-                    let md = |markdown| {
-                        let (folder, from) = (folder.clone(), from.clone());
-                        draw::markdown_with(s, markdown, move |s, href, tx| {
-                            open_link(s, href, from.clone(), folder.as_deref(), tx);
+                    let md = |markdown, source: &str| {
+                        let text = (source, folder.as_deref());
+                        let folder = folder.clone();
+                        draw::markdown_with(s, markdown, text, move |s, href, tx| {
+                            let origin = shown_origin(s, tx);
+                            open_link(s, href, origin, folder.as_deref(), tx);
                         })
                     };
                     match state.formatted(&items[at]) {
@@ -113,7 +115,7 @@ impl View {
                             .min_w(0.)
                             .px(17.)
                             .pb(S10)
-                            .child(md(Markdown::new(source))),
+                            .child(md(Markdown::new(source), source)),
                         Formatted::Change(change, current) => {
                             let Item::Rows(rows) = &items[at] else {
                                 unreachable!("changed row")
@@ -391,7 +393,13 @@ fn hint(s: &App, action: Action) -> El {
     crate::ui::key_cap(action.key(), &s.palette).a11y_hidden()
 }
 
-fn changed(s: &App, at: usize, change: &Change, current: bool, md: impl Fn(Markdown) -> El) -> El {
+fn changed(
+    s: &App,
+    at: usize,
+    change: &Change,
+    current: bool,
+    md: impl Fn(Markdown, &str) -> El,
+) -> El {
     let p = &s.palette;
     let (ink, fill) = match change.kind {
         ChangeKind::Added => (p.ok, p.ok.alpha(0.08)),
@@ -426,7 +434,8 @@ fn changed(s: &App, at: usize, change: &Change, current: bool, md: impl Fn(Markd
                     .pr(S8)
                     .py(S2)
                     .children(change.pieces.iter().enumerate().map(|(part, piece)| {
-                        md(markdown_piece(s, at, part, piece)).key(format!("change-piece-{part}"))
+                        md(markdown_piece(s, at, part, piece), &piece.source)
+                            .key(format!("change-piece-{part}"))
                     })),
             )
             .child(

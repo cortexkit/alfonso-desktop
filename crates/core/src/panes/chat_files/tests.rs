@@ -80,7 +80,7 @@ fn clipboard_files_take_precedence_but_a_picture_with_text_is_text() {
         text: true,
     };
     assert_eq!(paste(local(None), all()), Paste::Files);
-    assert_eq!(paste(no_files, all()), Paste::Paths);
+    assert_eq!(paste(no_files.clone(), all()), Paste::Paths);
     assert_eq!(paste(local(None), picture()), Paste::Picture);
     assert_eq!(paste(no_files, picture()), Paste::Field);
     assert_eq!(
@@ -138,6 +138,47 @@ fn staged_and_preparing_files_count_separately_by_kind() {
     );
     assert!(draft.remove(1));
     assert_eq!(draft.note, None);
+}
+
+/// Files that were added together are decided on together, so they wait for each
+/// other. A folder among them, and a file that was taken out, hold up none.
+#[test]
+fn files_that_are_read_wait_for_those_added_with_them() {
+    let mut draft = ChatFiles::default();
+    let paths = ["dir/one.txt", "dir/folder", "dir/two.txt"].map(PathBuf::from);
+    let places = draft.begin_reading(&paths);
+    let later = draft.begin_reading(&[PathBuf::from("dir/later.txt")]);
+    let names = |draft: &ChatFiles| -> Vec<String> {
+        draft.waiting().map(|(_, name)| name.to_owned()).collect()
+    };
+    assert_eq!(names(&draft), ["one.txt", "folder", "two.txt", "later.txt"]);
+    assert!(!draft.can_send(true));
+
+    draft.file_read(places[1], None);
+    draft.file_read(places[2], Some(Ok(file("two.txt"))));
+    assert!(draft.take_read().is_none(), "one.txt is still read");
+    draft.file_read(later[0], Some(Ok(file("later.txt"))));
+    assert_eq!(draft.take_read(), Some(vec![Ok(file("later.txt"))]));
+
+    assert!(draft.give_up(places[0]));
+    assert_eq!(draft.take_read(), Some(vec![Ok(file("two.txt"))]));
+    draft.file_read(places[0], Some(Ok(file("one.txt"))));
+    assert!(draft.take_read().is_none(), "it was taken out");
+    assert!(draft.can_send(true));
+}
+
+#[test]
+fn a_file_taken_out_while_it_is_prepared_isnt_staged() {
+    let bounds = bounds(None);
+    let mut draft = ChatFiles::default();
+    let (files, reserved) = draft.reserve(vec![file("one.txt"), file("two.txt")], bounds);
+    let place = draft.waiting().next().unwrap().0;
+    assert!(draft.give_up(place));
+    let files = files.into_iter().map(|file| prepare(file, bounds));
+    let staged = draft.finish(reserved, files, local(None), None);
+    let names: Vec<&str> = staged.iter().map(|file| &*file.name).collect();
+    assert_eq!(names, ["two.txt"]);
+    assert_eq!(draft.preparing(), 0);
 }
 
 #[test]
@@ -251,14 +292,14 @@ fn a_file_of_an_unaccepted_type_becomes_a_path_here_or_a_note_elsewhere() {
             Some(PathBuf::from("model scores.csv")),
         )
     };
-    assert!(draft.by_type(vec![scores()], target).is_empty());
+    assert!(draft.by_type(vec![scores()], target.clone()).is_empty());
     assert_eq!(draft.take_paths("Read", "more"), " `model scores.csv` ");
     assert!(
         draft
             .by_type(
                 vec![scores()],
                 Target {
-                    elsewhere: Some("Studio"),
+                    elsewhere: Some("Studio".into()),
                     ..target
                 }
             )
@@ -285,21 +326,12 @@ fn an_oversize_input_is_not_read_and_its_path_can_still_go_in_the_box() {
     let (_, note) = draft.read_files(
         [read()],
         Target {
-            elsewhere: Some("Office"),
+            elsewhere: Some("Office".into()),
             ..local(None)
         },
     );
     assert!(note.unwrap().starts_with("Cargo.toml is "));
     assert!(!draft.has_paths());
-}
-
-#[test]
-fn a_fresh_backspace_but_not_emptying_text_or_a_held_key_takes_out_a_file() {
-    let mut deleting = false;
-    record_deletion("x", &mut deleting);
-    assert_eq!(backspace("", false, &mut deleting, 2), None);
-    assert_eq!(backspace("", true, &mut deleting, 2), None);
-    assert_eq!(backspace("", false, &mut deleting, 2), Some(1));
 }
 
 #[test]

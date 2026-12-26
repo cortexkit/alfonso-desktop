@@ -6,11 +6,12 @@ use std::{
     sync::Arc,
 };
 
-use alfonso_core::wire::outbox::{MovingSends, Outbox};
+use alfonso_core::wire::outbox::{MoveDestination, MovingSends, Outbox};
 use rune::Tx;
 
 use super::{App, Which};
-use crate::shown::{Shown, ShownBy};
+use crate::shared_clock;
+use crate::shown::Shown;
 use crate::snapshot_writer::Saves;
 
 pub(crate) const FILE: &str = "moving-sends.json";
@@ -69,7 +70,8 @@ impl App {
         // Messages Occipital couldn't take for now go again by themselves,
         // under their first ids, through the advance below.
         let retried = self.due_chat_retries(tx);
-        let now = tx.clock();
+        let clock = shared_clock::now(self, tx);
+        let now = clock.seconds();
         let moves = &mut self.chat_moves;
         if moves.save_at.is_some_and(|at| at <= now) {
             moves.observe(&self.data.outbox);
@@ -104,10 +106,21 @@ impl App {
             }
             loop {
                 let readers = self.data.moving_readers(&agent);
-                let all = ShownBy::peek(&self.data.transcripts);
+                // Looked up first: the outbox is in the same data.
+                let to = match &readers.destination {
+                    MoveDestination::Local { key, .. } => self
+                        .data
+                        .chat_stands(&agent, key)
+                        .map(|stands| (key.clone(), stands)),
+                    _ => None,
+                };
                 let mut next = None;
                 Shown::apply(&mut self.data.outbox, |held| {
-                    let step = held.advance(&agent, now, readers, all);
+                    let step = held.advance(&agent, now, readers, |key| {
+                        to.as_ref()
+                            .filter(|(chat, _)| chat == key)
+                            .map(|(_, stands)| *stands)
+                    });
                     let changed = step.changed;
                     next = Some(step);
                     changed
@@ -120,7 +133,7 @@ impl App {
                     && self.chat_moves.retry_wake.is_none_or(|wake| at < wake)
                 {
                     self.chat_moves.retry_wake = Some(at);
-                    tx.wake_at(at);
+                    tx.wake_at(clock.wake(at));
                 }
                 changed |= next.changed;
                 let Some(id) = next.send else { break };
@@ -135,7 +148,7 @@ impl App {
         if moves.observe(&self.data.outbox) && moves.save_at.is_none() {
             let at = now + alfonso_core::drafts::SAVE_AFTER.as_secs_f64();
             moves.save_at = Some(at);
-            tx.wake_at(at);
+            tx.wake_at(clock.wake(at));
         }
         // The drafts file follows every message Occipital hasn't taken.
         self.keep_chat_sent();

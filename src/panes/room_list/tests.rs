@@ -1,6 +1,6 @@
 use super::*;
 use crate::holder::pane_key;
-use crate::screen_tests::{click, recessed, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, keyboard_at, recessed, rect_of, settle, top_of, window_of};
 use alfonso_core::model::Source;
 use alfonso_core::wire::snapshot::Update;
 use rune::Runtime;
@@ -166,4 +166,67 @@ fn the_room_list_distinguishes_its_first_failure_from_unread_and_empty() {
     rt.frame(0.);
     assert!(top_of(&rt, "No rooms yet").is_some());
     assert!(top_of(&rt, REASON).is_none());
+}
+
+/// The Rooms page with no room yet, the keyboard on its list's pane as Tab
+/// brings it there. Also gives the pane.
+fn empty_page() -> (Runtime<App>, u64) {
+    let mut rt = window_of((1280., 820.));
+    rt.update(|s, _| {
+        crate::live_rooms_readings(s);
+        s.data.rooms.rows.clear();
+        s.show_view_keyed("Rooms");
+    });
+    settle(&mut rt, 4);
+    assert!(top_of(&rt, "No rooms yet").is_some());
+    let panes = rt.state.view_of(crate::state::FIRST).root.panes();
+    let (list, _) = *panes
+        .iter()
+        .find(|(_, shown)| *shown == Component::RoomList)
+        .unwrap();
+    for _ in 0..panes.len() {
+        if keyboard_at(&rt) != Some(pane_key(list)) {
+            press(&mut rt, Key::Tab);
+            settle(&mut rt, 2);
+        }
+    }
+    assert_eq!(keyboard_at(&rt), Some(pane_key(list)));
+    (rt, list)
+}
+
+fn asks_for_a_new_room(rt: &Runtime<App>) -> bool {
+    matches!(
+        *rt.state.windows.first().dialog,
+        Some(crate::dialog::Dialog::NewRoom(_))
+    )
+}
+
+#[test]
+fn an_empty_rooms_page_makes_a_room_by_its_letter() {
+    let (mut rt, _) = empty_page();
+    press(&mut rt, Key::Text("n".into()));
+    assert!(asks_for_a_new_room(&rt));
+}
+
+/// The button is the first control Tab reaches in the list's pane, before the
+/// next pane, also with no room to list.
+#[test]
+fn tab_reaches_new_room_on_an_empty_page_and_return_presses_it() {
+    let (mut rt, list) = empty_page();
+    press(&mut rt, Key::Tab);
+    settle(&mut rt, 2);
+    assert_eq!(keyboard_at(&rt), Some(new_room_key(list)));
+    press(&mut rt, Key::Enter);
+    settle(&mut rt, 2);
+    assert!(asks_for_a_new_room(&rt));
+    press(&mut rt, Key::Escape);
+    settle(&mut rt, 4);
+    assert_eq!(keyboard_at(&rt), Some(new_room_key(list)));
+    press(&mut rt, Key::Tab);
+    settle(&mut rt, 2);
+    let next = keyboard_at(&rt).unwrap();
+    assert!(
+        next.starts_with("pane-") && next != pane_key(list),
+        "{next}"
+    );
 }

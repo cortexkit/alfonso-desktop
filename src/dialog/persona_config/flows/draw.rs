@@ -18,6 +18,7 @@ use super::{
     turn_section,
 };
 use crate::dialog::BODY_TAB;
+use crate::dialog::details::window::cards::{TITLE_LINE, marked};
 use crate::dialog::persona_config::draw::{CHECK_ROOM, card_slice, checkbox, held};
 use crate::dialog::persona_config::{Opened, frozen, install, toggle};
 use crate::icons;
@@ -56,6 +57,7 @@ pub(in crate::dialog::persona_config) fn list(s: &InWindow, opened: &Opened) -> 
     let name: Rc<str> = listed.name.into();
     let opening: Rc<str> = listed.opening.into();
     let frozen = frozen(s, opened);
+    let inside = opened.inside();
     col()
         .key(ROWS)
         .w_full()
@@ -73,6 +75,7 @@ pub(in crate::dialog::persona_config) fn list(s: &InWindow, opened: &Opened) -> 
                     name: &name,
                     opening: &opening,
                     frozen,
+                    inside,
                 };
                 item(&InWindow::new(s, window), &entries[i], &drawn)
             },
@@ -92,6 +95,8 @@ struct Drawn<'a> {
     /// Whether the last read of what the Alfonso is made of failed, so no
     /// check takes a press.
     frozen: bool,
+    /// The list stands on a page of the details' window.
+    inside: bool,
 }
 
 /// One item: a heading, or the part of a card one row covers. The control
@@ -104,8 +109,14 @@ fn item(s: &InWindow, entry: &Entry, drawn: &Drawn<'_>) -> El {
         Part::Group(head) => piece(s, entry.place, None, group(s, &entry.key, head)),
         Part::Copy(copy) => piece(s, entry.place, None, copy_row(s, &entry.key, copy, name)),
         Part::Facts(copy) => piece(s, entry.place, None, facts(s, copy, name, drawn.opening)),
-        Part::Kind(kind) => piece(s, entry.place, fill(s, kind), kind_row(s, kind, drawn)),
-        Part::Choice(kind) => piece(s, entry.place, fill(s, kind), choice_row(s, kind, drawn)),
+        Part::Kind(kind) => {
+            let row = changed(s, kind, drawn, kind_row(s, kind, drawn), KIND_LINE);
+            piece(s, entry.place, fill(s, kind), row)
+        }
+        Part::Choice(kind) => {
+            let row = changed(s, kind, drawn, choice_row(s, kind, drawn), TITLE_LINE);
+            piece(s, entry.place, fill(s, kind), row)
+        }
         Part::Declaration(declared) => {
             piece(s, entry.place, None, declaration_row(s, declared, name))
         }
@@ -142,6 +153,19 @@ fn item(s: &InWindow, entry: &Entry, drawn: &Drawn<'_>) -> El {
             focus.replace(Some(focused.to_owned()));
         }
     })
+}
+
+/// The middle of the first line of a kind's row inside its group.
+const KIND_LINE: f32 = FLOW_KIND_PAD_Y + 9.;
+
+/// `row` with the dot of a changed one, in the details' window; `line` is the
+/// middle of its first line.
+fn changed(s: &App, kind: &Kind, drawn: &Drawn<'_>, row: El, line: f32) -> El {
+    if drawn.inside && kind.row.changed {
+        marked(s, row, line)
+    } else {
+        row
+    }
 }
 
 /// The fill of a row the person changed: the changed rows of the other
@@ -381,7 +405,7 @@ fn copy_row(s: &App, key: &str, copy: &CopyLine, name: &str) -> El {
     };
     let (second, second_ink) = match copy.reason {
         Some(reason) if copy.home == Home::History => (Some(reason), p.ink_2),
-        Some(reason) => (Some(reason), p.warn),
+        Some(reason) => (Some(reason), p.page_warning),
         None => (words_of.cadence.or(words_of.ends), p.ink_3),
     };
     let when_ink = if active { p.ink } else { p.ink_2 };
@@ -625,7 +649,11 @@ fn comes_with(s: &App, kind: &Kind) -> Option<El> {
 /// Why a row can't be checked here, under its words.
 fn note(s: &App, kind: &Kind) -> Option<El> {
     let note = kind.row.note.as_ref()?;
-    Some(words(note.text.clone(), FLOW_SECONDARY, s.palette.warn))
+    Some(words(
+        note.text.clone(),
+        FLOW_SECONDARY,
+        s.palette.page_warning,
+    ))
 }
 
 /// A kind inside its group, or in Off: its name, its package where that

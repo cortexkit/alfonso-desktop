@@ -263,6 +263,7 @@ impl Sessions {
             && (clean || ticket.purpose == ListPurpose::Rail)
         {
             pages.offered = Some(now);
+            self.settle_models(ticket.watch.owner());
             return Some(report);
         }
         let key = ticket.watch.owner();
@@ -278,6 +279,7 @@ impl Sessions {
                     .get_mut(&ticket.project)?
                     .finish(ticket.watch.epoch(), clean, now);
                 self.retire(key, absent, RetirementCause::ConfirmedAbsence);
+                self.settle_models(key);
             }
             ListPurpose::CheckAgain(draft) => {
                 let check = owner.checks.remove(&draft)?;
@@ -298,6 +300,11 @@ impl Scope {
         } else {
             self.pages.offered.get_or_insert(now);
         }
+    }
+
+    /// Whether a page is still to be asked for or answered.
+    pub(super) fn reads(&self) -> bool {
+        self.pages.offered.is_some() || self.pages.sequence.is_some()
     }
 
     pub(super) fn dirty(&mut self) {

@@ -27,8 +27,10 @@ pub mod cache_why;
 pub mod card_picks;
 pub mod catalog;
 mod catalog_title;
+pub mod change_move;
 pub mod cloud_catalog;
 pub mod commands;
+pub mod computer_ids;
 pub mod computer_name;
 pub mod computers;
 pub mod conn;
@@ -47,7 +49,6 @@ pub mod device_approvals;
 pub mod disk;
 pub mod dnd;
 pub mod download;
-pub mod email_addresses;
 pub mod files;
 pub mod fleet;
 pub mod flows;
@@ -67,6 +68,7 @@ pub mod mc_import;
 pub mod mcp_adapter;
 pub mod media;
 pub mod memories;
+pub mod misses;
 pub mod model_names;
 pub mod notes;
 pub mod notices;
@@ -116,6 +118,7 @@ pub mod score_report;
 pub mod sealed;
 pub mod secret_rule;
 pub mod secrets;
+pub mod served;
 pub mod session_facts;
 pub mod sessions;
 pub mod setting_status;
@@ -131,6 +134,7 @@ pub mod summarizer;
 pub mod sync;
 pub mod tool_display;
 pub mod transcript;
+pub mod trust_keys;
 pub mod unsent;
 pub mod updates;
 pub mod upload;
@@ -256,6 +260,7 @@ pub enum Op {
     BackupQuotaSet,
     /// Moving the account's recovery copy to the vault's recovery key.
     BackupRecoveryMove,
+    BackupRevoke,
     /// Turning on backup for a computer: starting the setup with a storage
     /// limit, using the backups the account already has, and stopping either.
     BackupEnable,
@@ -310,8 +315,6 @@ pub enum Op {
     /// The kinds of project this computer knows, each with its default
     /// memory pack (Entorhinal 0.1.123 and later).
     ProjectKinds,
-    /// One project's kind, by its id (Entorhinal 0.1.123 and later).
-    ProjectGetDomain,
     /// The catalog packages this computer has recorded, and what uses each
     /// (Entorhinal 0.1.123 and later).
     CatalogInstalled,
@@ -336,6 +339,8 @@ pub enum Op {
     CatalogReviewPrepare,
     /// Reads a prepared review again by its id.
     CatalogReviewGet,
+    /// The permissions a review with these ticks would have signed. A read.
+    CatalogReviewPickedGrants,
     /// One range of a script a review names, by the review's handle for it.
     CatalogReviewSource,
     /// The files an update review changes in one package, compared from the
@@ -392,7 +397,6 @@ pub enum Op {
     CoreAsksWatch,
     CoreAskAnswer,
     CoreAskClarify,
-    CoreAskDismiss,
     /// Dismisses a question only at the revision the person saw; a question
     /// the agent changed since is refused and stays open.
     CoreAskDismissChecked,
@@ -440,6 +444,9 @@ pub enum Op {
     CoreSessionWatch,
     /// Delete a session from the owning computer.
     CoreSessionDelete,
+    /// Change the model a session's next message uses, on the owning
+    /// computer.
+    CoreSessionSetModel,
     /// Read the owning computer's quick-session persona choices.
     CoreSessionPersonas,
     /// Replace the owning computer's three quick-session persona choices.
@@ -449,6 +456,8 @@ pub enum Op {
     /// another), deleting one version, and the instructions a draft or a
     /// kept version would give, without saving anything.
     CorePersonaList,
+    /// Streams changes to `persona.list` on this computer, by snapshots or hints.
+    CorePersonaListWatch,
     CorePersonaRead,
     CorePersonaRequestStatus,
     CorePersonaSave,
@@ -532,6 +541,8 @@ pub enum Op {
     /// to one.
     ConsentList,
     ConsentGet,
+    /// The permissions an answer with these ticks would have signed. A read.
+    ConsentPickedGrants,
     /// The text a card keeps in Approvals' memory only (its temporary
     /// preview), with the challenge an approve of that card must carry.
     ConsentPreviewOpen,
@@ -540,13 +551,12 @@ pub enum Op {
     /// The answers given on one computer, and deleting them all there.
     ConsentHistory,
     ConsentHistoryDelete,
-    /// The vault's grant of secret access or a repository binding.
+    /// The vault's grant of secret access.
     VaultSecretApprove,
     /// The same with this computer's signature, which a paired computer's
     /// vault takes too. An unsigned one never leaves this computer.
     VaultSecretApproveSigned,
     VaultSecretDelete,
-    VaultManifestApprove,
     VaultAccessApprove,
     VaultPhoneKeysRegister,
     VaultSecretHome,
@@ -579,6 +589,12 @@ pub enum Op {
     VaultApproverKeyCreate,
     VaultApproverSign,
     VaultApproverKeyDelete,
+    /// The second key that the vault keeps for this desktop, which signs an
+    /// everyday permission without asking the person: whether there is one,
+    /// making it, and one signature.
+    VaultApproverTapKeyStatus,
+    VaultApproverTapKeyCreate,
+    VaultApproverTapSign,
     VaultLoginProviders,
     VaultLoginStart,
     VaultLoginComplete,
@@ -620,10 +636,15 @@ pub enum Op {
     PermissionsList,
     PermissionsRevoke,
     FleetSettingPublish,
+    PermissionsPrepare,
+    FleetRecordPublish,
     /// Which plugins installed on this computer an Alfonso may use, and
     /// turning one on (after this computer's own check, which Service
     /// Connections asks for) or off.
     PluginAccessList,
+    /// What the person would sign so that a plugin turned on for an Alfonso
+    /// counts on all of their computers. A read: it keeps nothing.
+    PluginAccessPrepare,
     PluginAccessGrant,
     PluginAccessRevoke,
     /// The abilities installed on this computer that an Alfonso may turn on,
@@ -649,10 +670,11 @@ pub enum Op {
     /// search provider's searches this month; and a watch that names the
     /// overview's digest whenever it changes.
     ConnectionsOverview,
-    ConnectionsEmailSenders,
     GithubCoverage,
     ConnectionsSignInScopes,
     ConnectionsWatch,
+    /// Change whether a plugin connection asks for more access.
+    ConnectionsAskForAccessSet,
     /// The tools a plugin's server lists through one of Service Connections'
     /// connections, each with its state and label; approving one held tool at
     /// the revision the person saw; and switching one tool off or on, or
@@ -676,6 +698,9 @@ pub enum Op {
     ConnectionPoliciesList,
     ConnectionAuditList,
     ConnectionPolicySet,
+    /// What the person would sign so that an allowing rule counts on all of
+    /// their computers. A read: it keeps nothing.
+    ConnectionRulePrepare,
     ConnectionRuleAdd,
     ConnectionRuleRevoke,
     /// Where the person is: whether this app is in use and which Alfonsos'
@@ -739,6 +764,10 @@ pub enum Op {
     CallosumConsentKeyStatus,
     /// Removes this desktop's own approval key from a paired computer.
     CallosumConsentKeyRemove,
+    /// This desktop's second key, as a paired computer has it registered:
+    /// reading that, and registering it.
+    CallosumTapKeyStatus,
+    CallosumTapKeyRegister,
     CallosumPresenceWatch,
     CallosumPresenceAnswer,
     /// This computer's own registration of this desktop's approval key, which
@@ -747,6 +776,9 @@ pub enum Op {
     CallosumLocalApprovalKeyStatus,
     CallosumLocalApprovalKeyRegister,
     CallosumLocalApprovalKeyRemove,
+    /// The same of this computer's own registration of the second key.
+    CallosumLocalTapKeyStatus,
+    CallosumLocalTapKeyRegister,
     /// The installed flows, one in full, and uninstalling one.
     BasalFlowOverview,
     BasalFlowOverviewWatch,
@@ -792,6 +824,9 @@ pub enum Op {
     /// change, and once.
     CallosumDevicesWatch,
     CallosumDevicesRead,
+    /// This computer and the paired ones, each with its machine id beside its
+    /// fingerprint and its name.
+    CallosumComputersRead,
     /// Delivery of shared settings, each identified by its record id and digest.
     CallosumFleetRecordStatus,
     /// The same full delivery snapshot on open and whenever it changes.
@@ -821,8 +856,14 @@ pub enum Op {
     OccipitalCommandsList,
     OccipitalCommandsPreview,
     OccipitalCommandsRun,
-    OccipitalTranscriptWatch,
-    OccipitalDisplayWatch,
+    /// A chat as one list of finished entries: a watch that opens with the
+    /// newest of them or with what changed since a number the app names, and
+    /// a read of any other part.
+    OccipitalChatWatch,
+    OccipitalChatRead,
+    /// Takes messages of the person's off such a list that were refused, or
+    /// that may never have arrived.
+    OccipitalChatTakeBack,
     OccipitalSendMessage,
     /// "Send now": a message waiting behind the running turn moves into it.
     OccipitalPromoteSend,
@@ -844,19 +885,10 @@ pub enum Op {
     /// An image a chat references, by its digest: a thumbnail, or a piece of
     /// the original.
     OccipitalMedia,
-    /// The notices that rode a chat's tool calls, by each call's key, and a
-    /// watch that names the calls a new one rode. A notice is a module's
-    /// message to the agent, such as a Magic Context reminder, delivered with
-    /// a tool result rather than as a message of its own.
-    OccipitalNotices,
-    OccipitalWakeRecords,
-    OccipitalNoticesWatch,
     OccipitalToolViews,
     OccipitalToolTemplate,
-    OccipitalToolRecords,
     OccipitalToolDetail,
     OccipitalViewRead,
-    OccipitalToolRecordsWatch,
     /// Command rows and their printed output, followed only in the open call.
     ShellsWatch,
     ShellsOutput,
@@ -888,7 +920,6 @@ pub enum Op {
     McFactsPage,
     /// Dreamer schedules and recorded runs, and managed sessions and notes.
     McDreamerStatus,
-    McDreamerDocsProposal,
     McDreamerRuns,
     McDreamerRun,
     McSessionsPage,
@@ -935,6 +966,16 @@ pub enum ChangeOrder {
 }
 
 impl Op {
+    /// Third-Party Harnesses installs and removes programs for the person
+    /// alone. It tells them from a chat by a route that names no session, and
+    /// refuses any other with `caller_forbidden`.
+    fn is_for_no_session(self) -> bool {
+        matches!(
+            self,
+            Self::HarnessStatus | Self::HarnessInstall | Self::HarnessRemove
+        )
+    }
+
     /// When this change goes out to a paired computer, compared with the
     /// app's other changes there. This is the one place that decides it.
     ///
@@ -950,9 +991,7 @@ impl Op {
     /// Everything else goes in turn, in particular:
     /// - "Send now" ([`Op::OccipitalPromoteSend`]) moves a waiting message
     ///   into the running turn, so it needs the message to be there first.
-    ///   Taking a waiting message back would need the same, but there is no
-    ///   such operation: Delete only removes the app's own copy of a message
-    ///   that was never taken.
+    ///   So does taking a message back ([`Op::OccipitalChatTakeBack`]).
     /// - The pieces of an upload, which are taken one after the other.
     /// - The cancels of a job (an archive, a move, a new folder), which act
     ///   on a job an earlier change of the same module started.
@@ -968,22 +1007,18 @@ impl Op {
     pub fn reach(self) -> Reach {
         match self {
             Self::OccipitalTranscriptPage
-            | Self::OccipitalTranscriptWatch
-            | Self::OccipitalDisplayWatch
+            | Self::OccipitalChatWatch
+            | Self::OccipitalChatRead
+            | Self::OccipitalChatTakeBack
             | Self::OccipitalSessionDetails
             | Self::OccipitalRemovalPreview
             | Self::OccipitalRemovalStatus
             | Self::OccipitalRequestContext
             | Self::OccipitalMedia
-            | Self::OccipitalNotices
-            | Self::OccipitalNoticesWatch
-            | Self::OccipitalWakeRecords
             | Self::OccipitalToolViews
             | Self::OccipitalToolTemplate
-            | Self::OccipitalToolRecords
             | Self::OccipitalToolDetail
             | Self::OccipitalViewRead
-            | Self::OccipitalToolRecordsWatch
             | Self::OccipitalCommandsList
             | Self::OccipitalCommandsPreview
             | Self::OccipitalCommandsRun
@@ -1006,19 +1041,22 @@ impl Op {
             | Self::CoreAskClarify
             | Self::CoreAsksPending
             | Self::CoreAsksWatch
-            | Self::CoreAskDismiss
             | Self::CoreAskDismissChecked
             | Self::CoreAskKeepForLater
             | Self::CoreAskGet
+            | Self::CoreDndSet
+            | Self::CoreDndClear
             | Self::CoreAgentPersonaChoices
             | Self::CoreAgentHire
             | Self::CoreSessionOpen
             | Self::CoreSessionList
             | Self::CoreSessionWatch
             | Self::CoreSessionDelete
+            | Self::CoreSessionSetModel
             | Self::CoreSessionPersonas
             | Self::CoreSessionSetPersonas
             | Self::CorePersonaList
+            | Self::CorePersonaListWatch
             | Self::CorePersonaRead
             | Self::CorePersonaSave
             | Self::CorePersonaDelete
@@ -1034,6 +1072,7 @@ impl Op {
             | Self::CoreArtifactListForUserWatch
             | Self::CoreReviewListForUser
             | Self::CoreReviewListForUserWatch
+            | Self::CoreReviewList
             | Self::CoreArtifactStat
             | Self::CoreArtifactRange
             | Self::CoreArtifactGet
@@ -1077,6 +1116,14 @@ impl Op {
             | Self::McContextHeadSection
             | Self::McContextCacheWhy
             | Self::McNotesPage
+            // A paired computer's Magic Context answers these reads of the
+            // Fonsos it holds; none of them changes anything there.
+            | Self::McMemoriesStats
+            | Self::McMemoriesPage
+            | Self::McMemoriesGet
+            | Self::McMemoriesFit
+            | Self::McDreamerStatus
+            | Self::McDreamerRuns
             | Self::McProjectRemovalReview
             | Self::McProjectRemovalStatus
             | Self::UsageStepsSubscribe
@@ -1087,6 +1134,7 @@ impl Op {
             // answered there, as the phone does.
             | Self::ConsentList
             | Self::ConsentGet
+            | Self::ConsentPickedGrants
             | Self::ConsentPreviewOpen
             | Self::ConsentWatch
             | Self::ConsentAnswer
@@ -1095,6 +1143,8 @@ impl Op {
             | Self::ConsentHistoryDelete
             | Self::CallosumConsentKeyStatus
             | Self::CallosumConsentKeyRemove
+            | Self::CallosumTapKeyStatus
+            | Self::CallosumTapKeyRegister
             | Self::CallosumPresenceWatch
             | Self::CallosumPresenceAnswer
             | Self::VaultPhoneKeysRegister
@@ -1151,6 +1201,7 @@ impl Op {
             // computer's own Fonsos and Projects, by its own connection.
             | Self::CatalogReviewPrepare
             | Self::CatalogReviewGet
+            | Self::CatalogReviewPickedGrants
             | Self::CatalogReviewSource
             | Self::CatalogReviewCompare
             | Self::CatalogReviewApply
@@ -1175,7 +1226,14 @@ impl Op {
             // are still pending. Read the changes and send Apply now there.
             | Self::CoreFleetStatusWatch
             | Self::CoreRunnerHeadPendingChanges
-            | Self::CoreRunnerHeadFlush => Reach::Holder,
+            | Self::CoreRunnerHeadFlush
+            | Self::BasalFlowOverview
+            | Self::BasalFlowOverviewWatch
+            | Self::BasalFlowDetails
+            | Self::BasalFlowUninstall
+            | Self::BasalFlowDisable
+            | Self::BasalFlowEnable
+            | Self::BasalFlowTemplates => Reach::Holder,
             Self::CorePersonaRequestStatus
             | Self::UsageRunsList
             | Self::UsageRunsRows
@@ -1222,6 +1280,7 @@ impl Op {
             | Self::BackupDeleteRestorePoints
             | Self::BackupQuotaSet
             | Self::BackupRecoveryMove
+            | Self::BackupRevoke
             | Self::CoreWorkerRoles
             | Self::CoreWorkScoreReport
             | Self::ProjectContext
@@ -1239,7 +1298,6 @@ impl Op {
             | Self::ProjectClearPack
             | Self::ProjectPackChangePreview
             | Self::ProjectKinds
-            | Self::ProjectGetDomain
             | Self::CatalogCheckUpdates
             | Self::CatalogAutoUpdatesSet
             | Self::CatalogUsedBy
@@ -1265,13 +1323,11 @@ impl Op {
             | Self::CoreImportWatch
             | Self::McImportScan
             | Self::McImportProjects
-            | Self::CoreReviewList
             | Self::CoreFileRead
             | Self::CoreFileReadRange
             | Self::CoreDirList
             | Self::VaultSecretApprove
             | Self::VaultSecretDelete
-            | Self::VaultManifestApprove
             | Self::VaultSecretHome
             | Self::VaultSecretList
             | Self::ConnectorsList
@@ -1289,6 +1345,9 @@ impl Op {
             | Self::VaultApproverKeyCreate
             | Self::VaultApproverSign
             | Self::VaultApproverKeyDelete
+            | Self::VaultApproverTapKeyStatus
+            | Self::VaultApproverTapKeyCreate
+            | Self::VaultApproverTapSign
             | Self::VaultLoginProviders
             | Self::VaultLoginStart
             | Self::VaultLoginComplete
@@ -1312,7 +1371,10 @@ impl Op {
             | Self::PermissionsList
             | Self::PermissionsRevoke
             | Self::FleetSettingPublish
+            | Self::PermissionsPrepare
+            | Self::FleetRecordPublish
             | Self::PluginAccessList
+            | Self::PluginAccessPrepare
             | Self::PluginAccessGrant
             | Self::PluginAccessRevoke
             | Self::AbilityAccessList
@@ -1323,10 +1385,10 @@ impl Op {
             | Self::PermissionStatus
             | Self::RemoteBuildsEligibility
             | Self::ConnectionsOverview
-            | Self::ConnectionsEmailSenders
             | Self::GithubCoverage
             | Self::ConnectionsSignInScopes
             | Self::ConnectionsWatch
+            | Self::ConnectionsAskForAccessSet
             | Self::ConnectionsTools
             | Self::ConnectionsToolsApprove
             | Self::ConnectionsToolsSet
@@ -1335,6 +1397,7 @@ impl Op {
             | Self::ConnectionPoliciesList
             | Self::ConnectionAuditList
             | Self::ConnectionPolicySet
+            | Self::ConnectionRulePrepare
             | Self::ConnectionRuleAdd
             | Self::ConnectionRuleRevoke
             | Self::PresenceReport
@@ -1352,8 +1415,6 @@ impl Op {
             | Self::CoreRoomRemove
             | Self::CoreRoomCreate
             | Self::CoreRoomJoin
-            | Self::CoreDndSet
-            | Self::CoreDndClear
             | Self::CorePersonaFlowsList
             | Self::CorePersonaFlowsOverride
             | Self::CoreRoomLeave
@@ -1377,13 +1438,8 @@ impl Op {
             | Self::CallosumLocalApprovalKeyStatus
             | Self::CallosumLocalApprovalKeyRegister
             | Self::CallosumLocalApprovalKeyRemove
-            | Self::BasalFlowOverview
-            | Self::BasalFlowOverviewWatch
-            | Self::BasalFlowDetails
-            | Self::BasalFlowUninstall
-            | Self::BasalFlowDisable
-            | Self::BasalFlowEnable
-            | Self::BasalFlowTemplates
+            | Self::CallosumLocalTapKeyStatus
+            | Self::CallosumLocalTapKeyRegister
             | Self::CallosumPairOpen
             | Self::CallosumPairWatch
             | Self::CallosumPairConfirm
@@ -1412,6 +1468,7 @@ impl Op {
             | Self::CallosumVaultHoldClear
             | Self::CallosumDevicesWatch
             | Self::CallosumDevicesRead
+            | Self::CallosumComputersRead
             | Self::CallosumFleetRecordStatus
             | Self::CallosumFleetRecordStatusWatch
             | Self::InsulaUsageGet
@@ -1421,15 +1478,8 @@ impl Op {
             | Self::ShellsWatch
             | Self::ShellsOutput
             | Self::ShellsStop
-            | Self::McMemoriesStats
-            | Self::McMemoriesPage
-            | Self::McMemoriesGet
-            | Self::McMemoriesFit
             | Self::McObservationsPage
             | Self::McFactsPage
-            | Self::McDreamerStatus
-            | Self::McDreamerDocsProposal
-            | Self::McDreamerRuns
             | Self::McDreamerRun
             | Self::McSessionsPage
             | Self::ColliculusContextForAgent
@@ -1453,22 +1503,18 @@ impl Op {
     pub fn far_module(self) -> Option<&'static str> {
         match self {
             Self::OccipitalTranscriptPage
-            | Self::OccipitalTranscriptWatch
-            | Self::OccipitalDisplayWatch
+            | Self::OccipitalChatWatch
+            | Self::OccipitalChatRead
+            | Self::OccipitalChatTakeBack
             | Self::OccipitalSessionDetails
             | Self::OccipitalRemovalPreview
             | Self::OccipitalRemovalStatus
             | Self::OccipitalRequestContext
             | Self::OccipitalMedia
-            | Self::OccipitalNotices
-            | Self::OccipitalNoticesWatch
-            | Self::OccipitalWakeRecords
             | Self::OccipitalToolViews
             | Self::OccipitalToolTemplate
-            | Self::OccipitalToolRecords
             | Self::OccipitalToolDetail
             | Self::OccipitalViewRead
-            | Self::OccipitalToolRecordsWatch
             | Self::OccipitalCommandsList
             | Self::OccipitalCommandsPreview
             | Self::OccipitalCommandsRun
@@ -1513,6 +1559,7 @@ impl Op {
             | Self::CatalogInstalledWatch
             | Self::CatalogReviewPrepare
             | Self::CatalogReviewGet
+            | Self::CatalogReviewPickedGrants
             | Self::CatalogReviewSource
             | Self::CatalogReviewCompare
             | Self::CatalogReviewApply
@@ -1536,14 +1583,16 @@ impl Op {
             | Self::CoreAskClarify
             | Self::CoreAsksPending
             | Self::CoreAsksWatch
-            | Self::CoreAskDismiss
             | Self::CoreAskDismissChecked
             | Self::CoreAskKeepForLater
             | Self::CoreAskGet
+            | Self::CoreDndSet
+            | Self::CoreDndClear
             | Self::CoreArtifactListForUser
             | Self::CoreArtifactListForUserWatch
             | Self::CoreReviewListForUser
             | Self::CoreReviewListForUserWatch
+            | Self::CoreReviewList
             | Self::CoreArtifactStat
             | Self::CoreArtifactRange
             | Self::CoreArtifactGet
@@ -1585,9 +1634,11 @@ impl Op {
             | Self::CoreSessionList
             | Self::CoreSessionWatch
             | Self::CoreSessionDelete
+            | Self::CoreSessionSetModel
             | Self::CoreSessionPersonas
             | Self::CoreSessionSetPersonas
             | Self::CorePersonaList
+            | Self::CorePersonaListWatch
             | Self::CorePersonaRead
             | Self::CorePersonaSave
             | Self::CorePersonaDelete
@@ -1601,6 +1652,12 @@ impl Op {
             | Self::McContextHeadSection
             | Self::McContextCacheWhy
             | Self::McNotesPage
+            | Self::McMemoriesStats
+            | Self::McMemoriesPage
+            | Self::McMemoriesGet
+            | Self::McMemoriesFit
+            | Self::McDreamerStatus
+            | Self::McDreamerRuns
             | Self::McProjectRemovalReview
             | Self::McProjectRemovalStatus => Some("magic-context"),
             Self::UsageStepsSubscribe
@@ -1609,6 +1666,7 @@ impl Op {
             | Self::UsageSpeedRead => Some("astrocyte"),
             Self::ConsentList
             | Self::ConsentGet
+            | Self::ConsentPickedGrants
             | Self::ConsentPreviewOpen
             | Self::ConsentWatch
             | Self::ConsentAnswer
@@ -1616,11 +1674,20 @@ impl Op {
             | Self::ConsentHistoryDelete => Some("cingulate"),
             Self::CallosumConsentKeyStatus
             | Self::CallosumConsentKeyRemove
+            | Self::CallosumTapKeyStatus
+            | Self::CallosumTapKeyRegister
             | Self::CallosumPresenceWatch
             | Self::CallosumPresenceAnswer => Some("callosum"),
             Self::VaultPhoneKeysRegister
             | Self::VaultAccessApprove
             | Self::VaultSecretApproveSigned => Some("claustrum"),
+            Self::BasalFlowOverview
+            | Self::BasalFlowOverviewWatch
+            | Self::BasalFlowDetails
+            | Self::BasalFlowUninstall
+            | Self::BasalFlowDisable
+            | Self::BasalFlowEnable
+            | Self::BasalFlowTemplates => Some("basal"),
             Self::UsageRunsList
             | Self::UsageRunsRows
             | Self::UsageRunsDetail
@@ -1666,6 +1733,7 @@ impl Op {
             | Self::BackupDeleteRestorePoints
             | Self::BackupQuotaSet
             | Self::BackupRecoveryMove
+            | Self::BackupRevoke
             | Self::CoreWorkerRoles
             | Self::CoreWorkScoreReport
             | Self::ProjectContext
@@ -1683,7 +1751,6 @@ impl Op {
             | Self::ProjectClearPack
             | Self::ProjectPackChangePreview
             | Self::ProjectKinds
-            | Self::ProjectGetDomain
             | Self::CatalogCheckUpdates
             | Self::CatalogAutoUpdatesSet
             | Self::CatalogUsedBy
@@ -1709,13 +1776,11 @@ impl Op {
             | Self::CoreImportWatch
             | Self::McImportScan
             | Self::McImportProjects
-            | Self::CoreReviewList
             | Self::CoreFileRead
             | Self::CoreFileReadRange
             | Self::CoreDirList
             | Self::VaultSecretApprove
             | Self::VaultSecretDelete
-            | Self::VaultManifestApprove
             | Self::VaultSecretHome
             | Self::VaultSecretList
             | Self::ConnectorsList
@@ -1733,6 +1798,9 @@ impl Op {
             | Self::VaultApproverKeyCreate
             | Self::VaultApproverSign
             | Self::VaultApproverKeyDelete
+            | Self::VaultApproverTapKeyStatus
+            | Self::VaultApproverTapKeyCreate
+            | Self::VaultApproverTapSign
             | Self::VaultLoginProviders
             | Self::VaultLoginStart
             | Self::VaultLoginComplete
@@ -1756,7 +1824,10 @@ impl Op {
             | Self::PermissionsList
             | Self::PermissionsRevoke
             | Self::FleetSettingPublish
+            | Self::PermissionsPrepare
+            | Self::FleetRecordPublish
             | Self::PluginAccessList
+            | Self::PluginAccessPrepare
             | Self::PluginAccessGrant
             | Self::PluginAccessRevoke
             | Self::AbilityAccessList
@@ -1767,10 +1838,10 @@ impl Op {
             | Self::PermissionStatus
             | Self::RemoteBuildsEligibility
             | Self::ConnectionsOverview
-            | Self::ConnectionsEmailSenders
             | Self::GithubCoverage
             | Self::ConnectionsSignInScopes
             | Self::ConnectionsWatch
+            | Self::ConnectionsAskForAccessSet
             | Self::ConnectionsTools
             | Self::ConnectionsToolsApprove
             | Self::ConnectionsToolsSet
@@ -1779,6 +1850,7 @@ impl Op {
             | Self::ConnectionPoliciesList
             | Self::ConnectionAuditList
             | Self::ConnectionPolicySet
+            | Self::ConnectionRulePrepare
             | Self::ConnectionRuleAdd
             | Self::ConnectionRuleRevoke
             | Self::PresenceReport
@@ -1796,8 +1868,6 @@ impl Op {
             | Self::CoreRoomRemove
             | Self::CoreRoomCreate
             | Self::CoreRoomJoin
-            | Self::CoreDndSet
-            | Self::CoreDndClear
             | Self::CorePersonaFlowsList
             | Self::CorePersonaFlowsOverride
             | Self::CoreRoomLeave
@@ -1818,13 +1888,8 @@ impl Op {
             | Self::CallosumLocalApprovalKeyStatus
             | Self::CallosumLocalApprovalKeyRegister
             | Self::CallosumLocalApprovalKeyRemove
-            | Self::BasalFlowOverview
-            | Self::BasalFlowOverviewWatch
-            | Self::BasalFlowDetails
-            | Self::BasalFlowUninstall
-            | Self::BasalFlowDisable
-            | Self::BasalFlowEnable
-            | Self::BasalFlowTemplates
+            | Self::CallosumLocalTapKeyStatus
+            | Self::CallosumLocalTapKeyRegister
             | Self::CallosumPairOpen
             | Self::CallosumPairWatch
             | Self::CallosumPairConfirm
@@ -1853,6 +1918,7 @@ impl Op {
             | Self::CallosumVaultHoldClear
             | Self::CallosumDevicesWatch
             | Self::CallosumDevicesRead
+            | Self::CallosumComputersRead
             | Self::CallosumFleetRecordStatus
             | Self::CallosumFleetRecordStatusWatch
             | Self::InsulaUsageGet
@@ -1862,15 +1928,8 @@ impl Op {
             | Self::ShellsWatch
             | Self::ShellsOutput
             | Self::ShellsStop
-            | Self::McMemoriesStats
-            | Self::McMemoriesPage
-            | Self::McMemoriesGet
-            | Self::McMemoriesFit
             | Self::McObservationsPage
             | Self::McFactsPage
-            | Self::McDreamerStatus
-            | Self::McDreamerDocsProposal
-            | Self::McDreamerRuns
             | Self::McDreamerRun
             | Self::McSessionsPage
             | Self::ColliculusContextForAgent
@@ -1958,7 +2017,6 @@ impl Op {
             | Op::ProjectClearPack
             | Op::ProjectPackChangePreview
             | Op::ProjectKinds
-            | Op::ProjectGetDomain
             | Op::CatalogInstalled
             | Op::CatalogInstalledWatch
             | Op::CatalogCheckUpdates
@@ -1968,6 +2026,7 @@ impl Op {
             | Op::CatalogRemoveFromAll
             | Op::CatalogReviewPrepare
             | Op::CatalogReviewGet
+            | Op::CatalogReviewPickedGrants
             | Op::CatalogReviewSource
             | Op::CatalogReviewCompare
             | Op::CatalogReviewApply
@@ -1992,7 +2051,6 @@ impl Op {
             | Op::CoreAsksWatch
             | Op::CoreAskAnswer
             | Op::CoreAskClarify
-            | Op::CoreAskDismiss
             | Op::CoreAskDismissChecked
             | Op::CoreAskKeepForLater
             | Op::CoreAskGet
@@ -2019,9 +2077,11 @@ impl Op {
             | Op::CoreSessionList
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
+            | Op::CoreSessionSetModel
             | Op::CoreSessionPersonas
             | Op::CoreSessionSetPersonas
             | Op::CorePersonaList
+            | Op::CorePersonaListWatch
             | Op::CorePersonaRead
             | Op::CorePersonaRequestStatus
             | Op::CorePersonaSave
@@ -2087,14 +2147,15 @@ impl Op {
             | Op::CoreRoomAdjourn
             | Op::CoreRoomMarkRead
             | Op::CorePresenceDeliveryGet
-            | Op::CorePresenceDeliveryWatch => prefrontal_id(),
+            | Op::CorePresenceDeliveryWatch => PREFRONTAL,
             Op::OccipitalTranscriptPage
             | Op::OccipitalSessionDetails
             | Op::OccipitalRemovalPreview
             | Op::OccipitalRemovalStatus
             | Op::OccipitalModelNames
-            | Op::OccipitalTranscriptWatch
-            | Op::OccipitalDisplayWatch
+            | Op::OccipitalChatWatch
+            | Op::OccipitalChatRead
+            | Op::OccipitalChatTakeBack
             | Op::OccipitalSendMessage
             | Op::OccipitalPromoteSend
             | Op::OccipitalStop
@@ -2106,15 +2167,10 @@ impl Op {
             | Op::OccipitalUploadFinish
             | Op::OccipitalUploadPlace
             | Op::OccipitalMedia
-            | Op::OccipitalNotices
-            | Op::OccipitalWakeRecords
-            | Op::OccipitalNoticesWatch
             | Op::OccipitalToolViews
             | Op::OccipitalToolTemplate
-            | Op::OccipitalToolRecords
             | Op::OccipitalToolDetail
             | Op::OccipitalViewRead
-            | Op::OccipitalToolRecordsWatch
             | Op::OccipitalCommandsList
             | Op::OccipitalCommandsPreview
             | Op::OccipitalCommandsRun => "occipital",
@@ -2131,11 +2187,15 @@ impl Op {
             | Op::CallosumApprovalKeyConfirm
             | Op::CallosumConsentKeyStatus
             | Op::CallosumConsentKeyRemove
+            | Op::CallosumTapKeyStatus
+            | Op::CallosumTapKeyRegister
             | Op::CallosumPresenceWatch
             | Op::CallosumPresenceAnswer
             | Op::CallosumLocalApprovalKeyStatus
             | Op::CallosumLocalApprovalKeyRegister
             | Op::CallosumLocalApprovalKeyRemove
+            | Op::CallosumLocalTapKeyStatus
+            | Op::CallosumLocalTapKeyRegister
             | Op::CallosumPairOpen
             | Op::CallosumPairWatch
             | Op::CallosumPairConfirm
@@ -2164,6 +2224,7 @@ impl Op {
             | Op::CallosumVaultHoldClear
             | Op::CallosumDevicesWatch
             | Op::CallosumDevicesRead
+            | Op::CallosumComputersRead
             | Op::CallosumFleetRecordStatus
             | Op::CallosumFleetRecordStatusWatch => "callosum",
             Op::InsulaUsageGet | Op::InsulaUsageWatch | Op::InsulaUseSavedReset => "insula",
@@ -2176,6 +2237,7 @@ impl Op {
             | Op::BasalFlowEnable => "basal",
             Op::ConsentList
             | Op::ConsentGet
+            | Op::ConsentPickedGrants
             | Op::ConsentPreviewOpen
             | Op::ConsentWatch
             | Op::ConsentAnswer
@@ -2184,15 +2246,18 @@ impl Op {
             | Op::PermissionsList
             | Op::PermissionsRevoke
             | Op::FleetSettingPublish
+            | Op::PermissionsPrepare
+            | Op::FleetRecordPublish
             | Op::PresenceReport => "cingulate",
             Op::PluginAccessList
+            | Op::PluginAccessPrepare
             | Op::PluginAccessGrant
             | Op::PluginAccessRevoke
             | Op::ConnectionsOverview
-            | Op::ConnectionsEmailSenders
             | Op::GithubCoverage
             | Op::ConnectionsSignInScopes
             | Op::ConnectionsWatch
+            | Op::ConnectionsAskForAccessSet
             | Op::ConnectionsTools
             | Op::ConnectionsToolsApprove
             | Op::ConnectionsToolsSet
@@ -2201,6 +2266,7 @@ impl Op {
             | Op::ConnectionPoliciesList
             | Op::ConnectionAuditList
             | Op::ConnectionPolicySet
+            | Op::ConnectionRulePrepare
             | Op::ConnectionRuleAdd
             | Op::ConnectionRuleRevoke => "plexus",
             Op::AbilityAccessList
@@ -2213,7 +2279,6 @@ impl Op {
             Op::VaultSecretApprove
             | Op::VaultSecretApproveSigned
             | Op::VaultSecretDelete
-            | Op::VaultManifestApprove
             | Op::VaultAccessApprove
             | Op::VaultPhoneKeysRegister
             | Op::VaultSecretHome
@@ -2228,6 +2293,9 @@ impl Op {
             | Op::VaultApproverKeyCreate
             | Op::VaultApproverSign
             | Op::VaultApproverKeyDelete
+            | Op::VaultApproverTapKeyStatus
+            | Op::VaultApproverTapKeyCreate
+            | Op::VaultApproverTapSign
             | Op::VaultLoginProviders
             | Op::VaultLoginStart
             | Op::VaultLoginComplete
@@ -2285,7 +2353,6 @@ impl Op {
             | Op::McObservationsPage
             | Op::McFactsPage
             | Op::McDreamerStatus
-            | Op::McDreamerDocsProposal
             | Op::McDreamerRuns
             | Op::McDreamerRun
             | Op::McSessionsPage
@@ -2321,6 +2388,7 @@ impl Op {
             | Op::BackupDeleteRestorePoints
             | Op::BackupQuotaSet
             | Op::BackupRecoveryMove
+            | Op::BackupRevoke
             | Op::BackupEnable
             | Op::BackupJoin
             | Op::BackupEnableCancel
@@ -2350,7 +2418,6 @@ impl Op {
             | Op::McObservationsPage
             | Op::McFactsPage
             | Op::McDreamerStatus
-            | Op::McDreamerDocsProposal
             | Op::McDreamerRuns
             | Op::McDreamerRun
             | Op::McSessionsPage
@@ -2372,16 +2439,21 @@ impl Op {
             Op::CallosumApprovalKeyConfirm
             | Op::CallosumConsentKeyStatus
             | Op::CallosumConsentKeyRemove
+            | Op::CallosumTapKeyStatus
+            | Op::CallosumTapKeyRegister
             | Op::CallosumPresenceWatch
             | Op::CallosumPresenceAnswer
             | Op::CallosumLocalApprovalKeyStatus
             | Op::CallosumLocalApprovalKeyRegister
             | Op::CallosumLocalApprovalKeyRemove
+            | Op::CallosumLocalTapKeyStatus
+            | Op::CallosumLocalTapKeyRegister
             | Op::VaultPhoneKeysRegister => RouteTarget::ManagementSurface { module_id },
             Op::CoreSessionOpen
             | Op::CoreSessionList
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
+            | Op::CoreSessionSetModel
             | Op::CoreSessionPersonas
             | Op::CoreSessionSetPersonas => RouteTarget::ManagementSurface { module_id },
             _ => RouteTarget::ManagementSurface { module_id },
@@ -2458,6 +2530,7 @@ impl Op {
             Op::BackupDeleteRestorePoints => "backup.delete_restore_points",
             Op::BackupQuotaSet => "engram.quota_set",
             Op::BackupRecoveryMove => "engram.recovery_move",
+            Op::BackupRevoke => "engram.revoke",
             Op::BackupEnable => "engram.backup_enable",
             Op::BackupJoin => "engram.backup_join",
             Op::BackupEnableCancel => "engram.backup_enable_cancel",
@@ -2495,7 +2568,6 @@ impl Op {
             Op::ProjectClearPack => "project.clear_pack",
             Op::ProjectPackChangePreview => "project.pack_change_preview",
             Op::ProjectKinds => "project.kinds",
-            Op::ProjectGetDomain => "project.get_domain",
             Op::CatalogInstalled => "catalog.installed",
             Op::CatalogInstalledWatch => "catalog.installed_watch",
             Op::CatalogCheckUpdates => "catalog.check_updates",
@@ -2505,6 +2577,7 @@ impl Op {
             Op::CatalogRemoveFromAll => "catalog.remove_from_all",
             Op::CatalogReviewPrepare => "catalog.review_prepare",
             Op::CatalogReviewGet => "catalog.review_get",
+            Op::CatalogReviewPickedGrants => "catalog.review_picked_grants",
             Op::CatalogReviewSource => "catalog.review_source",
             Op::CatalogReviewCompare => "catalog.review_compare",
             Op::CatalogReviewApply => "catalog.review_apply",
@@ -2533,7 +2606,6 @@ impl Op {
             Op::CoreAsksWatch => "ask.watch_pending_for_user",
             Op::CoreAskAnswer => "ask.persist_answer",
             Op::CoreAskClarify => "ask.request_clarification",
-            Op::CoreAskDismiss => "ask.resolve_user_ask",
             Op::CoreAskDismissChecked => "ask.resolve_user_ask_checked",
             Op::CoreAskKeepForLater => "ask.keep_for_later",
             Op::CoreAskGet => "ask.get",
@@ -2559,15 +2631,10 @@ impl Op {
             Op::OccipitalUploadFinish => "upload.finish",
             Op::OccipitalUploadPlace => "upload.place",
             Op::OccipitalMedia => "session.media",
-            Op::OccipitalNotices => "session.notices",
-            Op::OccipitalWakeRecords => "session.wake_records",
-            Op::OccipitalNoticesWatch => "session.notices_watch",
             Op::OccipitalToolViews => "display.views",
             Op::OccipitalToolTemplate => "display.template",
-            Op::OccipitalToolRecords => "session.tool_records",
             Op::OccipitalToolDetail => "session.tool_detail",
             Op::OccipitalViewRead => "session.view_read",
-            Op::OccipitalToolRecordsWatch => "session.tool_records_watch",
             Op::CoreAgentDetails => "agent.details",
             Op::CoreAgentPersonaChoices => "agent.persona_choices",
             Op::CoreAgentSetPersona => "agent.set_persona",
@@ -2580,9 +2647,11 @@ impl Op {
             Op::CoreSessionList => "session.list",
             Op::CoreSessionWatch => "session.watch",
             Op::CoreSessionDelete => "session.delete",
+            Op::CoreSessionSetModel => "session.set_model",
             Op::CoreSessionPersonas => "session.personas",
             Op::CoreSessionSetPersonas => "session.set_personas",
             Op::CorePersonaList => "persona.list",
+            Op::CorePersonaListWatch => "persona.list_watch",
             Op::CorePersonaRead => "persona.read",
             Op::CorePersonaRequestStatus => "persona.request_status",
             Op::CorePersonaSave => "persona.save",
@@ -2629,6 +2698,7 @@ impl Op {
             Op::CorePageBundle => "page.bundle",
             Op::ConsentList => "consent.list_pending",
             Op::ConsentGet => "consent.get",
+            Op::ConsentPickedGrants => "consent.picked_grants",
             Op::ConsentPreviewOpen => "consent.preview_open",
             Op::ConsentWatch => "consent.watch_pending",
             Op::ConsentAnswer => "consent.answer",
@@ -2640,7 +2710,6 @@ impl Op {
             Op::VaultPhoneKeysRegister => "secret.phone_keys_register",
             Op::VaultSecretHome => "secret.home",
             Op::VaultSecretList => "secret.list",
-            Op::VaultManifestApprove => "manifest.approve",
             Op::ConnectorsList => "connectors.list",
             Op::ConnectorsWatch => "connectors.watch",
             Op::McpAdapterList => "connectors.list",
@@ -2656,6 +2725,9 @@ impl Op {
             Op::VaultApproverKeyCreate => "approver.key_create",
             Op::VaultApproverSign => "approver.sign",
             Op::VaultApproverKeyDelete => "approver.key_delete",
+            Op::VaultApproverTapKeyStatus => "approver.tap_key_status",
+            Op::VaultApproverTapKeyCreate => "approver.tap_key_create",
+            Op::VaultApproverTapSign => "approver.tap_sign",
             Op::VaultLoginProviders => "login.providers",
             Op::VaultLoginStart => "login.start",
             Op::VaultLoginComplete => "login.complete",
@@ -2679,7 +2751,10 @@ impl Op {
             Op::PermissionsList => "permissions.list_all",
             Op::PermissionsRevoke => "permissions.revoke",
             Op::FleetSettingPublish => "fleet.setting_publish",
+            Op::PermissionsPrepare => "permissions.prepare",
+            Op::FleetRecordPublish => "fleet.record_publish",
             Op::PluginAccessList => "plugin_access.list",
+            Op::PluginAccessPrepare => "plugin_access.prepare",
             Op::PluginAccessGrant => "plugin_access.grant",
             Op::PluginAccessRevoke => "plugin_access.revoke",
             Op::AbilityAccessList => "ability_access.list",
@@ -2690,10 +2765,10 @@ impl Op {
             Op::PermissionStatus => "permission.status",
             Op::RemoteBuildsEligibility => "remote_builds.eligibility",
             Op::ConnectionsOverview => "connections.overview",
-            Op::ConnectionsEmailSenders => "connections.email_senders",
             Op::GithubCoverage => "github.coverage",
             Op::ConnectionsSignInScopes => "connections.sign_in_scopes",
             Op::ConnectionsWatch => "connections.watch",
+            Op::ConnectionsAskForAccessSet => "connections.ask_for_access.set",
             Op::ConnectionsTools => "connections.tools",
             Op::ConnectionsToolsApprove => "connections.tools.approve",
             Op::ConnectionsToolsSet => "connections.tools.set",
@@ -2702,6 +2777,7 @@ impl Op {
             Op::ConnectionPoliciesList => "policies.list",
             Op::ConnectionAuditList => "audit.list",
             Op::ConnectionPolicySet => "policies.set",
+            Op::ConnectionRulePrepare => "rules.prepare",
             Op::ConnectionRuleAdd => "rules.add",
             // Service Connections' own end of the Permissions revoke, which
             // takes the rule's id alone.
@@ -2742,11 +2818,15 @@ impl Op {
             Op::CallosumApprovalKeyConfirm => "callosum.approval_key_confirm",
             Op::CallosumConsentKeyStatus => "callosum.consent_key_status",
             Op::CallosumConsentKeyRemove => "callosum.consent_key_remove",
+            Op::CallosumTapKeyStatus => "callosum.tap_key_status",
+            Op::CallosumTapKeyRegister => "callosum.tap_key_register",
             Op::CallosumPresenceWatch => "callosum.presence_watch",
             Op::CallosumPresenceAnswer => "callosum.presence_answer",
             Op::CallosumLocalApprovalKeyStatus => "callosum.local_approval_key_status",
             Op::CallosumLocalApprovalKeyRegister => "callosum.local_approval_key_register",
             Op::CallosumLocalApprovalKeyRemove => "callosum.local_approval_key_remove",
+            Op::CallosumLocalTapKeyStatus => "callosum.local_tap_key_status",
+            Op::CallosumLocalTapKeyRegister => "callosum.local_tap_key_register",
             Op::BasalFlowOverview => "flow.overview",
             Op::BasalFlowOverviewWatch => "flow.overview_watch",
             Op::BasalFlowDetails => "flow.details",
@@ -2782,6 +2862,7 @@ impl Op {
             Op::CallosumVaultHoldClear => "callosum.vault_hold_clear",
             Op::CallosumDevicesWatch => "callosum.devices_watch",
             Op::CallosumDevicesRead => "callosum.devices_read",
+            Op::CallosumComputersRead => "callosum.computers_read",
             Op::CallosumFleetRecordStatus => "callosum.fleet_record_status",
             Op::CallosumFleetRecordStatusWatch => "callosum.fleet_record_status_watch",
             Op::InsulaUsageGet => "usage.get",
@@ -2792,8 +2873,9 @@ impl Op {
             Op::OccipitalRemovalPreview => "chats.removal_preview",
             Op::OccipitalRemovalStatus => "chats.removal_status",
             Op::OccipitalModelNames => "display.model_names",
-            Op::OccipitalTranscriptWatch => "session.transcript_watch",
-            Op::OccipitalDisplayWatch => "session.display_watch",
+            Op::OccipitalChatWatch => "session.chat_watch",
+            Op::OccipitalChatRead => "session.chat_read",
+            Op::OccipitalChatTakeBack => "session.chat_take_back",
             Op::McSessionData => "session_data.read",
             Op::McContextStates => "context.states",
             Op::McContextWatch => "context.watch",
@@ -2807,7 +2889,6 @@ impl Op {
             Op::McObservationsPage => "observations.page",
             Op::McFactsPage => "facts.page",
             Op::McDreamerStatus => "dreamer.status",
-            Op::McDreamerDocsProposal => "dreamer.docs_proposal",
             Op::McDreamerRuns => "dreamer.runs",
             Op::McDreamerRun => "dreamer.run",
             Op::McSessionsPage => "sessions.page",
@@ -2862,7 +2943,11 @@ pub fn request(op: Op, params: &impl Serialize) -> Request {
 }
 
 fn request_route(op: Op) -> (RouteTarget, BindIdentity) {
-    (op.target(), app_identity())
+    let mut identity = app_identity();
+    if op.is_for_no_session() {
+        identity.session = String::new();
+    }
+    (op.target(), identity)
 }
 
 fn app_identity() -> BindIdentity {
@@ -3027,9 +3112,16 @@ mod round_send_tests;
 #[cfg(test)]
 mod review_vectors_tests;
 
+const IS_BUSY: &str = " is starting or busy. Try again in a moment.";
+
+/// [`BUSY_WRITE`] for a service of the paired computer `name`.
+pub fn busy_on(name: &str) -> String {
+    format!("A service on {name}{IS_BUSY}")
+}
+
 /// Whether a write's app-chosen reason describes a temporary refusal.
 pub fn busy_write(reason: &str) -> bool {
-    reason == BUSY_WRITE
+    reason == BUSY_WRITE || reason.ends_with(IS_BUSY)
 }
 
 fn refusal_class(detail: Option<&serde_json::Value>) -> Option<&str> {
@@ -3046,6 +3138,23 @@ pub fn refusal_words(detail: Option<&serde_json::Value>, fallback: &'static str)
     } else {
         fallback
     }
+}
+
+/// Whether a paired computer's refusal says that it holds its vault back from
+/// this app (`code` `fed_not_exposed` and `detail.reason` `"vault_hold"`). A plain `fed_not_exposed` without that reason (an older
+/// computer, or one that could not read the hold) is not known to be a hold.
+pub fn vault_hold_refusal(code: &str, detail: Option<&serde_json::Value>) -> bool {
+    code == "fed_not_exposed"
+        && detail
+            .and_then(|detail| detail.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("vault_hold")
+}
+
+/// [`vault_hold_refusal`] on a failed call's error.
+pub fn call_is_vault_hold(error: &subc_client_rs::CallError) -> bool {
+    matches!(error, subc_client_rs::CallError::Module(refusal)
+        if vault_hold_refusal(&refusal.code, refusal.detail.as_ref()))
 }
 
 fn log_write_refusal(module: &str, operation: &str, refusal: &subc_protocol::ErrorBody) {
@@ -3103,6 +3212,11 @@ pub fn not_shared(computer: Option<&str>) -> String {
     format!("{computer} doesn’t share this with this app yet.")
 }
 
+/// The words for a change on a paired computer that ran there, when only its
+/// answer is missing here.
+pub const PAIRED_ANSWER_GONE: &str =
+    "The change ran on the other computer, but its answer is missing.";
+
 /// Why the named module could not be asked, in words for the person, for a call the
 /// module never answered, as when it is restarting: the client's own wording
 /// of the failure goes to the log, not into a pane. The log line is written
@@ -3136,6 +3250,12 @@ pub fn out_of_reach(module_id: &str, error: &subc_client_rs::CallError) -> Strin
         }
         CallError::OutcomeUnknown(source)
             if source.downcast_ref::<conn::PairedFailure>()
+                == Some(&conn::PairedFailure::AnswerGone) =>
+        {
+            PAIRED_ANSWER_GONE.into()
+        }
+        CallError::OutcomeUnknown(source)
+            if source.downcast_ref::<conn::PairedFailure>()
                 != Some(&conn::PairedFailure::CannotBeReached) =>
         {
             format!("{who} didn\u{2019}t answer in time.")
@@ -3152,6 +3272,53 @@ pub fn out_of_reach(module_id: &str, error: &subc_client_rs::CallError) -> Strin
     }
 }
 
+/// Why a read or a watch of a chat's list failed, as the rules that follow the
+/// chat ([`alfonso_chat::list::follow`]) tell failures apart. Beside it, the
+/// sentence for the person where only this side can make it: those rules'
+/// words ([`alfonso_chat::list::words`]) cover what Chat Views answered, not
+/// why it couldn't be asked.
+pub fn chat_list_failure(
+    error: &subc_client_rs::CallError,
+) -> (alfonso_chat::list::follow::Failure, Option<String>) {
+    use alfonso_chat::list::follow::Failure;
+    use subc_client_rs::CallError;
+
+    const CHAT_VIEWS: &str = "occipital";
+    match error {
+        CallError::Module(refusal) => {
+            // Whether a restart is part of an update is this app's to know.
+            let restarting = matches!(refusal.code.as_str(), "module_reloading" | "module_warming");
+            (
+                Failure::Refused {
+                    code: refusal.code.clone(),
+                    message: refusal.message.clone(),
+                    detail: refusal.detail.clone(),
+                },
+                restarting.then(|| not_running(crate::module_names::label(CHAT_VIEWS))),
+            )
+        }
+        // The other computer's catalog doesn't name the operation, so nothing
+        // was sent: its Chat Views is too old, exactly as when it refuses an
+        // operation it doesn't know.
+        error if conn::ReadNotShared::from_call(error).is_some() => (
+            Failure::Refused {
+                code: "unknown_operation".into(),
+                message: error.to_string(),
+                detail: None,
+            },
+            None,
+        ),
+        error => {
+            let words = Some(out_of_reach(CHAT_VIEWS, error));
+            if error.is_route_dead() {
+                (Failure::RouteDead, words)
+            } else {
+                (Failure::Other(error.to_string()), words)
+            }
+        }
+    }
+}
+
 pub const APP_NOT_LET_IN: &str = "didn’t let this app in.";
 
 pub mod update_restart;
@@ -3160,11 +3327,17 @@ fn cannot_reach(who: &str) -> String {
     format!("{who} can’t be reached right now.")
 }
 
-fn not_running(who: &str) -> String {
-    update_restart::instead_of(format!("{who} isn’t running right now."))
+/// What is said of a module, called `who` in front of the person, that isn't
+/// running while CortexKit's service is.
+pub fn stopped(who: &str) -> String {
+    format!("{who} isn’t running right now.")
 }
 
-pub use alfonso_chat::follow::not_offered;
+fn not_running(who: &str) -> String {
+    update_restart::instead_of(stopped(who))
+}
+
+pub use alfonso_chat::refusal::not_offered;
 
 /// Words for an answered read. Only promise another attempt if the caller
 /// will make one without a press.
@@ -3181,7 +3354,7 @@ pub fn read_refusal(
         format!("refused: code={code:?} message={message:?}"),
     );
     let who = crate::module_names::label(module_id);
-    alfonso_chat::follow::read_refusal(module_id, who, what, code, retries, gone)
+    alfonso_chat::refusal::read_refusal(module_id, who, what, code, retries, gone)
         .unwrap_or_else(|| not_running(who))
 }
 
@@ -3201,15 +3374,15 @@ pub fn watch_route_dead(who: &str, error: &subc_client_rs::CallError) -> bool {
     }
 }
 
-/// Sends a call, and normally sends it again while Prefrontal answers `store_busy`.
+/// Sends a call, and normally sends it again while Prefrontal says that its
+/// store is busy or the Fonso is frozen for a move.
 ///
 /// Prefrontal answers `store_busy` when its store was briefly saturated and it
 /// can prove the request wrote nothing, so the same request is safe to send
 /// again after the `retry_after_ms` it names. Every attempt shares the call's
 /// own deadline, counted from the first send, so a store that stays busy still
-/// fails within the time the caller allowed. Every other answer, Prefrontal's
-/// `store_error` included, comes back as it came, and so does a `store_busy`
-/// from any other module (see [`busy_wait`]).
+/// fails within the time the caller allowed. A freeze also promises that no
+/// change was made. A refused write is never sent to another computer.
 pub async fn call(
     consumer: &SubcConsumer,
     target: RouteTarget,
@@ -3239,7 +3412,6 @@ async fn call_with_reply(
                 consumer.call_with_reply(target.clone(), identity.clone(), body.clone(), options);
             copy_refused::seen(consumer, target, sent)
         },
-        |target, error| prefrontal_moved(consumer, target, error),
         opening_dropped,
     )
     .await
@@ -3256,17 +3428,15 @@ fn opening_dropped(error: &subc_client_rs::CallError) -> bool {
 /// How often one call opens the route again after [`opening_dropped`].
 const REOPENINGS: usize = 3;
 
-async fn call_using<T, S, M>(
-    mut target: RouteTarget,
+async fn call_using<T, S>(
+    target: RouteTarget,
     body: &[u8],
     options: CallOptions,
     mut send: impl FnMut(RouteTarget, CallOptions) -> S,
-    moved: impl Fn(&RouteTarget, Option<&subc_client_rs::CallError>) -> M,
     dropped: impl Fn(&subc_client_rs::CallError) -> bool,
 ) -> Result<T, subc_client_rs::CallError>
 where
     S: Future<Output = Result<T, subc_client_rs::CallError>>,
-    M: Future<Output = Option<RouteTarget>>,
 {
     let started = tokio::time::Instant::now();
     let mut reopened = 0;
@@ -3292,13 +3462,6 @@ where
                 sent.await
             }
         };
-        // Once the daemon runs prefrontal under its new id, a route to the
-        // old one is refused before anything reaches a module, so the same
-        // request goes to the new id.
-        if let Some(moved) = moved(&target, result.as_ref().err()).await {
-            target = moved;
-            continue;
-        }
         if reopened < REOPENINGS
             && started.elapsed() < options.timeout
             && result.as_ref().is_err_and(&dropped)
@@ -3311,8 +3474,14 @@ where
             .err()
             .and_then(|error| busy_wait_for_error(target_module(&target), error))
         {
-            Some(wait) if started.elapsed() + wait < options.timeout && retries_busy(body) => {
+            Some(wait)
+                if wait < options.timeout.saturating_sub(started.elapsed())
+                    && retries_busy(body) =>
+            {
                 tokio::time::sleep(wait).await;
+                if started.elapsed() >= options.timeout {
+                    return result;
+                }
             }
             _ => return result,
         }
@@ -3330,98 +3499,15 @@ fn retries_busy(body: &[u8]) -> bool {
         .is_ok_and(|request| request.method == Op::CorePersonaRequestStatus.name())
 }
 
-/// Prefrontal's module id before its rename, and after it.
-pub const PREFRONTAL_OLD: &str = "prefrontal-core";
+/// Prefrontal's module id.
 pub const PREFRONTAL: &str = "prefrontal";
-
-/// The capability prefrontal declares. The app finds prefrontal by it, as it
-/// finds routing, so it keeps reaching prefrontal while the module is renamed
-/// from `prefrontal-core` to `prefrontal`, with no new build of the app.
-pub const PREFRONTAL_CAPABILITY: &str = "agent-orchestrator/v1";
-
-/// The module id the app sends prefrontal's operations to. It starts as the
-/// old id and is learned from the catalog when the app connects, and again
-/// whenever a route to it is refused as unknown. A learned id is leaked to
-/// keep it `'static`: it changes at most once per rename.
-static PREFRONTAL_ID: std::sync::RwLock<&'static str> = std::sync::RwLock::new(PREFRONTAL_OLD);
-
-/// The module id the app routes prefrontal's operations to.
-pub fn prefrontal_id() -> &'static str {
-    *PREFRONTAL_ID
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+/// Its id before it was renamed, which older records still name.
+const PREFRONTAL_OLD: &str = "prefrontal-core";
 
 /// Whether `sender`, a module id as a notice or message names its sender,
-/// is prefrontal: under the id it runs as now, or either of its names, since
-/// records written before the rename keep the old one.
+/// is prefrontal.
 pub fn is_prefrontal(sender: &str) -> bool {
-    sender == PREFRONTAL || sender == PREFRONTAL_OLD || sender == prefrontal_id()
-}
-
-/// Learns prefrontal's id from `catalog`: the one running module the daemon
-/// launched itself that declares [`PREFRONTAL_CAPABILITY`] (see [`provider_of`]).
-/// With no such module or more than one, the id stays as it was. Returns
-/// whether the id changed.
-pub fn learn_prefrontal(catalog: &subc_client_rs::CatalogList) -> bool {
-    let Ok(id) = provider_of(catalog, PREFRONTAL_CAPABILITY) else {
-        return false;
-    };
-    if id == prefrontal_id() {
-        return false;
-    }
-    let id: &'static str = match id.as_str() {
-        PREFRONTAL => PREFRONTAL,
-        PREFRONTAL_OLD => PREFRONTAL_OLD,
-        other => Box::leak(other.to_string().into_boxed_str()),
-    };
-    *PREFRONTAL_ID
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = id;
-    log_line!("prefrontal now runs as {id}");
-    true
-}
-
-/// Whether a route-open refusal says no running module has the id the app
-/// used, so prefrontal may run under another: none was ever configured under
-/// it (`unknown_module`), one was and has been removed (`module_removed`), or
-/// one is configured but not running (`target_unavailable`). A rename can
-/// leave the old id in any of these states, the last while the old entry is
-/// kept stopped for a while, so checking only the first left the app calling
-/// the old id until it was reopened. If no running module provides
-/// prefrontal's capability, the app keeps its id.
-fn id_gone(code: &str) -> bool {
-    matches!(
-        code,
-        "unknown_module" | "module_removed" | "target_unavailable"
-    )
-}
-
-/// `target` with prefrontal's id brought up to date from the catalog, when
-/// the daemon refused the route because no module has the id the app
-/// used ([`id_gone`]). None when the refusal is anything else or the id
-/// didn't change.
-fn prefrontal_moved<'a>(
-    consumer: &'a SubcConsumer,
-    target: &RouteTarget,
-    error: Option<&subc_client_rs::CallError>,
-) -> impl Future<Output = Option<RouteTarget>> + use<'a> {
-    let unsent = || {
-        let RouteTarget::ManagementSurface { module_id } = target else {
-            return None;
-        };
-        (is_prefrontal(module_id) && id_gone(&error?.route_open_refusal()?.code))
-            .then(|| module_id.clone())
-    };
-    let module_id = unsent();
-    async move {
-        let module_id = module_id?;
-        let catalog = consumer.catalog_list().await.ok()?;
-        learn_prefrontal(&catalog);
-        (prefrontal_id() != module_id).then(|| RouteTarget::ManagementSurface {
-            module_id: prefrontal_id().into(),
-        })
-    }
+    sender == PREFRONTAL || sender == PREFRONTAL_OLD
 }
 
 /// The capability routing declares. The app finds routing by it rather than
@@ -3589,11 +3675,9 @@ fn method_of(body: &[u8]) -> String {
         .to_string()
 }
 
-/// How long to wait before sending again a call that `module` answered
-/// `store_busy`, or `None` for any other answer and any other module. The
-/// other answer that counts is `catalog_read_pending`: for a moment after its
-/// start Prefrontal hasn't read which packages are installed, and refuses
-/// what needs that list before it does anything.
+/// How long to wait after a Prefrontal refusal that proves a call wrote
+/// nothing: a busy store, a catalog that hasn't been read since start, or a
+/// Fonso frozen for a move.
 ///
 /// Sending the same request again is safe only because the refusal promises
 /// that the request wrote nothing. Prefrontal makes that promise
@@ -3625,7 +3709,7 @@ fn busy_wait_for_error(module: &str, error: &subc_client_rs::CallError) -> Optio
     match refusal.code.as_str() {
         "store_busy" => named,
         "catalog_read_pending" => Some(named.unwrap_or(Duration::from_secs(1))),
-        _ => None,
+        _ => change_move::retry_wait(error),
     }
 }
 
@@ -3637,9 +3721,12 @@ pub fn call_options() -> CallOptions {
     }
 }
 
-/// The service may wait 290 seconds for this computer's check. A shorter
-/// deadline could report a lost answer while the check was still open.
-pub(super) fn confirmation_options() -> CallOptions {
+/// Options for every call that may ask the person at this computer (Touch ID,
+/// Windows Hello or the password): the service may wait 290 seconds for them.
+/// The client doesn't withdraw the question when a call runs out of time, so
+/// a shorter deadline would report a lost answer beside a question that is
+/// still open and may yet be confirmed.
+pub fn confirmation_options() -> CallOptions {
     CallOptions {
         timeout: Duration::from_secs(300),
         ..call_options()
@@ -3689,6 +3776,9 @@ pub enum SnapshotEvent<T> {
     HintRead(Op, String, SnapshotResult<T>),
     WatchDown(Op, Option<String>),
     WatchStopped(Op),
+    /// The module answered that it doesn't offer this watch at all, so the
+    /// caller must stop trying it on this link rather than reopen it.
+    WatchNotOffered(Op),
     Down(Option<String>),
     Stopped,
 }
@@ -3702,7 +3792,8 @@ impl<T> SnapshotEvent<T> {
             | Self::Hint(op, ..)
             | Self::HintRead(op, ..)
             | Self::WatchDown(op, ..)
-            | Self::WatchStopped(op) => Some(*op),
+            | Self::WatchStopped(op)
+            | Self::WatchNotOffered(op) => Some(*op),
             _ => None,
         }
     }
@@ -3819,7 +3910,9 @@ impl<T> SnapshotWatch<T> {
                 }
             }
             SnapshotEvent::Down(_) | SnapshotEvent::WatchDown(..) => self.live = false,
-            SnapshotEvent::Stopped | SnapshotEvent::WatchStopped(_) => {
+            SnapshotEvent::Stopped
+            | SnapshotEvent::WatchStopped(_)
+            | SnapshotEvent::WatchNotOffered(_) => {
                 self.live = false;
                 self.running = false;
             }
@@ -3972,7 +4065,10 @@ pub async fn watch_snapshot_params<T>(
     let mut retry = SnapshotRetry::default();
     let framed = matches!(
         op,
-        Op::CoreWorkGraphWatch | Op::CoreArtifactListForUserWatch | Op::CoreReviewListForUserWatch
+        Op::CoreWorkGraphWatch
+            | Op::CoreArtifactListForUserWatch
+            | Op::CoreReviewListForUserWatch
+            | Op::CorePersonaListWatch
     );
     while snapshot_wanted(&wanted) && !tx.is_closed() {
         let options = subc_client_rs::SubscribeOptions {
@@ -4387,14 +4483,14 @@ mod app_read_watch_tests {
         let manifest = fixture!("app-read-watch-v1/SHA256SUMS");
         assert_eq!(
             format!("{:x}", Sha256::digest(manifest.as_bytes())),
-            "f5d1752be48fb28f32b6d89db4c8b18faaf64cae8dcd625e4f882f9ed0d8cb6c"
+            "c2a5536030310acbb20021967639828a68aa81931953b80fa73ed0c01842321f"
         );
         assert_eq!(
             format!(
                 "{:x}",
                 Sha256::digest(fixture!("app-read-watch-v1/README.md").as_bytes())
             ),
-            "02187a7d809fb94de6e2a69a033766e54045887a52d1170c058a5bfbbda24f86"
+            "043206a86131911cb01c07ccaf86e4d76911226e3f6a8bd3ce83ec6591fccc4f"
         );
         for line in manifest.lines() {
             let (expected, name) = line.split_once("  ").unwrap();
@@ -4406,7 +4502,7 @@ mod app_read_watch_tests {
             .unwrap();
             assert_eq!(format!("{:x}", Sha256::digest(bytes)), expected, "{name}");
         }
-        assert_eq!(manifest.lines().count(), 6);
+        assert_eq!(manifest.lines().count(), 9);
     }
 
     #[test]
@@ -4466,6 +4562,57 @@ mod tests {
         let waits: Vec<u64> = (1..=8).map(|n| connect_again_after(n).as_secs()).collect();
         assert_eq!(waits, [1, 2, 3, 5, 5, 5, 5, 5]);
         assert_eq!(connect_again_after(u32::MAX), Duration::from_secs(5));
+    }
+
+    /// Whether a chat's follower asks again, and what the person reads, rests
+    /// on which kind of failure it is told.
+    #[test]
+    fn a_failure_to_read_a_chats_list_keeps_what_tells_failures_apart() {
+        use super::conn::{PairedError, PairedFailure};
+        use alfonso_chat::list::follow::Failure;
+
+        let refused = |code: &str| {
+            subc_client_rs::CallError::Module(
+                serde_json::from_value(serde_json::json!({
+                    "code": code, "message": "why", "detail": {"cause": "key_unavailable"}
+                }))
+                .unwrap(),
+            )
+        };
+        let (failure, words) = chat_list_failure(&refused("provider_unavailable"));
+        assert_eq!(
+            failure,
+            Failure::Refused {
+                code: "provider_unavailable".into(),
+                message: "why".into(),
+                detail: Some(serde_json::json!({"cause": "key_unavailable"})),
+            }
+        );
+        assert_eq!(words, None, "the chat's own rules have the sentence");
+        let (_, words) = chat_list_failure(&refused("module_reloading"));
+        assert_eq!(
+            words.as_deref(),
+            Some("Chat Views isn’t running right now.")
+        );
+
+        let (failure, words) = chat_list_failure(&route_dead_for_test());
+        assert_eq!(failure, Failure::RouteDead);
+        assert!(words.is_some());
+
+        // A computer whose catalog lacks the operation is asked nothing, but
+        // it means the same as a Chat Views that refuses to know it.
+        let older = PairedError::NotSent(PairedFailure::ReadNotShared).into();
+        let (failure, words) = chat_list_failure(&older);
+        assert!(
+            matches!(&failure, Failure::Refused { code, .. } if not_offered(code)),
+            "{failure:?}"
+        );
+        assert_eq!(words, None);
+
+        let late = PairedError::Failed(PairedFailure::TimedOut).into();
+        let (failure, words) = chat_list_failure(&late);
+        assert!(matches!(failure, Failure::Other(_)));
+        assert_eq!(words.as_deref(), Some("Chat Views didn’t answer in time."));
     }
 
     #[tokio::test]
@@ -4586,74 +4733,6 @@ mod tests {
         })
     }
 
-    /// Prefrontal is found by its capability under whichever id the daemon
-    /// launched it; a catalog without it (prefrontal restarting), with two
-    /// claimants, or with only a process the daemon didn't launch claiming
-    /// it changes nothing.
-    #[test]
-    fn prefrontal_follows_the_catalog_through_its_rename() {
-        // Check the precise local destination here, while this test controls
-        // the catalog. A parallel request can see either name during a rename.
-        let removal_routes = |local: &str| {
-            for op in [Op::CoreProjectRemovalReview, Op::CoreProjectRemovalStatus] {
-                let (target, _, _) = request(op, &serde_json::json!({}));
-                assert!(
-                    matches!(target, RouteTarget::ManagementSurface { module_id } if module_id == local)
-                );
-                assert_eq!(op.far_module(), Some("prefrontal"));
-            }
-        };
-        let orchestrator = &["agent-orchestrator/v1"];
-        let old = catalog(serde_json::json!([module(
-            "prefrontal-core",
-            true,
-            orchestrator
-        )]));
-        let new = catalog(serde_json::json!([module(
-            "prefrontal",
-            true,
-            orchestrator
-        )]));
-        let both = catalog(serde_json::json!([
-            module("prefrontal-core", true, orchestrator),
-            module("prefrontal", true, orchestrator),
-        ]));
-        let restarting = catalog(serde_json::json!([module(
-            "striatum",
-            true,
-            &["routing/v1"]
-        )]));
-        // While prefrontal restarts, another process registers under the
-        // new id and claims its capability.
-        let impostor = catalog(serde_json::json!([module(
-            "prefrontal",
-            false,
-            orchestrator
-        )]));
-        learn_prefrontal(&old);
-        assert_eq!(prefrontal_id(), "prefrontal-core");
-        assert!(!learn_prefrontal(&impostor));
-        assert_eq!(prefrontal_id(), "prefrontal-core");
-        assert!(
-            !learn_prefrontal(&both),
-            "two claimants are refused, not guessed"
-        );
-        assert_eq!(prefrontal_id(), "prefrontal-core");
-        assert!(!learn_prefrontal(&restarting));
-        assert_eq!(prefrontal_id(), "prefrontal-core");
-        assert!(learn_prefrontal(&new));
-        removal_routes("prefrontal");
-        let (target, _, _) = request(Op::CoreBoardState, &serde_json::json!({}));
-        assert!(
-            matches!(&target, RouteTarget::ManagementSurface { module_id } if module_id == "prefrontal"),
-            "{target:?}"
-        );
-        assert!(learn_prefrontal(&old));
-        removal_routes("prefrontal-core");
-        assert_eq!(prefrontal_id(), "prefrontal-core");
-        assert!(is_prefrontal("prefrontal") && is_prefrontal("prefrontal-core"));
-    }
-
     #[test]
     fn catalog_state_keeps_a_restarting_modules_label_but_not_its_routing_role() {
         use super::health::ModuleNames;
@@ -4751,15 +4830,15 @@ mod tests {
     }
 
     #[test]
-    fn catalog_picks_running_prefrontal_over_a_stopped_claimant() {
+    fn catalog_picks_the_running_module_over_a_stopped_claimant() {
         let catalog = catalog(serde_json::json!([
-            module_with_state(PREFRONTAL_OLD, "stopped", PREFRONTAL_CAPABILITY),
-            module_with_state(PREFRONTAL, "running", PREFRONTAL_CAPABILITY),
+            module_with_state("replaced", "stopped", ROUTING_CAPABILITY),
+            module_with_state("striatum", "running", ROUTING_CAPABILITY),
         ]));
-        let provider = provider_of(&catalog, PREFRONTAL_CAPABILITY);
+        let provider = routing_provider(&catalog);
         assert!(
-            provider.as_deref().is_ok_and(|id| id == PREFRONTAL),
-            "only running prefrontal should count, even before it accepts new routes: {provider:?}"
+            provider.as_deref().is_ok_and(|id| id == "striatum"),
+            "only the running one should count, even before it accepts new routes: {provider:?}"
         );
     }
 
@@ -4775,22 +4854,6 @@ mod tests {
             Err(subc_client_rs::CallError::CapabilityUnprovided { capability })
                 if capability == ROUTING_CAPABILITY
         ));
-    }
-
-    /// A route refused because no running module has the id sends the app
-    /// back to the catalog for prefrontal's id. The daemon answers a renamed
-    /// module's old id with `module_removed`, or with `target_unavailable`
-    /// while the old entry is kept but stopped, and an id never configured
-    /// with `unknown_module`; a module that is only starting, reloading or
-    /// busy keeps its id.
-    #[test]
-    fn a_removed_or_stopped_id_sends_the_app_to_the_catalog() {
-        for code in ["module_removed", "unknown_module", "target_unavailable"] {
-            assert!(id_gone(code), "{code}");
-        }
-        for code in ["module_reloading", "module_warming", "route_busy"] {
-            assert!(!id_gone(code), "{code}");
-        }
     }
 
     /// Routing is found by its capability, under whatever id it runs, and
@@ -4932,8 +4995,8 @@ mod tests {
     /// The log names a slow request by the method or tool its body names.
     #[test]
     fn a_slow_request_is_named_by_its_method_or_tool() {
-        let (_, _, body) = request(Op::OccipitalNotices, &serde_json::json!({}));
-        assert_eq!(method_of(&body), "session.notices");
+        let (_, _, body) = request(Op::OccipitalStop, &serde_json::json!({}));
+        assert_eq!(method_of(&body), "session.stop");
         assert_eq!(method_of(br#"{"name":"tool.x","arguments":{}}"#), "tool.x");
         assert_eq!(method_of(b"not json"), "a request");
     }
@@ -5031,7 +5094,6 @@ mod tests {
                 &body,
                 call_options(),
                 |_, _| std::future::ready(replies.next().expect("at most two calls")),
-                |_, _| std::future::ready(None),
                 opening_dropped,
             )
             .await;
@@ -5074,7 +5136,6 @@ mod tests {
                         Ok(b"{}".to_vec())
                     })
                 },
-                |_, _| std::future::ready(None),
                 |_| dropped,
             )
             .await;

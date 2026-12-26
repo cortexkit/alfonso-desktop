@@ -1,28 +1,11 @@
 //! The newest tool call still running in a chat, as Occipital's Chat Views
 //! names it (`running`), so the open chat can say what the agent does now.
 //!
-//! Chat Views sends the fact only to a read that asks for it
-//! (`acceptRunning`), and only beside the session's other facts. This app
-//! asks on the reads that bring the chat's newest state: the newest page,
-//! the transcript watch, and the claims they carry, an empty page's
-//! included. Older pages, exact reads, session details and the list of
-//! queued sends never carry it, so they never change what is held.
-//!
-//! In an answer that carries the session's facts, no `running` means no
-//! call is known to run, which is not the same as idle: the agent may be
-//! thinking. An `unchanged` answer says the rows the app holds still stand
-//! and carries the session's facts alone; it is applied only when it
-//! answers the claim the app made.
+//! No `running` means that no call is known to run, which is not the same as idle:
+//! the agent may be thinking.
 
 use occipital_lang::chat;
 use serde_json::Value;
-
-use super::Claimed;
-
-/// The member a page or watch request names to be told the running call.
-pub(super) fn ask_for_running(params: &mut Value) {
-    params["acceptRunning"] = true.into();
-}
 
 /// The newest call still running in a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,9 +20,9 @@ pub struct Running {
 }
 
 impl Running {
-    /// The call `value` names, or `None` when it has no key or no tool: a
-    /// call the app couldn't look up is never named.
-    pub(super) fn of(value: &Value) -> Option<Self> {
+    /// Reads the call from `value`, whose member called `pin` names the call's
+    /// view. The chat's list has another name for that member than the page.
+    pub(crate) fn with_pin(value: &Value, pin: &str) -> Option<Self> {
         let text = |name: &str| {
             value
                 .get(name)
@@ -50,43 +33,10 @@ impl Running {
         Some(Self {
             call_key: text("callKey")?,
             tool: text("tool")?,
-            pin: text("pin"),
+            pin: text(pin),
             started_at_ms: value.get("startedAtMs").and_then(Value::as_u64),
         })
     }
-}
-
-/// What an answer says of the running call: `None` when it says nothing,
-/// because it carries none of the session's facts, and `Some(None)` when it
-/// carries them without a call it can name.
-pub(super) fn said(running: Option<&Value>, facts: bool) -> Option<Option<Running>> {
-    match running {
-        Some(running) => Some(Running::of(running)),
-        None => facts.then_some(None),
-    }
-}
-
-/// Whether `claimed`, an `unchanged` answer, answers the claim `sent` the
-/// app made for history `version`. It must name that version, as the
-/// version it answers or the one it holds now, and must name no other; and
-/// each member of the claim it repeats under `answers` must be the one the
-/// app sent. An answer that names no version can't be told from an answer
-/// to another claim, so it isn't applied.
-pub fn answers_claim(claimed: &Claimed, sent: &Value, version: &str) -> bool {
-    let echoed = claimed.answers.as_ref();
-    let answered = echoed
-        .and_then(|answers| answers.get("heldVersion"))
-        .map(|answered| answered.as_str() == Some(version));
-    let now = claimed.version.as_deref().map(|now| now == version);
-    let versions: Vec<bool> = answered.into_iter().chain(now).collect();
-    let members = match echoed {
-        None => true,
-        Some(Value::Object(members)) => members
-            .iter()
-            .all(|(name, value)| sent.get(name) == Some(value)),
-        Some(_) => false,
-    };
-    !versions.is_empty() && versions.iter().all(|same| *same) && members
 }
 
 /// Where a running call's words come from. Each lookup answers for the

@@ -4,8 +4,8 @@
 //! A message is live from the one after the newest compartment's summary to
 //! the newest. The map reads the messages its transcript holds, newest
 //! first, a read of at most [`PER_READ`] at a time, and stops at the first
-//! summarized one. When every held message is live and the transcript holds
-//! older history, the map has the transcript read its older page and goes on.
+//! summarized one. When every held message is live and the chat goes on above
+//! them, the map has older ones read ([`MapStates::needs_older`]) and goes on.
 //! When Magic Context's watch says the session changed, the map reads every
 //! live message again, but starts no new round sooner than [`ROUND_GAP`]
 //! after the last began, so a busy session doesn't keep Magic Context reading.
@@ -20,13 +20,48 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::context::{MessageState, SessionRef, State, States};
-use crate::transcript::Transcript;
+use crate::list::messages::Messages;
+use crate::list::shown::Edge;
 
 /// The most message ids one `context.states` read may name.
 pub const PER_READ: usize = 100;
 
 /// The least time between the starts of two rounds of reads of one session.
 pub const ROUND_GAP: Duration = Duration::from_secs(10);
+
+/// The stored messages of a session that a reader of their states has.
+#[derive(Clone, Copy)]
+pub struct Holds<'a> {
+    /// Their names, the oldest first.
+    pub names: &'a [String],
+    pub revision: Revision,
+    /// The chat goes on above the first of them.
+    pub older: bool,
+}
+
+/// Tells one state of the messages from another. The ways in which chats are
+/// held count for themselves, so the same number means nothing between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Revision {
+    #[default]
+    None,
+    /// Of the chat's list told as messages.
+    List(u64),
+    /// Of the messages that a chat's rows show.
+    Rows(u64),
+}
+
+impl<'a> From<&'a Messages> for Holds<'a> {
+    /// Only what is stored. Magic Context knows no others, and one it doesn't
+    /// know would be asked about without end.
+    fn from(messages: &'a Messages) -> Self {
+        Self {
+            names: messages.stored(),
+            revision: Revision::List(messages.version()),
+            older: messages.above() == Edge::More,
+        }
+    }
+}
 
 /// What the maps on screen read, by session.
 #[derive(Default)]
@@ -53,6 +88,10 @@ pub struct MapRead {
     stale: bool,
     /// This round met a summarized message, so no older one is live.
     met_summary: bool,
+    /// Some round met one. A summarized message is never live again, so what
+    /// was read reaches the first live message while a later round is still
+    /// on its way there.
+    reached: bool,
     /// Why the last read failed, until one succeeds.
     pub failed: Option<String>,
     /// A timer will look again once the round's gap has passed.
@@ -64,7 +103,7 @@ pub struct MapRead {
 
 #[derive(Default)]
 struct Cursor {
-    revision: u64,
+    revision: Revision,
     round: u64,
     /// Everything after this prefix has been read in this round.
     left: usize,
@@ -205,12 +244,13 @@ impl MapStates {
     /// this round, down to the summarized message the round met. None while
     /// a read is under way, before the round's gap has passed, and when
     /// nothing is left to read. Remembers the scanned range but sends nothing.
-    pub fn request(
+    pub fn request<'a>(
         &mut self,
         session: &SessionRef,
-        held: &Transcript,
+        held: impl Into<Holds<'a>>,
         now: Instant,
     ) -> Option<MapRequest> {
+        let held = held.into();
         if self.wait(session, now).is_some() {
             return None;
         }
@@ -228,17 +268,16 @@ impl MapStates {
         if !new_round && read.met_summary {
             return None;
         }
-        let left = read.unread_prefix(held, round);
-        let (newest, earlier) = held.messages[..left].split_last()?;
+        let left = read.unread_prefix(&held, round);
+        let newest = held.names.get(left.checked_sub(1)?)?;
         let mut ids = Vec::with_capacity(left.min(PER_READ));
-        ids.push(newest.message_id.clone());
+        ids.push(newest.to_owned());
+        let earlier = held.names.iter().take(left - 1).rev();
         ids.extend(
             earlier
-                .iter()
-                .rev()
-                .filter(|message| !read.read_in_round(&message.message_id, round))
+                .filter(|name| !read.read_in_round(name, round))
                 .take(PER_READ - 1)
-                .map(|message| message.message_id.clone()),
+                .cloned(),
         );
         ids.reverse();
         Some(MapRequest {
@@ -292,6 +331,7 @@ impl MapStates {
                 for state in messages {
                     if state.state == State::Summarized {
                         read.met_summary = true;
+                        read.reached = true;
                     }
                     read.states
                         .insert(state.message_id.clone(), (read.round, state));
@@ -307,23 +347,24 @@ impl MapStates {
         }
     }
 
-    /// Whether `session`'s map needs its transcript's older page: every
-    /// message it holds was read this round, none was summarized, and the
-    /// transcript has older history.
-    pub fn needs_older(&mut self, session: &SessionRef, held: &Transcript) -> bool {
+    /// Whether `session`'s map needs older messages: the state of every one
+    /// held was read this round, none was summarized, and the chat goes on
+    /// above them.
+    pub fn needs_older<'a>(&mut self, session: &SessionRef, held: impl Into<Holds<'a>>) -> bool {
+        let held = held.into();
         let Some(read) = self.by.get_mut(session) else {
             return false;
         };
-        held.older.is_some()
+        held.older
             && !read.reading
             && !read.met_summary
             && read.failed.is_none()
-            && !held.messages.is_empty()
-            && read.unread_prefix(held, read.round) == 0
+            && !held.names.is_empty()
+            && read.unread_prefix(&held, read.round) == 0
     }
 
     /// What has been read of `session` for the messages `held`, and whether
-    /// it is the whole of the live conversation: the round met a summarized
+    /// it is the whole of the live conversation: a round met a summarized
     /// message, or the transcript holds the session's first message (no
     /// `older`) and every held one was read.
     pub fn read<'a>(
@@ -337,19 +378,20 @@ impl MapStates {
 }
 
 impl MapRead {
-    fn unread_prefix(&mut self, held: &Transcript, round: u64) -> usize {
-        let revision = held.content_revision();
+    fn unread_prefix(&mut self, held: &Holds, round: u64) -> usize {
+        let revision = held.revision;
         if (self.cursor.revision, self.cursor.round) != (revision, round) {
             self.cursor = Cursor {
                 revision,
                 round,
-                left: held.messages.len(),
+                left: held.names.len(),
                 checked: false,
             };
         }
         if !self.cursor.checked {
             while let Some(i) = self.cursor.left.checked_sub(1) {
-                if !self.read_in_round(&held.messages[i].message_id, round) {
+                let name = held.names.get(i);
+                if !name.is_some_and(|name| self.read_in_round(name, round)) {
                     break;
                 }
                 self.cursor.left = i;
@@ -372,7 +414,7 @@ impl MapRead {
             .iter()
             .filter_map(|id| self.states.get(id).map(|(_, state)| (id.as_str(), state)))
             .collect();
-        let complete = self.met_summary || (!older && states.len() == held.len());
+        let complete = self.reached || (!older && states.len() == held.len());
         Read {
             states,
             complete,
@@ -400,8 +442,6 @@ impl MapRequest {
 mod tests {
     use super::*;
     use crate::context::Stamped;
-    use crate::transcript::{Before, Message, Page, Transcripts, Update, page};
-    use serde_json::json;
 
     fn session() -> SessionRef {
         SessionRef {
@@ -437,22 +477,37 @@ mod tests {
         range.map(|i| format!("m{i}")).collect()
     }
 
-    fn messages(range: std::ops::Range<usize>) -> Vec<Message> {
-        range
-            .map(|i| {
-                serde_json::from_value(json!({
-                    "messageId": format!("m{i}"), "ordinal": i, "role": "assistant", "parts": [],
-                }))
-                .unwrap()
-            })
-            .collect()
+    /// The stored messages of a chat that goes on above them.
+    #[derive(Clone)]
+    struct Chat {
+        names: Vec<String>,
+        revision: u64,
+        older: bool,
     }
 
-    fn chat(range: std::ops::Range<usize>) -> Transcript {
-        let mut chat = Transcript::default();
-        chat.older = Some(Before::Ordinal(range.start as u64));
-        chat.messages = messages(range);
-        chat
+    impl Chat {
+        fn now_has(&mut self, names: Vec<String>) {
+            self.names = names;
+            self.revision += 1;
+        }
+    }
+
+    impl<'a> From<&'a Chat> for Holds<'a> {
+        fn from(chat: &'a Chat) -> Self {
+            Self {
+                names: &chat.names,
+                revision: Revision::List(chat.revision),
+                older: chat.older,
+            }
+        }
+    }
+
+    fn chat(range: std::ops::Range<usize>) -> Chat {
+        Chat {
+            names: ids(range),
+            revision: 1,
+            older: true,
+        }
     }
 
     /// A reader that comes back starts its first round at once, however
@@ -481,6 +536,35 @@ mod tests {
         assert_eq!((again.new_round, again.ids.len()), (true, 2));
         maps.begin(&again, now);
         assert_eq!(maps.read(&key, &held, true).unwrap().states.len(), 2);
+    }
+
+    /// The map draws what it hasn't read as a box of its own. A chat's every
+    /// turn starts a round, and that box must not come back until the round
+    /// has met the summary again.
+    #[test]
+    fn a_later_round_is_still_whole_on_its_way_to_the_summary() {
+        let key = session();
+        let mut maps = MapStates::default();
+        maps.acquire(&key);
+        let (held, chat, now) = (ids(5..7), chat(5..7), Instant::now());
+        let whole = |maps: &MapStates| maps.read(&key, &held, true).unwrap().complete;
+        let first = maps.request(&key, &chat, now).unwrap();
+        maps.begin(&first, now);
+        assert!(!whole(&maps));
+        let answer = vec![state("m5", State::Summarized), state("m6", State::Raw)];
+        maps.apply(&first, ready(answer));
+        assert!(whole(&maps));
+
+        maps.read_again(&key);
+        let later = now + ROUND_GAP;
+        let again = maps.request(&key, &chat, later).unwrap();
+        assert!(again.new_round);
+        maps.begin(&again, later);
+        assert!(whole(&maps), "the round is on its way");
+        maps.apply(&again, Err("It didn\u{2019}t answer.".into()));
+        assert!(whole(&maps), "the round failed");
+        maps.forget(&key);
+        assert!(!whole(&maps), "another computer's chat");
     }
 
     /// More live messages than one read names are read again whole in a later
@@ -690,7 +774,8 @@ mod tests {
         assert!(maps.needs_older(&session(), &chat));
         assert!(!maps.read(&session(), &held, true).unwrap().complete);
         // With no older history, every held message is the conversation.
-        chat.older = None;
+        chat.older = false;
+        chat.revision += 1;
         assert!(!maps.needs_older(&session(), &chat));
         assert!(maps.read(&session(), &held, false).unwrap().complete);
     }
@@ -735,61 +820,46 @@ mod tests {
     #[test]
     fn transcript_changes_invalidate_map_progress_without_rereading_known_ids() {
         let session = session();
-        let key = (session.harness.clone(), session.session.clone());
         let now = Instant::now();
         let mut maps = MapStates::default();
         maps.acquire(&session);
-        let mut transcripts = Transcripts::default();
-        transcripts.hold_for_test(key.clone(), chat(206..406));
-
-        let held = transcripts.of(&key).unwrap();
+        let mut chat = chat(206..406);
         for expected in [306..406, 206..306] {
-            let asked = maps.request(&session, held, now).unwrap();
+            let asked = maps.request(&session, &chat, now).unwrap();
             assert_eq!(asked.ids, ids(expected));
             answer_raw(&mut maps, &asked, now);
         }
-        assert!(maps.request(&session, held, now).is_none());
-        assert!(maps.needs_older(&session, held));
+        assert!(maps.request(&session, &chat, now).is_none());
+        assert!(maps.needs_older(&session, &chat));
 
-        transcripts.apply_test(&key, Update::Turns(messages(406..407)));
-        let held = transcripts.of(&key).unwrap();
-        let asked = maps.request(&session, held, now);
+        chat.now_has(ids(206..407));
+        let asked = maps.request(&session, &chat, now);
         assert_eq!(
             asked.as_ref().map(|r| r.ids.as_slice()),
             Some(ids(406..407).as_slice()),
             "a newly held message needs a read even after the map ran out of ids"
         );
         answer_raw(&mut maps, &asked.unwrap(), now);
-        assert!(maps.needs_older(&session, held));
+        assert!(maps.needs_older(&session, &chat));
 
-        let mut older: Page = page(br#"{"result":{"messages":[]}}"#).unwrap();
-        older.messages = messages(1..206);
-        transcripts.apply_test(&key, Update::Older(older));
-        let held = transcripts.of(&key).unwrap();
-        let asked = maps.request(&session, held, now).unwrap();
+        chat.now_has(ids(1..407));
+        let asked = maps.request(&session, &chat, now).unwrap();
         assert_eq!(asked.ids, ids(106..206), "only the prepended ids are new");
         answer_raw(&mut maps, &asked, now);
-        let next = maps.request(&session, held, now).unwrap();
+        let next = maps.request(&session, &chat, now).unwrap();
         assert_eq!(next.ids, ids(6..106), "more prepended ids are unread");
 
-        assert!(transcripts.cut_if_large(&key));
-        let held = transcripts.of(&key).unwrap();
-        assert_eq!(held.messages.first().unwrap().message_id, "m107");
+        chat.now_has(ids(107..407));
         assert!(
-            maps.request(&session, held, now).is_none(),
+            maps.request(&session, &chat, now).is_none(),
             "unread ids were trimmed"
         );
-        assert!(maps.needs_older(&session, held));
+        assert!(maps.needs_older(&session, &chat));
 
-        let mut rewritten = messages(406..407);
-        rewritten[0].message_id = "replacement".into();
-        let mut replacement = held.messages[..held.messages.len() - 1].to_vec();
-        replacement.extend(rewritten);
-        let before = held.older.clone();
-        transcripts.apply_test(&key, Update::Replaced(replacement, before));
-        let held = transcripts.of(&key).unwrap();
-        assert!(!maps.needs_older(&session, held));
-        let asked = maps.request(&session, held, now).unwrap();
+        let mut rewritten = ids(107..406);
+        rewritten.push("replacement".into());
+        chat.now_has(rewritten);
+        let asked = maps.request(&session, &chat, now).unwrap();
         assert_eq!(
             asked.ids,
             ["replacement"],
@@ -797,18 +867,18 @@ mod tests {
         );
         maps.begin(&asked, now);
         maps.apply(&asked, Err("offline".into()));
-        assert!(maps.request(&session, held, now).is_none());
-        assert!(!maps.needs_older(&session, held));
+        assert!(maps.request(&session, &chat, now).is_none());
+        assert!(!maps.needs_older(&session, &chat));
 
         let later = now + ROUND_GAP;
         let mut newest = ids(307..406);
         newest.push("replacement".into());
         for expected in [newest, ids(207..307), ids(107..207)] {
-            let asked = maps.request(&session, held, later).unwrap();
+            let asked = maps.request(&session, &chat, later).unwrap();
             assert_eq!(asked.ids, expected, "the next round rereads the held ids");
             answer_raw(&mut maps, &asked, later);
         }
-        assert!(maps.request(&session, held, later).is_none());
+        assert!(maps.request(&session, &chat, later).is_none());
     }
 
     #[test]
@@ -865,7 +935,7 @@ mod tests {
         let checks = maps.by[&session].id_checks;
         assert!(checks > 0);
         assert!(
-            checks <= 2 * held.messages.len(),
+            checks <= 2 * held.names.len(),
             "a round scans each id at most twice"
         );
         for _ in 0..10 {

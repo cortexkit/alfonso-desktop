@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use alfonso_core::wire::{media, transcript};
+use alfonso_core::wire::media;
 use subc_client_rs::CallError;
 
 use crate::{chat::levels::Level, state::App};
@@ -62,22 +62,18 @@ impl Clip {
         let agent = super::show(s)?;
         let now = Instant::now();
         let key = ("opencode2".into(), "ses_head".into());
-        let mut page = transcript::page(recording!("01-newest-page.json")).unwrap();
-        let request = self.request();
-        page.messages.retain(|message| {
-            message.parts.iter().any(|part| {
-                matches!(part,
-                    transcript::Part::File { sha256: Some(digest), .. }
-                        if request["params"]["sha256"].as_str() == Some(digest.as_str())
-                )
-            })
+        let mut page = super::reply(recording!("01-newest-page.json"));
+        let digest = self.request()["params"]["sha256"].clone();
+        let messages = page["messages"].as_array_mut().unwrap();
+        messages.retain(|message| {
+            let mut parts = message["parts"].as_array().into_iter().flatten();
+            parts.any(|part| part["type"] == "file" && part["sha256"] == digest)
         });
-        assert_eq!(page.messages.len(), 1);
+        assert_eq!(messages.len(), 1);
         if !with_facts {
-            for part in &mut page.messages[0].parts {
-                if let transcript::Part::File { video, .. } = part {
-                    *video = None;
-                }
+            let parts = messages[0]["parts"].as_array_mut().into_iter().flatten();
+            for part in parts.filter_map(serde_json::Value::as_object_mut) {
+                part.remove("video");
             }
         }
         s.data.residences.rows.insert(
@@ -91,15 +87,7 @@ impl Clip {
         s.data
             .runners
             .answered(key.clone(), Ok(Some("broca".into())), None, now);
-        s.data.transcripts.acquire(&key, false);
-        s.data
-            .transcripts
-            .apply_update(&key, 0, transcript::Update::Page(page));
-        s.data.transcripts.apply_update(
-            &key,
-            0,
-            transcript::Update::Readable(transcript::Readable::Ready),
-        );
+        super::hold_page(s, &key, &page);
         s.chat_pick(s.windows.first_id(), &agent, Level::Conversation);
         s.project_recorded_chat();
         Some(agent)

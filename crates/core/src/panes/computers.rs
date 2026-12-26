@@ -15,8 +15,6 @@ pub mod hub;
 pub mod introductions;
 /// Settling which computer the person's computers share things through.
 pub mod main_computer;
-/// Short names for display, with the account's other names as context.
-pub mod names;
 /// Pairing this app, or a phone or app, with several computers in one step.
 pub mod one_step;
 /// What a computer's row goes on to once the two computers are paired.
@@ -36,9 +34,10 @@ pub mod unpair;
 
 use crate::clock::Zone;
 use crate::{
+    computer_labels::{Called, Names},
     model::last_activity,
     wire::{
-        computers::{Candidate, Candidates, Computers, Device, Inventory, Share},
+        computers::{AppVersion, Candidate, Candidates, Computers, Device, Inventory, Share},
         remote_pairing::Class,
     },
 };
@@ -110,7 +109,7 @@ pub enum View<'a, D> {
 /// The facts that can be shown even if one of the reads hasn't answered yet.
 pub fn view<D>(held: &Computers, desktop: Option<D>) -> View<'_, D> {
     let message = notice(held);
-    let local = held.inventory.as_ref().and_then(this_computer);
+    let local = this_computer(held);
     let list = held.read.as_ref().and_then(|list| list.as_ref().ok());
     if local.is_none()
         && desktop.is_none()
@@ -127,16 +126,57 @@ pub fn view<D>(held: &Computers, desktop: Option<D>) -> View<'_, D> {
     }
 }
 
+/// What the page calls a computer that gave no name.
+pub const UNNAMED: &str = "Unnamed computer";
+
+/// What the page calls the computer `id`.
+pub fn called<'a>(held: &'a Computers, id: &str) -> &'a str {
+    held.names().label(id).unwrap_or(UNNAMED)
+}
+
 /// The label used before the daemon's short device fingerprint.
 pub const PAIRING_ID: &str = "Pairing id";
 /// The key that copies the open row's pairing id.
 pub const COPY_ID_KEY: &str = "y";
 pub const CONNECTION: &str = "Connection";
+pub const VERSION: &str = "Version";
+
+// Keep device versions out of the shipped app until their wording and layout are approved.
+const OFFERED: bool = false;
+
+/// Whether a phone's or an app's row shows the version the device named.
+/// Always on in tests and in `sample` windows (pictures of sample data);
+/// off for people until [`OFFERED`] turns it on.
+pub fn versions_offered(sample: bool) -> bool {
+    OFFERED || sample || cfg!(any(test, feature = "test-support"))
+}
+
+/// How a version a phone or app named for itself reads: `1.1 (553)`, or only
+/// `1.1` when `build` equals `version`. Only repeated as it was said, never
+/// compared with another version or used to decide anything.
+pub fn version_words(version: &AppVersion) -> String {
+    if version.build == version.version {
+        version.version.clone()
+    } else {
+        format!("{} ({})", version.version, version.build)
+    }
+}
+
+/// A phone's or an app's resting summary with its version after it, behind
+/// the same middle dot that separates the words already there.
+pub fn summary_with_version(summary: &str, version: Option<&str>) -> String {
+    match version {
+        Some(version) => format!("{summary} \u{b7} {version}"),
+        None => summary.to_owned(),
+    }
+}
 
 /// The inventory row for the computer the app is running on.
 pub struct ThisComputer {
     pub summary: &'static str,
+    /// What it is called, and the same in full.
     pub name: String,
+    pub whole: String,
     /// The computer's pairing identifier in groups of four, as the person
     /// compares it with another screen.
     pub pairing_id: String,
@@ -148,14 +188,15 @@ pub struct ThisComputer {
 }
 
 /// Names this computer once its inventory includes its pairing id.
-pub fn this_computer(inventory: &Inventory) -> Option<ThisComputer> {
+pub fn this_computer(held: &Computers) -> Option<ThisComputer> {
+    let inventory = held.inventory.as_ref()?;
     let fingerprint = inventory.fingerprint.clone()?;
+    let called = held.names().here();
+    let words = |of: fn(&Called) -> &str| called.map_or("Not in an account yet", of).to_owned();
     Some(ThisComputer {
         summary: "This computer",
-        name: inventory
-            .name
-            .clone()
-            .unwrap_or_else(|| "Not in an account yet".into()),
+        name: words(Called::label),
+        whole: words(Called::whole),
         pairing_id: grouped(&fingerprint),
         fingerprint,
         local_network_refused: inventory.local_network_refused,
@@ -448,9 +489,39 @@ fn connection(device: &Device) -> (String, Link) {
     }
 }
 
+/// What a paired computer's row says of its connection while it isn't
+/// connected, and when it was last heard from, if that is known, for a line of
+/// its own: by what this computer last heard of `device`. None while it is
+/// connected, and none where nothing was heard of it or a state newer than this
+/// app: that isn't "not connected". The app's own link can't stand in there,
+/// since the account gives one also to a computer that is off.
+pub fn not_connected(
+    device: Option<&Device>,
+    now: i64,
+    zone: Zone,
+) -> Option<(String, Option<String>)> {
+    let device = device?;
+    let (words, Link::Down | Link::Coming) = connection(device) else {
+        return None;
+    };
+    Some((words, device.last_seen.map(|at| last_heard(now, at, zone))))
+}
+
+fn last_heard(now: i64, at: i64, zone: Zone) -> String {
+    format!("Last heard from {}", last_activity(now, at, zone))
+}
+
 /// Whether Callosum says that the account service can't reach `computer`.
 fn offline(computer: &Candidate) -> bool {
     computer.online == Some(false)
+}
+
+/// Whether `computer` was paired here, then removed from the account, and has
+/// joined it again. That ended the pairing: the account offers the computer for
+/// a new one, and Callosum still lists the old one as set aside.
+pub fn needs_pairing_again(computer: &Candidate, device: Option<&Device>) -> bool {
+    computer.state == "available"
+        && device.is_some_and(|device| device.trust.as_deref() == Some("suspended"))
 }
 
 /// What an unpaired computer's row says of its reach by the account service.
@@ -459,19 +530,25 @@ fn offline(computer: &Candidate) -> bool {
 /// paired). Only `online: false` adds a word after "Not paired", with when
 /// the service last saw it where `last_seen_ms` is given. `online: true`
 /// and a missing `online` leave "Not paired" as it is: being online is
-/// expected, and not known is never shown as offline.
-fn available_status(computer: &Candidate, now: i64, zone: Zone) -> String {
+/// expected, and not known is never shown as offline. One that has to be paired
+/// again says that in place of "Not paired".
+fn available_status(computer: &Candidate, device: Option<&Device>, now: i64, zone: Zone) -> String {
+    let words = if needs_pairing_again(computer, device) {
+        "Needs to be paired again"
+    } else {
+        "Not paired"
+    };
     if !offline(computer) {
-        return "Not paired".into();
+        return words.into();
     }
     match computer.last_seen_ms {
         // `last_activity` also words a timestamp ahead of this computer's
         // clock as "just now", never as a time in the future.
         Some(at) => format!(
-            "Not paired \u{b7} Offline, last seen {}",
+            "{words} \u{b7} Offline, last seen {}",
             last_activity(now, at, zone)
         ),
-        None => "Not paired \u{b7} Offline".into(),
+        None => format!("{words} \u{b7} Offline"),
     }
 }
 
@@ -554,7 +631,10 @@ pub fn card(
                 .unwrap_or_else(|| ("Paired".into(), Link::Unknown));
             (words, Mark::Paired(link))
         }
-        "available" => (available_status(computer, now, zone), Mark::Unpaired),
+        "available" => (
+            available_status(computer, device, now, zone),
+            Mark::Unpaired,
+        ),
         "unavailable" => ("Removed from the account".into(), Mark::Removed),
         other => (other.replace('_', " "), Mark::Unpaired),
     };
@@ -577,7 +657,7 @@ pub fn card(
         let heard = device
             .and_then(|d| d.last_seen)
             .filter(|_| matches!(mark, Mark::Paired(Link::Down | Link::Coming)))
-            .map(|at| format!("Last heard from {}", last_activity(now, at, zone)));
+            .map(|at| last_heard(now, at, zone));
         let switches: Vec<_> = device
             .filter(|_| paired)
             .and_then(|d| d.shares.as_ref())
@@ -766,6 +846,10 @@ pub struct DeviceRow {
     /// The line under the name: what kind of device it is and which
     /// computer confirmed it, where that is known.
     pub summary: String,
+    /// The version the phone or app says it runs (`1.1 (553)`, or `1.1`
+    /// alone), when it named one and [`versions_offered`] is on. Drawn after
+    /// `summary` and, when the row is open, on a `Version` line of its own.
+    pub version: Option<String>,
     /// Why this computer doesn't confirm the phone, where it doesn't.
     pub unproven: Option<add_phone::Unproven>,
     pub vault: Option<Vault>,
@@ -814,10 +898,12 @@ fn device_kind(device: &Device) -> String {
 }
 
 /// The phones and apps present in the inventory, including the source of a held phone, when known.
+/// `show_version` says whether rows may show the version each device named.
 pub fn device_rows(
     devices: &[Device],
-    list: Option<&Candidates>,
+    names: &Names,
     picked: Option<&str>,
+    show_version: bool,
 ) -> Option<Devices> {
     let rows: Vec<_> = listed_devices(devices)
         .map(|device| {
@@ -826,6 +912,9 @@ pub fn device_rows(
             let phone = device.class == "phone";
             let name = device_name(device);
             let summary = format!("{} · {}", device_kind(device), connection(device).0);
+            let version = show_version
+                .then(|| device.app_version.as_ref().map(version_words))
+                .flatten();
             let vault = (device.vault_held == Some(true)).then(|| {
                 let added_by = devices.iter().find(|d| {
                     d.remote_pairing
@@ -833,13 +922,8 @@ pub fn device_rows(
                         .is_some_and(|r| r.confirmed_devices.iter().any(|f| f == fingerprint))
                 });
                 let from = added_by
-                    .and_then(|d| {
-                        list?
-                            .devices
-                            .iter()
-                            .find(|c| c.fingerprint == d.fingerprint)
-                    })
-                    .map_or("another computer", |c| c.name.as_str());
+                    .and_then(|d| names.label(&d.fingerprint))
+                    .unwrap_or("another computer");
                 Vault {
                     words: format!("Added from {from}. It can’t use the vault until you allow it."),
                     action: "Hold to allow vault use",
@@ -852,6 +936,7 @@ pub fn device_rows(
                 phone,
                 name,
                 summary,
+                version,
                 unproven: add_phone::unproven(device),
                 vault,
             }

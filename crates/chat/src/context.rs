@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 mod part_marks;
-pub use part_marks::{CallMark, DroppedReasoning, TokenCount};
+pub use part_marks::{CallMark, CallName, DroppedReasoning, TokenCount, find_call};
 
 /// The session a read is about, as Magic Context names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, Deserialize)]
@@ -196,6 +196,10 @@ pub struct Item {
     /// tokenizer: a tool part's result, or the placeholder once dropped.
     /// None when not known.
     pub tokens: Option<u64>,
+    /// What the model wrote to make the call costs, on a tool part. None when
+    /// Magic Context doesn't say. Its older builds don't.
+    #[serde(default)]
+    pub call_tokens: Option<u64>,
     /// Who counted them: `runner`, `counted` or `estimate`.
     pub source: String,
     /// `live`, `stamped` or `dropped`.

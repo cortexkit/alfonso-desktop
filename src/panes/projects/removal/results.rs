@@ -52,7 +52,8 @@ pub(super) fn draw(s: &InWindow, results: &Results) -> Frame {
     );
     let mut foot = Foot::new([]);
     foot.hide_escape_hint();
-    foot.actions.push(button(s, CLOSE, "Close", dialog::close));
+    foot.actions
+        .push(button(s, CLOSE, "Close", dialog::close_pressed));
     Frame {
         width: WIDTH,
         label: results.title.clone(),

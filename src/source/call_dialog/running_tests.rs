@@ -5,11 +5,21 @@
 use std::sync::Arc;
 
 use alfonso_core::panes::call_dialog::cache::Cache;
-use alfonso_core::wire::tool_display::{Call, Read, ToolDisplay};
-use alfonso_core::wire::transcript::{Key, Running, page};
+use alfonso_core::wire::tool_display::{Read, ToolDisplay};
+use alfonso_core::wire::transcript::{Key, Running};
 use serde_json::{Value, json};
 
-use super::running::words;
+use alfonso_chat::list::now::Now;
+
+/// The line's words where the chat's list has no record of the call itself.
+fn words<'a>(
+    chat: &Key,
+    running: Option<&Running>,
+    cache: &Cache,
+    displays: impl Iterator<Item = &'a ToolDisplay>,
+) -> String {
+    super::running::words(chat, &Now::new(), running, cache, displays)
+}
 
 macro_rules! summary_set {
     ($file:literal) => {
@@ -42,23 +52,13 @@ fn views() -> Read {
 /// What an open call dialog on chat `on` holds once it read the set's view
 /// and `records`.
 fn dialog(on: &Key, records: &[u8]) -> ToolDisplay {
-    let calls: Vec<Call> = page(summary_set!("01-page.json"))
-        .unwrap()
-        .messages
-        .iter()
-        .flat_map(|message| &message.parts)
-        .filter_map(Call::of)
-        .collect();
-    assert_eq!(calls.len(), 2);
     let mut display = ToolDisplay::default();
-    display.shown(on, calls.clone());
     assert!(
         display
             .land_bytes(&views(), Ok(summary_set!("02-views.json")))
             .is_empty()
     );
-    let read = Read::Records(on.clone(), calls.into_iter().map(|call| call.key).collect());
-    assert!(display.land_bytes(&read, Ok(records)).is_empty());
+    assert!(display.land_records(on, records).is_empty());
     display
 }
 
@@ -230,18 +230,14 @@ fn a_second_window_can_supply_the_field_a_newer_view_declares() {
         .unwrap();
     let earlier = serde_json::to_vec(&earlier).unwrap();
     let old = dialog(&chat(), &earlier);
-    let mut waiting = dialog(&chat(), &earlier);
+    // The call's record comes with the chat's list, to every window alike. Only the
+    // view can be newer in one of them.
     let mut latest = dialog(&chat(), &earlier);
     let mut newer: Value = serde_json::from_slice(summary_set!("02-views.json")).unwrap();
     newer["result"]["views"][PIN]["templateRevision"] = json!(2);
     let newer = serde_json::to_vec(&newer).unwrap();
-    for window in [&mut waiting, &mut latest] {
-        assert!(window.land_bytes(&views(), Ok(&newer)).is_empty());
-    }
-    // Both have the new view, but only one has finished reading its records again.
-    let read = Read::Records(chat(), vec!["call-read".into(), "call-build".into()]);
-    assert!(latest.land_bytes(&read, Ok(records)).is_empty());
-    assert!(!waiting.record_settled(&chat(), "call-read"));
+    assert!(latest.land_bytes(&views(), Ok(&newer)).is_empty());
+    assert!(latest.land_records(&chat(), records).is_empty());
     assert!(latest.record_settled(&chat(), "call-read"));
     let cache = cache_from(&latest);
     for (key, full) in [
@@ -250,11 +246,9 @@ fn a_second_window_can_supply_the_field_a_newer_view_declares() {
     ] {
         let call = running(key);
         let line = |pair: [&ToolDisplay; 2]| words(&chat(), Some(&call), &cache, pair.into_iter());
-        assert_ne!(line([&old, &waiting]), full);
+        assert_ne!(line([&old, &old]), full);
         assert_eq!(line([&latest, &old]), full);
         assert_eq!(line([&old, &latest]), full);
-        assert_eq!(line([&waiting, &latest]), full);
-        assert_eq!(line([&latest, &waiting]), full);
     }
 }
 

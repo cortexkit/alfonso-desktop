@@ -1,19 +1,21 @@
 //! Pictures of a question whose document carries the person's unsent notes:
 //! before the press, with an option readied, after a try that failed for
 //! now, once the person chose to answer without them, after the notes went
-//! and the answer didn't, in a form, and with long names and every kind of
-//! note. Then notes the Fonso left behind: on a copy it replaced, with that
-//! copy opened from the row, on a document it took out, and on both beside
-//! notes that go. Nothing is sent: each picture sets the question as such a press
-//! would leave it.
+//! and the answer didn't or may have arrived, in a form, and with long names
+//! and every kind of note. Then notes the Fonso left behind: on a copy it
+//! replaced, with that copy opened from the row, on a document it took out,
+//! and on both beside notes that go. Nothing is sent: each picture sets the
+//! question as such a press would leave it.
 
 use alfonso_core::model::{Ask, AskKind, AskOption, Attached, Attachment, FileVersion};
 use alfonso_core::panes::ask_dialog::notes_with_answer::{self as rules, Standing};
+use alfonso_core::wire::Op;
+use alfonso_core::wire::asks::PhotoSend;
 use alfonso_core::wire::notes::Notes;
 use alfonso_core::wire::reviews::{Kind, MarkState, Subject};
 
 use super::send::with_notes;
-use super::{Armed, Dialog};
+use super::{ANSWER, Armed, Dialog};
 use crate::dialog::one_holder::By;
 use crate::state::App;
 use crate::{AskScene, ask_scene};
@@ -25,6 +27,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("ask-notes-without", |s| show(s, Picture::Without)),
     ("ask-notes-refused", |s| show(s, Picture::Refused)),
     ("ask-notes-sent", |s| show(s, Picture::Sent)),
+    ("ask-notes-answer-lost", |s| show(s, Picture::Lost)),
     ("ask-notes-form", |s| show(s, Picture::Form)),
     ("ask-notes-long", |s| show(s, Picture::Long)),
     ("ask-notes-replaced", |s| left(s, Left::Replaced)),
@@ -53,6 +56,8 @@ enum Picture {
     Refused,
     /// The notes went and the answer didn't.
     Sent,
+    /// The notes went and no reply came for the answer.
+    Lost,
     Form,
     Long,
 }
@@ -210,7 +215,7 @@ fn show(s: &mut App, picture: Picture) {
         all.mark("rv_handout", "n2", MarkState::Done, None);
         keep(s, all);
         keep(s, notes(&ask.id, "art_handout_1", &two));
-    } else if picture != Picture::Sent {
+    } else if !matches!(picture, Picture::Sent | Picture::Lost) {
         keep(s, notes(&ask.id, "art_handout_2", &two));
     }
     let standing = match picture {
@@ -227,6 +232,7 @@ fn show(s: &mut App, picture: Picture) {
             "A note is too long: Agent Coordination takes up to 8192 bytes.".into(),
         ),
         Picture::Sent => Standing::NotesSent,
+        Picture::Lost => Standing::NotesWent,
     };
     debug_assert!(rules::keys(&ask).len() == 1);
     with_notes::stands(s, &ask.id, standing);
@@ -234,5 +240,11 @@ fn show(s: &mut App, picture: Picture) {
         && let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog
     {
         opened.exchange.failure = Some(alfonso_core::wire::BUSY_WRITE.into());
+    }
+    if picture == Picture::Lost {
+        let kept = &mut s.panes.ask_dialog.kept;
+        let kept = kept.entry((ask.id.clone(), ANSWER.into())).or_default();
+        let answer = serde_json::json!({"answer": "Yes, and print fifty of them."});
+        kept.send = Some(PhotoSend::new(Op::CoreAskAnswer, answer, Vec::new()));
     }
 }

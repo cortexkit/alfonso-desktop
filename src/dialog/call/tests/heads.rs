@@ -51,7 +51,7 @@ fn a_failed_call_stepped_to_or_opened_again_is_headed_as_its_row_heads_it() {
     // Opened again as Back or Forward opens it.
     let (chat, id) = (opened(&rt).chat.clone().unwrap(), opened(&rt).id.clone());
     press(&mut rt, Key::Escape);
-    rt.update(|s, tx| assert!(super::super::reopen(s, &chat, &id, tx)));
+    rt.update(|s, tx| assert!(super::super::reopen_stored(s, &chat, &id, tx)));
     super::settle(&mut rt, 2);
     assert_eq!(
         said(&opened(&rt).heading),

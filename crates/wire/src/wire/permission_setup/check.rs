@@ -227,15 +227,16 @@ pub async fn check(calls: &impl Calls) -> Result<Reading, Gone> {
     Ok(Reading::checked(before, Vec::new()))
 }
 
-/// Asks each module once, for its rows whose program Subconscious verified.
-/// A module that fails leaves its rows without an answer.
+/// Asks each module once, for all of its rows. A program that Subconscious
+/// couldn't verify gets no file to offer, but what macOS allows it is asked
+/// all the same: it can be allowed already. A module that fails leaves its
+/// rows without an answer.
 async fn ask(calls: &impl Calls, inventory: &PermissionSetupInventoryReply) -> Vec<Answers> {
     let mut answers = Vec::new();
     for module in &inventory.modules {
         let asked: Vec<_> = module
             .rows
             .iter()
-            .filter(|row| row.install_id.is_some())
             .filter_map(|row| PermissionStatusPair::new(row.feature, row.permission).ok())
             .collect();
         // No rows make no request.

@@ -1,4 +1,3 @@
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use alfonso_core::gate::PickToken;
@@ -210,11 +209,18 @@ pub(super) fn save_pressed(s: &mut App, tx: &mut Tx) {
     };
     let name = file.name.clone();
     let title = super::save_title(file.way);
+    // Saving goes on to the vault's confirm, which can't go now.
+    if opened.flow.prepared.is_some() && !page::can_send(s) {
+        if let Some(opened) = opened_mut(s, window)
+            && let Step::Save { notice, .. } = &mut opened.flow.step
+        {
+            *notice = Some(key_words::NOT_REACHED_YET.into());
+        }
+        tx.instant();
+        return;
+    }
     let permit = match &opened.flow.prepared {
         Some(ids) => {
-            if !page::can_send(s) {
-                return;
-            }
             let ids = ids.clone();
             let operation = create::confirm_operation(&ids);
             let Some(token) = s.allows_pick(SAVE, operation.kind, &operation.target, tx) else {
@@ -293,6 +299,9 @@ fn save_chosen(
         *notice = Some(words.into());
     }
     let chosen = chosen.ok().flatten();
+    if chosen.is_some() && !may_confirm {
+        *notice = Some(key_words::NOT_REACHED_YET.into());
+    }
     let Some(path) = chosen.filter(|_| may_confirm) else {
         cancel_pick(s, window, permit);
         tx.instant();
@@ -313,11 +322,8 @@ fn save_chosen(
             )
         })
         .unwrap_or_default();
-    let written = std::fs::File::create(&path).and_then(|mut file| {
-        file.write_all(bytes.bytes())?;
-        file.sync_all()
-    });
-    if written.is_err() {
+    if let Err(error) = alfonso_core::saved_copies::write_picked(&path, bytes.bytes()) {
+        alfonso_core::log_line!("recovery key: the file couldn't be saved: {error}");
         *notice = Some(passkey_words::not_saved(&folder));
         cancel_pick(s, window, permit);
         tx.instant();

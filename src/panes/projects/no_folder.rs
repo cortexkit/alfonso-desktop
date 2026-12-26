@@ -128,37 +128,13 @@ fn refusal_names(s: &App, failure: &Failure, id: Option<&str>) -> (Option<String
     let computers = match failure {
         Failure::PeerTooOld(ids) => ids
             .iter()
-            .map(|id| computer_name(s, id))
+            // Entorhinal gives the id its key has on the Computers page.
+            .map(|id| s.data.computer_label(id).map(str::to_owned))
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default(),
         _ => Vec::new(),
     };
     (workspace, computers)
-}
-
-/// A computer's name by the id Entorhinal gives it, which is its device
-/// fingerprint as the Computers place lists it.
-fn computer_name(s: &App, id: &str) -> Option<String> {
-    let computers = &s.data.computers;
-    if let Some(name) = computers.inventory.as_ref().and_then(|inventory| {
-        inventory
-            .devices
-            .iter()
-            .find(|device| device.fingerprint == id && device.class == "computer")?
-            .name
-            .clone()
-    }) {
-        return Some(name);
-    }
-    computers
-        .read
-        .as_ref()?
-        .as_ref()
-        .ok()?
-        .devices
-        .iter()
-        .find(|device| device.fingerprint == id && device.state == "paired")
-        .map(|device| device.name.clone())
 }
 
 /// The words for the refusal of the press that would add the project with

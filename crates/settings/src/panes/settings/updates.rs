@@ -39,6 +39,11 @@ pub const CATALOG_CURRENT: &str = "There are no updates for your installed packa
 pub const RELEASE_NOTES: &str = "Release notes";
 /// The button under This computer's updates, which starts them all.
 pub const UPDATE_THIS_COMPUTER: &str = "Update this computer\u{2026}";
+/// The title of This computer's one row after its last update was cut off, by
+/// a power cut for example.
+pub const CUT_OFF: &str = "The last update stopped before it finished";
+/// The button under that row. It opens the window that asks first.
+pub const FINISH_UPDATE: &str = "Finish the update\u{2026}";
 /// Whether the live page offers [`UPDATE_THIS_COMPUTER`]. The press needs a
 /// `ck` that knows `ck upgrade --stream`, with `--plan`, `--follow` and
 /// `--last`, and the plan in `ck --json upgrade --dry-run`. An older one is
@@ -73,8 +78,15 @@ pub enum Section<T> {
     /// Nothing reliable is known: the facts couldn't be read, or what came
     /// back was failed or stale.
     Unavailable,
+    /// The same, with what kept the check from finding anything out and what
+    /// helps. Only This computer says so.
+    Failed(&'static str),
     /// The first check is under way and nothing has answered yet.
     Checking,
+    /// The last update was cut off, and nothing can be said of new versions
+    /// until it is finished. The words say what helps. Only This computer
+    /// can say so.
+    CutOff(String),
     /// What a successful check found.
     Known(T),
     /// What a check that couldn't reach everything still confirmed. It
@@ -82,6 +94,28 @@ pub enum Section<T> {
     /// of the whole page. Only the Catalog section has such checks; This
     /// computer shows one as unavailable.
     Incomplete(T),
+}
+
+impl<T: PartialEq> Section<T> {
+    /// Takes what a check says now, and returns whether that changed what
+    /// is shown. A check that only runs, or one that couldn't be read, says
+    /// nothing new about updates, so what the last good check found stays
+    /// until another finds something: the title bar's entry and the page's
+    /// rows would otherwise go and come back with every check. For the same
+    /// reason, a section that couldn't be read says so until one is.
+    pub fn take(&mut self, now: Self) -> bool {
+        let news = matches!(
+            (&*self, &now),
+            (_, Self::Known(_) | Self::Incomplete(_) | Self::CutOff(_))
+                | (Self::Checking, _)
+                | (Self::Unavailable | Self::Failed(_), Self::Failed(_))
+        );
+        if !news || *self == now {
+            return false;
+        }
+        *self = now;
+        true
+    }
 }
 
 /// Everything the Updates page and the title bar's entry show.
@@ -333,7 +367,8 @@ pub struct Row {
     /// section that can only say it has nothing to show, or the line that
     /// ends the Catalog's card after an incomplete check.
     pub title: Option<String>,
-    /// The line under the title, or the row's one line.
+    /// The line under the title, or the row's one line. Empty for a title
+    /// that stands alone.
     pub detail: String,
     /// The button at the row's end, with what it asks for.
     pub action: Option<(&'static str, Action)>,
@@ -353,8 +388,8 @@ pub struct Shown {
 
 impl Updates {
     /// Whether the title bar shows its Updates entry: only while the facts
-    /// say for certain that an update can be installed, waits for a restart
-    /// or couldn't be put in place. Unread, checking and up to date sections never show it,
+    /// say for certain that an update can be installed, waits for a restart,
+    /// couldn't be put in place or was cut off. Unread, checking and up to date sections never show it,
     /// and neither does software the check left as it is. A catalog update
     /// that an incomplete check confirmed shows it like any other.
     pub fn title_entry(&self) -> bool {
@@ -363,7 +398,7 @@ impl Updates {
             Section::Known(found) if found.restart.is_some()
                 || found.failed.is_some()
                 || !found.pending.is_empty()
-        );
+        ) || matches!(&self.computer, Section::CutOff(_));
         let catalog = matches!(
             &self.catalog,
             Section::Known(packages) | Section::Incomplete(packages) if !packages.is_empty()
@@ -391,7 +426,16 @@ impl Updates {
     pub fn computer(&self) -> Shown {
         let (rows, foot) = match &self.computer {
             Section::Unavailable | Section::Incomplete(_) => (vec![lone(UNAVAILABLE)], None),
+            Section::Failed(why) => (vec![lone(why)], None),
             Section::Checking => (vec![lone(CHECKING)], None),
+            Section::CutOff(helps) => (
+                vec![Row {
+                    title: Some(CUT_OFF.into()),
+                    detail: helps.clone(),
+                    action: None,
+                }],
+                Some((FINISH_UPDATE, Action::UpdateThisComputer)),
+            ),
             Section::Known(found) if *found == Computer::default() => {
                 (vec![current(COMPUTER_CURRENT)], None)
             }
@@ -467,7 +511,9 @@ impl Updates {
     /// that some packages couldn't be checked, in place of Up to date.
     pub fn catalog(&self) -> Shown {
         let rows = match &self.catalog {
-            Section::Unavailable => vec![lone(UNAVAILABLE)],
+            Section::Unavailable | Section::Failed(_) | Section::CutOff(_) => {
+                vec![lone(UNAVAILABLE)]
+            }
             Section::Checking => vec![lone(CHECKING)],
             Section::Known(packages) if packages.is_empty() => vec![current(CATALOG_CURRENT)],
             Section::Known(packages) => packages.iter().map(package_row).collect(),
@@ -479,7 +525,9 @@ impl Updates {
         };
         let packages = match &self.catalog {
             Section::Known(packages) | Section::Incomplete(packages) => packages.as_slice(),
-            Section::Unavailable | Section::Checking => &[],
+            Section::Unavailable | Section::Failed(_) | Section::Checking | Section::CutOff(_) => {
+                &[]
+            }
         };
         Shown {
             heading: CATALOG,

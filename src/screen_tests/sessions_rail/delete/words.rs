@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::screen_tests::physical_return;
-use crate::screen_tests::sessions_rail::chat::{apart, connected, field, files, sends, shown_in};
+use crate::screen_tests::sessions_rail::chat::{
+    self, apart, connected, field, files, sends, shown_in,
+};
 use crate::source::quick_sessions::area::open_chat;
 use crate::source::quick_sessions::chats::send::SEND;
 use crate::source::quick_sessions::chats::{self, Outcome};
@@ -245,12 +247,9 @@ fn deleting_one_session_leaves_the_chats_that_share_its_pair() {
     let desk = shown(&rig).expect("Desk's chat");
     type_words(&mut rig.rt, &desk, "to Desk");
     let ordinary = |rig: &Rig| {
-        rig.rt
-            .state
-            .data
-            .transcripts
-            .of(&desk.pair())
-            .map(|transcript| transcript.revision())
+        let data = &rig.rt.state.data;
+        let is_held = data.held_chat_list(&desk.pair()).is_some();
+        is_held.then(|| data.chat_list_revision(&desk.pair()))
     };
     apart::ordinary(&mut rig);
     let before = ordinary(&rig);
@@ -260,7 +259,7 @@ fn deleting_one_session_leaves_the_chats_that_share_its_pair() {
     assert_eq!(studio.pair(), desk.pair());
     assert_ne!(studio, desk);
     until_drawn(&mut rig, "The sample shelf is ready.");
-    let (gone, kept) = (saved_copy(&rig, &studio), saved_copy(&rig, &desk));
+    let (gone, kept) = (saved_copy(&mut rig, &studio), saved_copy(&mut rig, &desk));
     a.take_captured();
     b.take_captured();
 
@@ -272,6 +271,7 @@ fn deleting_one_session_leaves_the_chats_that_share_its_pair() {
     rig.settle();
     assert_eq!(sent(&a).len(), 1);
     assert!(writes(&b).is_empty(), "Desk was written to");
+    assert_eq!(copy_of(&rig, &studio), gone);
     assert!(!gone.exists() && kept.exists());
     assert_eq!(rig.rows(1, B), ["qs_b"]);
     // The window went Back to Desk's chat, as it was.
@@ -281,12 +281,6 @@ fn deleting_one_session_leaves_the_chats_that_share_its_pair() {
         rig.host().chats.held_route(&desk).is_some()
     });
     assert!(rig.host().chats.sendable(&desk));
-    assert!(
-        rig.host()
-            .chats
-            .transcripts
-            .of(&desk)
-            .is_some_and(|transcript| !transcript.messages.is_empty())
-    );
+    assert!(chat::held(&rig, &desk) > 0);
     assert_eq!(ordinary(&rig), before, "the ordinary chat changed");
 }

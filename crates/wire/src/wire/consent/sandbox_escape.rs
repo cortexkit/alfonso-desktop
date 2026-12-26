@@ -80,6 +80,8 @@ pub fn offers(card: &Card, choice: Choice, may_answer: bool, now: i64) -> bool {
             .as_ref()
             .is_some_and(|details| match choice {
                 Choice::Decline => true,
+                // A command card can't carry a permission to sign.
+                _ if card.lasting.is_some() => false,
                 Choice::RunOnce => card.inputs.is_empty() && details.faithful(),
                 Choice::Always => {
                     details.always.is_some() && card.inputs.is_empty() && details.faithful()

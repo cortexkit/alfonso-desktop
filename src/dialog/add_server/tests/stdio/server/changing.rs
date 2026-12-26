@@ -102,7 +102,7 @@ fn a_change_that_allows_more_says_this_computer_asks_only_where_approval_is_on()
     for (stamped, line) in [
         (
             true,
-            "This computer will ask you to confirm. The server will then restart without a sandbox.",
+            "This computer asks you to verify it\u{2019}s you. The server will then restart without a sandbox.",
         ),
         (false, "The server will restart without a sandbox."),
     ] {

@@ -1,5 +1,7 @@
 use super::*;
 
+mod under_way;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -534,11 +536,12 @@ fn the_card_answer_waits_for_the_vault_and_each_lost_reply_retries_that_step_onl
         ]
     );
     vault_reply(&mut rt, &log, lost());
-    let decline = send::option_key(decline_index(&rt));
-    assert!(
-        rect_of(&rt, &decline).is_some(),
-        "the dialog still shows Decline after a confirmed grant"
-    );
+    for option in [grant_index(&rt), decline_index(&rt)] {
+        assert!(
+            rect_of(&rt, &send::option_key(option)).is_none(),
+            "the grant stands, so the card is neither allowed anew nor declined"
+        );
+    }
     assert!(top_of(&rt, "Send the answer again").is_some());
     assert_eq!(log.borrow().sent.len(), 3, "the app retried on its own");
     hit(&mut rt, VAULT_RETRY, 0.);
@@ -717,8 +720,7 @@ fn the_design_sample_sends_neither_kind_of_protected_grant() {
 
 /// Allow shows only on the vault's own computer in confirm mode. Elsewhere,
 /// or with approving here off, the card says where to answer and offers
-/// Decline alone; before the vault answers it offers no Allow and says
-/// nothing.
+/// Decline alone; before the vault answers it keeps an inert Allow in place.
 #[test]
 fn vault_allow_is_hidden_unless_this_computer_is_the_confirming_home() {
     use crate::panes::ask_dialog::vault_access_scenes::{OFF_HOME, OTHER_HOME};
@@ -744,7 +746,10 @@ fn vault_allow_is_hidden_unless_this_computer_is_the_confirming_home() {
             rt.update(|s, _| s.panes.ask_dialog.vault_home_read = Some(Box::new(|_| None)));
         }
         open_in_dialog(&mut rt, &id);
-        assert!(rect_of(&rt, &send::option_key(grant_index(&rt))).is_none());
+        assert_eq!(
+            rect_of(&rt, &send::option_key(grant_index(&rt))).is_some(),
+            home.is_empty()
+        );
         assert!(rect_of(&rt, &send::option_key(decline_index(&rt))).is_some());
         match line {
             Some(line) => assert!(top_of(&rt, line).is_some(), "{line}"),
@@ -774,12 +779,18 @@ fn a_late_vault_answer_brings_allow_and_one_press_sends_once() {
     rt.update(|s, _| s.panes.ask_dialog.vault_home_read = Some(Box::new(|_| None)));
     open_in_dialog(&mut rt, &id);
     let allow = send::option_key(grant_index(&rt));
+    let decline = send::option_key(decline_index(&rt));
+    let before = [&allow, &decline].map(|key| rect_of(&rt, key).unwrap());
     let crate::panes::ask_dialog::vault_home::Read::Asked(serial) = opened(&rt).vault_home else {
         panic!("the vault isn't being asked")
     };
     grant(&mut rt);
     assert!(vault_ops(&log).is_empty() && ordinary.borrow().is_empty());
-    assert!(rect_of(&rt, &allow).is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|row| row.key.as_deref() == Some(&allow) && row.disabled)
+    );
     assert!(top_of(&rt, APPROVING_OFF).is_none());
 
     rt.update(move |s, _| {
@@ -792,6 +803,10 @@ fn a_late_vault_answer_brings_allow_and_one_press_sends_once() {
     });
     settle(&mut rt, 3);
     assert!(rect_of(&rt, &allow).is_some(), "Allow stands now");
+    assert_eq!(
+        [&allow, &decline].map(|key| rect_of(&rt, key).unwrap()),
+        before
+    );
     assert!(top_of(&rt, APPROVING_OFF).is_none());
     assert!(vault_ops(&log).is_empty(), "nothing goes without a press");
     hit(&mut rt, &allow, 0.);

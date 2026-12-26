@@ -148,7 +148,7 @@ fn caption(s: &App, label: &str, count: Option<usize>) -> El {
         .gap(S8)
         .center_y()
         .child(frame_text(label.to_uppercase(), 10.5, 14., MEDIUM, p.ink_3))
-        .children(count.map(|count| frame_text(count.to_string(), 12., 16., REGULAR, p.ink_4)))
+        .children(count.map(|count| frame_text(count.to_string(), 12., 16., REGULAR, p.ink_3)))
 }
 
 fn list(s: &InWindow, opened: &Opened, shown: &Shown) -> El {
@@ -395,12 +395,12 @@ fn diff(p: &Palette, group: usize, lines: &[Line]) -> El {
                     .pl(S8)
                     .child(
                         el().w(14.)
-                            .child(text("\u{2026}").font(mono).color(p.ink_4).nowrap()),
+                            .child(text("\u{2026}").font(mono).color(p.faint_words()).nowrap()),
                     )
                     .child(
                         text(words.clone())
                             .font(mono)
-                            .color(p.ink_4)
+                            .color(p.ink_3)
                             .min_w(0.)
                             .truncate(),
                     ),

@@ -262,7 +262,7 @@ fn each_recorded_refusal_gives_its_reason_after_the_step_refused() {
     assert_eq!(
         said,
         [
-            "Couldn’t add Field on Workshop. You declined the confirmation.",
+            "Couldn’t add Field on Workshop. Verifying it\u{2019}s you didn\u{2019}t complete.",
             "Couldn’t add Field on Workshop. Set up approvals for Workshop in Computers.",
             "Couldn’t add Field on Workshop. This change isn’t allowed from here.",
         ]
@@ -273,7 +273,7 @@ fn each_recorded_refusal_gives_its_reason_after_the_step_refused() {
     };
     assert_eq!(
         workspace.refused(Op::ProjectAssignWorkspace, "Workshop", &refusals[0]),
-        "Couldn’t create workspace Garden on Workshop. You declined the confirmation."
+        "Couldn’t create workspace Garden on Workshop. Verifying it\u{2019}s you didn\u{2019}t complete."
     );
     assert_eq!(
         workspace.refused(Op::ProjectSetWorkspaceRoot, "Workshop", &refusals[2]),
@@ -286,7 +286,7 @@ fn each_recorded_refusal_gives_its_reason_after_the_step_refused() {
     };
     assert_eq!(
         project.refused(Op::ProjectRegister, "Workshop", &present),
-        "Couldn’t add Field on Workshop. Workshop couldn’t confirm it was you."
+        "Couldn’t add Field on Workshop. Workshop couldn’t verify it’s you."
     );
     let unknown = PairedRefusal {
         failure: Failure::Refusal("something_new".into()),

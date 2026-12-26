@@ -365,18 +365,22 @@ fn list(s: &App, window: WindowId, pane: u64) -> El {
         .px(GUTTER)
         .pb(GUTTER)
         .gap(S12)
-        .children(listing.coverage().and_then(coverage::line).map(|note| {
-            let ink = if note.warning {
-                p.page_warning
-            } else {
-                p.ink_2
-            };
-            words_in(&note.words, META, ink)
-                .min_w(0.)
-                .wrap()
-                .role("label")
-                .label(note.words)
-        }))
+        .children(
+            runs_tab::window(s, window)
+                .and_then(|window| window.computers_line(&s.data.machines()))
+                .map(|note| {
+                    let ink = if note.warning {
+                        p.page_warning
+                    } else {
+                        p.ink_2
+                    };
+                    words_in(&note.words, META, ink)
+                        .min_w(0.)
+                        .wrap()
+                        .role("label")
+                        .label(note.words)
+                }),
+        )
         .child(summary(s, pane, totals))
         .children(update_failed)
         .children(note)
@@ -533,7 +537,9 @@ fn table_card(
         );
     }
     // Only the rows near sight are built: a list can hold thousands.
-    let owners = listing.coverage().map(coverage::names);
+    let owners = listing
+        .coverage()
+        .map(|report| coverage::names(report, &s.data.machines()));
     let rows = col()
         .key(format!("analytics-{pane}-runs-rows"))
         .w_full()
@@ -680,7 +686,7 @@ fn execution_row(
         .gap(S6)
         .child(dot(tone(shown.tone, p)))
         .child(
-            words_in(shown.status, META, tone(shown.tone, p))
+            words_in(shown.status, META, p.in_words(tone(shown.tone, p)))
                 .truncate()
                 .min_w(0.),
         );
@@ -1258,5 +1264,5 @@ pub(crate) fn about_open(s: &App, which: impl crate::state::Which) -> bool {
         .is_some_and(|about| about.window == window)
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "analytics"))]
 mod tests;

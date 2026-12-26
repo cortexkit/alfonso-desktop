@@ -1498,7 +1498,7 @@ mod release {
             (
                 "operator_declined",
                 Refusal::OperatorDeclined,
-                "The confirmation was declined. Nothing was published.",
+                "Verifying it\u{2019}s you didn\u{2019}t complete. Nothing was published.",
             ),
         ] {
             let mut release = reviewed();
@@ -1601,7 +1601,7 @@ mod release {
             fork_of("@cortexkit/persona-code", "2.0.0"),
             "Fork of @cortexkit/persona-code 2.0.0"
         );
-        assert_eq!(CONFIRM, "This computer will ask you to confirm.");
+        assert_eq!(CONFIRM, "This computer asks you to verify it\u{2019}s you.");
 
         let release = reviewed();
         let lines: Vec<(&str, String)> = file_lines(&prepared(), &review_of(&release))

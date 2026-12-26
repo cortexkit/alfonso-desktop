@@ -5,8 +5,10 @@
 //! by keyboard. The reader is the recorded worker's second run; every
 //! message in its chat here is made up.
 
+use alfonso_chat::list::shared::Kind;
+use alfonso_chat::list::thing::key;
 use alfonso_core::history::Shown as Reading;
-use alfonso_core::wire::transcript::{Key, Update, page};
+use alfonso_core::wire::transcript::Key;
 use rune::{Key as Pressed, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -47,10 +49,8 @@ fn reader(messages: Vec<Value>) -> Runtime<App> {
     assert!(run_transcript::opened(&rt.state, FIRST).is_some());
     rt.update(move |s, _| {
         let reply = json!({"result": {"messages": messages}});
-        let held = page(reply.to_string().as_bytes()).expect("the page reads");
         let key = session();
-        s.data.transcripts.acquire(&key, false);
-        s.data.transcripts.apply_update(&key, 0, Update::Page(held));
+        crate::panes::step_log::scene::hold(s, &key, &reply);
     });
     settle(&mut rt, 30);
     rt
@@ -160,16 +160,16 @@ fn each_input_shows_once_from_its_sender_and_opens_whole_by_pointer_or_keyboard(
     // Show full text only where there is more than the opening.
     let more = format!("{SHOW_FULL} \u{203a}");
     assert_eq!(shown.iter().filter(|words| **words == more).count(), 2);
-    assert!(rect_of(&rt, &show_full_key("m13:0")).is_none());
+    assert!(rect_of(&rt, &show_full_key("m13:arrival")).is_none());
 
-    let prompt = rect_of(&rt, &show_full_key("m11:0")).expect("the prompt offers its whole");
+    let prompt = rect_of(&rt, &show_full_key("m11:arrival")).expect("the prompt offers its whole");
     click(&mut rt, prompt);
     settle(&mut rt, 3);
     assert_eq!(step_on_top(&rt), Some(("m11".to_owned(), session())));
 
     press(&mut rt, Pressed::Escape);
     assert!(run_transcript::opened(&rt.state, FIRST).is_some());
-    let instructions = show_full_key("m10:0");
+    let instructions = show_full_key("m10:instructions");
     for _ in 0..40 {
         if focused(&rt).as_deref() == Some(instructions.as_str()) {
             break;
@@ -191,7 +191,7 @@ fn a_prompt_whose_opening_is_blank_still_offers_its_whole() {
     ]);
     assert!(shows(&rt, "No new facts."));
     assert!(!texts(&rt).iter().any(|words| words.contains(CHECK)));
-    let more = rect_of(&rt, &show_full_key("m13:3")).expect("the prompt offers its whole");
+    let more = rect_of(&rt, &show_full_key("m13:arrival")).expect("the prompt offers its whole");
     click(&mut rt, more);
     settle(&mut rt, 3);
     assert_eq!(step_on_top(&rt), Some(("m13".to_owned(), session())));
@@ -208,15 +208,15 @@ fn a_press_drawn_for_another_transcript_or_message_opens_nothing() {
     let subject = subject.key().to_owned();
     let other = format!("{subject}:another");
     for (subject, item, message) in [
-        (other.as_str(), "m11:0", "m11"),
-        (subject.as_str(), "m11:0", "m13"),
-        (subject.as_str(), "m13:0", "m11"),
+        (other.as_str(), "m11:arrival", "m11"),
+        (subject.as_str(), "m11:arrival", "m13"),
+        (subject.as_str(), "m13:arrival", "m11"),
     ] {
         rt.update(|s, tx| super::open(s, PANE, subject, item, message, "Worker", tx));
         settle(&mut rt, 3);
         assert_eq!(step_on_top(&rt), None, "{subject} {item} {message}");
     }
-    rt.update(|s, tx| super::open(s, PANE, &subject, "m13:0", "m13", "Worker", tx));
+    rt.update(|s, tx| super::open(s, PANE, &subject, "m13:arrival", "m13", "Worker", tx));
     settle(&mut rt, 3);
     assert_eq!(step_on_top(&rt), Some(("m13".to_owned(), session())));
 
@@ -225,7 +225,7 @@ fn a_press_drawn_for_another_transcript_or_message_opens_nothing() {
     click(&mut rt, close);
     settle(&mut rt, 3);
     assert!(run_transcript::opened(&rt.state, FIRST).is_none());
-    rt.update(|s, tx| super::open(s, PANE, &subject, "m13:0", "m13", "Worker", tx));
+    rt.update(|s, tx| super::open(s, PANE, &subject, "m13:arrival", "m13", "Worker", tx));
     settle(&mut rt, 3);
     assert_eq!(step_on_top(&rt), None);
 }
@@ -241,6 +241,7 @@ fn a_reply_inside_a_row_of_two_replies_work_is_found_and_opened_by_its_own_id() 
              "arguments": {"command": format!("echo {id}"), "description": format!("Echo {id}")}},
         ]})
     };
+    let call_of = |id: &str| key(&format!("{id}#k0"), Kind::Call);
     let result = |id: &str, ordinal: u64| json!({"messageId": id, "ordinal": ordinal, "role": "tool", "parts": []});
     let mut rt = reader(vec![
         from_module("m11", 11, &[CHECK]),
@@ -255,10 +256,17 @@ fn a_reply_inside_a_row_of_two_replies_work_is_found_and_opened_by_its_own_id() 
         .state
         .chat_of(FIRST, PANE, &subject)
         .expect("the reader's rows");
-    let row = chat.row_for("m14").expect("a row shows the run's reply");
-    assert_eq!(chat.row_for("m12"), Some(row));
-    assert_eq!(chat.origin_of("m14:0"), Some("m14"));
-    assert_eq!(chat.origin_of("m12:0"), Some("m12"));
+    let parts = rt
+        .state
+        .chat_parts(FIRST, PANE, subject.key())
+        .expect("the reader's chat");
+    let row = chat
+        .row_for("m14", &parts)
+        .expect("a row shows the run's reply");
+    assert_eq!(chat.row_for("m12", &parts), Some(row));
+    assert_eq!(chat.origin_of(&call_of("m14"), &parts), Some("m14"));
+    assert_eq!(chat.origin_of(&call_of("m12"), &parts), Some("m12"));
+    drop(parts);
     assert!(shows(&rt, "Checked."), "the reader shows the run's chat");
     rt.update(|s, tx| {
         crate::dialog::step::open(s, PANE, session(), "m14".into(), "Worker".into(), tx);

@@ -268,7 +268,11 @@ fn shared_row(s: &App, key: &str, services: &[Service], line: impl Fn(&Service) 
 /// working one.
 fn state_words(s: &App, health: Health) -> Option<El> {
     let p = &s.palette;
-    let ink = if health.warns() { p.warn } else { p.ink_3 };
+    let ink = if health.warns() {
+        p.page_warning
+    } else {
+        p.ink_3
+    };
     Some(words(health.row_words()?, ink, REGULAR))
 }
 
@@ -312,6 +316,7 @@ pub(super) fn free_card(
     let corner = |rounded: bool| if rounded { CARD_CORNER } else { 0. };
     col()
         .role("listitem")
+        .label(service_words(service))
         .min_w(0.)
         .w_full()
         .corners([corner(first), corner(first), corner(last), corner(last)])
@@ -415,6 +420,20 @@ fn account(service: &Service) -> Option<&str> {
 ///
 /// `credential` is the sign-in or key the service uses, if it needs one, and
 /// `picked` says the arrow keys are on the line.
+/// A service as its row and its button name it: what it is, what it's for and
+/// whose account it has.
+fn service_words(service: &Service) -> String {
+    [
+        Some(service.name.as_str()),
+        service.purpose.as_deref(),
+        account(service),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 fn service_line(
     s: &App,
     key: String,
@@ -427,16 +446,7 @@ fn service_line(
     let p = &s.palette;
     let given = account(service);
     let drawn = given.filter(|account| !shown.contains(account));
-    let spoken = [
-        Some(service.name.as_str()),
-        service.purpose.as_deref(),
-        given,
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(", ");
-    let spoken = format!("Rules and history for {spoken}");
+    let spoken = format!("Rules and history for {}", service_words(service));
     // In a shared row the name stands above, once.
     let (name, weight) = match &service.purpose {
         Some(purpose) => (purpose, REGULAR),

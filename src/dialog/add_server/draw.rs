@@ -71,10 +71,9 @@ pub(crate) mod words {
     pub(crate) const NONE_SHORT: &str = "None";
     pub(crate) const PICKS: &str = "Which Fonsos can use this server?";
     pub(crate) const NO_PICKS: &str = "No Fonso on this computer can be picked now.";
-    pub(crate) const BROWSER_CONFIRM: &str = "This computer will ask you to confirm. You\u{2019}ll sign in next. Changes made with these tools still need approval.";
-    pub(crate) const KEY_CONFIRM: &str = "This computer will ask you to confirm. The key is saved in the vault first, and a declined install won\u{2019}t remove it. Changes made with these tools still need approval.";
-    pub(crate) const NONE_CONFIRM: &str =
-        "This computer will ask you to confirm. Changes made with these tools still need approval.";
+    pub(crate) const BROWSER_CONFIRM: &str = "This computer asks you to verify it\u{2019}s you. You\u{2019}ll sign in next. Changes made with these tools still need approval.";
+    pub(crate) const KEY_CONFIRM: &str = "This computer asks you to verify it\u{2019}s you. The key is saved in the vault first, and a declined install won\u{2019}t remove it. Changes made with these tools still need approval.";
+    pub(crate) const NONE_CONFIRM: &str = "This computer asks you to verify it\u{2019}s you. Changes made with these tools still need approval.";
     pub(crate) const ADD: &str = "Install server";
     pub(crate) const WAITING: &str =
         "An install for this address is waiting for its answer. Install server waits too.";
@@ -94,8 +93,7 @@ pub(crate) mod words {
         "You declined on this computer. The server wasn\u{2019}t installed.";
     pub(crate) const UNKNOWN_AGENT: &str =
         "A Fonso you picked isn\u{2019}t in the fleet. Check the list again.";
-    pub(crate) const CANT_CONFIRM: &str =
-        "This computer can\u{2019}t confirm now. The server wasn\u{2019}t installed.";
+    pub(crate) const CANT_CONFIRM: &str = "This computer can\u{2019}t ask you to verify it\u{2019}s you now. The server wasn\u{2019}t installed.";
     pub(crate) const NOT_ADDED: &str = "Service Connections didn\u{2019}t install the server.";
     pub(crate) const NOT_RUNNING: &str =
         "Service Connections isn\u{2019}t running right now. The server wasn\u{2019}t installed.";
@@ -397,7 +395,7 @@ pub(super) fn cancel_action(s: &App, key: &'static str, label: &str) -> FootActi
         button
             .focusable(true)
             .press_on_return()
-            .on_press(crate::dialog::close)
+            .on_press(crate::dialog::close_pressed)
     })
 }
 
@@ -831,6 +829,10 @@ fn sign_in(s: &InWindow, opened: &Opened) -> Frame {
         .sign_in_need()
         .and_then(|need| crate::panes::sign_ins::connect_row_of(s, s.id(), &need))
         .map(|row| row.end);
+    // The vault takes one sign-in at a time.
+    let waits = opened
+        .sign_in_need()
+        .is_some_and(|need| s.panes.sign_ins.vault.another_open(&need));
     let mut body = body()
         .child(plain(s, url))
         .child(note(s, words::SIGN_IN_NOTE));
@@ -859,6 +861,9 @@ fn sign_in(s: &InWindow, opened: &Opened) -> Frame {
             Some(End::Connected) => {
                 body = body.child(status(s, alfonso_core::connect::CONNECTED));
             }
+            Some(End::SignIn) if waits => {
+                body = body.child(status(s, alfonso_core::sign_ins::words::ANOTHER_OPEN));
+            }
             _ => {}
         },
         Some(Shows::Status(health)) => body = body.child(status(s, health_words(health))),
@@ -870,7 +875,8 @@ fn sign_in(s: &InWindow, opened: &Opened) -> Frame {
     let ready = core
         .identity()
         .is_some_and(|identity| identity.may_sign_in())
-        && row_end == Some(End::SignIn);
+        && row_end == Some(End::SignIn)
+        && !waits;
     let title = format!("{} {name}", words::SIGN_IN_TITLE);
     frame(
         s,
@@ -916,7 +922,7 @@ fn done(s: &InWindow, opened: &Opened) -> Frame {
             button
                 .focusable(true)
                 .press_on_return()
-                .on_press(crate::dialog::close)
+                .on_press(crate::dialog::close_pressed)
         }),
     );
     frame(s, words::HTTP_TITLE.into(), HTTP_WIDTH, body, foot)

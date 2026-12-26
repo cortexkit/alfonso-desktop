@@ -7,7 +7,12 @@
 //! The dialog acts on one connection, so one window at most holds it
 //! ([`super::one_holder`]). Each write goes out at one press the input gate
 //! lets through, exactly as the press names it, and never again by itself.
+//! What an "Allow" says and does about the person's other computers is in
+//! [`for_all`].
 
+use std::cell::RefCell;
+
+use alfonso_core::panes::connection_rules::all_computers::AllComputers;
 use alfonso_core::panes::connection_rules::{
     self as rules, AddForm, RowWrite, State, Stop, View, Who,
 };
@@ -15,6 +20,7 @@ use alfonso_core::wire::connection_rules::{Effect, Refusal, RuleEffect};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 
 use super::one_holder::{By, Held, Landed};
+use super::permission_review::next_opening;
 use super::{Dialog, SURFACE};
 use crate::icons;
 use crate::source::connection_rules as source;
@@ -22,6 +28,7 @@ use crate::state::{App, Which, WindowId};
 use crate::ui::picker;
 
 mod draw;
+mod for_all;
 pub(super) use draw::draw;
 pub(crate) mod scenes;
 #[cfg(test)]
@@ -69,6 +76,14 @@ pub struct Opened {
     /// Where the keyboard goes back to once the dialog closes: the button
     /// that opened it.
     pub(super) return_focus: Option<String>,
+    /// This opening's number, which no other opening of a dialog has had since
+    /// the app started.
+    serial: u64,
+    /// What the form knows of the person's other computers.
+    pub(crate) all: AllComputers,
+    /// What the Add button drawn last would sign, while the block above it
+    /// says so. A press is for that and for nothing else.
+    drawn: RefCell<Option<for_all::Drawn>>,
 }
 
 impl Opened {
@@ -78,6 +93,9 @@ impl Opened {
             name,
             to: TextEdit::default(),
             return_focus,
+            serial: next_opening(),
+            all: AllComputers::default(),
+            drawn: RefCell::default(),
         }
     }
 
@@ -126,7 +144,10 @@ pub(crate) fn open(s: &mut App, connection: &str, name: String, from: String, tx
 /// waits for that window's poll; one whose dialog has closed is dropped.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let here = s.windows.id_of(tx.window_key());
-    let mut changed = false;
+    // First, so that nothing that came back is taken for a form that is
+    // another one by now.
+    let mut changed = for_all::settle(s, here);
+    changed |= for_all::returned(s, here);
     let mut later = Vec::new();
     for event in source::take(s) {
         let holder = s.window_with_dialog(|dialog| {
@@ -136,11 +157,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         match holder {
             Some(window) if window == here => changed |= answered(s, here, event, tx),
             Some(_) => later.push(event),
-            None => {}
+            None => for_all::publish_taken(s, here, &event),
         }
     }
     source::put_back(s, later);
     changed |= start_reads(s, here);
+    changed |= for_all::settle(s, here);
+    for_all::ask(s, here, tx);
     if changed {
         tx.instant();
     }
@@ -187,6 +210,7 @@ fn start_reads(s: &mut App, here: WindowId) -> bool {
 
 /// Applies one answer to the dialog in `here`.
 fn answered(s: &mut App, here: WindowId, event: source::Event, tx: &mut Tx) -> bool {
+    for_all::publish_taken(s, here, &event);
     let Some(opened) = opened_mut(s, here) else {
         return false;
     };
@@ -209,6 +233,13 @@ fn answered(s: &mut App, here: WindowId, event: source::Event, tx: &mut Tx) -> b
             Some(false) => true,
             None => false,
         },
+        source::Event::Prepared { number, answer, .. } => for_all::prepared(opened, number, answer),
+        source::Event::SignedAdded {
+            wanted,
+            id,
+            signed,
+            answer,
+        } => for_all::added(opened, &wanted, id, signed, answer, tx),
     }
 }
 
@@ -261,6 +292,18 @@ fn pick_setting(s: &mut App, action: &str, effect: Effect, tx: &mut Tx) {
     tx.instant();
 }
 
+/// Whether the open dialog can take the rule `id` back itself.
+fn taken_back_here(s: &App, id: &str, tx: &Tx) -> bool {
+    opened(s, tx.window_key())
+        .and_then(|opened| opened.state.listed.as_ref())
+        .is_some_and(|listed| {
+            listed
+                .rules
+                .iter()
+                .any(|rule| rule.id == id && !rule.shared)
+        })
+}
+
 /// A press on a rule's Revoke or Remove: one removal of that rule.
 fn press_revoke(s: &mut App, rule: &str, tx: &mut Tx) {
     let which = tx.window_key();
@@ -289,7 +332,7 @@ fn press_revoke(s: &mut App, rule: &str, tx: &mut Tx) {
 /// A press on Add rule (or Return in the To field): the gate lets exactly
 /// the rule the sentence reads through once, and it is sent once.
 fn press_add(s: &mut App, tx: &mut Tx) {
-    let which = tx.window_key();
+    let which = s.windows.id_of(tx.window_key());
     let Some(opened) = opened(s, which) else {
         return;
     };
@@ -300,9 +343,12 @@ fn press_add(s: &mut App, tx: &mut Tx) {
     let Some(rule) = form.rule(opened.state.listed.as_ref(), &typed) else {
         return;
     };
-    if form.sending() {
+    if form.sending() || for_all::pressed(s, tx) {
         return;
     }
+    let Some(opened) = self::opened(s, which) else {
+        return;
+    };
     let connection = opened.state.connection.clone();
     if tx.key_repeat() || !s.allows(ADD, &rules::add_operation(&connection, &rule), tx) {
         return;
@@ -328,6 +374,7 @@ fn open_form(s: &mut App, tx: &mut Tx) {
     };
     if opened.state.open_form() {
         opened.to = TextEdit::default();
+        for_all::form_opened(s, tx.window_key());
         crate::ui::focus_when_shown(tx, WHO);
         tx.instant();
     }
@@ -356,6 +403,7 @@ fn back(s: &mut App, tx: &mut Tx) {
         View::Add(_) => ADD_RULE.to_owned(),
         View::Entry(id) => entry_key(id),
     };
+    opened.all.reset();
     crate::ui::focus_when_shown(tx, from);
     tx.instant();
 }
@@ -559,6 +607,8 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             match at {
                 Some(Stop::Action(action)) => open_setting_menu(s, &action, tx),
+                // A rule that is taken back elsewhere has no button here.
+                Some(Stop::Rule(rule)) if !taken_back_here(s, &rule, tx) => {}
                 Some(Stop::Rule(rule)) => crate::ui::focus(tx, rule_button_key(&rule)),
                 Some(Stop::Entry(id)) => open_entry(s, id, tx),
                 _ => return false,

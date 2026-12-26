@@ -1,14 +1,15 @@
-use std::time::Instant;
-
+use alfonso_chat::list::shared::Kind;
 use alfonso_core::{
     model::Source,
-    wire::residence::Activity,
-    wire::transcript::{self, Before, Message, Page, Part, Readable, Update},
+    wire::transcript::{self, Message, Part},
 };
 
+use crate::chat::served::{self, Served, rows::rows};
 use crate::{chat::levels::Level, state::FIRST};
 
-use super::{Notice, State, focused, hit, hold, letter, open, prepared, reach, rect_of, sent};
+use super::{
+    Notice, State, focused, hit, hold, letter, open, prepared, reach, rect_of, sent, settle,
+};
 use rune::Runtime;
 use serde_json::json;
 
@@ -19,17 +20,17 @@ const VIEWPORT: &str = "chat-2";
 const TARGET_MS: i64 = 1_707_000;
 const WORDS: &str = "The release notes are ready.";
 const NEWEST: &str = "Release update 1839";
+/// How many messages the window holds before anything is read.
+const HELD: usize = 40;
 
-fn release_page() -> Page {
-    transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader-simple-v5/01-newest-page.json"
-    ))
-    .unwrap()
+/// The key of the row of the message `m{id}`, which a call sent.
+fn row_of(id: u64) -> String {
+    served::say(&format!("m{id}"), "call_say")
 }
 
 fn target() -> Message {
-    let mut row = release_page()
-        .messages
+    let page = include_bytes!("../../../fixtures/phone-reader-simple-v5/01-newest-page.json");
+    let mut row = transcript::page_messages(page)
         .into_iter()
         .find(|row| row.message_id == "m1707")
         .unwrap();
@@ -37,13 +38,9 @@ fn target() -> Message {
     row
 }
 
-fn updates(from: u64, to: u64) -> Page {
-    let mut page = transcript::page(include_bytes!(
-        "../../../fixtures/phone-reader/02-page-older.reply.json"
-    ))
-    .unwrap();
+fn updates(from: u64, to: u64) -> Vec<Message> {
     let sample = target();
-    page.messages = (from..=to)
+    (from..=to)
         .map(|id| {
             let mut row = sample.clone();
             row.message_id = format!("m{id}");
@@ -56,9 +53,14 @@ fn updates(from: u64, to: u64) -> Page {
             say.text = format!("Release update {id}");
             row
         })
-        .collect();
-    page.before = Some(Before::Ordinal(from));
-    page
+        .collect()
+}
+
+/// The window holds `chat` as these messages from now on, with more above them.
+fn hold_page(s: &mut App, chat: &transcript::Key, messages: &[Message]) {
+    let mut page = served::page(&rows(messages));
+    page["nextBeforeOrdinal"] = messages[0].ordinal.into();
+    s.data.hold_chat_page(chat, &page);
 }
 
 fn say_notice(agent: &str, key: &transcript::Key) -> Notice {
@@ -105,43 +107,54 @@ fn said_chat_window(
     loaded: bool,
     earlier: bool,
 ) -> (Runtime<App>, String, transcript::Key) {
-    crate::chat::pane::Opens::all_at_once();
+    let (rt, agent, key, _) = read_back_window(level, loaded, earlier, true);
+    (rt, agent, key)
+}
+
+/// A window whose chat has the messages `m1600` to `m1839`. Of them the window
+/// holds the newest, or with `loaded` these and the notice's. `has_it`: the chat
+/// has the notice's message.
+fn read_back_window(
+    level: Level,
+    loaded: bool,
+    earlier: bool,
+    has_it: bool,
+) -> (Runtime<App>, String, transcript::Key, Served) {
     let mut rt = prepared();
     let other = rt.state.model.agents[0].id.clone();
     let agent = rt.state.model.agents[1].id.clone();
     let key = ("broca".into(), "release-chat".into());
+    let mut chat = None;
     rt.update(|s, _| {
         s.show_alone(other);
         s.model.source = Source::Live;
         s.set_chat_level(FIRST, PANE, Some(level));
-        s.set_retention_clock(Instant::now());
-        let home = serde_json::from_value(json!({
-            "agentId": agent, "activity": "idle", "pendingAskCount": 0,
-            "residence": {"harness": key.0, "session": key.1, "state": "active"},
-        }))
-        .unwrap();
-        s.data.residences.rows.insert(agent.clone(), home);
-        let mut newest = updates(1800, 1839);
+        let mut messages = updates(1600, 1839);
         if loaded {
-            newest.messages.insert(0, target());
-            newest.before = Some(Before::Ordinal(1707));
+            messages.retain(|row| row.ordinal >= Some(1800) || row.message_id == "m1707");
         }
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Readable(Readable::Ready));
-            held.apply_test(&key, Update::Page(newest));
+        let own = messages.iter().position(|row| row.message_id == "m1707");
+        match has_it {
+            true => messages[own.unwrap()] = target(),
+            false => _ = messages.remove(own.unwrap()),
+        }
+        let page = served::page(&rows(&messages));
+        chat = Some(match loaded {
+            true => Served::new(s, &agent, &key, &page),
+            false => Served::ending(s, &agent, &key, &page, HELD),
         });
-        let mut rows = s.data.notices.list();
+        let mut listed = s.data.notices.list();
         let noticed = if earlier {
             (key.0.clone(), "old-release-chat".into())
         } else {
             key.clone()
         };
-        rows.push(say_notice(&agent, &noticed));
-        hold(s, rows, Vec::new(), None);
+        listed.push(say_notice(&agent, &noticed));
+        hold(s, listed, Vec::new(), None);
     });
     rt.frame(0.);
     open(&mut rt);
-    (rt, agent, key)
+    (rt, agent, key, chat.unwrap())
 }
 
 fn visible(rt: &Runtime<App>, words: &str) -> bool {
@@ -172,33 +185,33 @@ fn assert_opened(rt: &Runtime<App>, agent: &str) {
     assert!(sent(rt).is_empty());
 }
 
-fn answer(rt: &mut Runtime<App>, key: &transcript::Key, page: Page) {
-    wait(rt, "Open in chat to request an older page", |rt| {
-        rt.state.data.transcripts.of(key).unwrap().reading_older
-    });
-    rt.update(|s, _| {
-        let asked = s.pop_retention_read().expect("the request to read history");
-        assert!(
-            s.pop_retention_read().is_none(),
-            "only one older page at a time"
-        );
-        s.data
-            .update_transcript(key, |held| held.apply_older(key, &asked, Ok(page)));
-    });
-    rt.frame(1. / 60.);
+/// Whether a read of the chat waits for its answer.
+fn reads(rt: &Runtime<App>, chat: &Served) -> bool {
+    !rt.state.data.chat_list_asks(&chat.chat).is_empty()
 }
 
-fn target_page() -> Page {
-    let mut page = updates(1705, 1709);
-    page.messages[2] = target();
-    page
+/// Answers what is read for the search, and then what is read around the message
+/// it found.
+fn answer(rt: &mut Runtime<App>, chat: &Served) {
+    wait(rt, "Open in chat to ask for the message", |rt| {
+        reads(rt, chat)
+    });
+    for _ in 0..60 {
+        if rt.state.windows.first().going.is_empty() {
+            return;
+        }
+        if reads(rt, chat) {
+            rt.update(|s, _| assert!(chat.answers(s)));
+        }
+        rt.frame(1. / 60.);
+    }
 }
 
 fn assert_revealed(rt: &mut Runtime<App>) {
     wait(rt, "the notice's message on screen", |rt| {
         visible(rt, WORDS)
     });
-    assert!(rt.state.windows.first().said_reveal.is_none());
+    assert!(rt.state.windows.first().going.is_empty());
     assert!(!visible(rt, NEWEST), "the chat stayed at its newest");
 }
 
@@ -228,73 +241,9 @@ fn the_c_key_opens_the_reached_notice_s_chat() {
     assert_revealed(&mut rt);
 }
 
-fn show_streamed_copy(rt: &mut Runtime<App>, key: &transcript::Key, shown: bool) {
-    rt.update(|s, _| {
-        s.data.update_transcript(key, |held| {
-            let current = held.of(key).unwrap();
-            let mut next = transcript::Transcript::default();
-            next.messages = current.messages.clone();
-            next.state = current.state.clone();
-            next.readable = current.readable;
-            next.older = current.older.clone();
-            next.live = shown.then(|| {
-                transcript::Live::of_blocks(
-                    "m1707",
-                    vec![transcript::Block::passage(
-                        0,
-                        transcript::BlockKind::Text,
-                        "Words still coming in from the stream.",
-                    )],
-                    false,
-                )
-            });
-            held.hold_for_test(key.clone(), next);
-        });
-    });
-}
-
-/// The stored say whose stream still holds words for it stands for that
-/// stream at once: a host saves a reply once its words are final, and the
-/// messages saved after it say the reply is over. Open in chat shows that
-/// exact row straight away, once, and it stays the one row shown for the
-/// message after the stream goes.
 #[test]
-fn open_in_chat_shows_the_stored_say_while_its_stream_still_holds_words() {
-    let (mut rt, agent, key) = said_chat_window(Level::Conversation, true, false);
-    show_streamed_copy(&mut rt, &key, true);
-    press_open(&mut rt, &agent);
-    assert_revealed(&mut rt);
-    let shown_once = |rt: &Runtime<App>| {
-        let rows: Vec<String> = rt
-            .state
-            .chat_reader(FIRST, PANE, &agent)
-            .unwrap()
-            .row_keys()
-            .into_iter()
-            .filter(|row| row.starts_with("m1707"))
-            .collect();
-        let copies = rt
-            .elements()
-            .iter()
-            .filter(|e| e.text.as_deref() == Some(WORDS) && !e.exiting && e.visible[3] > 0.)
-            .count();
-        assert_eq!(rows, ["m1707:0"]);
-        assert_eq!(copies, 1, "the stored say showed more than once");
-        assert!(!visible(rt, "Words still coming in from the stream."));
-    };
-    shown_once(&rt);
-    show_streamed_copy(&mut rt, &key, false);
-    for _ in 0..3 {
-        rt.frame(1. / 60.);
-    }
-    shown_once(&rt);
-    assert!(rt.state.windows.first().said_reveal.is_none());
-    assert!(!visible(&rt, NEWEST), "the chat went back to its newest");
-}
-
-#[test]
-fn open_in_chat_reads_the_older_page_that_holds_the_notice() {
-    let (mut rt, agent, key) = said_chat_window(Level::Conversation, false, false);
+fn open_in_chat_reads_the_message_that_isnt_held() {
+    let (mut rt, agent, _, chat) = read_back_window(Level::Conversation, false, false, true);
     press_open(&mut rt, &agent);
     wait(
         &mut rt,
@@ -302,7 +251,7 @@ fn open_in_chat_reads_the_older_page_that_holds_the_notice() {
         |rt| visible(rt, NEWEST),
     );
     assert!(!visible(&rt, WORDS));
-    answer(&mut rt, &key, target_page());
+    answer(&mut rt, &chat);
     assert_revealed(&mut rt);
 }
 
@@ -311,10 +260,9 @@ fn open_in_chat_reads_the_older_page_that_holds_the_notice() {
 fn before_step() -> (Runtime<App>, String, transcript::Key) {
     let (mut rt, agent, key) = said_chat_window(Level::Everything, false, false);
     rt.update(|s, _| {
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Page(updates(1666, 1705)));
-            held.apply_test(&key, Update::Activity(Activity::Busy));
-        });
+        // More than the chat reads ahead of what is in sight.
+        hold_page(s, &key, &updates(1566, 1705));
+        s.data.chat_works(&key, true);
     });
     press_open(&mut rt, &agent);
     wait(&mut rt, "the newest available row", |rt| {
@@ -324,13 +272,9 @@ fn before_step() -> (Runtime<App>, String, transcript::Key) {
 }
 
 fn step_arrives(rt: &mut Runtime<App>, key: &transcript::Key) {
-    let mut messages = updates(1707, 1839).messages;
+    let mut messages = updates(1707, 1839);
     messages[0] = target();
-    rt.update(|s, _| {
-        s.data.update_transcript(key, |held| {
-            held.apply_test(key, Update::Turns(messages));
-        })
-    });
+    rt.update(|s, _| s.data.chat_stores(key, &messages));
     rt.frame(1. / 60.);
 }
 
@@ -342,65 +286,54 @@ fn a_notice_can_precede_the_step_and_an_idle_update_can_precede_the_row() {
         "a running step is not a missing message"
     );
     rt.update(|s, _| {
-        assert!(
-            s.pop_retention_read().is_none(),
-            "the message cannot be on an older page"
-        );
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Activity(Activity::Idle))
-        });
+        let asks = s.data.chat_list_asks(&key);
+        assert!(asks.is_empty(), "the message can't be further up: {asks:?}");
+        s.data.chat_works(&key, false);
     });
     rt.frame(1. / 60.);
-    assert!(rt.state.windows.first().said_reveal.is_some());
+    assert!(!rt.state.windows.first().going.is_empty());
     assert!(rect_of(&rt, "chat-notice-note").is_none());
     step_arrives(&mut rt, &key);
     assert_revealed(&mut rt);
 }
 
+/// Once the chat has a message later than the notice, the notice's own can't be
+/// on its way any more, so the person is told that it isn't there.
 #[test]
-fn a_notification_after_an_idle_update_still_finds_its_call_among_later_replies() {
+fn a_notice_whose_message_is_missing_among_later_ones_says_so() {
     let (mut rt, agent, key) = said_chat_window(Level::Conversation, false, false);
     rt.update(|s, tx| {
         crate::notices_panel::close(s, tx);
-        let mut page = updates(1666, 1705);
-        page.messages.extend(updates(1708, 1709).messages);
-        s.data.update_transcript(&key, |held| {
-            held.apply_test(&key, Update::Page(page));
-            held.apply_test(&key, Update::Activity(Activity::Idle));
-        });
+        let mut page = updates(1566, 1705);
+        page.extend(updates(1708, 1709));
+        hold_page(s, &key, &page);
+        s.data.chat_works(&key, false);
         s.windows
             .get_mut(tx.window_key())
             .notice_clicks
-            .push(alfonso_core::notify::Opens::Notice(4));
+            .push(alfonso_core::notify::Opens::Notice(4).into());
     });
     wait(&mut rt, "the latest update while following", |rt| {
         visible(rt, "Release update 1709")
     });
     assert_opened(&rt, &agent);
-    assert!(
-        rect_of(&rt, "chat-notice-note").is_none(),
-        "a later message is not a deletion"
-    );
-    rt.update(|s, _| {
-        assert!(s.pop_retention_read().is_none());
-        let mut page = updates(1666, 1839);
-        page.messages[1707 - 1666] = target();
-        s.data
-            .update_transcript(&key, |held| held.apply_test(&key, Update::Page(page)));
+    wait(&mut rt, "the sentence", |rt| {
+        visible(rt, "Couldn’t find this message in the chat.")
     });
-    assert_revealed(&mut rt);
+    let asks = rt.state.data.chat_list_asks(&key);
+    assert!(asks.is_empty(), "it is sought further up: {asks:?}");
 }
 
 #[test]
 fn leaving_the_page_while_following_drops_the_jump() {
     let (mut rt, _, key) = before_step();
-    assert!(rt.state.windows.first().said_reveal.is_some());
+    assert!(!rt.state.windows.first().going.is_empty());
     rt.update(|s, _| s.show_page("Fleet"));
     wait(&mut rt, "the reveal to be dropped on leaving", |rt| {
-        rt.state.windows.first().said_reveal.is_none()
+        rt.state.windows.first().going.is_empty()
     });
     step_arrives(&mut rt, &key);
-    assert!(rt.state.windows.first().said_reveal.is_none());
+    assert!(rt.state.windows.first().going.is_empty());
     assert!(sent(&rt).is_empty());
 }
 
@@ -410,56 +343,40 @@ fn scrolling_away_from_a_notice_does_not_jump_when_its_step_lands() {
     let [x, y, w, h] = rect_of(&rt, VIEWPORT).unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x + w / 2., y + h / 2.));
     wait(&mut rt, "cancel the late jump", |rt| {
-        rt.state.windows.first().said_reveal.is_none()
+        rt.state.windows.first().going.is_empty()
     });
     step_arrives(&mut rt, &key);
-    assert!(rt.state.windows.first().said_reveal.is_none());
+    assert!(rt.state.windows.first().going.is_empty());
 }
 
 #[test]
 fn a_live_message_with_the_notices_call_key_can_be_reached_before_the_page() {
     let (mut rt, agent, key) = before_step();
-    let live_message = |order, id: &str, call_key: &str| {
-        let mut block = transcript::Block::passage(order, transcript::BlockKind::Message, WORDS);
-        block.call_id = Some(id.to_owned());
-        block.call_key = Some(call_key.to_owned());
-        block
+    let says = |order: u64, id: &str, call_key: &str| {
+        json!({"type": "message", "order": order, "callId": id, "callKey": call_key,
+            "text": WORDS})
     };
-    let mut live = transcript::Live::of_blocks(
-        "streaming",
-        vec![live_message(0, "first", "a_different_key")],
-        false,
-    );
-    let update = |rt: &mut Runtime<App>, live: transcript::Live| {
-        rt.update(|s, _| {
-            s.data.update_transcript(&key, |held| {
-                let mut chat = transcript::Transcript::default();
-                chat.messages = held.of(&key).unwrap().messages.clone();
-                chat.state = transcript::State::Live;
-                chat.activity = Some(Activity::Busy);
-                chat.readable = Readable::Ready;
-                chat.live = Some(live);
-                held.hold_for_test(key.clone(), chat);
-            })
-        });
+    let writes = |rt: &mut Runtime<App>, parts: &[serde_json::Value]| {
+        let row = json!({"messageId": "streaming", "role": "assistant", "parts": parts});
+        rt.update(|s, _| s.data.chat_writes(&key, &row));
         rt.frame(1. / 60.);
     };
-    update(&mut rt, live.clone());
+    let other = says(0, "first", "a_different_key");
+    writes(&mut rt, std::slice::from_ref(&other));
     wait(&mut rt, "the other message", |rt| visible(rt, WORDS));
     assert!(
-        rt.state.windows.first().said_reveal.is_some(),
+        !rt.state.windows.first().going.is_empty(),
         "same text isn't the same call"
     );
-    live.blocks.push(live_message(1, "wanted", "ck_say"));
-    update(&mut rt, live);
+    writes(&mut rt, &[other, says(1, "wanted", "ck_say")]);
     wait(&mut rt, "the exact live call", |rt| {
-        rt.state.windows.first().said_reveal.is_none()
+        rt.state.windows.first().going.is_empty()
     });
     assert!(
         rt.state
             .chat_reader(FIRST, PANE, &agent)
             .unwrap()
-            .row_index("streaming:o1")
+            .row_index(&served::numbered("streaming", 1, Kind::Say))
             .is_some()
     );
 }
@@ -470,82 +387,55 @@ fn a_stored_notice_finds_its_block_even_after_a_rename_and_an_omitted_part() {
     let mut page = updates(1800, 1839);
     let mut message = target();
     message.orders = vec![Some(3)];
-    page.messages.insert(0, message);
-    page.live_ids.push(transcript::LiveId {
-        live_id: "streamed".into(),
-        message_id: "m1707".into(),
-    });
-    rt.update(|s, _| {
-        s.data
-            .update_transcript(&key, |held| held.apply_test(&key, Update::Page(page)))
-    });
+    page.insert(0, message);
+    let mut page = rows(&page);
+    page[0]["liveID"] = "streamed".into();
+    rt.update(|s, _| s.data.hold_chat_page(&key, &served::page(&page)));
     press_open(&mut rt, &agent);
     assert_revealed(&mut rt);
     assert!(
         rt.state
             .chat_reader(FIRST, PANE, &agent)
             .unwrap()
-            .row_index("streamed:o3")
+            .row_index(&served::numbered("streamed", 3, Kind::Say))
             .is_some()
     );
 }
 
 #[test]
 fn a_whole_message_is_reachable_by_its_call_key_on_the_first_watch_and_on_reopen() {
-    let start = include_bytes!(
-        "../../../fixtures/phone-reader-ordered-v6/say-sent-whole-02-watch-notice.json"
-    );
-    let update = include_bytes!(
-        "../../../fixtures/phone-reader-ordered-v6/say-sent-whole-03-watch-notice.json"
-    );
-    let reopened: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../fixtures/phone-reader-ordered-v6/say-sent-whole-baseline.json"
-    ))
-    .unwrap();
     const CALL_KEY: &str = "thalamus-harness:m8/s1";
-    for events in [
-        vec![
-            transcript::display(start).unwrap(),
-            transcript::display(update).unwrap(),
-        ],
-        vec![transcript::display(reopened["result"].to_string().as_bytes()).unwrap()],
+    let said = json!({"type": "message", "order": 0, "callId": "s1", "callKey": CALL_KEY,
+        "text": "Starting now."});
+    let runs = json!({"type": "tool", "order": 1, "callId": "c1", "tool": "bash",
+        "startedAtMs": 1_000});
+    let step = |parts: &[&serde_json::Value]| json!({"messageId": "m8", "role": "assistant", "parts": parts});
+    for told in [
+        vec![step(&[&said]), step(&[&said, &runs])],
+        vec![step(&[&said, &runs])],
     ] {
         let (mut rt, agent, key) = said_chat_window(Level::Everything, false, false);
         rt.update(|s, _| {
             let mut notice = say_notice(&agent, &key);
             notice.message.as_mut().unwrap().call_key = CALL_KEY.into();
             hold(s, vec![notice], Vec::new(), None);
-            s.data.update_transcript(&key, |held| {
-                held.apply_test(&key, Update::Page(updates(1666, 1705)));
-                held.apply_test(&key, Update::Activity(Activity::Busy));
-            });
+            hold_page(s, &key, &updates(1666, 1705));
+            s.data.chat_works(&key, true);
         });
         rt.frame(0.);
         press_open(&mut rt, &agent);
-        assert!(rt.state.windows.first().said_reveal.is_some());
-        for event in events {
-            rt.update(|s, _| {
-                s.data
-                    .update_transcript(&key, |held| held.apply_test(&key, Update::Display(event)))
-            });
+        assert!(!rt.state.windows.first().going.is_empty());
+        for row in told {
+            rt.update(|s, _| s.data.chat_writes(&key, &row));
             rt.frame(1. / 60.);
         }
         wait(&mut rt, "message while the next block still runs", |rt| {
-            visible(rt, "Starting now.") && rt.state.windows.first().said_reveal.is_none()
+            visible(rt, "Starting now.") && rt.state.windows.first().going.is_empty()
         });
-        let chat = rt.state.data.transcripts.of(&key).unwrap();
-        assert!(
-            !chat
-                .messages
-                .iter()
-                .any(|message| message.message_id == "m8")
-        );
-        let live = chat.live.as_ref().unwrap();
-        assert_eq!(live.blocks.len(), 2);
-        assert_eq!(live.blocks[0].call_key.as_deref(), Some(CALL_KEY));
-        let other = live.blocks[1].call.as_ref().unwrap();
-        assert_eq!(other.phase, transcript::Phase::Running);
-        assert_eq!(other.call_id, "c1");
+        let list = rt.state.data.held_chat_list(&key).unwrap();
+        let call = list.held().entry("m8#1").unwrap();
+        assert_eq!(call.state, alfonso_chat::list::shared::State::Running);
+        assert!(call.ordinal.is_none(), "the step isn't stored yet");
         assert!(sent(&rt).is_empty());
     }
 }
@@ -573,48 +463,40 @@ fn an_earlier_chat_explanation_is_above_the_rows_and_dismissible() {
 }
 
 #[test]
-fn open_in_chat_reads_several_pages_at_each_chat_level() {
+fn open_in_chat_reads_the_message_at_each_chat_level() {
     for level in [
         Level::Conversation,
         Level::Activity,
         Level::Work,
         Level::Everything,
     ] {
-        let (mut rt, agent, key) = said_chat_window(level, false, false);
+        let (mut rt, agent, _, chat) = read_back_window(level, false, false, true);
         press_open(&mut rt, &agent);
         assert_eq!(
             rt.state.chat_reader(FIRST, PANE, &agent).unwrap().level,
             level
         );
-        answer(&mut rt, &key, updates(1770, 1799));
         assert!(!visible(&rt, WORDS));
-        answer(&mut rt, &key, updates(1710, 1769));
-        assert!(!visible(&rt, WORDS));
-        answer(&mut rt, &key, target_page());
+        answer(&mut rt, &chat);
         assert_revealed(&mut rt);
     }
 }
 
+/// The chat is asked for the message once. The pane says that it isn't there, and
+/// stays at its newest.
 #[test]
-fn open_in_chat_stops_at_the_notice_time_and_stays_at_the_newest() {
-    let (mut rt, agent, key) = said_chat_window(Level::Activity, false, false);
+fn open_in_chat_asks_once_for_a_missing_message_and_stays_at_the_newest() {
+    let (mut rt, agent, _, chat) = read_back_window(Level::Activity, false, false, false);
     press_open(&mut rt, &agent);
-    answer(&mut rt, &key, updates(1706, 1720));
-    wait(&mut rt, "the search to stop reading history", |rt| {
-        rt.state
-            .windows
-            .first()
-            .said_reveal
-            .as_ref()
-            .is_some_and(|reveal| !reveal.searching(&key))
+    answer(&mut rt, &chat);
+    wait(&mut rt, "the sentence", |rt| {
+        visible(rt, "Couldn’t find this message in the chat.")
     });
-    assert!(rect_of(&rt, "chat-notice-note").is_none());
     assert!(visible(&rt, NEWEST));
-    assert!(
-        rt.state.data.transcripts.older_request(&key).is_some(),
-        "there is more history but the notice is newer"
-    );
-    rt.update(|s, _| assert!(s.pop_retention_read().is_none()));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!reads(&rt, &chat), "it asks on");
 }
 
 #[test]
@@ -629,32 +511,55 @@ fn open_in_chat_does_not_match_the_same_call_in_a_different_session() {
 }
 
 #[test]
-fn scrolling_drops_the_notice_reveal_before_a_late_page_arrives() {
-    let (mut rt, agent, key) = said_chat_window(Level::Conversation, false, false);
+fn scrolling_drops_the_notice_reveal_before_a_late_answer_arrives() {
+    let (mut rt, agent, key, chat) = read_back_window(Level::Conversation, false, false, true);
     press_open(&mut rt, &agent);
     wait(&mut rt, "the newest messages before scrolling", |rt| {
         visible(rt, NEWEST)
     });
-    wait(&mut rt, "the page to be in flight", |rt| {
-        rt.state.data.transcripts.of(&key).unwrap().reading_older
-    });
+    wait(&mut rt, "the read to be out", |rt| reads(rt, &chat));
     let [x, y, w, h] = rect_of(&rt, VIEWPORT).unwrap();
     rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x + w / 2., y + h / 2.));
     wait(
         &mut rt,
         "the reveal to be dropped on a turn of the wheel",
-        |rt| rt.state.windows.first().said_reveal.is_none(),
+        |rt| rt.state.windows.first().going.is_empty(),
     );
-    answer(&mut rt, &key, target_page());
-    wait(&mut rt, "the late page to reach the chat", |rt| {
-        rt.state
-            .chat_reader(FIRST, PANE, &agent)
-            .unwrap()
-            .row_index("m1707:0")
-            .is_some()
+    // The pane reads the messages above its newest ones, too.
+    rt.update(|s, _| while chat.answers(s) {});
+    wait(&mut rt, "the late answer to reach the chat", |rt| {
+        let list = rt.state.data.held_chat_list(&key).unwrap();
+        list.held().entry("m1707#ccall_say").is_some()
     });
+    settle(&mut rt, 3);
     assert!(
         !visible(&rt, WORDS),
-        "the late page pulled the chat to the notice"
+        "the late answer pulled the chat to the notice"
     );
+}
+
+#[test]
+fn open_in_chat_moves_a_chat_already_open_at_its_end_or_far_above_the_message() {
+    for above in [false, true] {
+        let (mut rt, agent, key) = said_chat_window(Level::Conversation, true, false);
+        rt.update(|s, _| {
+            let mut page = updates(1600, 1839);
+            page[1707 - 1600] = target();
+            hold_page(s, &key, &page);
+            s.show_alone(agent.clone());
+        });
+        wait(&mut rt, "the chat open at its end", |rt| {
+            visible(rt, NEWEST)
+        });
+        if above {
+            rt.update(|_, tx| tx.scroll_key_to(format!("rows-2/{}", row_of(1610)), 0.));
+            wait(&mut rt, "the chat far above", |rt| {
+                visible(rt, "Release update 1610")
+            });
+        }
+        assert!(!visible(&rt, WORDS));
+        press_open(&mut rt, &agent);
+        assert_revealed(&mut rt);
+        assert!(!visible(&rt, "Release update 1610"), "above {above}");
+    }
 }

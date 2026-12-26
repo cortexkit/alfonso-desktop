@@ -7,7 +7,7 @@ use subc_client_rs::CallError;
 
 use super::sample::{Made, Said};
 use super::*;
-use crate::panes::catalog::review::{Binding, Inventory};
+use crate::panes::catalog::review::{Binding, Inventory, ServiceContinuity};
 use crate::wire::Op;
 use crate::wire::projects::kinds::{Answer, Installed};
 use crate::wire::projects::review::{apply_reply, status_reply, updates_reply};
@@ -43,6 +43,7 @@ struct Bench {
     current: bool,
     revision: u64,
     connection: Option<u64>,
+    origin: Option<AttemptOrigin>,
     reviews: usize,
     keys: usize,
     /// The last request that went out.
@@ -81,6 +82,7 @@ impl Bench {
             current: true,
             revision: 1,
             connection: Some(1),
+            origin: None,
             reviews: 0,
             keys: 0,
             asked,
@@ -97,7 +99,7 @@ impl Bench {
     fn now(&self) -> Now<'_> {
         Now {
             connection: self.connection,
-            origin: None,
+            origin: self.origin.as_ref(),
             inventory: Inventory {
                 answer: Some(&self.installed),
                 current: self.current,
@@ -193,7 +195,7 @@ impl Bench {
         let mut asked = Vec::new();
         let now = Now {
             connection: self.connection,
-            origin: None,
+            origin: self.origin.as_ref(),
             inventory: Inventory {
                 answer: Some(&self.installed),
                 current: self.current,
@@ -212,7 +214,7 @@ impl Bench {
     fn poll(&mut self) {
         let now = Now {
             connection: self.connection,
-            origin: None,
+            origin: self.origin.as_ref(),
             inventory: Inventory {
                 answer: Some(&self.installed),
                 current: self.current,
@@ -309,10 +311,8 @@ fn the_recorded_list_is_reviewed_and_approved_whole() {
 fn a_recorded_automation_that_asks_for_more_is_left_to_its_own_review() {
     const KEEPS: &str = "@cortexkit/flow-board-tidy";
     const WIDER: &str = "@cortexkit/flow-remind-at";
-    let rows: Vec<Value> = serde_json::from_str(fixture!(
-        "catalog-review-v2-multi-flows-pretag/multi-update-flows.json"
-    ))
-    .unwrap();
+    let rows: Vec<Value> =
+        serde_json::from_str(fixture!("catalog-review-v2/multi-update-flows.json")).unwrap();
     let row = |case: &str| rows.iter().find(|row| row["case"] == case).unwrap();
     let mut bench = Bench::open(vec![made(KEEPS, Said::Same), made(WIDER, Said::Wider)]);
     let asked = bench.asked.take().unwrap();
@@ -329,10 +329,7 @@ fn a_recorded_automation_that_asks_for_more_is_left_to_its_own_review() {
     assert!(view.asks.is_empty());
     assert_eq!(
         left(&view),
-        [(
-            WIDER,
-            "Update is unavailable because a flow needs more access."
-        )]
+        [(WIDER, crate::panes::catalog::review::MORE_ACCESS)]
     );
     bench.settle();
     assert_eq!(names(&bench.view().rows), [KEEPS]);
@@ -376,7 +373,7 @@ fn each_package_is_judged_as_its_own_review_judges_it() {
         (Said::Skill, None),
         (
             Said::Wider,
-            Some("Update is unavailable because a flow needs more access."),
+            Some(crate::panes::catalog::review::MORE_ACCESS),
         ),
         (
             Said::Erases,
@@ -934,7 +931,7 @@ fn a_lost_answer_is_settled_by_its_status_alone() {
     assert_eq!(single.attempt_key(), Some(key.as_str()));
     assert_eq!(single.opening().version, "1.0.1");
 
-    let status = again.check_status(&mut bench.attempts).unwrap();
+    let status = again.check_status(&mut bench.attempts, None).unwrap();
     assert_eq!(status.request.op(), Op::CatalogReviewStatus);
     let applied = json!({"result": {"state": "applied", "generation": 4}});
     bench.attempts.status_answered(
@@ -942,6 +939,61 @@ fn a_lost_answer_is_settled_by_its_status_alone() {
         status_reply(Ok(serde_json::to_vec(&applied).unwrap())),
     );
     assert!(bench.attempts.get(&key).unwrap().is_saved());
+}
+
+/// An update that never reached the service holds none of its packages once
+/// the service started again: the dialog says that nothing was saved and
+/// reviews the same updates afresh.
+#[test]
+fn updates_the_service_never_got_are_reviewed_afresh() {
+    let start = |incarnation: &str| AttemptOrigin {
+        connection: 1,
+        epoch: 1,
+        service: Some(ServiceContinuity {
+            incarnation: incarnation.into(),
+            watch: 1,
+        }),
+        computer: Some("studio-id".into()),
+    };
+    let mut bench = Bench::settled(vec![made(TIDY, Said::Same), made(DAILY, Said::Same)]);
+    bench.origin = Some(start("first"));
+    let key = bench.press().0.unwrap().key;
+    bench
+        .attempts
+        .apply_answered(&key, apply_reply(Err(lost())));
+    let unknown = || {
+        let reply = json!({"result": {"state": "unknown"}});
+        status_reply(Ok(serde_json::to_vec(&reply).unwrap()))
+    };
+    let first = start("first");
+    assert!(
+        bench
+            .dialog
+            .check_status(&mut bench.attempts, Some(&first))
+            .is_some()
+    );
+    assert!(bench.attempts.status_answered(&key, unknown()));
+    assert!(bench.attempts.get(&key).unwrap().state.unresolved());
+
+    let second = start("second");
+    assert!(
+        bench
+            .dialog
+            .check_status(&mut bench.attempts, Some(&second))
+            .is_some()
+    );
+    assert!(bench.attempts.status_answered(&key, unknown()));
+    assert!(!bench.attempts.get(&key).unwrap().state.unresolved());
+    bench.poll();
+    assert_eq!(
+        bench.asked_for(),
+        [TIDY, DAILY],
+        "a new review is asked for"
+    );
+    assert_eq!(
+        bench.view().notice.unwrap().words,
+        "Your choice wasn\u{2019}t saved."
+    );
 }
 
 /// While one package's own approval hasn't ended, it isn't part of the
@@ -994,18 +1046,18 @@ fn a_declined_update_says_so_and_can_be_pressed_again() {
     let cases = [
         (
             refusal("operator_declined", Value::Null),
-            "Approval wasn\u{2019}t confirmed on this computer.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete on this computer.",
         ),
         (
             refusal(
                 "operator_presence_unavailable",
                 json!({"reason": "timeout"}),
             ),
-            "The confirmation timed out.",
+            "Verifying it\u{2019}s you took too long.",
         ),
         (
             refusal("operator_presence_unavailable", Value::Null),
-            "This computer couldn\u{2019}t show the confirmation.",
+            "This computer couldn\u{2019}t ask you to verify it\u{2019}s you.",
         ),
     ];
     for (error, line) in cases {
@@ -1043,9 +1095,12 @@ fn updates_that_no_computer_can_confirm_say_what_helps() {
     for (detail, line) in [
         (
             Value::Null,
-            "This computer couldn\u{2019}t show the confirmation. CortexKit can't ask whether it's you yet. Set it up with `ck setup operator-prompt`. It needs your administrator password once.",
+            "This computer couldn\u{2019}t ask you to verify it\u{2019}s you. CortexKit can't ask whether it's you yet. Set it up with `ck setup operator-prompt`. It needs your administrator password once.",
         ),
-        (json!({"reason": "timeout"}), "The confirmation timed out."),
+        (
+            json!({"reason": "timeout"}),
+            "Verifying it\u{2019}s you took too long.",
+        ),
     ] {
         let (mut bench, key) = sent(vec![made(TIDY, Said::Same), made(DAILY, Said::Same)]);
         let error = refusal("operator_presence_unavailable", detail);

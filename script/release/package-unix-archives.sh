@@ -44,7 +44,7 @@ case "$os-$arch" in
         if [[ -n "$setup_ck" ]]; then
             files=("$source/alfonso-desktop" "$setup_ck")
         else
-            files=("$source/alfonso-desktop" "$source/alfonso-desktop-bus" "$source/alfonso-desktop-page-view" "$source/alfonso-desktop-pdf")
+            files=("$source/alfonso-desktop" "$source/alfonso-launcher" "$source/alfonso-desktop-bus" "$source/alfonso-desktop-page-view" "$source/alfonso-desktop-pdf")
         fi
         for binary in "${files[@]}"; do
             if [[ ! -f "$binary" || ! -x "$binary" ]]; then

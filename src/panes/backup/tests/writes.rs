@@ -85,7 +85,7 @@ fn backup_delete_reads_a_preview_then_deletes_once_through_the_gate_with_its_dig
             "Delete the restore point from today at 08:00?",
             "You can\u{2019}t restore anything from it afterwards. This frees about 12 KB once the nightly cleanup runs. Your other restore points stay.",
             "Delete restore point",
-            "This computer asks you to confirm.",
+            "This computer asks you to verify it\u{2019}s you.",
         ],
     );
     let previews = deletions(&engram, true);
@@ -119,6 +119,28 @@ fn backup_delete_reads_a_preview_then_deletes_once_through_the_gate_with_its_dig
     );
     assert_eq!(engram.sent(Op::BackupList).len(), 2);
     assert_eq!(boxed(&rt, "button:delete"), None);
+}
+
+/// The list read again after a deletion stops before an older point, so it
+/// can't say that the point is going. The window goes back to the list
+/// instead of offering what the point held.
+#[test]
+fn backup_deleting_an_older_point_past_the_first_page_goes_back_to_the_list() {
+    let engram = Engram::default();
+    let mut rt = older_point_open_past_the_first_page(&engram);
+    let seventh = |name: &str| {
+        let mut answer: Value = serde_json::from_slice(&scenes::v5_reply(name)).unwrap();
+        answer["result"]["delete"][0]["generation"] = json!(7);
+        Ok(serde_json::to_vec(&answer).unwrap())
+    };
+    engram.answer(seventh("delete-preview"));
+    press(&mut rt, "button:delete");
+    until(&mut rt, |rt| boxed(rt, "delete-box").is_some());
+    engram.answer(seventh("delete-committed"));
+    press(&mut rt, "button:delete-confirm");
+    until(&mut rt, |rt| boxed(rt, "points").is_some());
+    assert_eq!(boxed(&rt, "opened"), None);
+    assert_eq!(deletions(&engram, false)[0]["generations"], json!([7]));
 }
 
 /// A computer that was removed from the account still has one restore point.
@@ -279,7 +301,7 @@ fn backup_older_than_previews_a_span_back_and_deletes_what_it_showed() {
             "3 months",
             "1 of them stays: the newest restore point can\u{2019}t be deleted.",
             "Delete 1 restore point",
-            "This computer asks you to confirm.",
+            "This computer asks you to verify it\u{2019}s you.",
         ],
     );
     // Another span reads its own preview.
@@ -491,7 +513,7 @@ fn backup_export_starts_once_into_a_new_folder_and_the_job_line_follows_it() {
             "Into",
             &format!("~{sep}Exports{sep}Example computer 2027-01-15 08.00"),
             "Change\u{2026}",
-            "This computer asks you to confirm.",
+            "This computer asks you to verify it\u{2019}s you.",
         ],
     );
     // Opening the box sends nothing.
@@ -536,7 +558,7 @@ fn backup_the_limit_is_raised_in_one_press_and_one_below_what_is_stored_is_not_s
         &[
             "Limit",
             "GB",
-            "A higher limit takes effect at once. A lower one asks this computer to confirm.",
+            "A higher limit takes effect at once. For a lower one, this computer asks you to verify it\u{2019}s you.",
             "Save",
         ],
     );

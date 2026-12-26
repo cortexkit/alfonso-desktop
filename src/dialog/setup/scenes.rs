@@ -1,6 +1,6 @@
 //! Pictures of the setup sheet, drawn from Subconscious's recorded setup
 //! streams (`fixtures/ck-setup-stream-v1/`), of Settings' Setup page, of
-//! the notice when CortexKit isn't running, and of the welcome and the
+//! the page when CortexKit isn't running, and of the welcome and the
 //! setup it opens as the whole window. Nothing here starts `ck`.
 
 #[cfg(any(feature = "tooling", test))]
@@ -33,8 +33,30 @@ macro_rules! sample {
     };
 }
 
+/// The streams of CortexKit service 0.25.37, which can have headings in a
+/// question, update an old part first, and tell whether settings protection
+/// is on.
+#[cfg(any(feature = "tooling", test))]
+macro_rules! newer {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../../fixtures/ck-setup-stream-v1-0.25.37-pretag/",
+            $name,
+            ".jsonl"
+        ))
+    };
+}
+
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const FULL: &str = sample!("full-install");
+/// The administrator's question about three things, and what comes after it.
+#[cfg(any(feature = "tooling", test))]
+pub(super) const ALL_THREE: &str = newer!("operator-prompt-all-three");
+/// The same question about one thing, left for later.
+#[cfg(any(feature = "tooling", test))]
+pub(super) const NOT_NOW: &str = newer!("operator-prompt-saved-keys-not-now");
+#[cfg(any(feature = "tooling", test))]
+pub(super) const UPDATE_FIRST: &str = newer!("update-first");
 #[cfg(any(feature = "tooling", test))]
 pub(crate) const WORDS: &str = sample!("recovery-words");
 #[cfg(any(feature = "tooling", test))]
@@ -95,6 +117,12 @@ pub(crate) const SHEET: &[&str] = &[
     "setup-stopping",
     "setup-long",
     "setup-live",
+    "setup-headings",
+    "setup-update-first",
+    "setup-update-first-failed",
+    "setup-protection-on",
+    "setup-protection-off",
+    "setup-unfinished",
     "setup-no-result",
     "setup-too-old",
     "setup-no-ck",
@@ -129,6 +157,12 @@ fn recording(name: &str) -> (Recording, Entry) {
         "setup-stopping" => (stream(sample!("stopped"), 6, None), run_again),
         "setup-long" => (stream(long(), 18, None), run_again),
         "setup-live" => (stream(live_again(), LIVE_MID, None), run_again),
+        "setup-headings" => (stream(ALL_THREE, 14, None), run_again),
+        "setup-update-first" => (stream(UPDATE_FIRST, 3, None), run_again),
+        "setup-update-first-failed" => all(newer!("update-first-failed")),
+        "setup-protection-on" => all(newer!("protection-on")),
+        "setup-protection-off" => all(newer!("protection-nobody-to-ask")),
+        "setup-unfinished" => all(NOT_NOW),
         "setup-no-result" => (stream(FULL, 20, Some(1)), run_again),
         "setup-too-old" => (stream("", 0, Some(2)), run_again),
         "setup-no-ck" => (
@@ -170,6 +204,9 @@ fn end_code(stdout: &str) -> Option<i32> {
 pub(crate) fn show(s: &mut App, name: &str) {
     let (recording, entry) = recording(name);
     super::begin(s, s.windows.first_id(), entry, Some(recording));
+    if name == "setup-unfinished" {
+        *s.data.unfinished = left_undone();
+    }
     if name == "setup-prompt" {
         s.setup_run.advance(&mut s.data, PROMPT, 0, 1, None);
     }
@@ -228,6 +265,35 @@ pub(crate) fn live_again() -> &'static str {
         .nth(LIVE_FIRST - 1)
         .map_or(LIVE.len(), |(at, _)| at + 1);
     &LIVE[start..]
+}
+
+/// What the recorded `ck stack status` of an unfinished setup lists.
+#[cfg(any(feature = "tooling", test))]
+pub(crate) fn left_undone() -> Vec<alfonso_core::stack::Unfinished> {
+    let status = include_bytes!("../../../fixtures/ck-stack-v1/status-unfinished.json");
+    alfonso_core::stack::decode_status(status)
+        .and_then(|status| status.unfinished)
+        .expect("the recording lists what is missing")
+}
+
+/// Settings' Setup page after a setup that left something undone.
+#[cfg(any(feature = "tooling", test))]
+fn settings_unfinished(s: &mut App) {
+    settings_setup(s);
+    *s.data.unfinished = left_undone();
+}
+
+/// The same with made-up long words, and nothing setup could take up.
+#[cfg(any(feature = "tooling", test))]
+fn settings_unfinished_long(s: &mut App) {
+    settings_setup(s);
+    let long = |at: usize| alfonso_core::stack::Unfinished {
+        component: "made_up".into(),
+        name: "AVeryLongNameWithoutSpaces".repeat(4 + at),
+        text: "A sentence that goes on for a while. AVeryLongWordWithoutSpaces ".repeat(6),
+        in_setup: false,
+    };
+    *s.data.unfinished = vec![long(0), long(1)];
 }
 
 /// Settings opened on its Setup page.
@@ -389,6 +455,11 @@ pub(crate) const RECOVERY: &[crate::Scene] = &[];
 pub(crate) const RECOVERY: &[crate::Scene] = super::recovery_scenes::SCENES;
 
 #[cfg(any(feature = "tooling", test))]
+pub(crate) const OPERATOR_PROMPT: &[crate::Scene] = super::operator_prompt_scenes::SCENES;
+#[cfg(not(any(feature = "tooling", test)))]
+pub(crate) const OPERATOR_PROMPT: &[crate::Scene] = &[];
+
+#[cfg(any(feature = "tooling", test))]
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("setup-plan", |s| show(s, "setup-plan")),
     ("setup-computer", |s| show(s, "setup-computer")),
@@ -402,6 +473,14 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("setup-stopping", |s| show(s, "setup-stopping")),
     ("setup-long", |s| show(s, "setup-long")),
     ("setup-live", |s| show(s, "setup-live")),
+    ("setup-headings", |s| show(s, "setup-headings")),
+    ("setup-update-first", |s| show(s, "setup-update-first")),
+    ("setup-update-first-failed", |s| {
+        show(s, "setup-update-first-failed")
+    }),
+    ("setup-protection-on", |s| show(s, "setup-protection-on")),
+    ("setup-protection-off", |s| show(s, "setup-protection-off")),
+    ("setup-unfinished", |s| show(s, "setup-unfinished")),
     ("setup-no-result", |s| show(s, "setup-no-result")),
     ("setup-too-old", |s| show(s, "setup-too-old")),
     ("setup-no-ck", |s| show(s, "setup-no-ck")),
@@ -423,6 +502,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         show(s, "setup-stopped-recovery")
     }),
     ("settings-setup", settings_setup),
+    ("settings-setup-unfinished", settings_unfinished),
+    ("settings-setup-unfinished-long", settings_unfinished_long),
     ("no-link-not-running", not_running),
     ("no-link-starting", starting),
     ("no-link-didnt-start", didnt_start),

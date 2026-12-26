@@ -22,18 +22,12 @@ The app decides once at start (`Run` in `src/instance.rs`) and carries the answe
 
 The release scripts pack it beside the app, with a `ck` that `script/first-install/take-ck.py` took from the signed release index. That `ck` keeps its own signature.
 
-## The picked icon color on macOS
+## The picked icon color
 
-Settings offers a color for the app's icon. `appearance.json` keeps the pick, and `src/dock_icon.rs` applies it as the app starts and at each pick, only in the regular app's own live window:
+`appearance.json` keeps the Settings pick. Only the regular app's own live window applies it through Rune, before opening the first window and at each pick.
 
-- **While the app runs** it sets its own icon, through Rune. For Automatic it hands the Dock the bundle's icon back.
-- **While the app is closed** the Dock shows what `Alfonso.app/Contents/PlugIns/AlfonsoDockTile.docktileplugin` puts on the tile. macOS loads this plug-in (`crates/dock-tile`) into a process of the system, which it may share with the plug-ins of other apps.
-
-The two agree through `crates/dock-tile/pick`: the app writes the color's id into its own macOS preferences as `AppIcon`, no value for Automatic, and posts a distributed notification named by its bundle identifier. The plug-in takes that identifier from the bundle it lies in, and its class is named by it too, so a development build and the released app stay apart, even in one process. Both read the pictures from the plug-in's bundle.
-
-For Automatic, no value or an unknown id the plug-in puts nothing on the tile. Any view there, even one with the normal icon, would stop macOS from drawing the light, dark, tinted or clear icon. Nothing is ever written into the bundle, and the Finder's own icon for the app isn't changed, because Subconscious checks the bundle's signature at every connection.
-
-`script/test-dock-tile.sh` loads the plug-in out of finished bundles and checks what it puts on a tile.
+- **macOS:** `src/dock_icon.rs` shares the pictures and the pick with the Dock plug-in (`crates/dock-tile`). The app writes `AppIcon` in its preferences and notifies the plug-in by bundle identifier, so released and development bundles stay apart. Automatic leaves the tile to macOS, including its light, dark, tinted and clear styles. Nothing is written into the signed bundle or changes its Finder icon. `script/test-dock-tile.sh` checks the plug-in out of finished bundles.
+- **Windows and Linux:** `src/desktop_icon.rs` embeds each system's own artwork. It replaces only the icon file that setup's Start menu shortcut or desktop entry already names: `%LOCALAPPDATA%\Alfonso\app-icon.ico` or `$XDG_DATA_HOME/Alfonso/app-icon.png` (default `~/.local/share/Alfonso/app-icon.png`). It leaves an unchanged file alone, never makes the folder, and notifies Explorer after a replacement. Automatic restores the normal icon. Without a Wayland window icon protocol the desktop can use the icon from the desktop entry instead.
 
 ## File pickers and the desktop's look on Linux
 

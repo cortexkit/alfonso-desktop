@@ -15,7 +15,7 @@ use rune::{Key, KeyEvent, Runtime};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::dialog::details::tests::{Calls, default_reply, element, sent, show, text};
+use crate::dialog::details::tests::{Calls, default_reply, element, sent, text};
 use crate::screen_tests::settle;
 
 mod address;
@@ -23,6 +23,7 @@ mod batch;
 mod changes;
 mod readers;
 mod search;
+mod together;
 mod unavailable;
 mod unconfirmed;
 mod versions;
@@ -90,7 +91,8 @@ fn stand_in(
             Ok(reply.trim_end().as_bytes().to_vec())
         }));
     });
-    show(&mut rt, &id);
+    // The details read the abilities as they open, which is only once the
+    // test has set what they are answered.
     (rt, id, calls, listing, choosing)
 }
 
@@ -106,31 +108,22 @@ fn wait_for(rt: &mut Runtime<App>, what: &str, done: impl Fn(&Runtime<App>) -> b
 }
 
 fn page_open(rt: &Runtime<App>) -> bool {
-    matches!(
-        &*rt.state.windows.first().dialog,
-        Some(Dialog::PersonaConfig(_))
-    )
+    super::page_open(rt)
 }
 
-/// Opens the page from the Made of row, shows its Abilities tab and waits
-/// for the abilities' rows.
+/// Opens the details, shows their Abilities page and waits for its rows.
 fn open_page(rt: &mut Runtime<App>) {
     open_page_showing(rt, "Reminders");
 }
 
 /// The same for a list with the ability titled `title`.
 fn open_page_showing(rt: &mut Runtime<App>, title: &str) {
-    wait_for(rt, "the Made of row's count", |rt| {
-        text(rt, super::FRESH_MADE_OF)
-    });
-    crate::dialog::details::tests::press(rt, crate::dialog::details::MADE_OF);
-    wait_for(rt, "the page's tabs", |rt| {
-        page_open(rt)
-            && element(rt, |e| {
-                e.key.as_deref() == Some(tab_key(Tab::Abilities).as_str())
-            })
-            .is_some()
-    });
+    super::open_details(rt);
+    crate::dialog::details::tests::turn_to(
+        rt,
+        alfonso_core::panes::details_dialog::window::Part::Tools,
+    );
+    wait_for(rt, "the page's tabs", page_open);
     crate::dialog::details::tests::press(rt, &tab_key(Tab::Abilities));
     wait_for(rt, "the page's abilities", |rt| text(rt, title));
 }
@@ -149,6 +142,19 @@ fn key_on(rt: &mut Runtime<App>, key: String, with: Key) {
 
 fn space(rt: &mut Runtime<App>, key: String) {
     key_on(rt, key, Key::Text(" ".into()));
+}
+
+/// Opens the row of an ability that is on by the line under its name, once
+/// that says what to choose or what is chosen, as the person does.
+fn open_row(rt: &mut Runtime<App>, ability: &str) {
+    wait_for(rt, "the way to its choices", |rt| {
+        let row = unavailable::row(rt, ability);
+        row.asks.is_some() || row.chosen.is_some()
+    });
+    let page = opened(&rt.state, crate::state::FIRST).expect("the page is open");
+    if !one_list::is_open(page, ability) {
+        key_on(rt, ability_key(ability, "reads"), Key::Enter);
+    }
 }
 
 fn pick_key(option: &str) -> String {
@@ -180,10 +186,11 @@ fn turning_calendar_on_picks_a_calendar_and_save_grants_it_once() {
         e.key.as_deref() == Some(ability_key(CALENDAR, "check").as_str())
     })
     .expect("Calendar's check");
-    assert_eq!(check.role, "checkbox");
+    assert_eq!(check.role, "switch");
     assert_eq!(check.label.as_deref(), Some("Calendar"));
 
     space(&mut rt, ability_key(CALENDAR, "check"));
+    open_row(&mut rt, CALENDAR);
     wait_for(&mut rt, "Calendar's list", |rt| {
         text(rt, "Calendars it may read") && text(rt, "Choose up to 2")
     });
@@ -210,9 +217,7 @@ fn turning_calendar_on_picks_a_calendar_and_save_grants_it_once() {
     });
     assert!(text(&rt, &save_with_check()));
     crate::dialog::details::tests::press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(&mut rt, "the details again", super::page_done);
     let grant = json!({
         "ability": CALENDAR,
         "agent_id": id,
@@ -245,6 +250,7 @@ fn a_declined_check_stays_on_the_row_and_is_never_asked_again() {
     let (mut rt, _, calls) = window("list.none", "choices.ungranted", "declined");
     open_page(&mut rt);
     space(&mut rt, ability_key(CALENDAR, "check"));
+    open_row(&mut rt, CALENDAR);
     wait_for(&mut rt, "Calendar's list", |rt| {
         text(rt, "Calendars it may read")
     });
@@ -274,7 +280,7 @@ fn an_on_abilitys_reads_line_opens_its_list_and_unticking_revokes_it() {
     let (mut rt, id, calls) = window("list.granted", "choices.granted", "revoke");
     open_page(&mut rt);
     wait_for(&mut rt, "what Calendar reads", |rt| {
-        text(rt, "Reads: Work \u{b7} 1")
+        text(rt, "Work \u{b7} 1")
     });
     assert_eq!(
         sent(&calls, Op::AbilityAccessChoices),
@@ -300,19 +306,16 @@ fn an_on_abilitys_reads_line_opens_its_list_and_unticking_revokes_it() {
         note(rt).as_deref() == Some("1 change")
     });
     assert!(text(&rt, &save_with_check()));
-    // Opening it again folds it with no change.
+    // Pressing it again folds the row and keeps what was picked in it.
     key_on(&mut rt, ability_key(CALENDAR, "reads"), Key::Enter);
-    wait_for(&mut rt, "no change", |rt| note(rt).is_none());
+    assert!(!text(&rt, "Calendars it may read"), "folded");
+    assert_eq!(note(&rt).as_deref(), Some("1 change"));
 
     space(&mut rt, ability_key(CALENDAR, "check"));
-    wait_for(&mut rt, "one change", |rt| {
-        note(rt).as_deref() == Some("1 change")
-    });
+    assert_eq!(note(&rt).as_deref(), Some("1 change"));
     assert!(!text(&rt, &save_with_check()), "a revoke needs no check");
     crate::dialog::details::tests::press(&mut rt, SAVE);
-    wait_for(&mut rt, "the details again", |rt| {
-        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
-    });
+    wait_for(&mut rt, "the details again", super::page_done);
     assert_eq!(
         sent(&calls, Op::AbilityAccessRevoke),
         [json!({"ability": CALENDAR, "agent_id": id})]

@@ -144,3 +144,106 @@ fn a_request_that_takes_long_can_be_cancelled_with_the_button_and_escape() {
         );
     }
 }
+
+#[test]
+fn an_address_that_has_an_account_says_so_and_offers_the_ways_that_reach_it() {
+    let cases: Vec<(Vec<Way>, &str)> = vec![
+        (
+            vec![Way::GitHub],
+            "This address already has a CortexKit account. Sign in with GitHub, as you did before.",
+        ),
+        (
+            vec![Way::GitHub, Way::Passkey],
+            "This address already has a CortexKit account. Sign in with GitHub or a passkey, as you did before.",
+        ),
+        (
+            vec![Way::GitHub, Way::Google, Way::Passkey],
+            "This address already has a CortexKit account. Sign in with GitHub, Google or a passkey, as you did before.",
+        ),
+        (
+            vec![
+                Way::GitHub,
+                Way::Google,
+                Way::Apple,
+                Way::Passkey,
+                Way::Email,
+            ],
+            "This address already has a CortexKit account. Sign in with GitHub, Google, Apple, a passkey or a code by email, as you did before.",
+        ),
+        (Vec::new(), "This address already has a CortexKit account."),
+    ];
+    for (ways, words) in cases {
+        let state = Joining::HasAccount {
+            ways: ways.clone(),
+            tried: Way::Email,
+        };
+        let (title, parts) = steps(&state, Absent, false, None, false, false);
+        assert_eq!(title, Some("Joining your account"));
+        let [
+            Part::Line(first),
+            Part::Buttons(buttons),
+            Part::Buttons(quiet),
+        ] = parts.as_slice()
+        else {
+            panic!("expected a line, the buttons, and the second-account row");
+        };
+        assert_eq!(first.words, words);
+        assert_eq!(first.tone, super::Tone::Main);
+        assert_eq!(quiet.len(), 1);
+        assert_eq!(quiet[0].label, "Open a second account anyway");
+        assert_eq!(quiet[0].action, Action::SecondAccount);
+        assert!(matches!(quiet[0].look, Look::Quiet));
+
+        if ways.is_empty() {
+            assert_eq!(labels(buttons), ["Try again", "Cancel"]);
+            assert_eq!(buttons[0].action, Action::Choose);
+            assert!(matches!(buttons[0].look, Look::Primary));
+        } else {
+            let expected: Vec<&str> = ways
+                .iter()
+                .map(|way| way.name())
+                .chain(["Cancel"])
+                .collect();
+            assert_eq!(labels(buttons), expected);
+            for (button, way) in buttons.iter().zip(&ways) {
+                assert_eq!(button.action, Action::Way(*way));
+                assert!(matches!(button.mark, Some(Mark::Way(mark)) if mark == *way));
+            }
+            // Choices of equal rank, as when signing in starts.
+            for button in &buttons[..ways.len()] {
+                assert!(matches!(button.look, Look::Plain));
+            }
+        }
+        assert_eq!(buttons.last().map(|b| b.action), Some(Action::Stop));
+        assert_eq!(buttons.last().map(|b| b.label.as_ref()), Some("Cancel"));
+
+        // Keys: only the ways on the card answer to their numbers; Escape is
+        // Cancel; the second-account button has no key letter.
+        for way in Way::ALL {
+            let want = ways.contains(&way).then_some(Action::Way(way));
+            assert_eq!(key(way.key(), &state, true, None), want, "{way:?}");
+        }
+        assert_eq!(key("escape", &state, true, None), Some(Action::Stop));
+        assert_eq!(
+            key("i", &state, true, None),
+            if ways.is_empty() {
+                Some(Action::Choose)
+            } else {
+                None
+            }
+        );
+        for letter in ["o", "d", "x", "c", "m", "n", "r"] {
+            assert_ne!(key(letter, &state, true, None), Some(Action::SecondAccount));
+        }
+        assert_eq!(Action::SecondAccount.key(), None);
+    }
+
+    assert_eq!(
+        Action::SecondAccount.operation("GitHub").unwrap(),
+        crate::gate::Operation {
+            kind: "account.sign_in_second",
+            target: "GitHub".into(),
+            choice: "account.sign_in_second".into(),
+        }
+    );
+}

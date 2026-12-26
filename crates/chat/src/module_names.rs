@@ -109,9 +109,36 @@ pub fn label(module_id: &str) -> &str {
     plain(module_id).unwrap_or(module_id)
 }
 
+/// Words made of a module's id, where nobody supplied a name and a person
+/// reads it in a sentence: `hide-phones` becomes "Hide phones". The iPhone
+/// and Android apps do the same.
+pub fn made_of_id(module_id: &str) -> String {
+    let words = module_id.replace(['-', '_'], " ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(
+        || module_id.to_owned(),
+        |first| first.to_uppercase().chain(letters).collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{label, plain};
+    use super::{label, made_of_id, plain};
+
+    #[test]
+    fn a_name_is_made_of_an_id_only_where_there_are_words_in_it() {
+        for (id, name) in [
+            ("hide-phones", "Hide phones"),
+            ("my_own--filter", "My own filter"),
+            ("translate", "Translate"),
+            ("\u{e9}cole", "\u{c9}cole"),
+            ("--", "--"),
+            ("", ""),
+        ] {
+            assert_eq!(made_of_id(id), name);
+        }
+    }
 
     /// The log's name for the service that runs the modules never reaches a
     /// person, who knows it as CortexKit.

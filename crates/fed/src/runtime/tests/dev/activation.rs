@@ -100,7 +100,7 @@ fn a_failed_pending_read_does_not_allow_control_to_dial() {
     assert!(secrets.waiting_for_approval().unwrap());
 }
 
-fn signer() -> AccountSigningKeyPair {
+pub(super) fn signer() -> AccountSigningKeyPair {
     AccountSigningKeyPair::from_seed("fixture-key", [3; 32])
 }
 
@@ -255,15 +255,20 @@ pub(super) async fn reply_active(
     enrolled.access_ready = true;
     status_reply(pending_poll, &enrolled);
     let collect = possession(rdv, &enrolled, "collect", "collect").await;
+    collect.reply(200, 0, active_answer(&enrolled.device_id));
+}
+
+/// The answer that lets the device with this key into the account.
+pub(super) fn active_answer(device_key: &str) -> Value {
     let payload = json!({"type": "registry_snapshot", "rows": []});
-    collect.reply(200, 0, json!({
+    json!({
         "status": "active",
         "enrollment_id": ENROLLMENT,
-        "device_token": active_token(&enrolled.device_id),
+        "device_token": active_token(device_key),
         "token_expires_at_ms": EXPIRES,
         "account_signing_key": signer().pin(),
         "registry_snapshot": {"key_id": signer().key_id(), "sig_hex": signer().sign_value(&payload).unwrap(), "payload": payload},
-    }));
+    })
 }
 
 #[tokio::test]

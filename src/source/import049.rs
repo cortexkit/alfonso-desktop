@@ -26,24 +26,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use alfonso_core::panes::details_dialog::harness::{Listing, offered};
 use alfonso_core::panes::import049::NOT_CONNECTED;
 use alfonso_core::panes::import049::launch::{Launch, Refusal};
 use alfonso_core::panes::import049::no_model::{FRESH, look_again};
 use alfonso_core::panes::import049::programs::became_ready;
-use alfonso_core::panes::import049::setup::Models;
+use alfonso_core::panes::import049::setup::{Listing, Models};
 use alfonso_core::wire::harness_switch::choices_reply;
+use alfonso_core::wire::head_model::{Billing, Choice};
 use alfonso_core::wire::import_run::{
-    self as run, Followed, Notice, RetryFailure, Row, Run, Started,
+    self as run, Followed, Notice, RetryFailure, Row, RowKind, RowState, Run, Started,
 };
 use alfonso_core::wire::mc_import::projects::{self, Projects};
 use alfonso_core::wire::mc_import::{self, Failure, Scan};
 #[cfg(test)]
 use alfonso_core::wire::projects::CheckedCall;
+use alfonso_core::wire::projects::Request;
 use alfonso_core::wire::{
     Op, REOPEN_AFTER, agent_details, call_options, call_routing, conn::Conn, no_link, retry_wait,
 };
-use subc_client_rs::{CallError, SubscribeOptions};
+use subc_client_rs::{CallError, CatalogList, SubscribeOptions};
 
 use super::Out;
 use crate::shown::Shown;
@@ -108,6 +109,14 @@ pub(crate) struct Held {
     /// The last scan, or why it couldn't be read; none before one answered.
     pub scan: Option<Result<Scan, Failure>>,
     pub scanning: bool,
+    /// How many imports started or ended so far, how many of them the last
+    /// scan sent came after, and how many the one held did.
+    imports: u64,
+    scan_sent: u64,
+    scan_after: u64,
+    /// Whether an import started that nothing has told of since. Until then it
+    /// isn't known to run, and a scan would only say what it said before.
+    starting: bool,
     /// The imports Prefrontal holds, running first; none before the list
     /// answered.
     pub runs: Option<Vec<Run>>,
@@ -127,6 +136,13 @@ pub(crate) struct Held {
     /// Whether the sheet takes a project without a chat, for its memories
     /// and notes: this computer's Prefrontal has to say that it does.
     pub memories_alone: bool,
+    /// Whether this computer's registry takes several new projects in one
+    /// request, after one check.
+    pub registers_together: bool,
+    /// Whether the memories of an old project can come by its id.
+    pub old_projects: bool,
+    /// Whether this computer's Prefrontal takes a speed with a Fonso's model.
+    pub speeds: bool,
     /// What each project has left to bring, as Magic Context last said. None
     /// before it answered, and once an import made the numbers old.
     pub projects: Option<Projects>,
@@ -211,11 +227,36 @@ impl Held {
         self.projects_served = true;
     }
 
-    /// The numbers held, and those on their way, are from before an import.
+    /// The scan and the numbers held, and those on their way, are from before
+    /// an import.
     fn outdated(&mut self) {
+        self.imports += 1;
         self.projects = None;
         self.projects_version += 1;
         self.projects_read += 1;
+    }
+
+    /// Whether the scan held still offers the chats of an import that ended.
+    /// One that goes on has the sheet show itself, and changes more.
+    fn scan_is_old(&self) -> bool {
+        self.scan_after != self.imports && !self.starting && self.running().is_none()
+    }
+
+    /// After an import that brought no chat, the scan held offers just what
+    /// there is, and the person can go back to it at once.
+    fn keep_scan_if_no_chat_came(&mut self) {
+        let came = |run: &Run| {
+            (run.rows.iter()).any(|row| row.kind == RowKind::Chat && row.state == RowState::Done)
+        };
+        if !self.followed.run.as_ref().is_some_and(came) {
+            self.scan_after = self.imports;
+        }
+    }
+
+    /// The scan for a sheet that starts at its first page: none while the one
+    /// held is from before an import, so that no chat is offered twice.
+    pub(crate) fn fresh_scan(&self) -> Option<&Result<Scan, Failure>> {
+        self.scan.as_ref().filter(|_| !self.scan_is_old())
     }
 
     /// Whether an answer is waiting that can change the chats' page.
@@ -264,12 +305,56 @@ impl Held {
     }
 }
 
-/// Takes what the newest module catalog says of projects without a chat:
-/// whether they can come, and whether their numbers can be read.
-pub(super) fn observe_offer(data: &mut super::Data, offered: bool, counted: bool) {
+/// What the modules of this computer say that they can do for an import.
+#[derive(Clone, Copy)]
+pub(super) struct Offers {
+    /// A project can come without a chat.
+    pub memories_alone: bool,
+    /// The numbers beside the projects can be read.
+    pub counted: bool,
+    /// Several projects are registered in one request.
+    pub together: bool,
+    /// A Fonso's model can name its speed.
+    pub speeds: bool,
+    /// An old project's memories can come by its id.
+    pub old_projects: bool,
+}
+
+impl Offers {
+    pub(super) fn of(catalog: &CatalogList) -> Self {
+        use alfonso_core::panes::import049::{counts, launch, memories, places, setup};
+        Self {
+            memories_alone: memories::offered(catalog),
+            counted: counts::served(catalog),
+            together: launch::together::served(catalog),
+            speeds: setup::speeds_offered(catalog),
+            old_projects: places::offered(catalog),
+        }
+    }
+}
+
+/// Takes what the newest module catalog says of an import.
+pub(super) fn observe_offers(data: &mut super::Data, offers: Offers) {
     Shown::apply(&mut data.import049, |held| {
-        held.projects_served = counted;
-        std::mem::replace(&mut held.memories_alone, offered) != offered
+        held.projects_served = offers.counted;
+        let stands = |held: &Held| {
+            (
+                held.memories_alone,
+                held.registers_together,
+                held.old_projects,
+            )
+        };
+        let before = stands(held);
+        held.memories_alone = offers.memories_alone;
+        held.old_projects = offers.old_projects;
+        held.registers_together = offers.together;
+        if std::mem::replace(&mut held.speeds, offers.speeds) != offers.speeds {
+            // The lists held were cut to what could be sent before.
+            for read in held.model_reads.values_mut() {
+                read.old = true;
+            }
+        }
+        before != stands(held)
     });
 }
 
@@ -391,7 +476,9 @@ fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
 
 /// Reads Magic Context's scan, every page of it.
 pub(crate) fn scan(s: &mut App) {
-    Shown::quiet(&mut s.data.import049).scanning = true;
+    let held = Shown::quiet(&mut s.data.import049);
+    held.scanning = true;
+    held.scan_sent = held.imports;
     #[cfg(test)]
     if let Some(calls) = test_calls(s) {
         let event = Event::Scanned(ready(mc_import::scan_using(
@@ -487,15 +574,12 @@ pub(crate) fn launch(s: &mut App, launch: Launch) {
     #[cfg(test)]
     if let Some(calls) = test_calls(s) {
         let mut launch = launch;
-        for write in launch.writes_mut() {
-            let sent = ready(write.send_with(|request| {
-                let body: serde_json::Value = serde_json::from_slice(&request.body()).unwrap();
-                std::future::ready(calls(request.op(), &body["params"]).map_err(CheckedCall))
-            }));
-            if let Err(stop) = sent {
-                let refusal = Refusal::of_write(write, &stop, &names);
-                return recorded(s, Event::Launched(Box::new(launch), Err(refusal)));
-            }
+        let registered = ready(launch.register(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body()).unwrap();
+            std::future::ready(calls(request.op(), &body["params"]).map_err(CheckedCall))
+        }));
+        if let Err(refusal) = registered {
+            return recorded(s, Event::Launched(Box::new(launch), Err(refusal)));
         }
         let start = launch.start().clone();
         let result = run::start_reply(calls(start.op(), start.params()))
@@ -505,11 +589,12 @@ pub(crate) fn launch(s: &mut App, launch: Launch) {
     let unsent = Event::Launched(Box::new(launch.clone()), Err(Refusal::unsent()));
     spawn(s, unsent, move |consumer| async move {
         let mut launch = launch;
-        for write in launch.writes_mut() {
-            if let Err(stop) = write.send_checked(&consumer).await {
-                let refusal = Refusal::of_write(write, &stop, &names);
-                return Event::Launched(Box::new(launch), Err(refusal));
-            }
+        let call = |request: Request| {
+            let consumer = consumer.clone();
+            async move { request.call_checked(&consumer).await }
+        };
+        if let Err(refusal) = launch.register(call).await {
+            return Event::Launched(Box::new(launch), Err(refusal));
         }
         let result = run::start_reply(launch.start().call(&consumer).await)
             .map_err(|failure| Refusal::of(&failure, &names));
@@ -707,11 +792,17 @@ fn arrivals(s: &mut App) -> bool {
     let events = std::mem::take(&mut Shown::quiet(&mut s.data.import049).events);
     let mut changed = false;
     for event in events {
+        // An import registers projects and workspaces before it starts, and
+        // some of them stand also when the rest or the start was refused.
+        if matches!(event, Event::Launched(..)) {
+            super::projects::outdated(&mut s.data);
+        }
         Shown::apply(&mut s.data.import049, |held| {
             let ended = held.run_ended();
             let mut differs = apply(held, event);
             if !ended && held.run_ended() {
                 held.outdated();
+                held.keep_scan_if_no_chat_came();
                 held.projects_due = true;
                 differs = true;
             }
@@ -726,9 +817,12 @@ fn apply(held: &mut Held, event: Event) -> bool {
     match event {
         Event::Scanned(result) => {
             held.scanning = false;
-            // A scan that failed after one that answered keeps the answer:
-            // Scan again says why only while there is nothing to show.
-            if result.is_err() && matches!(held.scan, Some(Ok(_))) {
+            // A scan that failed after one that answered keeps the answer,
+            // unless an import came in between: Scan again says why only
+            // while there is nothing to show.
+            let as_new = held.scan_after == held.scan_sent;
+            held.scan_after = held.scan_sent;
+            if as_new && result.is_err() && matches!(held.scan, Some(Ok(_))) {
                 alfonso_core::log_line!("import scan: kept the last scan");
                 return true;
             }
@@ -762,6 +856,7 @@ fn apply(held: &mut Held, event: Event) -> bool {
         },
         Event::Listed(result) => {
             held.listing = false;
+            held.starting = false;
             match result {
                 Ok(runs) if held.runs.as_ref() != Some(&runs) => {
                     held.runs = Some(runs);
@@ -780,9 +875,10 @@ fn apply(held: &mut Held, event: Event) -> bool {
             let next = match result {
                 Ok(choices) => {
                     read.failures = 0;
-                    let rows = offered(choices);
-                    read.empty = if rows.is_empty() { read.empty + 1 } else { 0 };
-                    Listing::Read(rows)
+                    let free = |one: &Choice| one.billing == Billing::Free;
+                    let empty = choices.models.iter().all(free);
+                    read.empty = if empty { read.empty + 1 } else { 0 };
+                    Listing::read(choices, held.speeds)
                 }
                 Err(why) => {
                     read.failures = read.failures.saturating_add(1);
@@ -818,6 +914,7 @@ fn apply(held: &mut Held, event: Event) -> bool {
             {
                 held.followed = Followed::default();
             }
+            held.starting = false;
             held.followed.apply(notice)
         }
         Event::Status(id, run) => {
@@ -830,11 +927,13 @@ fn apply(held: &mut Held, event: Event) -> bool {
             {
                 return false;
             }
+            held.starting = false;
             held.followed.take(*run)
         }
         Event::Lost(id) => {
             if held.following.as_deref() == Some(id.as_str()) {
                 held.watch = None;
+                held.starting = false;
             }
             false
         }
@@ -842,6 +941,7 @@ fn apply(held: &mut Held, event: Event) -> bool {
             if let Ok(started) = &result {
                 // The sheet shows the new run at once; its watch fills it in.
                 held.followed = Followed::default();
+                held.starting = true;
                 held.outdated();
                 alfonso_core::log_line!("import {} started", started.import_id);
             }
@@ -968,7 +1068,8 @@ pub(crate) fn read_again(s: &mut App, harness: &str) {
     });
 }
 
-/// Marks the model lists that were empty or failed to be read again at once:
+/// Marks the model lists that failed or give a Fonso no model to start on to be
+/// read again at once:
 /// a window with a project's page came forward, and the person may have signed
 /// in somewhere meanwhile.
 pub(crate) fn look_again_now(s: &mut App) {
@@ -976,7 +1077,7 @@ pub(crate) fn look_again_now(s: &mut App) {
     for (harness, read) in &mut held.model_reads {
         read.old |= !read.sending
             && match held.models.get(*harness) {
-                Some(Listing::Read(rows)) => rows.is_empty(),
+                Some(Listing::Read(rows)) => rows.starts_none(),
                 Some(Listing::Failed(_)) => true,
                 _ => false,
             };
@@ -1043,8 +1144,8 @@ pub(crate) fn poll(s: &mut App, mut wanted: Wanted) -> bool {
     let wants = wanted.offering || wanted.sheet;
     let scanning = held.scanning;
     // Each visit to a place that offers the sheet reads anew whether
-    // anything is left to import.
-    if wants && !scanning && (held.scan.is_none() || arriving) {
+    // anything is left to import, and so does the end of an import.
+    if wants && !scanning && (held.scan.is_none() || arriving || held.scan_is_old()) {
         scan(s);
     }
     let held = &s.data.import049;

@@ -7,10 +7,12 @@ mod local_file;
 pub mod markdown_line;
 /// Notes on a Markdown document in the reader or beside an ask.
 pub mod notes;
+pub mod source_rows;
 pub use local_file::{cache_copy, prepare_local_file};
 
 use crate::history::Document;
 use crate::model::{Ask, Attached};
+use crate::sizes;
 use crate::wire::preview::preview_mime;
 pub use crate::wire::preview::{ImageFormat, image_format};
 use crate::wire::{
@@ -109,6 +111,14 @@ pub fn send_notes(addressee: &str) -> String {
 pub fn name(document: &Document) -> String {
     match document {
         Document::File { path, .. } => path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),
+        // A link to a folder ends in a separator, and no folder view names it.
+        Document::Elsewhere { path, .. } => {
+            let named = path
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next();
+            named.filter(|name| !name.is_empty()).unwrap_or(path).into()
+        }
         Document::Artifact { .. } => "Artifact".into(),
         Document::Attachment { title, .. } => title.clone(),
         Document::ChatFile { name, .. } | Document::Held { name, .. } => name.clone(),
@@ -121,7 +131,9 @@ pub fn name(document: &Document) -> String {
 /// The name and detail line while the reader waits for the document.
 pub fn initial_head(document: &Document) -> (String, String) {
     match document {
-        Document::File { path, .. } => (name(document), path.clone()),
+        Document::File { path, .. } | Document::Elsewhere { path, .. } => {
+            (name(document), path.clone())
+        }
         Document::Artifact { .. } => (name(document), String::new()),
         Document::Attachment { mime, .. } => (name(document), mime.clone().unwrap_or_default()),
         Document::ChatFile {
@@ -132,7 +144,7 @@ pub fn initial_head(document: &Document) -> (String, String) {
         ),
         Document::Held { bytes, .. } => (
             name(document),
-            format!("Image \u{b7} {}", artifacts::size(bytes.len() as u64)),
+            format!("Image \u{b7} {}", sizes::size(bytes.len() as u64)),
         ),
         Document::Changes { media } => {
             (crate::changes::title(media), crate::changes::detail(media))
@@ -142,36 +154,47 @@ pub fn initial_head(document: &Document) -> (String, String) {
 
 /// The detail line of a file read from a path on this computer.
 pub fn file_detail(path: &str, bytes: u64) -> String {
-    format!("{path} \u{b7} {}", artifacts::size(bytes))
+    format!("{path} \u{b7} {}", sizes::size(bytes))
 }
 
 /// The detail line for a stored file once its kind and size are known.
 pub fn stored_detail(mime: String, byte_count: Option<u64>) -> String {
-    [Some(mime), byte_count.map(artifacts::size)]
+    [Some(mime), byte_count.map(sizes::size)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" \u{b7} ")
 }
 
-/// The original local path Copy path uses without reopening the file.
+/// The original path Copy path uses without reopening the file.
 pub fn original_path(document: &Document) -> Option<&str> {
     match document {
-        Document::File { path, .. } => Some(path),
+        Document::File { path, .. } | Document::Elsewhere { path, .. } => Some(path),
         Document::Attachment { source_path, .. } => source_path.as_deref(),
         _ => None,
     }
 }
 
-/// A document's folder and chat, used to open the links in its text.
-pub fn link_context(document: &Document) -> (Option<String>, Option<(String, String)>) {
-    let folder = original_path(document).and_then(crate::links::containing_folder);
-    let from = match document {
-        Document::File { from, .. } => from.clone(),
-        _ => None,
-    };
-    (folder, from)
+/// The folder that a relative link in the document's text starts from.
+pub fn link_folder(document: &Document) -> Option<String> {
+    original_path(document).and_then(crate::links::containing_folder)
 }
+
+/// What the reader says in place of the file at `path`, which is on another
+/// computer, called `computer` when it has a name to show. A link to a folder
+/// ends in a separator.
+pub fn elsewhere(path: &str, computer: Option<&str>) -> String {
+    let what = if path.ends_with(['/', '\\']) {
+        "folder"
+    } else {
+        "file"
+    };
+    let computer = computer.unwrap_or("another computer");
+    format!("This {what} is on {computer}.")
+}
+/// Why the reader doesn't show a file that is on another computer, under
+/// [`elsewhere`].
+pub const ONLY_HERE: &str = "Alfonso can only open files that are on this computer.";
 
 /// The line shown while a file or artifact is being read.
 pub const READING: &str = "Reading\u{2026}";
@@ -194,7 +217,7 @@ pub fn web_address(url: &str) -> bool {
 pub fn too_large(size: u64) -> String {
     format!(
         "This file is {}, too large to show here.",
-        artifacts::size(size)
+        sizes::size(size)
     )
 }
 
@@ -240,7 +263,7 @@ pub fn chat_file_detail(name: &str, mime: Option<&str>, size: Option<u64>) -> St
     let kind = artifacts::kind_word(artifacts::kind_for("file", mime.unwrap_or_default(), name));
     match size {
         Some(size) => {
-            let size = artifacts::size(size).replace(" B", " bytes");
+            let size = sizes::size(size).replace(" B", " bytes");
             format!("{kind} \u{b7} {size}")
         }
         None => kind.into(),
@@ -309,7 +332,7 @@ pub fn shape(name: &str, mime: Option<&str>, bytes: &[u8]) -> Shape {
     if extension == "pdf" || mime == "application/pdf" {
         return Shape::Pdf;
     }
-    let size = artifacts::size(bytes.len() as u64);
+    let size = sizes::size(bytes.len() as u64);
     if let Some(video) = crate::wire::page::video_type(name, Some(&mime)) {
         return Shape::Video(video);
     }
@@ -571,6 +594,16 @@ pub fn reader_hints_with_find(
         ReaderBody::Comparison { .. } => {}
     }
     hints
+}
+
+/// The footer's shortcuts for a file on another computer. Its path can be
+/// copied, unless `can_copy` is off, and nothing opens it here.
+pub fn elsewhere_hints(can_copy: bool) -> Vec<Hint> {
+    let copy = (FileCommand::CopyPath.keys(), "Copy path");
+    [(super::work_side::WIDTH_HINT.0, "Resize reader")]
+        .into_iter()
+        .chain(can_copy.then_some(copy))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1284,6 +1317,32 @@ pub fn page_source_named(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_on_another_computer_keeps_its_name_and_path_and_is_never_read_here() {
+        let on = |path: &str, computer: Option<&str>| Document::Elsewhere {
+            path: path.into(),
+            computer: computer.map(str::to_owned),
+        };
+        let page = on("/site/index.html", Some("studio"));
+        assert_eq!(
+            initial_head(&page),
+            ("index.html".into(), "/site/index.html".into())
+        );
+        assert_eq!(original_path(&page), Some("/site/index.html"));
+        assert_eq!(page_source_named(&page, "index.html", None), None);
+        assert_eq!(attachment_address(&page, &[]), None);
+        assert_eq!(notes::subject(&page, b"", |_, _| Some("a".into())), None);
+        assert_eq!(name(&on("/site/", None)), "site");
+        assert_eq!(name(&on(r"C:\site\notes.md", None)), "notes.md");
+        let says = |path, computer| elsewhere(path, computer);
+        assert_eq!(says("/a.md", Some("studio")), "This file is on studio.");
+        assert_eq!(says("/a.md", None), "This file is on another computer.");
+        assert_eq!(says("/site/", Some("studio")), "This folder is on studio.");
+        let keys: Vec<_> = elsewhere_hints(true).into_iter().map(|h| h.1).collect();
+        assert_eq!(keys, ["Resize reader", "Copy path"]);
+        assert_eq!(elsewhere_hints(false).len(), 1);
+    }
 
     #[test]
     fn an_html_artifact_is_a_page_once_its_name_or_type_says_so() {

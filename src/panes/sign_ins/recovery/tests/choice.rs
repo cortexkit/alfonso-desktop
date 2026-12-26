@@ -499,6 +499,61 @@ fn recovery_choice_expired_save_picker_cannot_write_or_confirm() {
     assert!(opened.words.is_none() && opened.file.is_none() && opened.flow.prepared.is_none());
 }
 
+/// A new key's file is saved only together with the vault's confirm. While the
+/// vault can't be reached, Save… says so and opens nothing, and a place picked
+/// just as the link went is answered with the same words.
+#[test]
+fn recovery_choice_save_says_why_it_waits_while_the_vault_is_away() {
+    let mut rt = password_save();
+    let _ = take();
+    link(&mut rt, None, NO_KEY);
+    press(&mut rt, SAVE);
+    assert!(
+        rt.file_dialog().is_none(),
+        "a place would be picked in vain"
+    );
+    wait(&mut rt, "Save… does nothing and says nothing", |rt| {
+        shows(rt, key_words::NOT_REACHED_YET)
+    });
+
+    link(&mut rt, Some(2), NO_KEY);
+    press_later(&mut rt, SAVE);
+    assert!(rt.file_dialog().is_some(), "it can be pressed again");
+    assert!(!shows(&rt, key_words::NOT_REACHED_YET));
+    link(&mut rt, None, NO_KEY);
+    let folder = Folder::new();
+    let path = folder.path().join("away.ckrec");
+    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    wait(&mut rt, "the place picked is dropped in silence", |rt| {
+        shows(rt, key_words::NOT_REACHED_YET)
+    });
+    assert!(!path.exists());
+    assert!(take().is_empty(), "nothing is sent");
+    assert!(
+        from_window(&rt).unwrap().file.is_some(),
+        "it can still be saved"
+    );
+}
+
+/// Saving over an earlier recovery file never empties that one first: a
+/// second name for it still reads as it did.
+#[test]
+fn recovery_choice_saving_over_an_earlier_file_replaces_it_whole() {
+    let mut rt = password_save();
+    let folder = Folder::new();
+    press(&mut rt, SAVE);
+    let (_, options) = rt.file_dialog().expect("Save opens the system picker");
+    let path = folder.path().join(options.file_name.as_ref().unwrap());
+    let earlier = folder.path().join("earlier");
+    std::fs::write(&path, b"the earlier key").unwrap();
+    std::fs::hard_link(&path, &earlier).unwrap();
+    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    confirm(&mut rt, &exchanges(CREATE_PASSWORD)[2], &path, FILE);
+    assert_eq!(std::fs::read(&earlier).unwrap(), b"the earlier key");
+    let left = std::fs::read_dir(folder.path()).unwrap().count();
+    assert_eq!(left, 2, "something was left beside it");
+}
+
 #[test]
 fn recovery_choice_after_leaving_the_page_a_picker_answer_does_nothing() {
     let mut rt = password_save();

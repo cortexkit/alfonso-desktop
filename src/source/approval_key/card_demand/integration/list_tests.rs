@@ -519,7 +519,7 @@ fn a_pending_status_check_does_not_block_the_visits_list() {
 }
 
 #[test]
-fn a_visit_waits_for_an_ordinary_all_after_a_cursor_reopen() {
+fn a_visit_waits_for_an_ordinary_all_after_the_watch_was_lost() {
     use alfonso_core::wire::conn::PairedError;
 
     let mut w = Window::new();
@@ -545,16 +545,9 @@ fn a_visit_waits_for_an_ordinary_all_after_a_cursor_reopen() {
     });
     let reopened = link.live_events(CONSENT_WATCH);
     drop(events);
-    w.until(
-        "the watch failed and reopened with its retained cursor",
-        |s| {
-            s.data.approvals.listed_on(A).unwrap().failed.is_some()
-                && link
-                    .asked()
-                    .iter()
-                    .any(|call| call.method == CONSENT_WATCH && call.params["cursor"] == json!(42))
-        },
-    );
+    w.until("the watch failed and a new one reads the whole list", |s| {
+        s.data.approvals.listed_on(A).unwrap().failed.is_some() && watched_anew(&link)
+    });
 
     link.reply(LIST, body(&[ID]));
     w.open(ID);
@@ -699,7 +692,7 @@ fn local_transcript_of(daemon: &StatusService, status: usize, lists: usize) {
     assert!(
         operations.iter().all(|op| matches!(
             op.as_str(),
-            LOCAL | LIST | "route.open" | "server.describe" | DEVICES
+            LOCAL | LIST | "route.open" | "server.describe" | DEVICES | COMPUTERS
         )),
         "unexpected local operations: {operations:?}"
     );
@@ -748,16 +741,23 @@ fn list_failed(s: &App) -> bool {
 
 fn fail_watch(w: &mut Window, link: &Recorder, events: Events) {
     drop(events);
-    w.until("the watch failed and reopened at its cursor", |s| {
-        list_failed(s)
-            && link
-                .asked()
-                .iter()
-                .any(|call| call.method == CONSENT_WATCH && call.params["cursor"] == json!(42))
+    w.until("the watch failed and a new one reads the whole list", |s| {
+        list_failed(s) && watched_anew(link)
     });
 }
 
-/// Has the reopened watch ask for an ordinary reread and waits, without a
+/// Whether the lost watch was followed by one that starts with the whole list.
+/// What a watch that goes on from a cursor sends can't prove the cards again.
+fn watched_anew(link: &Recorder) -> bool {
+    let asked = link.asked();
+    let mut watches = asked.iter().filter(|call| call.method == CONSENT_WATCH);
+    watches.next().is_some()
+        && watches
+            .next()
+            .is_some_and(|call| call.params.get("cursor").is_none())
+}
+
+/// Has the new watch ask for an ordinary reread and waits, without a
 /// frame, until the list it reads is answered. `then` runs before the window
 /// takes that answer, so it can change what the next list is told.
 fn reread<T>(w: &mut Window, link: &Recorder, reopened: &Events, then: impl FnOnce() -> T) -> T {
@@ -918,15 +918,10 @@ fn a_failure_and_its_reread_taken_in_one_poll_let_the_open_review_prove_its_card
     let (mut w, link, events, reopened) = review_before_a_watch_failure();
     let serial = opened_serial(w.state());
     let before = offered(w.state());
-    // The watch reports its failure, reopens at its cursor and reads the
-    // list again on its own; the window takes none of it until its next
-    // frame.
+    // The watch reports its failure, and a new one reads the whole list on its
+    // own; the window takes none of it until its next frame.
     drop(events);
-    wait_without_poll("the watch reopened at its cursor", || {
-        link.asked()
-            .iter()
-            .any(|call| call.method == CONSENT_WATCH && call.params["cursor"] == json!(42))
-    });
+    wait_without_poll("the new watch", || watched_anew(&link));
     let posted = arrivals(&w);
     let answered = link.answered(LIST);
     reopened.send(br#"{"type":"reread"}"#.to_vec()).unwrap();

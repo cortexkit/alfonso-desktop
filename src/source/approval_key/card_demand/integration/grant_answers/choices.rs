@@ -22,7 +22,9 @@ const FEATURES: [&str; 4] = [
     "grant-card-alternatives",
 ];
 const ALLOW: &str = "option-1";
+const DECLINE: &str = "option-2";
 const BOX: &str = "vault-also-workers";
+const DURATIONS: [&str; 4] = ["Once", "For an hour", "For a day", "Until you revoke it"];
 
 fn recorded() -> Value {
     let mut suite: Value = serde_json::from_str(include_str!(
@@ -37,6 +39,7 @@ fn recorded() -> Value {
 fn picking(duration: &str) -> (Window, Arc<Recorder>, Prompt) {
     let record = recorded();
     let (mut w, a, _) = review_of(AT, &list_of(&record));
+    w.linked();
     a.reply(GET, serde_json::to_vec(&json!({"result": record})).unwrap());
     let prompt = prompt(&mut w);
     pick(&mut w, &format!("vault-duration-{duration}"));
@@ -70,6 +73,150 @@ fn asked(w: &mut Window, prompt: &Prompt) {
         prompt.asked() == 1 && drawn(s).is_some_and(|drawn| drawn.status == Some(Status::Waiting))
     });
     w.rt.frame(0.);
+}
+
+fn duration_rects(w: &Window) -> [[f32; 4]; 4] {
+    DURATIONS.map(|name| rect_of(&w.rt, &format!("vault-duration-{name}")).unwrap())
+}
+
+fn answer_rects(w: &Window) -> [[f32; 4]; 2] {
+    [ALLOW, DECLINE].map(|key| rect_of(&w.rt, key).unwrap_or_else(|| panic!("{key} is missing")))
+}
+
+#[test]
+fn the_saved_key_answers_keep_their_rectangles_while_the_review_is_read() {
+    const MACHINE: &str = "10000000000000000000000000000000";
+    let record = recorded();
+    let runtime = daemon_runtime();
+    let mut w = Window::new();
+    let daemon = StatusService::with_replies(
+        &runtime,
+        json!({"registered": true, "fingerprint": w.approval, "registered_at_ms": 100}),
+        vec![(LIST, list_of(&record))],
+    );
+    let epoch = daemon.consumer.current_epoch();
+    let home_read = Rc::new(Cell::new(None));
+    let read = home_read.clone();
+    w.rt.update(|s, _| {
+        install_local(s, &daemon);
+        report(s, epoch);
+        s.test_clock.as_ref().unwrap().set(AT);
+        s.model.now = AT;
+        s.panes.ask_dialog.set_test_vault_home_read(move |serial| {
+            read.set(Some(serial));
+            None
+        });
+        s.data
+            .approvals
+            .apply_served(None, Some(epoch), Update::All(vec![decode(&record)]));
+        sync_asks(s);
+    });
+    w.linked();
+    settle_gate(&mut w);
+    w.open("el_1");
+    w.rt.frame(0.);
+    let durations = duration_rects(&w);
+    let answers_at_open = answer_rects(&w);
+
+    w.until("the vault home read is held", |_| home_read.get().is_some());
+    w.rt.update(|s, _| {
+        s.data
+            .approval_keys
+            .shared_description(Some((epoch, MACHINE.into())));
+    });
+    w.rt.frame(0.);
+    assert_eq!(duration_rects(&w), durations);
+    assert_eq!(answer_rects(&w), answers_at_open);
+    assert!(
+        w.rt.elements()
+            .iter()
+            .any(|row| { row.key.as_deref() == Some(ALLOW) && row.disabled && !row.exiting })
+    );
+    press(&mut w, ALLOW);
+    assert_eq!(daemon.asked(ANSWER), 0);
+
+    let home = json!({"result":{"mode":"fleet", "home":true, "home_member_id":null,
+        "desktop_approval":{"mode":"confirm", "device_fingerprint":MACHINE}}});
+    w.rt.update(|s, _| {
+        s.data
+            .vault_home_replies
+            .push(crate::source::VaultHomeReply {
+                serial: home_read.get().unwrap(),
+                home: alfonso_core::wire::vault_cards::home::decode(
+                    &serde_json::to_vec(&home).unwrap(),
+                ),
+            });
+    });
+    w.rt.frame(0.);
+    assert_eq!(duration_rects(&w), durations);
+    assert_eq!(answer_rects(&w), answers_at_open);
+
+    press(&mut w, "vault-duration-For an hour");
+    assert_eq!(duration_rects(&w), durations);
+    assert_eq!(answer_rects(&w), answers_at_open);
+    w.until("Allow for the hour record", |s| {
+        drawn(s).is_some_and(|d| d.allow.is_some() && d.record.as_deref() == Some(HOUR))
+    });
+    assert_eq!(duration_rects(&w), durations);
+    assert_eq!(answer_rects(&w), answers_at_open);
+
+    pick(&mut w, "vault-duration-Until you revoke it");
+    assert_eq!(duration_rects(&w), durations);
+    assert!(rect_of(&w.rt, BOX).is_some());
+    for (before, after) in answers_at_open.into_iter().zip(answer_rects(&w)) {
+        assert_eq!(
+            [before[0], before[2], before[3]],
+            [after[0], after[2], after[3]]
+        );
+        assert!(
+            after[1] > before[1],
+            "the new checkbox pushes only the answers down"
+        );
+    }
+    assert_eq!(daemon.asked(ANSWER), 0);
+}
+
+#[test]
+fn returning_to_a_review_rechecks_a_locked_store_once() {
+    use alfonso_approval_key::{KeyKind, memory::Failure};
+    use alfonso_core::panes::approval_key::KeyState;
+
+    let (mut w, a, _) = Window::paired(false);
+    let store::Opener::Memory(memory, ..) = keys(w.state()).opener.clone() else {
+        panic!("a memory key store")
+    };
+    w.list(Some(A), &[ID]);
+    memory
+        .fail_next(&store::slot(), KeyKind::Approval, Failure::FindUnavailable)
+        .unwrap();
+    w.rt.update(|s, _| s.data.approval_keys.test_look());
+    assert_eq!(keys(w.state()).key, KeyState::Unknown);
+
+    memory
+        .fail_next(&store::slot(), KeyKind::Approval, Failure::FindUnavailable)
+        .unwrap();
+    w.open(ID);
+    w.until("one unsuccessful look on opening", |s| {
+        keys(s).looks_started == 1 && !keys(s).key_lookup_pending()
+    });
+    assert_eq!(keys(w.state()).key, KeyState::Unknown);
+    assert!(drawn(w.state()).is_none_or(|d| d.allow.is_none()));
+    for _ in 0..8 {
+        w.rt.frame(0.);
+        assert_eq!(
+            keys(w.state()).looks_started,
+            1,
+            "drawing does not retry the look"
+        );
+    }
+
+    w.rt.update(|s, tx| crate::windows::focus(s, false, tx));
+    w.rt.update(|s, tx| crate::windows::focus(s, true, tx));
+    w.until("Allow after the store unlocks", |s| {
+        drawn(s).is_some_and(|d| d.allow.is_some())
+    });
+    assert_eq!(keys(w.state()).looks_started, 2);
+    assert!(answers(&a).is_empty());
 }
 
 /// Each longer choice asks the person once and sends one answer: the choice's

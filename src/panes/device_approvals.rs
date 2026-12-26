@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use alfonso_core::panes::device_approvals::{
     self as rules, Actions, CardView, Key as Shortcut, OwnRequest, View,
 };
+use alfonso_core::spoken;
 use alfonso_core::wire::device_approvals::{Answer, Card, Decision};
 use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row};
 
@@ -103,7 +104,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         }))
         .children(shown.cards.into_iter().map(|item| {
             let target = rules::picked(&s.data.device_approvals, Some(item.index));
-            card(item, target, pane, p)
+            card(s, item, target, pane, p)
         }))
         .children(has_tail.then_some(tail));
     Some(Drawn {
@@ -116,17 +117,24 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     })
 }
 
-fn card(item: CardView, target: Option<&Card>, pane: u64, p: &Palette) -> El {
+fn card(
+    s: &crate::state::App,
+    item: CardView,
+    target: Option<&Card>,
+    pane: u64,
+    p: &Palette,
+) -> El {
     let index = item.index;
     let own = item.own;
     let actions = match item.actions {
         Actions::Sending(line) => note(line, p),
         Actions::CheckAgain { reason, label } => col()
             .gap(S6)
-            .child(words(reason, 12., REGULAR, p.warn).wrap_anywhere())
+            .child(words(reason, 12., REGULAR, p.page_warning).wrap_anywhere())
             .child(
                 row().child(
                     button(format!("device-check-{pane}-{index}"), label, false, p)
+                        .label(spoken::about(label, &item.name))
                         .on_press(check_again),
                 ),
             ),
@@ -144,8 +152,9 @@ fn card(item: CardView, target: Option<&Card>, pane: u64, p: &Palette) -> El {
                     let target = target.cloned();
                     let key = format!("device-{suffix}-{pane}-{index}");
                     let control_key = key.clone();
-                    button(key, control.label, primary, p).on_press(
-                        move |s: &mut App, tx: &mut Tx| {
+                    button(key, control.label, primary, p)
+                        .label(spoken::about(control.label, &item.name))
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
                             let Some(card) = &target else {
                                 return;
                             };
@@ -155,8 +164,7 @@ fn card(item: CardView, target: Option<&Card>, pane: u64, p: &Palette) -> El {
                                 tx.instant();
                                 dialog::open(s, By::Press(tx), card.clone(), control.decision);
                             }
-                        },
-                    )
+                        })
                 }))
         }
     };
@@ -204,11 +212,22 @@ fn card(item: CardView, target: Option<&Card>, pane: u64, p: &Palette) -> El {
         )
         .children(
             item.replacement
-                .map(|line| words(line, 12., REGULAR, p.warn).wrap()),
+                .map(|line| words(line, 12., REGULAR, p.page_warning).wrap()),
         )
-        .children(item.refusal.map(|line| {
-            let ink = p.write_failure(&line);
-            words(line, 12., REGULAR, ink).wrap_anywhere()
+        .children(item.refusal.as_ref().map(|line| {
+            let draw_line =
+                |text: &str| words(text, 12., REGULAR, p.write_failure(text)).wrap_anywhere();
+            if item.refusal_setup_required {
+                let offer = crate::ui::setup_offer::confirmation(s, line, true);
+                crate::ui::setup_offer::element(
+                    s,
+                    &format!("device-setup-offer-{pane}-{index}"),
+                    &offer,
+                    draw_line,
+                )
+            } else {
+                draw_line(line)
+            }
         }))
         .child(col().w_full().min_w(0.).pt(S4).child(actions))
 }

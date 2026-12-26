@@ -89,7 +89,6 @@ impl Recording {
             json!([
                 "option-group",
                 "secret-use-approval",
-                "manifest-binding-approval",
                 "sandbox-escape-approval",
                 "vault-access-approval",
                 "sandbox-escape-always",
@@ -113,7 +112,6 @@ impl Recording {
             json!([
                 "option-group",
                 "secret-use-approval",
-                "manifest-binding-approval",
                 "sandbox-escape-approval",
                 "vault-access-approval",
                 "sandbox-escape-always",
@@ -268,7 +266,7 @@ async fn both_readers_declare_the_fleet_feature_only_while_the_app_answers_fleet
             let calls = link.calls.lock().unwrap();
             for (_, body, _) in &*calls {
                 let features = body["params"]["clientFeatures"].as_array().unwrap();
-                assert_eq!(features.len(), if on { 21 } else { 19 });
+                assert_eq!(features.len(), if on { 20 } else { 18 });
                 assert_eq!(features.contains(&json!("secret-use-envelope")), on);
             }
         }

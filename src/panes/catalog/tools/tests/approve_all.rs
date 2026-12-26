@@ -440,7 +440,10 @@ fn a_refusal_keeps_the_dialog_says_its_words_and_marks_the_tools_that_changed() 
     rt.frame(1.);
     press(&mut rt, APPROVE);
     wait(&mut rt, "the other refusal's words", |rt| {
-        says(rt, "This computer couldn\u{2019}t confirm the change.")
+        says(
+            rt,
+            "This computer couldn\u{2019}t ask you to verify it\u{2019}s you.",
+        )
     });
     assert_eq!(ticked(&rt), ["read_b", "write_b"]);
     assert_eq!(writes(), 2);

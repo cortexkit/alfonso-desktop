@@ -118,7 +118,7 @@ impl PackChoice {
 }
 
 /// The line under the picker for any change picked in it.
-pub const CHANGE_NOTE: &str = "Before the pack changes, you see how many memories it affects, and your computer asks you to confirm.";
+pub const CHANGE_NOTE: &str = "Before the pack changes, you see how many memories it affects, and your computer asks you to verify it\u{2019}s you.";
 
 /// The fleet's pin of the pack named `name`, when a project of kind
 /// `domain` may switch to it: `installed` must have answered and name

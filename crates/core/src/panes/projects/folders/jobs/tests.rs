@@ -6,7 +6,7 @@ use super::super::progress::LIST_NOT_UPDATED;
 use super::*;
 use crate::wire::{
     Op,
-    projects::folder_jobs::{Added, Contents, Counts, FailReason},
+    projects::folder_jobs::{Added, Contents, Counts, FailReason, Unconfirmed},
 };
 
 const ME: &str = "ada";
@@ -274,6 +274,10 @@ fn project_folders_refusals_end_the_add_and_a_new_add_takes_a_new_key() {
         (
             AddRefusal::WorkspaceFolderMissing,
             Refusal::WorkspaceFolderMissing,
+        ),
+        (
+            AddRefusal::NotConfirmed(Unconfirmed::Declined),
+            Refusal::NotConfirmed(Unconfirmed::Declined),
         ),
     ];
     for (code, refusal) in refusals {

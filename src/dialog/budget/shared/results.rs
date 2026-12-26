@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use alfonso_core::computer_labels::Machines;
 use alfonso_core::{
     panes::spending::{Span, money, shared::Change},
     wire::{
@@ -186,43 +187,38 @@ fn target_words(target: &TargetStatus, span: Span) -> &'static str {
     }
 }
 
-fn name<'a>(computers: &'a [Computer], key: &str) -> &'a str {
-    let mut matching = computers
-        .iter()
-        .filter(|computer| computer.id.as_deref() == Some(key));
-    let named = matching
-        .next()
-        .and_then(|computer| computer.name.as_deref())
-        .map(str::trim);
-    match (named, matching.next()) {
-        (Some(name), None) if !name.is_empty() => name,
-        _ => "Name unavailable",
-    }
-}
-
+/// The computers of `result`, this one first. A list that names one twice
+/// says nothing sure of it, so its name counts only where Connected Devices
+/// has none and the list gives it once.
 fn sorted<'a>(
     result: &'a RecordStatus,
     machine: Option<&str>,
-    computers: &'a [Computer],
-) -> Vec<(bool, &'a str, &'a TargetStatus)> {
+    computers: &[Computer],
+    called: &Machines<'_>,
+) -> Vec<(bool, String, &'a TargetStatus)> {
+    let sent = |key: &str| {
+        let mut matching = computers
+            .iter()
+            .filter(|computer| computer.id.as_deref() == Some(key));
+        let named = matching.next()?.name.as_deref();
+        named.filter(|_| matching.next().is_none())
+    };
+    let keys = result.targets.keys().map(String::as_str);
+    let labels = called.list(keys.map(|key| (key, sent(key))));
     let mut rows: Vec<_> = result
         .targets
         .iter()
         .map(|(key, target)| {
             let here = machine == Some(key.as_str());
-            (
-                here,
-                if here {
-                    "This computer"
-                } else {
-                    name(computers, key)
-                },
-                key,
-                target,
-            )
+            let name = match labels.get(key) {
+                _ if here => "This computer",
+                Some(called) => called.label(),
+                None => "Name unavailable",
+            };
+            (here, name.to_owned(), key, target)
         })
         .collect();
-    rows.sort_unstable_by_key(|(here, name, key, _)| (!here, *name, *key));
+    rows.sort_unstable_by(|a, b| (!a.0, &a.1, a.2).cmp(&(!b.0, &b.1, b.2)));
     rows.into_iter()
         .map(|(here, name, _, target)| (here, name, target))
         .collect()
@@ -243,7 +239,7 @@ fn card(
     local: Option<u64>,
     view: &Results<'_>,
 ) -> El {
-    let rows: Vec<_> = sorted(snapshot, view.machine, view.computers)
+    let rows: Vec<_> = sorted(snapshot, view.machine, view.computers, &s.data.machines())
         .into_iter()
         .map(|(here, name, target)| {
             let exception = local
@@ -264,7 +260,7 @@ fn card(
                     )
                 });
             TargetRow {
-                name: name.into(),
+                name,
                 words: target_words(target, span),
                 state: target.state.clone(),
                 exception,
@@ -436,7 +432,7 @@ mod tests {
             computer("D", "Not Portable"),
         ];
         let names = |machine| {
-            sorted(&result, machine, &computers)
+            sorted(&result, machine, &computers, &Machines::default())
                 .into_iter()
                 .map(|(_, name, target)| (name, target.state.clone()))
                 .collect::<Vec<_>>()
@@ -448,9 +444,10 @@ mod tests {
                 ("Name unavailable", Refused),
                 ("Name unavailable", Unconfirmed),
                 ("Portable", Removed),
-                ("Studio", Pending),
-                ("Studio", Queued)
+                ("Studio \u{b7} b", Pending),
+                ("Studio \u{b7} c", Queued)
             ]
+            .map(|(name, state)| (name.to_owned(), state))
         );
         assert!(
             !names(Some("A"))
@@ -458,7 +455,7 @@ mod tests {
                 .any(|(name, _)| *name == "This computer")
         );
         assert!(
-            sorted(&result, None, &[])
+            sorted(&result, None, &[], &Machines::default())
                 .iter()
                 .all(|(_, name, _)| *name == "Name unavailable")
         );

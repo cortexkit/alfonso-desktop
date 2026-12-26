@@ -255,6 +255,29 @@ impl MagicView {
         }
     }
 
+    /// A save of memory `id` was applied, with the importance it sent, if
+    /// it did: the memory can have been closed since.
+    pub fn saved(&mut self, id: u64, importance: Option<u64>) {
+        let open = self.draft.as_mut().filter(|draft| draft.id == id);
+        if let Some(draft) = open.or_else(|| self.unsaved.get_mut(&id)) {
+            draft.saved(importance);
+        }
+    }
+
+    /// A save of memory `id` sent `text` on its way.
+    pub fn sent(&mut self, id: u64, text: &str) {
+        let open = self.draft.as_mut().filter(|draft| draft.id == id);
+        if let Some(draft) = open.or_else(|| self.unsaved.get_mut(&id)) {
+            draft.sent(text);
+        }
+    }
+
+    /// Whether the opened memory's fields wait for the next reading of it,
+    /// even one that says what the last one did.
+    pub fn awaits_reading(&self) -> bool {
+        self.draft.as_ref().is_some_and(Draft::awaits_reading)
+    }
+
     /// Whether memory `id` holds changes that aren't saved.
     pub fn holds_unsaved(&self, id: u64) -> bool {
         let open = self.draft.as_ref();
@@ -287,8 +310,11 @@ impl MagicView {
     }
 
     /// The memories `change` names are gone, and with them what was changed
-    /// in them.
+    /// in them, and every change to them that was sent and got no answer.
     pub fn forget_gone(&mut self, change: &ColumnChange) -> bool {
+        for dispatch in self.commands.values_mut() {
+            dispatch.forget_gone(change);
+        }
         let gone: &[u64] = match change {
             ColumnChange::DeletedMemories { ids, .. } => ids,
             ColumnChange::Missing(OpenItem::Memory { id, .. }) => std::slice::from_ref(id),

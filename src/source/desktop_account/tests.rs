@@ -184,6 +184,137 @@ fn desktop_account_too_old_is_said_on_the_card_and_never_signs_out() {
     assert_eq!(super::refusal_words(&RuntimeError::AppTooOld), TOO_OLD);
 }
 
+/// While the proxy set on this computer keeps the account's connection down,
+/// the account card says so and stays joined or waiting; once an attempt ends
+/// another way, the line goes.
+#[test]
+fn desktop_account_proxy_fault_is_said_on_the_card_and_clears() {
+    use alfonso_fed::AccountProxyFault as P;
+
+    let cases = [
+        (
+            P::Unreachable,
+            "Alfonso can’t reach the proxy that’s set on this computer.",
+        ),
+        (
+            P::Refused,
+            "The proxy that’s set on this computer doesn’t let Alfonso reach your account.",
+        ),
+        (
+            P::WantsSignIn,
+            "The proxy that’s set on this computer wants a sign-in that Alfonso doesn’t have.",
+        ),
+        (
+            P::Unusable,
+            "The proxy that’s set on this computer can’t be used. Check it in this computer’s network settings.",
+        ),
+    ];
+    let mut account = Driver::for_test(joined());
+    let list = account.joining(None);
+    for (fault, words) in cases {
+        hear(&mut account, [Event::ProxyFault(Some(fault))]);
+        assert_eq!(
+            account.joining(None),
+            Some(Joining::Joined {
+                computers: Some(Err(words.into()))
+            })
+        );
+        assert_eq!(account.card_refusal(), None);
+        assert!(matches!(account.state, Some(RuntimeState::Joined { .. })));
+        // An update needed outranks the proxy line; clearing the proxy keeps it.
+        hear(&mut account, [Event::TooOld(Some(OlderSide::Us))]);
+        assert_eq!(
+            account.joining(None),
+            Some(Joining::Joined {
+                computers: Some(Err(TOO_OLD.into()))
+            })
+        );
+        hear(&mut account, [Event::ProxyFault(None)]);
+        assert_eq!(
+            account.joining(None),
+            Some(Joining::Joined {
+                computers: Some(Err(TOO_OLD.into()))
+            })
+        );
+        hear(&mut account, [Event::TooOld(None)]);
+        assert_eq!(account.joining(None), list);
+    }
+
+    let mut waiting = Driver::for_test(pending());
+    for (fault, words) in cases {
+        hear(&mut waiting, [Event::ProxyFault(Some(fault))]);
+        assert_eq!(waiting.card_refusal(), Some(words));
+        assert!(matches!(
+            waiting.joining(None),
+            Some(Joining::Approving { .. })
+        ));
+        // Going on to joined never leaves the line in `refusal`.
+        assert_eq!(waiting.refusal, None);
+        hear(&mut waiting, [Event::ProxyFault(None)]);
+        assert_eq!(waiting.card_refusal(), None);
+    }
+
+    // Drawn on a real account card: shown while reported, gone once cleared.
+    let sentence = alfonso_fed::desktop::proxy_fault_words(P::WantsSignIn);
+    let mut account = Driver::for_test(joined());
+    hear(&mut account, [Event::ProxyFault(Some(P::WantsSignIn))]);
+    let mut rt = window_of((1200., 1100.));
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        s.panes.computers.account = account;
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while top_of(&rt, sentence).is_none() {
+        rt.frame(0.);
+        assert!(
+            Instant::now() < deadline,
+            "proxy line was never drawn on the account card"
+        );
+    }
+    rt.update(|s, _| {
+        s.panes
+            .computers
+            .account
+            .apply(Event::ProxyFault(None), None);
+    });
+    while top_of(&rt, sentence).is_some() {
+        rt.frame(0.);
+        assert!(Instant::now() < deadline, "cleared proxy line stayed drawn");
+    }
+}
+
+/// A join stopped because this computer couldn't prove CortexKit's key shows
+/// that nothing was saved and to try another network, never "no answer came back".
+#[test]
+fn an_unproven_account_key_is_drawn_with_its_own_sentence() {
+    let words = super::refusal_words(&RuntimeError::AccountKeyUnproven);
+    assert_eq!(
+        words,
+        alfonso_fed::desktop::refusal_words(&RuntimeError::AccountKeyUnproven)
+    );
+    let unknown = alfonso_fed::desktop::refusal_words(&RuntimeError::UnknownOutcome);
+
+    let mut account = Driver::for_test(RuntimeState::NotJoined { reason: None });
+    let attempt = account.attempt;
+    hear(&mut account, [Event::JoinFailed(attempt, words.clone())]);
+    assert_eq!(account.joining(None), Some(Joining::Failed(words.clone())));
+
+    let mut rt = window_of((1200., 1100.));
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        s.panes.computers.account = account;
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while top_of(&rt, &words).is_none() || top_of(&rt, "Try again").is_none() {
+        rt.frame(0.);
+        assert!(
+            Instant::now() < deadline,
+            "unproven-key sentence and Try again were never drawn on the account card"
+        );
+    }
+    assert_eq!(top_of(&rt, &unknown), None);
+}
+
 /// A driver whose request to join has had no answer for a while.
 fn still_sending() -> Driver {
     let mut account = Driver::for_test(RuntimeState::NotJoined { reason: None });

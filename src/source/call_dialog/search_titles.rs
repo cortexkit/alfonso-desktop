@@ -17,9 +17,9 @@
 //! open dialog's draw version on that chat. A chat with no resumed search
 //! costs a pointer comparison.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
+use alfonso_chat::rows::steps::Thing;
 use alfonso_core::panes::call_dialog::cache::Cache;
 use alfonso_core::panes::call_view::resumed;
 use alfonso_core::wire::tool_display::{self, ToolDisplay};
@@ -27,13 +27,13 @@ use alfonso_core::wire::transcript::Key;
 use serde_json::Value;
 
 use super::running::newest_view;
-use crate::chat::items::{Entry, Item, Resumed};
+use crate::chat::items::{Entry, Resumed};
 use crate::chat::pane::Titles;
-use crate::chat::subject::Subject;
 use crate::chat::tools::WEB_SEARCH;
 use crate::dialog::Dialog;
-use crate::shown::{Shown, ShownBy};
+use crate::shown::Shown;
 use crate::state::App;
+use crate::state::chat_beside::OnScreen;
 
 /// What one open call dialog read for the call its opening reads: the
 /// chat, the call, and the dialog's display.
@@ -53,43 +53,6 @@ impl Stamp {
     fn holds(&self, cache: u64, dialogs: impl Iterator<Item = (u64, u64)>) -> bool {
         self.cache == cache && self.dialogs.iter().copied().eq(dialogs)
     }
-}
-
-/// The resumed web searches among a chat's rows, and what their titles were
-/// last worked out from.
-#[derive(Default)]
-pub(crate) struct Searches {
-    /// The items the searches were found in. Holding it keeps the items'
-    /// address from being reused, so a new projection is always told apart.
-    from: Weak<Vec<Item>>,
-    /// Each resumed search row in those items: its row id, and where its
-    /// record is looked up.
-    calls: Vec<(String, Arc<Resumed>)>,
-    stamp: Option<Stamp>,
-}
-
-impl Searches {
-    fn found_in(&self, items: &Arc<Vec<Item>>) -> bool {
-        std::ptr::eq(self.from.as_ptr(), Arc::as_ptr(items))
-    }
-}
-
-/// The resumed web search rows among `items`.
-fn resumed_rows(items: &[Item]) -> Vec<(String, Arc<Resumed>)> {
-    let mut found = Vec::new();
-    for item in items {
-        let Item::Work { entries, .. } = item else {
-            continue;
-        };
-        for entry in entries {
-            if let Entry::Call(call) = entry
-                && let Some(resumed) = &call.resumed
-            {
-                found.push((call.id.clone(), resumed.clone()));
-            }
-        }
-    }
-    found
 }
 
 /// The query resumed search `call` names, from the cache and the dialogs'
@@ -114,12 +77,7 @@ where
     let (_, summary) = newest_view(chat, cache, pin, displays())?;
     let newest = |field: &dyn Fn(&'a ToolDisplay) -> Option<&'a Value>| {
         displays()
-            .filter_map(|display| {
-                Some((
-                    display.record_view_revision(chat, key, pin),
-                    field(display)?,
-                ))
-            })
+            .filter_map(|display| Some((display.view_revision(pin), field(display)?)))
             .max_by_key(|(revision, _)| *revision)
             .map(|(_, value)| value)
     };
@@ -160,21 +118,81 @@ fn on_chat<'a>(
     readings.filter_map(move |(id, version, (on, _, _))| (on == chat).then_some((id, version)))
 }
 
-/// Names each resumed web search's stored query on the rows of the chats
-/// in `shown`, made just before, and on the head of each call dialog open on
-/// one. Returns whether anything shown changed.
-pub(crate) fn search_titles(s: &mut App, shown: &[(Subject, Key)]) -> bool {
-    // The heads first: a head written moves its dialog's version, which the
-    // rows' stamps then already hold.
-    let mut changed = dialog_heads(s);
-    for (subject, chat) in shown {
-        changed |= chat_rows(s, subject.key(), chat);
-    }
-    changed
+/// The resumed web searches among a chat's rows, and what their titles were
+/// last worked out from.
+#[derive(Default)]
+pub(crate) struct Searches {
+    /// The number of the last change of what the chat's screens draw.
+    from: u64,
+    calls: Vec<(String, Arc<Resumed>)>,
+    stamp: Option<Stamp>,
 }
 
-/// The head of each call dialog open on a resumed search.
-fn dialog_heads(s: &mut App) -> bool {
+/// Names each resumed web search's stored query on the rows of `chats`.
+pub(crate) fn list_titles(s: &mut App, chats: &[OnScreen]) {
+    for OnScreen { of, .. } in chats {
+        let chat = &of.chat;
+        let number = s.data.chat_drawn.newest_number(of);
+        let Some(kept) = s.chats_beside.of(of) else {
+            continue;
+        };
+        let cache = &s.data.call_cache;
+        let stamp = || Stamp {
+            cache: cache.revision(),
+            dialogs: on_chat(readings(s), chat).collect(),
+        };
+        let is_same = kept.searches.from == number;
+        let holds = kept
+            .searches
+            .stamp
+            .as_ref()
+            .is_some_and(|stamp| stamp.holds(cache.revision(), on_chat(readings(s), chat)));
+        if is_same && (holds || kept.searches.calls.is_empty()) {
+            continue;
+        }
+        let calls = match is_same {
+            true => kept.searches.calls.clone(),
+            false => {
+                let things = s.data.chat_drawn.things(of);
+                let mut calls: Vec<(String, Arc<Resumed>)> = Vec::new();
+                for thing in things {
+                    if let Thing::Entry(entry) = thing
+                        && let Entry::Call(call) = &**entry
+                        && let Some(resumed) = &call.resumed
+                    {
+                        calls.push((call.id.clone(), resumed.clone()));
+                    }
+                }
+                calls
+            }
+        };
+        let mut titles = Titles::new();
+        for (row, call) in &calls {
+            let read = || readings(s).map(|(_, _, reading)| reading);
+            if let Some(query) = stored_query(call, cache, read) {
+                titles.insert(row.clone(), query);
+            }
+        }
+        let searches = Searches {
+            from: number,
+            calls,
+            stamp: Some(stamp()),
+        };
+        let Some(kept) = s.chats_beside.of_mut(of) else {
+            continue;
+        };
+        kept.searches = searches;
+        if *kept.titles != titles {
+            kept.titles = Arc::new(titles);
+        }
+    }
+}
+
+/// Names the stored query on the head of each call dialog open on a resumed
+/// search. Called before the rows are named: a head written moves its dialog's
+/// version, which the rows' stamps then already hold. Returns whether a head
+/// changed.
+pub(crate) fn dialog_heads(s: &mut App) -> bool {
     let mut due = Vec::new();
     {
         let cache = &s.data.call_cache;
@@ -241,71 +259,4 @@ fn dialog_heads(s: &mut App) -> bool {
         }
     }
     changed
-}
-
-/// The titles of chat `subject`'s resumed search rows, read from `chat`.
-fn chat_rows(s: &mut App, subject: &str, chat: &Key) -> bool {
-    let Some(held) = ShownBy::peek(&s.chats).get(subject) else {
-        return false;
-    };
-    let items = held.items();
-    let fresh = !held.searches.found_in(items);
-    if !fresh && held.searches.calls.is_empty() {
-        return false;
-    }
-    let cache = &s.data.call_cache;
-    let all = || readings(s);
-    if !fresh
-        && held
-            .searches
-            .stamp
-            .as_ref()
-            .is_some_and(|stamp| stamp.holds(cache.revision(), on_chat(all(), chat)))
-    {
-        return false;
-    }
-    let calls = if fresh {
-        resumed_rows(items)
-    } else {
-        held.searches.calls.clone()
-    };
-    let from = Arc::downgrade(items);
-    if calls.is_empty() && held.shows_titles(&BTreeMap::new()) {
-        // A projection with no resumed search: nothing to look up again
-        // until the next one.
-        let held = ShownBy::quiet(&mut s.chats).get_mut(subject).unwrap();
-        held.searches = Searches {
-            from,
-            calls,
-            stamp: None,
-        };
-        return false;
-    }
-    let mut titles = Titles::new();
-    for (row, call) in &calls {
-        if call.chat != *chat {
-            continue;
-        }
-        if let Some(query) = stored_query(call, cache, || all().map(|(_, _, reading)| reading)) {
-            titles.insert(row.clone(), query);
-        }
-    }
-    let stamp = Stamp {
-        cache: cache.revision(),
-        dialogs: on_chat(all(), chat).collect(),
-    };
-    let differs = !held.shows_titles(&titles);
-    if differs {
-        ShownBy::apply_key(&mut s.chats, subject, |store| {
-            store.get_mut(subject).unwrap().set_titles(titles);
-            true
-        });
-    }
-    let held = ShownBy::quiet(&mut s.chats).get_mut(subject).unwrap();
-    held.searches = Searches {
-        from,
-        calls,
-        stamp: Some(stamp),
-    };
-    differs
 }

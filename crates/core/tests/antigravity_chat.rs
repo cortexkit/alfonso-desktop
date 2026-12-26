@@ -3,12 +3,10 @@ use serde_json::Value;
 
 #[test]
 fn the_tool_step_joins_the_call_without_swallowing_the_final_reply() {
-    let page = transcript::page(include_bytes!(
+    let messages = transcript::page_messages(include_bytes!(
         "../../../fixtures/phone-reader-antigravity-v2/01-page.json"
-    ))
-    .unwrap();
-    assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-    let [prompt, call, tool, answer] = page.messages.as_slice() else {
+    ));
+    let [prompt, call, tool, answer] = messages.as_slice() else {
         panic!("expected the four recorded steps");
     };
     assert_eq!(prompt.role, Role::User);
@@ -44,36 +42,20 @@ fn the_tool_step_joins_the_call_without_swallowing_the_final_reply() {
     assert!(
         matches!(answer.parts.as_slice(), [Part::Text(words)] if words == "The echo is complete.")
     );
-    let model = page.model.unwrap();
-    assert_eq!(model.provider, "google");
-    assert_eq!(model.model, "antigravity-gemini-4-neon");
-    assert_eq!(page.last_run.unwrap().state, "completed");
 }
 
 #[test]
-fn details_and_exact_reads_stay_on_the_recorded_harness() {
+fn exact_reads_stay_on_the_recorded_harness() {
     assert!(transcript::hosted_by_runner("thalamus-harness"));
     let page: Value = serde_json::from_str(include_str!(
         "../../../fixtures/phone-reader-antigravity-v2/01-page.request.json"
     ))
     .unwrap();
-    let details: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/phone-reader-antigravity-v2/02-details.request.json"
-    ))
-    .unwrap();
     let key = ("antigravity".to_owned(), "alfonso:head".to_owned());
     let exact = transcript::exact_params(&key, 2);
-    let limits = transcript::attachment_details_params(&key);
     for field in ["harness", "session"] {
         assert_eq!(exact[field], page["params"][field]);
-        assert_eq!(limits[field], details["params"][field]);
     }
-    // The sample didn't request attachment limits. Missing isn't zero.
-    let read = transcript::chat_details(include_bytes!(
-        "../../../fixtures/phone-reader-antigravity-v2/02-details.json"
-    ))
-    .unwrap();
-    assert!(read.attachments.is_none());
 }
 
 /// Antigravity's recording once its runner names its calls
@@ -100,9 +82,7 @@ mod named_calls {
     }
 
     fn messages() -> Vec<Message> {
-        let page = transcript::page(&sample("page.json")).unwrap();
-        assert!(page.unreadable.is_empty(), "{:?}", page.unreadable);
-        page.messages
+        transcript::page_messages(&sample("page.json"))
     }
 
     /// The one call `message` holds, with where it sits in the message.
@@ -117,28 +97,11 @@ mod named_calls {
         calls[0]
     }
 
-    /// The live tool frames of the recorded watch, by their call key and
-    /// phase, as the runner sent them.
-    fn live_frames() -> Vec<Value> {
-        let notice: Value = serde_json::from_slice(&sample("live-03-watch-notice.json")).unwrap();
-        notice["frames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|one| one["frame"].clone())
-            .collect()
-    }
-
     #[test]
-    fn the_requests_name_the_antigravity_chat() {
-        for name in [
-            "page.request.json",
-            "live-01-session.display_watch.request.json",
-        ] {
-            let request: Value = serde_json::from_slice(&sample(name)).unwrap();
-            assert_eq!(request["params"]["harness"], "antigravity", "{name}");
-            assert_eq!(request["params"]["session"], "alfonso:head", "{name}");
-        }
+    fn the_request_names_the_antigravity_chat() {
+        let request: Value = serde_json::from_slice(&sample("page.request.json")).unwrap();
+        assert_eq!(request["params"]["harness"], "antigravity");
+        assert_eq!(request["params"]["session"], "alfonso:head");
     }
 
     /// Each stored call carries its key, its tool version and its start and
@@ -209,14 +172,13 @@ mod named_calls {
             assert_eq!(*output_bytes, Some(bytes), "{key}");
             assert!(unanswered.is_none(), "{key}");
 
-            let ended = call_dialog::outcome(part).unwrap();
+            let ended = call_dialog::outcome(part, false).unwrap();
             assert_eq!((ended.label.as_ref(), ended.tone), (outcome, tone), "{key}");
             assert!(!ended.running, "{key}");
             let id = CallId {
                 message: message.message_id.clone(),
                 part: index,
             };
-            assert_eq!(id.find(&messages).map(|(_, found)| found), Some(part));
             let raw = call_dialog::raw(&id, part, None).unwrap();
             assert_eq!(raw.output.bytes, Some(bytes), "{key}");
             assert_eq!(raw.output.size(), format!("{bytes} B"), "{key}");
@@ -237,67 +199,6 @@ mod named_calls {
             let mut whole = message.clone();
             whole.parts.insert(0, Part::Text("inserted".into()));
             assert_eq!(id.in_whole(part, &whole), Some(part), "{key}");
-        }
-    }
-
-    /// The live feed's frames carry the same key, version and times as the
-    /// page's copy of each call, and the failed call's answer comes live too.
-    #[test]
-    fn the_live_frames_match_the_page() {
-        let messages = messages();
-        let frames = live_frames();
-        let phases: Vec<_> = frames
-            .iter()
-            .map(|frame| {
-                (
-                    frame["callKey"].as_str().unwrap(),
-                    frame["phase"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            phases,
-            [
-                (ANSWERED, "running"),
-                (ANSWERED, "answered"),
-                (FAILED, "running"),
-                (FAILED, "answered")
-            ]
-        );
-        for frame in &frames {
-            let key = frame["callKey"].as_str().unwrap();
-            let message = messages
-                .iter()
-                .find(|m| m.message_id == frame["messageID"].as_str().unwrap())
-                .unwrap();
-            let Part::Tool {
-                call_key,
-                call_id,
-                schema_pin,
-                started_at_ms,
-                finished_at_ms,
-                is_error,
-                output_bytes,
-                ..
-            } = the_call(message).1
-            else {
-                unreachable!()
-            };
-            assert_eq!(call_key.as_deref(), Some(key));
-            assert_eq!(call_id.as_deref(), frame["callId"].as_str());
-            assert_eq!(schema_pin.as_deref(), frame["schemaPin"].as_str());
-            assert_eq!(*started_at_ms, frame["startedAtMs"].as_u64(), "{key}");
-            if frame["phase"] == "answered" {
-                assert_eq!(*finished_at_ms, frame["finishedAtMs"].as_u64(), "{key}");
-                assert_eq!(*output_bytes, frame["outputBytes"].as_u64(), "{key}");
-                assert_eq!(
-                    is_error.unwrap_or(false),
-                    frame["isError"].as_bool().unwrap_or(false),
-                    "{key}"
-                );
-            } else {
-                assert!(frame.get("finishedAtMs").is_none(), "{key}");
-            }
         }
     }
 
@@ -337,7 +238,7 @@ mod named_calls {
             assert_eq!(*index, 1);
             assert_eq!(call.tool, "mcp_thalamus_echo");
             assert_eq!(call.failed, failed, "step {at}");
-            assert_eq!(call.duration_size, figures, "step {at}");
+            assert_eq!(call.figures(), figures, "step {at}");
         }
     }
 }

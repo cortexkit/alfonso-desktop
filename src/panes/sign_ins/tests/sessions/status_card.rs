@@ -73,6 +73,43 @@ fn sign_ins_pane(rt: &Runtime<App>) -> u64 {
         .expect("the window shows Sign-ins & keys")
 }
 
+/// While another sign-in is open, the card's press shows that one where it
+/// stands and starts nothing. One that failed holds nothing up.
+#[test]
+fn status_card_sign_in_again_shows_the_open_sign_in_and_replaces_a_failed_one() {
+    for fails in [false, true] {
+        let mut rows = place_rows();
+        rows.push(scenes::connector(
+            "busy",
+            "Claude",
+            "ai_models",
+            "ok",
+            Some("anthropic"),
+            false,
+        ));
+        let mut rt = status_window(rows);
+        rt.update(move |s, _| {
+            let watch = scenes::goes_on::of_row(s, "busy");
+            if fails {
+                scenes::goes_on::expires(s, &watch);
+            }
+        });
+        press(&mut rt, FIX);
+        wait(&mut rt, "the window shows Sign-ins & keys", |rt| {
+            showing(rt) == TITLE
+        });
+        let (row, sent) = if fails {
+            ("test-account", vec![WriteKind::Start])
+        } else {
+            ("busy", Vec::new())
+        };
+        assert_eq!(writes(), sent);
+        let vault = &rt.state.panes.sign_ins.vault;
+        assert_eq!(vault.panel().and_then(|panel| panel.row_id()), Some(row));
+        assert_eq!(vault.opened_row(), Some(row));
+    }
+}
+
 #[test]
 fn status_card_sign_in_again_starts_the_same_sign_in_as_the_logins_own_row() {
     // The login's own Sign in again, in Sign-ins & keys.

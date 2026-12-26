@@ -16,7 +16,7 @@ mod store;
 pub mod windows;
 
 pub use public::{ApprovalPublic, DepositPublic};
-use store::{Check, Record, SlotId, SystemCalls, with_slot};
+use store::{Check, Record, Signatures, SlotId, SystemCalls, with_slot};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyForm {
@@ -42,9 +42,10 @@ pub enum KeyKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeyError {
     Gone(KeyKind),
-    /// This computer has no key store: no Secret Service on Linux, or no
-    /// Windows Hello set up on Windows. A store that is there but locked, or
-    /// that failed, is [`Self::StoreUnavailable`] or another error, never this.
+    /// This computer has no key store: no Secret Service on Linux, or one
+    /// without a default collection, or no Windows Hello set up on Windows. A
+    /// store that is there but locked, or that failed, is
+    /// [`Self::StoreUnavailable`] or another error, never this.
     NoStore,
     StoreUnavailable,
     CheckUnavailable,
@@ -247,11 +248,33 @@ pub fn sign_desktop_approval_bytes(
     reason: &str,
     check: impl FnOnce(&str) -> CheckOutcome,
 ) -> Result<Vec<u8>, KeyError> {
+    sign_desktop_approval_texts(store, key, bytes, None, reason, check).map(|(own, _)| own)
+}
+
+/// [`sign_desktop_approval_bytes`], where the same one check also covers the
+/// text `also`. That one comes back without a signature when it couldn't be
+/// signed under this check: always on a system that asks the person at every
+/// signature ([`GuardKind::WindowsHello`]), which this never has ask twice.
+pub fn sign_desktop_approval_texts(
+    store: &KeyStore,
+    key: &ApprovalKey,
+    bytes: &[u8],
+    also: Option<&[u8]>,
+    reason: &str,
+    check: impl FnOnce(&str) -> CheckOutcome,
+) -> Result<Signatures, KeyError> {
     let slot = SlotId::new(&key.slot, KeyKind::Approval);
     let check: Check<'_> = Box::new(check);
-    let signature = store
-        .calls
-        .sign_checked(&slot, &key.public, bytes, reason, check)?;
+    let calls = &store.calls;
+    let (signature, second) = calls.sign_checked(&slot, &key.public, bytes, also, reason, check)?;
+    let second = also.zip(second);
+    let second = second.and_then(|(text, signature)| verified(key, text, signature).ok());
+    Ok((verified(key, bytes, signature)?, second))
+}
+
+/// `signature` in the form that others take, once it verifies as the one by
+/// `key` over `bytes`.
+fn verified(key: &ApprovalKey, bytes: &[u8], signature: Vec<u8>) -> Result<Vec<u8>, KeyError> {
     let signature = match key.form() {
         KeyForm::P256 => {
             let der = Signature::from_der(&signature).map_err(|_| KeyError::Backend)?;

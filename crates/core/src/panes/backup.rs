@@ -23,6 +23,7 @@ pub mod limit;
 pub mod recovery;
 #[cfg(test)]
 mod recovery_tests;
+pub mod removal;
 pub mod setup;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,9 @@ mod writes_tests;
 use chrono::{Datelike, Timelike};
 
 use crate::clock::Zone;
+use crate::computer_labels::{Called, Machines};
+pub use crate::sizes::size;
+use crate::sizes::{tenths, unit_of};
 use crate::times::{day_words, days_from, local};
 pub use crate::times::{duration, taken_at, when};
 use crate::wire::backup::{
@@ -49,7 +53,8 @@ const KEPT_RULE: &str = "each kept 7 days, then 2 more days restorable";
 
 /// What the restore dialog says under the folder.
 pub const DIALOG_SAYS: &str = concat!(
-    "The files go into this folder. Nothing outside it changes. Restore asks you to ",
+    "The files go into this folder. Nothing outside it changes, and CortexKit goes on with the \
+     data it has. Restore asks you to ",
     crate::panes::computer_check::verify_its_you!(mid),
     " first."
 );
@@ -60,7 +65,7 @@ pub const WAITING_FOR_CHECK: &str = crate::panes::computer_check::WAITING;
 
 /// Beside the buttons of a box whose write engram asks this computer's
 /// check for: a deletion always, and an export.
-pub const ASKS_CHECK: &str = "This computer asks you to confirm.";
+pub const ASKS_CHECK: &str = "This computer asks you to verify it\u{2019}s you.";
 
 /// The folder, under the person's home, that restores go into by default.
 pub const RESTORED: &str = "Restored";
@@ -75,51 +80,6 @@ pub enum Tone {
 }
 
 // ---- Sizes and counts ----
-
-const UNITS: [(f64, &str); 4] = [(1e12, "TB"), (1e9, "GB"), (1e6, "MB"), (1e3, "KB")];
-
-/// One decimal, without a trailing ".0": "6.1", "100".
-fn tenths(value: f64) -> String {
-    let rounded = (value * 10.).round() / 10.;
-    if rounded.fract() == 0. {
-        format!("{rounded:.0}")
-    } else {
-        format!("{rounded:.1}")
-    }
-}
-
-/// A size as the place words it: "14 KB", "4.1 MB", "214 MB",
-/// "31.2 GB", "100 GB". Sizes count in thousands, as storage is sold.
-pub fn size(bytes: u64) -> String {
-    let value = bytes as f64;
-    for (at, (unit, name)) in UNITS.iter().enumerate() {
-        if value < *unit {
-            continue;
-        }
-        let amount = value / unit;
-        let words = match *name {
-            "KB" => format!("{amount:.0}"),
-            "MB" if amount >= 10. => format!("{amount:.0}"),
-            "GB" if amount >= 100. => format!("{amount:.0}"),
-            _ => tenths(amount),
-        };
-        // Rounding can reach the next unit, as 999.7 MB does.
-        if words == "1000" && at > 0 {
-            return format!("1 {}", UNITS[at - 1].1);
-        }
-        return format!("{words} {name}");
-    }
-    format!("{bytes} B")
-}
-
-/// The unit `bytes` is worded in, by [`size`].
-fn unit_of(bytes: u64) -> (f64, &'static str) {
-    UNITS
-        .iter()
-        .copied()
-        .find(|(unit, _)| bytes as f64 >= *unit)
-        .unwrap_or((1., "B"))
-}
 
 /// A size in another size's unit, to one decimal: "0.7 GB" beside "38.4 GB".
 fn size_in(bytes: u64, (unit, name): (f64, &str)) -> String {
@@ -232,6 +192,20 @@ fn only_partly(overview: &Overview) -> bool {
     overview.code.as_deref() == Some("backup_health_degraded") && overview.last_backup_at.is_some()
 }
 
+/// Engram also says `failing` while a computer was removed and the backup
+/// keys haven't changed since. Backups go on, and its sentence says whether
+/// that ends by itself or which computer to remove once more.
+fn key_change_owed(overview: &Overview) -> bool {
+    overview.code.as_deref() == Some("key_change_owed")
+}
+
+/// Whether this computer's backups are gone with the account they were in.
+/// The card that offers to turn backup on is a new computer's and says nothing
+/// of it, so Engram's sentence stands above that card.
+pub fn account_gone(overview: &Overview) -> bool {
+    overview.code.as_deref() == Some("account_gone")
+}
+
 /// Whether backup is on for this computer, so that there is something to pause
 /// and a limit to change. An engram that says nothing of turning it on leaves
 /// both, as does a state this app doesn't know.
@@ -254,6 +228,7 @@ pub fn head(overview: &Overview, now: i64, zone: Zone) -> Head {
         State::Paused => ("Paused", Tone::Warn),
         State::Behind => ("Behind", Tone::Warn),
         State::Failing if only_partly(overview) => ("Backed up, but not everything", Tone::Warn),
+        State::Failing if key_change_owed(overview) => ("Backups go on", Tone::Warn),
         State::Failing => ("Not backing up", Tone::Danger),
         // Nothing uploads until credit is added, as when backups fail;
         // engram's sentence under the line says what happens next.
@@ -440,8 +415,32 @@ fn forecast(
 
 // ---- Computers ----
 
-/// A computer's name: its own when Backup and Restore sent one, else the
-/// added-date fallback the place has always shown for a computer without one.
+/// The account's computers, each with what it is called on every page for a
+/// name. The place's rules take the list from here.
+pub fn named(computers: &[Computer], called: &Machines<'_>) -> Vec<Computer> {
+    // The fleet's id is the one the other pages know. Without it a computer
+    // goes by the name it wrote for itself.
+    let id = |one: &'_ Computer| one.machine.clone().unwrap_or_else(|| one.computer.clone());
+    let ids: Vec<_> = computers.iter().map(id).collect();
+    let sent = computers.iter().map(|one| one.name.as_deref());
+    let labels = called.list(ids.iter().map(String::as_str).zip(sent));
+    let here = called.here().map(Called::label);
+    computers
+        .iter()
+        .zip(&ids)
+        .map(|(computer, id)| {
+            let label = labels.get(id).map(Called::label);
+            let here = here.filter(|_| computer.this_computer);
+            Computer {
+                name: here.or(label).map(str::to_owned),
+                ..computer.clone()
+            }
+        })
+        .collect()
+}
+
+/// A computer's name in a list from [`named`], else the added-date fallback
+/// the place has always shown for a computer without one.
 pub fn computer_name(computer: &Computer, now: i64, zone: Zone) -> String {
     match (&computer.name, computer.this_computer, computer.added_at) {
         (Some(name), ..) => name.clone(),
@@ -491,15 +490,36 @@ pub struct ComputerRow {
     pub name: String,
     pub here: bool,
     pub line: String,
+    /// The row offers [`removal::FINISH`].
+    pub finish_removal: bool,
 }
 
 /// The Computers card: this computer first, each with its last backup and
-/// how many restore points it keeps.
+/// how many restore points it keeps. A computer whose removal somebody has to
+/// finish says so instead.
 pub fn computer_rows(computers: &[Computer], now: i64, zone: Zone) -> Vec<ComputerRow> {
     let mut rows: Vec<_> = computers.iter().collect();
     rows.sort_by_key(|computer| !computer.this_computer);
     rows.into_iter()
         .map(|computer| {
+            if computer.key_change_owed {
+                return ComputerRow {
+                    id: computer.computer.clone(),
+                    name: if computer.removed && computer.name.is_none() {
+                        removal::UNNAMED.into()
+                    } else {
+                        computer_name(computer, now, zone)
+                    },
+                    here: computer.this_computer,
+                    line: if computer.removed {
+                        removal::REMOVED
+                    } else {
+                        removal::UNFINISHED
+                    }
+                    .into(),
+                    finish_removal: true,
+                };
+            }
             let mut parts = Vec::new();
             match computer.last_backup_at {
                 Some(at) => parts.push(format!("Last backup {}", last_backup(at, now, zone))),
@@ -519,6 +539,7 @@ pub fn computer_rows(computers: &[Computer], now: i64, zone: Zone) -> Vec<Comput
                 } else {
                     parts.join(" · ")
                 },
+                finish_removal: false,
             }
         })
         .collect()

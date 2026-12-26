@@ -274,7 +274,7 @@ fn a_pointer_on_set_up_cannot_finish_on_the_replacement_pairing() {
     settle(&mut rt, 3);
     assert_eq!(
         label_of(&rt, &button).as_deref(),
-        Some(alfonso_core::panes::approval_key::SET_UP)
+        Some("Set up: Answer approvals that need you")
     );
     assert!(planned(&rt).is_empty());
     rt.pointer_up(at.0, at.1);
@@ -296,7 +296,7 @@ fn a_press_drawn_before_repairing_cannot_start_setup_on_the_new_pairing() {
     let label = label_of(&rt, &button_key(LEFT));
     assert_eq!(
         label.as_deref(),
-        Some(alfonso_core::panes::approval_key::SET_UP)
+        Some("Set up: Answer approvals that need you")
     );
     rt.frame(1.);
     rt.update(|s, _| {
@@ -389,7 +389,7 @@ fn collapsing_the_owning_row_forgets_its_confirmation() {
     assert!(!other.contains(SAME_WINDOW) && !other.contains(TYPED_SUMMARY));
     assert_eq!(
         label_of(&rt, &button_key(RIGHT)).as_deref(),
-        Some(alfonso_core::panes::approval_key::SET_UP)
+        Some("Set up: Answer approvals that need you")
     );
     assert!(planned(&rt).is_empty(), "{:?}", planned(&rt));
 }
@@ -481,7 +481,7 @@ fn closing_the_owners_window_leaves_the_other_window_nothing() {
     assert!(!row.contains(OTHER_WINDOW) && !row.contains(TYPED_SUMMARY));
     assert_eq!(
         label_of(&rt, &button_key(LEFT)).as_deref(),
-        Some(alfonso_core::panes::approval_key::SET_UP)
+        Some("Set up: Answer approvals that need you")
     );
     assert!(planned(&rt).is_empty(), "{:?}", planned(&rt));
 }
@@ -876,7 +876,7 @@ fn a_turn_off_drawn_before_repairing_removes_nothing() {
     let label = label_of(&rt, &turn_off);
     assert_eq!(
         label.as_deref(),
-        Some(alfonso_core::panes::approval_key::TURN_OFF)
+        Some("Turn off: Answer approvals that need you")
     );
     let w = first(&rt);
     let old = RowPress::capture(&rt.state, w, VM, LEFT, Some(RowAction::TurnOff));

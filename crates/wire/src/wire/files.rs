@@ -74,7 +74,7 @@ impl Failure {
             Failure::TooLarge(Some(size)) => {
                 format!(
                     "This file is {}, too large to show here.",
-                    super::artifacts::size(*size)
+                    crate::sizes::size(*size)
                 )
             }
             Failure::TooLarge(None) => {

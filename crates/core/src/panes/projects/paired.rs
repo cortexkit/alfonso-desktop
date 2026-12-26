@@ -328,6 +328,16 @@ pub fn awaits_approval(pending: &Pending) -> bool {
     project || workspace
 }
 
+/// `computer` had no way to ask the person, as when no approval key is set up
+/// there (`missing_key`).
+pub fn cannot_confirm(computer: &str, missing_key: bool) -> String {
+    if missing_key {
+        format!("Set up approvals for {computer} in Computers.")
+    } else {
+        format!("{computer} couldn\u{2019}t verify it\u{2019}s you.")
+    }
+}
+
 /// Why `computer` refused a step, where the refusal says something the
 /// person can act on. An unknown code adds nothing.
 fn reason(step: Op, computer: &str, refusal: &PairedRefusal) -> Option<String> {
@@ -335,13 +345,8 @@ fn reason(step: Op, computer: &str, refusal: &PairedRefusal) -> Option<String> {
         return None;
     };
     Some(match code.as_str() {
-        "operator_declined" => "You declined the confirmation.".into(),
-        "operator_presence_unavailable" if refusal.missing_key => {
-            format!("Set up approvals for {computer} in Computers.")
-        }
-        "operator_presence_unavailable" => {
-            format!("{computer} couldn\u{2019}t confirm it was you.")
-        }
+        "operator_declined" => "Verifying it\u{2019}s you didn\u{2019}t complete.".into(),
+        "operator_presence_unavailable" => cannot_confirm(computer, refusal.missing_key),
         "write_not_permitted" => "This change isn\u{2019}t allowed from here.".into(),
         // The words this computer's own refusals of the same step use,
         // where they say only what this step was about.

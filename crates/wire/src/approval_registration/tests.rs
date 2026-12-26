@@ -1347,6 +1347,10 @@ fn snapshot_round_trips_every_vault_state_and_reverifies_connected_devices() {
             Vault::Held,
         ),
         (
+            Some(Err(Failure::Refused(PhoneKeysRefusal::VaultHeld))),
+            Vault::Held,
+        ),
+        (
             Some(Err(Failure::Malformed)),
             Vault::Failed(Failure::Malformed),
         ),

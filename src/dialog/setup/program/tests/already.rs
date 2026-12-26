@@ -74,7 +74,9 @@ fn an_installed_alfonso_opens_once_the_way_each_system_does_and_the_program_ends
             crate::gate::take_authorized(),
             [installed_operation("Open Alfonso")]
         );
-        assert!(shows(&rt, OPENING) && shows(&rt, "Esc") && !shows(&rt, "Return"));
+        assert!(
+            shows(&rt, OPENING) && shows(&rt, "Esc") && !shows(&rt, alfonso_core::input::RETURN)
+        );
         // A second press while it opens starts nothing and ends nothing.
         press(&mut rt, Key::Enter, Mods::default());
         tap(&mut rt, MAIN_BUTTON);
@@ -101,7 +103,7 @@ fn an_alfonso_that_didnt_open_says_where_it_is_and_opens_on_the_next_press() {
         &rt,
         "There is nothing more to set up on this computer."
     ));
-    assert!(shows(&rt, setup::TRY_AGAIN) && shows(&rt, "Return"));
+    assert!(shows(&rt, setup::TRY_AGAIN) && shows(&rt, alfonso_core::input::RETURN));
     assert_eq!(rt.take_shell_request(), None);
     press(&mut rt, Key::Enter, Mods::default());
     let again = requests.try_recv().expect("Try again opened nothing");

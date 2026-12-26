@@ -5,13 +5,13 @@ use super::*;
 use crate::wire::request;
 
 const FILES: [&str; 7] = [
-    fixture!("answer-history-v1.1-pretag/pages.json"),
-    fixture!("answer-history-v1.1-pretag/members.json"),
-    fixture!("answer-history-v1.1-pretag/given.json"),
-    fixture!("answer-history-v1.1-pretag/removed.json"),
-    fixture!("answer-history-v1.1-pretag/deleted.json"),
-    fixture!("answer-history-v1.1-pretag/empty.json"),
-    fixture!("answer-history-v1.1-pretag/refusals.json"),
+    fixture!("answer-history-v1.1/pages.json"),
+    fixture!("answer-history-v1.1/members.json"),
+    fixture!("answer-history-v1.1/given.json"),
+    fixture!("answer-history-v1.1/removed.json"),
+    fixture!("answer-history-v1.1/deleted.json"),
+    fixture!("answer-history-v1.1/empty.json"),
+    fixture!("answer-history-v1.1/refusals.json"),
 ];
 
 /// Every recorded call: its story, its request and its reply.

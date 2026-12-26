@@ -38,9 +38,16 @@ pub(crate) const THIS_COMPUTER: &str = "This computer";
 /// The button on a computer's row that opens the review of approving there.
 pub(crate) const REVIEW: &str = "Review\u{2026}";
 
-/// The key of the row of the `at`th computer.
+/// The key of the row of the `at`th computer in the dialog.
 pub(crate) fn row_key(at: usize) -> String {
     format!("catalog-review-computer-{at}")
+}
+
+/// The key of the same row on the package's side. The dialog stands over the
+/// side, and the keyboard comes back to a row by its key: under one key for
+/// both it would go to the one behind the dialog.
+pub(crate) fn side_row_key(at: usize) -> String {
+    format!("catalog-side-computer-{at}")
 }
 
 /// The key of the `at`th computer's Review….
@@ -199,7 +206,7 @@ pub(crate) fn attempt(
         status: receipt.status,
         reasons: receipt.reasons,
     };
-    Some(sheet::panel(&s.palette).child(computer_row(s, 0, &row, None, narrow)))
+    Some(sheet::panel(&s.palette).child(computer_row(s, row_key(0), &row, None, narrow)))
 }
 
 /// The receipt's one row for an approval saved on the paired computer
@@ -230,7 +237,7 @@ fn paired_receipt(s: &App, attempt: &Attempt, fingerprint: &str, narrow: bool) -
         status,
         reasons,
     };
-    computer_row(s, 0, &row, None, narrow)
+    computer_row(s, row_key(0), &row, None, narrow)
 }
 
 fn rows(s: &InWindow, computers: &[Shown], opened: Option<&Opened>, narrow: bool) -> El {
@@ -240,7 +247,12 @@ fn rows(s: &InWindow, computers: &[Shown], opened: Option<&Opened>, narrow: bool
         let review = opened.and_then(|opened| {
             (one.status == Ready::NeedsApproval).then(|| review_button(s, opened, at, one))
         });
-        let line = computer_row(s, at, one, review, narrow);
+        let key = if opened.is_some() {
+            row_key(at)
+        } else {
+            side_row_key(at)
+        };
+        let line = computer_row(s, key, one, review, narrow);
         rows = rows.child(if at == 0 {
             line
         } else {
@@ -380,13 +392,13 @@ fn review_pressed(
 
 /// One computer: its name, why it says what it says, its status, and its
 /// Review… when it has one.
-fn computer_row(s: &App, at: usize, one: &Shown, review: Option<El>, narrow: bool) -> El {
+fn computer_row(s: &App, key: String, one: &Shown, review: Option<El>, narrow: bool) -> El {
     let p = &s.palette;
     let status = &one.status;
     let (mark, ink) = match status {
         Ready::Ready => (&icons::CIRCLE_CHECK, p.ok),
         Ready::NeedsApproval => (&icons::CIRCLE_ALERT, p.page_warning),
-        Ready::Unavailable => (&icons::CIRCLE_ALERT, p.warn),
+        Ready::Unavailable => (&icons::CIRCLE_ALERT, p.page_warning),
         // It didn't work, which the clock of a version on its way wouldn't
         // say, but the computer tries again by itself: a warning colour
         // would tell the person to do something.
@@ -396,7 +408,7 @@ fn computer_row(s: &App, at: usize, one: &Shown, review: Option<El>, narrow: boo
         Ready::Offline => (icons::module_icon(Some("wifi-off")), p.ink_3),
     };
     row()
-        .key(row_key(at))
+        .key(key)
         // The keyboard comes back here once a review this row opened
         // closes and the row no longer offers one; Tab passes it by.
         .focusable(true)

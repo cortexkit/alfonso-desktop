@@ -9,7 +9,6 @@ use alfonso_core::gate::Gate;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::chat::levels::Level;
-use crate::chat::pane::Made;
 use crate::chat::sample;
 use crate::holder::pane_key;
 use crate::state::{self, App, Options, now_ms};
@@ -82,11 +81,15 @@ mod chat_steps;
 #[cfg(tests_in = "screens_chat")]
 mod chat_still;
 #[cfg(tests_in = "screens_chat")]
+mod chat_tabs;
+#[cfg(tests_in = "screens_chat")]
 mod chat_unlocking;
 #[cfg(tests_in = "screens_chat")]
 mod chat_video;
 #[cfg(tests_in = "screens_windows")]
 mod clock;
+#[cfg(tests_in = "screens")]
+mod computer_names;
 #[cfg(tests_in = "screens")]
 mod detail_pages;
 mod dialog_widths;
@@ -99,6 +102,8 @@ mod fallback_round;
 mod field_rings;
 #[cfg(tests_in = "screens")]
 mod fleet_lists;
+#[cfg(tests_in = "screens")]
+mod flows_elsewhere;
 #[cfg(tests_in = "screens")]
 mod focus_rings;
 #[cfg(tests_in = "screens")]
@@ -113,6 +118,8 @@ pub(crate) mod kept_rows;
 #[cfg(tests_in = "screens")]
 mod key_caps;
 pub(crate) mod layout_mode;
+#[cfg(tests_in = "screens_windows")]
+mod long_lists;
 pub(crate) mod menus;
 #[cfg(tests_in = "screens_chat")]
 mod model_fallback;
@@ -121,6 +128,8 @@ mod model_labels;
 mod model_marks;
 #[cfg(tests_in = "screens_windows")]
 mod mounted_budget;
+#[cfg(tests_in = "screens_chat")]
+mod moved_away;
 #[cfg(tests_in = "screens_chat")]
 mod newest_button;
 #[cfg(tests_in = "screens")]
@@ -148,7 +157,6 @@ mod pointer_cursor;
 mod press_after_change;
 #[cfg(tests_in = "screens")]
 mod project_folder_scenes;
-pub(crate) mod questions_design;
 #[cfg(tests_in = "screens_windows")]
 mod rail_dnd;
 #[cfg(tests_in = "screens_windows")]
@@ -157,6 +165,8 @@ mod rail_filters;
 mod rail_panels;
 #[cfg(tests_in = "screens_windows")]
 mod rail_reports;
+#[cfg(tests_in = "screens")]
+mod refresh_still;
 #[cfg(tests_in = "screens")]
 mod remote_builds;
 #[cfg(tests_in = "screens")]
@@ -171,7 +181,15 @@ mod server_fallback;
 #[cfg(tests_in = "screens_windows")]
 mod sessions_rail;
 #[cfg(tests_in = "screens")]
+mod spoken_names;
+#[cfg(tests_in = "screens")]
+mod stands_still;
+#[cfg(tests_in = "screens")]
 mod status;
+#[cfg(tests_in = "screens_chat")]
+mod step_far_away;
+#[cfg(tests_in = "screens_chat")]
+mod step_log_scrolled;
 #[cfg(tests_in = "screens_chat")]
 mod tool_live;
 #[cfg(tests_in = "screens_windows")]
@@ -322,6 +340,43 @@ pub(crate) fn window_at_scale(size: (f32, f32), scale: f32) -> Runtime<App> {
     rt
 }
 
+/// Reads the approval card open in the window to its end, and the text it
+/// shows in a box of its own, as a person does before they allow it.
+pub(crate) fn read_card(rt: &mut Runtime<App>) {
+    use crate::panes::ask_dialog::sight;
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+        let unread = |s: &App| s.windows.ids().into_iter().any(|id| sight::unread(s, id));
+        if !unread(&rt.state) {
+            // The answers are drawn as ones that can be pressed.
+            settle(rt, 2);
+            return;
+        }
+        rt.update(|_, tx| {
+            for part in sight::SCROLLERS {
+                tx.scroll_to_bottom_instant(part);
+            }
+        });
+    }
+    panic!("the end of the card never came into sight");
+}
+
+/// Reads the form open in the window to its last question and goes back to its
+/// top, as a person may before they answer it.
+pub(crate) fn read_form(rt: &mut Runtime<App>) {
+    use crate::panes::ask_dialog::form_sight;
+    for _ in 0..60 {
+        settle(rt, 2);
+        let mut read = false;
+        rt.update(|s, tx| read = form_sight::scroll_for_tests(s, tx));
+        if read {
+            settle(rt, 2);
+            return;
+        }
+    }
+    panic!("the last question never came into sight");
+}
+
 /// Where the element with `key` is drawn: x, y, width and height.
 pub(crate) fn rect_of(rt: &Runtime<App>, key: &str) -> Option<[f32; 4]> {
     rt.elements()
@@ -375,6 +430,39 @@ pub(crate) fn labelled(rt: &Runtime<App>, label: &str) -> Option<[f32; 4]> {
             element.label.as_deref() == Some(label) && element.focusable && !element.exiting
         })
         .map(|element| element.rect)
+}
+
+/// Whether something is called `label`, also what can't be pressed now.
+pub(crate) fn is_named(rt: &Runtime<App>, label: &str) -> bool {
+    let named =
+        |element: &rune::ElementInfo| element.label.as_deref() == Some(label) && !element.exiting;
+    rt.elements().iter().any(named)
+}
+
+/// Whether `element` is the control that shows `words`. In a list its spoken
+/// name goes on with the thing it acts on: "Remove work laptop", "Try again:
+/// work laptop".
+pub(crate) fn offers(element: &rune::ElementInfo, words: &str) -> bool {
+    let label = element.label.as_deref().unwrap_or_default();
+    let after = label.strip_prefix(words.trim_end_matches('…'));
+    !element.exiting && (label == words || after.is_some_and(|after| after.starts_with([' ', ':'])))
+}
+
+/// The place among `elements` of the control that shows `words`: one with just
+/// that name, or else the first whose name goes on ([`offers`]).
+pub(crate) fn offering(elements: &[rune::ElementInfo], words: &str) -> Option<usize> {
+    let exact = |e: &rune::ElementInfo| !e.exiting && e.label.as_deref() == Some(words);
+    elements
+        .iter()
+        .position(exact)
+        .or_else(|| elements.iter().position(|e| offers(e, words)))
+}
+
+/// Where the control that shows `words` is drawn ([`offering`]).
+pub(crate) fn offered(rt: &Runtime<App>, words: &str) -> Option<[f32; 4]> {
+    let mut elements = rt.elements();
+    elements.retain(|element| element.focusable);
+    offering(&elements, words).map(|at| elements[at].rect)
 }
 
 /// A click in the middle of `rect`, and the frame after it.
@@ -601,18 +689,12 @@ fn older_rows_put_in_front_leave_what_is_in_sight_where_it_is() {
     // page, at the level that shows every row.
     let mut whole = sample::named("whole").unwrap().items;
     let newest = whole.split_off(whole.len() * 2 / 3);
-    let made = |messages| Made {
-        mark: messages as u64,
-        messages,
-        simple_reads: 0,
-        says: false,
-    };
     let id = agent.clone();
     rt.update(move |s, _| {
         s.show_alone(id.clone());
         s.chat_pick(crate::state::FIRST, &id, Level::Everything);
         let chat = s.chats.get_mut(&id).unwrap();
-        chat.replace(newest, false, String::new(), made(1));
+        chat.replace(newest, false, String::new());
     });
     rt.frame(0.);
     settle(&mut rt, 2);
@@ -650,7 +732,7 @@ fn older_rows_put_in_front_leave_what_is_in_sight_where_it_is() {
     rt.update(move |s, _| {
         let all = sample::named("whole").unwrap().items;
         let chat = s.chats.get_mut(&id).unwrap();
-        chat.replace(all, false, String::new(), made(2));
+        chat.replace(all, false, String::new());
     });
     rt.frame(0.);
     let chat = rt
@@ -850,26 +932,42 @@ fn running_composer() -> (Runtime<App>, String, alfonso_core::wire::transcript::
 /// The recorded newest page of the running chat as its watch would bring
 /// it, with its three replies and the model that answers next, with the run
 /// in `state` and the session `activity`.
-fn recorded_page(state: &str, activity: &str) -> alfonso_core::wire::transcript::Page {
+fn recorded_page(state: &str, activity: &str) -> serde_json::Value {
     let recorded = include_str!("../fixtures/phone-session-facts-v4/newest-page-model.json");
     let mut page: serde_json::Value = serde_json::from_str(recorded).unwrap();
     page["lastRun"]["state"] = state.into();
     page["activity"] = activity.into();
-    let reply = serde_json::json!({ "result": page }).to_string();
-    alfonso_core::wire::transcript::page(reply.as_bytes()).expect("the recorded page reads")
+    // Its runner recorded no reply methods. Chat Views says of such replies which
+    // spoke to the person, and these did.
+    for message in page["messages"].as_array_mut().unwrap() {
+        if message["role"] == "assistant" {
+            message["replyMethod"] = "text".into();
+        }
+    }
+    page
 }
 
 /// A running chat that holds its recorded page: [`running_composer`] with
 /// the page's messages and model, not the session's facts alone.
 fn running_chat() -> (Runtime<App>, String, alfonso_core::wire::transcript::Key) {
-    use alfonso_core::wire::transcript::Update;
     let (mut rt, agent, key) = running_composer();
     rt.update(|s, _| {
         let page = recorded_page("active", "busy");
-        s.data.transcripts.apply_test(&key, Update::Page(page));
+        s.data.hold_chat_page(&key, &page);
     });
     settle(&mut rt, 4);
     (rt, agent, key)
+}
+
+/// Lets every word that came appear, for a test that isn't about their pace.
+fn all_words_out(rt: &mut Runtime<App>) {
+    let at = rt.state.test_reveal_at;
+    let at = at.unwrap_or_else(std::time::Instant::now);
+    rt.state.test_reveal_at = Some(at + std::time::Duration::from_secs(600));
+    for _ in 0..3 {
+        rt.invalidate();
+        rt.frame(0.);
+    }
 }
 
 /// The pointer goes down in the middle of `rect` and stays down.
@@ -926,19 +1024,17 @@ fn a_stoppable_turn_puts_stop_only_in_the_empty_composers_trailing_place() {
 // message box offers Stop as for a running turn.
 #[test]
 fn a_reply_waiting_for_its_runner_to_restart_offers_stop() {
-    use alfonso_core::wire::transcript::{LastRun, Update};
     let (mut rt, _, key) = running_composer();
     let recorded: serde_json::Value = serde_json::from_str(include_str!(
         "../fixtures/phone-reader-restart-resume-v1/01-details-paused.json"
     ))
     .unwrap();
-    let run: LastRun = serde_json::from_value(recorded["result"]["lastRun"].clone()).unwrap();
     // The recorded chat's newest page, as its watch brings it while the run
     // waits for the restart.
     let mut page = recorded_page("paused", "busy");
-    page.last_run = Some(run);
+    page["lastRun"] = recorded["result"]["lastRun"].clone();
     rt.update(|s, _| {
-        s.data.transcripts.apply_test(&key, Update::Page(page));
+        s.data.hold_chat_page(&key, &page);
         // The sample window draws its own chats; this one draws the
         // recorded chat instead, as the window shows a live one.
         s.project_recorded_chat();
@@ -1088,8 +1184,6 @@ fn text_quotes_and_a_staged_file_each_bring_send_back_until_the_box_is_empty() {
 
 #[test]
 fn without_a_stoppable_turn_the_composers_trailing_place_holds_send() {
-    use alfonso_core::wire::transcript::{Sender, Update};
-
     let mut idle = window();
     let agent = crate::rail::order(&idle.state.model, None)[0].id.clone();
     idle.update(move |s, _| s.show_alone(agent));
@@ -1099,12 +1193,12 @@ fn without_a_stoppable_turn_the_composers_trailing_place_holds_send() {
 
     let (mut rt, _, key) = running_composer();
     rt.update(|s, _| {
-        s.data
-            .transcripts
-            .apply_update(&key, 0, Update::Sender(Sender::default()))
+        let mut page = crate::chat::scenes::running_page();
+        page["sender"] = serde_json::json!({"interrupt": false, "modes": [], "promote": false});
+        crate::chat::scenes::hold_page(s, &key, &page);
     });
-    rt.frame(0.);
-    assert!(rt.state.data.transcripts.of(&key).unwrap().busy());
+    settle(&mut rt, 2);
+    assert!(rt.state.data.chat_now(&key).unwrap().busy());
     assert!(labelled(&rt, "Send").is_some());
     assert!(rect_of(&rt, "stop").is_none());
 }
@@ -1274,6 +1368,7 @@ fn releasing_the_composer_stop_early_sends_nothing_and_shows_the_hold_hint() {
             interrupting: None,
             hint: Some("Hold to stop"),
             failed: None,
+            run: rt.state.stop_look(crate::state::FIRST, &agent).run,
         }
     );
     assert!(top_of(&rt, "Hold to stop").is_some(), "the hint is drawn");
@@ -1388,12 +1483,8 @@ fn a_hold_on_stop_ends_with_its_stop_even_if_no_release_arrives() {
     rt.update(|s, tx| {
         *s.windows.get_mut(tx.window_key()).gate = Gate::settled(crate::gate::now(s));
         let shown = s.data.chat_at(&agent);
-        let run = shown
-            .key
-            .as_ref()
-            .and_then(|key| s.data.transcripts.of(key))
-            .and_then(|chat| chat.stoppable())
-            .map(str::to_owned);
+        let run = shown.key.as_ref();
+        let run = run.and_then(|key| s.data.chat_stoppable(key));
         s.stop_down(&agent, &shown, run.as_deref(), 1, tx);
     });
     pass(&mut rt, 1.);
@@ -1517,7 +1608,7 @@ pub(crate) fn go_in_history(rt: &mut Runtime<App>, forward: bool) {
     settle(rt, 4);
 }
 
-fn press_text(rt: &mut Runtime<App>, text: &str) {
+pub(crate) fn press_text(rt: &mut Runtime<App>, text: &str) {
     press_key(rt, Key::Text(text.into()));
 }
 
@@ -1539,7 +1630,7 @@ pub(crate) const RAIL_STEP: Mods = Mods {
     shift: false,
 };
 
-fn focus_message_box(rt: &mut Runtime<App>) -> String {
+pub(crate) fn focus_message_box(rt: &mut Runtime<App>) -> String {
     let agent = rt
         .state
         .current_agent(crate::state::FIRST)

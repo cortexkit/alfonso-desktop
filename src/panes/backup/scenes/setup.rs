@@ -44,6 +44,33 @@ fn recorded(name: &str) -> Setup {
         .expect("the sample carries a setup")
 }
 
+/// The whole recorded overview of `copied.json` for `name`, as engram sent it.
+fn recorded_copied_overview(name: &str) -> backup::Overview {
+    let all: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/engram-backup-join-v1/copied.json"
+    ))
+    .expect("the pinned samples of copied are JSON");
+    let reply = serde_json::to_vec(&all[name]["reply"]).unwrap();
+    backup::body::<backup::Overview>(&reply, name).expect("a pinned copied sample decodes")
+}
+
+fn recorded_copied(name: &str) -> Setup {
+    recorded_copied_overview(name)
+        .setup
+        .expect("the copied sample carries a setup")
+}
+
+/// What engram says of a computer whose account was deleted: backup can be
+/// turned on as on a new one.
+fn recorded_account_gone() -> backup::Overview {
+    let all: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/engram-backup-enable-v1/account-gone.json"
+    ))
+    .expect("the pinned samples of a deleted account are JSON");
+    let reply = serde_json::to_vec(&all["replies"]["overview_off"]["reply"]).unwrap();
+    backup::body::<backup::Overview>(&reply, "overview").expect("the pinned sample decodes")
+}
+
 /// A computer whose attempt with `asked` ended because the two know different
 /// histories of the account, as engram's replies told this app about it.
 /// `computers` is the list after that, or none while it isn't there yet.
@@ -88,6 +115,9 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
         "off" | "other-off" | "other-dialog" => {}
         "off-declined" => setup.reason = Some(Reason::Declined),
         "off-no-prices" => setup.offer = None,
+        "account-gone" => {
+            setup = recorded_account_gone().setup.expect("the sample has one");
+        }
         "needs-key" => setup.state = State::NeedsRecoveryKey,
         "waiting" => {
             setup.state = State::WaitingForPerson;
@@ -177,6 +207,20 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
         "back-keys" => setup = recorded("overview_keys_lost"),
         "back-alone" => setup = recorded("overview_keys_lost_alone"),
         "back-replacing" => setup = recorded("overview_replacing"),
+        "back-too-often" => {
+            setup.state = State::SettingUp;
+            setup.reason = Some(Reason::AskedTooOften);
+            setup.retry_at_ms = Some(JOIN_NOW + 20 * MINUTE);
+        }
+        "copied" => setup = recorded_copied("overview_copied"),
+        "copied-waiting" => setup = recorded_copied("overview_copied_question"),
+        "copied-declined" => setup = recorded_copied("overview_copied_declined"),
+        "copied-nobody-can-confirm" => {
+            setup = recorded_copied("overview_copied_nobody_can_confirm");
+        }
+        "copied-dialog" | "copied-long-dialog" => {
+            setup = recorded_copied("overview_copied");
+        }
         "back-removed-away" | "back-dialog" => {
             setup.state = State::Removed;
             let state = if scene == "back-removed-away" {
@@ -219,9 +263,16 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
         }
         _ => panic!("unknown backup setup scene {scene}"),
     }
+    let copied = scene.starts_with("copied");
     let other = matches!(
         scene,
-        "other-off" | "other-dialog" | "long" | "join-ready-dialog" | "back-dialog"
+        "other-off"
+            | "other-dialog"
+            | "long"
+            | "join-ready-dialog"
+            | "back-dialog"
+            | "copied-dialog"
+            | "copied-long-dialog"
     );
     if other || back || setup.state == State::On {
         story(s, "rest");
@@ -239,14 +290,14 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
     }
     if scene == "waiting" {
         s.pin_sample_time(DEADLINE - MINUTE);
-    } else if join {
+    } else if join || copied {
         s.pin_sample_time(JOIN_NOW);
     } else if setup.state == State::NeedsApproval {
         s.pin_sample_time(DECEMBER_3 + 19 * DAY);
     }
     let asked = matches!(
         scene,
-        "waiting" | "setting-up" | "join-waiting" | "join-interrupted"
+        "waiting" | "setting-up" | "join-waiting" | "join-interrupted" | "copied-waiting"
     );
     let standing = if scene.starts_with("back-disagree") {
         let computers = setup.computers.clone().unwrap();
@@ -254,13 +305,19 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
         // The old list stays, with its button off, until the new one comes.
         let after = (scene != "back-disagree-old").then_some(computers);
         disagreed(setup.clone(), &asked, after)
+    } else if scene == "copied-declined" {
+        // Drawn right after the answer, while the button still rests off.
+        let mut standing = Standing::default();
+        standing.notice_at(Some(setup.clone()), std::time::Instant::now());
+        standing
     } else {
         Standing::seeded(setup.clone(), asked)
     };
     if other {
         let name = match scene {
-            "long" => LONG_NAME,
+            "long" | "copied-long-dialog" => LONG_NAME,
             "join-ready-dialog" | "back-dialog" => "Laptop",
+            "copied-dialog" => "studio",
             _ => "Test VM",
         };
         let held = &mut *s.data.backup;
@@ -283,7 +340,12 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
         );
         if matches!(
             scene,
-            "other-dialog" | "long" | "join-ready-dialog" | "back-dialog"
+            "other-dialog"
+                | "long"
+                | "join-ready-dialog"
+                | "back-dialog"
+                | "copied-dialog"
+                | "copied-long-dialog"
         ) {
             let pane = s
                 .shown_panes(s.windows.first_id())
@@ -299,7 +361,22 @@ pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
     } else {
         let held = &mut *s.data.backup;
         held.setup = standing;
-        if setup.state != State::On && !back {
+        if copied {
+            // The recorded overview beside `setup`: `failing` with engram's
+            // own sentence, as this computer sends it.
+            let mut overview = match scene {
+                "copied-waiting" => recorded_copied_overview("overview_copied_question"),
+                "copied-declined" => recorded_copied_overview("overview_copied_declined"),
+                "copied-nobody-can-confirm" => {
+                    recorded_copied_overview("overview_copied_nobody_can_confirm")
+                }
+                _ => recorded_copied_overview("overview_copied"),
+            };
+            overview.setup = Some(setup.clone());
+            held.overview = Some(overview);
+        } else if scene == "account-gone" {
+            held.overview = Some(recorded_account_gone());
+        } else if setup.state != State::On && !back {
             // What engram says of the rest while backup is off.
             held.overview = Some(
                 serde_json::from_value::<backup::Overview>(json!({

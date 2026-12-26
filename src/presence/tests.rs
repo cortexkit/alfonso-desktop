@@ -8,40 +8,151 @@ fn recorded(out: &mut Vec<Report>, report: Report) -> SendReport {
     recv
 }
 
-#[test]
-fn presence_reports_at_the_first_look_and_when_the_window_loses_focus() {
-    let mut look = Look::default();
-    let at = Instant::now();
-    let mut reports = Vec::new();
-    let mut readings = 0;
-    let mut step = |seconds, active| {
-        look.poll(
-            f64::from(seconds),
-            at + Duration::from_secs(u64::from(seconds)),
+fn away(seconds: u64) -> Computer {
+    Computer {
+        locked: None,
+        idle_for: Some(Duration::from_secs(seconds)),
+    }
+}
+
+/// A look at the state of the app whose computer is watched by the test:
+/// what it sends on `looks` is what a look found.
+struct Watched {
+    look: Look,
+    looks: Option<UnboundedSender<Computer>>,
+    due: Due,
+    start: Instant,
+    reports: Vec<Report>,
+}
+
+impl Watched {
+    fn new() -> Self {
+        Self {
+            look: Look::default(),
+            looks: None,
+            due: Due::default(),
+            start: Instant::now(),
+            reports: Vec::new(),
+        }
+    }
+
+    fn at(&self, seconds: u64) -> Instant {
+        self.start + Duration::from_secs(seconds)
+    }
+
+    fn poll(&mut self, seconds: u64, active: bool) {
+        let at = self.at(seconds);
+        let (looks, held, reports) = (&mut self.looks, &mut self.due, &mut self.reports);
+        self.look.poll(
+            at,
             active,
             vec!["agent_one".into()],
-            || {
-                readings += 1;
-                Computer::default()
+            |send, due| {
+                assert!(looks.replace(send).is_none(), "one watch is enough");
+                *held = due;
             },
-            |report| Some(recorded(&mut reports, report)),
-        )
+            |report| Some(recorded(reports, report)),
+        );
+    }
+
+    fn found(&self, computer: Computer) {
+        self.looks.as_ref().unwrap().send(computer).unwrap();
+    }
+
+    fn states(&self) -> Vec<State> {
+        self.reports.iter().map(|report| report.state).collect()
+    }
+}
+
+#[test]
+fn presence_reports_each_look_that_differs_and_when_the_window_loses_focus() {
+    let mut watched = Watched::new();
+    watched.poll(0, true);
+    assert!(watched.reports.is_empty(), "nothing is known yet");
+    watched.found(Computer::default());
+    watched.poll(1, true);
+    assert_eq!(watched.states(), [State::Active]);
+    watched.poll(2, true);
+    watched.poll(10, false);
+    watched.poll(11, false);
+    assert_eq!(watched.states(), [State::Active, State::Background]);
+    assert_eq!(watched.reports[0].focus, ["agent_one"]);
+    assert!(watched.reports[0].shows_inline.is_empty());
+    assert!(watched.reports[1].focus.is_empty());
+    watched.found(away(120));
+    watched.poll(12, false);
+    assert_eq!(watched.states().last(), Some(&State::Idle));
+}
+
+/// The same report goes again before the last one lapses, and the task that
+/// watches the computer is told when, so that it wakes the app for it.
+#[test]
+fn presence_tells_the_watch_when_the_same_report_is_due_again() {
+    let mut watched = Watched::new();
+    watched.poll(0, true);
+    assert_eq!(*hold(&watched.due), None, "there is no report yet");
+    watched.found(Computer::default());
+    watched.poll(1, true);
+    assert_eq!(*hold(&watched.due), None, "the report is on its way");
+    watched.poll(2, true);
+    assert_eq!(*hold(&watched.due), Some(watched.at(31)));
+    watched.poll(30, true);
+    assert_eq!(watched.reports.len(), 1);
+    watched.poll(32, true);
+    assert_eq!(watched.reports.len(), 2);
+}
+
+#[test]
+fn a_look_wakes_the_app_only_for_a_difference_or_a_report_that_is_due() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let (reads, wakes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (send, mut looks) = unbounded_channel();
+    let due = Due::default();
+    let window = std::thread::current().id();
+    let read = {
+        let reads = reads.clone();
+        move || {
+            assert_ne!(std::thread::current().id(), window, "read on this thread");
+            // At the computer for ten looks, and away from then on.
+            let read = reads.fetch_add(1, SeqCst);
+            away(if read < 10 { read as u64 } else { 200 })
+        }
     };
-    assert_eq!(step(0u32, true), Some(5.));
-    assert_eq!(step(4, true), None);
-    assert_eq!(step(5, true), Some(10.));
-    assert_eq!(step(6, true), None);
-    // Same state would normally not be reported twice within 30 seconds.
-    assert_eq!(step(10, false), Some(15.));
-    assert_eq!(step(11, false), None);
-    assert_eq!(readings, 3);
-    assert_eq!(
-        reports.iter().map(|r| r.state).collect::<Vec<_>>(),
-        [State::Active, State::Background]
-    );
-    assert_eq!(reports[0].focus, ["agent_one"]);
-    assert!(reports[0].shows_inline.is_empty());
-    assert!(reports[1].focus.is_empty());
+    let woken = wakes.clone();
+    let every = Duration::from_millis(1);
+    let watch = watch(every, read, send, due.clone(), move || {
+        woken.fetch_add(1, SeqCst);
+    });
+    let task = runtime.spawn(watch);
+    let run = |done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        runtime.block_on(async {
+            while !done() {
+                assert!(Instant::now() < end, "the watch stands still");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+    };
+    run(&|| reads.load(SeqCst) >= 9);
+    assert_eq!(wakes.load(SeqCst), 1, "only the first look woke the app");
+    run(&|| reads.load(SeqCst) >= 30);
+    assert_eq!(wakes.load(SeqCst), 2, "the person went away once");
+    let states = [looks.try_recv(), looks.try_recv()].map(|look| look.unwrap().state());
+    assert_eq!(states, [State::Active, State::Idle]);
+    assert!(looks.try_recv().is_err());
+
+    *hold(&due) = Some(Instant::now());
+    let so_far = reads.load(SeqCst);
+    run(&|| reads.load(SeqCst) >= so_far + 20);
+    assert_eq!(wakes.load(SeqCst), 3, "a report due wakes the app once");
+
+    drop(looks);
+    run(&|| task.is_finished());
 }
 
 #[test]
@@ -61,11 +172,10 @@ fn presence_names_only_drawn_alfonso_chats_and_claims_no_incomplete_inline_kinds
     let mut look = Look::default();
     let mut reports = Vec::new();
     look.poll(
-        0.,
         Instant::now(),
         true,
         drawn,
-        Computer::default,
+        |looks, _| looks.send(Computer::default()).unwrap(),
         |report| Some(recorded(&mut reports, report)),
     );
     assert_eq!(reports[0].focus, [agent]);
@@ -78,10 +188,7 @@ fn presence_names_only_drawn_alfonso_chats_and_claims_no_incomplete_inline_kinds
 /// reported as an open chat.
 #[test]
 fn a_chat_only_an_open_call_shows_is_not_reported_open() {
-    use alfonso_core::{
-        panes::call_dialog::CallId,
-        wire::transcript::{Message, Readable, Transcript},
-    };
+    use alfonso_core::{panes::call_dialog::CallId, wire::transcript::Message};
 
     let mut rt = crate::screen_tests::window_of((1400., 1000.));
     rt.update(|s, tx| {
@@ -100,10 +207,7 @@ fn a_chat_only_an_open_call_shows_is_not_reported_open() {
                 "input": {"path": "north.csv"}}],
         }))
         .unwrap();
-        let mut transcript = Transcript::default();
-        transcript.messages.push(message);
-        transcript.readable = Readable::Ready;
-        s.data.transcripts.hold_for_test(key.clone(), transcript);
+        s.data.hold_messages(&key, &[message]);
         *s.windows.first_mut().window_active = true;
         assert!(
             s.chats.contains_key(&agent),
@@ -113,7 +217,7 @@ fn a_chat_only_an_open_call_shows_is_not_reported_open() {
             message: "m1".into(),
             part: 0,
         };
-        assert!(crate::dialog::call::reopen(s, &key, &call, tx));
+        assert!(crate::dialog::call::reopen_stored(s, &key, &call, tx));
         let shown = s.shown_chats(crate::state::FIRST);
         assert!(
             shown.iter().any(|(subject, chat)| *chat == key
@@ -128,55 +232,42 @@ fn a_chat_only_an_open_call_shows_is_not_reported_open() {
     });
 }
 
+/// A window a script drives, or one drawn for a picture, holds no look, so
+/// nothing watches the computer or reports for it.
 #[test]
-fn presence_wakes_the_poll_only_for_a_live_window_without_drawing_a_frame() {
+fn only_a_live_window_looks_at_the_computer() {
     use crate::instance::Run;
-    use rune::{AppSpec, Env};
 
-    type Window = (Option<Look>, u32);
-    let window = |mode: Run| {
-        let spec = AppSpec {
-            poll: Some(|state: &mut Window, _, tx: &mut Tx| {
-                if let Some(look) = &mut state.0 {
-                    let wake = look.poll(
-                        tx.clock(),
-                        Instant::now(),
-                        false,
-                        Vec::new(),
-                        || {
-                            state.1 += 1;
-                            Computer::default()
-                        },
-                        |_| None,
-                    );
-                    if let Some(wake) = wake {
-                        tx.wake_at(wake);
-                    }
-                }
-                false
-            }),
-            ..AppSpec::new("Presence", (100., 100.), || (None, 0), |_, _| rune::el())
+    let looks = |run: Run| run.desktop(Look::default).is_some();
+    assert!(looks(Run::classify(false, false, false, false, false)));
+    assert!(!looks(Run::classify(false, true, false, false, false)));
+    assert!(!looks(Run::classify(false, false, true, false, false)));
+
+    let mut rt = crate::screen_tests::window();
+    assert!(rt.state.presence.is_none());
+    rt.update(|s, _| s.poll_presence());
+    assert!(rt.state.presence.is_none());
+}
+
+/// A page that takes the whole window hides the chat, so an alert for it isn't
+/// held back.
+#[test]
+fn presence_names_no_chat_behind_a_page_that_takes_the_window() {
+    let mut rt = crate::screen_tests::window();
+    let agent = rt.state.model.agents[0].id.clone();
+    *rt.state.windows.first_mut().window_active = true;
+    let shown = [(
+        Subject::Alfonso(agent.clone()),
+        ("broca".into(), "session".into()),
+    )];
+    let named = |s: &App| s.presence_chats(crate::state::FIRST, &shown);
+    assert_eq!(named(&rt.state), [agent]);
+    rt.update(|s, _| {
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 1,
+            ready: 1,
         };
-        let mut window = rune::App::new(spec).headless_runtime((100., 100.), Env::new(false, 1.));
-        window.update(|state, _| state.0 = mode.desktop(Look::default));
-        window.frame(0.);
-        window
-    };
-    let mut live = window(Run::classify(false, false, false, false, false));
-    assert_eq!(live.state.1, 1);
-    assert_eq!(live.wake_deadline(), Some(5.));
-    assert!(!live.frame(4.));
-    assert!(!live.frame(1.));
-    assert_eq!(live.state.1, 2);
-    assert_eq!(live.wake_deadline(), Some(10.));
-
-    for mode in [
-        Run::classify(false, true, false, false, false),
-        Run::classify(false, false, true, false, false),
-    ] {
-        let mut non_live = window(mode);
-        assert_eq!(non_live.wake_deadline(), None);
-        assert!(!non_live.frame(6.));
-        assert_eq!(non_live.state.1, 0);
-    }
+        *s.data.copy_refused = Some(alfonso_core::wire::copy_refused::Refusal::read(""));
+    });
+    assert!(named(&rt.state).is_empty());
 }

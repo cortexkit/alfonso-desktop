@@ -3,10 +3,10 @@
 //! messages. Every request is captured on the session's own computer, whose
 //! Magic Context answers from its recordings, and none goes anywhere else.
 
+use alfonso_chat::list::sample::Sample;
 use alfonso_core::history::Shown as Reading;
 use alfonso_core::step_log::{COUNTS_NOT_LOADED, OUTPUT_NOT_LOADED};
 use alfonso_core::views::{Component, Extent, Node, column, row};
-use alfonso_core::wire::transcript::Update;
 
 use super::super::entry::history_back;
 use super::super::isolation::listed_with_fonsos;
@@ -19,7 +19,7 @@ use crate::source::quick_sessions::recorders::asked as name_of;
 const BREAKDOWN: &str = "session_data.read token_breakdown";
 const META: &str = "session_data.read meta";
 const STATES: &str = "context.states";
-const PAGE: &str = "session.transcript_page";
+pub(super) const PAGE: &str = "session.transcript_page";
 /// The recorded chat's messages: the person's, and the reply to it.
 const ASKED: &str = "g4a77f6d497a3e1d1.5";
 pub(super) const REPLY: &str = "g4a77f6d497a3e1d1.6";
@@ -161,12 +161,6 @@ pub(super) fn beside(body: Node, change: fn(&mut Value)) -> Chat {
     Chat { rig, a, chat }
 }
 
-/// How many messages of `chat` the app holds.
-fn held(rig: &Rig, chat: &QuickChatKey) -> usize {
-    let transcript = rig.host().chats.transcripts.of(chat);
-    transcript.map_or(0, |transcript| transcript.messages.len())
-}
-
 /// The pane of window 1's visit that has `component`, shown or behind
 /// another tab.
 pub(in super::super) fn pane_of(rt: &Runtime<App>, component: Component) -> u64 {
@@ -260,13 +254,12 @@ fn each_pane_reads_what_it_draws_at_the_sessions_own_address() {
     // draw, and the map behind its tab reads nothing.
     let first = requests(&a);
     let mut names: Vec<&str> = first.iter().map(|(name, _)| name.as_str()).collect();
-    names.retain(|name| *name != PAGE);
     names.sort();
     assert_eq!(names, [META, BREAKDOWN]);
     let session = json!({
         "harness": chat.harness(), "runner": chat.runner(), "session": chat.session(),
     });
-    for (name, params) in first.iter().filter(|(name, _)| name != PAGE) {
+    for (name, params) in &first {
         assert_eq!(params["session"], session, "{name}");
     }
 
@@ -291,7 +284,7 @@ fn each_pane_reads_what_it_draws_at_the_sessions_own_address() {
     let data = &rig.rt.state.data;
     assert!(data.breakdown(&session_of(&chat)).is_none());
     assert!(data.meta(&session_of(&chat)).is_none());
-    assert!(data.transcript(&chat.pair()).is_none());
+    assert!(data.held_chat_list(&chat.pair()).is_none());
 }
 
 /// Hidden in one window and then in both, a section is let go of; shown
@@ -315,8 +308,8 @@ fn a_section_let_go_of_is_asked_for_again_and_the_late_answer_is_dropped() {
     let late = a.hold_next(BREAKDOWN);
     queue_chat(&a, Runner::ModelRunner, Archive::ChatV2);
     click_row(&mut rig.rt, A, "qs_a");
-    let first = until_asked(&mut rig, &a, 3);
-    assert_eq!(first, [PAGE, META, BREAKDOWN]);
+    let first = until_asked(&mut rig, &a, 2);
+    assert_eq!(first, [META, BREAKDOWN]);
     also_in_w2(&mut rig);
     rig.settle();
     assert_eq!(names(&a), [""; 0], "the second window asked again");
@@ -336,48 +329,34 @@ fn a_section_let_go_of_is_asked_for_again_and_the_late_answer_is_dropped() {
     assert_eq!(names(&a), [""; 0]);
 }
 
-/// What the watch said of the recorded chat, with `change` made to it.
-fn watch_frame(change: impl FnOnce(&mut Value)) -> Value {
+/// The turns that came to the recorded chat later, as its page would have them.
+fn turns() -> Vec<Value> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/phone-reader-quick-session-v2/model-runner-03-watch-transcript-01.json");
-    let mut frame: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    change(&mut frame);
-    frame
+    let frame: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    frame["newTurns"].as_array().unwrap().clone()
 }
 
-/// The watch says [`watch_frame`] next.
-fn watch_says(a: &Recorder, change: impl FnOnce(&mut Value)) {
-    a.frame("session.transcript_watch", &watch_frame(change));
-}
-
-/// The watch adds message `at` of the recorded turn, with no word of its end.
+/// The watch adds message `at` of the recorded turns, with no word of a turn's
+/// end.
 fn stores(a: &Recorder, at: usize) {
-    watch_says(a, |frame| {
-        let turn = frame["newTurns"][at].clone();
-        frame["newTurns"] = json!([turn]);
-        frame.as_object_mut().unwrap().remove("turnEnds");
-    });
+    a.tells(|list| list.stores(&[turns()[at].clone()]));
 }
 
-/// The watch says message `id`, held already, ended its turn.
-fn marks(a: &Recorder, id: &str) {
-    watch_says(a, |frame| {
-        frame["newTurns"] = json!([]);
-        frame["turnEnds"] = json!([id]);
-        frame["vouchedFromMessageId"] = ASKED.into();
-    });
+/// The watch says whether the session is in a turn.
+fn works(a: &Recorder, state: &str) {
+    a.tells(|list| list.stands(json!({"activity": {"state": state}})));
 }
 
-/// A turn that ends has each section in sight read once more: when its last
-/// message is marked, not when that message or one before it is stored, nor
-/// when the mark is said again. A turn that ends while a read is out waits
-/// for that read, and several such turns ask once.
+/// A turn that ends has each section in sight read once more: when the session
+/// comes to rest, not when a message is stored, nor when it is said again. A turn
+/// that ends while a read is out waits for that read, and several such turns ask
+/// once.
 #[test]
 fn a_turn_that_ends_reads_each_section_once_more() {
-    let Chat { mut rig, a, chat } = beside(every_reader(), |page| {
-        page["result"]["turnEnds"] = json!([REPLY]);
-    });
-    assert_eq!(until_asked(&mut rig, &a, 3), [PAGE, META, BREAKDOWN]);
+    let Chat { mut rig, a, chat } = beside(every_reader(), |_| {});
+    assert_eq!(until_asked(&mut rig, &a, 2), [META, BREAKDOWN]);
+    works(&a, "busy");
     for at in [0, 1] {
         stores(&a, at);
     }
@@ -385,17 +364,18 @@ fn a_turn_that_ends_reads_each_section_once_more() {
     rig.settle();
     assert_eq!(names(&a), [""; 0], "a message stored mid-turn asked");
 
-    marks(&a, "g4a77f6d497a3e1d1.18");
+    works(&a, "idle");
     assert_eq!(until_asked(&mut rig, &a, 2), [META, BREAKDOWN]);
-    marks(&a, "g4a77f6d497a3e1d1.18");
+    works(&a, "idle");
     rig.settle();
-    assert_eq!(names(&a), [""; 0], "the same mark asked again");
+    assert_eq!(names(&a), [""; 0], "the same rest asked again");
 
     let out = a.hold_next(BREAKDOWN);
-    for (at, id) in [(2, "g4a77f6d497a3e1d1.29"), (3, "g4a77f6d497a3e1d1.39")] {
+    for at in [2, 3] {
+        works(&a, "busy");
         stores(&a, at);
         rig.settle();
-        marks(&a, id);
+        works(&a, "idle");
         rig.settle();
     }
     // The breakdown's read is out, so its next waits. The row's own went and
@@ -410,18 +390,17 @@ fn a_turn_that_ends_reads_each_section_once_more() {
 /// of the windows has the panes in sight.
 #[test]
 fn a_turn_that_ends_is_read_once_between_two_windows() {
-    let Chat { mut rig, a, chat } = beside(every_reader(), |page| {
-        page["result"]["turnEnds"] = json!([REPLY]);
-    });
+    let Chat { mut rig, a, chat } = beside(every_reader(), |_| {});
     also_in_w2(&mut rig);
-    assert_eq!(until_asked(&mut rig, &a, 3), [PAGE, META, BREAKDOWN]);
-    for (at, id) in [(1, "g4a77f6d497a3e1d1.18"), (2, "g4a77f6d497a3e1d1.29")] {
+    assert_eq!(until_asked(&mut rig, &a, 2), [META, BREAKDOWN]);
+    for at in [1, 2] {
+        works(&a, "busy");
         stores(&a, at);
         rig.until("the turn stored", |rig| held(rig, &chat) == at + 2);
         rig.settle();
         assert_eq!(names(&a), [""; 0], "a message stored mid-turn asked");
-        marks(&a, id);
-        assert_eq!(until_asked(&mut rig, &a, 2), [META, BREAKDOWN], "{id}");
+        works(&a, "idle");
+        assert_eq!(until_asked(&mut rig, &a, 2), [META, BREAKDOWN], "{at}");
         if at == 1 {
             zoom(&mut rig, None, Component::Chat);
         }
@@ -434,37 +413,33 @@ fn a_turn_that_ends_is_read_once_between_two_windows() {
 /// news again.
 #[test]
 fn a_turn_that_ended_while_the_session_was_not_read_adds_no_read() {
-    let sections = |names: Vec<String>| -> Vec<String> {
-        names.into_iter().filter(|name| name != PAGE).collect()
-    };
     let Chat { mut rig, a, chat } = beside(every_reader(), |_| {});
     until_drawn(&mut rig, "Reasoning");
-    until_asked(&mut rig, &a, 3);
+    until_asked(&mut rig, &a, 2);
     let named = identity(&rig.rt);
     // The chat goes on from what it holds: the answer says what came since.
-    let since = watch_frame(|frame| {
-        let turns = frame["newTurns"].as_array().unwrap()[..2].to_vec();
-        frame["newTurns"] = turns.into();
-        frame["turnEnds"] = json!(["g4a77f6d497a3e1d1.18"]);
-    });
-    a.script.queue_made(PAGE, json!({ "result": since }));
-    queue_chat(&a, Runner::ModelRunner, Archive::ChatV2);
+    a.script.queue_list_again();
+    a.script
+        .queue_reply(Archive::ChatV2, "model-runner-02-details");
     a.end_watch();
     rig.until("the name marked", |rig| identity(&rig.rt) != named);
     rig.settle();
-    assert_eq!(sections(names(&a)), [""; 0]);
+    assert_eq!(names(&a), [""; 0]);
     assert!(drawn_text(&rig.rt, "Reasoning"), "the last copy went");
 
     rig.until("the row proved again", |rig| identity(&rig.rt) == named);
-    rig.until("the chat read again", |rig| held(rig, &chat) == 4);
+    rig.until("the chat read again", |rig| {
+        rig.rt.state.data.chat_now(&chat.listed()).is_some()
+    });
     for _ in 0..3 {
         rig.settle();
     }
-    assert_eq!(sections(names(&a)), [META, BREAKDOWN]);
+    assert_eq!(names(&a), [META, BREAKDOWN]);
+    works(&a, "busy");
     stores(&a, 2);
     rig.settle();
-    marks(&a, "g4a77f6d497a3e1d1.29");
-    assert_eq!(sections(until_asked(&mut rig, &a, 2)), [META, BREAKDOWN]);
+    works(&a, "idle");
+    assert_eq!(until_asked(&mut rig, &a, 2), [META, BREAKDOWN]);
 }
 
 /// More live messages than one read may name are read newest first, in as
@@ -577,17 +552,11 @@ fn a_session_said_to_have_moved_is_refused_and_never_followed() {
         rig.settle();
     }
     let asked = requests(&a);
-    let mut names: Vec<&str> = asked
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| *name != PAGE)
-        .collect();
+    let mut names: Vec<&str> = asked.iter().map(|(name, _)| name.as_str()).collect();
     names.sort();
     assert_eq!(names, [STATES, META, BREAKDOWN]);
     for (name, params) in &asked {
-        if name != PAGE {
-            assert_eq!(params["session"], json!(session_of(&chat)), "{name}");
-        }
+        assert_eq!(params["session"], json!(session_of(&chat)), "{name}");
     }
     let said = drawn_texts(&rig.rt);
     let refusals = said.iter().filter(|words| *words == REFUSED).count();
@@ -617,7 +586,7 @@ fn escape(rig: &mut Rig) {
 fn a_part_is_read_for_its_own_dialog_which_belongs_to_the_visit() {
     let Chat { mut rig, a, chat } = beside(every_reader(), |_| {});
     until_drawn(&mut rig, "Reasoning");
-    until_asked(&mut rig, &a, 3);
+    until_asked(&mut rig, &a, 2);
     let places = rig.rt.state.place().dialogs.len();
     press_part(&mut rig, "history_summaries");
     rig.until("the part drawn", |rig| {
@@ -640,7 +609,6 @@ fn a_part_is_read_for_its_own_dialog_which_belongs_to_the_visit() {
         "it is a step of the page's"
     );
     assert!(s.data.call_context.is_none());
-    assert!(s.modal_transcript(FIRST).is_none(), "a chat is held for it");
 
     // Back closes it, and the next Back leaves the session; nothing opens it
     // again.
@@ -660,7 +628,7 @@ fn a_part_is_read_for_its_own_dialog_which_belongs_to_the_visit() {
 fn the_keys_of_each_pane_reach_its_rows_and_open_them() {
     let Chat { mut rig, a, .. } = beside(every_reader(), |_| {});
     until_drawn(&mut rig, "Reasoning");
-    until_asked(&mut rig, &a, 3);
+    until_asked(&mut rig, &a, 2);
     let press = |rig: &mut Rig, key: Key| {
         rig.rt.key(KeyEvent {
             key,
@@ -701,7 +669,7 @@ fn the_system_prompt_and_the_tools_open_as_for_a_fonso() {
         .unwrap()
     });
     until_drawn(&mut rig, "Reasoning");
-    until_asked(&mut rig, &a, 3);
+    until_asked(&mut rig, &a, 2);
     for kind in ["system_prompt", "tool_definitions"] {
         press_part(&mut rig, kind);
         rig.until("the part drawn", |rig| {
@@ -728,7 +696,7 @@ fn a_part_closed_before_its_outline_comes_asks_for_nothing_more() {
     for by_edit in [false, true] {
         let Chat { mut rig, a, .. } = beside(every_reader(), |_| {});
         until_drawn(&mut rig, "Reasoning");
-        until_asked(&mut rig, &a, 3);
+        until_asked(&mut rig, &a, 2);
         let head = a.hold_next("context.head");
         press_part(&mut rig, "history_summaries");
         assert_eq!(until_asked(&mut rig, &a, 1), ["context.head"]);
@@ -750,21 +718,39 @@ fn a_part_closed_before_its_outline_comes_asks_for_nothing_more() {
     }
 }
 
-/// A step opens on what the chat holds of it, and asks for nothing: what the
-/// chat's copy leaves out is said not to be loaded. Its dialog keeps no
+/// Gives the recorded reply a call, whose output a chat's page leaves out.
+fn with_a_call(page: &mut Value) {
+    let parts = page["result"]["messages"][1]["parts"]
+        .as_array_mut()
+        .unwrap();
+    parts.push(json!({
+        "type": "tool", "partIndex": 1, "partKey": "1", "tool": "bash", "callId": "c1",
+        "arguments": "{\"command\":\"ls\"}", "status": "completed", "outputBytes": 21,
+    }));
+}
+
+/// A step opens on what the chat holds of it and is read whole over the
+/// session's own link, as a Fonso's is: its output, which the chat's copy
+/// leaves out, shows once it came. The app reads token counts for a Fonso's
+/// steps only, so the dialog says a session's are not loaded. It keeps no
 /// ordinary chat that happens to have the same harness and session.
 #[test]
-fn a_step_opens_on_the_held_copy_and_marks_what_it_lacks() {
-    let Chat { mut rig, a, chat } = beside(every_reader(), |page| {
-        let parts = page["result"]["messages"][1]["parts"]
-            .as_array_mut()
-            .unwrap();
-        parts.push(json!({
-            "type": "tool", "partIndex": 1, "partKey": "1", "tool": "bash", "callId": "c1",
-            "arguments": "{\"command\":\"ls\"}", "status": "completed", "outputBytes": 21,
-        }));
+fn a_step_opens_on_the_held_copy_and_reads_what_it_lacks() {
+    const OUTPUT: &str = "left shelf";
+    let Chat { mut rig, a, chat } = beside(every_reader(), with_a_call);
+    until_asked(&mut rig, &a, 2);
+    let held = a.hold_next(PAGE);
+    a.script.serve(PAGE, |params| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
+        let mut page: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        with_a_call(&mut page);
+        page["result"]["fullContent"] = json!(true);
+        let messages = page["result"]["messages"].as_array_mut().unwrap();
+        messages.retain(|message| message["ordinal"] == params["messageOrdinal"]);
+        messages[0]["parts"][1]["content"] = json!(OUTPUT);
+        page
     });
-    until_asked(&mut rig, &a, 3);
     let pane = pane_of(&rig.rt, Component::StepLog);
     click_key(&mut rig.rt, &format!("step-log-head-{pane}-{REPLY}"));
     let s = &rig.rt.state;
@@ -776,16 +762,22 @@ fn a_step_opens_on_the_held_copy_and_marks_what_it_lacks() {
             .iter()
             .any(|one| matches!(one, Reading::Step(_)))
     );
-    let said = drawn_texts(&rig.rt);
-    for words in [OUTPUT_NOT_LOADED, COUNTS_NOT_LOADED] {
-        assert!(said.iter().any(|drawn| drawn == words), "{words}: {said:?}");
+    assert!(!drawn_text(&rig.rt, OUTPUT));
+    held.send(()).unwrap();
+    until_drawn(&mut rig, OUTPUT);
+    assert!(drawn_text(&rig.rt, COUNTS_NOT_LOADED));
+    assert!(!drawn_text(&rig.rt, OUTPUT_NOT_LOADED));
+    assert_eq!(names(&a), [PAGE]);
+    // The step before it has no call: nothing of it is left out, so nothing
+    // more is asked for. Back at the first, what was read is still held.
+    for key in [Key::Up, Key::Down] {
+        rig.rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rig.settle();
     }
-    // The step before it is picked, and still nothing is asked for.
-    rig.rt.key(KeyEvent {
-        key: Key::Up,
-        mods: Mods::default(),
-    });
-    rig.settle();
+    assert!(drawn_text(&rig.rt, OUTPUT));
     assert_eq!(names(&a), [""; 0]);
     escape(&mut rig);
     assert!(rig.rt.state.windows.first().dialog.is_none());
@@ -808,18 +800,13 @@ fn a_step_picked_in_the_sessions_log_leaves_the_pages_own_pick() {
     let root = &rig.rt.state.view_of(FIRST).root;
     let agent = root.pane_subject(LOG).unwrap().1.to_owned();
     let key = rig.rt.state.data.chat_of(&agent).expect("its chat");
-    rig.until("the chat followed", |rig| {
-        rig.rt.state.data.transcripts.followed(&key)
-    });
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/phone-reader-quick-session-v1/model-runner-01-page.json");
     let mut page: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     page["result"]["messages"][1]["messageId"] = OWN.into();
-    let page = serde_json::to_vec(&page).unwrap();
     let chat = key.clone();
     rig.rt.update(move |s, _| {
-        let page = alfonso_core::wire::transcript::page(&page).unwrap();
-        s.data.transcripts.apply_test(&chat, Update::Page(page));
+        s.data.hold_chat_list(&chat, &Sample::of_page(&page));
     });
     let head = |pane: u64, step: &str| format!("step-log-head-{pane}-{step}");
     let picked = |rig: &Rig| {
@@ -856,30 +843,21 @@ fn a_step_picked_in_the_sessions_log_leaves_the_pages_own_pick() {
     assert!(element(&rig.rt, &head(log, REPLY)).is_none());
 }
 
-/// The page before the first message is read for a pane in sight that wants
-/// it. Out while the last such pane is hidden, it is dropped when it comes;
-/// shown again, the pane asks for it at once. A hidden pane asks for none.
+/// What stands above the first message is read for a Chat in sight that comes near
+/// it, on the session's own computer.
 #[test]
-fn an_older_page_is_dropped_with_its_last_pane_and_asked_for_again() {
+fn what_is_above_is_read_on_the_sessions_own_computer() {
     fn later(page: &mut Value) {
-        for (at, row) in page["result"]["messages"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .enumerate()
-        {
+        let rows = page["result"]["messages"].as_array_mut().unwrap();
+        for (at, row) in rows.iter_mut().enumerate() {
             row["ordinal"] = (at + 11).into();
         }
         page["result"]["reachedStart"] = false.into();
         page["result"]["nextBeforeOrdinal"] = 11.into();
     }
     fn earlier(page: &mut Value) {
-        for (at, row) in page["result"]["messages"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .enumerate()
-        {
+        let rows = page["result"]["messages"].as_array_mut().unwrap();
+        for (at, row) in rows.iter_mut().enumerate() {
             row["ordinal"] = (at + 9).into();
             row["messageId"] = format!("older-{at}").into();
         }
@@ -888,59 +866,21 @@ fn an_older_page_is_dropped_with_its_last_pane_and_asked_for_again() {
     arrange(&mut rig, every_reader());
     serve(&a);
     a.take_captured();
-    a.answer_next(PAGE);
-    let late = a.hold_next(PAGE);
     queue_chat_with(&a, Runner::ModelRunner, Archive::ChatV2, later);
-    for _ in 0..2 {
-        a.script
-            .queue_altered(Archive::ChatV1, "model-runner-01-page", earlier);
-    }
+    a.script
+        .queue_above(&recorded_page(Runner::ModelRunner, earlier));
     click_row(&mut rig.rt, A, "qs_a");
     let chat = shown(&rig).unwrap();
-    rig.until("the chat read", |rig| held(rig, &chat) == 2);
-    let pages = |a: &Recorder| -> Vec<Value> {
-        requests(a)
-            .into_iter()
-            .filter(|(name, _)| name == PAGE)
-            .map(|(_, params)| params)
-            .collect()
-    };
-    rig.settle();
-    let first = pages(&a);
-    assert_eq!(first.len(), 2, "{first:?}");
-    assert_eq!(first[1]["beforeOrdinal"], 11);
-
-    // The Chat goes, and the Step log still waits for the page.
-    zoom(&mut rig, None, Component::StepLog);
-    rig.settle();
-    assert!(
-        rig.host()
-            .chats
-            .transcripts
-            .of(&chat)
-            .unwrap()
-            .reading_older
-    );
-    zoom(&mut rig, None, Component::StepLog);
-    zoom(&mut rig, None, Component::Breakdown);
-    rig.settle();
-    assert!(
-        !rig.host()
-            .chats
-            .transcripts
-            .of(&chat)
-            .unwrap()
-            .reading_older
-    );
-    assert_eq!(pages(&a), [Value::Null; 0], "a hidden pane asked");
-    late.send(()).unwrap();
-    rig.settle();
-    assert_eq!(held(&rig, &chat), 2, "the late page was taken");
-
-    zoom(&mut rig, None, Component::Breakdown);
-    zoom(&mut rig, None, Component::StepLog);
-    rig.until("the older page read", |rig| held(rig, &chat) == 4);
-    assert_eq!(pages(&a).len(), 1);
+    rig.until("what is above read", |rig| held(rig, &chat) == 4);
+    let reads: Vec<Value> = a
+        .take_captured()
+        .into_iter()
+        .map(|got| serde_json::from_slice::<Value>(&got.body).unwrap())
+        .filter(|body| body["method"] == "session.chat_read")
+        .collect();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert_eq!(reads[0]["params"]["session"], chat.session());
+    assert_eq!(messages(&rig, &chat)[..2], ["older-0", "older-1"]);
 }
 
 /// An ordinary chat with the session's harness and id is refused by its own
@@ -950,12 +890,13 @@ fn an_older_page_is_dropped_with_its_last_pane_and_asked_for_again() {
 fn a_refusal_of_an_ordinary_chat_with_the_same_pair_reaches_no_quick_pane() {
     let Chat { mut rig, a, chat } = beside(every_reader(), |_| {});
     until_drawn(&mut rig, "Reasoning");
-    until_asked(&mut rig, &a, 3);
+    until_asked(&mut rig, &a, 2);
     let pair = chat.pair();
     let session = session_of(&chat);
     rig.rt.update(move |s, _| {
-        let ordinary = crate::shown::ShownBy::quiet(&mut s.data.transcripts);
-        ordinary.apply_test(&pair, Update::Failed("not on this runner".into()));
+        use alfonso_chat::list::follow::Failure;
+        let refused = Failure::Other("not on this runner".into());
+        s.data.refuse_chat_list(&pair, refused);
         s.data.breakdowns.set_asked(&session);
         s.data
             .breakdowns

@@ -1382,7 +1382,7 @@ fn the_review_says_the_computer_asks_only_when_that_is_known() {
     let mut world = World::new();
     assert_eq!(
         next_line(&world.variables),
-        "This computer will ask you to confirm. Next, choose which Fonsos can use the server."
+        "This computer asks you to verify it\u{2019}s you. Next, choose which Fonsos can use the server."
     );
     let quiet = "Next, choose which Fonsos can use the server.";
     let asked = world.variables.ask_status();
@@ -1785,7 +1785,7 @@ fn a_link_change_during_an_apply_asks_for_the_plan_and_reads_the_settings() {
     }
     assert_eq!(
         STILL_ASKING,
-        "The program isn\u{2019}t saved yet. This computer is still waiting for you to confirm."
+        "The program isn\u{2019}t saved yet. This computer is still waiting for you to verify it\u{2019}s you."
     );
 
     // The apply's answer comes first, and its read finds no link: it goes
@@ -1909,4 +1909,30 @@ fn closing_and_a_link_change_together_send_nothing() {
 #[test]
 fn a_keys_id_is_its_name_as_the_vault_writes_it() {
     assert_eq!(vault_id("mcp-env-notes-index:TOKEN"), id_of("TOKEN"));
+}
+
+#[test]
+fn a_plan_that_says_nothing_to_approve_or_leaves_a_part_out_is_not_saved() {
+    for kind in ["nothing_to_approve", "waiting_modules"] {
+        let mut world = World::new();
+        world.secret("TOKEN");
+        let mut sandbox = world.form.sandbox().clone();
+        sandbox.add_folder(NOTES);
+        world.form.set_sandbox(sandbox);
+        let attempt = world.planning();
+        let mut altered = view(&plan_rows(SLUG, &world.planned_entry(), false));
+        if kind == "nothing_to_approve" {
+            altered["nothing_to_approve"] = json!(true);
+        } else {
+            altered["waiting_modules"] = json!([{
+                "module_id": "occipital",
+                "state": "off",
+                "message": "Chat Views is off, so its changed settings wait until it runs again."
+            }]);
+        }
+        world.plan_answers(attempt, Planned::Plans(vec![plan_of(&altered)]));
+        assert_eq!(world.calls, calls(1, 1, 0, 1), "{kind}");
+        assert!(world.why() == &Why::Mismatch, "{kind}");
+        assert!(world.saving.program().is_none(), "{kind}");
+    }
 }

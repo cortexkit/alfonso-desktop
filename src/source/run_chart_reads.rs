@@ -1,5 +1,6 @@
-//! Follows the run chart that the window has open. The subscription and its
-//! arrival queue belong to that opening, not to the run's reusable id.
+//! Follows the run charts the windows have open, one read for each dialog. The
+//! subscription and its arrival queue belong to that opening, not to the run's
+//! reusable id, so two windows can show two runs, or one run twice.
 
 use std::sync::Arc;
 
@@ -10,11 +11,67 @@ use alfonso_core::wire::{
 use rune::Tx;
 use tokio::task::JoinHandle;
 
-use super::{Data, Live};
+use super::{Conn, Data, Live};
+use crate::shown::Shown;
+
+/// Names one opening of a chart. Its dialog and its read both hold it.
+#[derive(Clone, Default)]
+pub(crate) struct Opening(Arc<()>);
+
+impl PartialEq for Opening {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The reads of the charts open in all windows. A chart's read begins as its
+/// dialog opens and lasts while some window holds that dialog, also under
+/// another one ([`crate::state::App::settle_run_charts`]).
+#[derive(Default)]
+pub(crate) struct Charts(Vec<Read>);
+
+impl Charts {
+    /// Begins the read of run `id`, for the dialog about to open on it.
+    pub(crate) fn begin(&mut self, id: &str) -> Opening {
+        let read = Read::new(id);
+        let opening = read.opening.clone();
+        self.0.push(read);
+        opening
+    }
+
+    pub(crate) fn get(&self, opening: &Opening) -> Option<&Read> {
+        self.0.iter().find(|read| read.opening == *opening)
+    }
+
+    pub(crate) fn get_mut(&mut self, opening: &Opening) -> Option<&mut Read> {
+        self.0.iter_mut().find(|read| read.opening == *opening)
+    }
+
+    /// The openings read for, oldest first.
+    pub(crate) fn openings(&self) -> impl Iterator<Item = &Opening> {
+        self.0.iter().map(|read| &read.opening)
+    }
+
+    /// Ends every read whose opening isn't among `open`.
+    pub(crate) fn keep(&mut self, open: &[Opening]) {
+        self.0.retain(|read| open.contains(&read.opening));
+    }
+
+    /// The read of the chart opened first, for a test that opens one.
+    #[cfg(test)]
+    pub(crate) fn first(&self) -> Option<&Read> {
+        self.0.first()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn first_mut(&mut self) -> Option<&mut Read> {
+        self.0.first_mut()
+    }
+}
 
 pub(crate) struct Read {
     pub runs: Runs,
-    opening: Arc<()>,
+    opening: Opening,
     watch: SnapshotWatch<Graph>,
     subscription: Option<Subscription>,
 }
@@ -29,13 +86,20 @@ impl Drop for Subscription {
 }
 
 impl Read {
-    pub fn new(id: &str) -> Self {
+    fn new(id: &str) -> Self {
         Self {
             runs: Runs::showing(id),
-            opening: Arc::new(()),
+            opening: Opening::default(),
             watch: SnapshotWatch::default(),
             subscription: None,
         }
+    }
+
+    /// Whether nothing has to be asked or followed for it now.
+    fn rests(&self) -> bool {
+        !self.watch.needs_receiver()
+            && !self.watch.needs_start()
+            && ((self.watch.live() && self.runs.read.is_some()) || !self.runs.due())
     }
 
     fn accept(&mut self, event: SnapshotEvent<Graph>) -> Option<String> {
@@ -61,19 +125,20 @@ impl Read {
 }
 
 impl Live {
-    pub(crate) fn read_run_chart(&self, data: &mut Data, tx: &mut Tx) {
+    pub(crate) fn read_run_charts(&self, data: &mut Data, tx: &mut Tx) {
         // A run comes from this computer's ledger, and its chart from this
         // computer's Prefrontal.
-        let (Some(read), Some(conn)) = (&*data.run_chart, self.here_conn()) else {
+        let Some(conn) = self.here_conn() else {
             return;
         };
-        if !read.watch.needs_receiver()
-            && !read.watch.needs_start()
-            && ((read.watch.live() && read.runs.read.is_some()) || !read.runs.due())
-        {
-            return;
+        for at in 0..Shown::peek(&data.run_charts).0.len() {
+            if !Shown::peek(&data.run_charts).0[at].rests() {
+                self.read_run_chart(&mut data.run_charts.0[at], &conn, tx);
+            }
         }
-        let read = data.run_chart.as_mut().unwrap();
+    }
+
+    fn read_run_chart(&self, read: &mut Read, conn: &Conn, tx: &mut Tx) {
         let id = read.runs.picked.clone().expect("the dialog names a run");
         if let Some(mut incoming) = read.watch.receiver() {
             let out = self.out.clone();
@@ -85,14 +150,14 @@ impl Live {
                     let (opening, conn, id, runtime) =
                         (opening.clone(), conn.clone(), id.clone(), runtime.clone());
                     if !out.change(move |data| {
-                        if !data
-                            .run_chart
-                            .as_ref()
-                            .is_some_and(|read| Arc::ptr_eq(&read.opening, &opening))
-                        {
+                        // What still comes for a chart that closed is no
+                        // change to the others.
+                        if Shown::peek(&data.run_charts).get(&opening).is_none() {
                             return;
                         }
-                        let read = data.run_chart.as_mut().unwrap();
+                        let Some(read) = data.run_charts.get_mut(&opening) else {
+                            return;
+                        };
                         if let Some(digest) = read.accept(event) {
                             let arrival = read.watch.sender();
                             runtime.spawn(async move {
@@ -140,6 +205,7 @@ impl Live {
         }
         if let Some(id) = read.runs.start_read() {
             let arrival = read.watch.sender();
+            let conn = conn.clone();
             self.runtime.spawn(async move {
                 let result = graph::fetch(&conn, id).await;
                 let _ = arrival.send(SnapshotEvent::Read(result));

@@ -5,12 +5,10 @@
 //! pictures. The vault's rows are made up.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use alfonso_core::gate::Gate;
 use alfonso_core::sign_ins::uses::{Listing, Section};
-use rune::render::write_png;
 use rune::{ElementInfo, Key, Runtime, TextEdit};
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
@@ -23,7 +21,6 @@ use crate::panes::sign_ins::outside::Below;
 use crate::panes::sign_ins::scenes::Preview;
 use crate::panes::sign_ins::services::{free_key, services_key};
 use crate::panes::sign_ins::{State, TITLE, actions, search, viewport_key};
-use crate::screen_tests::gpu::Pictures;
 use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
 use crate::state::App;
 
@@ -1169,153 +1166,4 @@ fn a_service_with_no_name_takes_its_plugins_title_or_is_left_out_and_logged_once
     assert_eq!(name.text.as_deref(), Some(TITLE_READ));
     assert!(rect_of(&rt, &free_key(1, HOLIDAYS)).is_none());
     assert!(rect_of(&rt, &free_key(1, "searx")).is_none());
-}
-
-// ---- Pictures
-
-/// Two pixels to a point.
-const SCALE: f32 = 2.;
-
-/// The window at `size` as `setup` shows it, settled at scale 2 with
-/// `target` in sight.
-fn ready(size: (f32, f32), setup: impl FnOnce(&mut App), target: &str) -> Runtime<App> {
-    let mut rt = window_of(size);
-    rt.update(|s, _| setup(s));
-    wait_read(&mut rt);
-    for _ in 0..30 {
-        rt.frame(1. / 60.);
-    }
-    rt.set_viewport(size, SCALE);
-    settle(&mut rt, 3);
-    bring(&mut rt, target);
-    rt
-}
-
-/// That window, and its picture as RGBA rows.
-fn picture(
-    size: (f32, f32),
-    setup: impl FnOnce(&mut App),
-    target: &str,
-) -> (Runtime<App>, Vec<u8>) {
-    let mut rt = ready(size, setup, target);
-    let picture = capture(&mut rt, size);
-    (rt, picture)
-}
-
-/// The window as it stands, once it stops changing. Only a window no other
-/// call has drawn: its letters go to the renderer that first draws them, and
-/// each call has its own.
-fn capture(rt: &mut Runtime<App>, size: (f32, f32)) -> Vec<u8> {
-    let pixels = |points: f32| (points * SCALE).round() as u32;
-    let mut pictures = Pictures::sized(pixels(size.0), pixels(size.1));
-    let mut picture = pictures.capture(rt);
-    for _ in 0..4 {
-        rt.frame(0.);
-        let again = pictures.capture(rt);
-        if again == picture {
-            return again;
-        }
-        picture = again;
-    }
-    panic!("the window at {size:?} keeps changing");
-}
-
-fn write(folder: &Path, name: &str, size: (f32, f32), rgba: &[u8]) {
-    std::fs::create_dir_all(folder).expect("the pictures' folder");
-    let pixels = |points: f32| (points * SCALE).round() as u32;
-    write_png(
-        &folder.join(format!("{name}.png")),
-        pixels(size.0),
-        pixels(size.1),
-        rgba,
-    )
-    .expect("a picture");
-}
-
-/// Draws the page into the folder `ALFONSO_SERVICES_PREVIEW` names. At
-/// each size: a shared sign-in opened, the other account's sign-in opened,
-/// the key with the long-named service opened, the services without a
-/// sign-in, an opened sign-in with no services (which must match the page
-/// where no service is listed at all), and a vault with nothing in it
-/// beside services without a sign-in. Then the crowded line at a 980-point
-/// window and in a 540-point pane, and the empty vault's own sentence with
-/// no service, for comparison. Last, a service without a sign-in whose long
-/// words crowd its button in the 540-point pane, and one the arrow keys are
-/// on.
-#[test]
-#[ignore = "draws the services into the folder ALFONSO_SERVICES_PREVIEW names"]
-fn services_pictures() {
-    let folder = PathBuf::from(
-        std::env::var_os("ALFONSO_SERVICES_PREVIEW")
-            .expect("ALFONSO_SERVICES_PREVIEW names the folder for the pictures"),
-    );
-    for size in SIZES {
-        let width = size.0;
-        let views: [(&str, Option<&str>, String); 4] = [
-            ("shared-sign-in", Some(PERSONAL), card_key(PERSONAL)),
-            ("other-account", Some(WORK), card_key(WORK)),
-            ("key-long-name", Some(RESEARCH), card_key(RESEARCH)),
-            ("without-sign-in", None, free_key(1, HOLIDAYS)),
-        ];
-        for (name, opened, target) in views {
-            let (rt, rgba) = picture(size, |s| show(s, opened, services()), &target);
-            assert!(words(&rt, "Services") || opened.is_none());
-            write(&folder, &format!("{name}-{width}"), size, &rgba);
-        }
-        let (_, plain) = picture(
-            size,
-            |s| show(s, Some(PERSONAL), no_services()),
-            &card_key(PERSONAL),
-        );
-        let (_, none) = picture(
-            size,
-            |s| show(s, Some(PERSONAL), services_elsewhere()),
-            &card_key(PERSONAL),
-        );
-        assert!(
-            plain == none,
-            "with no services of its own, the entry differs from a page with none at {size:?}"
-        );
-        write(&folder, &format!("no-services-{width}"), size, &none);
-        let (rt, rgba) = picture(
-            size,
-            |s| show_empty(s, services_without_sign_in()),
-            &free_key(1, HOLIDAYS),
-        );
-        assert!(!words(&rt, EMPTY_LIST));
-        write(&folder, &format!("empty-list-{width}"), size, &rgba);
-    }
-    let (_, rgba) = picture(
-        (980., 640.),
-        |s| show_empty(s, no_services()),
-        "sign-ins-1-title",
-    );
-    write(&folder, "empty-list-no-services-980", (980., 640.), &rgba);
-    let crowded = |s: &mut App| show(s, Some(WORK), services_crowded());
-    let (rt, rgba) = picture((980., 640.), crowded, &card_key(WORK));
-    assert_crowded(&rt, false);
-    write(&folder, "crowded-980", (980., 640.), &rgba);
-    let size = window_for_pane(NARROW_PANE, 640.);
-    let (rt, rgba) = picture(size, crowded, &card_key(WORK));
-    assert_crowded(&rt, true);
-    write(&folder, "crowded-pane-540", size, &rgba);
-    let crowded = |s: &mut App| show(s, None, services_free_crowded());
-    let (_, rgba) = picture(size, crowded, &free_key(1, HOLIDAYS));
-    write(&folder, "without-sign-in-long-pane-540", size, &rgba);
-    let size = (980., 640.);
-    let weather = free_key(1, WEATHER);
-    let mut rt = ready(size, |s| show(s, None, services()), &weather);
-    rt.update(|_, tx| crate::ui::focus(tx, pane_key(1)));
-    wait(&mut rt, "the list has the keyboard", |rt| {
-        focused(rt) == Some(pane_key(1))
-    });
-    key(&mut rt, Key::End);
-    key(&mut rt, Key::Up);
-    assert_eq!(picked(&rt), service(WEATHER));
-    wait(&mut rt, "the picked service is marked", |rt| {
-        washed_row(rt, &weather)
-    });
-    settle(&mut rt, 3);
-    let rgba = capture(&mut rt, size);
-    write(&folder, "without-sign-in-picked-980", size, &rgba);
 }

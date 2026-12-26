@@ -28,6 +28,26 @@ pub(super) fn viewport(pane: u64) -> String {
     format!("status-log-{pane}")
 }
 
+/// The log's controls in the order drawn: its level chips and its filter,
+/// unless there is no log to filter, then its lines.
+pub(super) fn stops(pane: u64, reads: Option<&WindowReads<WindowId>>) -> Vec<String> {
+    if reads.is_some_and(|reads| reads.log_notice.is_some()) {
+        return Vec::new();
+    }
+    let mut keys: Vec<String> = Levels::EVERY.into_iter().map(chip_key).collect();
+    keys.push(filter_key(pane));
+    let log = reads.map(|reads| &reads.log);
+    let shown = log.and_then(|log| Some(!log.lines()?.is_empty() || log.newer_hidden()));
+    if shown == Some(true) {
+        keys.push(viewport(pane));
+    }
+    keys
+}
+
+fn chip_key(levels: Levels) -> String {
+    format!("status-log-levels-{}", levels.label())
+}
+
 /// What the list holds at index `at`: a line by its place in the held
 /// lines, or one of the notes at its ends.
 #[derive(Clone, Copy)]
@@ -174,7 +194,7 @@ fn chips(picked: Levels, window: WindowId, p: &Palette) -> El {
         .children(Levels::EVERY.into_iter().map(|levels| {
             let on = levels == picked;
             let chip = row()
-                .key(format!("status-log-levels-{}", levels.label()))
+                .key(chip_key(levels))
                 .role("radio")
                 .label(levels.label())
                 .checked(on)
@@ -412,9 +432,8 @@ fn draw_line(
 
 fn level_ink(tone: Tone, p: &Palette) -> Color {
     match tone {
-        Tone::Quiet => p.ink_3,
-        Tone::Faint => p.ink_4,
-        Tone::Warn => p.warn,
+        Tone::Quiet | Tone::Faint => p.ink_3,
+        Tone::Warn => p.page_warning,
         Tone::Danger => p.danger,
     }
 }

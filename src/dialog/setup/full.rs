@@ -15,7 +15,7 @@ use crate::state::{App, InWindow, WindowId};
 use crate::ui::app_icon;
 use crate::ui::scale::{HEADING, S4, S8, S16, TEXT};
 
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 /// The parts list's width: wider than the sheet's, as the window has room.
@@ -34,10 +34,10 @@ pub(super) const BAR: &str = "setup-window-bar";
 /// window: the welcome's run of it, and any run while CortexKit isn't set
 /// up here, as the welcome would stand in place of the window's frame.
 ///
-/// The page for a copy Subconscious doesn't recognise leaves setup as it
-/// finds it: in front of the page when it was the whole window, however it
-/// was opened, and hidden behind it when it was a sheet over the frame. That
-/// page ends the welcome, so only what was drawn last can tell the two apart.
+/// Any other page that takes the window leaves setup as it finds it: in front
+/// of the page when it was the whole window, however it was opened, and
+/// otherwise a sheet, which the page hides or stands under. Such a page ends
+/// the welcome, so only what was drawn last can tell the two apart.
 pub(crate) fn draw(s: &InWindow, cx: &Cx<App>) -> Option<El> {
     let opened = super::opened(s, s.id())?;
     // A scene's sample page of restoring a vault stands in place of
@@ -46,8 +46,10 @@ pub(crate) fn draw(s: &InWindow, cx: &Cx<App>) -> Option<El> {
     if let Some(sample) = &opened.recovery {
         return Some(super::recovery_scenes::frame(s, sample, cx));
     }
-    if crate::module_health::recovery::shows(s).is_none() {
-        let whole = opened.full || crate::module_health::welcome::shows(s).is_some();
+    let page = crate::module_health::page(s);
+    let welcome = matches!(page, Some(crate::module_health::Page::Welcome(_)));
+    if welcome || page.is_none() {
+        let whole = opened.full || welcome;
         opened.drawn_whole.set(whole);
     }
     (opened.full || opened.drawn_whole.get()).then(|| frame(s, opened, cx))

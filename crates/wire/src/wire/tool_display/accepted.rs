@@ -2,8 +2,8 @@
 //! that a cache keeps the call's settled state rather than the last body
 //! the wire happened to bring.
 //!
-//! A reply can carry more than the display took from it: a start record or
-//! live output that stands in only while the call runs, a record that
+//! A reply can carry more than the display took from it: a start record
+//! that stands in only while the call runs, a record that
 //! conflicts with the one held, or a late body that says no detail is kept
 //! after a final one arrived. Keeping such a body would make the next open
 //! of the call start from it. What is written here is built from the held
@@ -18,29 +18,33 @@ pub const NO_DETAIL: &[u8] = br#"{"result":{"detail":null}}"#;
 
 impl ToolDisplay {
     /// Whether the call's record is settled ([`Record::settled`]) under the
-    /// view this display holds now. A record waiting to be read again,
-    /// because the view of its pin grew since it landed, may still be
-    /// reinterpreted, so it is not.
+    /// view this display holds now.
     pub fn record_settled(&self, key: &Key, call: &str) -> bool {
         self.sessions.get(key).is_some_and(|session| {
             session.loading_window_ms.is_some()
-                && !session.stale.contains_key(call)
                 && session.records.get(call).is_some_and(Record::settled)
         })
     }
 
-    /// Whether the call's detail is settled: a final detail, or no detail
-    /// beside a settled record that says none can be read. An empty answer
-    /// for a call still running, or one whose record names a detail, may
-    /// still be followed by a detail.
+    /// Whether the call's detail is settled: a detail that was read once the
+    /// record was settled, or none beside a settled record that says there is
+    /// none. While the call runs, or its record names a detail, one may still
+    /// follow.
     pub fn detail_settled(&self, key: &Key, call: &str) -> bool {
-        match self.kept_detail(key, call) {
-            None => false,
-            Some(detail) if !detail.is_null() => true,
-            Some(_) => {
-                self.record_settled(key, call)
-                    && self.record(key, call).is_some_and(|record| !record.detail)
+        let Some(session) = self.sessions.get(key) else {
+            return false;
+        };
+        if !self.record_settled(key, call) {
+            return false;
+        }
+        match session.details.get(call) {
+            Some((sent, detail)) if !detail.is_null() => {
+                session.settled.get(call).is_some_and(|at| sent > at)
             }
+            _ => session
+                .records
+                .get(call)
+                .is_some_and(|record| !record.detail),
         }
     }
 
@@ -52,8 +56,7 @@ impl ToolDisplay {
     /// - a records read: each call's record, when settled
     ///   ([`Self::record_settled`]), with its completion and whether a
     ///   detail can be read, never a start record;
-    /// - a detail read: the detail, when settled ([`Self::detail_settled`]),
-    ///   never live output.
+    /// - a detail read: the detail, when settled ([`Self::detail_settled`]).
     ///
     /// A template read gives `None`: its bytes are checked against their
     /// digest and never change, so they are kept as they came.

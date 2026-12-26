@@ -5,6 +5,7 @@ use alfonso_core::panes::room::{
     posting::{self, Kept},
 };
 use alfonso_core::panes::rooms;
+use alfonso_core::spoken;
 use alfonso_core::wire::outbox::Tone;
 use alfonso_core::wire::rooms::{PendingSend, Room};
 use rune::{
@@ -475,7 +476,7 @@ fn mark_control(s: &App, pane: u64, pending: &PendingSend, mark: posting::Mark) 
     let colour = match mark.tone {
         Tone::Danger => p.danger,
         Tone::Quiet => p.ink_3,
-        Tone::Warn | Tone::Temporary => p.warn,
+        Tone::Warn | Tone::Temporary => p.page_warning,
     };
     let key = super::waiting::mark_key(&pending.id);
     let (room, id, control) = (pending.room.clone(), pending.id.clone(), key.clone());
@@ -512,7 +513,7 @@ fn sending_status(p: &Palette, pane: u64, pending: &PendingSend) -> El {
     let status = posting::sending_status(&pending.state);
     let colour = match status.tone {
         Tone::Quiet => p.ink_3,
-        Tone::Warn | Tone::Temporary => p.warn,
+        Tone::Warn | Tone::Temporary => p.page_warning,
         Tone::Danger => p.danger,
     };
     let action = |key: String, name: &'static str| {
@@ -601,10 +602,12 @@ pub(super) fn entry(s: &App, pane: u64, view: &RowsLook, one: &Row) -> El {
     let p = &s.palette;
     match one {
         Row::Earlier => {
-            let name = rules::earlier_label(s.data.room_feed(&view.room).reading_older);
+            let feed = s.data.room_feed(&view.room);
+            let name = rules::earlier_label(feed.reading_older);
+            let failed = feed.older_failed.clone().filter(|_| !feed.reading_older);
             let id = view.room.clone();
             let window = view.window;
-            row().w_full().justify_center().pt(S10).child(
+            let button = row().w_full().justify_center().child(
                 control("room-earlier", name)
                     .center_y()
                     .gap(S6)
@@ -621,9 +624,17 @@ pub(super) fn entry(s: &App, pane: u64, view: &RowsLook, one: &Row) -> El {
                         s.windows.get_mut(window).panes.room_posts.older(pane, &id);
                         s.wake_for_poll();
                     }),
-            )
+            );
+            let why = failed.map(|why| {
+                row()
+                    .w_full()
+                    .justify_center()
+                    .px(GUTTER)
+                    .child(text(why).font(scale::META).color(p.ink_3).min_w(0.).wrap())
+            });
+            col().w_full().pt(S10).gap(S6).child(button).children(why)
         }
-        Row::Day(day) => row().w_full().justify_center().pt(S16).child(
+        Row::Day(day) => item(day).w_full().justify_center().pt(S16).child(
             words(day, 11., REGULAR, p.ink_3)
                 .nowrap()
                 .px(S10)
@@ -646,8 +657,15 @@ pub(super) fn entry(s: &App, pane: u64, view: &RowsLook, one: &Row) -> El {
                 post,
                 menu,
             )
+            .role("listitem")
+            .label(post.spoken(s.zone()))
         }
     }
+}
+
+/// A row of the list that says `words`.
+fn item(words: &str) -> El {
+    row().role("listitem").label(words)
 }
 
 /// What a post's menu acts on, kept by the two controls that open it: a
@@ -888,7 +906,7 @@ fn mark(kind: &str) -> &'static Icon {
 }
 
 fn quiet_line(p: &Palette, line: String, mark: Option<&'static Icon>) -> El {
-    row()
+    item(&line)
         .w_full()
         .justify_center()
         .center_y()
@@ -948,6 +966,7 @@ fn post_row(s: &App, pane: u64, view: &RowsLook, post: &Post, menu: Option<&Menu
         let window = view.window;
         content = content.child(
             control(format!("room-fold-{}", post.seq), label)
+                .label(spoken::about(label, &post.spoken(s.zone())))
                 .child(
                     words(
                         label,
@@ -1001,7 +1020,7 @@ fn post_row(s: &App, pane: u64, view: &RowsLook, post: &Post, menu: Option<&Menu
         .border_layout()
         .child(content)
         .children(post.number().map(|(number, label)| {
-            words(number, 11., REGULAR, p.ink_4)
+            words(number, 11., REGULAR, p.ink_3)
                 .key(format!("room-number-{}", post.seq))
                 .label(label)
                 .nowrap()
@@ -1039,7 +1058,7 @@ fn post_row(s: &App, pane: u64, view: &RowsLook, post: &Post, menu: Option<&Menu
         });
     let time = post
         .time(s.zone())
-        .map(|time| words(time, 11., REGULAR, p.ink_4).nowrap());
+        .map(|time| words(time, 11., REGULAR, p.ink_3).nowrap());
     let urgent = post.urgent.then(|| {
         words(rules::URGENT, 10.5, REGULAR, p.ink)
             .px(S6)
@@ -1228,18 +1247,21 @@ fn markdown(s: &App, pane: u64, view: &RowsLook, post: &Post, shown: &str, strip
         };
         Some((span, LinkPaint::new().color(ink)))
     };
-    Markdown::new(shown)
+    let author = post.who.agent.clone();
+    let source = shown.to_string();
+    let markdown = Markdown::new(shown)
         .html_as_text(true)
-        .link_menu(false)
+        .input_transform(crate::ui::links::shown_code())
         .style(style)
         .selectable(true)
         .tasks_read_only()
         .wrap_anywhere(true)
         .link_style(paint)
-        .link_ring(move |href| href.starts_with(MENTION_PREFIX).then_some((rule, 1.)))
-        .on_link_tx(move |s: &mut App, href, tx| {
-            super::open_link(s, pane, &id, href, tx);
-        })
+        .link_ring(move |href| href.starts_with(MENTION_PREFIX).then_some((rule, 1.)));
+    let open = move |s: &mut App, href: &str, tx: &mut Tx| {
+        super::open_link(s, pane, (&id, author.as_deref()), href, tx);
+    };
+    crate::ui::links::linked(s, markdown, &source, None, open)
         .build(&s.kit)
         .key("room-markdown")
         .min_w(0.)
@@ -1302,7 +1324,7 @@ fn quote_of(s: &App, quote: &Quote) -> El {
             .center_y()
             .gap(5.)
             .child(icon(&UNDO, 12., p.ink_4))
-            .child(words(rules::EARLIER_REPLY, 11.5, REGULAR, p.ink_4).truncate()),
+            .child(words(rules::EARLIER_REPLY, 11.5, REGULAR, p.ink_3).truncate()),
     }
 }
 

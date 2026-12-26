@@ -390,3 +390,35 @@ fn catalog_escape_closes_the_removal() {
     until(&mut rt, |rt| holds(rt, &manage::remove_key(pane)));
     assert!(!shows(&rt, removal::UNINSTALLS));
 }
+
+/// The box names the packages that go along with the one removed, three of
+/// them at first, and the button beside them names the rest.
+#[test]
+fn the_removal_names_what_goes_along_and_its_button_names_the_rest() {
+    let mut rt = crate::screen_tests::buttons::scene("catalog-remove-along", (1280., 900.));
+    let pane = super::scenes::side_pane(&rt.state);
+    let inside = |rt: &Runtime<App>, key: &str| {
+        let part = rect_of(rt, key).unwrap_or_else(|| panic!("no {key}"));
+        let whole = rect_of(rt, &format!("catalog-{pane}-remove-box")).unwrap();
+        assert!(
+            part[0] >= whole[0] && part[0] + part[2] <= whole[0] + whole[2],
+            "{key} stays inside the box: {part:?} in {whole:?}"
+        );
+    };
+    let more = format!("catalog-{pane}-remove-leaving");
+    assert!(shows(&rt, "and 2 more"));
+    assert!(shows(&rt, "which nothing else uses."));
+    inside(&rt, &more);
+    let named = |rt: &Runtime<App>, title: &str| {
+        rt.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .any(|text| text.starts_with("Also removes Memory base,") && text.contains(title))
+    };
+    assert!(named(&rt, "People"));
+    assert!(!named(&rt, "Dates"));
+    press(&mut rt, &more);
+    until(&mut rt, |rt| named(rt, "Dates"));
+    assert!(named(&rt, "Places and Dates, which nothing else uses."));
+    assert!(rect_of(&rt, &more).is_none());
+}

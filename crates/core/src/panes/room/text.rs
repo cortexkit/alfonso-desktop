@@ -1,6 +1,7 @@
 //! Words, dates, and folded text on a room post.
 
 use crate::clock::Zone;
+use crate::phrases::capitalized;
 use chrono::Datelike as _;
 
 use crate::wire::rooms::{AnswerChannel, VerifiedWords};
@@ -52,10 +53,7 @@ pub fn system_line(
         other => {
             let spaced = other.replace('_', " ");
             if authors.is_empty() {
-                let mut chars = spaced.chars();
-                chars.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().chain(chars).collect()
-                })
+                capitalized(&spaced)
             } else {
                 format!("{who} \u{b7} {spaced}")
             }

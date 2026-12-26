@@ -180,7 +180,7 @@ fn automatic_updates_need_a_fresh_press_after_the_fleet_changes_at_position_zero
     });
     let pane = pane_id(&rt.state);
     // Each read of another fleet's switch is shown under a new token, whose
-    // serial names the control.
+    // serial names the box the control stands in.
     let switch = |serial: u64| format!("automatic-{pane}-{serial}");
     let read = |s: &mut App, fleet: &str, number| {
         let offers = inventory(fleet, number);
@@ -239,7 +239,7 @@ fn automatic_updates_need_a_fresh_press_after_the_fleet_changes_at_position_zero
         alfonso_core::panes::catalog::update::automatic::CHANGED
     ));
     rt.update(|s, _| s.windows.first_mut().gate.look_only());
-    enter(&mut rt, &switch(1));
+    enter(&mut rt, &format!("automatic-{pane}"));
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
@@ -1305,8 +1305,9 @@ fn page_top(rt: &Runtime<App>, words: &str) -> f32 {
         .unwrap_or_else(|| panic!("the page says {words:?}"))[1]
 }
 
-/// The words of the page's buttons (other than Check again), top to
-/// bottom, each with the role a screen reader is given.
+/// The spoken names of the page's buttons (other than Check again), top to
+/// bottom, each with the role a screen reader is given. A row's button names the
+/// row after its words.
 fn page_buttons(rt: &Runtime<App>) -> Vec<(String, String)> {
     let refresh = refresh_key(pane_id(&rt.state));
     let mut found: Vec<_> = rt
@@ -1356,7 +1357,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
         page_buttons(&rt),
         [
             button(facts::UPDATE_THIS_COMPUTER),
-            button(facts::REVIEW_UPDATE)
+            button("Review update: CTO persona")
         ]
     );
     assert!(all_in_page(&rt, facts::SKIPPED).is_empty());
@@ -1388,7 +1389,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
         page_buttons(&rt),
         [
             button(facts::UPDATE_THIS_COMPUTER),
-            button(facts::REVIEW_UPDATE)
+            button("Review update: CTO persona")
         ]
     );
 
@@ -1410,7 +1411,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert!(all_in_page(&rt, facts::UP_TO_DATE).is_empty());
     assert!(all_in_page(&rt, facts::COMPUTER_CURRENT).is_empty());
     assert!(all_in_page(&rt, "Not included in this update").is_empty());
-    assert_eq!(page_buttons(&rt), [button(facts::REVIEW_UPDATE)]);
+    assert_eq!(page_buttons(&rt), [button("Review update: CTO persona")]);
 
     // A restart and an update together: the restart first, and both the
     // restart and Update this computer….
@@ -1427,10 +1428,10 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert_eq!(
         page_buttons(&rt),
         [
-            button(facts::RESTART),
-            button(facts::RELEASE_NOTES),
+            button("Restart Alfonso: Alfonso 0.1.1 is ready"),
+            button("Release notes: Voice and Media"),
             button(facts::UPDATE_THIS_COMPUTER),
-            button(facts::REVIEW_UPDATE),
+            button("Review update: CTO persona"),
         ]
     );
     assert!(all_in_page(&rt, facts::SKIPPED).is_empty());
@@ -1709,6 +1710,23 @@ fn unread_facts_list_nothing_as_skipped_and_skipped_alone_has_no_entry() {
         assert!(rect_of(&rt, UPDATES_TRIGGER).is_some());
     }
     assert!(pressed.borrow().is_empty());
+}
+
+/// An update cut off by a power cut is named with what helps, and its button
+/// opens the window that finishes it.
+#[test]
+fn a_cut_off_update_is_named_and_finished_from_the_page() {
+    let (mut rt, pressed) = on_updates((1280., 800.), sample_updates::cut_off);
+    assert!(has(&rt, facts::CUT_OFF));
+    let helps = "The last update was cut off before it was finished. Start it again to finish it.";
+    assert!(has(&rt, helps));
+    assert!(all_in_page(&rt, facts::UNAVAILABLE).is_empty());
+    assert!(rect_of(&rt, UPDATES_TRIGGER).is_some());
+    let button = (facts::FINISH_UPDATE.to_owned(), "button".to_owned());
+    assert_eq!(page_buttons(&rt), [button]);
+    let finish = foot(&rt);
+    hit(&mut rt, &finish);
+    assert_eq!(*pressed.borrow(), [Action::UpdateThisComputer]);
 }
 
 /// Expected positions in each reference report at 1280 by 800: the top of
@@ -2184,7 +2202,7 @@ fn an_incomplete_catalog_check_lists_its_update_then_says_some_went_unchecked() 
     assert!(page_top(&rt, "CTO persona") < page_top(&rt, facts::UNCHECKED));
     assert_eq!(
         page_buttons(&rt),
-        [(facts::REVIEW_UPDATE.to_owned(), "button".to_owned())]
+        [("Review update: CTO persona".to_owned(), "button".to_owned())]
     );
     assert!(rect_of(&rt, UPDATES_TRIGGER).is_some());
     let pane = pane_id(&rt.state);

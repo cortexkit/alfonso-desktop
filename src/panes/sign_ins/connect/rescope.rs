@@ -120,6 +120,7 @@ pub(in crate::panes::sign_ins) fn picker(
 ) -> El {
     let p = &s.palette;
     let picked = pick(s, need).filter(|pick| offered.contains(pick));
+    let waits = s.panes.sign_ins.vault.another_open(need);
     let mut accounts = col()
         .key(format!("connect-{}-accounts", need_key(need)))
         .w_full()
@@ -150,6 +151,7 @@ pub(in crate::panes::sign_ins) fn picker(
         .child(sheet_view::words(s, rescope::LEAD, SMALL, p.ink_3))
         .child(accounts)
         .child(sheet_view::words(s, rescope::NOTE, SMALL, p.ink_3))
+        .children(waits.then(|| super::draw::another_open(s, super::draw::waits_key(need))))
         .child(
             rune::row().min_w(0.).center_y().child(
                 list::command(
@@ -157,7 +159,7 @@ pub(in crate::panes::sign_ins) fn picker(
                     words,
                     Weight::Primary,
                     Size::Form,
-                    picked.is_some(),
+                    picked.is_some() && !waits,
                     press,
                 )
                 .press_on_return()

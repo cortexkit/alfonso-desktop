@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use super::assess::{Blocker, FleetChange, Line, Part, push, visible};
 use crate::panes::card_picks;
 use crate::panes::card_picks::{ShownOption, ShownSection};
+use crate::permission_sign::review as signed;
 use crate::wire::card_picks::{Section, Selections};
 use crate::wire::projects::review::{Need, PackageRef, Pick, PickOption, Review};
 
@@ -106,7 +107,15 @@ fn offerable(pick: &Pick, lines: &[Line], parts: &[Part]) -> bool {
             && !start.is_empty()
             && in_order(pick, start)
     });
-    kind && !pick.key.is_empty() && options && counts && pick.plain() && note && preselected
+    // Only a list of Fonsos gives permissions, and only ones for its options.
+    let signs = pick.grant.is_none() || (pick.kind == ALFONSO && signed::readable(pick));
+    kind && !pick.key.is_empty()
+        && options
+        && counts
+        && pick.plain()
+        && note
+        && preselected
+        && signs
 }
 
 /// Whether `ids` are options of `pick`, each once and in the list's order.

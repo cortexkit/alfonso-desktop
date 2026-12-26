@@ -9,22 +9,37 @@ use subc_client_rs::CallError;
 use super::*;
 use crate::screen_tests::{click, rect_of, settle, window_of};
 
+#[cfg(tests_in = "details")]
 mod browse;
+#[cfg(tests_in = "details")]
 mod computer;
+#[cfg(tests_in = "details")]
 mod flows;
+#[cfg(tests_in = "details")]
 mod folders;
+#[cfg(tests_in = "details")]
 mod harness;
+#[cfg(tests_in = "details")]
 mod harness_names;
+#[cfg(tests_in = "details")]
 mod hire;
+#[cfg(tests_in = "details")]
 mod history;
 mod place;
+#[cfg(tests_in = "details")]
 mod rail;
+#[cfg(tests_in = "details")]
 mod remote_scenes;
 
 pub(in crate::dialog) type Calls = Rc<RefCell<Vec<(Op, Value)>>>;
 
+/// A window whose details open with pages at the left, ready to open them.
 pub(in crate::dialog) fn window() -> (Runtime<App>, String, Calls) {
-    let mut rt = window_of((1400., 1000.));
+    window_sized((1400., 1000.))
+}
+
+pub(in crate::dialog) fn window_sized(size: (f32, f32)) -> (Runtime<App>, String, Calls) {
+    let mut rt = window_of(size);
     let calls = Calls::default();
     let sent = calls.clone();
     rt.update(|s, _| {
@@ -73,6 +88,14 @@ pub(in crate::dialog) fn default_reply(
             json!({"code": "unknown_method", "message": "no such method"}),
         ));
     }
+    if op == Op::PluginAccessPrepare {
+        // Save asks first whether a plugin turned on has a permission to sign.
+        // These tests' Service Connections doesn't know the question, so the
+        // plugin is turned on as before, and nothing here counts the asking.
+        return Err(scenes::refusal(
+            json!({"code": "unknown_method", "message": "no such method"}),
+        ));
+    }
     let mut seen = calls.borrow_mut();
     let count = seen.iter().filter(|(sent, _)| *sent == op).count();
     seen.push((op, params.clone()));
@@ -103,7 +126,7 @@ pub(in crate::dialog) fn default_reply(
         Op::CoreAgentOpenWork => {
             json!({"result":{"open_work":[], "total":if count == 1 { 2 } else { 0 }}})
         }
-        // What the Alfonso is made of, which the Made of row counts:
+        // What the Alfonso is made of, for the pages that show it:
         // Prefrontal's pinned sample.
         Op::CoreAgentConfiguration => {
             crate::dialog::persona_config::scenes::case("fresh")["reply"].clone()
@@ -194,10 +217,67 @@ pub(super) fn key(rt: &mut Runtime<App>, key: Key) {
     settle(rt, 3);
 }
 
+/// The page of the details that `key` stands on; none for a control that
+/// stands beside every page, or on one that opens inside.
+fn page_of(key: &str) -> Option<Part> {
+    match key {
+        own_bot::BUTTON => Some(Part::GitHub),
+        window::MEMORIES => Some(Part::Memory),
+        RENAME | PERSONA | PURPOSE_CHANGE | REPORTS_OPEN | window::PROJECT => Some(Part::About),
+        super::harness::MOVE | super::computer::MOVE | questions::FIELD => Some(Part::About),
+        super::folders::PICK | super::folders::ADD | super::browse::OPEN => Some(Part::Folders),
+        _ if key.starts_with("details-folder") => Some(Part::Folders),
+        // A tab of the page of its own is a page here.
+        _ => alfonso_core::panes::persona_config::Tab::ALL
+            .into_iter()
+            .find(|tab| crate::dialog::persona_config::tab_key(*tab) == key)
+            .map(Part::of),
+    }
+}
+
+/// Whether the list of pages is drawn, with what the Fonso is made of in it.
+pub(in crate::dialog) fn made_of_shown(rt: &Runtime<App>) -> bool {
+    rect_of(rt, &window::list_key(Part::Tools)).is_some()
+}
+
+/// Opens a page from the list, as a person does.
+pub(crate) fn turn_to(rt: &mut Runtime<App>, part: Part) {
+    let rect = rect_of(rt, &window::list_key(part)).expect("the page's place in the list");
+    click(rt, rect);
+    settle(rt, 3);
+}
+
 pub(in crate::dialog) fn press(rt: &mut Runtime<App>, key: &str) {
+    if rect_of(rt, key).is_none()
+        && let Some(part) = page_of(key)
+    {
+        turn_to(rt, part);
+        if rect_of(rt, key).is_none() && key.starts_with("persona-config-tab-") {
+            return;
+        }
+    }
+    bring_into_sight(rt, key);
     let rect = rect_of(rt, key).unwrap_or_else(|| panic!("control {key} is missing"));
     click(rt, rect);
     settle(rt, 4);
+}
+
+/// Scrolls the shown page to `key`, as a person does to press what stands
+/// below its foot.
+fn bring_into_sight(rt: &mut Runtime<App>, key: &str) {
+    let (Some([_, top, _, high]), Some([_, y, _, h])) =
+        (rect_of(rt, window::SCROLL), rect_of(rt, key))
+    else {
+        return;
+    };
+    let on_page = element(rt, |e| e.key.as_deref() == Some(key)).is_some_and(|control| {
+        element(rt, |e| e.key.as_deref() == Some(window::SCROLL))
+            .is_some_and(|page| control.path.starts_with(&page.path))
+    });
+    if on_page && (y < top || y + h > top + high) {
+        rt.update(|_, tx| tx.scroll_into_view_in(window::SCROLL, key));
+        settle(rt, 3);
+    }
 }
 
 fn rename_as(rt: &mut Runtime<App>, name: &str) {
@@ -285,7 +365,7 @@ fn details_prompt_refusal_changes_no_name_or_field() {
     for (reply, notice) in [
         (
             scenes::write_case("agent.rename-cancel")["reply"].clone(),
-            "Not confirmed, so nothing was changed.",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
         ),
         (
             scenes::write_case("agent.rename-cant-show")["reply"].clone(),
@@ -296,7 +376,7 @@ fn details_prompt_refusal_changes_no_name_or_field() {
         // reply built here has the same three members.
         (
             json!({"code":"operator_confirmation_busy", "detail":null, "message":"another operator confirmation is outstanding"}),
-            "Another confirmation is still open. Answer it, then try again.",
+            "Verify it\u{2019}s you is already open for something else. Answer it, then try again.",
         ),
     ] {
         let (mut rt, id, _) = window();
@@ -463,6 +543,14 @@ fn start_hold(rt: &mut Runtime<App>) -> (f32, f32) {
 fn release(rt: &mut Runtime<App>, at: (f32, f32)) {
     rt.pointer_up(at.0, at.1);
     rt.frame(0.);
+}
+
+/// Holds the retire button for as long as it asks.
+pub(super) fn hold_retire(rt: &mut Runtime<App>) {
+    let at = start_hold(rt);
+    seconds(rt, alfonso_core::hold::DURATION.as_secs_f64() + 0.25);
+    release(rt, at);
+    settle(rt, 2);
 }
 
 fn seconds(rt: &mut Runtime<App>, secs: f64) {
@@ -636,7 +724,7 @@ fn details_all_three_openers_restore_the_keyboard() {
     }
 }
 
-/// Where the keyboard lands when the details open: on the first row. Every
+/// Where the keyboard lands when the details open: on About in the list. Every
 /// entrance opens them through `open`, and going back or forward to them
 /// does too.
 #[test]
@@ -648,7 +736,9 @@ fn details_opening_focus() {
         opened(&rt.state, crate::state::FIRST).map(Opened::agent),
         Some(id.as_str())
     );
-    rt.update(|_, tx| assert_eq!(tx.focused(), Some(RENAME)));
+    rt.update(|_, tx| {
+        assert_eq!(tx.focused(), Some(window::list_key(Part::About).as_str()));
+    });
 }
 
 /// Prefrontal's releases before the persona picker report no persona, and so
@@ -658,7 +748,11 @@ fn details_opening_focus() {
 fn details_says_when_prefrontal_reports_no_persona() {
     let (mut rt, id, _calls) = window();
     rt.update(|s, _| {
-        s.data.details.by_agent.remove(&id);
+        // An answer that says nothing of a persona.
+        s.data
+            .details
+            .by_agent
+            .insert(id.clone(), Default::default());
     });
     show(&mut rt, &id);
     assert!(
@@ -792,11 +886,15 @@ fn details_scenes_draw_held_facts_and_the_three_pinned_pack_states() {
             .1;
         rt.update(|s, _| scene(s));
         settle(&mut rt, 4);
-        assert!(text(
-            &rt,
-            "A Fonso in the Bakehouse workspace · lives on mac-garden · OpenCode 2"
-        ));
-        assert!(text(&rt, "Built in"));
+        turn_to(&mut rt, Part::About);
+        for fact in [
+            "mac-garden",
+            "OpenCode 2",
+            "Its project, in the workspace Bakehouse",
+        ] {
+            assert!(text(&rt, fact), "{name}: {fact}");
+        }
+        turn_to(&mut rt, Part::Memory);
         for word in [
             "Its files aren't on this computer.",
             "This version is blocked.",
@@ -841,6 +939,8 @@ fn details_memory_row_says_the_pack_magic_context_uses_when_none_is_recorded() {
             .unwrap()
             .1;
         rt.update(|s, _| scene(s));
+        settle(&mut rt, 2);
+        turn_to(&mut rt, Part::Memory);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !in_row(&rt, title) {
             assert!(

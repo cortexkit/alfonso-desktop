@@ -1,7 +1,6 @@
 //! Run an authorized hold write once, then take its answer on the
 //! window thread. The fleet status watch, not a write's reply, shows the hold.
 
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
@@ -10,7 +9,7 @@ use alfonso_core::model::{Agent, DndLayer, Model};
 use alfonso_core::wire::dnd::{self, Change, Done, Failure};
 use rune::Tx;
 
-use super::reach::Away;
+use super::reach::{Away, WritePlace};
 use super::screen_reader::{self, Target};
 use super::{Data, Live};
 use crate::shown::{Change as Changed, Shown, ShownBy};
@@ -30,9 +29,10 @@ pub(crate) fn wake_for_send(
     until: Instant,
 ) -> Option<Receiver<WakeReply>> {
     s.data.keep_dnd_refusal(agent, HoldKind::Sleep, None);
-    if s.data
-        .health
-        .known_unreachable(&s.data.link, alfonso_core::wire::prefrontal_id())
+    if s.data.write_place(agent) == WritePlace::Here
+        && s.data
+            .health
+            .known_unreachable(&s.data.link, alfonso_core::wire::PREFRONTAL)
     {
         return None;
     }
@@ -42,7 +42,7 @@ pub(crate) fn wake_for_send(
         calls(Change::Wake.op(), Change::Wake.params(agent), reply);
         return Some(receive);
     }
-    s.live.as_ref()?.wake_for_send(agent, until)
+    s.live.as_ref()?.wake_for_send(&mut s.data, agent, until)
 }
 
 /// The person picked `change` for the Fonso `agent`, in its rail menu or
@@ -63,7 +63,11 @@ pub(crate) fn pick(s: &mut App, tx: &mut Tx, reviewed: &Reviewed, change: Change
     let agent = reviewed.agent.clone();
     let reviewed = reviewed.clone();
     let (control, summary) = checked(change);
-    let operation = change.operation(&agent);
+    let place = reviewed.place.clone();
+    if matches!(place, WritePlace::Waiting(_)) {
+        return;
+    }
+    let operation = place.operation(None, change.operation(&agent));
     let mut seen = versions(&s.data);
     let arrived = reviewed.clone();
     let arrival = move |data: &Data, _: &Model| {
@@ -74,8 +78,11 @@ pub(crate) fn pick(s: &mut App, tx: &mut Tx, reviewed: &Reviewed, change: Change
         seen = versions;
         arrived.arrived(data)
     };
-    let current =
-        move |s: &App, _: WindowId| reviewed.holds(&s.data, &s.model).then(|| operation.clone());
+    let shown = place.clone();
+    let current = move |s: &App, _: WindowId| {
+        (reviewed.holds(&s.data, &s.model) && s.data.write_place(&reviewed.agent) == shown)
+            .then(|| operation.clone())
+    };
     screen_reader::perform(
         s,
         tx,
@@ -83,7 +90,7 @@ pub(crate) fn pick(s: &mut App, tx: &mut Tx, reviewed: &Reviewed, change: Change
         summary.into(),
         press,
         Target::new(current, arrival),
-        move |s, _| send(s, &agent, change),
+        move |s, _| send(s, &agent, change, &place),
     );
 }
 
@@ -106,7 +113,7 @@ fn checked(change: Change) -> (&'static str, &'static str) {
 }
 
 /// Sends `change` for `agent`, once, after its press passed the gate.
-fn send(s: &mut App, agent: &str, change: Change) {
+fn send(s: &mut App, agent: &str, change: Change, place: &WritePlace) {
     if change.hold() == HoldKind::Sleep {
         s.data.keep_dnd_refusal(agent, HoldKind::Sleep, None);
     }
@@ -121,7 +128,7 @@ fn send(s: &mut App, agent: &str, change: Change) {
     if !s
         .live
         .as_ref()
-        .is_some_and(|live| live.write_dnd(agent, change))
+        .is_some_and(|live| live.write_dnd(&mut s.data, agent, change, place))
     {
         s.data.finish_dnd(agent, change, Err(Failure::Unanswered));
     }
@@ -132,6 +139,7 @@ fn send(s: &mut App, agent: &str, change: Change) {
 #[derive(Clone)]
 pub(crate) struct Reviewed {
     agent: String,
+    place: WritePlace,
     kind: HoldKind,
     name: String,
     binding: Option<u64>,
@@ -147,6 +155,7 @@ impl Reviewed {
         let id = &shown.id;
         Self {
             agent: id.clone(),
+            place: data.write_place(id),
             kind,
             name: shown.name.clone(),
             fleet_name: Shown::peek(&data.fleet).name(id).map(str::to_owned),
@@ -173,6 +182,7 @@ impl Reviewed {
         let name = fleet.name(&self.agent);
         let row = row_hold(data, &self.agent, self.kind);
         name == self.fleet_name.as_deref()
+            && data.write_place(&self.agent) == self.place
             && (!fleet.read || name == Some(self.name.as_str()))
             && data.binding_number(&self.agent) == self.binding
             && data.away(&self.agent) == self.away
@@ -207,18 +217,27 @@ fn versions(data: &Data) -> [u64; 3] {
 }
 
 impl Live {
-    fn wake_for_send(&self, agent: &str, until: Instant) -> Option<Receiver<WakeReply>> {
-        let consumer = Arc::clone(self.consumer.get()?);
+    fn wake_for_send(
+        &self,
+        data: &mut Data,
+        agent: &str,
+        until: Instant,
+    ) -> Option<Receiver<WakeReply>> {
+        let write = self.write_to(data, agent)?;
         let agent = agent.to_owned();
         let waker = self.out.waker.clone();
         let (reply, receive) = mpsc::channel();
         let task = self.runtime.spawn(async move {
+            let options = subc_client_rs::CallOptions {
+                timeout: until.saturating_duration_since(Instant::now()),
+                ..alfonso_core::wire::call_options()
+            };
             tokio::select! {
                 // If the task first runs after the deadline, don't start a
                 // clear after the message is already free to go out.
                 biased;
                 () = tokio::time::sleep_until(until.into()) => Err(Failure::Unanswered),
-                answer = dnd::send(&consumer, &agent, Change::Wake) => answer,
+                answer = dnd::send(&write, &agent, Change::Wake, options) => answer,
             }
         });
         self.runtime.spawn(async move {
@@ -229,10 +248,14 @@ impl Live {
         Some(receive)
     }
 
-    fn write_dnd(&self, agent: &str, change: Change) -> bool {
-        let Some(consumer) = self.consumer.get().map(Arc::clone) else {
+    fn write_dnd(&self, data: &mut Data, agent: &str, change: Change, place: &WritePlace) -> bool {
+        if data.write_place(agent) != *place {
+            return false;
+        }
+        let Some(write) = self.write_to(data, agent) else {
             return false;
         };
+        let from = write.conn().paired_fingerprint().map(str::to_owned);
         let (out, task, agent) = (
             self.out.clone(),
             self.runtime.handle().clone(),
@@ -241,13 +264,15 @@ impl Live {
         self.runtime.spawn(async move {
             let target = agent.clone();
             let answer = task
-                .spawn(async move { dnd::send(&consumer, &target, change).await })
+                .spawn(async move {
+                    dnd::send(&write, &target, change, alfonso_core::wire::call_options()).await
+                })
                 .await
                 .unwrap_or_else(|error| {
                     alfonso_core::log_line!("{}: the call stopped: {error}", change.hold().label());
                     Err(Failure::Unanswered)
                 });
-            out.change(move |data| data.finish_dnd(&agent, change, answer));
+            out.change(move |data| data.finish_dnd_from(&agent, change, from, answer));
         });
         true
     }
@@ -260,15 +285,33 @@ impl Data {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub(crate) fn dnd_refusal_words(&self, agent: &Agent, refused: &Refused) -> String {
+        let computer = self.move_computer_after(&agent.id, refused.from.as_deref());
+        refused.words_on(&agent.name, computer.as_deref())
+    }
+
     pub(crate) fn finish_dnd(
         &mut self,
         agent: &str,
         change: Change,
         answer: Result<Done, Failure>,
     ) {
+        self.finish_dnd_from(agent, change, None, answer);
+    }
+
+    pub(crate) fn finish_dnd_from(
+        &mut self,
+        agent: &str,
+        change: Change,
+        from: Option<String>,
+        answer: Result<Done, Failure>,
+    ) {
+        if answer == Err(Failure::Moved) {
+            self.refresh_holder(agent);
+        }
         let refused = answer
             .err()
-            .map(|why| Refused { change, why })
+            .map(|why| Refused { change, why, from })
             .filter(|refused| {
                 // The fleet status watch may have confirmed the write before the reply arrived.
                 !ShownBy::peek(&self.residences)
@@ -286,7 +329,7 @@ impl Data {
                     .iter()
                     .find(|refused| refused.change.hold() == kind)
             });
-            if prev.copied() == next {
+            if prev == next.as_ref() {
                 return false;
             }
             let refusals = held.entry(agent.to_owned()).or_default();

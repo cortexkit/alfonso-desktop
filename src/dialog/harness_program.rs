@@ -182,11 +182,11 @@ fn press(s: &mut App, harness: &str, act: Act, tx: &mut Tx) {
         }),
         Act::Settings => leave_for(s, tx, open_settings),
         Act::Doctor => {
-            s.open_doctor(
-                tx.window_key(),
+            s.press_doctor(
                 alfonso_core::panes::doctor::CalledFrom::CommandList,
                 None,
                 None,
+                tx,
             );
             tx.instant();
         }

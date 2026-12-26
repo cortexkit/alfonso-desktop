@@ -92,12 +92,3 @@ fn a_documents_diagram_copies_its_code_and_source_shows_it() {
     settle(&mut rt, 3);
     assert!(drawing(&rt).is_none() && shows_code(&rt));
 }
-
-#[test]
-#[ignore = "draws a picture where READER_PICTURE names a file"]
-fn picture_of_a_documents_diagram() {
-    let file = std::env::var_os("READER_PICTURE").expect("READER_PICTURE");
-    let mut rt = reader(1400., true, 2.);
-    let pixels = crate::screen_tests::gpu::Pictures::sized(2800, 1700).capture(&mut rt);
-    rune::render::write_png(std::path::Path::new(&file), 2800, 1700, &pixels).unwrap();
-}

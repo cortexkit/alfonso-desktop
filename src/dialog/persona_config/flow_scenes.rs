@@ -14,9 +14,9 @@
 use rune::Tx;
 use serde_json::{Value, json};
 
+use super::Opened;
 use super::flows::{Group, Section, copy_part, group_part, section_part};
 use super::scenes::{opened, templates};
-use super::{Opened, open};
 use crate::shown::Shown;
 use crate::state::App;
 
@@ -145,13 +145,19 @@ fn page(s: &mut App) -> String {
         &serde_json::to_vec(&configuration_reply()).unwrap(),
     )
     .expect("the pinned configuration decodes");
+    opened(s).take_read(&read);
     Shown::apply(&mut s.data.configurations, |held| {
         held.set(&id, Ok(read));
         true
     });
-    open(s, &id, crate::dialog::details::MADE_OF, &mut Tx::default());
+    crate::dialog::persona_config::scenes::on_tab(
+        s,
+        &id,
+        alfonso_core::panes::persona_config::Tab::Tools,
+        &mut Tx::default(),
+    );
     hold_reads(s, &id, 0);
-    opened(s).tab = alfonso_core::panes::persona_config::Tab::Flows;
+    super::scenes::show(s, alfonso_core::panes::persona_config::Tab::Flows);
     id
 }
 

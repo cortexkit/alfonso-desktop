@@ -18,11 +18,13 @@ use alfonso_core::{
             Target,
         },
         dreamer,
-        memories::{BulkAction, PageRead, PageStep, detail_actions},
+        memories::{BulkAction, PageRead, PageStep, Paged, SEARCH_PAUSE, Took, detail_actions},
+        panes::REFUSED_THERE,
         place::{Action, Destination, TITLE, Tab, workspaces_unlisted},
         scene_focus,
         watch::{Subscription, Watch, WatchAction, WatchView},
     },
+    panes::notes::Home,
     wire::{
         self, Op,
         ask_again::AskAgain,
@@ -37,6 +39,8 @@ use serde_json::Value;
 use subc_client_rs::CallError;
 
 use crate::{
+    magic_context::home::{self as whereabouts, MemoryHome},
+    shared_clock,
     shown::Shown,
     state::{
         App,
@@ -52,6 +56,8 @@ use alfonso_core::views::Component;
 /// Each window's one wake for the next memory of a run's details that
 /// couldn't be read. Any number no other wake in the window uses.
 const WAKE: WakeKey = WakeKey::new(0x4D43_5255_4E4D_454D);
+/// The same for the end of a pause in typing into one of its searches.
+const SEARCH_WAKE: WakeKey = WakeKey::new(0x4D43_5345_4152_4348);
 
 #[derive(Default)]
 pub(super) struct Driver {
@@ -62,6 +68,9 @@ pub(super) struct Driver {
     /// once: the watch and the reads cover them all.
     scopes: Vec<Scope>,
     wanted: MountedReads,
+    /// The paired computers Alfonsos were on when last looked, each with the
+    /// name of its place then ([`places_in_use`]).
+    places: Vec<(String, String)>,
     sent: Vec<MountedRead>,
     due: Vec<MountedRead>,
     arrived: Vec<Arrival>,
@@ -78,9 +87,11 @@ pub(super) struct Driver {
     pane_pages: Vec<MountedRead>,
     run_memory_reads: Vec<u64>,
     /// The memories of a run's details whose read failed, and when each goes
-    /// again, on the windows' clock.
+    /// again, on the clock all windows share.
     run_memory_again: AskAgain<u64, f64>,
     simulator: simulator::Driver,
+    /// The words typed into a search that it doesn't look for yet.
+    typing: Vec<Typing>,
     #[cfg(test)]
     pub(super) calls: Option<Calls>,
     /// Which recorded answers a test holds back, to hand in later and out
@@ -96,6 +107,16 @@ pub(crate) type Calls = Box<dyn FnMut(Op, Value) -> Option<Vec<u8>>>;
 /// Which recorded answers a test holds back.
 #[cfg(test)]
 type Hold = Box<dyn Fn(Op, &Value) -> bool>;
+
+/// Words in a search field of `window`, which take effect at `at` on the
+/// windows' clock unless the person types on.
+struct Typing {
+    window: WindowId,
+    /// The Memories pane whose search it is, or none for the page's.
+    pane: Option<(String, u64)>,
+    words: String,
+    at: f64,
+}
 
 #[derive(PartialEq, Eq)]
 struct Scope {
@@ -131,9 +152,10 @@ enum Token {
         id: u64,
     },
     PanePage(MountedRead),
-    Notes(alfonso_core::panes::notes::Home, Option<String>),
-    /// A memory's words, for a row of the Simulator tab.
-    Words(u64),
+    Notes(Home, Option<String>),
+    /// A memory's words, for a row of the Simulator tab, from the paired
+    /// computer that has it or from this one.
+    Words(Option<Home>, u64),
 }
 
 struct Arrival(Token, Result<Vec<u8>, CallError>);
@@ -151,7 +173,7 @@ impl Token {
             Self::Run(_, _, run) => (Op::OccipitalCommandsRun, value(run)),
             Self::RunMemory { id, .. } => (Op::McMemoriesGet, serde_json::json!({"id": id})),
             Self::PanePage(read) => (read.op, read.params.clone()),
-            Self::Words(id) => (Op::McMemoriesGet, simulator::words_params(*id)),
+            Self::Words(_, id) => (Op::McMemoriesGet, simulator::words_params(*id)),
             Self::Notes(home, cursor) => {
                 let read = home.read(cursor.clone());
                 (read.op(), read.params().clone())
@@ -189,9 +211,9 @@ fn send(s: &mut App, token: Token) {
     };
     let out = live.out.clone();
     let Some(via) = via else {
-        // The note's computer can't be reached the way the control was
-        // shown for: the answer is a failure, so the read or run isn't
-        // left waiting for an answer that never comes.
+        // The computer can't be reached the way the control or the list was
+        // shown for: the answer is a failure, so the read or run isn't left
+        // waiting for an answer that never comes.
         if route(s, &token).is_some() {
             let failed = PairedError::NotSent(PairedFailure::CannotBeReached).into();
             out.change(move |data| {
@@ -242,11 +264,27 @@ pub(crate) fn run_note(s: &mut App, window: WindowId, pane: u64, request: AppRun
     send(s, Token::Run(window, Slot::Note(pane), Box::new(request)));
 }
 
-/// The home chat of the Notes pane a token is for, when its Alfonso is read
-/// from a paired computer: its notes and their commands go there. Every
-/// other token goes to this computer.
-fn route(s: &App, token: &Token) -> Option<alfonso_core::panes::notes::Home> {
+/// The paired computer a read goes to, by the home of the Alfonso it is
+/// for.
+fn home_there(read: &MountedRead) -> Option<Home> {
+    Some(Home {
+        place: Some(read.place.clone()?),
+        project: read.owner.as_ref()?.owner.clone()?,
+        session: read.session.clone()?,
+        // The link says where the read goes. Only a list of notes is looked
+        // up by its computer.
+        computer: None,
+    })
+}
+
+/// The home chat of the Alfonso a token is for, when that is read from a
+/// paired computer: its notes and their commands go there, and so do the
+/// reads of its memories and upkeep. Every other token goes to this
+/// computer.
+fn route(s: &App, token: &Token) -> Option<Home> {
     let home = match token {
+        Token::Read(read) | Token::PanePage(read) => home_there(read),
+        Token::Words(home, _) => home.clone(),
         Token::Notes(home, _) => Some(home.clone()),
         Token::List(window, Slot::Note(pane), _)
         | Token::Preview(window, Slot::Note(pane), _)
@@ -262,15 +300,10 @@ fn route(s: &App, token: &Token) -> Option<alfonso_core::panes::notes::Home> {
 /// The connection to the paired computer that holds the Alfonso whose home
 /// is `home`, while it is still read over the link `home` names: a write
 /// for a command run, a read for anything else.
-fn there(
-    live: &Live,
-    data: &mut Data,
-    home: &alfonso_core::panes::notes::Home,
-    op: Op,
-) -> Option<Via> {
+fn there(live: &Live, data: &mut Data, home: &Home, op: Op) -> Option<Via> {
     let key = (home.session.harness.clone(), home.session.session.clone());
     let agent = data.chat_agent(&key)?.to_owned();
-    if crate::magic_context::notes::place(data, &agent) != Some(home.place.clone()) {
+    if crate::magic_context::notes::place(data, &agent) != home.place {
         return None;
     }
     if op == Op::OccipitalCommandsRun {
@@ -353,6 +386,18 @@ fn tab_reads(view: &MagicView, project: &str, reads: &mut Vec<MountedRead>) {
     }
 }
 
+/// `read` sent to the computer `home` names, when that is a paired one.
+fn there_or_here(read: MountedRead, home: &MemoryHome) -> MountedRead {
+    match home {
+        MemoryHome::There(home) => MountedRead {
+            place: home.place.clone(),
+            session: Some(home.session.clone()),
+            ..read
+        },
+        MemoryHome::Here | MemoryHome::Away { .. } => read,
+    }
+}
+
 fn pane_page(query: &PaneQuery, category: &str, cursor: Option<String>) -> MountedRead {
     let owner = Destination::Project(query.project.clone()).owner();
     let key = alfonso_core::magic_context::memories::PageKey {
@@ -370,13 +415,27 @@ fn pane_page(query: &PaneQuery, category: &str, cursor: Option<String>) -> Mount
     )
 }
 
-/// The Magic Context panes the window `window` shows, each by the page it
-/// is on and its id there, with the project it shows.
-fn panes_of(s: &App, window: WindowId) -> Vec<((String, u64), Component, String)> {
+/// A Memories or Dreamer pane a window shows.
+struct PaneAt {
+    /// The page it is on and its id there.
+    key: (String, u64),
+    component: Component,
+    project: String,
+    /// Where its Alfonso's memories are read.
+    home: MemoryHome,
+}
+
+/// The Magic Context panes the window `window` shows.
+fn panes_of(s: &App, window: WindowId) -> Vec<PaneAt> {
     let page = &s.view_of(window).id;
     s.magic_context_panes(window)
         .into_iter()
-        .map(|(pane, component, project)| ((page.clone(), pane), component, project.to_owned()))
+        .map(|(pane, component, agent, project)| PaneAt {
+            key: (page.clone(), pane),
+            component,
+            project: project.to_owned(),
+            home: whereabouts::of(s, agent),
+        })
         .collect()
 }
 
@@ -391,25 +450,39 @@ fn sync_pane_filters(s: &mut App) {
         }
         let bound: BTreeMap<_, _> = panes_of(s, window)
             .into_iter()
-            .filter(|(_, component, _)| *component == Component::Memories)
-            .map(|(pane, _, id)| (pane, id))
+            .filter(|pane| pane.component == Component::Memories)
+            .map(|pane| {
+                let place = pane.home.place().map(str::to_owned);
+                (pane.key, (pane.project, place))
+            })
             .collect();
         let filters = &view_of(s, window).pane_filters;
         if filters.len() == bound.len()
-            && bound.iter().all(|(pane, project)| {
+            && bound.iter().all(|(pane, (project, place))| {
                 filters
                     .get(pane)
-                    .is_some_and(|filter| &filter.project == project)
+                    .is_some_and(|filter| &filter.project == project && &filter.place == place)
             })
         {
             continue;
         }
         let filters = &mut s.windows.get_mut(window).magic.pane_filters;
-        filters.retain(|pane, filter| bound.get(pane) == Some(&filter.project));
-        for (pane, project) in bound {
-            filters
+        filters.retain(|pane, filter| {
+            bound
+                .get(pane)
+                .is_some_and(|(project, _)| *project == filter.project)
+        });
+        for (pane, (project, place)) in bound {
+            let filter = filters
                 .entry(pane)
                 .or_insert_with(|| PaneFilter::new(&project));
+            // The same project on another computer keeps the search and the
+            // folds, but not the memory shown whole, whose number means
+            // another memory there.
+            if filter.place != place {
+                filter.place = place;
+                filter.whole = None;
+            }
         }
     }
 }
@@ -417,28 +490,67 @@ fn sync_pane_filters(s: &mut App) {
 fn pane_demand(s: &App, reads: &mut Vec<MountedRead>) -> (Vec<String>, Vec<MountedRead>) {
     let mut projects = Vec::new();
     let mut pages = Vec::new();
-    let held = &s.data.magic_context;
+    let mut homes: Vec<Home> = Vec::new();
     for window in s.windows.ids() {
         let view = view_of(s, window);
-        for (pane, component, project) in panes_of(s, window) {
-            let project = project.as_str();
-            add_new(&mut projects, [project.to_owned()]);
+        for pane in panes_of(s, window) {
+            let project = pane.project.as_str();
+            // This computer's watch follows the projects read here. What is
+            // read from a paired one is read again as its own context watch
+            // names the chat it was read for.
+            let home = match pane.home {
+                MemoryHome::Here => {
+                    add_new(&mut projects, [project.to_owned()]);
+                    MemoryHome::Here
+                }
+                // Two Alfonsos of one project there share its reads.
+                MemoryHome::There(home) => {
+                    let same =
+                        |held: &&Home| held.place == home.place && held.project == home.project;
+                    if let Some(first) = homes.iter().find(same) {
+                        MemoryHome::There(first.clone())
+                    } else {
+                        homes.push(home.clone());
+                        MemoryHome::There(home)
+                    }
+                }
+                MemoryHome::Away { .. } => continue,
+            };
+            let place = home.place();
             let owner = Destination::Project(project.into()).owner();
-            match component {
+            let mut read = |read| reads.push(there_or_here(read, &home));
+            match pane.component {
                 Component::Dreamer => {
-                    reads.push(mounted(owner.clone(), &memories::dreamer_status(project)));
-                    reads.push(mounted(
+                    read(mounted(owner.clone(), &memories::dreamer_status(project)));
+                    read(mounted(
                         owner,
                         &dreamer::runs_read(project, Paging::default()),
                     ));
                 }
                 Component::Memories => {
-                    reads.push(mounted(owner.clone(), &memories::stats(owner)));
-                    let Some(filter) = view.pane_filters.get(&pane) else {
+                    read(mounted(owner.clone(), &memories::stats(owner)));
+                    let (Some(filter), Some(held)) = (
+                        view.pane_filters.get(&pane.key),
+                        s.data.magic_context.at(place),
+                    ) else {
                         continue;
                     };
                     let sight = &filter.sight;
                     let query = filter.query();
+                    let mut page = |category: &str| {
+                        let read = there_or_here(pane_page(&query, category, None), &home);
+                        if !pages.contains(&read) {
+                            pages.push(read);
+                        }
+                    };
+                    // Which kinds have the words is only known once each
+                    // was asked.
+                    if !query.text.is_empty() {
+                        for (category, _) in held.pane_kinds(&query) {
+                            page(category);
+                        }
+                        continue;
+                    }
                     for line in held
                         .pane_lines(filter)
                         .into_iter()
@@ -449,12 +561,10 @@ fn pane_demand(s: &App, reads: &mut Vec<MountedRead>) -> (Vec<String>, Vec<Mount
                             PaneLine::Category(_, _, false) => continue,
                             PaneLine::Category(category, _, true)
                             | PaneLine::Memory(category, ..)
-                            | PaneLine::More(category, _) => category,
+                            | PaneLine::Reading(category)
+                            | PaneLine::More(category, ..) => category,
                         };
-                        let read = pane_page(&query, &category, None);
-                        if !pages.contains(&read) {
-                            pages.push(read);
-                        }
+                        page(&category);
                     }
                 }
                 _ => unreachable!(),
@@ -518,16 +628,21 @@ fn page_reads(s: &App, window: WindowId) -> (Vec<MountedRead>, Scope) {
     }
     if view.tab == Tab::Memories || you {
         let lines = seen.lines();
-        for line in lines
+        let near = lines
             .get(view.memory_sight.start.min(lines.len())..view.memory_sight.end.min(lines.len()))
-            .unwrap_or(&[])
-        {
-            if !view.closed.contains(line.category()) {
-                let read = memory_page(view, line.category());
-                if !wanted.contains(&read) {
-                    wanted.push(read);
-                }
-            }
+            .unwrap_or(&[]);
+        // Which kinds have the words searched for is only known once each was
+        // asked, so a search asks them all.
+        let kinds: Vec<&str> = if seen.searching() {
+            seen.categories().map(|(category, _)| category).collect()
+        } else {
+            near.iter()
+                .map(Line::category)
+                .filter(|category| !view.closed.contains(*category))
+                .collect()
+        };
+        for kind in kinds {
+            add_new(&mut wanted, [memory_page(view, kind)]);
         }
         if let Some((_, request)) = view.memories.detail_read() {
             wanted.push(mounted(view.destination.owner(), &request));
@@ -624,30 +739,32 @@ pub(crate) fn demand(s: &mut App) {
         .map(|conn| s.data.context_moves.on(&conn));
     notices(&mut s.data, moves.as_ref());
     leave_lost_workspaces(s);
+    follow_links(s);
     sync_pane_filters(s);
-    let queries: Vec<PaneQuery> = s
+    let queries: Vec<(Option<String>, PaneQuery)> = s
         .windows
         .iter()
         .flat_map(|window| Shown::peek(&window.magic).pane_filters.values())
-        .map(PaneFilter::query)
+        .map(|filter| (filter.place.clone(), filter.query()))
         .collect();
     apply_place(&mut s.data.magic_context, |held| {
-        let before = held.pane_memories.len();
-        held.pane_memories
-            .retain(|query, _| queries.contains(query));
-        before != held.pane_memories.len()
+        let mut changed = false;
+        let mut keep = |place: Option<&str>, pages: &mut BTreeMap<PaneQuery, _>| {
+            let before = pages.len();
+            pages.retain(|query, _| {
+                queries
+                    .iter()
+                    .any(|(at, asked)| at.as_deref() == place && asked == query)
+            });
+            changed |= before != pages.len();
+        };
+        keep(None, &mut held.pane_memories);
+        for (place, there) in &mut held.there {
+            keep(Some(place), &mut there.pane_memories);
+        }
+        changed
     });
     let shown = page_windows(s);
-    // Words typed into a window's search take effect once its poll runs.
-    for &window in &shown {
-        let view = view_of(s, window);
-        if view.search.text != view.memories.key().text {
-            let key = view.memories.key().clone();
-            s.change_magic(window, |view, pages| {
-                view.filter(key.status, key.category, pages)
-            });
-        }
-    }
     forget_unseen(s);
     simulator::forget_unseen(s);
     // Each window that shows the page asks for what its own view shows;
@@ -677,6 +794,69 @@ pub(crate) fn demand(s: &mut App) {
     }
     driver.due.retain(|read| driver.wanted.0.contains(read));
 }
+
+/// The paired computers Alfonsos are on, by fingerprint, each with the name
+/// of the place read there now: the link to it, or the computer alone while it
+/// has none ([`crate::magic_context::notes::place`]). None while nothing of
+/// theirs is held.
+fn places_in_use(s: &App) -> Vec<(String, String)> {
+    let mut places = Vec::new();
+    if s.data.magic_context.there.is_empty() {
+        return places;
+    }
+    for agent in &s.model.agents {
+        let computer = s.data.write_place(&agent.id).computer().map(str::to_owned);
+        let place = crate::magic_context::notes::place(&s.data, &agent.id);
+        add_new(&mut places, computer.zip(place));
+    }
+    places
+}
+
+/// Keeps what was read of a paired computer when its link goes and when
+/// another one takes its place: it moves to the new place, and stays shown
+/// there until the reads over the new link answer. An answer still under way
+/// over the old one names the old place, and is dropped. What was read of a
+/// computer that has no Alfonso any more is let go.
+fn follow_links(s: &mut App) {
+    let now = places_in_use(s);
+    let before = std::mem::replace(&mut s.data.magic_context_driver.places, now.clone());
+    let current = |place: &str| now.iter().any(|(_, now)| now == place);
+    let mut moved = BTreeMap::new();
+    apply_place(&mut s.data.magic_context, |held| {
+        for (computer, place) in &now {
+            let old = before
+                .iter()
+                .find(|(on, old)| on == computer && !current(old) && held.there.contains_key(old));
+            if let Some((_, old)) = old
+                && !held.there.contains_key(place)
+                && let Some(read) = held.there.remove(old)
+            {
+                held.there.insert(place.clone(), read);
+                moved.insert(old.clone(), place.clone());
+            }
+        }
+        let count = held.there.len();
+        held.there.retain(|place, _| current(place));
+        !moved.is_empty() || count != held.there.len()
+    });
+    if moved.is_empty() {
+        return;
+    }
+    // Each pane keeps its list and the memory it shows whole.
+    for window in s.windows.iter_mut() {
+        Shown::apply(&mut window.magic, |view| {
+            let mut changed = false;
+            for filter in view.pane_filters.values_mut() {
+                if let Some(place) = filter.place.as_ref().and_then(|place| moved.get(place)) {
+                    filter.place = Some(place.clone());
+                    changed = true;
+                }
+            }
+            changed
+        });
+    }
+}
+
 /// Whether `read` is wanted only for a project's row on the page's left:
 /// such a read waits for the watch to admit its project. It holds only if
 /// it holds for every window that wants the read: no pane shows the
@@ -684,7 +864,7 @@ pub(crate) fn demand(s: &mut App) {
 fn row_only(read: &MountedRead, scopes: &[Scope], panes: &[String]) -> bool {
     match (read.op, &read.owner) {
         (Op::McMemoriesStats | Op::McDreamerStatus, Some(owner))
-            if owner.level == memories::Level::Project =>
+            if owner.level == memories::Level::Project && read.place.is_none() =>
         {
             owner.owner.as_ref().is_some_and(|id| {
                 !panes.contains(id)
@@ -826,10 +1006,13 @@ async fn follow(conn: Conn, moves: SessionMoves, mut request: Subscription, out:
     }
 }
 
-/// The link to Magic Context is another one: memories of a run's details
-/// that couldn't be read go again at once.
+/// The app has a new link to Magic Context: what couldn't be read over the
+/// one before, memories of a run's details and pages of the Simulator's list,
+/// goes again at once.
 pub(super) fn link_changed(data: &mut Data) {
-    data.magic_context_driver.run_memory_again.all_at_once();
+    let driver = &mut data.magic_context_driver;
+    driver.run_memory_again.all_at_once();
+    driver.simulator.link_changed();
 }
 
 fn queue(driver: &mut Driver, read: MountedRead) {
@@ -840,18 +1023,17 @@ fn queue(driver: &mut Driver, read: MountedRead) {
 
 impl Data {
     /// A paired computer's context watch named `sessions` as changed: their
-    /// context is read again, and so are the notes a Notes pane shows of
-    /// any of them. Only this computer's watch says when notes change, so a
-    /// paired computer's notes are read again whenever their chat does.
+    /// context is read again, and so is what is shown of any of them besides:
+    /// notes, memories and upkeep. Only this computer's watch says when those
+    /// change, so a paired computer's are read again whenever the chat does.
     pub(crate) fn read_context_again_there(&mut self, sessions: Vec<SessionRef>) {
         let driver = &mut self.magic_context_driver;
-        let notes: Vec<MountedRead> = driver
+        let shown: Vec<MountedRead> = driver
             .wanted
             .0
             .iter()
             .filter(|read| {
-                read.op == Op::McNotesPage
-                    && read.place.is_some()
+                read.place.is_some()
                     && read
                         .session
                         .as_ref()
@@ -859,7 +1041,7 @@ impl Data {
             })
             .cloned()
             .collect();
-        for read in notes {
+        for read in shown {
             queue(driver, read);
         }
         self.read_context_again(sessions);
@@ -918,21 +1100,78 @@ fn notices(data: &mut Data, moves: Option<&SessionMoves>) {
     }
 }
 
+/// The words typed into this window's searches take effect once the person
+/// paused: the page's, and those of its Memories panes. Until then nothing is
+/// asked for them.
+fn search_after_a_pause(s: &mut App, tx: &mut Tx) {
+    let Some(window) = s.windows.id(tx.window_key()) else {
+        return;
+    };
+    let view = view_of(s, window);
+    let page = (visible(s, window) && view.search.text != view.memories.key().text)
+        .then(|| (None, view.search.text.clone()));
+    let panes = view
+        .pane_filters
+        .iter()
+        .filter(|(_, filter)| filter.search.text != filter.text)
+        .map(|(pane, filter)| (Some(pane.clone()), filter.search.text.clone()));
+    let typed: Vec<_> = page.into_iter().chain(panes).collect();
+    let now = tx.clock();
+    let typing = &mut s.data.magic_context_driver.typing;
+    let before: Vec<Typing> = typing
+        .extract_if(.., |typing| typing.window == window)
+        .collect();
+    let mut due = Vec::new();
+    let mut next = f64::INFINITY;
+    for (pane, words) in typed {
+        let at = before
+            .iter()
+            .find(|held| held.pane == pane && held.words == words)
+            .map_or(now + SEARCH_PAUSE, |held| held.at);
+        if at <= now {
+            due.push(pane);
+            continue;
+        }
+        next = next.min(at);
+        typing.push(Typing {
+            window,
+            pane,
+            words,
+            at,
+        });
+    }
+    tx.wake_at_key(SEARCH_WAKE, next);
+    for pane in due {
+        match pane {
+            None => {
+                let key = view_of(s, window).memories.key().clone();
+                s.change_magic(window, |view, pages| {
+                    view.filter(key.status, key.category, pages)
+                });
+            }
+            Some(pane) => {
+                let filters = &mut s.windows.get_mut(window).magic.pane_filters;
+                if let Some(filter) = filters.get_mut(&pane) {
+                    filter.text.clone_from(&filter.search.text);
+                    filter.sight = 0..1;
+                    filter.whole = None;
+                }
+            }
+        }
+        s.wake_for_poll();
+    }
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    search_after_a_pause(s, tx);
+    crate::magic_context::settle_text(s, tx);
     if s.live.is_none() {
         demand(s);
     }
     // The page's reads, its next pages and its commands follow every
     // window that shows it, whichever window's frame this is.
-    if page_in_sight(s)
-        && super::projects::connected(s)
-        && s.data.projects.registry.is_none()
-        && !s.data.projects.failed
-        && s.data.projects.list_pending.is_none()
-    {
-        let reason = super::projects::ListRead::Initial;
-        Shown::quiet(&mut s.data.projects).list_pending = Some(reason);
-        super::projects::read(s, super::projects::Read::List(reason));
+    if page_in_sight(s) {
+        crate::panes::projects::read_list(s);
     }
     let can_read = connected(s);
     if can_read {
@@ -956,8 +1195,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     more_panes(s);
     notes::more(s);
     more(s);
-    let due = more_tab(s, tx.clock());
-    tx.wake_at_key(WAKE, due.unwrap_or(f64::INFINITY));
+    let now = shared_clock::now(s, tx);
+    let due = more_tab(s, now.seconds());
+    tx.wake_at_key(WAKE, now.wake(due.unwrap_or(f64::INFINITY)));
     simulator::poll(s);
     show_commands(s);
     changed | tick_hold(s, tx)
@@ -1022,13 +1262,15 @@ fn begin_page(
 
 fn more_panes(s: &mut App) {
     let driver = &s.data.magic_context_driver;
-    let held = &s.data.magic_context;
-    if held.read_failed {
-        return;
-    }
     let mut due = Vec::new();
     for window in s.windows.iter() {
         for filter in Shown::peek(&window.magic).pane_filters.values() {
+            let Some(held) = s.data.magic_context.at(filter.place.as_deref()) else {
+                continue;
+            };
+            if held.read_failed {
+                continue;
+            }
             let query = filter.query();
             let range = &filter.sight;
             for line in held
@@ -1037,13 +1279,22 @@ fn more_panes(s: &mut App) {
                 .skip(range.start)
                 .take(range.len())
             {
-                let PaneLine::More(category, cursor) = line else {
+                let PaneLine::More(category, cursor, _) = line else {
                     continue;
                 };
                 let first = pane_page(&query, &category, None);
-                let read = pane_page(&query, &category, Some(cursor));
-                if driver.pane_pages.contains(&first)
-                    && !driver.sent.contains(&first)
+                let Some(first) = driver
+                    .pane_pages
+                    .iter()
+                    .find(|held| held.place == filter.place && held.params == first.params)
+                else {
+                    continue;
+                };
+                let read = MountedRead {
+                    params: pane_page(&query, &category, Some(cursor)).params,
+                    ..first.clone()
+                };
+                if !driver.sent.contains(first)
                     && !driver.sent.contains(&read)
                     && !due.contains(&read)
                 {
@@ -1058,7 +1309,8 @@ fn more_panes(s: &mut App) {
     }
 }
 
-/// Reads what the tab in sight still lacks, at `now` on the windows' clock.
+/// Reads what the tab in sight still lacks, at `now` on the clock all windows
+/// share.
 /// Returns when a memory in sight whose read failed goes again.
 fn more_tab(s: &mut App, now: f64) -> Option<f64> {
     let mut due = Vec::new();
@@ -1291,19 +1543,10 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                 .magic_context_driver
                 .sent
                 .retain(|sent| sent != &mounted);
-            let reply = decode(&page.read(), answer).or_else(|failure| {
-                let owner = &page.key().owner;
-                if failure.project_unknown()
-                    && owner.level == memories::Level::Project
-                    && let Some(project) = &owner.owner
-                {
-                    Ok(memories::MemoryPage::none_for(project))
-                } else {
-                    Err(failure)
-                }
-            });
+            let reply = decode(&page.read(), answer);
+            let mut on = None;
             let windows = &mut s.windows;
-            apply_place(&mut s.data.magic_context, |held| {
+            let changed = apply_place(&mut s.data.magic_context, |held| {
                 let evidence = (!bulk.is_empty())
                     .then(|| reply.as_ref().ok())
                     .flatten()
@@ -1315,8 +1558,8 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                         }
                     }
                 }
-                let changed = held.pages.apply_page(&page, reply);
-                if changed && let Some(rows) = evidence {
+                let applied = held.pages.apply_page(&page, reply);
+                if applied && let Some(rows) = evidence {
                     for (window, run) in &bulk {
                         change_view(windows, *window, |view| {
                             view.memories.apply_bulk_reread(
@@ -1328,8 +1571,16 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                         });
                     }
                 }
-                changed
-            })
+                // A list that is read again shows its earlier rows until as
+                // many are read, so nothing changed to draw yet.
+                on = held.pages.read_on(page.key());
+                applied && on.is_none()
+            });
+            if let Some(next) = on {
+                s.data.magic_context_driver.sent.push(mounted.clone());
+                send(s, Token::Page(mounted, next, bulk));
+            }
+            changed
         }
         Token::Read(read) => {
             s.data
@@ -1352,7 +1603,10 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                     .any(|window| view_of(s, window).destination == Destination::You);
             let tab_page = read.params.get("cursor").is_some()
                 && s.data.magic_context_driver.wanted.0.iter().any(|held| {
-                    read.op == held.op && read.owner == held.owner && read.session == held.session
+                    read.op == held.op
+                        && read.owner == held.owner
+                        && read.session == held.session
+                        && read.place == held.place
                 });
             if !mounted && !observation && !tab_page {
                 return false;
@@ -1361,13 +1615,16 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                 return simulator::apply(s, &read, answer);
             }
             let windows = &mut s.windows;
+            let why = why_failed(&read, &answer);
             apply_place(&mut s.data.magic_context, |held| {
-                apply_read(held, windows, &read, answer)
+                let held = held.at_mut(read.place.as_deref());
+                apply_read(held, windows, &read, answer) | say_why(held, why)
             })
         }
         Token::Notes(home, cursor) => notes::answer(s, home, cursor.as_deref(), answer, tx),
-        Token::Words(id) => simulator::apply_words(s, id, answer),
+        Token::Words(home, id) => simulator::apply_words(s, home, id, answer),
         Token::RunMemory { project, id } => {
+            let now = shared_clock::now(s, tx).seconds();
             s.data
                 .magic_context_driver
                 .run_memory_reads
@@ -1380,7 +1637,7 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                     kind: memories::RefusalKind::MemoryNotFound,
                     ..
                 }) => again.answered(&id),
-                Err(_) => again.failed(id, tx.clock()),
+                Err(_) => again.failed(id, now),
             }
             let memory = reply
                 .ok()
@@ -1396,8 +1653,13 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
             })
         }
         Token::PanePage(read) => {
+            // The first page of the same list, which it goes by.
+            let mut first = read.clone();
+            if let Some(params) = first.params.as_object_mut() {
+                params.remove("cursor");
+            }
             let driver = &mut s.data.magic_context_driver;
-            driver.sent.retain(|sent| sent != &read);
+            driver.sent.retain(|sent| sent != &read && sent != &first);
             let Some(project) = read.owner.as_ref().and_then(|owner| owner.owner.as_deref()) else {
                 return false;
             };
@@ -1409,15 +1671,28 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
                 archived: read.params["status"] == "archived",
                 text: read.params["text"].as_str().unwrap_or_default().into(),
             };
-            if !driver
-                .pane_pages
-                .contains(&pane_page(&query, category, None))
-            {
+            if !driver.pane_pages.contains(&first) {
                 return false;
             }
-            apply_place(&mut s.data.magic_context, |held| {
-                apply_pane_page(held, query, category, &read, answer)
-            })
+            let why = why_failed(&read, &answer);
+            let mut on = None;
+            let changed = apply_place(&mut s.data.magic_context, |held| {
+                let held = held.at_mut(read.place.as_deref());
+                let (changed, next) = apply_pane_page(held, query.clone(), category, &read, answer);
+                on = next;
+                changed | say_why(held, why)
+            });
+            if let Some(cursor) = on {
+                let next = MountedRead {
+                    params: pane_page(&query, category, Some(cursor)).params,
+                    ..first.clone()
+                };
+                // The list isn't read from its start again in the middle.
+                let sent = &mut s.data.magic_context_driver.sent;
+                sent.extend([first, next.clone()]);
+                send(s, Token::PanePage(next));
+            }
+            changed
         }
         Token::List(window, slot, read) => {
             let answer = answer
@@ -1445,45 +1720,60 @@ fn apply(s: &mut App, token: Token, answer: Result<Vec<u8>, CallError>, tx: &mut
         Token::Run(window, slot, run) => apply_run(s, window, slot, &run, command_reply(answer)),
     }
 }
+
+/// Why a read of a paired computer wasn't answered, as a sentence for the
+/// pane that says where the memories are.
+fn why_failed(read: &MountedRead, answer: &Result<Vec<u8>, CallError>) -> Option<String> {
+    read.place.as_ref()?;
+    Some(match answer {
+        Ok(_) | Err(CallError::Module(_)) => REFUSED_THERE.into(),
+        Err(error) => wire::out_of_reach("magic-context", error),
+    })
+}
+
+/// Keeps `why` beside a read that failed, and lets go of it once one
+/// answered.
+fn say_why(held: &mut Place, why: Option<String>) -> bool {
+    let why = why.filter(|_| held.read_failed);
+    let changed = held.why_failed != why;
+    held.why_failed = why;
+    changed
+}
+
+/// Applies a page of a Memories pane's list. Returns whether the list shows
+/// anything else now, and the cursor it reads on from before it does.
 fn apply_pane_page(
     held: &mut Place,
     query: PaneQuery,
     category: &str,
     read: &MountedRead,
     answer: Result<Vec<u8>, CallError>,
-) -> bool {
+) -> (bool, Option<String>) {
     let cursor = read.params["cursor"].as_str();
     let owner = Destination::Project(query.project.clone()).owner();
     let request = memories::page(owner, MemoryFilter::default(), Paging::default());
-    let reply = decode(&request, answer).or_else(|failure| {
-        if failure.project_unknown() {
-            Ok(memories::MemoryPage::none_for(&query.project))
-        } else {
-            Err(failure)
-        }
-    });
-    match reply {
+    match decode(&request, answer) {
         Ok(page) if page.owner == query.project && page.level == memories::Level::Project => {
             let pages = held.pane_memories.entry(query).or_default();
-            if let Some(cursor) = cursor {
-                if let Some(current) = pages
-                    .get_mut(category)
-                    .filter(|page| page.next.as_deref() == Some(cursor))
-                {
-                    append(&mut current.memories, page.memories, |row| row.id);
-                    current.next = page.next.filter(|next| next != cursor);
-                    return true;
-                }
-                false
-            } else {
-                insert(pages, category.into(), page)
-                    | std::mem::replace(&mut held.read_failed, false)
+            let list = pages.entry(category.to_owned()).or_default();
+            let recovered = std::mem::replace(&mut held.read_failed, false);
+            match list.take(cursor, page.memories, page.next) {
+                Took::Shown => (true, None),
+                Took::ReadOn(cursor) => (recovered, Some(cursor)),
+                Took::Nothing => (recovered, None),
             }
         }
-        Ok(_) => false,
+        Ok(_) => (false, None),
         Err(failure) => {
+            if let Some(list) = held
+                .pane_memories
+                .get_mut(&query)
+                .and_then(|pages| pages.get_mut(category))
+            {
+                list.stop_refresh();
+            }
             log_failed(held.read_failed, read, &failure);
-            !std::mem::replace(&mut held.read_failed, true)
+            (!std::mem::replace(&mut held.read_failed, true), None)
         }
     }
 }
@@ -1552,7 +1842,8 @@ fn apply_read(
                             | insert(&mut held.workspace_stats, id.to_owned(), stats)
                     }
                     (_, Some(project)) => {
-                        insert(&mut held.project_stats, project.to_owned(), stats)
+                        held.unknown_projects.remove(project)
+                            | insert(&mut held.project_stats, project.to_owned(), stats)
                     }
                     (_, None) => replace(&mut held.you, stats),
                 }
@@ -1569,9 +1860,11 @@ fn apply_read(
         Op::McDreamerRuns => {
             let Some(project) = project else { return false };
             let cursor = read.params["cursor"].as_str();
-            let tab = windows
-                .iter()
-                .any(|window| Shown::peek(&window.magic).shows_runs(project));
+            // The Dreamer tab shows this computer's runs only.
+            let tab = read.place.is_none()
+                && windows
+                    .iter()
+                    .any(|window| Shown::peek(&window.magic).shows_runs(project));
             let request = dreamer::runs_read(project, Paging::default());
             decode(&request, answer).map(|mut page| {
                 if page.project != project {
@@ -1665,10 +1958,15 @@ fn apply_read(
             match decode(&memories::get(id), answer) {
                 Ok(detail) => {
                     let memory = &detail.memory.memory;
+                    // A save can bring a memory to where it already was, and
+                    // its fields then still wait for that answer.
+                    let awaited = open_in
+                        .iter()
+                        .any(|&window| Shown::peek(&windows.get(window).magic).awaits_reading());
                     if memory.level != owner.level
                         || Some(memory.owner.as_str()) != project.or(Some("self"))
                         || memory.id != id
-                        || held.details.get(&id) == Some(&detail.memory)
+                        || (!awaited && held.details.get(&id) == Some(&detail.memory))
                     {
                         Ok(false)
                     } else {
@@ -1733,10 +2031,11 @@ fn apply_read(
     };
     // Magic Context knows only the projects it has a chat in, while the list
     // names every registered project, so a project row's counts can come back
-    // `project_unknown`. That project has no memories and no nightly upkeep;
-    // it is not a read that failed, and must not put the failure line on
-    // whichever page is showing. Its dreamer status never comes, so the
-    // refusal is kept: a Dreamer pane would otherwise wait for it forever.
+    // `project_unknown`. It lists none of that project's memories and keeps
+    // no nightly upkeep for it; it is not a read that failed, and must not
+    // put the failure line on whichever page is showing. Neither the counts
+    // nor the dreamer status ever come, so the refusals are kept: a pane
+    // would otherwise wait for them forever, or say that there are none.
     let answer = match answer {
         // An older Magic Context lists no workspace. Its page says so in
         // the list's place, and the other pages have nothing to say about it.
@@ -1757,11 +2056,10 @@ fn apply_read(
             ..
         }) if matches!(read.op, Op::McMemoriesStats | Op::McDreamerStatus) => Ok(project
             .is_some_and(|project| match read.op {
-                Op::McMemoriesStats => insert(
-                    &mut held.project_stats,
-                    project.to_owned(),
-                    memories::Stats::none_for(project),
-                ),
+                Op::McMemoriesStats => {
+                    held.project_stats.remove(project).is_some()
+                        | held.unknown_projects.insert(project.to_owned())
+                }
                 _ => held.dreamer_unknown.insert(project.to_owned()),
             })),
         // A status read that answers says Magic Context knows the project
@@ -1997,6 +2295,13 @@ fn apply_run(
     {
         return false;
     }
+    // An edit of the opened memory that went through, and the importance it
+    // sent: the fields then follow what Magic Context made of it.
+    let argument = |key: &str| run.args.get(key).and_then(Value::as_u64);
+    let applied = matches!(&answer, Ok(reply) if reply.outcome == "applied");
+    let saved = (applied && slot == Slot::Detail && run.id.ends_with("_memory_edit"))
+        .then(|| argument("id"))
+        .flatten();
     let mounted = &s.data.magic_context_driver.wanted;
     let windows = &mut s.windows;
     let mut update = None;
@@ -2011,6 +2316,9 @@ fn apply_run(
                     .apply_bulk_reply(&run.request_id, answer.as_ref(), &mut held.pages);
             }
             update = Some(dispatch.apply_run(&run.request_id, answer, mounted, now));
+            if let Some(id) = saved {
+                view.saved(id, argument("importance"));
+            }
             true
         });
         held.pages.revision() != before
@@ -2045,7 +2353,7 @@ fn apply_run(
     for read in update.rereads {
         queue(&mut s.data.magic_context_driver, read);
     }
-    if let Some(preview) = update.preview {
+    for preview in update.previews {
         send(s, Token::Preview(window, slot, preview));
     }
     true
@@ -2083,17 +2391,19 @@ fn shown(
                 .find(|(held, _)| *held == window)
                 .and_then(|(_, plans)| plans.get(&slot))
                 .is_some_and(|(was, _)| &target == was)
-                && requests.contains(params)
+                // A change that goes out again is the one that was sent,
+                // whatever its button would send now.
+                && (control.goes_again() || requests.contains(params))
         })
         && view_of(s, window)
             .commands
             .get(&slot)
-            .and_then(|dispatch| dispatch.control(params))
-            .as_ref()
-            == Some(control)
+            .is_some_and(|dispatch| dispatch.still_shown(control))
 }
 
-fn run(s: &mut App, window: WindowId, slot: Slot, request: Box<AppRunRequest>) {
+/// Sends `request`, which a press or a hold let through; `again` when it was
+/// sent before and its answer was lost.
+fn run(s: &mut App, window: WindowId, slot: Slot, request: Box<AppRunRequest>, again: bool) {
     if slot == Slot::Bulk {
         let action = if request.id.ends_with("_archive") {
             BulkAction::Archive
@@ -2103,8 +2413,18 @@ fn run(s: &mut App, window: WindowId, slot: Slot, request: Box<AppRunRequest>) {
         let request_id = request.request_id.clone();
         s.change_magic(window, |view, pages| {
             let pick = view.memories.picked().to_vec();
-            view.memories.begin_bulk(request_id, action, &pick, pages);
+            view.memories
+                .begin_bulk(request_id, action, &pick, again, pages);
         });
+    }
+    if slot == Slot::Detail
+        && request.id.ends_with("_memory_edit")
+        && let (Some(id), Some(text)) = (
+            request.args.get("id").and_then(Value::as_u64),
+            request.args.get("content").and_then(Value::as_str),
+        )
+    {
+        Shown::quiet(&mut s.windows.get_mut(window).magic).sent(id, text);
     }
     send(s, Token::Run(window, slot, request));
 }
@@ -2131,7 +2451,7 @@ pub(crate) fn press(
         .get_mut(&slot)
         .and_then(|dispatch| dispatch.press(control, press, gate, now))
     {
-        run(s, window, slot, Box::new(request));
+        run(s, window, slot, Box::new(request), control.goes_again());
     }
 }
 
@@ -2258,7 +2578,7 @@ fn tick_hold(s: &mut App, tx: &mut Tx) -> bool {
             tx.wake_at(tx.clock() + alfonso_core::hold::TICK.as_secs_f64());
         }
         HoldTick::Gone => {}
-        HoldTick::Run(request) => run(s, held.window, held.slot, request),
+        HoldTick::Run(request) => run(s, held.window, held.slot, request, false),
     }
     true
 }
@@ -2435,7 +2755,7 @@ pub(crate) fn scene(s: &mut App, state: &str) {
     let story = state.strip_prefix("story-");
     let state = match story {
         Some("opened") => "you",
-        Some("edited" | "left") => "memories",
+        Some("edited" | "left" | "changed" | "changed-all" | "changed-long") => "memories",
         Some(scene) => scene,
         None => state,
     };
@@ -2587,23 +2907,20 @@ fn seed_tabs(s: &mut App, state: &str) {
             );
         }
         "panes" => {
+            let mut kinds: BTreeMap<String, Vec<memories::Memory>> = BTreeMap::new();
             for memory in project_pages() {
-                let category = memory.category.clone();
                 if alfonso_core::magic_context::memories::is_live(&memory) {
-                    held.pane_memories
-                        .entry(PaneQuery::live(ATLAS))
+                    kinds
+                        .entry(memory.category.clone())
                         .or_default()
-                        .entry(category)
-                        .or_insert_with(|| memories::MemoryPage {
-                            owner: ATLAS.into(),
-                            level: memories::Level::Project,
-                            memories: Vec::new(),
-                            next: None,
-                        })
-                        .memories
                         .push(memory);
                 }
             }
+            let kinds = kinds
+                .into_iter()
+                .map(|(kind, rows)| (kind, Paged::new(rows, None)));
+            held.pane_memories
+                .insert(PaneQuery::live(ATLAS), kinds.collect());
         }
         _ => return,
     }
@@ -2866,6 +3183,21 @@ pub(crate) fn release_held(s: &mut App) {
     s.wake_for_poll();
 }
 
+/// Has every list in sight of `project`'s memories read again, as Magic
+/// Context's notice that they changed does.
+#[cfg(test)]
+pub(crate) fn memories_changed(s: &mut App, project: &str) {
+    let change = WatchChange::Memories {
+        level: memories::Level::Project,
+        owner: project.into(),
+    };
+    let driver = &mut s.data.magic_context_driver;
+    for read in driver.wanted.for_hint(&change) {
+        queue(driver, read);
+    }
+    s.wake_for_poll();
+}
+
 /// The reads the Magic Context driver wants, and those due to be sent, each
 /// by its operation and parameters.
 #[cfg(test)]
@@ -3072,15 +3404,7 @@ pub(crate) fn busy_tabs(s: &mut App, state: &str) {
             .categories()
             .map(|(category, _)| {
                 let rows = seen.page(Some(category)).unwrap().rows().unwrap().to_vec();
-                (
-                    category.to_owned(),
-                    memories::MemoryPage {
-                        owner: ATLAS.into(),
-                        level: memories::Level::Project,
-                        memories: rows,
-                        next: None,
-                    },
-                )
+                (category.to_owned(), Paged::new(rows, None))
             })
             .collect();
         s.data

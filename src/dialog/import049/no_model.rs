@@ -63,12 +63,11 @@ fn press(s: &mut App, act: &Act, from: &str, tx: &mut Tx) {
             }
             crate::dialog::harness_program::open(s, program, Write::Install, false, from, tx);
         }
-        Act::SignIns => {
+        Act::Open(page) => {
             // The sheet keeps everything it holds and reads the list again
             // when it is opened.
             s.close_dialog(tx.window_key());
-            s.press_view(crate::panes::sign_ins::TITLE, tx);
-            tx.instant();
+            crate::dialog::empty_models::open(s, *page, tx);
         }
         Act::ReadAgain(harness) => {
             source::read_again(s, harness);

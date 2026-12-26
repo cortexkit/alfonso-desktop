@@ -1,7 +1,7 @@
 //! A short menu over the window. Rune anchors it to a control or the pointer,
 //! keeps the rest of the window inert and gives focus back when it closes.
 
-use alfonso_core::menus::{RailAction, RailGroup, Row};
+use alfonso_core::menus::{RailGroup, Row, WindowRailAction};
 use rune::{El, HasPopup, Mods, Tx};
 use rune_kit::{Menu, MenuItem, Placement};
 
@@ -15,6 +15,8 @@ pub(crate) const SURFACE: &str = "alfonso-menu";
 pub struct Item {
     /// The words shown and spoken for the command.
     pub label: String,
+    /// What the label shortens, in full: spoken in its place, and its help.
+    pub whole: Option<String>,
     /// Whether the command is drawn in the danger colour.
     pub destructive: bool,
     /// Whether the item can be reached by the arrow keys or picked.
@@ -30,10 +32,18 @@ impl Item {
     ) -> Self {
         Self {
             label: label.into(),
+            whole: None,
             destructive: false,
             disabled: false,
             pick: Box::new(pick),
         }
+    }
+
+    /// The command with `whole` as its name in full, where the label is a
+    /// shorter one.
+    pub fn named(mut self, whole: String) -> Self {
+        self.whole = (whole != self.label).then_some(whole);
+        self
     }
 
     pub fn copy(label: &'static str, text: String) -> Self {
@@ -66,7 +76,7 @@ pub struct Opened {
     /// A line under a row's words, such as what a kind of project is for.
     descriptions: Vec<(usize, String)>,
     back: Option<Pick>,
-    pub(crate) rail_rows: Option<(String, Vec<Row<RailAction>>, Option<RailGroup>)>,
+    pub(crate) rail_rows: Option<(String, Vec<Row<WindowRailAction>>, Option<RailGroup>)>,
     /// The page, and the pane or group on it, the menu's rows act on. An
     /// edit from any window that takes either away closes the menu.
     pub(crate) bound: Option<(String, Option<u64>)>,
@@ -129,7 +139,8 @@ impl Opened {
         self
     }
 
-    /// Opens the shared menu only if one of its rows has a command.
+    /// Opens the shared menu only if one of its rows has a command, or it
+    /// opens on a link, whose commands come first.
     pub fn show_at<A>(
         s: &mut App,
         tx: &mut Tx,
@@ -138,9 +149,10 @@ impl Opened {
         rows: impl IntoIterator<Item = alfonso_core::menus::Row<A>>,
         bind: impl FnMut(A) -> Item,
     ) {
-        if let Some(menu) = Self::from_rows_at([point.x, point.y], label, rows, bind) {
-            menu.show(s, tx);
-        }
+        let point = [point.x, point.y];
+        Self::from_rows_at(point, label, rows, bind)
+            .unwrap_or_else(|| Self::at(point, label, Vec::new()))
+            .show(s, tx);
     }
 
     pub fn from_rows_at<A>(
@@ -185,7 +197,13 @@ impl Opened {
         Some(menu)
     }
 
-    pub fn show(self, s: &mut App, tx: &mut Tx) {
+    pub fn show(mut self, s: &mut App, tx: &mut Tx) {
+        if let Some(point) = self.point {
+            self.lead(crate::ui::links::commands_at(s, tx.window_key(), point));
+            if self.items.is_empty() {
+                return;
+            }
+        }
         s.windows.get_mut(tx.window_key()).work_search.leave();
         let checked = self
             .checked
@@ -200,6 +218,29 @@ impl Opened {
         }
         *s.windows.get_mut(tx.window_key()).menu = Some(self);
         tx.instant();
+    }
+
+    /// Puts `first` before the menu's own rows, with a line between them.
+    fn lead(&mut self, first: Vec<Item>) {
+        let by = first.len();
+        if by == 0 {
+            return;
+        }
+        let ends = [&mut self.separators, &mut self.warnings, &mut self.refused];
+        for at in ends.into_iter().flatten().chain(&mut self.checked) {
+            *at += by;
+        }
+        for (at, _) in &mut self.icons {
+            *at += by;
+        }
+        let words = [&mut self.notes, &mut self.ends, &mut self.descriptions];
+        for (at, _) in words.into_iter().flatten() {
+            *at += by;
+        }
+        if !self.items.is_empty() {
+            self.separators.push(by);
+        }
+        self.items.splice(..0, first);
     }
 
     /// The row the keyboard starts on where none is checked: the first that
@@ -541,6 +582,10 @@ pub fn draw(s: &App, which: impl Which, layer: &mut Vec<El>) {
             .danger(command.destructive)
             .disabled(command.disabled)
             .on_select_tx(move |s, tx| pick(s, tx, at));
+        let said = command.whole.as_ref().unwrap_or(&command.label);
+        if let Some(whole) = &command.whole {
+            item = item.a11y_label(whole).help(whole);
+        }
         if let Some(&(_, icon)) = menu.icons.iter().find(|(index, _)| *index == at) {
             item = item.icon(icon);
         }
@@ -565,9 +610,7 @@ pub fn draw(s: &App, which: impl Which, layer: &mut Vec<El>) {
                 ));
                 continue;
             }
-            item = item
-                .shortcut(end)
-                .a11y_label(format!("{}, {end}", command.label));
+            item = item.shortcut(end).a11y_label(format!("{said}, {end}"));
         }
         // Rune gives the line to a screen reader as the row's description.
         if let Ok(found) = menu

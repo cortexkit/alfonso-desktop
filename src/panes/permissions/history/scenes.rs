@@ -6,6 +6,7 @@ use alfonso_core::wire::answer_history::{self as history, Page};
 use alfonso_core::wire::health::ModuleNames;
 use serde_json::{Value, json};
 
+use super::super::scenes as lists;
 use super::{Answers, Pick, delete, query_of, rules};
 use crate::source::answer_history;
 use crate::state::App;
@@ -27,17 +28,19 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-history-delete-computers", delete_computers),
     ("permission-history-deleted", deleted),
     ("permission-history-narrow", narrow),
+    ("permission-history-only", only_cedars),
+    ("permission-history-only-none", only_marbles),
 ];
 
 pub(super) const PANE: u64 = 2;
 /// The clock of the recorded calls.
 const NOW: i64 = 1_800_028_800_000;
 
-const PAGES: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/pages.json");
-const MEMBERS: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/members.json");
-const REMOVED: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/removed.json");
-const DELETED: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/deleted.json");
-const EMPTY: &str = include_str!("../../../../fixtures/answer-history-v1.1-pretag/empty.json");
+const PAGES: &str = include_str!("../../../../fixtures/answer-history-v1.1/pages.json");
+const MEMBERS: &str = include_str!("../../../../fixtures/answer-history-v1.1/members.json");
+const REMOVED: &str = include_str!("../../../../fixtures/answer-history-v1.1/removed.json");
+const DELETED: &str = include_str!("../../../../fixtures/answer-history-v1.1/deleted.json");
+const EMPTY: &str = include_str!("../../../../fixtures/answer-history-v1.1/empty.json");
 
 /// This computer's modules, with an Approvals that keeps a history or an
 /// older one.
@@ -288,4 +291,32 @@ fn narrow(s: &mut App) {
         ),
     ];
     show(s, Answers::Everybody, Some("el_3"), computers);
+}
+
+/// "Allowed now" as an answer's button leaves it: the permissions of the
+/// sample's Fonso `at` alone. Cedar and Mika hold some, Marble holds none.
+fn only(s: &mut App, at: usize) {
+    if !s.sample() {
+        return;
+    }
+    you(s);
+    let cedar = json!(s.model.agents[0].id).to_string();
+    let list = lists::reply(lists::website(lists::both_applied())).to_string();
+    let list = serde_json::from_str(&list.replace("\"Ada\"", &cedar)).expect("the list");
+    lists::land(s, &list);
+    let whose = rules::Whose {
+        id: s.model.agents[at].id.clone(),
+        name: s.model.agents[at].name.clone(),
+    };
+    let state = &mut s.windows.scene_mut().panes.permissions.history;
+    let pick = state.panes.get_mut(&PANE).expect("the shown tab");
+    pick.history = false;
+    pick.allowed_fonso = Some(whose);
+}
+
+fn only_cedars(s: &mut App) {
+    only(s, 0);
+}
+fn only_marbles(s: &mut App) {
+    only(s, 1);
 }

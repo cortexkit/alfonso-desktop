@@ -1,5 +1,7 @@
 //! What a person can choose for a model beside the model itself, in words.
 
+use crate::phrases::capitalized;
+
 /// A row of choices below the list, for the picked model.
 #[derive(Clone, Copy)]
 pub enum Options {
@@ -40,9 +42,6 @@ impl Options {
         if matches!(self, Self::Effort) && option == "xhigh" {
             return "Extra high".into();
         }
-        let mut chars = option.chars();
-        chars.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(chars).collect()
-        })
+        capitalized(option)
     }
 }

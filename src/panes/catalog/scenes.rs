@@ -384,7 +384,7 @@ fn pack_in_use(s: &mut App, all: bool, long: bool) {
 /// projects default to memory-swe and research projects to memory-research.
 /// With `long` , the software kind's title is as long as the defaults list
 /// allows.
-fn project_kinds(long: bool) -> Vec<kinds::Kind> {
+pub(crate) fn project_kinds(long: bool) -> Vec<kinds::Kind> {
     let mut software = json!({"domain": SOFTWARE, "default_pack": {"name": SWE}, "sources": ["defaults", "installed"]});
     if long {
         software["title"] = "Software engineering across many teams".into();

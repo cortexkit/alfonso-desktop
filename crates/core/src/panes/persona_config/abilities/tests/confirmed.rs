@@ -149,7 +149,7 @@ fn a_batch_confirms_each_ability_and_a_refused_one_takes_nothing_back() {
     assert_eq!(draft.pending(&read), AbilitySave::default());
 
     // Another Save changes what two of them reach.
-    assert!(draft.open(&list, CALENDAR));
+    assert!(draft.show_lists(&list, CALENDAR));
     let calendar = read_ref(&held, CALENDAR);
     assert!(draft.pick(&list, CALENDAR, calendar, "calendar", WORK_2));
     let mut contacts = read_ref(&held, CONTACTS).clone();
@@ -157,7 +157,7 @@ fn a_batch_confirms_each_ability_and_a_refused_one_takes_nothing_back() {
     let mut wider = held.clone();
     wider.insert(CONTACTS.to_owned(), ChoicesRead::Read(contacts.clone()));
     let read_wider = under(&list, &wider, GrantItems::Max(16));
-    assert!(draft.open(&list, CONTACTS));
+    assert!(draft.show_lists(&list, CONTACTS));
     assert!(draft.pick(&list, CONTACTS, &contacts, "group", "g-work"));
     let sent = send(&mut draft, &read_wider);
     assert_eq!(sent.len(), 2);
@@ -174,9 +174,13 @@ fn a_batch_confirms_each_ability_and_a_refused_one_takes_nothing_back() {
         sent,
         "the person's choices stay"
     );
-    // Folding the lists drops those choices, and shows what was confirmed.
-    assert!(draft.open(&list, CALENDAR) && draft.open(&list, CONTACTS));
-    stands(&draft);
+    // Discard drops those choices, and shows what was confirmed.
+    draft.discard();
+    for (ability, reads) in [(CALENDAR, both), (CONTACTS, "Reads: Home")] {
+        let row = drawn(&draft, &read, ability);
+        assert_eq!((row.changed, row.reads.as_deref()), (false, Some(reads)));
+        assert_eq!(row.refused, None);
+    }
     assert_eq!(draft.pending(&read), AbilitySave::default());
 }
 
@@ -202,7 +206,7 @@ fn confirmed_picks_are_what_the_next_pick_changes() {
     confirm(&mut draft, &sent[0]);
     assert!(draft.changes(&read).is_empty());
 
-    assert!(draft.open(&list, CALENDAR));
+    assert!(draft.show_lists(&list, CALENDAR));
     let lists = drawn(&draft, &read, CALENDAR).lists.unwrap();
     assert!(lists[0].options.iter().all(|option| option.picked));
     assert!(draft.changes(&read).is_empty(), "opening alone");
@@ -414,6 +418,7 @@ fn a_refused_configuration_never_sends_a_confirmed_grant_again() {
     let installed = [Access {
         package: DRIVE.to_owned(),
         state: plugin_access::State::None,
+        shared: false,
     }];
     let list = list(false);
     let held = calendar_only("ungranted");

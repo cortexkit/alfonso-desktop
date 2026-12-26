@@ -25,8 +25,7 @@ fn window() -> Runtime<App> {
 /// The chat row of `message`'s first call, named by the id the model gave
 /// the call.
 fn first_row(message: &Message) -> String {
-    let call = call_row::of_part(&message.parts[0]).expect("the first call has an id");
-    format!("row-{}", call_row::id(&message.message_id, call))
+    format!("row-{}", crate::chat::served::first_call(message))
 }
 
 fn running_watch() -> Value {
@@ -193,7 +192,7 @@ fn running_shell_draws_recorded_output_and_follows_its_end() {
         1
     );
 
-    let scroller = format!("call-scroll-{:?}-View", opened(&rt).id);
+    let scroller = format!("call-scroll-{:?}-View", opened(&rt).call);
     let tail = "newest report";
     let bulk = format!("\n{}{tail}", "Checking the workspace\n".repeat(32));
     send_output(

@@ -213,7 +213,7 @@ fn a_digestless_not_installed_slot_is_stale_and_gets_no_digest() {
     assert_eq!(saved_selectors(&request), json!([PRIVATE, CODE, WEB]));
 
     // The display rule never relaxes a session receipt.
-    let mut open = recording("quick-sessions-v1.3", "open-chat.json")["reply"].clone();
+    let mut open = recording("quick-sessions-v1.4", "open-chat.json")["reply"].clone();
     open["result"]["session"]["persona"] = json!(stale);
     assert!(matches!(
         crate::wire::quick_sessions::decode_open(&bytes(&open)),

@@ -166,7 +166,7 @@ pub(super) fn composer(s: &InWindow, fields: &Fields, talk: &Column) -> El {
     } else {
         text(rules::ASK)
             .font(face(13., REGULAR))
-            .color(p.ink_4)
+            .color(p.ink_3)
             .truncate()
     };
     let send = match choices.button {
@@ -420,6 +420,7 @@ fn preview_page(content: impl Into<Arc<str>>) -> Arc<Page> {
             excerpt: true,
             ..Words::default()
         }),
+        origin: Default::default(),
     })
 }
 

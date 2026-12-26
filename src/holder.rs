@@ -584,14 +584,14 @@ fn pane(
         if let Some(count) = count {
             let count = match component {
                 Component::Work => {
-                    label(count, 10.5, SEMIBOLD, p.ink_4).key(format!("work-count-{id}"))
+                    label(count, 10.5, SEMIBOLD, p.ink_3).key(format!("work-count-{id}"))
                 }
-                Component::RoomMembers => label(count, 10.5, SEMIBOLD, p.ink_4)
+                Component::RoomMembers => label(count, 10.5, SEMIBOLD, p.ink_3)
                     .min_w(0.)
                     .shrink()
                     .truncate(),
                 _ => {
-                    crate::ui::said_as_shown(label(count.clone(), 10.5, SEMIBOLD, p.ink_4), &count)
+                    crate::ui::said_as_shown(label(count.clone(), 10.5, SEMIBOLD, p.ink_3), &count)
                 }
             };
             head = head.child(count);

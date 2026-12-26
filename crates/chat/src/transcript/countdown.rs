@@ -1,6 +1,6 @@
 //! A runner's short retry wait, measured from when the app received it.
 
-use super::{Awaits, Ending, LastRun, Tone, Transcript};
+use super::{Awaits, Ending, LastRun, Tone};
 
 impl LastRun {
     /// Only ongoing runs waiting on a transient provider failure count down.
@@ -30,22 +30,19 @@ impl LastRun {
     }
 }
 
-impl Transcript {
-    /// The app's time when it first received the retry wait still held.
-    pub fn retry_received_at(&self) -> Option<i64> {
-        self.retry_received_at
-    }
-
-    pub(super) fn replace_last_run(&mut self, run: Option<LastRun>, received: Option<i64>) {
-        let retry = run.as_ref().and_then(retry_key);
-        self.retry_received_at = match retry {
-            Some(key) if self.last_run.as_ref().and_then(retry_key) == Some(key) => {
-                self.retry_received_at.or(received)
-            }
-            Some(_) => received,
-            None => None,
-        };
-        self.last_run = run;
+/// When the app first received the retry wait of `run`, which arrives now, at
+/// `received`, in place of `held`. The wait of `held` came at `held_at`, and the
+/// same wait told again doesn't start its countdown anew.
+pub(crate) fn received_at(
+    held: Option<&LastRun>,
+    held_at: Option<i64>,
+    run: Option<&LastRun>,
+    received: Option<i64>,
+) -> Option<i64> {
+    let key = run.and_then(retry_key)?;
+    match held.and_then(retry_key) == Some(key) {
+        true => held_at.or(received),
+        false => received,
     }
 }
 

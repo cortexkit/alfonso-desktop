@@ -320,7 +320,7 @@ pub(super) fn draw(
                 rules::CANCEL,
                 Weight::Plain,
                 true,
-                crate::dialog::close,
+                crate::dialog::close_pressed,
             )];
             if failed {
                 actions.push(button(

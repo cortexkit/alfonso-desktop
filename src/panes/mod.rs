@@ -40,6 +40,7 @@ mod empty_tests;
 pub mod fleet;
 pub mod flow_details;
 pub mod flows;
+mod moved_away;
 pub mod needs;
 pub(crate) mod newest;
 pub(crate) mod pdf;
@@ -58,6 +59,7 @@ pub(crate) mod start;
 pub(crate) mod stats;
 pub(crate) mod status_page;
 pub mod step_log;
+pub(crate) mod stops;
 pub mod timeline;
 pub mod work;
 pub(crate) mod work_side;
@@ -75,7 +77,6 @@ pub struct States {
     pub ask_dialog: Shown<ask_dialog::State>,
     pub computers: Shown<computers::State>,
     pub context: Shown<context::State>,
-    pub context_map: Shown<context_map::State>,
     pub flow_details: Shown<flow_details::State>,
     pub needs: Shown<needs::State>,
     pub(crate) notes: Shown<crate::magic_context::notes::State>,
@@ -105,7 +106,6 @@ impl States {
             ask_dialog,
             computers,
             context,
-            context_map,
             flow_details,
             needs,
             notes,
@@ -563,6 +563,9 @@ pub fn draw(s: &InWindow, pane: u64, component: Component, agent: Option<&Agent>
         _ => {}
     }
     let agent = agent?;
+    if let Some(words) = moved_away::words(s, component, agent) {
+        return Some(notice(s, pane, component, &words));
+    }
     let about = || About::Agent(agent.id.clone());
     match component {
         Component::Board => board::pane(s, pane, agent),
@@ -622,6 +625,7 @@ pub fn key(
             Component::Asks => tx.focus_within(&format!("asks-switch-{pane}")),
             Component::Shells => tx.focus_within(&format!("shells-switch-{pane}")),
             Component::Stats => tx.focus_within(&stats::choice_key(pane)),
+            Component::Backup => tx.focus_within(&backup::boxes::spans_key(pane)),
             Component::Needs => ["layout", "order"]
                 .iter()
                 .any(|key| tx.focus_within(&format!("needs-{key}-{pane}"))),

@@ -86,10 +86,14 @@ fn refused(s: &mut App, failure: Failure, computers: &[String]) {
     };
     let words = words::form_refusal(&failure, "Reading list", None, computers)
         .expect("a refusal of a project with no folder");
-    s.panes
-        .projects
-        .feedback
-        .insert(Target::Form(number), Feedback { words, retry: None });
+    s.panes.projects.feedback.insert(
+        Target::Form(number),
+        Feedback {
+            words,
+            retry: None,
+            cannot_ask_first: None,
+        },
+    );
 }
 
 /// The page of Personal, a project made with no folder in the workspace

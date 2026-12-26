@@ -46,6 +46,7 @@ fn answers(status: ApprovalStatus) -> Read {
         served: Served::Yes,
         status: Ok(status),
         prompt: Some(prompt("ready", "Verify it's you works on this computer.")),
+        can_turn_on: true,
     }
 }
 
@@ -151,6 +152,27 @@ fn a_status_that_cannot_be_read_is_not_known_and_offers_nothing() {
     // So is a state this app doesn't know.
     reread(&mut page, answers(ApprovalStatus::default()));
     assert_eq!(page.standing(), Standing::NotKnown);
+}
+
+/// A service that doesn't say that the protection does no harm: where it is
+/// off, the page says that it can't go on here, and where it is on, it can go
+/// off.
+#[test]
+fn an_older_service_can_only_turn_the_protection_off() {
+    let old = |name| Read {
+        can_turn_on: false,
+        ..answers(status(name))
+    };
+    let mut page = Approval::default();
+    reread(&mut page, old("status-unstamped.json"));
+    assert_eq!(page.standing(), Standing::Off);
+    assert!(page.listed() && !page.invites());
+    assert_eq!(page.offer(), None);
+    assert!(page.too_old_says().is_some());
+    assert_eq!(page.open(Turn::On), None);
+    reread(&mut page, old("status-stamped.json"));
+    assert_eq!(page.offer(), Some((Turn::Off, true)));
+    assert_eq!(page.too_old_says(), None);
 }
 
 #[test]
@@ -382,7 +404,7 @@ fn a_file_that_cannot_be_read_is_named_and_nothing_can_be_turned_on() {
             "Delta, /home/example/cortexkit/d.jsonc: It isn't a regular file.".into()
         ])
     );
-    let Some(Request::Plan { review, .. }) = page.again() else {
+    let [Request::Plan { review, .. }] = page.again()[..] else {
         panic!("Try again reads the list again");
     };
     // A plan made in spite of an unreadable file names it as a refusal.
@@ -391,10 +413,21 @@ fn a_file_that_cannot_be_read_is_named_and_nothing_can_be_turned_on() {
         {"module_id": "daemon", "path": "", "code": "value_invalid", "message": "not a boolean"}
     ]))
     .unwrap();
+    let digest = refused.digest.clone();
     page.planned(review, Planned::Plan(Box::new(refused)));
     assert_eq!(page.operation(), None);
     assert!(matches!(&view(&page).body, ReviewBody::Unreadable(lines)
         if lines == &["Daemon: not a boolean".to_owned()]));
+    // Try again stands there, too. It gives that plan back and reads the
+    // list anew, which can then be turned on.
+    assert!(view(&page).again);
+    let requests = page.again();
+    let [Request::Discard(given), Request::Plan { review, .. }] = &requests[..] else {
+        panic!("Try again gives the refused plan back and reads the list again: {requests:?}");
+    };
+    assert_eq!(given, &digest);
+    page.planned(*review, Planned::Plan(Box::new(plan("stamp.json"))));
+    assert!(page.operation().is_some());
 }
 
 #[test]
@@ -441,7 +474,7 @@ fn a_lost_answer_reads_once_and_shows_what_is_true() {
     );
     assert_eq!(view(&page).body, ReviewBody::Says(NOT_KNOWN.into()));
     assert_eq!((page.operation(), page.begin_read()), (None, None));
-    assert_eq!(page.again(), None);
+    assert_eq!(page.again(), []);
     let Some(Request::Read { serial }) = page.begin_read() else {
         panic!("Try again reads the state once more");
     };
@@ -778,4 +811,67 @@ fn a_time_and_an_origin_show_once_the_service_gives_them() {
             ("d", None, None),
         ]
     );
+}
+
+fn waiting_files(view: Value) -> Waiting {
+    let plan = decode_plan(&bytes(&json!({"op": "config.plan_get", "view": view}))).unwrap();
+    let mut files = Waiting::default();
+    files.recheck();
+    let serial = files.begin_read().unwrap();
+    assert!(files.read_answered(serial, file_change::Read::Plan(Box::new(plan))));
+    files
+}
+
+#[test]
+fn the_page_shows_waiting_parts_under_what_can_be_approved_or_alone() {
+    let sentence = "Chat Views is off, so its changed settings wait until it runs again.";
+    let set = "core-0.25.40-pretag/config-settings-v1";
+    let mut page = page("status-stamped.json");
+    assert_eq!(page.standing(), Standing::On);
+    let names = ModuleNames::default();
+    let state = SettingsState::default();
+
+    let mut view: Value = read(set, "plan-waiting-module.json")["reply"]["view"].clone();
+    let field = |module: &str, path: &str| {
+        json!({
+            "apply": "live", "module_id": module, "path": path, "project_id": null,
+            "old": {"kind": "value", "value": 1}, "new": {"kind": "value", "value": 2},
+            "old_source": "user", "new_source": "user", "reasons": []
+        })
+    };
+    view["plan"]["changeset"]["fields"] = json!([field("a", "/one"), field("b", "/two")]);
+    view["settings_file_change"] = json!({"files": [
+        {"module_id": "a", "layer": "user", "path": "/home/example/cortexkit/a.jsonc"},
+        {"module_id": "b", "layer": "user", "path": "/home/example/cortexkit/b.jsonc"}
+    ]});
+    let files = waiting_files(view);
+    let rows = page.waiting(&files, &state, &names);
+    let settings = rows
+        .iter()
+        .find(|row| row.waits == Waits::Settings)
+        .expect("the approvable settings row");
+    assert_eq!(settings.title, "2 settings changed");
+    assert!(settings.review);
+    assert_eq!(page.waiting_parts(&files), [sentence]);
+
+    // Only the off part's file changed: no settings row to review, only the
+    // service's sentence, while turning protection off stays on offer.
+    let none_view: Value = read(set, "plan-nothing-to-approve.json")["reply"]["view"].clone();
+    let files = waiting_files(none_view);
+    assert!(page.waiting(&files, &state, &names).is_empty());
+    assert_eq!(page.waiting_parts(&files), [sentence]);
+    assert_eq!(page.offer(), Some((Turn::Off, true)));
+
+    // A replaced program that waits is unrelated to settings files and keeps
+    // its own row.
+    let mut on = status("status-stamped.json");
+    on.waiting_programs = serde_json::from_value(json!([
+        {"module_id": "zeta", "code": "needs_approval", "message": "Approve it."}
+    ]))
+    .unwrap();
+    reread(&mut page, answers(on));
+    let rows = page.waiting(&files, &state, &names);
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].waits, Waits::Program(_)) && rows[0].review);
+    assert_eq!(page.waiting_parts(&files), [sentence]);
 }

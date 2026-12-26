@@ -22,8 +22,7 @@ pub const CONFIRM: &str = key::CONFIRM;
 pub const CANCEL: &str = key::CANCEL;
 /// This computer's check can't show the whole request, or the whole typed
 /// confirmation of setup, so nothing here can confirm it.
-pub const CANNOT_FIT: &str =
-    "This computer can\u{2019}t confirm the whole request. Use another device to approve it.";
+pub const CANNOT_FIT: &str = "This computer can\u{2019}t show the whole request when you verify it\u{2019}s you. Use another device to approve it.";
 
 /// Where setup registers this desktop to approve the request: this
 /// computer, or the paired computer that filed it, by the name it is shown
@@ -40,6 +39,11 @@ pub enum Filed<'a> {
 pub enum Status {
     Here(LocalState),
     Paired(Permission),
+    /// The paired computer that asks has another key registered than the one
+    /// this computer has, or, where `gone`, this computer has none.
+    PairedKey {
+        gone: bool,
+    },
 }
 
 /// What the grant driver projected for setup on the review.
@@ -233,8 +237,13 @@ fn status_note(status: Status, other: Option<&str>) -> Note {
         Status::Here(LocalState::NotServed) => {
             Note::warning(format!("{} {ON_YOUR_PHONE}", key::CHECK_UNAVAILABLE))
         }
+        Status::Here(LocalState::DifferentKey) | Status::PairedKey { gone: false } => {
+            Note::warning(key::again_in_computers(key::DIFFERENT_KEY))
+        }
+        Status::Here(LocalState::KeyGone) | Status::PairedKey { gone: true } => {
+            Note::warning(key::again_in_computers(key::KEY_GONE))
+        }
         Status::Here(state) => Note::warning(match state {
-            LocalState::DifferentKey => key::DIFFERENT_KEY,
             LocalState::KeyUnavailable => key::KEY_UNAVAILABLE,
             LocalState::CheckUnavailable => key::CANT_CONFIRM_NOW,
             LocalState::Unconfirmed => key::HERE_UNCONFIRMED,
@@ -244,7 +253,6 @@ fn status_note(status: Status, other: Option<&str>) -> Note {
             Permission::Unverified => key::permissions_unverified(other),
             Permission::SetupUnconfirmed => reply_lost(other),
             Permission::TurnOffUnconfirmed => key::change_unconfirmed(other),
-            Permission::RegisteredElsewhere => key::holds_another_key(other),
             Permission::KeyUnavailable => key::KEY_UNAVAILABLE.into(),
             Permission::Lost => key::permissions_lost(other),
             _ => key::CHECK_FAILED.into(),

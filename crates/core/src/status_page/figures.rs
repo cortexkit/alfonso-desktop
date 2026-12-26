@@ -29,14 +29,10 @@ pub struct ProcessKey {
 struct CpuSample {
     received_at: Instant,
     cpu_ms: u64,
-    process: Option<ProcessKey>,
 }
 
 impl CpuSample {
     fn percent_since(self, previous: Self) -> Option<f64> {
-        if self.process != previous.process {
-            return None;
-        }
         let elapsed = self
             .received_at
             .checked_duration_since(previous.received_at)?;
@@ -48,12 +44,17 @@ impl CpuSample {
     }
 }
 
-/// One CPU series for a module total or a process row. Keep this with the read
-/// state: the baseline must advance even when there is no display change.
+/// One CPU series for a module total or a process row. When another process
+/// takes a row's place, start a new series for it: its CPU time doesn't go on
+/// from the old one's. Keep this with the read state: the baseline must advance
+/// even when there is no display change.
 #[derive(Debug, Default)]
 pub struct CpuNow {
     previous: Option<CpuSample>,
     shown: Figure,
+    /// The next sample has none before it to compare with, and says nothing
+    /// about the figure shown.
+    first_again: bool,
 }
 
 impl CpuNow {
@@ -61,43 +62,26 @@ impl CpuNow {
         &self.shown
     }
 
+    /// The counters may start over, as they do over a new link. The figure
+    /// shown stays until two new samples give the next one.
+    pub fn start_over(&mut self) {
+        self.previous = None;
+        self.first_again = true;
+    }
+
     /// Apply a successful aggregate reply using its monotonic receipt time.
     /// Returns true only if the displayed figure changed. Pass `at_least` only
     /// when the daemon says the reading is a lower bound.
     pub fn observe(&mut self, received_at: Instant, cpu_ms: Option<u64>, at_least: bool) -> bool {
-        self.apply(received_at, cpu_ms, None, at_least)
-    }
-
-    /// Like [`Self::observe`], but a process cannot have a rate without its
-    /// full identity and a previous sample of that same process.
-    pub fn observe_process(
-        &mut self,
-        received_at: Instant,
-        process: Option<ProcessKey>,
-        cpu_ms: Option<u64>,
-        at_least: bool,
-    ) -> bool {
-        self.apply(
-            received_at,
-            cpu_ms.filter(|_| process.is_some()),
-            process,
-            at_least,
-        )
-    }
-
-    fn apply(
-        &mut self,
-        received_at: Instant,
-        cpu_ms: Option<u64>,
-        process: Option<ProcessKey>,
-        at_least: bool,
-    ) -> bool {
         let sample = cpu_ms.map(|cpu_ms| CpuSample {
             received_at,
             cpu_ms,
-            process,
         });
+        let first_again = std::mem::take(&mut self.first_again);
         let previous = std::mem::replace(&mut self.previous, sample);
+        if first_again && sample.is_some() {
+            return false;
+        }
         let percent = sample
             .zip(previous)
             .and_then(|(new, old)| new.percent_since(old));
@@ -216,52 +200,12 @@ mod tests {
     }
 
     #[test]
-    fn cpu_now_is_missing_for_a_process_key_not_yet_seen() {
-        let t = Instant::now();
-        let key = ProcessKey {
-            pid: 24,
-            start_time_ms: 10_000,
-        };
-        for replacement in [
-            ProcessKey {
-                start_time_ms: 20_000,
-                ..key
-            },
-            ProcessKey { pid: 25, ..key },
-        ] {
-            let mut cpu = CpuNow::default();
-            cpu.observe_process(t, Some(key), Some(1_000), false);
-            cpu.observe_process(t + TWO_SECONDS, Some(key), Some(2_000), false);
-            assert_eq!(cpu.shown().text(), "50%");
-
-            assert!(cpu.observe_process(
-                t + 2 * TWO_SECONDS,
-                Some(replacement),
-                Some(3_000),
-                false
-            ));
-            assert_eq!(cpu.shown().text(), "—");
-            assert!(cpu.observe_process(
-                t + 3 * TWO_SECONDS,
-                Some(replacement),
-                Some(4_000),
-                false
-            ));
-            assert_eq!(cpu.shown().text(), "50%");
-        }
-    }
-
-    #[test]
-    fn a_missing_counter_or_process_key_cannot_supply_a_baseline() {
+    fn a_missing_counter_cannot_supply_a_baseline() {
         let t = Instant::now();
         let mut cpu = CpuNow::default();
         cpu.observe(t, Some(0), false);
         cpu.observe(t + TWO_SECONDS, None, false);
         assert!(!cpu.observe(t + 2 * TWO_SECONDS, Some(500), false));
-        assert_eq!(cpu.shown().text(), "—");
-
-        cpu.observe_process(t + 3 * TWO_SECONDS, None, Some(700), false);
-        assert!(!cpu.observe_process(t + 4 * TWO_SECONDS, None, Some(800), false));
         assert_eq!(cpu.shown().text(), "—");
     }
 

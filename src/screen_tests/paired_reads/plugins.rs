@@ -1,4 +1,4 @@
-//! Made of's Plugins tab for a Fonso held on a paired computer: the plugins
+//! The plugins on the Abilities page for a Fonso held on a paired computer: the plugins
 //! installed there, read over that computer's own link and the offers it
 //! shares with Details, and each switch Save sends there once, on the
 //! session the list came from. A switch made over one computer, binding,
@@ -100,10 +100,15 @@ fn on(computers: &[(&str, &str, Option<&Arc<Recorder>>)], name: &str) -> Paired 
         matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
     });
     w.rt.update(|s, tx| {
-        persona_config::open(s, &agent, details::MADE_OF, tx);
-        persona_config::pick_tab(s, Tab::Plugins, tx);
+        crate::dialog::persona_config::scenes::on_tab(
+            s,
+            &agent,
+            alfonso_core::panes::persona_config::Tab::Tools,
+            tx,
+        );
+        persona_config::pick_tab(s, Tab::Abilities, tx);
     });
-    w.until("Made of's Plugins tab", |rt| {
+    w.until("the plugins on the Abilities page", |rt| {
         has(rt, "persona-config-plugins")
     });
     w
@@ -160,9 +165,12 @@ fn switch(w: &mut Paired, package: &str) {
     settle(&mut w.rt, 3);
 }
 
-/// A click on Save.
+/// A click on Save, which the page has only while something waits for it.
 fn save(w: &mut Paired) {
-    let rect = rect_of(&w.rt, persona_config::SAVE).expect("Save");
+    let Some(rect) = rect_of(&w.rt, persona_config::SAVE) else {
+        assert_eq!(note(w), None, "changes wait with no Save");
+        return;
+    };
     click(&mut w.rt, rect);
     settle(&mut w.rt, 4);
 }
@@ -231,9 +239,7 @@ fn each_switch_goes_once_to_the_computer_whose_list_it_was_made_over() {
         let agent = focus_agent();
         let workshop = plugin_computer(&agent, &list);
         let mut w = on_workshop(&workshop);
-        w.until("the workshop's plugins", |rt| {
-            drawn(rt, "Plugins on Workshop")
-        });
+        w.until("the workshop's plugins", |rt| drawn(rt, "plugin-notion"));
         assert!(switchable(&w));
         assert_eq!(lists(&workshop), 1);
         assert!(
@@ -245,7 +251,6 @@ fn each_switch_goes_once_to_the_computer_whose_list_it_was_made_over() {
         assert!(drawn(&w.rt, "plugin-notion") && drawn(&w.rt, "plugin-drive"));
         assert!(!has(&w.rt, &row_key(&w, NOTION, "open")), "a Catalog arrow");
         assert!(!drawn(&w.rt, "Reads "), "this computer's catalog counts");
-        assert!(!has(&w.rt, persona_config::PLUGINS_CATALOG));
 
         switch(&mut w, package);
         assert_eq!(note(&w).as_deref(), Some("1 change"), "{op}");
@@ -455,13 +460,13 @@ fn a_switch_never_follows_the_fonso_to_another_computer_with_the_same_plugins() 
     ];
     let mut w = on(&both, "Workshop");
     w.until("the workshop's plugins", |rt| {
-        drawn(rt, "Plugins on Workshop") && switchable_now(rt)
+        drawn(rt, "on Workshop") && switchable_now(rt)
     });
     switch(&mut w, DRIVE);
     assert_eq!(note(&w).as_deref(), Some("1 change"));
     w.hold_elsewhere(&agent.clone(), &both, (SHED_BOX, "Shed"));
     w.until("the shed's plugins", |rt| {
-        drawn(rt, "Plugins on Shed") && switchable_now(rt)
+        drawn(rt, "on Shed") && switchable_now(rt)
     });
     assert!(matches!(at(&w), Some(AccessAt::Paired(over)) if over.computer == SHED));
     assert_eq!(lists(&shed), 1);
@@ -500,12 +505,12 @@ fn late_answers_over_earlier_offers_never_land_or_send() {
     workshop.replace_reply_when(LIST, json!({}), &bytes(&listed("empty")));
     workshop.offer(&PLUGINS);
     w.until("the fresh, empty list", |rt| {
-        drawn(rt, "No plugins are installed on Workshop.")
+        drawn(rt, "No service is added on Workshop yet.")
     });
     first.send(()).unwrap();
     w.until("the first list answered", |_| workshop.answered(LIST) == 2);
     w.idle();
-    assert!(drawn(&w.rt, "No plugins are installed on Workshop."));
+    assert!(drawn(&w.rt, "No service is added on Workshop yet."));
     assert!(!drawn(&w.rt, "1 of 2 on"), "the late list landed");
 
     workshop.replace_reply_when(LIST, json!({}), &bytes(&listed("granted")));
@@ -544,7 +549,7 @@ fn with_the_computer_out_of_reach_nothing_stands_in_here() {
     let gone = [(WORKSHOP, WORKSHOP_BOX, None)];
     w.hold_elsewhere(&agent.clone(), &gone, (WORKSHOP_BOX, "Workshop"));
     w.until("the unread list", |rt| {
-        drawn(rt, rules::NOT_READ_YET) && !drawn(rt, "Plugins on Workshop")
+        drawn(rt, rules::NOT_READ_YET) && !drawn(rt, "plugin-drive")
     });
     w.idle();
     assert!(!switchable_now(&w.rt));
@@ -582,10 +587,15 @@ fn a_holder_that_cannot_be_named_never_has_this_computers_plugins() {
     let agent = w.agent.clone();
     w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     w.rt.update(|s, tx| {
-        persona_config::open(s, &agent, details::MADE_OF, tx);
-        persona_config::pick_tab(s, Tab::Plugins, tx);
+        crate::dialog::persona_config::scenes::on_tab(
+            s,
+            &agent,
+            alfonso_core::panes::persona_config::Tab::Tools,
+            tx,
+        );
+        persona_config::pick_tab(s, Tab::Abilities, tx);
     });
-    w.until("Made of's Plugins tab", |rt| {
+    w.until("the plugins on the Abilities page", |rt| {
         has(rt, "persona-config-plugins")
     });
     w.idle();
@@ -602,30 +612,15 @@ fn a_holder_that_cannot_be_named_never_has_this_computers_plugins() {
 /// computer when it has none, with no way into this computer's Catalog.
 #[test]
 fn a_computer_with_no_plugins_says_so_by_name_or_as_another_computer() {
-    for (name, words, heading) in [
-        (
-            "Workshop",
-            "No plugins are installed on Workshop.",
-            "Plugins on Workshop",
-        ),
-        (
-            "",
-            "No plugins are installed on another computer.",
-            "Plugins on another computer",
-        ),
+    for (name, words) in [
+        ("Workshop", "No service is added on Workshop yet."),
+        ("", "No service is added on another computer yet."),
     ] {
         let agent = focus_agent();
         let workshop = plugin_computer(&agent, &listed("empty"));
         let mut w = on(&[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))], name);
         w.until("the empty list", |rt| drawn(rt, words));
-        assert!(!has(&w.rt, persona_config::PLUGINS_CATALOG));
-        assert!(!drawn(&w.rt, rules::NONE_INSTALLED));
-        assert!(!drawn(&w.rt, heading), "a heading with no plugins");
         assert!(!drawn(&w.rt, WORKSHOP), "the device id stood in for a name");
-        // With plugins listed, the heading names it the same way.
-        workshop.replace_reply_when(LIST, json!({}), &bytes(&listed("granted")));
-        workshop.offer(&PLUGINS);
-        w.until("the heading", |rt| drawn(rt, heading) && switchable_now(rt));
         nothing_here(&w);
     }
 }
@@ -709,7 +704,7 @@ fn a_computer_that_shares_no_configuration_change_takes_none_and_the_foot_says_s
 
     untick_shell(&mut w);
     assert_eq!(note(&w), None, "nothing is left to save");
-    w.rt.update(|s, tx| persona_config::pick_tab(s, Tab::Plugins, tx));
+    w.rt.update(|s, tx| persona_config::pick_tab(s, Tab::Abilities, tx));
     settle(&mut w.rt, 3);
     switch(&mut w, DRIVE);
     assert_eq!(note(&w).as_deref(), Some("1 change"));

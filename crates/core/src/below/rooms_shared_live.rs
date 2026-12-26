@@ -66,7 +66,7 @@ fn hub_pending_create_and_post_resume_their_ordinary_words() {
         };
         assert_eq!(
             creation_line(&saved),
-            "Waiting for the hub",
+            "Waiting for your main computer",
             "{name}-list.json"
         );
         saved["reply"]["result"]["pending"][0]
@@ -91,7 +91,11 @@ fn hub_pending_create_and_post_resume_their_ordinary_words() {
             let key = format!("shared-{}", feed.shared_pending()[0].event_id);
             shared_post(&feed, &[], &key, &dismissals).unwrap().0.line
         };
-        assert_eq!(post_line(&saved), "Waiting for the hub", "{name}-read.json");
+        assert_eq!(
+            post_line(&saved),
+            "Waiting for your main computer",
+            "{name}-read.json"
+        );
         saved["reply"]["result"]["pending"][0]
             .as_object_mut()
             .unwrap()
@@ -125,7 +129,7 @@ fn hub_unknown_word_is_not_shown() {
     assert_eq!(feed.hub_state(), Some(&HubState::Other("fictional".into())));
     assert_eq!(
         hub_line(feed.hub_state().unwrap()),
-        "Shared rooms are waiting for the hub."
+        "Shared rooms are waiting for your main computer."
     );
     let key = format!("shared-{}", feed.shared_pending()[0].event_id);
     assert_eq!(
@@ -133,7 +137,7 @@ fn hub_unknown_word_is_not_shown() {
             .unwrap()
             .0
             .line,
-        "Waiting for the hub"
+        "Waiting for your main computer"
     );
 }
 
@@ -165,7 +169,10 @@ fn hub_invite_and_leave_wait_before_and_after_the_notice_lists_them() {
             .map(|status| status.line)
             .collect::<Vec<_>>()
     };
-    let waiting = ["Inviting Wren · Waiting for the hub", "Waiting for the hub"];
+    let waiting = [
+        "Inviting Wren · Waiting for your main computer",
+        "Waiting for your main computer",
+    ];
     assert_eq!(lines(&feed, writes.pending(ROOM)), waiting);
     let mut notice = hub_sample("moving-read-watch")["notice"].clone();
     notice["pending"] = json!([

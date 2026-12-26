@@ -31,17 +31,24 @@ use alfonso_core::wire::consent::{AnswerDelivery, AnswerRequest, Card, sandbox_e
 use alfonso_core::wire::outbox::Upload;
 use alfonso_core::wire::sealed::SecretText;
 use alfonso_core::wire::vault_answer::Stopped;
-use rune::{LiveRegion, Tx};
+use rune::{LiveRegion, Tx, WakeKey};
 
-use super::{ANSWER, ASKED, Dialog, Opened, QUESTION, SURFACE, closed_draft, field_name};
+use super::{
+    ANSWER, ASKED, Dialog, Opened, QUESTION, SURFACE, closed_draft, field_name, sender, sight,
+};
+use crate::shared_clock::{self, Now};
 use crate::source::{ApprovalRecheck, ApprovalReply, AskReply, AskSend, VaultReply};
 use crate::state::{App, Which, WindowId, now_ms};
 
+pub(super) mod after_closing;
 pub(super) mod check;
 mod fleet;
 pub(super) mod fleet_decline;
 pub(super) mod fleet_readback;
 pub(super) mod with_notes;
+
+/// The wake that lets a readied option go, one for a window.
+const UNREADY: WakeKey = WakeKey::new(0x4153_4b52_4541_4459);
 
 /// How a test sees what would be sent and answers it, in place of the
 /// connection: given the send and the request as it would go, it returns
@@ -112,10 +119,16 @@ pub(super) fn waiting(s: &mut App, which: impl Which) -> Option<&mut Opened> {
     }
 }
 
+/// The ask `id` in the window `which`, still waiting on the person, for a
+/// reply about it: in front there, or under another dialog.
+fn sending<'a>(s: &'a mut App, which: impl Which, id: &str) -> Option<&'a mut Opened> {
+    sender::in_window_mut(&mut s.windows, which, id).filter(|opened| opened.closed.is_none())
+}
+
 // Whether the card open in `opened` is answered by its own review alone. A
 // press may still come from an older drawing, while the list already holds
 // such a card, or after it has left the list.
-fn grant_held(s: &App, opened: &Opened) -> bool {
+pub(super) fn grant_held(s: &App, opened: &Opened) -> bool {
     s.data
         .approvals
         .cards
@@ -129,9 +142,9 @@ fn grant_held(s: &App, opened: &Opened) -> bool {
 }
 
 fn grant_card(s: &App, which: impl Which, id: &str) -> bool {
-    match &*s.windows.get(which).dialog {
-        Some(Dialog::Ask(opened)) if opened.id == id => grant_held(s, opened),
-        _ => s
+    match sender::in_window(&s.windows, which, id) {
+        Some(opened) => grant_held(s, opened),
+        None => s
             .data
             .approvals
             .cards
@@ -289,6 +302,7 @@ pub(super) fn can_act(s: &App, which: impl Which) -> bool {
     };
     !grant_held(s, opened)
         && !super::settings_card::busy(s, &opened.id)
+        && !super::lasting::busy(s, &opened.id)
         && !with_notes::running(s, &opened.id)
         && opened.exchange.can_act(opened.closed.is_some())
         && opened.write_at.as_ref().is_none_or(|shown| {
@@ -420,6 +434,12 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     if let Some((_, drawn)) = first_settings {
         return super::settings_card::pressed_first(s, index, drawn, press, tx);
     }
+    // An answer that gives lasting permissions signs only what stood on the
+    // card when it was drawn.
+    let which = s.windows.id_of(tx.window_key());
+    if let Some(drawn) = super::lasting::drawn(s, which, index) {
+        return super::lasting::pressed(s, index, drawn, &option_key(index), press, tx);
+    }
     // A fleet card's Allow on this computer's list acts only on the review
     // its foot drew it from, never on whatever stands at that place now;
     // so does one on a paired computer's list.
@@ -458,7 +478,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
         return fleet_decline::pressed(s, index, drawn, press, tx);
     }
     let can = can_act(s, tx.window_key());
-    let clock = tx.clock();
+    let clock = shared_clock::now(s, tx);
     let now = card_now(s, tx.window_key());
     let picks_wait = match &*s.windows.get(tx.window_key()).dialog {
         Some(Dialog::Ask(opened)) => picks_wait(s, opened).is_some(),
@@ -531,6 +551,9 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     {
         return;
     }
+    // Whatever allows something waits until the end of the card was in sight
+    // here. The window's gate holds every way to answer to that as well.
+    let unread = sight::unread(s, which);
     let settings = matches!(&*s.windows.get(tx.window_key()).dialog,
         Some(Dialog::Ask(opened)) if super::settings_card::asks_for_settings(s, &opened.id));
     let Some(opened) = waiting(s, tx.window_key()) else {
@@ -562,7 +585,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
             approval::Pick::Unsupported => {
                 opened.exchange.failure = Some(approval::UNSUPPORTED.into())
             }
-            approval::Pick::Ready => arm(opened, Armed::Option(index), tx),
+            approval::Pick::Ready => arm(opened, Armed::Option(index), clock, tx),
             approval::Pick::Answer => {
                 opened.armed = None;
                 activate_set_up(s, tx.window_key(), index, drawn, press);
@@ -578,7 +601,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     let withheld = withheld && !paired.is_some_and(|there| matches!(there.stage, CardStage::Ready));
     if opened.taken.kind == AskKind::Approval {
         // Allow waits while a list needs a pick; its row says which.
-        if option.grant && (picks_wait || preview_wait) {
+        if option.grant && (picks_wait || preview_wait || unread) {
             return;
         }
         if option.grant
@@ -606,7 +629,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
             approval::Pick::Unsupported => {
                 opened.exchange.failure = Some(approval::UNSUPPORTED.into())
             }
-            approval::Pick::Ready => arm(opened, Armed::Option(index), tx),
+            approval::Pick::Ready => arm(opened, Armed::Option(index), clock, tx),
             approval::Pick::Answer => {
                 opened.armed = None;
                 give_approval(s, tx.window_key(), option, &option_key(index), press);
@@ -619,7 +642,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     }
     let what = Armed::Option(index);
     if answer::readies(opened.readied(clock), what) {
-        arm(opened, what, tx);
+        arm(opened, what, clock, tx);
         return;
     }
     opened.armed = None;
@@ -680,6 +703,9 @@ fn command_pressed(s: &mut App, which: impl Which, choice: escape::Choice, press
             }
             _ => return,
         }
+    }
+    if choice.grants() && sight::unread(s, window) {
+        return;
     }
     let Ok(request) = AnswerRequest::command(
         &card,
@@ -758,12 +784,10 @@ pub(super) fn sandbox_worktrees_toggled(s: &mut App, which: impl Which) {
 /// The Danger zone row and its key both fold the choices without answering.
 pub(super) fn toggle_danger(s: &mut App, tx: &Tx) {
     super::replaced::pressed(s, tx.window_key());
+    let clock = shared_clock::now(s, tx);
     if let Some(opened) = waiting(s, tx.window_key()) {
-        let (open, armed) = approval::toggle_danger(
-            &opened.taken,
-            opened.danger_open,
-            opened.readied(tx.clock()),
-        );
+        let (open, armed) =
+            approval::toggle_danger(&opened.taken, opened.danger_open, opened.readied(clock));
         opened.danger_open = open;
         if armed.is_none() {
             opened.armed = None;
@@ -793,11 +817,16 @@ pub(crate) fn option_as_drawn(index: usize) -> super::approval_view::permission:
 
 /// Readies `what` for a second press within [`ARMED_FOR`]. The window wakes
 /// once just after that, so its tag goes back; nothing draws meanwhile.
-fn arm(opened: &mut Opened, what: Armed, tx: &mut Tx) {
-    let until = tx.clock() + ARMED_FOR.as_secs_f64();
+fn arm(opened: &mut Opened, what: Armed, clock: Now, tx: &mut Tx) {
+    let until = clock.seconds() + ARMED_FOR.as_secs_f64();
     opened.armed_revision = opened.approval_revision.get();
     opened.armed = Some((what, until));
-    tx.wake_at(until + 0.05);
+    wake_unready(until, clock, tx);
+}
+
+/// Wakes the window just after `until`, when what was readied is let go.
+fn wake_unready(until: f64, clock: Now, tx: &mut Tx) {
+    tx.wake_at_key(UNREADY, clock.wake(until) + 0.05);
 }
 
 /// Answers with `text`, option `option`'s label or the person's own words
@@ -925,11 +954,24 @@ pub(super) fn give_approval(
     if fleet || card.as_ref().is_some_and(|card| card.fleet.is_some()) {
         return;
     }
-    // A permission that counts on several computers goes only signed, and
-    // nothing here can sign one yet.
+    // A card whose kind or option effects this app doesn't know offers no
+    // Allow; a press that reaches here anyway spends no gate authorization
+    // and sends nothing.
+    if option.grant
+        && card
+            .as_ref()
+            .is_some_and(|card| !card.known_kind_and_effects())
+    {
+        if let Some(opened) = waiting(s, which) {
+            opened.exchange.failure = Some(alfonso_core::wire::vault_cards::UNREADABLE.into());
+        }
+        return;
+    }
+    // A permission that counts on several computers goes only signed, by its
+    // own route ([`super::lasting`]).
     if option.grant
         && matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened))
-            if opened.lasting.get().is_some_and(|held| held.signed(option.id.as_deref())))
+            if super::lasting::signs(s, opened, option.id.as_deref()))
     {
         return;
     }
@@ -1095,7 +1137,7 @@ fn fleet_allow_pressed(
     tx: &mut Tx,
 ) {
     let can = can_act(s, tx.window_key());
-    let clock = tx.clock();
+    let clock = shared_clock::now(s, tx);
     let Some(opened) = waiting(s, tx.window_key()) else {
         return;
     };
@@ -1108,7 +1150,7 @@ fn fleet_allow_pressed(
     };
     match approval::pick_confirmed(&opened.taken, index, press, shown, true, false) {
         approval::Pick::Nothing | approval::Pick::Unsupported => {}
-        approval::Pick::Ready => arm(opened, Armed::Option(index), tx),
+        approval::Pick::Ready => arm(opened, Armed::Option(index), clock, tx),
         approval::Pick::Answer => {
             opened.armed = None;
             activate_fleet_allow(s, tx.window_key(), index, drawn, &option_key(index), press);
@@ -1287,7 +1329,6 @@ fn paired_fleet_facts<T>(
             registrations: &keys.registration,
             readiness: None,
             duration,
-            issued_at_ms: clock.issued_at(now_ms),
             window: s.windows.number(which),
             opening: opened.serial(),
             review_revision: paired_review_revision(s, opened),
@@ -1323,7 +1364,7 @@ fn paired_fleet_allow_pressed(
     tx: &mut Tx,
 ) {
     let can = can_act(s, tx.window_key());
-    let clock = tx.clock();
+    let clock = shared_clock::now(s, tx);
     let Some(opened) = waiting(s, tx.window_key()) else {
         return;
     };
@@ -1336,7 +1377,7 @@ fn paired_fleet_allow_pressed(
     };
     match approval::pick_confirmed(&opened.taken, index, press, shown, true, false) {
         approval::Pick::Nothing | approval::Pick::Unsupported => {}
-        approval::Pick::Ready => arm(opened, Armed::Option(index), tx),
+        approval::Pick::Ready => arm(opened, Armed::Option(index), clock, tx),
         approval::Pick::Answer => {
             opened.armed = None;
             activate_paired_fleet_allow(
@@ -1378,8 +1419,8 @@ fn activate_paired_fleet_allow(
     let key = drawn.key();
     let free = s.panes.ask_dialog.fleet_paired.allows(&key);
     let clock = s.data.approvals.clock_of(drawn.card());
-    let (there, issued_at) = (clock.their_time(now), clock.issued_at(now));
-    let issued = drawn.activate(current.as_ref(), free, there, issued_at, |operation| {
+    let vault_now = clock.vault_issued_at(now);
+    let issued = drawn.activate(current.as_ref(), free, vault_now, |operation| {
         #[cfg(test)]
         {
             s.panes.ask_dialog.last_answer_operation = Some(operation.clone());
@@ -1447,7 +1488,8 @@ fn paired_fleet_returned(s: &mut App, reply: crate::source::PairedFleetReply) {
 /// if it checks against the issued bytes and the registered key; the review
 /// is built again and checked once more, on a fresh clock, as the one
 /// signed answer is handed to the link the card was served over. Otherwise
-/// nothing goes, and the filing is free again, but only for a new press.
+/// nothing goes, the review says why, and the filing is free again, but only
+/// for a new press.
 fn paired_fleet_signed(
     s: &mut App,
     key: &paired::AttemptKey,
@@ -1484,7 +1526,13 @@ fn paired_fleet_signed(
         };
         (review, there)
     };
-    let given_back = |s: &mut App| paired_fleet_given_back(s, window, key, owner);
+    use alfonso_core::panes::approval_key as words;
+    let why = match &signature {
+        Err(paired::SignError::Cancelled) => words::DECLINED_APPROVAL,
+        Err(paired::SignError::Unavailable) => words::CANT_CONFIRM_NOW,
+        Err(paired::SignError::Failed) | Ok(_) => words::UNSENT,
+    };
+    let given_back = |s: &mut App| paired_fleet_given_back(s, window, key, owner, why);
     let signed = match signature {
         Ok(signature) if held => {
             let (review, there) = current(s);
@@ -1525,14 +1573,24 @@ fn paired_fleet_signed(
 
 /// Nothing of the Allow `key` that `owner` pressed, in window `window`,
 /// reached the link: the filing is free again, but only for a new press,
-/// and that opening's sending row ends, saying nothing.
+/// and that opening, if it still shows the card, says `why`.
 fn paired_fleet_given_back(
     s: &mut App,
     window: WindowId,
     key: &paired::AttemptKey,
     owner: paired::Owner,
+    why: &str,
 ) {
     s.panes.ask_dialog.fleet_paired.release(key, owner);
+    let id = key.card();
+    let round = key.round().unwrap_or_default();
+    let pressing = s.windows.has(window)
+        && sender::in_window(&s.windows, window, id)
+            .is_some_and(|opened| opened.serial() == owner.opening && opened.closed.is_none());
+    if pressing {
+        let outcome = paired_fleet_not_taken(why.to_owned());
+        apply_approval_outcome(s, window, id, round, outcome, false, false);
+    }
     paired_fleet_quiet(s, window, owner.opening, key);
 }
 
@@ -1602,8 +1660,8 @@ fn paired_fleet_answered(
         _ => None,
     };
     let pressing = s.windows.has(window)
-        && matches!(&*s.windows.get(window).dialog, Some(Dialog::Ask(opened))
-            if opened.serial() == opening && opened.id == id && opened.closed.is_none());
+        && sender::in_window(&s.windows, window, &id)
+            .is_some_and(|opened| opened.serial() == opening && opened.closed.is_none());
     match outcome {
         Some(outcome) if pressing => {
             apply_approval_outcome(s, window, &id, round, outcome, false, false);
@@ -1647,12 +1705,8 @@ fn paired_fleet_original(s: &App, window: WindowId, sent: &paired::Sent) -> bool
         Some(card) => same(card) && s.data.approvals.computer_of(&card.id) == Some(sent.computer()),
     };
     let shown = !s.windows.has(window)
-        || match &*s.windows.get(window).dialog {
-            Some(Dialog::Ask(opened)) if opened.id == sent.card() => {
-                opened.approval_card.borrow().as_ref().is_none_or(same)
-            }
-            _ => true,
-        };
+        || sender::in_window(&s.windows, window, sent.card())
+            .is_none_or(|opened| opened.approval_card.borrow().as_ref().is_none_or(same));
     listed && shown
 }
 
@@ -1753,11 +1807,9 @@ fn paired_fleet_quiet(s: &mut App, window: WindowId, opening: u64, key: &paired:
         return;
     }
     let round = key.round().unwrap_or_default();
-    if let Some(opened) = waiting(s, window).filter(|opened| {
-        opened.serial() == opening
-            && opened.id == key.card()
-            && opened.approval_round == Some(round)
-    }) {
+    if let Some(opened) = sending(s, window, key.card())
+        .filter(|opened| opened.serial() == opening && opened.approval_round == Some(round))
+    {
         opened.approval_sending = None;
         opened.exchange.sending = false;
     }
@@ -1834,21 +1886,26 @@ pub(super) fn toggle_card_pick(s: &mut App, key: &str, option: &str, tx: &mut Tx
         return;
     }
     if let Some(opened) = waiting(s, tx.window_key())
-        && opened.card_picks.toggle(key, option)
+        && super::lasting::toggle(opened, key, option)
     {
         // A readied Allow was readied for other picks.
         opened.armed = None;
         signs_follow(opened);
+        let which = s.windows.id_of(tx.window_key());
+        super::lasting::follow(s, which);
         tx.instant();
         super::replaced::pressed(s, tx.window_key());
     }
 }
 
-/// Has what the card's ticks sign follow the ticks as they stand. Nothing
-/// prepares the sentences yet, so with a sample's ticks changed the block
-/// goes on saying that they are being prepared.
+/// Has what a picture's ticks sign follow the ticks as they stand. Nothing
+/// prepares its sentences, so with changed ticks the block goes on saying
+/// that they are being prepared. A real card's ticks are followed by
+/// [`super::lasting::follow`].
 fn signs_follow(opened: &mut Opened) {
-    if let Some(held) = opened.lasting.get_mut() {
+    if opened.lasting.is_sample()
+        && let Some(held) = opened.lasting.get_mut()
+    {
         let digest = opened.card_picks.digest().unwrap_or_default();
         held.signs.choose(digest, opened.card_picks.picked());
     }
@@ -1859,10 +1916,8 @@ pub(super) fn signs_again(s: &mut App, tx: &mut Tx) {
     if !can_act(s, tx.window_key()) {
         return;
     }
-    if let Some(opened) = waiting(s, tx.window_key())
-        && let Some(held) = opened.lasting.get_mut()
-        && held.signs.again().is_some()
-    {
+    let which = s.windows.id_of(tx.window_key());
+    if super::lasting::again(s, which) {
         tx.instant();
         super::replaced::pressed(s, tx.window_key());
     }
@@ -1870,9 +1925,15 @@ pub(super) fn signs_again(s: &mut App, tx: &mut Tx) {
 
 /// A fresh Return directly in the masked field speaks for the person, as a
 /// press on the readied choice does.
+///
+/// Until the end of the card was in sight, it scrolls the card on instead, as
+/// the number of a choice that waits does.
 pub(super) fn typed_return(s: &mut App, tx: &mut Tx) {
     if !can_act(s, tx.window_key()) || super::replaced::settling(s, tx.window_key()) {
         return;
+    }
+    if sight::unread(s, s.windows.id_of(tx.window_key())) {
+        return sight::scroll_on(s, tx);
     }
     super::replaced::pressed(s, tx.window_key());
     let Some(option) =
@@ -1882,6 +1943,20 @@ pub(super) fn typed_return(s: &mut App, tx: &mut Tx) {
     };
     let control = super::approval_view::SECRET_FIELD;
     let press = key_press(s, control, tx);
+    let which = s.windows.id_of(tx.window_key());
+    let index = match &*s.windows.get(which).dialog {
+        Some(Dialog::Ask(opened)) => opened
+            .taken
+            .options
+            .iter()
+            .position(|shown| shown.id == option.id),
+        _ => None,
+    };
+    if let Some(index) = index
+        && let Some(drawn) = super::lasting::drawn(s, which, index)
+    {
+        return super::lasting::pressed(s, index, drawn, control, press, tx);
+    }
     give_approval(s, tx.window_key(), option, control, press);
 }
 
@@ -1901,7 +1976,14 @@ pub(super) fn retry_vault(s: &mut App, tx: &mut Tx) {
     };
     let control = super::approval_view::VAULT_RETRY;
     let option = option.clone();
+    if sight::unread(s, s.windows.id_of(tx.window_key())) {
+        return;
+    }
     let press = s.press_kind(control, tx);
+    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Ask(opened)) if fleet_held(s, opened))
+    {
+        return fleet::go_on(s, tx.window_key(), control, press);
+    }
     give_approval(s, tx.window_key(), option, control, press);
 }
 
@@ -2013,6 +2095,15 @@ fn give_vault(s: &mut App, which: impl Which, card: &Card, option: &AskOption) {
         return;
     }
     s.send_vault(answer);
+}
+
+/// Sends the one answer of a press that gives lasting permissions. It is
+/// never kept, so nothing sends it again.
+pub(super) fn hand_over_lasting(s: &mut App, which: impl Which, request: Arc<AnswerRequest>) {
+    if !send_approval(s, &request) {
+        let result = AnswerDelivery::NotTaken(crate::source::no_notice_link());
+        land_approval(s, which, ApprovalReply { request, result });
+    }
 }
 
 /// Hands off to a test's wire or the live connection at the same boundary.
@@ -2266,7 +2357,7 @@ pub(super) fn dismiss(s: &mut App, press: Press, tx: &mut Tx) {
         return;
     }
     let can = can_act(s, tx.window_key());
-    let clock = tx.clock();
+    let clock = shared_clock::now(s, tx);
     let Some(opened) = waiting(s, tx.window_key()) else {
         return;
     };
@@ -2274,7 +2365,7 @@ pub(super) fn dismiss(s: &mut App, press: Press, tx: &mut Tx) {
         return;
     }
     if answer::readies(opened.readied(clock), Armed::Dismiss) {
-        arm(opened, Armed::Dismiss, tx);
+        arm(opened, Armed::Dismiss, clock, tx);
         return;
     }
     opened.armed = None;
@@ -2323,7 +2414,7 @@ fn entered(s: &App, opened: &Opened) -> Vec<answer::Entered> {
 /// Sends the form's answers for the revision shown, if every question can
 /// be sent as it stands; else marks those that can't, with why.
 pub(super) fn send_form(s: &mut App, press: Press, tx: &mut Tx) {
-    let which = tx.window_key();
+    let which = s.windows.id_of(tx.window_key());
     let can = can_act(s, which);
     let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
         return;
@@ -2334,6 +2425,14 @@ pub(super) fn send_form(s: &mut App, press: Press, tx: &mut Tx) {
     if opened.closed.is_some() || !answer::counts(press, can) {
         return;
     }
+    // Each question starts with the answer that the agent asking it
+    // recommends, which the person sends only once they had it in sight.
+    if super::form_sight::reads_on(s, tx) {
+        return;
+    }
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        return;
+    };
     let id = opened.id.clone();
     let kept = answer::kept_answers(s.panes.ask_dialog.kept_send(&id, ANSWER));
     let from_fields = kept.is_none();
@@ -2500,6 +2599,15 @@ pub(super) fn keep_form(s: &mut App, which: impl Which) {
     let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
         return;
     };
+    let id = opened.id.clone();
+    keep_form_of(s, which, &id);
+}
+
+/// [`keep_form`] for the ask `id`, also under another dialog.
+fn keep_form_of(s: &mut App, which: impl Which, id: &str) {
+    let Some(opened) = sender::in_window(&s.windows, which, id) else {
+        return;
+    };
     if opened.closed.is_some() {
         return;
     }
@@ -2614,6 +2722,7 @@ fn deliver(
     opened.exchange.start(true);
     opened.answering = edition;
     *opened.changed.get_mut() = None;
+    after_closing::leaves(s, id, edition);
     hand_over(s, id, edition, field, send);
 }
 
@@ -2700,7 +2809,7 @@ fn hand_over(
 /// and takes an agent's edit of the open ask. Returns whether anything
 /// changed to draw.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = crate::approvals_under_way::poll(s);
     // Whether each paired computer listing a question offers the checked
     // Dismiss, observed only while it lists one.
     if let Some(live) = s.live.as_ref() {
@@ -2732,6 +2841,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed |= super::unsent::poll(s, here, tx);
     changed |= super::keep::poll(s, here, tx);
     changed |= super::settings_card::poll(s);
+    changed |= super::lasting::poll(s);
     if !s.data.approval_replies.is_empty() {
         for reply in std::mem::take(&mut *s.data.approval_replies) {
             let window = holder_or(s, reply.request.id(), here);
@@ -2744,15 +2854,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     if !s.data.approval_rechecks.is_empty() {
         for reply in std::mem::take(&mut *s.data.approval_rechecks) {
-            let window = s
-                .window_with_dialog(|dialog| {
-                    matches!(dialog, Dialog::Ask(opened) if opened
-                        .approval_recheck
-                        .as_ref()
-                        .is_some_and(|check| check.serial == reply.serial))
-                })
-                .unwrap_or(here);
-            land_recheck(s, window, reply);
+            land_recheck(s, reply);
         }
         changed = true;
     }
@@ -2793,11 +2895,15 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // Whether anything below would change the open ask, decided through a
     // shared borrow: borrowing the dialog mutably on every frame it is open
     // is a write, and builds again every pane that reads the dialog.
-    let clock = tx.clock();
+    let clock = shared_clock::now(s, tx);
     let settled = {
         let Some(Dialog::Ask(opened)) = &*s.windows.get(tx.window_key()).dialog else {
             return changed;
         };
+        // A dialog that came readied from another window has no wake here yet.
+        if let Some((_, until)) = opened.armed.filter(|_| opened.readied(clock).is_some()) {
+            wake_unready(until, clock, tx);
+        }
         let expired = opened.armed.is_some() && opened.readied(clock).is_none()
             || stale_arm(s, opened)
             || opened.taken.vault.as_ref().is_some_and(|vault| {
@@ -2860,7 +2966,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     };
     let card_time = card_now(s, tx.window_key());
     let ended = match &*s.windows.get(tx.window_key()).dialog {
-        Some(Dialog::Ask(opened)) => super::left_words(s, &opened.id),
+        Some(Dialog::Ask(opened)) => super::left_words(s, opened),
         _ => return changed,
     };
     let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog else {
@@ -2886,6 +2992,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         crate::ui::focus(tx, SURFACE);
     }
     let Some(now) = now else {
+        if s.data.question_move_pending(&opened.id) || opened.keep.sending {
+            return changed;
+        }
         // Withdrawn a moment ago: a newer card may still take its place.
         if opened.change.waits() {
             return changed;
@@ -2952,7 +3061,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // The question on its way is in the thread now.
     changed |= settle_pending(opened, &now.thread, !above);
     if anew || opened.taken.secret != now.secret {
-        take_current(s, tx.window_key());
+        let id = opened.id.clone();
+        take_current(s, tx.window_key(), &id);
         changed = true;
     }
     changed
@@ -3007,6 +3117,9 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
     if let Some(computer) = s.data.approvals.computer_of(id).map(str::to_owned)
         && approval::needs_proof_there(&result)
         && !for_newer_round
+        // The signature was the proof. Without it the card stays as it is,
+        // and another press signs again.
+        && !request.is_lasting()
     {
         return withhold_allow(s, which, &request, &computer);
     }
@@ -3046,7 +3159,7 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
                 .ask_dialog
                 .approval_requests
                 .remove(id, request.round());
-            if let Some(opened) = waiting(s, which).filter(|opened| opened.id == id) {
+            if let Some(opened) = sending(s, which, id) {
                 opened.sandbox_may_answer = false;
                 opened.change.answer = Default::default();
                 opened.approval_sending = None;
@@ -3071,7 +3184,7 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
                 if card.state == "pending" {
                     s.data.approvals.refresh(paired.as_deref(), card);
                 } else {
-                    if let Some(opened) = waiting(s, which).filter(|opened| opened.id == id) {
+                    if let Some(opened) = sending(s, which, id) {
                         *opened.approval_card.get_mut() = Some(*card);
                     }
                     apply_approval_outcome(
@@ -3127,12 +3240,22 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
             {
                 super::preview::refused_as_changed(s, which, id);
             }
+            // Only the check is enough on it now: the card says so.
+            let wants = (request.is_lasting()
+                && !for_newer_round
+                && reason == alfonso_core::wire::consent::PRESENCE_REQUIRED)
+                .then(|| super::lasting::wants_check(s, id, request.round()))
+                .flatten();
+            let outcome = wants.map_or_else(not_answered, |words| approval::Outcome {
+                settled: false,
+                dialog: Err(Refused::new(words)),
+            });
             apply_approval_outcome(
                 s,
                 which,
                 id,
                 request.round(),
-                not_answered(),
+                outcome,
                 for_newer_round,
                 false,
             );
@@ -3141,8 +3264,9 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
             alfonso_core::log_line!("approval answer unconfirmed: {reason}");
             if !for_newer_round {
                 recheck_approval(s, which, id, request.round());
-            } else if matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened))
-                if opened.id == id && opened.approval_sending.is_some_and(|(_, round)| round == request.round()))
+            } else if sender::in_window(&s.windows, which, id)
+                .and_then(|opened| opened.approval_sending)
+                .is_some_and(|(_, round)| round == request.round())
             {
                 // The current card already has a newer round. Don't read the
                 // old one or clear a newer answer's sending row.
@@ -3224,8 +3348,9 @@ fn recheck_after_stale(s: &mut App, which: impl Which, id: &str, round: u64) {
 }
 
 fn recheck(s: &mut App, which: impl Which, id: &str, round: u64, stale: bool) {
-    if !matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened)) if opened.id == id && opened.approval_round == Some(round) && opened.approval_recheck.is_none())
-    {
+    if !sender::in_window(&s.windows, which, id).is_some_and(|opened| {
+        opened.approval_round == Some(round) && opened.approval_recheck.is_none()
+    }) {
         return;
     }
     if !s.data.approvals.cards.contains_key(id) {
@@ -3235,7 +3360,7 @@ fn recheck(s: &mut App, which: impl Which, id: &str, round: u64, stale: bool) {
     s.panes.ask_dialog.next_approval_recheck += 1;
     let serial = s.panes.ask_dialog.next_approval_recheck;
     let observed = s.data.approvals.observed.get(id).copied();
-    if let Some(opened) = waiting(s, which) {
+    if let Some(opened) = sending(s, which, id) {
         opened.approval_sending = None;
         opened.approval_recheck = Some(Recheck {
             serial,
@@ -3256,7 +3381,6 @@ fn recheck(s: &mut App, which: impl Which, id: &str, round: u64, stale: bool) {
     if !sent {
         land_recheck(
             s,
-            which,
             ApprovalRecheck {
                 serial,
                 result: Err(crate::source::no_notice_link()),
@@ -3309,15 +3433,15 @@ fn observed_approval(s: &mut App, which: impl Which) -> bool {
     true
 }
 
-fn land_recheck(s: &mut App, which: impl Which, reply: ApprovalRecheck) {
-    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+fn land_recheck(s: &mut App, reply: ApprovalRecheck) {
+    let asked = |opened: &Opened| {
+        let check = opened.approval_recheck.as_ref();
+        check.is_some_and(|check| check.serial == reply.serial)
+    };
+    let Some((which, opened)) = sender::find(s, asked) else {
         return;
     };
-    let Some(check) = opened
-        .approval_recheck
-        .as_ref()
-        .filter(|check| check.serial == reply.serial)
-    else {
+    let Some(check) = &opened.approval_recheck else {
         return;
     };
     if grant_held(s, opened) {
@@ -3326,14 +3450,14 @@ fn land_recheck(s: &mut App, which: impl Which, reply: ApprovalRecheck) {
     let id = opened.id.clone();
     let round = check.round;
     let stale = check.stale;
+    let computer = opened.write_at.as_ref();
+    let computer = computer.and_then(|at| at.place.fingerprint().map(str::to_owned));
     let outcome = match reply.result {
         Ok(Some(card)) if card.state == "pending" => {
             if card.round >= round {
-                let computer = opened
-                    .write_at
-                    .as_ref()
-                    .and_then(|at| at.place.fingerprint());
-                s.data.approvals.refresh(computer, Box::new(card));
+                s.data
+                    .approvals
+                    .refresh(computer.as_deref(), Box::new(card));
             }
             if stale {
                 read_again_after_stale()
@@ -3361,13 +3485,12 @@ fn land_recheck(s: &mut App, which: impl Which, reply: ApprovalRecheck) {
     apply_approval_outcome(s, which, &id, round, outcome, false, false);
 }
 
-/// The window whose open ask dialog is the ask `id`, which a reply about it
-/// goes back to. When none holds it, `here`, the window polling, takes the
+/// The window in which the ask `id` is open, which a reply about it goes
+/// back to. When none holds it, `here`, the window polling, takes the
 /// reply: it doesn't hold the ask either, so only what every window shares
 /// changes.
 fn holder_or(s: &App, id: &str, here: WindowId) -> WindowId {
-    s.window_with_dialog(|dialog| matches!(dialog, Dialog::Ask(opened) if opened.id == id))
-        .unwrap_or(here)
+    sender::find(s, |opened| opened.id == id).map_or(here, |(window, _)| window)
 }
 
 fn land_vault(s: &mut App, here: WindowId, reply: VaultReply) {
@@ -3420,8 +3543,7 @@ fn land_vault(s: &mut App, here: WindowId, reply: VaultReply) {
         Err(stopped) => {
             let message = stopped.message();
             if !for_newer_round
-                && let Some(opened) = waiting(s, which)
-                && opened.id == id
+                && let Some(opened) = sending(s, which, &id)
                 && opened.approval_round == Some(round)
             {
                 opened.vault.stopped = Some(stopped);
@@ -3433,7 +3555,7 @@ fn land_vault(s: &mut App, here: WindowId, reply: VaultReply) {
         }
     };
     apply_approval_outcome(s, which, &id, round, outcome, for_newer_round, true);
-    if unsure && let Some(opened) = waiting(s, which).filter(|opened| opened.id == id) {
+    if unsure && let Some(opened) = sending(s, which, &id) {
         opened.change.answer = approval::replaced::Answer::Unsure;
     }
     if stale {
@@ -3464,8 +3586,8 @@ fn apply_approval_outcome(
             s.model.asks.retain(|ask| ask.id != id);
         }
     }
-    let Some(opened) = waiting(s, which)
-        .filter(|opened| opened.id == id && opened.taken.kind == AskKind::Approval)
+    let Some(opened) =
+        sending(s, which, id).filter(|opened| opened.taken.kind == AskKind::Approval)
     else {
         return;
     };
@@ -3497,7 +3619,7 @@ fn apply_approval_outcome(
         return;
     }
     match opened.exchange.landed(outcome.dialog, true) {
-        Landed::Closes => s.close_dialog(which),
+        Landed::Closes => sender::close(s, which, id),
         Landed::TurnedAway(refused) => {
             if refused.closed {
                 opened.secret = None;
@@ -3512,9 +3634,12 @@ fn apply_approval_outcome(
 /// its field when it didn't change, and a changed one starts afresh keeping
 /// the person's own words, as core plans it. A readied option goes back, as
 /// its place may now hold another.
-fn take_current(s: &mut App, which: impl Which) {
-    let card_time = card_now(s, which);
-    let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(which).dialog else {
+fn take_current(s: &mut App, which: impl Which, id: &str) {
+    let Some(opened) = sender::in_window(&s.windows, which, id) else {
+        return;
+    };
+    let card_time = opened.card_now(s);
+    let Some(opened) = sender::in_window_mut(&mut s.windows, which, id) else {
         return;
     };
     let Some(now) = s.model.asks.iter().find(|ask| ask.id == opened.id).cloned() else {
@@ -3576,7 +3701,7 @@ fn take_current(s: &mut App, which: impl Which) {
     opened.taken = now;
     opened.taken_as = super::fresh();
     opened.armed = None;
-    keep_form(s, which);
+    keep_form_of(s, which, id);
 }
 
 /// Why Dismiss is turned off for the question `opened` shows: the paired
@@ -3608,7 +3733,17 @@ pub(super) fn land_replies(s: &mut App, here: WindowId) -> bool {
         return false;
     }
     let mut changed = false;
-    for reply in std::mem::take(&mut *s.data.ask_replies) {
+    for mut reply in std::mem::take(&mut *s.data.ask_replies) {
+        if let Err(refused) = &mut reply.result {
+            let id = &reply.sent.ask;
+            move_refusal(
+                s,
+                id,
+                reply.send.computer.as_deref(),
+                reply.sent.edition,
+                refused,
+            );
+        }
         if reply.sent.question {
             changed |= land_question(s, reply);
         } else {
@@ -3618,6 +3753,54 @@ pub(super) fn land_replies(s: &mut App, here: WindowId) -> bool {
         }
     }
     changed
+}
+
+/// A lookup may read the question on a new computer, but only a new press
+/// can write there after the dialog has taken that read.
+pub(super) fn move_refusal(
+    s: &mut App,
+    id: &str,
+    computer: Option<&str>,
+    edition: Option<u64>,
+    refused: &mut Refused,
+) {
+    if !refused.missing && refused.move_refusal.is_none() {
+        return;
+    }
+    let Some((_, opened)) = sender::find(s, |opened| opened.id == id) else {
+        return;
+    };
+    if opened.is_approval() || opened.is_proposal() {
+        return;
+    }
+    if s.data
+        .asks
+        .edition_on(computer, id)
+        .is_some_and(|now| Some(now) != edition)
+    {
+        return;
+    }
+    let Some(at) = opened
+        .write_at
+        .as_ref()
+        .filter(|at| at.place.computer() == computer)
+    else {
+        return;
+    };
+    let asked = at.place.clone();
+    let shown = opened.taken.clone();
+    if let Some(moved) = refused.move_refusal.as_deref() {
+        refused.reason = s.data.change_move_words(&shown.agent, moved, computer);
+        if matches!(
+            moved,
+            alfonso_core::wire::change_move::Refusal::Moved { .. }
+        ) {
+            s.data.follow_missing_question(shown, asked, true);
+        }
+    } else if refused.missing && s.data.follow_missing_question(shown, asked, false) {
+        refused.closed = false;
+        refused.reason = alfonso_core::panes::change_move::cannot_read("question");
+    }
 }
 
 /// What a send's reply does to the asks listed.
@@ -3744,6 +3927,7 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
         refused.reason = asks::dismiss_needs_update(Some(&shown_computer(s, computer)));
     }
     let id = sent.ask.clone();
+    let from_dialog = after_closing::landed(s, &sent);
     if grant_card(s, which, &id) {
         return;
     }
@@ -3779,12 +3963,10 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
     let (listed, drafts) = answer::settles(false, &result);
     relist(s, &id, listed);
     // An ask that involves a secret keeps nothing that could reach a chat.
-    let plain = s
-        .window_with_dialog(|dialog| {
-            matches!(dialog, Dialog::Ask(opened) if opened.id == id
-                && !alfonso_core::panes::ask_dialog::closed_draft::keeps(&opened.taken))
-        })
-        .is_none();
+    let plain = sender::find(s, |opened| {
+        opened.id == id && !alfonso_core::panes::ask_dialog::closed_draft::keeps(&opened.taken)
+    })
+    .is_none();
     if drafts == Drafts::KeepWriting && plain {
         closed_draft::close(s, &id);
     }
@@ -3804,23 +3986,15 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
         }
         (Drafts::Failed | Drafts::ClearField, _) => {}
     }
-    let window = s.windows.get_mut(which);
-    let Some(opened) = window
-        .dialog
-        .iter_mut()
-        .chain(window.covered_dialogs.iter_mut().map(|(dialog, _)| dialog))
-        .find_map(|dialog| match dialog {
-            Dialog::Ask(opened) if opened.id == id => Some(opened),
-            _ => None,
-        })
-    else {
+    let Some(opened) = sender::in_window_mut(&mut s.windows, which, &id) else {
+        if from_dialog && let Err(refused) = result {
+            after_closing::unseen(s, &id, sent.field, refused);
+        }
         return;
     };
     opened.answering = None;
     match opened.exchange.landed(result.map(|_| ()), sent.closes) {
-        Landed::Closes => {
-            s.close_dialog(which);
-        }
+        Landed::Closes => sender::close(s, which, &id),
         Landed::QuestionTaken => {}
         Landed::TurnedAway(refused) => {
             if refused.closed {
@@ -3830,7 +4004,7 @@ fn land(s: &mut App, which: impl Which, reply: AskReply) {
             }
             let turned = opened.exchange.turned_away(refused);
             if turned.revised {
-                take_current(s, which);
+                take_current(s, which, &id);
             }
         }
     }

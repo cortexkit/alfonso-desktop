@@ -226,7 +226,9 @@ impl Batch {
 pub fn outcome_words(action: Action, refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::Declined => "The change was declined.",
-        Refusal::ConfirmationUnavailable => "This computer couldn\u{2019}t confirm the change.",
+        Refusal::ConfirmationUnavailable => {
+            "This computer couldn\u{2019}t ask you to verify it\u{2019}s you."
+        }
         Refusal::RevisionChanged if action == Action::Approve => {
             "The tool changed during approval. Review the current version before approving it."
         }

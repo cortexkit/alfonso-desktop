@@ -5,20 +5,42 @@ pub(crate) mod removal_review;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
+use std::time::Instant;
 
 use alfonso_core::{
     panes::projects::Facts,
-    wire::projects::{self as wire_projects, kinds, removal},
+    wire::{
+        ask_again::AskAgain,
+        projects::{self as wire_projects, kinds, removal},
+    },
 };
 use subc_client_rs::SubcConsumer;
 
+use super::Data;
 use crate::{shown::Shown, state::App};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListRead {
     Initial,
     Form(u64),
+    /// After a change: what was read of each project may be wrong now, so it
+    /// is let go and read again too.
     Refresh,
+    /// After a read that failed, or because the list may be out of date:
+    /// everything shown stays until the new answers take its place.
+    Again,
+}
+
+/// A read whose failure has it asked again, each with a pause of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Owed {
+    List,
+    /// One project's kind, by its id.
+    Domain(String),
+    /// The memory pack a project uses.
+    Pack(String),
+    /// The pack a project with none of its own falls back to.
+    Default(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,7 +66,14 @@ pub(crate) struct Held {
     pub kinds: Option<kinds::Answer<Vec<kinds::Kind>>>,
     pub form_list: Option<(u64, Option<wire_projects::Listing>)>,
     pub list_pending: Option<ListRead>,
+    /// When the list was last asked for.
+    pub list_begun: Option<Instant>,
     pub refresh_due: bool,
+    /// Something happened since the list was last asked for that it may not
+    /// show, while all it does show still stands ([`outdated`]).
+    pub outdated: bool,
+    /// When each read that failed goes again.
+    pub again: AskAgain<Owed, Instant>,
     pub facts_epoch: u64,
     pub requested_domains: BTreeSet<String>,
     pub requested_packs: BTreeSet<String>,
@@ -228,6 +257,34 @@ impl Read {
                 ),
             ),
         }
+    }
+}
+
+/// The connection to this computer's daemon is a new one: whatever wants the
+/// list reads it again, and a read that failed goes without its pause.
+pub(super) fn link_changed(data: &mut Data) {
+    let held = Shown::quiet(&mut data.projects);
+    held.outdated = true;
+    held.again.all_at_once();
+}
+
+/// The list held may lack what is there now, though nothing it shows is known
+/// to be wrong: whatever needs it reads it once more.
+pub(super) fn outdated(data: &mut Data) {
+    Shown::quiet(&mut data.projects).outdated = true;
+}
+
+/// The read of `owed` failed: it goes again after a pause that grows, while
+/// something in sight still needs it.
+pub(crate) fn failed(s: &mut App, owed: Owed) {
+    let now = crate::gate::now(s);
+    let again = &mut Shown::quiet(&mut s.data.projects).again;
+    again.failed(owed.clone(), now);
+    let ends = again.pause_ends(&owed);
+    if let Some(at) = ends
+        && let Some(live) = s.live.as_ref()
+    {
+        live.wake_in(at.saturating_duration_since(now));
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::chat::{pane::Chat, say_media};
+use crate::chat::say_media;
 use alfonso_core::{
     history::Document,
     wire::{
@@ -11,9 +11,10 @@ use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
 const ART: &str = "art_1234abcd";
 const FILE: &str = "art_gate_log";
-const PICTURE: &str = "say-media-m2:2:media-0";
-const LINK: &str = "say-media-m2:2:media-1";
-const CHIP: &str = "say-media-m2:2:media-2";
+/// What the recorded message sent, by its row: a picture, a link and a file.
+const PICTURE: &str = "say-media-m2#ccall_say:say:media-0";
+const LINK: &str = "say-media-m2#ccall_say:say:media-1";
+const CHIP: &str = "say-media-m2#ccall_say:say:media-2";
 
 fn media_of(message: &mut transcript::Message) -> &mut Vec<transcript::SayMedia> {
     message
@@ -27,11 +28,10 @@ fn media_of(message: &mut transcript::Message) -> &mut Vec<transcript::SayMedia>
 }
 
 fn recording() -> Vec<transcript::Message> {
-    let mut page = transcript::page(include_bytes!(
+    let mut page = transcript::page_messages(include_bytes!(
         "../../../fixtures/phone-reader-say-v3/06-newest-page-with-records.json"
-    ))
-    .unwrap();
-    let mut say = page.messages.remove(1);
+    ));
+    let mut say = page.remove(1);
     // The pinned reply includes a picture and a link, but no file.
     media_of(&mut say).push(transcript::SayMedia {
         kind: "file".into(),
@@ -46,7 +46,7 @@ fn recording() -> Vec<transcript::Message> {
     media_of(&mut far)[0].artifact = Some("never-read-from-here".into());
     say.ordinal = Some(130);
     let between = (2..130).map(|i| {
-        let mut user = page.messages[0].clone();
+        let mut user = page[0].clone();
         user.message_id = format!("between-{i}");
         user.ordinal = Some(i);
         user
@@ -91,11 +91,8 @@ async fn artifact(id: &str, title: &str, mime: &str, bytes: Vec<u8>) -> (Describ
 }
 
 fn show(s: &mut App, agent: &str, messages: &[transcript::Message]) {
-    let name = &s.agent(agent).unwrap().name;
-    s.put_chat(
-        agent,
-        Chat::from_messages(messages, name, Level::Conversation, s.zone()),
-    );
+    let page = crate::chat::served::page(&crate::chat::served::rows::rows(messages));
+    crate::chat::scenes::give_page(s, agent, &page, Level::Conversation);
 }
 
 fn ring_step(rt: &mut Runtime<App>, agent: &str, arrow: Key, key: &str) {
@@ -162,7 +159,7 @@ async fn say_media_in_sight_draws_the_picture_and_opens_the_same_readers() {
         reads.borrow().is_empty(),
         "the visible picture has not been stored, and the other picture is far away"
     );
-    assert!(rect_of(&rt, "say-media-far-say:2:media-0").is_none());
+    assert!(rect_of(&rt, "say-media-far-say#ccall_say:say:media-0").is_none());
     assert!(labelled(&rt, "Open picture: Picture").is_none());
 
     *messages.last_mut().unwrap() = stored;

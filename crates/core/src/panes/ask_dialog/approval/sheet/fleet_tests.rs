@@ -102,7 +102,9 @@ fn shown(card: &Card) -> Shown {
         problems,
         rows,
         lines,
-        facts: sheet.details.map(|details| details.facts.to_vec()),
+        facts: sheet
+            .details
+            .map(|details| details.in_sight.into_iter().cloned().collect()),
         answers,
     }
 }

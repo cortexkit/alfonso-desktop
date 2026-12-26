@@ -94,6 +94,50 @@ fn personal(saved: Value, sources: Value) -> (SettingsState, Reads, DraftKey) {
     (state, reads, key)
 }
 
+/// While the watch opens again and the projects are listed again, a project's
+/// own rows are drawn as before and nothing may be changed. They go once a
+/// listing no longer names the project.
+#[test]
+fn a_project_s_own_rows_stay_drawn_while_its_proof_is_read_again() {
+    let listing = |projects: Value| -> Listing {
+        serde_json::from_value(json!({
+            "workspaces":[{"workspaceId":"W", "name":"Studio"}], "projects": projects
+        }))
+        .unwrap()
+    };
+    let (state, mut reads, key) = personal(json!({}), json!({}));
+    let label = reads.personal_drawn(&state, &key).map(str::to_owned);
+    assert_eq!(label.as_deref(), Some("Studio / Atlas Web"));
+    let same = listing(json!([
+        {"projectId":PROJECT, "name":"Atlas Web", "workspaceId":"W"}
+    ]));
+    let steps: [fn(&mut Reads, &Listing); 3] = [
+        |reads, _| {
+            reads.personal_watch(false);
+        },
+        |reads, _| {
+            reads.personal_registry(None);
+        },
+        |reads, same| {
+            reads.personal_registry(Some(same));
+        },
+    ];
+    for step in steps {
+        step(&mut reads, &same);
+        assert_eq!(reads.personal_drawn(&state, &key), label.as_deref());
+        assert_eq!(reads.personal_proof(&state, &key), None);
+    }
+    reads.personal_watch(true);
+    assert!(reads.personal_proof(&state, &key).is_some());
+
+    reads.personal_registry(Some(&listing(json!([
+        {"projectId":OTHER, "name":"Another Project", "workspaceId":"W"}
+    ]))));
+    assert_eq!(reads.personal_drawn(&state, &key), None);
+    // Nothing was proven yet, so there is nothing to keep.
+    assert_eq!(Reads::default().personal_drawn(&state, &key), None);
+}
+
 /// A member's Set, reviewed: the plan comes back, passes the check and
 /// shows with the member's title and no parent for the map or the entry.
 #[test]

@@ -332,7 +332,7 @@ fn open(s: &mut App, opens: &Opens, tx: &mut Tx) {
         Opens::Link(href) => match links::target(href) {
             Target::Work(id) => open(s, &Opens::Work(id), tx),
             Target::Ask(id) => open(s, &Opens::Ask(id), tx),
-            _ => crate::panes::document::open_link(s, href, None, None, tx),
+            _ => super::open_link(s, href, tx),
         },
     }
 }
@@ -500,10 +500,16 @@ fn draw_part(
                     .enumerate()
                     .map(|(index, fact)| fact_row(s, &key, index, fact)),
             ),
-        Part::Outcome(outcome) => words(&*outcome.label, 12., 16., MEDIUM, ink(outcome.tone, p))
-            .key(key)
-            .min_w(0.)
-            .wrap_anywhere(),
+        Part::Outcome(outcome) => words(
+            &*outcome.label,
+            12.,
+            16.,
+            MEDIUM,
+            p.in_words(ink(outcome.tone, p)),
+        )
+        .key(key)
+        .min_w(0.)
+        .wrap_anywhere(),
         Part::Table { rows, refusal } => reading::table(p, &key, rows, refusal.as_ref()),
         Part::State {
             kind,
@@ -525,7 +531,7 @@ fn draw_part(
             // never competes with the view's own content.
             let word_colour = match kind {
                 StateKind::Accepted(_) => ink(Tone::Muted, p),
-                _ => colour,
+                _ => p.in_words(colour),
             };
             row()
                 .key(key)
@@ -844,7 +850,7 @@ fn literal_code(s: &InWindow, value: &str, spans: Vec<Span>, line: f32) -> El {
 fn live_tail(s: &InWindow, value: &str, mut spans: Vec<Span>, line: f32) -> El {
     // The marker is drawn, not part of the text in the Copy button.
     let marked = format!("{value}▌");
-    spans.push(Span::new(value.len(), marked.len()).color(s.palette.ink_4));
+    spans.push(Span::new(value.len(), marked.len()).color(s.palette.faint_words()));
     literal_code(s, &marked, spans, line)
 }
 
@@ -862,7 +868,7 @@ fn colours(p: &Palette, syntax: &[(Range<usize>, Syntax)], range: &Range<usize>)
                 Syntax::Key => p.ink,
                 Syntax::String => p.ok,
                 Syntax::Number => p.ink,
-                Syntax::Boolean => p.warn,
+                Syntax::Boolean => p.page_warning,
             })
         })
         .collect()
@@ -1026,7 +1032,7 @@ fn source_line(
                 CODE_SIZE,
                 CODE_LINE,
                 REGULAR,
-                p.ink_4,
+                p.faint_words(),
             )
             .w(gutter)
             .nowrap(),
@@ -1409,7 +1415,7 @@ fn list_row(p: &Palette, index: usize, entry: &Row) -> El {
         .center_y()
         .child(label)
         .children(entry.state.as_ref().map(|(tone, status)| {
-            words(status, 12., 16., MEDIUM, ink(*tone, p))
+            words(status, 12., 16., MEDIUM, p.in_words(ink(*tone, p)))
                 .min_w(0.)
                 .shrink()
                 .max_w(160.)

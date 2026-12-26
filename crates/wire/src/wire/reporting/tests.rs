@@ -60,7 +60,6 @@ fn each_sampled_refusal_reads_as_its_code() {
         ("invalid-supervisor", "invalid_supervisor"),
         ("cycle", "supervisor_cycle"),
         ("set-declined", "operator_declined"),
-        ("confirmation-unavailable", "operator_presence_unavailable"),
         ("supervisor-field-required", "invalid_params"),
         ("spoof-refused", "caller_not_admitted"),
     ] {
@@ -70,6 +69,11 @@ fn each_sampled_refusal_reads_as_its_code() {
             "{name}"
         );
     }
+    // The person couldn't be asked at all.
+    assert_eq!(
+        set_supervisor_reply(served(&case("confirmation-unavailable"))),
+        Err(Failure::CannotAsk)
+    );
     let lost = CallError::OutcomeUnknown(std::io::Error::other("no answer came").into());
     assert_eq!(set_supervisor_reply(Err(lost)), Err(Failure::Unanswered));
 }

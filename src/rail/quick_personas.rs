@@ -172,7 +172,7 @@ pub(super) fn head(s: &InWindow, words: &str) -> El {
             CLOSE_WORDS,
             &icons::X,
             false,
-            dialog::close,
+            dialog::close_pressed,
         ))
 }
 
@@ -382,7 +382,7 @@ fn foot(s: &InWindow, sheet: &Sheet) -> El {
         .child(
             text(RESTORE_WORDS)
                 .font(BODY)
-                .color(if restores { p.ink_2 } else { p.ink_4 })
+                .color(if restores { p.ink_2 } else { p.faint_words() })
                 .a11y_hidden(),
         );
     let restore = if restores {
@@ -392,7 +392,7 @@ fn foot(s: &InWindow, sheet: &Sheet) -> El {
     };
     let cancel = button(p, CANCEL_WORDS, Weight::Plain, CANCEL_WIDTH)
         .key(CANCEL)
-        .on_press(dialog::close);
+        .on_press(dialog::close_pressed);
     let words = if sheet.saving() {
         SAVING_WORDS
     } else {

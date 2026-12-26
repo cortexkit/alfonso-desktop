@@ -3,44 +3,75 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 
 use super::{TITLE, scenes};
 use crate::holder::pane_key;
-use crate::screen_tests::{click, labelled, rect_of, window_of};
+use crate::screen_tests::{click, labelled, offered, rect_of, window_of};
 use crate::state::App;
 
+#[cfg(tests_in = "sign_ins")]
 mod add;
+#[cfg(tests_in = "sign_ins")]
 mod add_key;
+#[cfg(tests_in = "sign_ins")]
 mod add_personal;
+#[cfg(tests_in = "sign_ins")]
 mod after_save;
+#[cfg(tests_in = "sign_ins")]
 mod card_personal;
+#[cfg(tests_in = "sign_ins")]
 mod commands;
+#[cfg(tests_in = "sign_ins")]
 mod cost_calendar;
+#[cfg(tests_in = "sign_ins")]
 mod cost_close;
+#[cfg(tests_in = "sign_ins")]
 mod cost_demand;
+#[cfg(tests_in = "sign_ins")]
 mod cost_dialog;
+#[cfg(tests_in = "sign_ins")]
 mod cost_losses;
-mod cost_pictures;
+#[cfg(tests_in = "sign_ins")]
 mod cost_replies;
+#[cfg(tests_in = "sign_ins")]
 mod cost_route;
+#[cfg(tests_in = "sign_ins")]
 mod cost_save;
+#[cfg(tests_in = "sign_ins")]
 mod cost_states;
 pub(super) mod cost_transport;
+#[cfg(tests_in = "sign_ins")]
 mod cost_withdrawn;
+#[cfg(tests_in = "sign_ins")]
 mod gateway;
+#[cfg(tests_in = "sign_ins")]
 mod github;
+#[cfg(tests_in = "sign_ins")]
 mod more_access;
+#[cfg(tests_in = "sign_ins")]
 mod names;
+#[cfg(tests_in = "sign_ins")]
 mod note;
+#[cfg(tests_in = "sign_ins")]
 mod outside;
+#[cfg(tests_in = "sign_ins")]
 mod rows;
+#[cfg(tests_in = "sign_ins")]
 mod search;
+#[cfg(tests_in = "sign_ins")]
 mod services;
+#[cfg(tests_in = "sign_ins")]
 mod sessions;
+#[cfg(tests_in = "sign_ins")]
 mod shared;
+#[cfg(tests_in = "sign_ins")]
 mod shared_picker;
+#[cfg(tests_in = "sign_ins")]
 mod suspended;
+#[cfg(tests_in = "sign_ins")]
 mod this_computer_only;
+#[cfg(tests_in = "sign_ins")]
 mod uncounted;
-mod version_pictures;
+#[cfg(tests_in = "sign_ins")]
 mod versions;
+#[cfg(tests_in = "sign_ins")]
 mod withdrawn;
 
 /// The key of the vault row `id`'s listing under `section` in pane `pane`.
@@ -283,11 +314,11 @@ fn sign_ins_sample_scenes_show_their_rows_words_and_controls() {
         let mut rt = scene(name, size);
         wait(&mut rt, line, |rt| words(rt, line));
         for label in present {
-            assert!(labelled(&rt, label).is_some(), "{name}: {label} is missing");
+            assert!(offered(&rt, label).is_some(), "{name}: {label} is missing");
         }
         for label in absent {
             assert!(
-                labelled(&rt, label).is_none(),
+                offered(&rt, label).is_none(),
                 "{name}: {label} should not be offered"
             );
         }
@@ -399,7 +430,11 @@ fn sign_ins_keys_open_rows_and_reach_controls_without_effects_in_a_look_only_win
     assert_eq!(
         rt.elements()
             .iter()
-            .filter(|e| !e.exiting && e.label.as_deref() == Some("Sign in again"))
+            .filter(|e| !e.exiting
+                && e.role == "button"
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Sign in again: ")))
             .count(),
         1
     );

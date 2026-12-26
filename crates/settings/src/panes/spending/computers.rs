@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use super::{Gap, Span};
 use crate::clock::Zone;
+use crate::computer_labels::{Called, Machines};
 use crate::wire::spend_limits::{
     self as wire, ByComputer, Computer, Difference, Report, Sent, Stamp, Status,
 };
@@ -371,7 +372,12 @@ struct Group<'s> {
 /// that doesn't account for its total and the note that this computer
 /// can't be told apart. `waiting` says, for the day and the month, whether
 /// the period has ended and its new total hasn't come.
-pub(super) fn computers(status: &Status, waiting: (bool, bool), gaps: &mut Vec<Gap>) -> Computers {
+pub(super) fn computers(
+    status: &Status,
+    called: &Machines<'_>,
+    waiting: (bool, bool),
+    gaps: &mut Vec<Gap>,
+) -> Computers {
     let fleet = &status.fleet;
     let (listed, entries) = match &fleet.computers {
         Sent::Read(entries) => (true, entries.as_slice()),
@@ -445,10 +451,29 @@ pub(super) fn computers(status: &Status, waiting: (bool, bool), gaps: &mut Vec<G
     if listed && !known && section {
         gaps.push(Gap::Unclassified);
     }
+    let sent = |group: &Group<'_>| {
+        let mut entries = group.entries.iter();
+        entries.find_map(|entry| entry.name.clone())
+    };
+    let sent: Vec<_> = groups
+        .iter()
+        .filter_map(|group| Some((group.id?, sent(group))))
+        .collect();
+    let labels = called.list(sent.iter().map(|(id, name)| (*id, name.as_deref())));
     let rows = if section {
         groups
             .iter()
-            .map(|group| machine(group, local, &remote, (&day, day_ok), (&month, month_ok)))
+            .map(|group| {
+                let label = group.id.and_then(|id| labels.get(id)).map(Called::label);
+                machine(
+                    group,
+                    label,
+                    local,
+                    &remote,
+                    (&day, day_ok),
+                    (&month, month_ok),
+                )
+            })
             .collect()
     } else {
         Vec::new()
@@ -464,6 +489,7 @@ pub(super) fn computers(status: &Status, waiting: (bool, bool), gaps: &mut Vec<G
 
 fn machine(
     group: &Group<'_>,
+    label: Option<&str>,
     local: Option<&str>,
     remote: &dyn Fn(&Computer) -> bool,
     (day, day_ok): (&Column<'_>, bool),
@@ -473,11 +499,7 @@ fn machine(
     let name = if this {
         THIS_COMPUTER
     } else {
-        group
-            .entries
-            .iter()
-            .find_map(|entry| entry.name.as_deref())
-            .unwrap_or(ANOTHER_COMPUTER)
+        label.unwrap_or(ANOTHER_COMPUTER)
     };
     // Only an entry listed once, under an id, is trusted for its facts.
     let single = match (group.id, group.entries.as_slice()) {

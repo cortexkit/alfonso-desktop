@@ -170,11 +170,24 @@ impl CancelWrite {
 pub struct Write {
     conn: Conn,
     cancel: Arc<CancelWrite>,
+    retry_paired_move: bool,
 }
 
 impl Write {
     pub fn new(conn: Conn, cancel: Arc<CancelWrite>) -> Self {
-        Self { conn, cancel }
+        Self {
+            conn,
+            cancel,
+            retry_paired_move: false,
+        }
+    }
+
+    /// A page that holds its other changes to this target until the reply
+    /// can wait through a freeze even on a paired link. That link doesn't
+    /// hold its place in the queue between attempts.
+    pub fn with_move_retry(mut self) -> Self {
+        self.retry_paired_move = true;
+        self
     }
 
     /// The connection every step of the write goes over.
@@ -221,6 +234,33 @@ impl Write {
         }
     }
 
+    /// Like an ordinary write, but without the usual local busy-store retry.
+    /// When a move freezes the data, Prefrontal says it saved nothing; the
+    /// same write can wait for the freeze to end.
+    pub(super) async fn call_move_only(
+        &self,
+        op: Op,
+        params: &impl Serialize,
+        options: CallOptions,
+    ) -> Result<Vec<u8>, CallError> {
+        let Conn::Here(consumer) = &self.conn else {
+            return self.call(op, params, options).await;
+        };
+        let (target, identity, body) = request(op, params);
+        super::change_move::retry(options.timeout, Some(&self.cancel), |timeout| {
+            consumer.call(
+                target.clone(),
+                identity.clone(),
+                body.clone(),
+                CallOptions {
+                    timeout,
+                    ..options.clone()
+                },
+            )
+        })
+        .await
+    }
+
     /// Sends `body`, a `{method, params}` request for `op` built once and
     /// kept, so that a retry the person asks for sends the very same bytes.
     pub async fn send(
@@ -237,6 +277,27 @@ impl Write {
             }
             Conn::Paired { link, name, .. } => {
                 let module = paired_module(op)?;
+                if self.retry_paired_move && super::is_prefrontal(module) {
+                    return super::change_move::retry(
+                        options.timeout,
+                        Some(&self.cancel),
+                        |left| {
+                            let sent = link.change(
+                                module,
+                                op.change_order(),
+                                body.clone(),
+                                None,
+                                left,
+                                &self.cancel,
+                            );
+                            async move {
+                                sent.await
+                                    .map_err(|error| error.call_error(None, name.as_deref()))
+                            }
+                        },
+                    )
+                    .await;
+                }
                 link.change(
                     module,
                     op.change_order(),
@@ -368,6 +429,13 @@ pub trait PairedLink: Send + Sync {
     /// ([`CatalogOp::answer_history`]), observed in the same way. None for a
     /// link with no catalog evidence: that computer is never asked for it.
     fn history_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        None
+    }
+
+    /// What the computer's catalog says of registering a second key there
+    /// ([`CatalogOp::second_key`]), observed in the same way. None for a link
+    /// with no catalog evidence: nothing is registered there.
+    fn second_key_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
         None
     }
 
@@ -525,12 +593,16 @@ impl TooOld {
         }
     }
 
+    /// Whether this app is the one to update, not the computer.
+    pub fn app_is_older(&self) -> bool {
+        self.app
+    }
+
     /// The same in words for the person.
     pub fn words(&self) -> String {
         let computer = self.computer.as_deref();
         if self.app {
-            let computer = computer.unwrap_or("the other computer");
-            format!("{APP_IS_OLDER}{computer}. Update Alfonso.")
+            app_too_old(computer.unwrap_or("the other computer"))
         } else {
             let computer = computer.unwrap_or("The other computer");
             format!("{computer}{COMPUTER_IS_OLDER}")
@@ -540,6 +612,11 @@ impl TooOld {
 
 const APP_IS_OLDER: &str = "This Alfonso is too old to connect to ";
 const COMPUTER_IS_OLDER: &str = " needs a CortexKit update before Alfonso can connect.";
+
+/// [`TooOld::words`] for an app that is older than `computer` needs.
+pub fn app_too_old(computer: &str) -> String {
+    format!("{APP_IS_OLDER}{computer}. Update Alfonso.")
+}
 
 /// Whether a failure's words for the person are [`TooOld::words`].
 pub fn says_too_old(words: &str) -> bool {
@@ -559,8 +636,11 @@ impl ReadNotShared {
 pub enum PairedFailure {
     TimedOut,
     CannotBeReached,
+    /// A change ran on the other computer, but its answer is missing here.
+    /// Never a reason to send it again.
+    AnswerGone,
     ReadNotShared,
-    EmailOperationNotShared,
+    PermissionsNotShared,
     /// The computer and this app share no version of their protocol, and the
     /// app is the older one.
     AppTooOld,
@@ -573,9 +653,10 @@ impl fmt::Display for PairedFailure {
         f.write_str(match self {
             Self::TimedOut => "paired link timed out",
             Self::CannotBeReached => "paired computer is not reachable",
+            Self::AnswerGone => "the change ran on the other computer, but its answer is missing",
             Self::ReadNotShared => "paired computer's catalog doesn't share this read",
-            Self::EmailOperationNotShared => {
-                "paired computer doesn't share a required email operation"
+            Self::PermissionsNotShared => {
+                "paired computer doesn't share the list of its permissions or their removal"
             }
             Self::AppTooOld => "this app is too old for the paired computer",
             Self::ComputerTooOld => "paired computer is too old for this app",
@@ -726,11 +807,11 @@ impl Watch {
 pub mod details_catalog;
 pub use details_catalog::{
     CatalogKind, CatalogOp, DETAILS_OFFERS, DetailsCatalog, DetailsCatalogWatch,
-    DetailsUnavailable, PairedCatalogView, PairedCatalogWatch, PairedEmail,
+    DetailsUnavailable, PairedCatalogView, PairedCatalogWatch, PairedPermissions,
 };
 
 mod snapshot;
-pub use snapshot::watch_snapshot_params;
+pub use snapshot::{watch_persona_list, watch_snapshot_params};
 
 mod presence_reply;
 pub use presence_reply::PresenceReplyRoute;

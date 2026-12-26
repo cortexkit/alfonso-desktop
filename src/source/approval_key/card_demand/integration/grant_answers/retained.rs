@@ -97,10 +97,9 @@ fn in_the_mailbox(w: &mut Window, release: oneshot::Sender<()>) {
     }
 }
 
-/// A review of the card listed on computer A that draws Decline alone, its
-/// gate settled, while the read of computer A's registration that brings
-/// Allow is held until the test sends on the channel returned.
-fn declining_alone() -> (Window, Arc<Recorder>, oneshot::Sender<()>) {
+/// A review with Decline enabled and Allow disabled until the computer that
+/// listed the card answers whether this desktop is registered to allow it.
+fn waiting_for_allow() -> (Window, Arc<Recorder>, oneshot::Sender<()>) {
     let (mut w, a, _) = Window::paired(false);
     let release = a.pause_reply(PAIRED);
     w.list(Some(A), &[ID]);
@@ -113,11 +112,18 @@ fn declining_alone() -> (Window, Arc<Recorder>, oneshot::Sender<()>) {
         },
     );
     settle_gate(&mut w);
-    assert!(
-        rect_of(&w.rt, "permission-answer-2").is_some()
-            && rect_of(&w.rt, "permission-answer-1").is_none(),
-        "Decline drawn alone"
-    );
+    assert!(rect_of(&w.rt, "permission-answer-2").is_some());
+    let allow =
+        w.rt.elements()
+            .into_iter()
+            .find(|row| !row.exiting && row.key.as_deref() == Some("permission-answer-1"))
+            .expect("quiet Allow drawn alongside Decline");
+    assert!(allow.disabled && !allow.focusable);
+    let _ = crate::gate::take_authorized();
+    crate::screen_tests::click(&mut w.rt, allow.rect);
+    physical_number(&mut w, '1');
+    assert!(crate::gate::take_authorized().is_empty());
+    assert!(answers(&a).is_empty());
     (w, a, release)
 }
 
@@ -183,12 +189,12 @@ fn an_ordinary_option_press_kept_across_the_move_to_a_review_never_answers_it() 
 
 // Rune polls the app at the start of a frame and handles the keys that
 // came since the last frame after that poll. A '1' pressed while the
-// review draws Decline alone, handled in the frame whose poll takes the
+// review draws a disabled Allow, handled in the frame whose poll takes the
 // read that brings Allow, must not answer that Allow: the person never saw
-// it. Once Allow is drawn, '1' answers it.
+// an enabled Allow. Once Allow is enabled, '1' answers it.
 #[test]
-fn a_one_pressed_while_decline_stood_alone_never_answers_the_allow_its_frame_brings() {
-    let (mut w, a, release) = declining_alone();
+fn a_one_pressed_while_allow_is_quiet_never_answers_the_allow_its_frame_enables() {
+    let (mut w, a, release) = waiting_for_allow();
     let prompt = prompt(&mut w);
     a.reply_when(ANSWER, json!({}), approved_here());
     let _ = crate::gate::take_authorized();
@@ -207,14 +213,17 @@ fn a_one_pressed_while_decline_stood_alone_never_answers_the_allow_its_frame_bri
     }
     assert!(
         crate::gate::take_authorized().is_empty(),
-        "'1' passed the gate for an Allow never drawn"
+        "'1' passed the gate for an Allow not yet enabled"
     );
     assert_eq!(prompt.asked(), 0, "'1' asked the key store to sign");
     assert!(answers(&a).is_empty(), "an answer was sent");
 
     assert!(
-        rect_of(&w.rt, "permission-answer-1").is_some(),
-        "Allow drawn"
+        w.rt.elements().iter().any(|row| !row.exiting
+            && row.key.as_deref() == Some("permission-answer-1")
+            && !row.disabled
+            && row.focusable),
+        "Allow enabled"
     );
     physical_number(&mut w, '1');
     w.until("the key store's check", |_| prompt.asked() == 1);
@@ -230,7 +239,7 @@ fn a_one_pressed_while_decline_stood_alone_never_answers_the_allow_its_frame_bri
 // Allow arrives, so '2' answers it once.
 #[test]
 fn a_two_pressed_as_allow_arrives_answers_the_decline_that_was_drawn() {
-    let (mut w, a, release) = declining_alone();
+    let (mut w, a, release) = waiting_for_allow();
     a.reply_when(ANSWER, json!({}), declined_here());
     let _ = crate::gate::take_authorized();
     in_the_mailbox(&mut w, release);

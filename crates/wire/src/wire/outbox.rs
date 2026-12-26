@@ -25,8 +25,7 @@ use subc_client_rs::CallError;
 
 use super::conn::{Conn, Write};
 use super::transcript::{
-    Key, MODEL_LIST_WITHDRAWN, Message, ModelList, Part, QueuedSend, Readable, Role, Transcript,
-    Transcripts, computer_label,
+    Key, MODEL_LIST_WITHDRAWN, ModelList, QueuedSend, Readable, VAULT_UNAVAILABLE, computer_label,
 };
 use super::upload::{self, Started, Uploaded};
 use super::{Op, call_options};
@@ -34,8 +33,8 @@ use crate::attachments::Staged;
 
 mod standing;
 pub use standing::{
-    Behind, Choice, Computers, Standing, Tone, behind, offers_doctor, offers_send_now, standing,
-    standing_in_chat,
+    Behind, Choice, Computers, Standing, Tone, offers_doctor, offers_send_now, standing,
+    standing_behind,
 };
 pub mod refusal;
 pub use refusal::Refusal;
@@ -50,9 +49,12 @@ mod needs_program_tests;
 mod waiting;
 pub use waiting::{CHAT_CHANGED_SINCE, ForNow, GIVE_UP_AFTER, MOVED_SINCE, Retries};
 mod kept;
-pub use kept::SavedMessage;
+pub use kept::{SavedFile, SavedMessage, is_sha256};
 mod placing;
 pub use placing::Resume;
+mod list;
+use list::Listed;
+pub use list::{Arrived, Home, Settled};
 
 /// A message sent from this app, until the transcript holds it.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,9 @@ pub struct Sent {
     pub text: String,
     /// The files it carries, in the order the person added them.
     pub files: Vec<Staged>,
+    /// Those of [`Self::files`] whose bytes the drafts file no longer had
+    /// when the app started, each by its place and its bytes' SHA-256.
+    missing: Vec<(usize, String)>,
     /// How far each file's upload got, kept across tries so an uploaded file
     /// is not sent again.
     uploads: Vec<Upload>,
@@ -93,9 +98,6 @@ pub struct Sent {
     pub into_turn: bool,
     /// When the person sent it.
     pub at: i64,
-    /// The newest message of the session's transcript when it was sent: the
-    /// message, once it arrives, comes after it.
-    after: Option<u64>,
     pub state: SendState,
     /// The wire details of a final refusal, for the doctor rather than the chat.
     refusal: Option<Box<Refusal>>,
@@ -104,7 +106,7 @@ pub struct Sent {
     /// The app never sends it again by itself: the person does, from then.
     pub not_before: Option<i64>,
     /// Its host took it, and the runner then turned it away when its turn
-    /// came ([`Outbox::turned_away`]). That send is over for good, and a
+    /// came ([`Outbox::apply_queue_entry`]). That send is over for good, and a
     /// repeat under its id would be answered with the same ending, so Try
     /// again sends the words as a new message under a new id.
     renew: bool,
@@ -132,6 +134,11 @@ pub struct Sent {
     /// saved: a message on its way when the app closed comes back as one
     /// that may have arrived.
     resuming: Option<String>,
+    /// What was learned of it from the chat's list.
+    listed: Listed,
+    /// The ids it went under before, from when the model couldn't take its files
+    /// and the app sent it again with them named by their paths ([`deliver`]).
+    earlier_ids: Vec<String>,
 }
 
 /// How far "Send now" got for a message waiting behind the running turn.
@@ -170,10 +177,38 @@ pub enum Promoted {
 }
 
 impl Sent {
+    /// Whether this message goes, or went, under `id`.
+    fn went_as(&self, id: &str) -> bool {
+        self.id == id || self.earlier_ids.iter().any(|earlier| earlier == id)
+    }
+
+    /// It goes on as `new`, a new message to Occipital.
+    fn renamed(&mut self, new: String) {
+        log_line!(
+            "message {} goes again as {new}, naming its files by path",
+            self.id
+        );
+        self.earlier_ids.push(std::mem::replace(&mut self.id, new));
+        self.listed = Listed::default();
+    }
+
     pub fn to_computer(mut self, computer: Option<&str>, binding: Option<u64>) -> Self {
         self.computer = computer.map(str::to_owned);
         self.binding = binding;
         self
+    }
+
+    /// Whether sending it again makes a new message of it, under an id of its
+    /// own, because the first one is over for good.
+    pub fn goes_as_new(&self) -> bool {
+        // Occipital checks the move hold before storing any receipt. Keep the
+        // id across the hold so an earlier unanswered try cannot arrive twice.
+        !matches!(self.state, SendState::Moving | SendState::DeferredByMove)
+            && (self.renew
+                || matches!(
+                    self.state,
+                    SendState::RunnerUnavailable | SendState::NeedsProgram(_)
+                ))
     }
 
     pub fn can_retry_at(&self, computer: Option<&str>, key: &Key) -> bool {
@@ -197,32 +232,16 @@ impl Sent {
         self
     }
 
-    pub fn refusal(&self) -> Option<&Refusal> {
-        self.refusal.as_deref()
+    /// The SHA-256 of the file at `at` when its bytes are gone. A message
+    /// that carries such a file never goes out: its words would arrive
+    /// without it.
+    pub fn missing(&self, at: usize) -> Option<&str> {
+        let mut missing = self.missing.iter();
+        missing.find_map(|(place, sha256)| (*place == at).then_some(sha256.as_str()))
     }
 
-    /// The message in the session's read transcripts that this send became.
-    /// A message carrying this send's client id is it. Without client ids,
-    /// a message with the same text is it only when exactly one such
-    /// message is there. `None` is ordinary: a send can leave the outbox
-    /// before any transcript in memory holds its message.
-    pub fn arrived_message<'a>(&'a self, all: &'a Transcripts) -> Option<&'a Message> {
-        let mut by_text: Option<&Message> = None;
-        let mut ambiguous = false;
-        for message in all
-            .of_session(&self.session)
-            .flat_map(held_rows)
-            .filter(|message| matches_message(self, message))
-        {
-            if message.client_message_id.is_some() {
-                return Some(message);
-            }
-            if by_text.is_some_and(|first| first.message_id != message.message_id) {
-                ambiguous = true;
-            }
-            by_text = Some(message);
-        }
-        if ambiguous { None } else { by_text }
+    pub fn refusal(&self) -> Option<&Refusal> {
+        self.refusal.as_deref()
     }
 
     /// Whether Try again must still wait for the model's accounts to free
@@ -270,7 +289,6 @@ impl Sent {
             steer: false,
             into_turn: false,
             at: 0,
-            after: None,
             state,
             refusal: None,
             not_before: None,
@@ -282,7 +300,10 @@ impl Sent {
             waiting: None,
             model_list: None,
             uncertain: false,
+            missing: Vec::new(),
             resuming: None,
+            listed: Listed::default(),
+            earlier_ids: Vec::new(),
         }
     }
 }
@@ -481,36 +502,16 @@ impl Outbox {
         self.sent.iter().filter(move |sent| sent.agent == agent)
     }
 
-    /// The ids of the messages `all` now holds, which no longer need showing
-    /// from here. Changes nothing.
-    pub fn arrived(&self, all: &Transcripts) -> Vec<String> {
-        self.arrived_matching(all, |_| true)
-    }
-
-    pub fn arrived_matching(
-        &self,
-        all: &Transcripts,
-        same_computer: impl Fn(&Sent) -> bool,
-    ) -> Vec<String> {
-        self.sent
-            .iter()
-            // Any chat held for its session: an agent that moved to another
-            // runner keeps its session id, so the chat from before the move
-            // can be held beside the live one, and a send that Prefrontal
-            // turned away during a move lands in the new runner's chat.
-            .filter(|sent| {
-                same_computer(sent)
-                    && all
-                        .of_session(&sent.session)
-                        .any(|transcript| arrived_in(sent, transcript))
-            })
-            .map(|sent| sent.id.clone())
-            .collect()
-    }
-
     /// Stops showing the messages `ids` names.
     pub fn drop_ids(&mut self, ids: &[String]) {
         self.sent.retain(|sent| !ids.contains(&sent.id));
+    }
+
+    /// The message that went out under `id`, whatever id it goes under now.
+    /// Whoever keeps a message's id while its answer is awaited asks here:
+    /// one send can go out a second time under another id.
+    pub fn sent_as(&self, id: &str) -> Option<&Sent> {
+        self.sent.iter().find(|sent| sent.went_as(id))
     }
 
     /// Message `id`, as it stands.
@@ -534,6 +535,7 @@ impl Outbox {
             .iter_mut()
             .find(|sent| sent.id == id && !sent.session.is_empty())?;
         let retried = !sent.waiting(now_ms)
+            && sent.missing.is_empty()
             && matches!(
                 sent.state,
                 SendState::NotSent(_)
@@ -551,18 +553,13 @@ impl Outbox {
         // A try other than the press that picks up a refused placement
         // starts that placement afresh, so the refusal no longer stands.
         sent.forget_refused_placement();
-        // Occipital checks the move hold before storing any receipt. Keep the
-        // id across the hold so an earlier unanswered try cannot arrive twice.
-        let renew = !matches!(sent.state, SendState::Moving | SendState::DeferredByMove)
-            && (sent.renew
-                || matches!(
-                    sent.state,
-                    SendState::RunnerUnavailable | SendState::NeedsProgram(_)
-                ));
+        let renew = sent.goes_as_new();
         sent.state = SendState::Sending;
         if renew {
             sent.renew = false;
             sent.id = new_id();
+            sent.earlier_ids.clear();
+            sent.listed = Listed::default();
             sent.at = now_ms();
             sent.uploads = vec![Upload::NotDone; sent.files.len()];
             log_line!("message {id} goes again as {}, a new message", sent.id);
@@ -595,61 +592,16 @@ impl Outbox {
             sent.computer = computer.map(str::to_owned);
             sent.runner = runner.map(str::to_owned);
             sent.uploads.fill(Upload::NotDone);
-            sent.after = None;
         }
         sent.binding = binding;
         Some(retry)
     }
 
-    /// The messages this app sent that `all` lists as ended without
-    /// reaching the chat ([`QueuedSend`]): turned away when their turn came,
-    /// or handed on but not confirmed. The host took them, so they show as
-    /// sent until then. Changes nothing.
-    pub fn unsent(&self, all: &Transcripts) -> Vec<(String, QueuedSend)> {
-        self.queue_entries(
-            all,
-            |_| true,
-            |state, entry| *state == SendState::Taken && (entry.unsent() || entry.unconfirmed()),
-        )
-    }
-
-    /// Entries that change a message's standing; mere absence from a list
-    /// is not evidence that the runner took it.
-    pub fn queue_updates(&self, all: &Transcripts) -> Vec<(String, QueuedSend)> {
-        self.queue_updates_matching(all, |_| true)
-    }
-
-    pub fn queue_updates_matching(
-        &self,
-        all: &Transcripts,
-        same_computer: impl Fn(&Sent) -> bool,
-    ) -> Vec<(String, QueuedSend)> {
-        self.queue_entries(all, same_computer, queue_entry_changes)
-    }
-
-    fn queue_entries(
-        &self,
-        all: &Transcripts,
-        same_computer: impl Fn(&Sent) -> bool,
-        applies: impl Fn(&SendState, &QueuedSend) -> bool,
-    ) -> Vec<(String, QueuedSend)> {
-        self.sent
-            .iter()
-            .filter(|sent| same_computer(sent))
-            .filter_map(|sent| {
-                let entry = all
-                    .of_session(&sent.session)
-                    .flat_map(|transcript| transcript.queued.iter())
-                    .find(|entry| {
-                        entry.client_message_id == sent.id && applies(&sent.state, entry)
-                    })?;
-                Some((sent.id.clone(), entry.clone()))
-            })
-            .collect()
-    }
-
     /// Applies evidence from the reader about a send. Returns a delay until
-    /// Try again becomes available, if the runner ended it with a wait.
+    /// Try again becomes available, if the runner ended it with a wait. After a
+    /// wait on the model's accounts that is the end of the wait the runner named,
+    /// counted from when the send ended, and never sooner than
+    /// [`ACCOUNT_WAIT_FLOOR`] after it.
     pub fn apply_queue_entry(
         &mut self,
         id: &str,
@@ -668,20 +620,6 @@ impl Outbox {
             return end_queued(sent, entry, now);
         }
         None
-    }
-
-    /// Shows message `id` as not sent because the runner turned it away when
-    /// its turn came, as `entry` says, at `now`, or as unconfirmed when the
-    /// runner handed it on but can't say it ran. After a wait on the model's
-    /// accounts Try again comes back at the end of the wait the runner
-    /// named, counted from when the send ended, and never sooner than
-    /// [`ACCOUNT_WAIT_FLOOR`] after it; returns how long that is from `now`.
-    pub fn turned_away(&mut self, id: &str, entry: &QueuedSend, now: i64) -> Option<Duration> {
-        let sent = self
-            .sent
-            .iter_mut()
-            .find(|sent| sent.id == id && sent.state == SendState::Taken)?;
-        end_queued(sent, entry, now)
     }
 
     /// Starts "Send now" on message `id`, returning the `clientRequestId`
@@ -794,6 +732,15 @@ impl Outbox {
         self.apply_delivery(id, delivery);
     }
 
+    /// Message `id` leaves again as a new message, `new`, because its model
+    /// couldn't take its files, which `uploads` now name by their paths.
+    pub fn goes_again_as(&mut self, id: &str, new: String, uploads: Vec<Upload>) {
+        if let Some(sent) = self.sent.iter_mut().find(|sent| sent.went_as(id)) {
+            sent.renamed(new);
+            sent.uploads = uploads;
+        }
+    }
+
     /// Applies how a send ended, including the upload progress a retry resumes.
     pub fn apply_delivery(&mut self, id: &str, delivery: Delivery) {
         self.apply_delivery_at(id, delivery, now_ms());
@@ -823,19 +770,19 @@ impl Outbox {
         if let SendState::HostRefused(_) = &state {
             log_line!("message {went_as}: the Fonso's host refused it for good");
         }
-        let Some(index) = self.sent.iter().position(|sent| sent.id == id) else {
+        let Some(index) = self.sent.iter().position(|sent| sent.went_as(id)) else {
             return;
         };
         let sent = &mut self.sent[index];
         if uploads.len() == sent.files.len() {
             sent.uploads = uploads;
         }
-        if went_as != id {
-            log_line!("message {id} went again as {went_as}, naming its files by path");
-            sent.id = went_as;
+        if !sent.went_as(&went_as) {
+            sent.renamed(went_as);
         }
         sent.state = state;
         sent.resuming = None;
+        sent.listed.went_again();
         // A try that failed after one that may have arrived can't prove the
         // earlier one didn't, so the message still may have arrived.
         if sent.uncertain
@@ -915,90 +862,14 @@ fn end_queued(sent: &mut Sent, entry: &QueuedSend, now: i64) -> Option<Duration>
     (at > now).then(|| Duration::from_millis((at - now) as u64))
 }
 
-/// How long after a message was sent the oldest message a transcript holds
-/// must be before the sent one counts as older history: a margin for the
-/// host stamping its own time on what it stores.
-const OLDER_THAN_HELD_MS: i64 = 60_000;
-
-/// Whether `messages` hold `sent`: a user message Prefrontal tagged with its
-/// id, or, where Prefrontal cannot tag it, a user message with the same text
-/// that came after the newest message held when it was sent. A message its
-/// host took also counts once every message held is newer than it: the
-/// transcript was read afresh from a later point, as after its history was
-/// rewritten, so the message is in history older than what is held, and
-/// waiting for it would keep it at the foot of the chat for good.
-fn arrived(sent: &Sent, messages: &[Message]) -> bool {
-    let oldest_held = messages.iter().filter_map(|m| m.created_at_ms).min();
-    if matches!(sent.state, SendState::Taken | SendState::Unconfirmed)
-        && oldest_held.is_some_and(|oldest| oldest > sent.at + OLDER_THAN_HELD_MS)
-    {
-        return true;
+/// The sends that a recorded reply lists, bare or wrapped.
+#[cfg(test)]
+fn listed(raw: impl AsRef<[u8]>) -> Vec<QueuedSend> {
+    let mut body: Value = serde_json::from_slice(raw.as_ref()).unwrap();
+    if let Some(result) = body.get_mut("result") {
+        body = result.take();
     }
-    messages
-        .iter()
-        .any(|message| matches_message(sent, message))
-}
-
-/// Whether `transcript` holds `sent`, in its live window or in the Simple
-/// history the chat reads back from before that window. A chat whose window
-/// was read afresh from a later point can show the message only from the
-/// Simple history, and a send that waited for it in the window alone would
-/// stay at the foot of the chat for good. The age rule in [`arrived`] looks
-/// at the window alone: the Simple rows are older than it, so counting them
-/// would only stop that rule from ever applying.
-fn arrived_in(sent: &Sent, transcript: &Transcript) -> bool {
-    arrived(sent, &transcript.messages)
-        || transcript
-            .simple
-            .messages
-            .iter()
-            .any(|message| matches_message(sent, message))
-}
-
-/// Every message `transcript` holds, oldest first: the Simple history from
-/// before the live window, then the window.
-fn held_rows(transcript: &Transcript) -> impl Iterator<Item = &Message> {
-    transcript
-        .simple
-        .messages
-        .iter()
-        .chain(&transcript.messages)
-}
-
-fn matches_message(sent: &Sent, message: &Message) -> bool {
-    if message.role != Role::User {
-        return false;
-    }
-    if let Some(id) = &message.client_message_id {
-        return *id == sent.id;
-    }
-    // The queued words can match an earlier message in the new chat without
-    // ever having left this app.
-    if sent.waits_on_move() || sent.state == SendState::Moving {
-        return false;
-    }
-    // Unnumbered history is older than any numbered message.
-    let newer = sent
-        .after
-        .is_none_or(|after| message.ordinal.is_some_and(|ordinal| ordinal > after));
-    newer && text_of(message).trim() == sent.text.trim()
-}
-
-/// What a person wrote in a user message: its text parts, without anything
-/// the harness injected.
-fn text_of(message: &Message) -> String {
-    message
-        .parts
-        .iter()
-        .filter_map(|part| {
-            if let Part::Text(text) = part {
-                Some(text.as_str())
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    serde_json::from_value(body["queuedSends"].take()).expect("a list of sends")
 }
 
 /// A new id for a request a repeat must not repeat: a message's
@@ -1018,13 +889,21 @@ pub fn new_id() -> String {
     )
 }
 
+/// What the outbox has to know of the chat a message goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stands {
+    pub readable: Readable,
+    /// This app may put a message into the chat's turn.
+    pub takes_steer: bool,
+    pub in_turn: bool,
+}
+
 /// A message of `text` with `files` to `agent`'s session `key`, as the
-/// person sends it at `now`, keeping whether its runner is readable.
-/// With `steer` it goes into the turn
-/// running now, when the session's host takes a steer
-/// ([`Transcript::takes_steer`]); otherwise it waits for the turn to end, as
-/// a queue does. Whether a turn runs is not checked here: the app's
-/// view of that can lag, a steer starts a turn when none runs, and a send
+/// person sends it at `now`, into a chat that stands like `chat`. None for one
+/// that isn't known. With `steer` it goes into the turn running now, when the
+/// session's host takes a steer ([`Stands::takes_steer`]); otherwise it waits for
+/// the turn to end, as a queue does. Whether a turn runs is not checked here: the
+/// app's view of that can lag, a steer starts a turn when none runs, and a send
 /// made as a queue while a turn did run would wait for that turn to end.
 pub fn new_sent(
     agent: &str,
@@ -1033,14 +912,11 @@ pub fn new_sent(
     files: Vec<Staged>,
     now: i64,
     steer: bool,
-    all: &Transcripts,
+    chat: Option<Stands>,
 ) -> Sent {
-    let transcript = all.of(key);
-    let after =
-        transcript.and_then(|transcript| transcript.messages.iter().rev().find_map(|m| m.ordinal));
-    let readable = transcript.map_or(Readable::Unrecorded, |transcript| transcript.readable);
-    let steer = steer && transcript.is_some_and(|transcript| transcript.takes_steer());
-    let into_turn = steer && transcript.is_some_and(|transcript| transcript.in_turn());
+    let readable = chat.map_or(Readable::Unrecorded, |chat| chat.readable);
+    let steer = steer && chat.is_some_and(|chat| chat.takes_steer);
+    let into_turn = steer && chat.is_some_and(|chat| chat.in_turn);
     Sent {
         id: new_id(),
         agent: agent.to_string(),
@@ -1057,7 +933,6 @@ pub fn new_sent(
         steer,
         into_turn,
         at: now,
-        after,
         state: SendState::Sending,
         refusal: None,
         not_before: None,
@@ -1069,7 +944,10 @@ pub fn new_sent(
         waiting: None,
         model_list: None,
         uncertain: false,
+        missing: Vec::new(),
         resuming: None,
+        listed: Listed::default(),
+        earlier_ids: Vec::new(),
     }
 }
 
@@ -1092,7 +970,6 @@ pub fn refused(agent: &str, text: String, files: Vec<Staged>, reason: &str, now:
         steer: false,
         into_turn: false,
         at: now,
-        after: None,
         state: SendState::NotSent(reason.to_string()),
         refusal: None,
         not_before: None,
@@ -1104,7 +981,10 @@ pub fn refused(agent: &str, text: String, files: Vec<Staged>, reason: &str, now:
         waiting: None,
         model_list: None,
         uncertain: false,
+        missing: Vec::new(),
         resuming: None,
+        listed: Listed::default(),
+        earlier_ids: Vec::new(),
     }
 }
 
@@ -1418,7 +1298,7 @@ fn message_refusal(
                 Some(MODEL_LIST_WITHDRAWN) if super::transient_refusal(detail) => {
                     return SendState::TryLater(
                         ModelList::of_refusal(detail)
-                            .and_then(|list| list.given_back(computer_label(None, false)))
+                            .map(|list| list.given_back(computer_label(None, false)))
                             .unwrap_or_else(|| BUSY_SERVICE.into()),
                     );
                 }
@@ -1477,7 +1357,7 @@ fn unsent_words(entry: &QueuedSend) -> String {
     // The chat words this itself, naming the computer ([`Sent::model_list`]).
     if let Some(words) = entry
         .model_list()
-        .and_then(|list| list.given_back(computer_label(None, false)))
+        .map(|list| list.given_back(computer_label(None, false)))
     {
         return words;
     }
@@ -1498,6 +1378,14 @@ fn unsent_words(entry: &QueuedSend) -> String {
             return "there is no model account this Fonso may use".into();
         }
         _ => {}
+    }
+    // The chat's one list gives the runner's code as the reason itself.
+    if [&entry.runner_code, &entry.reason]
+        .into_iter()
+        .any(|code| code.as_deref() == Some(VAULT_UNAVAILABLE))
+    {
+        return "the Credential Vault on the Fonso\u{2019}s computer couldn\u{2019}t be reached"
+            .into();
     }
     // `error` names no cause the person can act on: the runner gives it both
     // when the turn the message waited behind failed and when the
@@ -1707,7 +1595,17 @@ fn upload_failure_words(failed: upload::Failed, paired: Option<(&str, Option<&st
 /// ([`Outbox::resume_placement`]), the first request is that same placement
 /// with the same upload; the message carries on from there only once it
 /// went through, and ends at once, sending nothing more, if it didn't.
-pub async fn deliver(write: Write, sent: Sent) -> Delivery {
+///
+/// `goes_again` is given the new id and how far the uploads got before the
+/// second send leaves, and is waited for: it has to keep them where a restart
+/// finds them ([`Outbox::goes_again_as`]). Otherwise a computer that closes
+/// before the answer would know only the first id, and Send again would bring
+/// the message twice.
+pub async fn deliver<Kept: Future<Output = ()>>(
+    write: Write,
+    sent: Sent,
+    goes_again: impl FnOnce(String, Vec<Upload>) -> Kept,
+) -> Delivery {
     let mut uploads = sent.uploads.clone();
     // Nothing left: the message waits when waiting could let it through
     // (`waits`, whether Occipital or this computer couldn't be reached),
@@ -1890,6 +1788,7 @@ pub async fn deliver(write: Write, sent: Sent) -> Delivery {
         return upload_stopped(failed, uploads);
     }
     let id = new_id();
+    goes_again(id.clone(), uploads.clone()).await;
     let result = send(&id, &uploads).await;
     delivered(result, &sent, now_ms(), uploads, id)
 }
@@ -2064,12 +1963,6 @@ pub async fn send_promote(
 
 #[cfg(test)]
 mod held_tests;
-
-#[cfg(test)]
-mod simple_arrival_tests;
-
-#[cfg(test)]
-mod steer_stored_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2268,7 +2161,7 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
-    fn sent(id: &str, text: &str, after: Option<u64>) -> Sent {
+    fn sent(id: &str, text: &str) -> Sent {
         Sent {
             computer: None,
             binding: None,
@@ -2285,7 +2178,6 @@ mod tests {
             steer: false,
             into_turn: false,
             at: 0,
-            after,
             state: SendState::Sending,
             refusal: None,
             not_before: None,
@@ -2297,7 +2189,10 @@ mod tests {
             waiting: None,
             model_list: None,
             uncertain: false,
+            missing: Vec::new(),
             resuming: None,
+            listed: Listed::default(),
+            earlier_ids: Vec::new(),
         }
     }
 
@@ -2399,81 +2294,20 @@ mod tests {
         assert!(failed.maybe_sent && failed.again, "{failed:?}");
     }
 
-    /// "Send now" is offered only on a message Occipital still lists as
-    /// queued, in a chat that takes a steer from this app and whose runner
-    /// offers it.
-    #[test]
-    fn send_now_is_offered_only_on_queued_messages_of_a_steerable_chat() {
-        use super::super::transcript::{Sender, Update};
-        let mut all = Transcripts::default();
-        let key: Key = ("opencode2".into(), "head-session".into());
-        let entry = |id: &str, state: &str| QueuedSend {
-            client_message_id: id.into(),
-            state: state.into(),
-            held: None,
-            awaits: None,
-            reason: None,
-            ended_at_ms: None,
-            runner_code: None,
-            retry_after_ms: None,
-            cause: None,
-        };
-        all.apply_test(
-            &key,
-            Update::Queued(vec![entry("waits", "queued"), entry("over", "unsent")]),
-        );
-        all.apply_test(&key, Update::Readable(Readable::Ready));
-        assert!(
-            all.of(&key).unwrap().promotable().is_empty(),
-            "no steer granted"
-        );
-        let sender = |promote: bool| Sender {
-            interrupt: false,
-            modes: vec!["steer".into()],
-            promote,
-        };
-        // An offer without a steer granted to this app is not taken.
-        all.apply_test(
-            &key,
-            Update::Sender(Sender {
-                modes: Vec::new(),
-                ..sender(true)
-            }),
-        );
-        assert!(
-            all.of(&key).unwrap().promotable().is_empty(),
-            "no steer granted"
-        );
-        all.apply_test(&key, Update::Sender(sender(false)));
-        assert!(
-            all.of(&key).unwrap().promotable().is_empty(),
-            "the runner doesn't offer Send now"
-        );
-        all.apply_test(&key, Update::Sender(sender(true)));
-        assert_eq!(
-            all.of(&key).unwrap().promotable(),
-            vec!["waits".to_string()]
-        );
-    }
-
     /// `sender.promote` reads as Occipital's tagged replies show it: true
     /// on the newest page and the session's details where the runner offers
     /// "Send now" and the grant takes a steer, false (absent) otherwise.
     #[test]
     fn sender_promote_reads_from_the_tagged_session_replies() {
-        use super::super::transcript::{Sender, page};
-        // The samples are the handlers' bodies; on the wire Occipital wraps
-        // each in `{"result": …}`, as the reader expects.
-        let wrapped = format!(
-            r#"{{"result":{}}}"#,
-            fixture!("phone-session-send-now-v1/newest-page-offered.json")
-        );
-        let page = page(wrapped.as_bytes()).unwrap();
-        assert!(page.sender.unwrap().promote, "the newest page offers it");
+        use super::super::transcript::Sender;
         let details = |body: &str| -> Sender {
             let reply: Value = serde_json::from_str(body).unwrap();
             serde_json::from_value(reply["sender"].clone()).unwrap()
         };
+        let page = details(fixture!(
+            "phone-session-send-now-v1/newest-page-offered.json"
+        ));
+        assert!(page.promote, "the newest page offers it");
         let offered = details(fixture!("phone-session-send-now-v1/details-offered.json"));
         assert!(offered.promote && offered.steers());
         for body in [
@@ -2541,34 +2375,23 @@ mod tests {
 
     #[test]
     fn a_message_steers_whenever_the_reader_allows_it() {
-        use super::super::transcript::{LastRun, Sender, Update};
         let key: Key = ("opencode2".into(), "ses_busy".into());
-        let mut all = Transcripts::default();
-        all.apply_test(&key, Update::Readable(Readable::Ready));
-        all.apply_test(
-            &key,
-            Update::Sender(Sender {
-                interrupt: true,
-                modes: vec!["tool_result".into(), "steer".into(), "idle_start".into()],
-                promote: false,
-            }),
-        );
-        let idle = new_sent("a", &key, "hi".into(), Vec::new(), 0, true, &all);
+        let send = |steer: bool, takes_steer: bool, in_turn: bool| {
+            let chat = Stands {
+                readable: Readable::Ready,
+                takes_steer,
+                in_turn,
+            };
+            new_sent("a", &key, "hi".into(), Vec::new(), 0, steer, Some(chat))
+        };
+        let idle = send(true, true, false);
         assert!(idle.steer, "no turn seen running still steers");
         assert!(
             !idle.into_turn,
             "a steer to an idle Fonso starts its own turn"
         );
         assert_eq!(params(&idle, "c1", &[]).1["mode"], "steer");
-        all.apply_test(
-            &key,
-            Update::Run(LastRun {
-                run_id: "run_1".into(),
-                state: "active".into(),
-                ..Default::default()
-            }),
-        );
-        let steered = new_sent("a", &key, "hi".into(), Vec::new(), 0, true, &all);
+        let steered = send(true, true, true);
         assert!(steered.steer);
         assert!(steered.into_turn, "a steer while a run is active joins it");
         let (op, sent) = params(&steered, "c2", &[]);
@@ -2576,11 +2399,10 @@ mod tests {
         assert_eq!(sent["mode"], "steer");
         // The same send again, as a retry, keeps the mode.
         assert_eq!(params(&steered, "c2", &[]).1["mode"], "steer");
-        let queued = new_sent("a", &key, "hi".into(), Vec::new(), 0, false, &all);
+        let queued = send(false, true, true);
         assert!(params(&queued, "c3", &[]).1.get("mode").is_none());
         // A reader that doesn't name steer gets no mode either.
-        all.apply_test(&key, Update::Sender(Sender::default()));
-        let refused = new_sent("a", &key, "hi".into(), Vec::new(), 0, true, &all);
+        let refused = send(true, false, true);
         assert!(params(&refused, "c4", &[]).1.get("mode").is_none());
     }
 
@@ -2588,7 +2410,6 @@ mod tests {
     /// them, apart from the session's harness, which the app always names.
     #[test]
     fn steer_and_queue_sends_carry_what_occipital_recorded() {
-        use super::super::transcript::{LastRun, Sender, Update};
         let recorded = |name: &str| -> Value {
             let text = match name {
                 "01-steer" => fixture!("phone-reader-send-modes-v1/01-steer.request.json"),
@@ -2597,29 +2418,16 @@ mod tests {
             serde_json::from_str::<Value>(text).unwrap()["params"].clone()
         };
         let key: Key = ("opencode2".into(), "head-session".into());
-        let mut all = Transcripts::default();
-        all.apply_test(&key, Update::Readable(Readable::Ready));
-        all.apply_test(
-            &key,
-            Update::Sender(Sender {
-                interrupt: true,
-                modes: vec!["steer".into(), "idle_start".into()],
-                promote: false,
-            }),
-        );
-        all.apply_test(
-            &key,
-            Update::Run(LastRun {
-                run_id: "run_1".into(),
-                state: "active".into(),
-                ..Default::default()
-            }),
-        );
+        let busy = Stands {
+            readable: Readable::Ready,
+            takes_steer: true,
+            in_turn: true,
+        };
         for (name, steer) in [("01-steer", true), ("04-queue", false)] {
             let want = recorded(name);
             let id = want["clientMessageId"].as_str().unwrap();
             let text = want["text"].as_str().unwrap().to_string();
-            let sent = new_sent("a", &key, text, Vec::new(), 0, steer, &all);
+            let sent = new_sent("a", &key, text, Vec::new(), 0, steer, Some(busy));
             let (op, mut got) = params(&sent, id, &[]);
             assert_eq!(op, Op::OccipitalSendMessage);
             assert_eq!(got["harness"], "opencode2");
@@ -2643,7 +2451,7 @@ mod tests {
             .split_once("\n\nUploaded file: ")
             .map(|(typed, path)| (typed.to_string(), path.to_string()))
             .unwrap();
-        let mut sent = sent(&text("clientMessageId"), &typed, None);
+        let mut sent = sent(&text("clientMessageId"), &typed);
         sent.harness = text("harness");
         sent.session = text("session");
         sent.readable = Readable::Ready;
@@ -2664,7 +2472,7 @@ mod tests {
             serde_json::from_str(fixture!("phone-reader-stop-v1/51-stop-send.request.json"))
                 .unwrap();
         let text = |key: &str| request[key].as_str().unwrap().to_string();
-        let mut sent = sent(&text("clientMessageId"), &text("text"), None);
+        let mut sent = sent(&text("clientMessageId"), &text("text"));
         sent.harness = text("harness");
         sent.session = text("session");
         sent.readable = Readable::Ready;
@@ -2726,69 +2534,6 @@ mod tests {
     }
 
     #[test]
-    fn a_message_arrives_by_its_id_or_by_its_text_after_what_was_held() {
-        let page = &vector("transcript-page")["reply"]["messages"];
-        let messages: Vec<Message> = serde_json::from_value(page.clone()).unwrap();
-        let id = "81da9e96-3e61-4e48-92d4-fbf1d7075710";
-        assert!(
-            arrived(&sent(id, "hello", Some(1)), &messages),
-            "Prefrontal tagged it with its id"
-        );
-        assert!(
-            !arrived(&sent("another-id", "hello", Some(1)), &messages),
-            "a tagged message is only its own id's"
-        );
-        // An untagged message with the same text counts only if it came after
-        // what was held when it was sent.
-        assert!(arrived(&sent("x", "earlier", None), &messages));
-        assert!(!arrived(&sent("x", "earlier", Some(1)), &messages));
-    }
-
-    /// A message its host took, older than everything a transcript read
-    /// afresh holds, as after the history was rewritten, no longer waits at
-    /// the foot of the chat; one not yet taken, or newer than what is held,
-    /// still waits.
-    #[test]
-    fn a_taken_message_older_than_everything_held_has_arrived() {
-        let message = |id: &str, at: i64| Message {
-            message_id: id.into(),
-            ordinal: Some(1),
-            role: Role::Assistant,
-            reply_method: Default::default(),
-            parts: vec![Part::Text("later".into())],
-            created_at_ms: Some(at),
-            client_message_id: None,
-            marks: Default::default(),
-            rich_ui: None,
-            error: None,
-            model_fallback: None,
-            runner_entry: None,
-            host_frames: Vec::new(),
-            orders: Vec::new(),
-        };
-        let held = vec![message("m1", 10_000_000), message("m2", 10_000_500)];
-        let mut taken = sent("desktop-a", "Doc review is still not working", Some(19028));
-        taken.state = SendState::Taken;
-        taken.at = 1_000_000;
-        assert!(
-            arrived(&taken, &held),
-            "a taken message long before the window waited"
-        );
-        let mut sending = taken.clone();
-        sending.state = SendState::Sending;
-        assert!(
-            !arrived(&sending, &held),
-            "a message not yet taken was let go"
-        );
-        let mut recent = taken.clone();
-        recent.at = 10_000_000 - 30_000;
-        assert!(
-            !arrived(&recent, &held),
-            "a message within the margin was let go"
-        );
-    }
-
-    #[test]
     fn ids_are_unique_and_within_cores_limits() {
         let (a, b) = (new_id(), new_id());
         assert_ne!(a, b);
@@ -2817,7 +2562,6 @@ mod tests {
         let mut sent = sent(
             recorded["clientMessageId"].as_str().unwrap(),
             recorded["text"].as_str().unwrap(),
-            None,
         );
         sent.readable = Readable::Ready;
         sent.harness = "opencode2".into();
@@ -2841,25 +2585,20 @@ mod tests {
     fn held_uploads_wait_for_the_runner_and_only_the_failed_message_can_be_retried() {
         let first = fixture_bytes!("phone-uploads-held-v1/04-send-held.json");
         let mixed = fixture_bytes!("phone-uploads-held-v1/08-send-mixed-held.json");
-        let details = |bytes: &[u8]| {
-            // The desktop receives these same queuedSends rows in its watch.
-            let body: Value = super::super::decode(bytes).unwrap();
-            super::super::transcript::queued_notice(&serde_json::to_vec(&body).unwrap()).unwrap()
-        };
-        let held = details(fixture_bytes!("phone-uploads-held-v1/05-details-held.json"));
+        let held = listed(fixture_bytes!("phone-uploads-held-v1/05-details-held.json"));
         assert_eq!(held.len(), 1);
         assert!(held[0].held());
         let mut outbox = Outbox::default();
         for bytes in [first.as_slice(), mixed.as_slice()] {
             let body: Value = super::super::decode(bytes).unwrap();
             let id = body["clientMessageId"].as_str().unwrap();
-            let mut message = sent(id, "", None);
+            let mut message = sent(id, "");
             message.state = outcome(Ok(bytes.to_vec()));
             assert_eq!(message.state, SendState::Held);
             outbox.sent.push(message);
             assert_eq!(outbox.retry(id), None);
         }
-        let rows = details(fixture_bytes!(
+        let rows = listed(fixture_bytes!(
             "phone-uploads-held-v1/09-details-unsent.json"
         ));
         assert_eq!(rows.len(), 2);
@@ -2970,7 +2709,7 @@ mod tests {
     #[test]
     fn a_delivery_under_a_new_id_moves_the_message_to_it() {
         let mut outbox = Outbox::default();
-        outbox.sent.push(sent("first", "hi", None));
+        outbox.sent.push(sent("first", "hi"));
         outbox.apply_delivery(
             "first",
             Delivery {
@@ -2987,6 +2726,10 @@ mod tests {
         );
         assert!(outbox.get("first").is_none());
         assert_eq!(outbox.get("again").unwrap().state, SendState::Taken);
+        for id in ["first", "again"] {
+            assert_eq!(outbox.sent_as(id).unwrap().id, "again");
+        }
+        assert!(outbox.sent_as("another").is_none());
     }
 
     /// Occipital's recorded refusal of a send while the model's accounts are busy.
@@ -3088,11 +2831,6 @@ mod tests {
         }
     }
 
-    /// Occipital's list of held sends as a watch notice carrying only it.
-    fn listed(raw: &str) -> Vec<QueuedSend> {
-        super::super::transcript::queued_notice(raw.as_bytes()).expect("a list alone")
-    }
-
     /// A message Occipital took and held for the next turn, which the runner
     /// then turned away when the turn came (`phone-reader-account-wait-v2`,
     /// files 05 to 07), never reaches the chat. It shows as not sent once the
@@ -3102,7 +2840,6 @@ mod tests {
     /// would answer a repeat under its own id with the same ending.
     #[test]
     fn a_held_message_turned_away_at_its_turn_goes_again_as_a_new_message() {
-        let key: Key = ("opencode".into(), "ses_a".into());
         for (raw, wait) in [
             (
                 fixture!("phone-reader-account-wait-v2/05-queued-limit.json"),
@@ -3122,19 +2859,14 @@ mod tests {
                 None,
             ),
         ] {
-            let queued = listed(raw);
-            let entry = queued[0].clone();
-            let mut all = Transcripts::default();
-            all.apply_test(&key, super::super::transcript::Update::Queued(queued));
+            let entry = listed(raw)[0].clone();
             let mut outbox = Outbox::default();
             let mut sent = Sent::for_test("hi", SendState::Taken);
             sent.id = entry.client_message_id.clone();
             outbox.sent.push(sent);
-            let unsent = outbox.unsent(&all);
-            assert_eq!(unsent.len(), 1, "the turned-away send isn't found");
             // A second past its end, Try again waits out the rest.
             let ended = entry.ended_at_ms.unwrap();
-            let held = outbox.turned_away(&unsent[0].0, &unsent[0].1, ended + 1_000);
+            let held = outbox.apply_queue_entry(&entry.client_message_id, &entry, ended + 1_000);
             assert_eq!(held, wait.map(|ms| Duration::from_millis(ms - 1_000)));
             let shown = outbox.get(&entry.client_message_id).unwrap();
             match &shown.state {
@@ -3166,7 +2898,8 @@ mod tests {
             assert_eq!(outbox.sent[0].state, SendState::Sending);
             // The new message is no longer the listed one.
             outbox.sent[0].state = SendState::Taken;
-            assert!(outbox.unsent(&all).is_empty());
+            outbox.apply_queue_entry(&entry.client_message_id, &entry, ended);
+            assert_eq!(outbox.sent[0].state, SendState::Taken);
         }
     }
 
@@ -3206,11 +2939,10 @@ mod tests {
             let goes_as = outbox.retry("client-1").expect("Try again");
             assert_eq!(goes_as != "client-1", new_id, "renew {renew}");
         }
-        let page = super::super::transcript::page(fixture_bytes!(
+        let queued = listed(fixture_bytes!(
             "phone-reader-send-not-delivered-v1/02-newest-page.json"
-        ))
-        .unwrap();
-        let entry = &page.queued[0];
+        ));
+        let entry = &queued[0];
         assert_eq!(entry.state, "unsent");
         assert_eq!(unsent_words(entry), words);
     }
@@ -3245,6 +2977,30 @@ mod tests {
         }
     }
 
+    /// A message whose turn never began, because the Credential Vault of the
+    /// Fonso's computer stayed away, names it. A page of the chat gives the
+    /// code beside the reason, the chat's one list in its place.
+    #[test]
+    fn a_message_that_waited_for_the_vault_names_it() {
+        let mut entry: serde_json::Value = serde_json::from_slice::<serde_json::Value>(
+            fixture_bytes!("phone-reader-run-stopped-v1/04-unsent-tool-loop.json"),
+        )
+        .unwrap()["queuedSends"][0]
+            .take();
+        for (runner_code, reason) in [
+            (Some(VAULT_UNAVAILABLE), "error"),
+            (None, VAULT_UNAVAILABLE),
+        ] {
+            entry["runnerCode"] = runner_code.into();
+            entry["reason"] = reason.into();
+            let entry: QueuedSend = serde_json::from_value(entry.clone()).unwrap();
+            assert_eq!(
+                unsent_words(&entry),
+                "the Credential Vault on the Fonso\u{2019}s computer couldn\u{2019}t be reached"
+            );
+        }
+    }
+
     /// A message the agent's host refused for good
     /// (`phone-reader-send-host-refused-v1`) shows as couldn't be sent, with
     /// the phone's reason line when the runner named a cause it knows, and
@@ -3261,17 +3017,16 @@ mod tests {
         outbox.sent.push(Sent::for_test("hi", outcome(refused())));
         assert_eq!(outbox.retry("client-1"), None, "Try again can't succeed");
 
-        let page = super::super::transcript::page(fixture_bytes!(
+        let queued = listed(fixture_bytes!(
             "phone-reader-send-host-refused-v1/02-newest-page.json"
-        ))
-        .unwrap();
-        let entry = &page.queued[0];
+        ));
+        let entry = &queued[0];
         assert_eq!(entry.cause.as_deref(), Some("attachment_unreadable"));
         let mut outbox = Outbox::default();
         let mut sent = Sent::for_test("read this", SendState::Taken);
         sent.id = entry.client_message_id.clone();
         outbox.sent.push(sent);
-        assert_eq!(outbox.turned_away("c-unsent", entry, 0), None);
+        assert_eq!(outbox.apply_queue_entry("c-unsent", entry, 0), None);
         assert_eq!(
             outbox.sent[0].state,
             SendState::HostRefused(Some(
@@ -3432,99 +3187,23 @@ mod tests {
         assert_eq!(outbox.editing[0].text, "Is the release ready?");
     }
 
-    /// An agent that moved to another runner keeps its session id, so the
-    /// chat read before the move and the one after can both be held. A
-    /// message sent after the move shows as itself once it lands in the new
-    /// runner's chat, whichever of the two the lookup meets first. Each
-    /// round builds a fresh set, whose held chats come back in another
-    /// order.
-    #[test]
-    fn a_message_lands_in_the_chat_of_a_moved_alfonso() {
-        use super::super::transcript::{Message, Role, Update};
-        let session = "ses_moved";
-        let landed = Message {
-            message_id: "m2".into(),
-            ordinal: Some(2),
-            role: Role::User,
-            reply_method: Default::default(),
-            parts: vec![Part::Text("hello".into())],
-            rich_ui: None,
-            created_at_ms: Some(now_ms()),
-            client_message_id: Some("client-1".into()),
-            marks: Default::default(),
-            error: None,
-            model_fallback: None,
-            runner_entry: None,
-            host_frames: Vec::new(),
-            orders: Vec::new(),
-        };
-        let before_move = Message {
-            message_id: "m1".into(),
-            ordinal: Some(1),
-            role: Role::User,
-            reply_method: Default::default(),
-            parts: vec![Part::Text("earlier".into())],
-            rich_ui: None,
-            created_at_ms: Some(now_ms()),
-            client_message_id: None,
-            marks: Default::default(),
-            error: None,
-            model_fallback: None,
-            runner_entry: None,
-            host_frames: Vec::new(),
-            orders: Vec::new(),
-        };
-        for round in 0..32 {
-            let mut all = Transcripts::default();
-            all.apply_test(
-                &("opencode".into(), session.into()),
-                Update::Turns(vec![before_move.clone()]),
-            );
-            all.apply_test(
-                &("broca".into(), session.into()),
-                Update::Turns(vec![before_move.clone(), landed.clone()]),
-            );
-            let mut sent = Sent::for_test("hello", SendState::Taken);
-            sent.session = session.into();
-            sent.harness = "broca".into();
-            sent.at = now_ms();
-            let outbox = Outbox {
-                sent: vec![sent],
-                ..Outbox::default()
-            };
-            assert_eq!(outbox.arrived(&all), ["client-1"], "round {round}");
-        }
-    }
-
     /// Each state Occipital lists a person's send in, from one real page
-    /// (`phone-reader-send-unknown-v1`). A send whose message landed shows as
-    /// that message, whatever its entry says. One the runner couldn't hand
+    /// (`phone-reader-send-unknown-v1`). One the runner couldn't hand
     /// to a host shows as not sent, in words, and Try again sends it as a new
     /// message. One handed on but not confirmed shows as possibly not
     /// arrived, and nothing sends it again. One still held stays sent.
     #[test]
-    fn a_send_listed_unknown_is_never_sent_again_and_a_landed_one_shows_as_itself() {
-        use super::super::transcript::{Update, page};
-        let key: Key = ("opencode".into(), "ses_a".into());
-        let mut all = Transcripts::default();
-        let body = fixture!("phone-reader-send-unknown-v1/01-newest-page.json");
-        all.apply_test(&key, Update::Page(page(body.as_bytes()).unwrap()));
+    fn a_send_listed_unknown_is_never_sent_again() {
+        let rows = listed(fixture!("phone-reader-send-unknown-v1/01-newest-page.json"));
         let mut outbox = Outbox::default();
-        for id in ["c-unsent", "c-unknown", "c-landed", "c-queued"] {
+        for id in ["c-unsent", "c-unknown", "c-queued"] {
             let mut sent = Sent::for_test("hi", SendState::Taken);
             sent.id = id.into();
-            // Sent after every message the page holds, so none of them is
-            // taken for older history.
-            sent.at = now_ms();
             outbox.sent.push(sent);
         }
-        assert_eq!(outbox.arrived(&all), ["c-landed"]);
-        outbox.drop_ids(&outbox.arrived(&all));
-        let ended = outbox.unsent(&all);
-        let ids: Vec<&str> = ended.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(ids, ["c-unsent", "c-unknown"]);
-        for (id, entry) in &ended {
-            assert_eq!(outbox.turned_away(id, entry, now_ms()), None);
+        for entry in &rows {
+            let wait = outbox.apply_queue_entry(&entry.client_message_id, entry, now_ms());
+            assert_eq!(wait, None);
         }
         let state = |outbox: &Outbox, id: &str| outbox.get(id).unwrap().state;
         assert_eq!(
@@ -3550,32 +3229,18 @@ mod tests {
     /// ending a send read in plain words (`phone-reader-queued-sends-v1`).
     #[test]
     fn only_a_send_listed_as_ended_shows_as_not_sent() {
-        let key: Key = ("opencode".into(), "ses_a".into());
-        let mut all = Transcripts::default();
         let queued = listed(fixture!(
             "phone-reader-queued-sends-v1/10-unsent-entries.synthetic.json"
         ));
-        all.apply_test(
-            &key,
-            super::super::transcript::Update::Queued(queued.clone()),
-        );
         let mut outbox = Outbox::default();
         for entry in &queued {
             let mut sent = Sent::for_test("hi", SendState::Taken);
             sent.id = entry.client_message_id.clone();
             outbox.sent.push(sent);
         }
-        let unsent = outbox.unsent(&all);
-        let ids: Vec<&str> = unsent.iter().map(|(id, _)| id.as_str()).collect();
-        let ended: Vec<&str> = queued
-            .iter()
-            .filter(|entry| entry.state == "unsent")
-            .map(|entry| entry.client_message_id.as_str())
-            .collect();
-        assert_eq!(ids, ended);
-        assert_eq!(ids.len(), 2, "the held one counts as ended");
-        for (id, entry) in &unsent {
-            assert_eq!(outbox.turned_away(id, entry, now_ms()), None);
+        for entry in &queued {
+            let wait = outbox.apply_queue_entry(&entry.client_message_id, entry, now_ms());
+            assert_eq!(wait, None);
         }
         let words: Vec<String> = outbox
             .sent

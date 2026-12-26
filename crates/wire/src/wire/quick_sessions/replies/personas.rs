@@ -91,11 +91,19 @@ pub struct PersonaChoices {
     /// answers before a session is started, and a paired computer's catalog
     /// names no capabilities. A version that can't leaves the member out.
     pub without_project: bool,
+    /// Whether the computer changes the model of a session that runs there.
+    /// It says so here for the same reason, and a version that can't leaves
+    /// the member out.
+    pub set_model: bool,
 }
 
 /// The member of a `session.personas` result by which a computer says that
 /// `session.open` may leave the project out there.
 pub const WITHOUT_PROJECT: &str = "without_project";
+
+/// The member of a `session.personas` result by which a computer says that
+/// it answers `session.set_model`.
+pub const SET_MODEL: &str = "set_model";
 
 /// Decode a persona read. Preserve items with invalid selectors or disagreeing
 /// digests so the caller can show them without making them usable.
@@ -104,7 +112,8 @@ pub fn decode_personas(body: &[u8]) -> Result<PersonaChoices, Error> {
     let candidates: Vec<Value> = required(&mut result, "candidates")?;
     // Only `true` offers it: anything else says nothing the app can rely on,
     // and is no reason to refuse the personas beside it.
-    let without_project = result.get(WITHOUT_PROJECT) == Some(&Value::Bool(true));
+    let says = |member: &str| result.get(member) == Some(&Value::Bool(true));
+    let (without_project, set_model) = (says(WITHOUT_PROJECT), says(SET_MODEL));
     Ok(PersonaChoices {
         slots: decode_slots(required(&mut result, "slots")?)?,
         candidates: candidates
@@ -112,6 +121,7 @@ pub fn decode_personas(body: &[u8]) -> Result<PersonaChoices, Error> {
             .map(from_object)
             .collect::<Result<_, _>>()?,
         without_project,
+        set_model,
     })
 }
 

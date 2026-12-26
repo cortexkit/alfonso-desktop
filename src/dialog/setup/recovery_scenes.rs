@@ -32,7 +32,7 @@ use crate::ui::secret_words::{self, SecretWords};
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 mod pages;
-#[cfg(test)]
+#[cfg(all(test, tests_in = "dialogs"))]
 mod tests;
 
 use pages::{Bit, Page, Reached};
@@ -242,6 +242,8 @@ fn part(name: &str, reached: Reached) -> Part {
         text: Some(line.to_owned()),
         done_bytes: None,
         total_bytes: None,
+        reason: None,
+        command: None,
     }
 }
 
@@ -395,9 +397,10 @@ fn computer(s: &App, bit: &Bit) -> El {
                 .child(words(name, 13., 18., p.ink).a11y_hidden())
                 .child(words(line, 12., 16., p.ink_3).a11y_hidden()),
         )
-        .children(
-            remove.then(|| action::button(p, pages::REMOVE, Weight::Plain, Size::Compact, true)),
-        )
+        .children(remove.then(|| {
+            action::button(p, pages::REMOVE, Weight::Plain, Size::Compact, true)
+                .label(alfonso_core::spoken::on(pages::REMOVE, name))
+        }))
 }
 
 /// The foot as `full::foot` draws setup's: Return's hint at the start, the

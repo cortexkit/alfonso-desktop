@@ -309,3 +309,34 @@ fn an_old_positive_receipt_never_releases_another_rows_ticket() {
         Some(DeleteOutcome::Retryable(DeleteState::NotSent))
     );
 }
+
+/// A computer that couldn't write may have begun the delete, so the same key
+/// goes again. One that finishes it by itself is never asked twice.
+#[test]
+fn a_store_that_failed_keeps_the_key_and_a_waiting_delete_takes_no_press() {
+    let refused = |code: &str| CallError::Module(subc_protocol::ErrorBody::new(code, "no"));
+    let mut s = Setup::chat();
+    let row = chat_row();
+    let key = row_key(&row);
+    start(&mut s, &[row]);
+    let (first, write) = send(&mut s.sessions, &key, "one-key");
+    assert_eq!(
+        s.sessions
+            .delete_reply(&first, Err(&refused("session_store_unavailable"))),
+        Some(DeleteOutcome::Retryable(DeleteState::Ambiguous))
+    );
+    let retry = s.sessions.review_delete_retry(&key).unwrap();
+    let (second, again) = s.sessions.press_delete_retry(&retry).unwrap();
+    assert_eq!(body(write.params()), body(again.params()));
+    assert_eq!(
+        s.sessions
+            .delete_reply(&second, Err(&refused("session_delete_waiting"))),
+        Some(DeleteOutcome::Continues)
+    );
+    assert_eq!(s.sessions.delete_state(&key), Some(DeleteState::Continues));
+    assert_eq!(
+        s.sessions.review_delete_retry(&key),
+        Err(DeleteBlock::NotRetryable)
+    );
+    assert_eq!(s.sessions.review_delete(&key), Err(DeleteBlock::Pending));
+}

@@ -1,6 +1,7 @@
 //! Shared-room status lines and the controls that act on them.
 
 use alfonso_core::panes::room::shared as rules;
+use alfonso_core::spoken;
 use alfonso_core::wire::rooms::{RepairStatus, Room, shared::HubState};
 use rune::{El, Tx, col, row};
 
@@ -81,6 +82,7 @@ pub(in crate::panes) fn delivery(
     } else {
         10.5
     };
+    let line = status.line.to_string();
     let mut stack = col()
         .min_w(0.)
         .shrink()
@@ -95,26 +97,34 @@ pub(in crate::panes) fn delivery(
             .child(words(reason, 10.5, REGULAR, p.ink_3).wrap_anywhere());
     }
     if let (Some(key), Some(drawn)) = (status.dismiss, drawn) {
+        // Several refused posts and notices can stand at once: each button goes
+        // on with the post's words, or with what the notice says.
+        let about = edit.clone().unwrap_or(line);
+        let named = |words: &str| spoken::about_text(words, &about);
         let remove_id = stops::remove_key(scope, pane, &key.send_id);
         let act = if remove == rules::DELETE {
             checks::Act::Delete
         } else {
             checks::Act::Dismiss
         };
-        let remove_button = button(s, &remove_id, remove).on_press({
-            let drawn = drawn.clone();
-            move |s: &mut App, tx: &mut Tx| {
-                checks::refused(s, tx, &remove_id, drawn.clone(), act);
-            }
-        });
+        let remove_button = button(s, &remove_id, remove)
+            .label(named(remove))
+            .on_press({
+                let drawn = drawn.clone();
+                move |s: &mut App, tx: &mut Tx| {
+                    checks::refused(s, tx, &remove_id, drawn.clone(), act);
+                }
+            });
         let mut controls = row().min_w(0.).flex_wrap().gap(S4);
         if edit.is_some() {
             let edit_id = stops::edit_key(scope, pane, &key.send_id);
-            controls = controls.child(button(s, &edit_id, rules::EDIT).on_press(
-                move |s: &mut App, tx: &mut Tx| {
-                    checks::refused(s, tx, &edit_id, drawn.clone(), checks::Act::Edit);
-                },
-            ));
+            controls = controls.child(
+                button(s, &edit_id, rules::EDIT)
+                    .label(named(rules::EDIT))
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        checks::refused(s, tx, &edit_id, drawn.clone(), checks::Act::Edit);
+                    }),
+            );
         }
         stack = stack.child(controls.child(remove_button));
     }

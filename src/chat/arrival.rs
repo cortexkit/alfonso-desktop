@@ -6,8 +6,9 @@ use std::sync::Arc;
 use alfonso_core::{
     panes::{
         opens::Opens,
-        words::{self, Body, Mark, Page, Words},
+        words::{self, Body, LinkOrigin, Mark, Page, Words},
     },
+    spoken,
     wire::ask_calls::Standing,
 };
 use rune::{Cursor, El, Tx};
@@ -32,14 +33,37 @@ pub(super) fn pressable(
         .preserve_focus_on_press(true)
 }
 
-pub(super) fn card(row: El, arrival: &Arrival, agent: Option<&str>, app: &App) -> El {
+pub(super) fn card(
+    row: El,
+    arrival: &Arrival,
+    (chat, agent): (&str, Option<&str>),
+    app: &App,
+) -> El {
     let peer = match &arrival.from {
         Party::Alfonso { name, .. } if name != "Unknown" => Some(name.as_str()),
         _ => None,
     };
     let room = room_title(arrival, app);
-    let label = arrival.reading.opens.spoken_label(peer, room);
-    pressable(row, label, press(arrival, agent, app))
+    // The card is one button to a screen reader, which reads none of the
+    // words on it: the name says what a press opens and what the card is about.
+    let words: Vec<&str> = [
+        arrival.subject.as_deref(),
+        arrival.lead.as_deref(),
+        Some(arrival.text.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|words| !words.is_empty())
+    .collect();
+    let opens = arrival.reading.opens.spoken_label(peer, room);
+    let mut label = spoken::about_text(&opens, &words.join(". "));
+    // How it ended and how it stands now: one approval has a card when it was
+    // asked for and another when it was closed.
+    for note in [&arrival.ended, &arrival.status].into_iter().flatten() {
+        label.push_str(", ");
+        label.push_str(&note.text);
+    }
+    pressable(row, label, press(arrival, (chat, agent), app))
 }
 
 fn room_title<'a>(arrival: &'a Arrival, app: &'a App) -> Option<&'a str> {
@@ -55,21 +79,27 @@ fn room_title<'a>(arrival: &'a Arrival, app: &'a App) -> Option<&'a str> {
     }
 }
 
+/// What a press on the card does in the chat `chat`, the key of its subject,
+/// which is the Fonso `agent`'s own when it is one.
 pub(super) fn press(
     arrival: &Arrival,
-    agent: Option<&str>,
+    (chat, agent): (&str, Option<&str>),
     app: &App,
 ) -> impl Fn(&mut App, &mut Tx) + 'static {
+    let chat = chat.to_owned();
     let agent = agent.map(str::to_owned);
     let room = room_title(arrival, app).map(str::to_owned);
     let mut arrival = arrival.clone();
     if let Some(room) = room {
         Arc::make_mut(&mut arrival.reading).title = Some(room);
     }
-    move |s, tx| open(s, agent.as_deref(), &arrival, tx)
+    move |s, tx| {
+        let origin = super::origin::of_chat(s, &chat, tx);
+        open(s, agent.as_deref(), &arrival, origin, tx);
+    }
 }
 
-pub(super) fn page(arrival: &Arrival, reason: Option<&'static str>) -> Page {
+pub(super) fn page(arrival: &Arrival, reason: Option<&'static str>, origin: LinkOrigin) -> Page {
     let (mark, title) = match (&arrival.from, &arrival.to) {
         (
             Party::Alfonso { name: from, .. },
@@ -106,11 +136,19 @@ pub(super) fn page(arrival: &Arrival, reason: Option<&'static str>) -> Page {
         woke: arrival.reading.woke.clone(),
         reason: reason.map(Into::into),
         body,
+        origin,
     }
 }
 
 /// Opens the same destination for pointer, assistive or keyboard activation.
-pub(crate) fn open(s: &mut App, agent: Option<&str>, arrival: &Arrival, tx: &mut Tx) {
+/// `origin` says whose words the card holds.
+pub(crate) fn open(
+    s: &mut App,
+    agent: Option<&str>,
+    arrival: &Arrival,
+    origin: LinkOrigin,
+    tx: &mut Tx,
+) {
     let focus = tx.focused().map(str::to_owned);
     let reason = match &arrival.reading.opens {
         Opens::Work { item, task } => {
@@ -124,7 +162,7 @@ pub(crate) fn open(s: &mut App, agent: Option<&str>, arrival: &Arrival, tx: &mut
                     agent,
                     target,
                     lookup::Place::Card {
-                        page: Arc::new(page(arrival, None)),
+                        page: Arc::new(page(arrival, None, origin)),
                         focus,
                     },
                     tx,
@@ -140,7 +178,7 @@ pub(crate) fn open(s: &mut App, agent: Option<&str>, arrival: &Arrival, tx: &mut
                 agent,
                 lookup::Target::Item(id),
                 lookup::Place::Card {
-                    page: Arc::new(page(arrival, None)),
+                    page: Arc::new(page(arrival, None, origin)),
                     focus,
                 },
                 tx,
@@ -179,7 +217,7 @@ pub(crate) fn open(s: &mut App, agent: Option<&str>, arrival: &Arrival, tx: &mut
                         s,
                         landed.window(),
                         &opens.ask,
-                        Arc::new(page(arrival, Some(words::ASK_UNAVAILABLE))),
+                        Arc::new(page(arrival, Some(words::ASK_UNAVAILABLE), origin)),
                         focus,
                     );
                 }
@@ -267,7 +305,7 @@ pub(crate) fn open(s: &mut App, agent: Option<&str>, arrival: &Arrival, tx: &mut
         }
         Opens::Command { .. } | Opens::Words => None,
     };
-    dialog::words::open(s, Arc::new(page(arrival, reason)), focus, tx);
+    dialog::words::open(s, Arc::new(page(arrival, reason, origin)), focus, tx);
 }
 
 pub(crate) struct ReadFailure {
@@ -286,40 +324,28 @@ impl ReadFailure {
 /// An already readable window stays open through a later failed refresh.
 /// Only the initial transcript or chart read can fall back to the card.
 pub(crate) fn poll_read_failure(s: &mut App, tx: &mut Tx) -> bool {
-    use alfonso_core::wire::transcript::{Readable, State};
+    use alfonso_chat::list::shared::View;
     use dialog::Dialog;
 
-    if s.arrival_read_failure.is_none() {
+    let window = s.windows.get(tx.window_key());
+    if window.arrival_read_failure.is_none() {
         return false;
     }
-    let failed = match &*s.windows.get(tx.window_key()).dialog {
+    let failed = match &*window.dialog {
         Some(Dialog::Work(work)) => work.reader().and_then(|(_, key)| {
-            let transcript = s.data.transcript(&key)?;
-            if !transcript.messages.is_empty()
-                || matches!(transcript.state, State::Live | State::Empty(_))
-            {
-                Some(false)
-            } else if transcript.readable == Readable::Unsupported
-                || matches!(transcript.state, State::Failed(_))
-            {
-                Some(true)
-            } else {
-                None
-            }
+            let follow = s.data.held_chat_list(&key)?;
+            let fails = follow.refused().or(follow.trouble()).is_some();
+            let is_read = s.data.holds_all_of(&key) || !follow.held().runs(View::Full).is_empty();
+            (is_read || fails).then_some(!is_read)
         }),
-        Some(Dialog::RunChart(_)) => s
-            .data
-            .run_chart
-            .as_ref()
-            .and_then(|read| read.runs.read.as_ref().map(Result::is_err)),
+        Some(Dialog::RunChart(chart)) => chart.read_failed(s),
         _ => None,
     };
     let Some(failed) = failed else { return false };
-    let held = s
-        .arrival_read_failure
-        .take()
-        .expect("a card opened the work");
-    if failed {
+    let window = s.windows.get_mut(tx.window_key());
+    if let Some(held) = window.arrival_read_failure.take()
+        && failed
+    {
         s.close_dialog(tx.window_key());
         dialog::words::open(s, held.page, held.focus, tx);
     }

@@ -31,7 +31,7 @@ fn line_of(name: &str, kind: &str) -> usize {
 fn join_stream_reads_every_line_of_every_recording() {
     let folder = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/ck-hub-join-stream-v1-pretag"
+        "/../../fixtures/ck-hub-join-stream-v1"
     );
     let mut files: Vec<String> = std::fs::read_dir(folder)
         .unwrap()

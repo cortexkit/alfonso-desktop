@@ -14,6 +14,10 @@ use subc_client_rs::CallError;
 use super::local::LocalPlan;
 use crate::wire::{Op, maybe_sent, not_offered, result_or_bare};
 
+/// What a vault declares that can sign the lifting of a "no". One without it
+/// refuses the `denies` that come with such a text.
+pub const SIGNS_LIFTS: &str = "approver-sign-lift/v1";
+
 /// Asks whether the vault holds a key that is registered as this computer's.
 /// Nobody is asked anything.
 pub fn key_status() -> LocalPlan {
@@ -44,6 +48,21 @@ pub(crate) struct Text<'a> {
     /// The envelope that a permission card's one signature covers beside its
     /// records.
     pub(crate) envelope: Option<Envelope<'a>>,
+    /// The "no"s that a lift names by id and digest alone, in the lift's own
+    /// order, for a vault that declares [`SIGNS_LIFTS`]; empty for any other
+    /// text.
+    pub(crate) denies: &'a [Denied<'a>],
+    /// The statement about the second key ([`super::tap_key`]), which the same
+    /// answer of the person signs, too. A vault from before that key refuses
+    /// it before it asks anybody anything.
+    pub(crate) second_key: Option<&'a [u8]>,
+}
+
+/// One "no" of a lift: its record and that record's contents.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Denied<'a> {
+    pub(crate) record: &'a [u8],
+    pub(crate) payload: &'a [u8],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,11 +90,23 @@ pub(crate) fn sign(text: Text<'_>) -> LocalPlan {
     if !text.payloads.is_empty() {
         params["payloads_b64url"] = json!(encoded(text.payloads));
     }
+    if !text.denies.is_empty() {
+        let denies = text.denies.iter().map(|no| {
+            json!({
+                "record_b64url": URL_SAFE_NO_PAD.encode(no.record),
+                "payload_b64url": URL_SAFE_NO_PAD.encode(no.payload),
+            })
+        });
+        params["denies"] = denies.collect();
+    }
     if let Some(envelope) = text.envelope {
         params["envelope"] = json!({
             "envelope_b64url": URL_SAFE_NO_PAD.encode(envelope.bytes),
             "statements_b64url": encoded(envelope.statements),
         });
+    }
+    if let Some(statement) = text.second_key {
+        params["tap_statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(statement));
     }
     LocalPlan::new(Op::VaultApproverSign, params)
 }
@@ -182,6 +213,15 @@ pub enum SignRefusal {
 /// the vault gives either; whoever verifies an answer takes only the one with
 /// the low S, so it is brought to that form here, as the system's keys are.
 pub fn read_signature(reply: Result<&[u8], &CallError>) -> Result<Vec<u8>, SignRefusal> {
+    read_signatures(reply).map(|(signature, _)| signature)
+}
+
+/// [`read_signature`], with the one over the statement about the second key
+/// where the call asked for that, too. An answer that lacks it still signs
+/// the text.
+pub fn read_signatures(
+    reply: Result<&[u8], &CallError>,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), SignRefusal> {
     let value = answer(reply).map_err(|unanswered| match unanswered {
         Unanswered::Refused { code, .. } => match code.as_str() {
             "operator_declined" => SignRefusal::Declined,
@@ -197,19 +237,23 @@ pub fn read_signature(reply: Result<&[u8], &CallError>) -> Result<Vec<u8>, SignR
         Unanswered::NotSent => SignRefusal::NotSent,
         Unanswered::Lost => SignRefusal::Lost,
     })?;
-    value
-        .get("signature_b64url")
-        .and_then(Value::as_str)
-        .and_then(|text| URL_SAFE_NO_PAD.decode(text).ok())
-        .and_then(|bytes| Signature::<NistP256>::from_der(&bytes).ok())
-        .map(|signature| {
-            let low = signature.normalize_s().unwrap_or(signature);
-            low.to_der().as_bytes().to_vec()
-        })
-        .ok_or(SignRefusal::Lost)
+    let member = |name: &str| {
+        let text = value.get(name)?.as_str()?;
+        low_s(&URL_SAFE_NO_PAD.decode(text).ok()?)
+    };
+    let signature = member("signature_b64url").ok_or(SignRefusal::Lost)?;
+    Ok((signature, member("tap_signature_b64url")))
 }
 
-enum Unanswered {
+/// The P-256 signature `der` in the form with the low S; none when it isn't
+/// one.
+pub(crate) fn low_s(der: &[u8]) -> Option<Vec<u8>> {
+    let signature = Signature::<NistP256>::from_der(der).ok()?;
+    let low = signature.normalize_s().unwrap_or(signature);
+    Some(low.to_der().as_bytes().to_vec())
+}
+
+pub(super) enum Unanswered {
     Refused {
         code: String,
         transient: bool,
@@ -222,7 +266,7 @@ enum Unanswered {
 /// The result inside an answer. A refusal stands in it as `error`; one that
 /// the service gives before the vault runs, or for parameters nobody can
 /// read, comes as the call's own error.
-fn answer(reply: Result<&[u8], &CallError>) -> Result<Value, Unanswered> {
+pub(super) fn answer(reply: Result<&[u8], &CallError>) -> Result<Value, Unanswered> {
     let bytes = match reply {
         Ok(bytes) => bytes,
         Err(CallError::Module(refusal)) => {

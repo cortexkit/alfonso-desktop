@@ -4,7 +4,10 @@ use super::*;
 
 mod commands;
 mod fixes;
+use crate::dialog::one_holder::{answer_raises, take_raised};
+use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{pane_cells, rect_of, settle, window_of};
+use alfonso_core::one_holder::Activation;
 
 fn open(name: &str, size: (f32, f32)) -> Runtime<App> {
     let mut rt = window_of(size);
@@ -411,4 +414,48 @@ fn a_doctor_line_builds_its_dialog_and_no_pane_behind_it() {
         "panes behind the doctor must stay kept: {built:?}, {cells:?}"
     );
     assert_eq!(cells, ["Data::doctor"]);
+}
+
+/// The Doctor runs once for the app. A dialog in another window leaves it as
+/// it is, a press there brings its window forward, and it ends with its own.
+#[test]
+fn a_doctor_in_one_window_goes_on_whatever_another_one_does() {
+    let (mut rt, b) = two_windows();
+    let first = scenes::FINDINGS.lines().next().unwrap().as_bytes();
+    rt.update(|s, _| {
+        manual(s);
+        assert!(s.doctor_check.recorded_line(first));
+    });
+    settle(&mut rt, 4);
+    let checking = "Example computer · checking…";
+    assert!(words(&rt, checking));
+
+    in_window(&mut rt, &b, |s, tx| {
+        crate::panes::commands::open(s, tx.window_key());
+        assert!(s.data.doctor.is_some(), "another dialog ended the check");
+        s.close_dialog(tx.window_key());
+    });
+    settle(&mut rt, 2);
+    assert!(words(&rt, checking), "the check stands as it was");
+
+    answer_raises(Activation::Activated);
+    take_raised();
+    in_window(&mut rt, &b, |s, tx| {
+        s.press_doctor(CalledFrom::CommandList, None, None, tx);
+        assert!(s.windows.get(tx.window_key()).dialog.is_none());
+    });
+    assert_eq!(take_raised(), ["main"]);
+
+    // Once it closed there, the other window opens it, and takes it along.
+    press(&mut rt, Key::Escape, false);
+    assert!(rt.state.data.doctor.is_none());
+    in_window(&mut rt, &b, |s, tx| {
+        s.doctor_recording = Some((Recording::Manual, 0));
+        s.press_doctor(CalledFrom::CommandList, None, None, tx);
+        assert!(s.doctor_check.recorded_line(first));
+    });
+    assert!(rt.state.data.doctor.is_some());
+    assert!(rt.request_close_window(&b));
+    assert!(rt.state.data.doctor.is_none());
+    rt.update(|s, _| assert!(!s.doctor_check.recorded_line(first)));
 }

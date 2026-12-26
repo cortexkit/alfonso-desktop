@@ -84,6 +84,48 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "Notice that the computer slept, to check the connections; never shown.",
     ),
     (
+        "src/source/chat_list.rs",
+        "use crate::state::now_ms;",
+        1,
+        "Name the clock for the read below.",
+    ),
+    (
+        "src/source/chat_list.rs",
+        "data.chat_drawn.answered(&steps, now_ms());",
+        1,
+        "Note when a wait of the Fonso's was heard, which its countdown counts from: the drawn clock moves once a minute.",
+    ),
+    (
+        "src/source/chat_list/sample.rs",
+        "self.hold_chat_as(chat, &sample.opening(), crate::state::now_ms());",
+        2,
+        "Say when a sample's chat was heard, as its watch would.",
+    ),
+    (
+        "src/source/chat_list/sample.rs",
+        "self.hold_chat_as(chat, &opening, crate::state::now_ms());",
+        2,
+        "Say when a sample's chat was heard, as its watch would.",
+    ),
+    (
+        "src/source/chat_list/sample.rs",
+        "self.tell_sample_watch_at(chat, answer, at.unwrap_or_else(crate::state::now_ms));",
+        1,
+        "Say when a sample's notice was heard, as its watch would.",
+    ),
+    (
+        "src/source/chat_list/sample.rs",
+        "self.take_sample_steps_at(steps, at.unwrap_or_else(crate::state::now_ms));",
+        1,
+        "Say when a sample's steps were heard, for one whose picture sets no time.",
+    ),
+    (
+        "src/source/chat_list/clock.rs",
+        "(Instant::now(), SystemTime::now())",
+        1,
+        "Count the time the computer slept, so that a chat's watch gone silent meanwhile is opened again at once, and date the copies of chats on disk; never shown.",
+    ),
+    (
         "src/source/approval_key/operator_local.rs",
         "Arc::new(|| (crate::state::now_ms(), Instant::now())),",
         2,
@@ -118,12 +160,6 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "let fix_at = fix.as_ref().and_then(|_| live.then(crate::state::now_ms));",
         1,
         "Stamp an assistant's real fix result or completed check; a scene uses its recorded check time.",
-    ),
-    (
-        "src/source.rs",
-        "let now = chrono::Utc::now().timestamp_millis();",
-        1,
-        "Schedule the retry of a real queued send after a daemon update.",
     ),
     (
         "src/source.rs",
@@ -232,6 +268,12 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "let now = chrono::Local::now().with_timezone(&Zone::Local);",
         2,
         "Unit tests of local analytics windows.",
+    ),
+    (
+        "crates/wire/src/presence_system/linux.rs",
+        "let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;",
+        1,
+        "Say how long the person has been away: the login service gives the time since when on the computer's clock; never shown.",
     ),
     (
         "crates/wire/src/log.rs",

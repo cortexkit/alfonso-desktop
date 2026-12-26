@@ -2,9 +2,9 @@
 //! project yet: a page with no model to pick, the workspace named on the page
 //! before, the review, and an import that stopped at the last project.
 
-use alfonso_core::panes::details_dialog::harness::Listing as Models;
 use alfonso_core::panes::import049::chats::GroupKey;
 use alfonso_core::panes::import049::launch::Refusal;
+use alfonso_core::panes::import049::setup::Listing as Models;
 use alfonso_core::panes::import049::{Stage, chats};
 use alfonso_core::wire::harness_programs::Programs;
 use alfonso_core::wire::projects::{CheckedStop, Failure};
@@ -86,7 +86,7 @@ fn open(s: &mut App, stage: Stage, models: Models, programs: &[u8]) {
 }
 
 fn models() -> Models {
-    Models::Read(vec![offered("anthropic", "claude-opus-4-7")])
+    Models::plain(&[offered("anthropic", "claude-opus-4-7")])
 }
 
 /// Names a new workspace on the first page, which the next `pages` take over.
@@ -112,33 +112,18 @@ pub(crate) fn name_workspace(s: &mut App, name: &str, pages: usize) {
 
 /// The shop's page, whose two chats run in a program that isn't there.
 pub(super) fn missing(s: &mut App) {
-    open(
-        s,
-        Stage::Project(2),
-        Models::Read(Vec::new()),
-        OPENCODE_MISSING,
-    );
+    open(s, Stage::Project(2), Models::EMPTY, OPENCODE_MISSING);
     name_workspace(s, "Home", 2);
 }
 
 pub(super) fn installing(s: &mut App) {
-    open(
-        s,
-        Stage::Project(2),
-        Models::Read(Vec::new()),
-        OPENCODE_INSTALLING,
-    );
+    open(s, Stage::Project(2), Models::EMPTY, OPENCODE_INSTALLING);
     name_workspace(s, "Home", 2);
 }
 
 /// The program is there, and nobody signed in to a service for it.
 pub(super) fn no_model(s: &mut App) {
-    open(
-        s,
-        Stage::Project(2),
-        Models::Read(Vec::new()),
-        OPENCODE_READY,
-    );
+    open(s, Stage::Project(2), Models::EMPTY, OPENCODE_READY);
     name_workspace(s, "Home", 2);
 }
 
@@ -174,14 +159,14 @@ pub(super) fn declined(s: &mut App) {
 fn stop(s: &mut App) {
     let window = s.windows.first_id();
     let sheet = opened(s, window).expect("the sheet");
-    let mut launch = reviewed(s, sheet).expect("a review to send");
+    let launch = reviewed(s, sheet).expect("a review to send");
     let names = launch.projects.clone();
-    let added: Vec<String> = launch.writes_mut()[..2]
+    let added: Vec<String> = launch.writes()[..2]
         .iter()
         .map(|write| write.target().to_owned())
         .collect();
     let stop = CheckedStop::from(Failure::Refusal("operator_declined".into()));
-    let refusal = Refusal::of_write(&launch.writes_mut()[2], &stop, &names);
+    let refusal = Refusal::of_write(&launch.writes()[2], &stop, &names);
     opened_mut(s, window).expect("the sheet").launching = Some(Launching {
         launch: launch.having_added(added),
         sending: false,

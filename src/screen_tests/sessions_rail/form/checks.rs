@@ -489,17 +489,67 @@ fn an_unsettled_form_is_come_back_to_from_a_new_one_as_it_was() {
     }
 }
 
+/// New opens a message that was written and never sent, with everything
+/// picked for it. It used to open a blank form over it, by a rule this test
+/// held: the draft was then kept where nothing led back to it, and still
+/// counted as unfinished before a restart. The one written last comes first,
+/// and once it went, the one before it.
 #[test]
-fn a_form_with_only_an_unsent_draft_is_not_brought_back_by_a_new_one() {
-    let mut desk = written();
+fn new_opens_the_last_message_written_and_never_sent() {
+    let mut desk = unplaced();
+    let first = desk.id;
+    desk.types("Earlier");
+    // From a form with words, New is another message.
+    desk.id = open(&mut desk.rig);
+    assert_ne!(desk.id, first);
+    assert_eq!(desk.box_words(), "");
+    let mut desk = desk.on_studio().with_recorded_choices();
+    desk.types("Hello");
+    desk.until_sends();
+    desk.a.take_captured();
+    let picks = desk.form().picks().clone();
+    press(&mut desk.rig.rt, Key::Escape);
+    assert_eq!(shown(&desk.rig), Some(first), "Back to the form before");
     press(&mut desk.rig.rt, Key::Escape);
     assert_eq!(shown(&desk.rig), None);
-    let new = open(&mut desk.rig);
-    assert_ne!(new, desk.id);
+
+    assert_eq!(open(&mut desk.rig), desk.id);
+    assert_eq!(keyboard(&desk.rig.rt), Some(words_key(desk.id)));
+    assert_eq!(desk.box_words(), "Hello");
+    assert_eq!(*desk.form().picks(), picks);
     press(&mut desk.rig.rt, Key::Escape);
-    assert_eq!(shown(&desk.rig), None, "Back past the new form");
-    assert_eq!(desk.box_words(), "Hello", "the draft is kept all the same");
-    assert!(desk.sent().is_empty());
+    assert_eq!(shown(&desk.rig), None, "Back from it leaves the area");
+    assert!(desk.sent().is_empty(), "nothing goes by coming back");
+
+    open(&mut desk.rig);
+    desk.next_ids(&["open-folder", "message-example"]);
+    desk.a
+        .script
+        .queue_open("open-folder", A, STUDIO, "qs_folder");
+    queue_chat(&desk.a, Runner::ModelRunner, Archive::ChatV1);
+    desk.send();
+    desk.rig.until("the chat", |rig| chat_shown(rig).is_some());
+    assert_eq!(open(&mut desk.rig), first);
+    desk.id = first;
+    assert_eq!(desk.box_words(), "Earlier");
+}
+
+/// A form with no words goes when its area closes: nothing opens it again, so
+/// it would only be looked at by every pass until the window closed.
+#[test]
+fn a_blank_form_goes_with_its_area() {
+    let mut desk = unplaced();
+    let second = open(&mut desk.rig);
+    press(&mut desk.rig.rt, Key::Escape);
+    assert_eq!(shown(&desk.rig), Some(desk.id));
+    press(&mut desk.rig.rt, Key::Escape);
+    assert_eq!(shown(&desk.rig), None);
+    for id in [desk.id, second] {
+        assert!(forms::form(&desk.rig.rt.state, id).is_none());
+        assert!(desk.rig.host().engine().open_draft(id).is_none());
+    }
+    let new = open(&mut desk.rig);
+    assert!(new != desk.id && new != second, "an id used twice");
 }
 
 #[test]

@@ -100,7 +100,7 @@ fn details_avatar_sends_one_exact_candidate_from_return() {
 #[test]
 fn details_avatar_keeps_the_stored_version_until_a_new_avatar_is_chosen() {
     for kind in avatar::types() {
-        let version = if kind.wire == avatar::WILD { 5 } else { 3 };
+        let version = if kind.wire == avatar::WILD { 6 } else { 4 };
         for stored in [version - 1, version] {
             let present = Avatar {
                 wire: kind.wire.into(),
@@ -218,7 +218,10 @@ fn details_avatar_refusal_keeps_the_row_open_and_the_candidate() {
     press(&mut rt, USE);
     assert_eq!(sent(&calls, Op::AgentSetAvatar).len(), 1);
     assert!(
-        text(&rt, "Not confirmed, so nothing was changed."),
+        text(
+            &rt,
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed."
+        ),
         "a declined avatar must stay open with its refusal beside the candidate"
     );
     assert!(
@@ -299,7 +302,9 @@ fn details_avatar_success_shows_the_returned_avatar_and_restores_focus() {
         Page::Rows
     ));
     assert!(focused(&rt, CHANGE));
-    assert!(text(&rt, returned.label));
+    let name = rt.state.agent(&id).unwrap().name.clone();
+    let words = rules::window::name_line(&name, Some(returned.label));
+    assert!(text(&rt, &words), "{words}");
     until(&mut rt, |s| {
         opened(s, crate::state::FIRST)
             .and_then(|held| held.avatar.saved.as_ref())

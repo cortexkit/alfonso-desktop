@@ -1,6 +1,6 @@
 use super::{
     ApprovalOutcome, ApprovalReply, ApprovalResult, ConfirmationRefusal, VaultCard, approval_reply,
-    manifest_approve_request, secret_delete_request,
+    secret_delete_request,
 };
 use crate::wire::Op;
 use crate::wire::vault_approval;
@@ -120,45 +120,9 @@ fn vault_confirmation_refuses_an_unstamped_route_before_prompting() {
 }
 
 #[test]
-fn vault_confirmation_decodes_recorded_manifest_and_flow_replies() {
-    // The vault recorded the manifest's proposal and the flow's request under
-    // the same id.
+fn vault_confirmation_decodes_recorded_flow_replies() {
+    // The vault recorded the flow's request under this id.
     let recorded_id = "01HF7YAT000000000000000004";
-    let (sample, body) = decode(fixture_bytes!("desktop-confirm-v1/manifest.confirmed.json"));
-    let request = manifest_approve_request(
-        sample["request"]["params"]["envelope_b64url"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    // The vault refuses `card_ref` on a manifest binding (manifest.card-ref.json),
-    // so the request carries the envelope alone, as recorded.
-    assert_eq!(request.params, sample["request"]["params"]);
-    assert_eq!(
-        route_error(fixture_bytes!("desktop-confirm-v1/manifest.card-ref.json"))["code"],
-        "invalid_params"
-    );
-    assert_eq!(
-        approval_reply(Op::VaultManifestApprove, &request.ids, None, &body),
-        Ok(ApprovalReply::Manifest {
-            proposal_id: recorded_id.into(),
-            manifest_sha256: "01731b16fc65aa8a3c4ea16798b75ebc68e1fbae07442006d9ef5369aa6a913c"
-                .into(),
-            version: 29,
-        })
-    );
-
-    let (_, body) = decode(fixture_bytes!("desktop-confirm-v1/manifest.declined.json"));
-    let error = approval_reply(Op::VaultManifestApprove, &request.ids, None, &body).unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("approval_declined"));
-    assert_eq!(
-        error.confirmation,
-        Some(ConfirmationRefusal::Declined {
-            reason: "person",
-            retry_after_ms: None,
-        })
-    );
-
     let (_, body) = decode(fixture_bytes!(
         "desktop-confirm-v1/flow-allow.confirmed.json"
     ));

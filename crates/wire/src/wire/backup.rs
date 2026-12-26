@@ -21,6 +21,7 @@ mod delete;
 mod jobs;
 mod points;
 mod recovery;
+mod removal;
 pub mod setup;
 #[cfg(test)]
 mod setup_tests;
@@ -33,6 +34,7 @@ pub use delete::*;
 pub use jobs::*;
 pub use points::*;
 pub use recovery::*;
+pub use removal::*;
 pub use setup::*;
 
 use std::time::Duration;
@@ -363,6 +365,15 @@ pub struct Computer {
     /// be told apart from another by it.
     #[serde(default)]
     pub machine: Option<String>,
+    /// The computer is no member of the backup any more. Absent for every
+    /// other one, and from an engram older than this member.
+    #[serde(default)]
+    pub removed: bool,
+    /// Its removal went through or was begun, but the backup keys haven't
+    /// changed since, and engram waits for a person to finish it with
+    /// [`finish_removal`]. Absent otherwise.
+    #[serde(default)]
+    pub key_change_owed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

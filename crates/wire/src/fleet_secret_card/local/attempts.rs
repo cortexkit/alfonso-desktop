@@ -1,17 +1,26 @@
 //! What became of each fleet filing's Allow and Decline on this computer's
-//! list, for the whole app and for as long as it runs.
+//! list, for the whole app.
 //!
 //! A press holds its filing here before anything leaves, so no other
 //! window, opening or connection starts a second commit or choice for it.
-//! What comes back moves the filing on: a grant waits for its one choice,
-//! a refusal or a check the person turned down frees only what it may, and
-//! an outcome nobody can be sure of holds the filing for good, Decline
-//! included. Nothing is saved, so a restart starts with none.
+//! What comes back moves the filing on: a refusal or a check the person
+//! turned down frees only what it may. While the vault holds a grant without
+//! an answer, or may hold one, nothing goes but the next step of that same
+//! Allow, on a press ([`Attempts::again`]): the very same commit, or the one
+//! choice. Neither a new Allow nor a Decline does.
+//!
+//! An Allow under way is also kept in a file
+//! ([`crate::approvals_under_way`]). After a start of the app it comes back
+//! once its filing is listed again unchanged ([`Attempts::take_back`]). It
+//! then belongs to no window: the one that shows the card goes on with it.
 
-use super::replies::Committed;
+use super::replies::{self, Chosen, Committed};
 use super::{Handoff, Review};
+use crate::approvals_under_way::{Key, Kind, Stage, UnderWay, Written};
 use crate::fleet_secret_card::MOST_SAFE;
-use crate::wire::consent::{AnswerRequest, Card};
+use crate::wire::consent::{AnswerRequest, Approvals, Card};
+use crate::wire::vault_answer::Stopped;
+use crate::wire::vault_cards::ApprovalRequest;
 
 /// The app-wide key of one filing on this computer's list: M, the card and
 /// its round as served, an omitted round apart from an explicit zero.
@@ -73,38 +82,156 @@ impl AttemptKey {
 #[derive(Debug)]
 pub struct Attempts<O> {
     held: Vec<(AttemptKey, Attempt<O>)>,
+    under_way: UnderWay,
 }
 
 impl<O> Default for Attempts<O> {
     fn default() -> Self {
-        Self { held: Vec::new() }
+        Self {
+            held: Vec::new(),
+            under_way: UnderWay::default(),
+        }
     }
+}
+
+/// One Allow from its press until it is over.
+#[derive(Debug)]
+struct Allow<O> {
+    /// The window of the press; none for one from before the app started.
+    owner: Option<O>,
+    handoff: Box<Handoff>,
+    /// The epoch of the connection its last step went over.
+    epoch: u64,
 }
 
 #[derive(Debug)]
 enum Attempt<O> {
-    /// A press handed this Allow on for its vault commit, and nothing has
-    /// come back yet.
-    Committing { owner: O, handoff: Box<Handoff> },
-    /// The vault granted, and no choice has been handed off.
-    Granted { owner: O, handoff: Box<Handoff> },
-    /// The one choice was handed on to Approvals, and nothing has come
-    /// back yet.
-    Choosing { owner: O, handoff: Box<Handoff> },
+    /// The vault commit was handed on, and nothing has come back yet.
+    Committing {
+        allow: Allow<O>,
+        /// The vault may have had the same commit before.
+        again: bool,
+    },
+    /// The vault granted, and no choice is known to have arrived.
+    Granted {
+        allow: Allow<O>,
+        /// A choice was handed on, so it may have arrived after all.
+        sent: bool,
+        stopped: Stopped,
+    },
+    /// The choice was handed on to Approvals, and nothing has come back yet.
+    Choosing { allow: Allow<O>, sent: bool },
     /// This Allow ended without a grant: no new Allow, but one Decline may
     /// still go.
     Ended,
     /// Nothing was granted, and the person's check asked for no new one
     /// before `until_ms`.
     Barred { until_ms: i64 },
-    /// Nothing more goes for this filing, Decline included: its choice was
-    /// handed off, or what became of it can't be known.
-    Spent,
+    /// The vault granted and Approvals took the choice. Nothing more goes.
+    Allowed,
+    /// What the vault made of the commit can't be known: only the same commit
+    /// can go, which it answers as it did before.
+    Spent { allow: Allow<O>, stopped: Stopped },
     /// A Decline was handed on, so nothing more goes.
     Declined,
 }
 
+impl<O> Attempt<O> {
+    fn allow(&self) -> Option<&Allow<O>> {
+        match self {
+            Self::Committing { allow, .. }
+            | Self::Granted { allow, .. }
+            | Self::Choosing { allow, .. }
+            | Self::Spent { allow, .. } => Some(allow),
+            Self::Ended | Self::Barred { .. } | Self::Allowed | Self::Declined => None,
+        }
+    }
+}
+
+/// A commit on its way as the task that sends it needs it.
+pub struct Commit {
+    request: ApprovalRequest,
+    request_id: String,
+    kept: Key,
+    under_way: UnderWay,
+}
+
+impl Commit {
+    pub fn request(&self) -> &ApprovalRequest {
+        &self.request
+    }
+
+    /// Waits until the commit is on disk, before it leaves.
+    pub fn written(&self) -> Written {
+        self.under_way.written()
+    }
+
+    /// Notes a grant as soon as the vault's `reply` is here, so that the app
+    /// closing before a window takes the reply doesn't lose it.
+    pub fn returned(&self, reply: &Result<Vec<u8>, subc_client_rs::CallError>) {
+        let read = replies::committed(&self.request, &self.request_id, reply, 0);
+        if read == Committed::Granted {
+            self.under_way.granted(&self.kept);
+        }
+    }
+}
+
+/// The next step of an Allow that stopped, taken by a press.
+pub enum Again {
+    /// The same commit, held as [`Attempts::commit_of`].
+    Commit(AttemptKey),
+    /// The one choice, made from the card as it is served now.
+    Choice(AttemptKey, Box<AnswerRequest>),
+}
+
 impl<O> Attempts<O> {
+    /// Keeps every Allow from here on in `under_way`, too.
+    pub fn keep_in(&mut self, under_way: UnderWay) {
+        self.under_way = under_way;
+    }
+
+    /// Brings back each Allow from before the start whose filing this
+    /// computer's list holds again, unchanged. Returns whether any came back.
+    pub fn take_back(&mut self, approvals: &Approvals) -> bool {
+        let mut any = false;
+        for entry in self.under_way.waiting(Kind::Fleet) {
+            let Some(card) = approvals
+                .cards
+                .get(&entry.card)
+                .filter(|card| approvals.computer_of(&card.id).is_none())
+            else {
+                continue;
+            };
+            let Some(handoff) = Handoff::continued(card, &entry) else {
+                continue;
+            };
+            let key = handoff.review().key();
+            if self.overlapping(&key).next().is_some() {
+                continue;
+            }
+            self.under_way.found(&entry.key());
+            let allow = Allow {
+                owner: None,
+                handoff,
+                epoch: 0,
+            };
+            let attempt = match entry.stage {
+                Stage::Asked => Attempt::Spent {
+                    allow,
+                    stopped: Stopped::Unconfirmed,
+                },
+                Stage::Granted => Attempt::Granted {
+                    allow,
+                    sent: false,
+                    stopped: Stopped::Unanswered(UNPROVEN.into()),
+                },
+            };
+            self.held.push((key, attempt));
+            any = true;
+        }
+        any
+    }
+
     fn overlapping<'a>(&'a self, key: &'a AttemptKey) -> impl Iterator<Item = &'a Attempt<O>> {
         self.held
             .iter()
@@ -128,24 +255,19 @@ impl<O> Attempts<O> {
             .all(|attempt| matches!(attempt, Attempt::Barred { .. }))
     }
 
-    /// Whether the one Decline may go for `key` on `card` as it is listed
-    /// now: no Allow is on its way and none was handed a choice or ended
-    /// in doubt, and no Decline went before. After a grant with no choice
-    /// handed off, only on the filing that was granted, unchanged.
-    pub fn declines(&self, key: &AttemptKey, card: &Card) -> bool {
-        self.overlapping(key).all(|attempt| match attempt {
-            Attempt::Barred { .. } | Attempt::Ended => true,
-            Attempt::Granted { handoff, .. } => same_filing(handoff.review(), card),
-            Attempt::Committing { .. }
-            | Attempt::Choosing { .. }
-            | Attempt::Spent
-            | Attempt::Declined => false,
-        })
+    /// Whether the one Decline may go for `key`: no Allow of the filing is on
+    /// its way, was granted or ended in doubt, and no Decline went before. A
+    /// Decline beside a grant would say "no access" while the access exists.
+    pub fn declines(&self, key: &AttemptKey) -> bool {
+        self.overlapping(key)
+            .all(|attempt| matches!(attempt, Attempt::Barred { .. } | Attempt::Ended))
     }
 
     /// Holds the filing `handoff` was issued for, with it and the `owner`
     /// of the press that issued it, if that filing is [`Attempts::free`] at
-    /// `now_ms`; otherwise gives the handoff back, held nowhere.
+    /// `now_ms`; otherwise gives the handoff back, held nowhere. The commit
+    /// may leave once the entries it is kept among are written
+    /// ([`UnderWay::written`]).
     pub fn hand_on(
         &mut self,
         owner: O,
@@ -157,63 +279,155 @@ impl<O> Attempts<O> {
             return Err(handoff);
         }
         self.held.retain(|(held, _)| !held.overlaps(&key));
-        self.held
-            .push((key, Attempt::Committing { owner, handoff }));
+        self.under_way.asked(handoff.entry());
+        let allow = Allow {
+            owner: Some(owner),
+            epoch: handoff.review().serving().epoch,
+            handoff,
+        };
+        let again = false;
+        self.held.push((key, Attempt::Committing { allow, again }));
         Ok(())
     }
 
-    /// Every Allow handed on and not over yet, with the owner of the press
-    /// that issued it.
-    pub fn handed_on(&self) -> impl Iterator<Item = (&O, &Handoff)> {
-        self.held.iter().filter_map(|(_, attempt)| match attempt {
-            Attempt::Committing { owner, handoff }
-            | Attempt::Granted { owner, handoff }
-            | Attempt::Choosing { owner, handoff } => Some((owner, &**handoff)),
+    /// Every Allow that is not over yet, with the window of its press if that
+    /// is known.
+    pub fn handed_on(&self) -> impl Iterator<Item = (Option<&O>, &Handoff)> {
+        self.held.iter().filter_map(|(_, attempt)| {
+            let allow = attempt.allow()?;
+            Some((allow.owner.as_ref(), &*allow.handoff))
+        })
+    }
+
+    fn allow_of(&self, key: &AttemptKey) -> Option<&Allow<O>> {
+        self.held
+            .iter()
+            .filter(|(held, _)| held == key)
+            .find_map(|(_, attempt)| attempt.allow())
+    }
+
+    /// The window of the press whose Allow `key` holds, if it is this app
+    /// run's and not over yet.
+    pub fn owner(&self, key: &AttemptKey) -> Option<&O> {
+        self.allow_of(key)?.owner.as_ref()
+    }
+
+    /// The Allow `key` holds and the epoch of the connection its last step
+    /// went over, for the read that may tell what became of it.
+    pub fn went_over(&self, key: &AttemptKey) -> Option<(&Handoff, u64)> {
+        let allow = self.allow_of(key)?;
+        Some((&allow.handoff, allow.epoch))
+    }
+
+    /// The grant `key` holds without an answer known to have arrived.
+    pub fn granted(&self, key: &AttemptKey) -> Option<&Handoff> {
+        self.held.iter().find_map(|(held, attempt)| match attempt {
+            Attempt::Granted { allow, .. } if held == key => Some(&*allow.handoff),
             _ => None,
         })
     }
 
-    /// The grant `key` holds with no choice handed off, and the owner of
-    /// the press that made it.
-    pub fn granted(&self, key: &AttemptKey) -> Option<(&O, &Handoff)> {
-        self.held.iter().find_map(|(held, attempt)| match attempt {
-            Attempt::Granted { owner, handoff } if held == key => Some((owner, &**handoff)),
+    /// The Allow of `card` that stopped before its answer arrived, and why.
+    /// None for a card that changed since: its Allow was another's.
+    pub fn stopped<'a>(&'a self, card: &Card) -> Option<(&'a Handoff, &'a Stopped)> {
+        self.held.iter().find_map(|(_, attempt)| match attempt {
+            Attempt::Granted { allow, stopped, .. } | Attempt::Spent { allow, stopped }
+                if same_filing(allow.handoff.review(), card) =>
+            {
+                Some((&*allow.handoff, stopped))
+            }
             _ => None,
         })
+    }
+
+    /// Takes the next step of the Allow of `card` that stopped, over the
+    /// connection at `epoch`: call it on an authorized press only. While a
+    /// step is on its way there is none to take, so the vault never has the
+    /// same commit twice at once, which would ask the person twice.
+    pub fn again(&mut self, card: &Card, epoch: u64) -> Option<Again> {
+        let at = self.held.iter().position(|(key, attempt)| {
+            matches!(attempt, Attempt::Granted { allow, .. } | Attempt::Spent { allow, .. }
+                if same_filing(allow.handoff.review(), card))
+                && self
+                    .overlapping(key)
+                    .all(|other| !matches!(other, Attempt::Declined))
+        })?;
+        let (key, attempt) = self.held.remove(at);
+        let (next, step) = match attempt {
+            Attempt::Spent { mut allow, .. } => {
+                allow.epoch = epoch;
+                let again = true;
+                (
+                    Attempt::Committing { allow, again },
+                    Again::Commit(key.clone()),
+                )
+            }
+            Attempt::Granted {
+                mut allow, sent, ..
+            } => {
+                allow.epoch = epoch;
+                let request = Box::new(choice(allow.handoff.review()));
+                (
+                    Attempt::Choosing { allow, sent },
+                    Again::Choice(key.clone(), request),
+                )
+            }
+            _ => unreachable!("found as stopped"),
+        };
+        self.held.push((key, next));
+        Some(step)
     }
 
     /// Takes the vault's raw reply to the commit `key` has on its way, as
     /// received at `received_at_ms` on the app's clock, and moves the
-    /// filing on as [`Attempts::committed`] does with what it proves.
-    /// Returns the press's owner and what the reply proved; none when
-    /// `key` has no commit on its way.
+    /// filing on as [`Attempts::committed`] does with what it proves, which
+    /// it returns; none when `key` has no commit on its way.
     pub fn commit_returned(
         &mut self,
         key: &AttemptKey,
         reply: &Result<Vec<u8>, subc_client_rs::CallError>,
         received_at_ms: i64,
-    ) -> Option<(O, Committed)>
-    where
-        O: Clone,
-    {
-        let handoff = self.held.iter().find_map(|(held, attempt)| match attempt {
-            Attempt::Committing { handoff, .. } if held == key => Some(handoff),
+    ) -> Option<Committed> {
+        let (handoff, again) = self.held.iter().find_map(|(held, attempt)| match attempt {
+            Attempt::Committing { allow, again } if held == key => Some((&allow.handoff, *again)),
             _ => None,
         })?;
-        let outcome = super::replies::committed(
-            handoff.request(),
+        let request = handoff.request();
+        let outcome = replies::committed(
+            request,
             handoff.review().request_id(),
             reply,
             received_at_ms,
         );
-        let owner = self.committed(key, &outcome)?;
-        Some((owner, outcome))
+        let outcome = match outcome {
+            // That this one never left says nothing of the one before.
+            Committed::NotSent if again => Committed::Uncertain,
+            Committed::Refused if again && replies::too_late(request, reply) => Committed::TooLate,
+            outcome => outcome,
+        };
+        self.committed(key, &outcome).then_some(outcome)
     }
 
-    /// The commit `key` has on its way, to hand to the transport.
+    /// The commit `key` has on its way, for the task that sends it.
+    pub fn commit(&self, key: &AttemptKey) -> Option<Commit> {
+        let handoff = self.commit_of(key)?;
+        Some(Commit {
+            request: handoff.request().clone(),
+            request_id: handoff.review().request_id().to_owned(),
+            kept: handoff.entry().key(),
+            under_way: self.under_way.clone(),
+        })
+    }
+
+    /// Waits until everything held here so far is on disk.
+    pub fn written(&self) -> Written {
+        self.under_way.written()
+    }
+
+    /// The commit `key` has on its way.
     pub fn commit_of(&self, key: &AttemptKey) -> Option<&Handoff> {
         self.held.iter().find_map(|(held, attempt)| match attempt {
-            Attempt::Committing { handoff, .. } if held == key => Some(&**handoff),
+            Attempt::Committing { allow, .. } if held == key => Some(&*allow.handoff),
             _ => None,
         })
     }
@@ -222,42 +436,53 @@ impl<O> Attempts<O> {
     /// final at once and waits for its choice; a refusal ends this Allow;
     /// a check the person turned down frees the filing for a new press, at
     /// once or once the wait it asked for is over; a commit that never
-    /// left frees it at once; anything else holds it for good. Returns the
-    /// owner of the press, none when `key` had no commit on its way.
-    pub fn committed(&mut self, key: &AttemptKey, outcome: &Committed) -> Option<O>
-    where
-        O: Clone,
-    {
-        let at = self.held.iter().position(|(held, attempt)| {
+    /// left, or that turned out to have granted nothing, frees it at once;
+    /// after anything else only the same commit may go. Returns whether `key`
+    /// had a commit on its way.
+    pub fn committed(&mut self, key: &AttemptKey, outcome: &Committed) -> bool {
+        let Some(at) = self.held.iter().position(|(held, attempt)| {
             held == key && matches!(attempt, Attempt::Committing { .. })
-        })?;
+        }) else {
+            return false;
+        };
         let (key, attempt) = self.held.remove(at);
-        let Attempt::Committing { owner, handoff } = attempt else {
+        let Attempt::Committing { allow, .. } = attempt else {
             unreachable!("found as committing")
         };
+        let entry = allow.handoff.entry().key();
+        match outcome {
+            Committed::Granted => self.under_way.granted(&entry),
+            Committed::Uncertain => {}
+            _ => self.under_way.over(&entry),
+        }
         let next = match outcome {
             Committed::Granted => Some(Attempt::Granted {
-                owner: owner.clone(),
-                handoff,
+                allow,
+                sent: false,
+                stopped: Stopped::Unanswered(String::new()),
             }),
             Committed::Refused => Some(Attempt::Ended),
             Committed::Cancelled { retry_at_ms, .. } => {
                 retry_at_ms.map(|until_ms| Attempt::Barred { until_ms })
             }
-            Committed::NotSent => None,
-            Committed::Uncertain => Some(Attempt::Spent),
+            Committed::NotSent | Committed::TooLate => None,
+            Committed::Uncertain => Some(Attempt::Spent {
+                allow,
+                stopped: Stopped::Unconfirmed,
+            }),
         };
         if let Some(next) = next {
             self.held.push((key, next));
         }
-        Some(owner)
+        true
     }
 
-    /// The one choice for the grant `key` holds, if `current`, the review
-    /// the press's window shows now, is the very one the grant was made
-    /// from and still open at `now_ms` on the actual clock. Taking it hands
-    /// the choice on: no second one can be taken, unless the transport
-    /// proves this one never left ([`Attempts::chose`]).
+    /// The one choice for the grant `key` holds, right after the vault's yes
+    /// and without another press, if `current`, the review the press's window
+    /// shows now, is the very one the grant was made from and still open at
+    /// `now_ms` on the actual clock. Otherwise it goes with a press
+    /// ([`Attempts::again`]). Taking it hands the choice on: no second one can
+    /// be taken until this one came back.
     pub fn choose(
         &mut self,
         key: &AttemptKey,
@@ -274,59 +499,74 @@ impl<O> Attempts<O> {
         }
         let at = self.held.iter().position(|(held, attempt)| {
             held == key
-                && matches!(attempt, Attempt::Granted { handoff, .. }
-                    if handoff.review() == current && current.open_at(now_ms))
+                && matches!(attempt, Attempt::Granted { allow, .. }
+                    if allow.handoff.review() == current && current.open_at(now_ms))
         })?;
         let (key, attempt) = self.held.remove(at);
-        let Attempt::Granted { owner, handoff } = attempt else {
+        let Attempt::Granted { allow, sent, .. } = attempt else {
             unreachable!("found as granted")
         };
-        let review = handoff.review();
-        let request = AnswerRequest::fleet_choice(
-            review.card(),
-            review.round.unwrap_or_default(),
-            (review.filing(), review.duration()),
-            crate::fleet_secret_card::Action::Allow,
-            review.filing().member("requirePresence") == Some(&serde_json::Value::Bool(true)),
-        );
-        self.held.push((key, Attempt::Choosing { owner, handoff }));
+        let request = choice(allow.handoff.review());
+        self.held.push((key, Attempt::Choosing { allow, sent }));
         Some(request)
     }
 
-    /// Takes what came of the choice for `key`: proven never to have left
-    /// (`handed_off` false), the grant is again one with no choice handed
-    /// off; otherwise nothing more goes for the filing.
-    pub fn chose(&mut self, key: &AttemptKey, handed_off: bool) -> Option<O>
-    where
-        O: Clone,
-    {
-        let at = self.held.iter().position(|(held, attempt)| {
-            held == key && matches!(attempt, Attempt::Choosing { .. })
-        })?;
+    /// Takes what came of the choice for `key`. Only Approvals having taken
+    /// it ends the Allow; otherwise the grant stands without its answer, for
+    /// the reason `why`, and the choice may go again on a press. Returns
+    /// whether `key` had a choice on its way.
+    pub fn chose(&mut self, key: &AttemptKey, outcome: &Chosen, why: &str) -> bool {
+        let Some(at) = self
+            .held
+            .iter()
+            .position(|(held, attempt)| held == key && matches!(attempt, Attempt::Choosing { .. }))
+        else {
+            return false;
+        };
         let (key, attempt) = self.held.remove(at);
-        let Attempt::Choosing { owner, handoff } = attempt else {
+        let Attempt::Choosing { allow, sent } = attempt else {
             unreachable!("found as choosing")
         };
-        self.held.push((
-            key,
-            if handed_off {
-                Attempt::Spent
-            } else {
-                Attempt::Granted {
-                    owner: owner.clone(),
-                    handoff,
-                }
-            },
-        ));
-        Some(owner)
+        let next = if *outcome == Chosen::Taken {
+            self.under_way.over(&allow.handoff.entry().key());
+            Attempt::Allowed
+        } else {
+            Attempt::Granted {
+                allow,
+                sent: sent || *outcome != Chosen::NotSent,
+                stopped: Stopped::Unanswered(why.to_owned()),
+            }
+        };
+        self.held.push((key, next));
+        true
     }
 
-    /// Holds the one Decline of `card` under `key`, if it
+    /// A read of its whole list showed that the filing of `card` in `round`
+    /// no longer waits, so nothing is left to finish for it.
+    pub fn no_longer_waits(&self, card: &str, round: u64) {
+        self.under_way.answered(Kind::Fleet, card, round);
+    }
+
+    /// Whether the person allowed the filing of `card` in `round` here: the
+    /// vault granted it and a choice was handed off. When such a card
+    /// leaves its list, that is this app's own answer, not somebody else's.
+    pub fn allowed(&self, card: &str, round: u64) -> bool {
+        self.held.iter().any(|(held, attempt)| {
+            held.card == card
+                && held.round.unwrap_or(0) == round
+                && matches!(
+                    attempt,
+                    Attempt::Allowed | Attempt::Granted { sent: true, .. }
+                )
+        })
+    }
+
+    /// Holds the one Decline of the filing `key`, if it
     /// [`Attempts::declines`]: from then on nothing more goes for the
     /// filing, unless the Decline never reached the transport
     /// ([`Attempts::undecline`]).
-    pub fn decline(&mut self, key: &AttemptKey, card: &Card) -> bool {
-        if !self.declines(key, card) {
+    pub fn decline(&mut self, key: &AttemptKey) -> bool {
+        if !self.declines(key) {
             return false;
         }
         self.held.push((key.clone(), Attempt::Declined));
@@ -345,15 +585,34 @@ impl<O> Attempts<O> {
         }
     }
 
-    /// Frees `key` for a new press after an Allow that was never handed
-    /// to the transport, or bars a new one until `retry_at_ms`.
-    pub fn release(&mut self, key: &AttemptKey, retry_at_ms: Option<i64>) {
-        self.held
-            .retain(|(held, attempt)| held != key || matches!(attempt, Attempt::Declined));
-        if let Some(until_ms) = retry_at_ms {
-            self.held.push((key.clone(), Attempt::Barred { until_ms }));
-        }
+    /// The commit `key` has on its way was never handed to the transport. The
+    /// filing is free for a new press again, unless the vault may have had the
+    /// same commit before.
+    pub fn release(&mut self, key: &AttemptKey) {
+        let again = self.held.iter().any(|(held, attempt)| {
+            held == key && matches!(attempt, Attempt::Committing { again: true, .. })
+        });
+        let outcome = if again {
+            Committed::Uncertain
+        } else {
+            Committed::NotSent
+        };
+        self.committed(key, &outcome);
     }
+}
+
+/// Why no answer is known, when nobody can say more.
+pub const UNPROVEN: &str = "The answer could not be confirmed.";
+
+/// The one choice that allows the filing `review` was made from.
+fn choice(review: &Review) -> AnswerRequest {
+    AnswerRequest::fleet_choice(
+        review.card(),
+        review.round.unwrap_or_default(),
+        (review.filing(), review.duration()),
+        crate::fleet_secret_card::Action::Allow,
+        review.filing().member("requirePresence") == Some(&serde_json::Value::Bool(true)),
+    )
 }
 
 /// Whether `card`, as listed now, is still the filing `review` was made

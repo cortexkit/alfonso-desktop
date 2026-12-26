@@ -15,6 +15,7 @@ use alfonso_core::{
 use rune::Tx;
 
 use super::{Data, Live};
+use crate::shared_clock::Now;
 use crate::state::Which;
 use crate::{state::App, views::Component};
 
@@ -41,6 +42,10 @@ impl Demand {
             Self::All
         } else if super::permission_reads::wants_computer_names(s)
             || crate::panes::settings::computer_permissions::wants_local_network(s)
+            // A move waits for a computer that isn't connected, and its page
+            // says so before the press.
+            || (s.model.source == Source::Live && crate::dialog::details::wants_connections(s))
+            || (s.model.source == Source::Live && super::moved_away::wants_computers(s))
             // This computer's own approval key is read by the id its
             // inventory gives. A shared limit is signed with that key, and a
             // card of this computer can only be answered once Alfonso has
@@ -101,6 +106,7 @@ impl Data {
     }
 
     pub(crate) fn apply_computer_devices(&mut self, event: computers::DeviceEvent) {
+        let mut changed = false;
         crate::shown::Shown::apply(&mut self.computers, |held| {
             let mut fresh = false;
             if matches!(event, computers::DeviceEvent::Snapshot(_))
@@ -115,13 +121,23 @@ impl Data {
                     fresh = true;
                 }
             }
-            held.apply_devices(event) || fresh
+            changed = held.apply_devices(event);
+            changed || fresh
         });
+        if changed {
+            self.computer_ids_changed();
+        }
     }
 }
 
 impl Live {
-    pub(crate) fn read_computers(&mut self, data: &mut Data, demand: Demand, tx: &mut Tx) {
+    pub(crate) fn read_computers(
+        &mut self,
+        data: &mut Data,
+        demand: Demand,
+        now: Now,
+        tx: &mut Tx,
+    ) {
         let driver = &mut self.computer_reads;
         if demand == Demand::None {
             if driver.renew_at.take().is_some() {
@@ -169,7 +185,7 @@ impl Live {
             wanted.store(0, Ordering::Relaxed);
         }
 
-        let now = tx.clock();
+        let now = now.seconds();
         let due = driver.renew_at.is_none_or(|at| at <= now);
         if due {
             driver.renew_at = Some(now + REREAD.as_secs_f64());
@@ -315,7 +331,7 @@ mod tests {
             s.data.computers.inventory = Some(inventory);
             let labels = crate::panes::projects::computer_labels(s);
             assert_eq!(labels.machine(local), Some("Desk · This computer"));
-            assert_eq!(labels.machine(peer), Some("Desk · 01234567f"));
+            assert_eq!(labels.machine(peer), Some("Desk · paired"));
             assert_eq!(labels.machine("paired"), None);
             let overview = serde_json::json!({"result": {
                 "digest":"mail-names", "connections":[

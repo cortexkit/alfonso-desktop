@@ -5,11 +5,11 @@
 //! stack of reading dialogs. Opening or closing a
 //! reading is a step: a question, a document, a worker transcript, a run
 //! chart, the notices panel, a call, a conversation between Alfonsos, the
-//! words a chat card is about, a room, an Alfonso's details, a part of a
-//! session's context (such as a request's tool definitions), one step of a
-//! chat, the modules' health report, one of an Alfonso's notes, a Usage
-//! account, or what waits in an Alfonso's newer plan. So is showing a
-//! question's attached file in place of its details, moving to another view,
+//! words a chat card is about, what was said on a voice call, a room, an
+//! Alfonso's details, a part of a session's context (such as a request's tool
+//! definitions), one step of a chat, the modules' health report, one of an
+//! Alfonso's notes, a Usage account, or what waits in an Alfonso's newer plan.
+//! So is showing a question's attached file in place of its details, moving to another view,
 //! showing another Alfonso in a group or showing another of a pane's tabs,
 //! and switching the Analytics tab, or opening Runs from Explore, in this
 //! window (another window switching the shared tab is no step here).
@@ -61,6 +61,15 @@ pub enum Document {
         last_line: Option<u32>,
         /// The chat where the link appeared, if known.
         from: Option<(String, String)>,
+    },
+    /// A file that words from another computer named by its path there. The
+    /// app can't read it, and what is at that path on this computer is
+    /// another file, so nothing is done with the path but to copy it.
+    Elsewhere {
+        /// The path on that computer.
+        path: String,
+        /// That computer's name as shown, when it has one.
+        computer: Option<String>,
     },
     /// An artifact by its id.
     Artifact {
@@ -247,6 +256,19 @@ impl RunTranscriptReading {
     }
 }
 
+/// What was said on a voice call. The card in the chat held all of it, so it
+/// comes back even if the chat has let go of the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallReading {
+    /// The pane whose chat has the card.
+    pub pane: u64,
+    /// The Alfonso whose chat it is.
+    pub agent: Option<String>,
+    pub call: std::sync::Arc<alfonso_chat::rows::items::CallCard>,
+    /// What had the keyboard when it opened, and gets it back.
+    pub return_to: Option<String>,
+}
+
 /// Enough to reopen a reading dialog, without replaying any action.
 /// The stack in a place runs from the bottom dialog to the top one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -280,7 +302,7 @@ pub enum Shown {
     /// A call read from a chat, without any of the reads it already made.
     Call {
         chat: crate::wire::transcript::Key,
-        id: crate::panes::call_dialog::CallId,
+        call: crate::panes::call_dialog::CallRef,
     },
     /// The card that opened a conversation, without any pages already read.
     Conversation(crate::panes::conversation::Opening),
@@ -289,6 +311,8 @@ pub enum Shown {
         page: std::sync::Arc<crate::panes::words::Page>,
         card: Option<String>,
     },
+    /// What was said on a voice call.
+    CallWords(CallReading),
     /// The room and the post the reader opened it for.
     Room(crate::panes::room::dialog::Open),
     /// The details of one Alfonso, by its id, read again on reopening.
@@ -1237,6 +1261,7 @@ mod tests {
                 project: "proj".into(),
                 session: session(),
                 place: None,
+                computer: None,
             },
             note,
         }

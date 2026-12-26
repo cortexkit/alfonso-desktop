@@ -2,16 +2,15 @@ use super::*;
 use alfonso_core::gate::Operation;
 use alfonso_core::wire::outbox::{SendState, Upload};
 
-use crate::chat::{composer::words_key, pane::Chat, scenes::quote_page};
+use crate::chat::composer::words_key;
+use crate::chat::scenes::{give_page, quote_page};
 use crate::quote_box::Draft;
 
 const PANE: u64 = 2;
 const REPLY: &str = "Build passed. 1,651 tests";
 
 pub(super) fn put_page(s: &mut App, agent: &str) {
-    let name = &s.agent(agent).unwrap().name;
-    let chat = Chat::from_messages(&quote_page().messages, name, Level::Conversation, s.zone());
-    s.put_chat(agent, chat);
+    give_page(s, agent, &quote_page(), Level::Conversation);
 }
 
 pub(super) fn chat_window(size: (f32, f32)) -> (Runtime<App>, String) {
@@ -92,27 +91,15 @@ fn q_quotes_the_selected_words_instead_of_the_newest_reply() {
 
 #[test]
 fn task_boxes_in_a_chat_reply_are_not_controls() {
-    use alfonso_core::wire::transcript::Part;
-
     let (mut rt, agent) = chat_window((1100., 900.));
-    let mut messages = quote_page().messages;
-    let reply = messages
-        .iter_mut()
-        .flat_map(|message| &mut message.parts)
-        .find_map(|part| match part {
-            Part::Message(said) => Some(said),
-            _ => None,
-        })
-        .expect("the recorded page has a reply");
-    reply.text = "- [ ] Bring the seeds.\n- [~] Water the north bed.\n- [x] Mark the rows.".into();
+    let mut page = quote_page();
+    let messages = page["messages"].as_array_mut().unwrap().iter_mut();
+    let mut parts = messages.flat_map(|message| message["parts"].as_array_mut().unwrap());
+    let reply = parts.find(|part| part["type"] == "message");
+    reply.expect("the recorded page has a reply")["text"] =
+        "- [ ] Bring the seeds.\n- [~] Water the north bed.\n- [x] Mark the rows.".into();
     rt.update(|s, tx| {
-        let chat = Chat::from_messages(
-            &messages,
-            &s.agent(&agent).unwrap().name,
-            Level::Conversation,
-            s.zone(),
-        );
-        s.put_chat(&agent, chat);
+        give_page(s, &agent, &page, Level::Conversation);
         tx.scroll_to_bottom_instant("chat-2");
     });
     settle(&mut rt, 4);
@@ -241,7 +228,10 @@ fn middle_click_quotes_only_selected_chat_words_and_not_in_a_recorded_chat() {
     middle(&mut rt, message.rect);
     assert_eq!(draft(&rt, &agent).quotes[0].quote, "build");
     assert!(rect_of(&rt, "chat-quote-0").is_some());
-    rt.update(|s, _| s.chats.get_mut(&agent).unwrap().recorded = true);
+    rt.update(|s, _| {
+        let chat = s.data.chat_of(&agent).unwrap();
+        crate::shown::Shown::apply(&mut s.chats_beside.recorded, |held| held.insert(chat));
+    });
     settle(&mut rt, 3);
     let message = menus::words(&rt, reply);
     let path = message.path;
@@ -489,18 +479,19 @@ fn a_chat_at_rest_with_a_quote_requests_no_frame() {
 fn a_quote_leaves_the_chat_in_place_and_the_comment_takes_mention_keys_first() {
     let (mut rt, agent) = chat_window((1100., 900.));
     rt.update(|s, tx| {
-        let page = quote_page();
-        let messages = (0..20)
-            .flat_map(|index| {
-                page.messages.iter().cloned().map(move |mut message| {
-                    message.message_id = format!("{index}-{}", message.message_id);
-                    message
-                })
+        let mut page = quote_page();
+        let rows = page["messages"].as_array().unwrap().clone();
+        let many = (0..20).flat_map(|index| {
+            rows.iter().cloned().map(move |mut row| {
+                let id = row["messageId"].as_str().unwrap();
+                row["messageId"] = format!("{index}-{id}").into();
+                row["ordinal"] = serde_json::Value::Null;
+                row
             })
-            .collect::<Vec<_>>();
-        let name = &s.agent(&agent).unwrap().name;
-        let chat = Chat::from_messages(&messages, name, Level::Conversation, s.zone());
-        s.chats.insert(agent.clone(), chat);
+        });
+        page["messages"] = many.collect();
+        give_page(s, &agent, &page, Level::Conversation);
+        s.draw_chat_lists();
         tx.scroll_to_y("chat-2", 150.);
     });
     settle(&mut rt, 4);

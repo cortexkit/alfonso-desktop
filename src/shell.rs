@@ -479,6 +479,11 @@ fn draw_trailing(s: &App, waiting: &Waiting, compact: bool) -> Vec<El> {
         .key("search")
         .role("button")
         .label("Commands, Fonsos and views")
+        // Focusable for a screen reader alone, as the rail's places are: its
+        // shortcut is the keyboard's way here.
+        .focusable(true)
+        .tab_index(-1)
+        .press_on_return()
         .keyboard_focus_only()
         .preserve_focus_on_press(true)
         .h(30.)
@@ -536,6 +541,11 @@ fn draw_trailing(s: &App, waiting: &Waiting, compact: bool) -> Vec<El> {
             .border_layout()
             .hover_border(p.rule_2)
             .cursor(rune::Cursor::Pointer)
+            // Focusable for a screen reader alone, as the rail's places are.
+            .focusable(true)
+            .tab_index(-1)
+            .press_on_return()
+            .keyboard_focus_only()
             .preserve_focus_on_press(true)
             .on_press(crate::notices_panel::toggle)
             .child(icon(&icons::INBOX, 14., p.ink_2))
@@ -1006,109 +1016,70 @@ fn make_rail_menu(
     id: &str,
     point: [f32; 2],
     group: Option<alfonso_core::menus::RailGroup>,
-    previous: Option<&[alfonso_core::menus::Row<alfonso_core::menus::RailAction>]>,
+    previous: Option<&[alfonso_core::menus::Row<alfonso_core::menus::WindowRailAction>]>,
 ) -> Option<crate::menu::Opened> {
     use crate::menu::{Item, Opened};
-    use alfonso_core::menus::{RailAction, RailGroupAction, WindowRailAction, rail};
+    use alfonso_core::menus::{RailAction, Row, WindowRailAction, window_rail};
     let agent = s.model.agent(id)?;
-    let removing = group
-        .as_ref()
-        .is_some_and(|group| matches!(group.action, RailGroupAction::Remove(_)));
     // Stop everything acts through this computer, which can't for an
     // Alfonso read from another one.
-    let can_open_stop = s.data.chat_of(id).is_some() && !s.data.waiting_to_write(id);
-    let mut rows = rail(
+    let can_open_stop = s.data.chat_of(id).is_some() && !s.data.out_of_hand(id);
+    let mut rows = window_rail(
         agent,
+        group.clone(),
         can_open_stop,
+        crate::windows::opens_windows(),
         s.model.now,
         s.zone(),
-        s.data.dnd_refusals(id).iter().copied(),
+        (s.data.dnd_refusals(id).iter().cloned(), |refused| {
+            s.data.dnd_refusal_words(agent, refused)
+        }),
     );
     if !crate::dialog::details::can_open(s, id) {
-        rows.retain(|row| *row != alfonso_core::menus::Row::Command(RailAction::Details));
-    }
-    // With no tab page holding a group there is nothing for the row to do.
-    if group.is_none() {
-        rows.retain(|row| *row != alfonso_core::menus::Row::Command(RailAction::ToggleGroup));
+        rows.retain(|row| *row != Row::Command(WindowRailAction::Agent(RailAction::Details)));
     }
     if previous == Some(rows.as_slice()) {
         return None;
     }
-    let mut menu = Opened::from_rows_at(
-        point,
-        "Alfonso commands",
-        with_new_window(&rows),
-        |action| {
-            let label = match &action {
-                WindowRailAction::Agent(action) => action.label(&agent.name, removing),
-                other => other.label(&agent.name),
-            };
-            let id = id.to_owned();
-            let group = group.clone();
-            let reviewed = match &action {
-                WindowRailAction::Agent(RailAction::ClearHold(kind)) => Some(
-                    crate::source::dnd_writes::Reviewed::new(&s.data, agent, *kind),
-                ),
-                _ => None,
-            };
-            Item::action(label, move |s, tx| match action.clone() {
-                WindowRailAction::Agent(RailAction::Show) => s.press_alfonso(&id, tx),
-                WindowRailAction::OpenInNewWindow => crate::windows::open_for(s, tx, &id),
-                WindowRailAction::Agent(RailAction::Details) => {
-                    crate::panes::commands::details_after_menu(s, id.clone(), tx)
+    let mut menu = Opened::from_rows_at(point, "Alfonso commands", rows.clone(), |action| {
+        let label = action.label(&agent.name);
+        let id = id.to_owned();
+        let reviewed = match &action {
+            WindowRailAction::Agent(RailAction::ClearHold(kind)) => Some(
+                crate::source::dnd_writes::Reviewed::new(&s.data, agent, *kind),
+            ),
+            _ => None,
+        };
+        Item::action(label, move |s, tx| match action.clone() {
+            WindowRailAction::Agent(RailAction::Show) => s.press_alfonso(&id, tx),
+            WindowRailAction::OpenInNewWindow => crate::windows::open_for(s, tx, &id),
+            WindowRailAction::Agent(RailAction::Details) => {
+                crate::panes::commands::details_after_menu(s, id.clone(), tx)
+            }
+            WindowRailAction::Group(group) => {
+                crate::layout_mode::act_on_rail_group(s, &id, &group, tx);
+            }
+            WindowRailAction::Agent(RailAction::HoldFor(kind)) => {
+                rail_hold_times(s, &id, kind, point, tx)
+            }
+            WindowRailAction::Agent(RailAction::ClearHold(kind)) => {
+                if let Some(reviewed) = &reviewed {
+                    crate::source::dnd_writes::pick(s, tx, reviewed, kind.clear());
                 }
-                WindowRailAction::Agent(RailAction::ToggleGroup) => {
-                    if let Some(group) = &group {
-                        crate::layout_mode::act_on_rail_group(s, &id, group, tx);
-                    }
-                }
-                WindowRailAction::Agent(RailAction::HoldFor(kind)) => {
-                    rail_hold_times(s, &id, kind, point, tx)
-                }
-                WindowRailAction::Agent(RailAction::ClearHold(kind)) => {
-                    if let Some(reviewed) = &reviewed {
-                        crate::source::dnd_writes::pick(s, tx, reviewed, kind.clear());
-                    }
-                }
-                WindowRailAction::Agent(RailAction::StopEverything) => {
-                    crate::dialog::stop_everything::open(
-                        s,
-                        crate::dialog::one_holder::By::Press(tx),
-                        &id,
-                    )
-                }
-                // The group row is bound above, as the rail's own row.
-                WindowRailAction::Group(_) => {}
-            })
-        },
-    )?;
+            }
+            WindowRailAction::Agent(RailAction::StopEverything) => {
+                crate::dialog::stop_everything::open(
+                    s,
+                    crate::dialog::one_holder::By::Press(tx),
+                    &id,
+                )
+            }
+            // The rows above carry the group row bound to this window.
+            WindowRailAction::Agent(RailAction::ToggleGroup) => {}
+        })
+    })?;
     menu.rail_rows = Some((id.to_owned(), rows, group));
     Some(menu)
-}
-
-/// The rail menu's rows as its items are made: "Open in a new window"
-/// follows Show while the person can open another window.
-fn with_new_window(
-    rows: &[alfonso_core::menus::Row<alfonso_core::menus::RailAction>],
-) -> Vec<alfonso_core::menus::Row<alfonso_core::menus::WindowRailAction>> {
-    use alfonso_core::menus::{RailAction, Row, WindowRailAction};
-    let mut items = Vec::with_capacity(rows.len() + 1);
-    for row in rows.iter().cloned() {
-        match row {
-            Row::Command(action) => {
-                items.push(Row::Command(WindowRailAction::Agent(action)));
-                if action == RailAction::Show && crate::windows::opens_windows() {
-                    items.push(Row::Command(WindowRailAction::OpenInNewWindow));
-                }
-            }
-            Row::CommandWithEnd(action, end) => {
-                items.push(Row::CommandWithEnd(WindowRailAction::Agent(action), end));
-            }
-            Row::Text(text) => items.push(Row::Text(text)),
-            Row::Separator => items.push(Row::Separator),
-        }
-    }
-    items
 }
 
 /// Makes every window's open rail menu again when what it offers changed.
@@ -1183,6 +1154,15 @@ pub(crate) fn rail_button(
         .key(key)
         .role("button")
         .label(name.to_string())
+        // A screen reader puts the focus on what it is about to press. Tab
+        // doesn't stop here: it would go through the whole rail on the pages
+        // where it steps from control to control, and each of these has a key
+        // or a row in the command list. A press of the pointer leaves the
+        // keyboard to what it opens.
+        .focusable(true)
+        .tab_index(-1)
+        .keyboard_focus_only()
+        .press_on_return()
         .center_y()
         .radius(if open { 10. } else { 12. })
         // The border is always there, clear unless on, so nothing moves.
@@ -1291,7 +1271,7 @@ fn rail_alfonso(
         None => format!("Do not disturb {}", hold.until),
     });
     for refused in refusals {
-        let words = refused.words(&agent.name);
+        let words = s.data.dnd_refusal_words(agent, refused);
         status = Some(status.map_or_else(
             || words.clone(),
             |status| format!("{}. {words}", status.trim_end_matches('.')),
@@ -1672,8 +1652,14 @@ fn status_body(s: &InWindow) -> El {
         if component == Component::FlowDetails {
             crate::panes::flow_details::add_toggle_hints(s, s.id(), &mut keys);
         }
-        if !typing && crate::panes::room_posts::shared::stops::any(s, component, pane) {
-            keys.push(("Tab", "Reach room controls"));
+        if !typing && crate::panes::stops::any(s, component, pane) {
+            let what = match component {
+                Component::RoomList | Component::Room | Component::RoomMembers => {
+                    "Reach room controls"
+                }
+                _ => "Reach the buttons",
+            };
+            keys.push(("Tab", what));
         }
         keys
     });
@@ -1743,6 +1729,7 @@ fn status_body(s: &InWindow) -> El {
     let hint = |(index, (key, what)): (usize, (String, &'static str))| {
         row()
             .key(format!("status-hint-{index}"))
+            .a11y_hidden()
             .h(STATUS_BAR)
             .gap(S6)
             .center_y()
@@ -1750,6 +1737,20 @@ fn status_body(s: &InWindow) -> El {
             .child(status_text(what, 11.5, ui::REGULAR, p.ink_3))
     };
     let last = hints.len();
+    // To a screen reader the keys are one text, not a piece for each key cap
+    // and each word.
+    let spoken_keys = {
+        let keys = hints
+            .iter()
+            .map(|(key, what)| format!("{key} {what}"))
+            .chain(way_out.map(|(key, what)| format!("{key} {what}")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match &caption {
+            Some(caption) => format!("{caption}: {keys}"),
+            None => keys,
+        }
+    };
     // Each hint takes the bar's full height. Hints that don't fit move to the
     // next line, entirely below the clip, instead of being cut at the right.
     let keys = row()
@@ -1764,6 +1765,7 @@ fn status_body(s: &InWindow) -> El {
             row()
                 .h(STATUS_BAR)
                 .center_y()
+                .a11y_hidden()
                 .child(status_text(caption, 10., SEMIBOLD, p.ink_3).key("status-caption"))
         }))
         .children(hints.into_iter().enumerate().map(hint));
@@ -1783,6 +1785,7 @@ fn status_body(s: &InWindow) -> El {
             .child(keys)
             .child(hint((last, (key.to_owned(), what)))),
     };
+    let left = left.role("label").label(spoken_keys);
     let status = s.data.health.status_with(
         &s.data.link,
         s.data.disk_reading(),
@@ -1791,10 +1794,7 @@ fn status_body(s: &InWindow) -> El {
     );
     let status = status
         .while_restarting(s.data.update_outside.restarting)
-        .while_reopening(
-            crate::module_health::recovery::restarted::status(s, s.id())
-                .or_else(|| crate::module_health::copy_refused::status(s)),
-        );
+        .while_reopening(crate::module_health::recovery::restarted::status(s, s.id()));
     let dot = match status.tone {
         Tone::Quiet => p.ink_4,
         Tone::Healthy => p.ok,
@@ -1809,7 +1809,7 @@ fn status_body(s: &InWindow) -> El {
                 .gap(S4)
                 .center_y()
                 .child(icon(&icons::TRIANGLE_ALERT, 11., p.warn))
-                .child(status_text(attention, 11.5, SEMIBOLD, p.warn)),
+                .child(status_text(attention, 11.5, SEMIBOLD, p.page_warning)),
         );
     }
     let link = link
@@ -1844,6 +1844,10 @@ fn status_body(s: &InWindow) -> El {
     row()
         .key("status")
         .role("status")
+        // A status bar is read on request. By its role alone Rune would have
+        // every change of a key or of the modules' health spoken in the middle
+        // of whatever the person is listening to.
+        .live_region(rune::LiveRegion::Off)
         .label("Status")
         .w_full()
         .h(STATUS_BAR)

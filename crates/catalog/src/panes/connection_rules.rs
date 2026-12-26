@@ -17,12 +17,15 @@ use serde_json::Value;
 use crate::clock::Zone;
 use crate::gate::Operation;
 use crate::panes::computer_check;
+use crate::phrases::capitalized;
 use crate::wire::Op;
 use crate::wire::connection_rules::{
     Added, Effect, Entry, Holder, HolderKind, Listed, NewRule, Page, Policy, Refusal, Rule,
     RuleEffect, Scope, Verdict, Words,
 };
 use crate::wire::connections::{Connection, Health, Overview};
+
+pub mod all_computers;
 
 /// The button on a connection's opened row in Sign-ins & keys that opens
 /// the dialog.
@@ -108,19 +111,6 @@ pub fn without_sign_in(overview: &Overview) -> Vec<&Connection> {
         .collect()
 }
 
-/// The dialog's title: the connection as Sign-ins & keys names its row,
-/// with the account it is for: "Gmail · work".
-pub fn connection_name(row: &str, connection: &Connection) -> String {
-    match connection
-        .account
-        .as_deref()
-        .filter(|account| !account.is_empty())
-    {
-        Some(account) => format!("{row} \u{b7} {account}"),
-        None => row.to_owned(),
-    }
-}
-
 // ---- Words
 
 pub const SUBTITLE: &str = "What Fonsos may do with this connection";
@@ -138,6 +128,11 @@ pub const NOT_ALLOWED: &str = "Not allowed";
 pub const REVOKE: &str = "Revoke";
 pub const REMOVE: &str = "Remove";
 pub const UNAVAILABLE: &str = "Unavailable";
+/// On a permission that has no effect while a "Don't allow" covers it.
+pub const STOPPED: &str = "Stopped by a \u{201c}Don\u{2019}t allow\u{201d}";
+/// Under a rule that counts on several computers.
+pub const SHARED: &str =
+    "Counts on your other computers, too. Change it in Settings \u{2192} Permissions.";
 pub const UNAVAILABLE_SETTING: &str = "Unavailable · Saved setting: Allow";
 pub const CHOOSE_ANOTHER: &str = "This action is unavailable. Choose another action.";
 pub const NOTHING_YET: &str = "Nothing yet. Each time a Fonso uses this connection, it shows here.";
@@ -181,16 +176,6 @@ pub fn effect_line(effect: Effect) -> String {
     }
 }
 
-/// The words a title falls back to, the action's own name, with its first
-/// letter capitalised as a title's is.
-fn capitalised(words: &str) -> String {
-    let mut chars = words.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 /// The most characters a title has. A server reached over MCP can send its
 /// tool's whole description where a title belongs, and a paragraph fits in
 /// no row, menu or sentence.
@@ -211,7 +196,7 @@ pub fn action_title(title: Option<&str>, name: &str) -> String {
     }
     let name = name.trim();
     if name.is_empty() || is_title(name) {
-        return capitalised(&name.replace('_', " "));
+        return capitalized(&name.replace('_', " "));
     }
     // A history entry names its action only by a label, which can be that
     // same long text: its first words stand for it.
@@ -232,7 +217,7 @@ pub fn action_title(title: Option<&str>, name: &str) -> String {
     if short.len() < name.len() {
         short.push('\u{2026}');
     }
-    capitalised(&short)
+    capitalized(&short)
 }
 
 fn policy_title(policy: &Policy) -> String {
@@ -252,7 +237,7 @@ fn named(listed: Option<&Listed>, action: &str) -> String {
                 .iter()
                 .find(|policy| policy.action == action)
         })
-        .map_or_else(|| capitalised(action), policy_title)
+        .map_or_else(|| capitalized(action), policy_title)
 }
 
 // ---- What Alfonsos may do
@@ -312,7 +297,7 @@ pub fn action_rows(listed: &Listed) -> Vec<ActionRow> {
             from: if !policy.available {
                 Some(UNAVAILABLE_SETTING)
             } else if policy.email_send {
-                Some("Manage email rules in Permissions.")
+                Some("Allowed by address, on an email\u{2019}s card. Permissions lists them.")
             } else if policy.setting.is_none() {
                 // The service can require a narrower rule than Other actions.
                 // Only describe it as inherited when both effects agree.
@@ -401,7 +386,7 @@ fn domain_words(kind: &str, value: &str, start: bool) -> String {
         "anyone at"
     };
     let words = if start {
-        capitalised(words)
+        capitalized(words)
     } else {
         words.to_owned()
     };
@@ -419,12 +404,19 @@ pub struct RuleRow {
     /// Who and which action, and the card it came from.
     pub under: String,
     pub allows: bool,
+    /// Where the rule is taken back, when it isn't here.
+    pub elsewhere: Option<&'static str>,
 }
 
 impl RuleRow {
-    /// The words of the row's button.
-    pub fn button(&self) -> &'static str {
-        if self.allows { REVOKE } else { REMOVE }
+    /// The words of the row's button; none for a rule that this page can't
+    /// take back.
+    pub fn button(&self) -> Option<&'static str> {
+        match (self.elsewhere, self.allows) {
+            (Some(_), _) => None,
+            (None, true) => Some(REVOKE),
+            (None, false) => Some(REMOVE),
+        }
     }
 
     pub fn tag(&self) -> &'static str {
@@ -439,6 +431,11 @@ pub fn rule_row(rule: &Rule, name: &dyn Fn(&str) -> Option<String>) -> RuleRow {
             Scope::Exact => target.value.clone(),
             Scope::Domain => domain_words(&target.kind, &target.value, true),
         },
+        // `*` on a shared rule may stand for several actions, not for all: only
+        // its title says which.
+        None if every && rule.shared => (rule.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| "Several actions".into()),
         None if every => "Every action".into(),
         None => "Every time".into(),
     };
@@ -452,12 +449,16 @@ pub fn rule_row(rule: &Rule, name: &dyn Fn(&str) -> Option<String>) -> RuleRow {
     if !rule.available {
         under.push(UNAVAILABLE.into());
     }
+    if rule.stopped_by.is_some() {
+        under.push(STOPPED.into());
+    }
     RuleRow {
         id: rule.id.clone(),
         lead: lead(&rule.holder, name),
         title,
         under: under.join(" \u{b7} "),
         allows: rule.effect == RuleEffect::Allow,
+        elsewhere: rule.shared.then_some(SHARED),
     }
 }
 
@@ -888,6 +889,14 @@ fn verb(words: Option<&Words>, title: &str, target: Option<&str>) -> String {
     }
 }
 
+/// Why a tool that sends email takes no "Always allow", in Service Connections'
+/// own words.
+macro_rules! sends_email {
+    () => {
+        "This tool sends email. You can allow that on the card of an email, or block the tool here."
+    };
+}
+
 /// The line an answer to adding a rule leaves; none once it was added. The
 /// value it sent and its kind word the refusals of the value.
 pub fn add_line(
@@ -899,7 +908,7 @@ pub fn add_line(
         Ok(Added::Added(_)) => return None,
         Ok(Added::Unchanged) => AddLine::Quiet(ALREADY_THERE.into()),
         Err(Refusal::EmailRuleRequired) => {
-            AddLine::Danger("Not added. Set up an email rule in Permissions.".into())
+            AddLine::Danger(concat!("Not added. ", sends_email!()).into())
         }
         Err(Refusal::ActionUnavailable) => {
             AddLine::Danger("Not added. This action is unavailable.".into())
@@ -935,8 +944,8 @@ pub fn add_line(
             .into(),
         ),
         Err(Refusal::StoppedByDeny) => AddLine::Danger(
-            "Not added. A \u{201c}Don\u{2019}t allow\u{201d} that covers this is in force. Remove \
-             it first."
+            "Not added. A \u{201c}Don\u{2019}t allow\u{201d} that covers this is in force. It has \
+             to go first."
                 .into(),
         ),
         Err(Refusal::Other) => AddLine::Danger("Not added. Try again.".into()),
@@ -946,7 +955,7 @@ pub fn add_line(
 /// The line under an action's row after its setting wasn't changed.
 pub fn setting_line(refusal: &Refusal) -> String {
     match refusal {
-        Refusal::EmailRuleRequired => "Not changed. Set up an email rule in Permissions.".into(),
+        Refusal::EmailRuleRequired => concat!("Not changed. ", sends_email!()).into(),
         Refusal::ActionUnavailable => "Not changed. This action is unavailable.".into(),
         Refusal::Declined => concat!(
             "Not changed. ",
@@ -962,7 +971,7 @@ pub fn setting_line(refusal: &Refusal) -> String {
         .into(),
         Refusal::StoppedByDeny => {
             "Not changed. A \u{201c}Don\u{2019}t allow\u{201d} that covers this \
-             is in force. Remove it first."
+             is in force. It has to go first."
                 .into()
         }
         _ => "Not changed. Try again.".into(),
@@ -997,6 +1006,17 @@ pub fn add_operation(connection: &str, rule: &NewRule) -> Operation {
         kind: Op::ConnectionRuleAdd.name(),
         target: connection.to_owned(),
         choice: rule.params(connection).to_string(),
+    }
+}
+
+/// The operation of the button that sends what the person signed for `rule`
+/// once more: exactly that rule on that connection, with that one signed
+/// permission.
+pub fn add_signed_operation(connection: &str, rule: &NewRule, container: &str) -> Operation {
+    Operation {
+        kind: Op::ConnectionRuleAdd.name(),
+        target: connection.to_owned(),
+        choice: rule.signed_params(connection, container).to_string(),
     }
 }
 
@@ -1390,6 +1410,26 @@ impl State {
                 Some(true)
             }
         }
+    }
+
+    /// The press numbered `id` ended without adding the rule, for the reason
+    /// in `line`, if there is one to say. False when the form doesn't wait
+    /// for it.
+    pub fn add_ended(&mut self, id: u64, line: Option<AddLine>) -> bool {
+        match self.form_mut() {
+            Some(form) if form.sending.as_ref().is_some_and(|(sent, _)| *sent == id) => {
+                form.sending = None;
+                form.line = line;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The number of the rule on its way.
+    pub fn adding(&self) -> Option<u64> {
+        let (id, _) = self.form()?.sending.as_ref()?;
+        Some(*id)
     }
 
     /// The call `id` of the history, if held.

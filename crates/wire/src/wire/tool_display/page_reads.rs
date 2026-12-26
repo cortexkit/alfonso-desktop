@@ -2,7 +2,7 @@
 //! rows. Chat Views finds the provider and all of the read's inputs in the
 //! original call. Desktop supplies only the name and the exact call identity.
 
-use super::{Call, Key, LiveFrame, Message, Notice, Op, Part, ToolDisplay, View};
+use super::{Call, Key, Message, Op, Part, ToolDisplay, View, listed_session};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
@@ -33,7 +33,7 @@ impl Name {
         (
             Op::OccipitalViewRead,
             json!({
-                "session": chat.1, "harness": chat.0, "messageId": message,
+                "session": listed_session(chat), "harness": chat.0, "messageId": message,
                 "callKey": call, "read": self.0,
             }),
         )
@@ -68,7 +68,7 @@ pub enum Answer {
     Ready(Value),
     /// The provider or the message isn't ready. Wait before trying again.
     Unavailable,
-    /// The call has no IDs yet. Only a new record can change that.
+    /// The call has no IDs yet. Only a change of the call can change that.
     IdsAbsent,
     Failed(String),
 }
@@ -204,7 +204,7 @@ struct ReadState {
 enum Schedule {
     Due(Instant),
     InFlight { again: bool },
-    OnNotice,
+    OnChange,
     Final,
 }
 
@@ -273,24 +273,20 @@ impl Opening {
             .min()
     }
 
-    /// Whether a notice naming the call can still ask for a read: some read
-    /// is not final. The page wants the chat's watch open for as long.
-    pub fn listening(&self) -> bool {
+    /// Whether a change of the call can still ask for a read: some read
+    /// is not final.
+    pub fn can_change(&self) -> bool {
         self.reads
             .values()
             .any(|state| !matches!(state.schedule, Schedule::Final))
     }
 
-    pub fn observe(&mut self, chat: &Key, frame: &LiveFrame, now: Instant) {
-        if chat != &self.identity.chat
-            || !matches!(frame, LiveFrame::Notice(Notice::Calls(keys)) if keys.contains(&self.identity.call))
-        {
-            return;
-        }
+    /// The call or what is recorded of it is different.
+    pub fn call_changed(&mut self, now: Instant) {
         for state in self.reads.values_mut() {
             state.schedule = match state.schedule {
                 Schedule::Due(at) => Schedule::Due(at.min(now)),
-                Schedule::OnNotice => Schedule::Due(now),
+                Schedule::OnChange => Schedule::Due(now),
                 Schedule::InFlight { .. } => Schedule::InFlight { again: true },
                 Schedule::Final => Schedule::Final,
             };
@@ -324,7 +320,7 @@ impl Opening {
                 if again {
                     Schedule::Due(now)
                 } else {
-                    Schedule::OnNotice
+                    Schedule::OnChange
                 }
             }
             Answer::Unavailable => {

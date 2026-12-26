@@ -18,6 +18,8 @@ use crate::dialog::hire::{self, scenes::sample};
 use crate::screen_tests::{click, rect_of, settle, window_of};
 use crate::state::{App, FIRST};
 
+mod unplaced;
+
 pub(crate) type Calls = Rc<RefCell<Vec<(Op, Value)>>>;
 
 const CREATE: &str = include_str!("../../../../fixtures/projects-place-v1/create-workspace.json");
@@ -174,7 +176,7 @@ fn form(s: &App) -> Option<&hire::Opened> {
 }
 
 /// Where the steps stand, in the list or in the form.
-fn step(s: &App) -> Option<Step> {
+pub(crate) fn step(s: &App) -> Option<Step> {
     list(s)
         .and_then(|list| list.flow.as_deref())
         .or_else(|| form(s).and_then(|form| form.steps()))
@@ -235,9 +237,8 @@ fn hire_shows_wizard_personas_in_its_first_frame_and_on_return() {
             rt.frame(0.);
         }
         assert!(
-            rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(
-                "Your engineering partner: plans, delegates and reviews work in your projects. Built in."
-            )),
+            rt.elements().iter().any(|e| !e.exiting
+                && e.text.as_deref() == Some("A persona from the CortexKit catalog.")),
             "the first Hire frame did not show the persona answer"
         );
         key(&mut rt, Key::Escape);
@@ -270,40 +271,6 @@ fn the_command_list_offers_new_alfonso_beside_new_page_and_new_window() {
         !crate::windows::opens_windows() || create.contains(&"New window"),
         "{create:?}"
     );
-}
-
-#[test]
-fn an_unassigned_project_hires_by_project_id_without_any_place_write() {
-    let (mut rt, calls) = window(made_and_hired());
-    rt.update(|s, _| {
-        s.data.projects.registry.as_mut().unwrap().projects.as_mut().unwrap().push(
-            serde_json::from_value(json!({"projectId":"pj-field-notes", "name":"Field Notes", "roots":["/fixture/notes"]})).unwrap()
-        );
-    });
-    start(&mut rt);
-    type_text(&mut rt, "no workspace");
-    key(&mut rt, Key::Enter);
-    assert_eq!(step(&rt.state), Some(Step::Project(Space::Unassigned)));
-    key(&mut rt, Key::Escape);
-    assert_eq!(step(&rt.state), Some(Step::Workspace));
-    assert_eq!(typed(&rt.state).as_deref(), Some("no workspace"));
-    key(&mut rt, Key::Enter);
-    type_text(&mut rt, "field notes");
-    key(&mut rt, Key::Enter);
-    until(&mut rt, "the unassigned project's hire form", |s| {
-        form(s).is_some_and(|form| form.ready())
-    });
-    let flow = form(&rt.state).and_then(|form| form.steps()).unwrap();
-    assert_eq!(
-        flow.rules.crumbs(),
-        [rules::CRUMB, "No workspace", "Field Notes"]
-    );
-    type_text(&mut rt, "Organizes field notes.");
-    press_hire(&mut rt);
-    assert_eq!(writes(&calls), [Op::CoreAgentHire]);
-    let hired = &sent(&calls, Op::CoreAgentHire)[0];
-    assert_eq!(hired["placement"]["project_id"], "pj-field-notes");
-    assert!(hired["placement"].get("workspace_id").is_none());
 }
 
 #[test]
@@ -670,6 +637,134 @@ fn esc_in_the_form_goes_back_to_the_projects_and_keeps_what_was_typed() {
     key(&mut rt, Key::Escape);
     assert!(rt.state.windows.first().dialog.is_none());
     assert!(writes(&calls).is_empty(), "going back makes nothing");
+}
+
+#[test]
+fn empty_model_lists_in_new_fonso_refresh_and_open_the_right_pages() {
+    use std::cell::Cell;
+
+    for (reason, expect_page) in [
+        ("list_pending", None),
+        ("no_login_fits", Some(crate::panes::sign_ins::TITLE)),
+        ("switched_off", Some(crate::views::SETTINGS_PLACE)),
+    ] {
+        let (mut rt, calls) = window(made_and_hired());
+        let empty = Rc::new(Cell::new(true));
+        let serving = empty.clone();
+        let reads = calls.clone();
+        rt.update(move |s, _| {
+            s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                if op != Op::RoutingHeadChoices {
+                    return reply(&reads, &made_and_hired(), op, params);
+                }
+                let model =
+                    |id| json!({"provider":"example", "model":id,"service_tiers":["standard"]});
+                let mut result =
+                    json!({"catalog_version":"41", "runner_module":params["runner_module"]});
+                if serving.get() {
+                    result["models"] = json!([]);
+                    result["empty"] = json!({"reason":reason});
+                } else {
+                    result["models"] = json!([model("example-first"), model("example-second")]);
+                }
+                reads.borrow_mut().push((op, params));
+                Ok(json!({"result":result}).to_string().into_bytes())
+            }));
+        });
+        start(&mut rt);
+        type_text(&mut rt, "Beehives");
+        key(&mut rt, Key::Enter);
+        type_text(&mut rt, "web");
+        key(&mut rt, Key::Enter);
+        let expected = match reason {
+            "list_pending" => "Its models show in a minute or two.",
+            "no_login_fits" => "Add one, or sign in again.",
+            _ => "Your model settings leave no model for",
+        };
+        for _ in 0..120 {
+            if rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|text| text.contains(expected))
+            }) {
+                break;
+            }
+            rt.frame(0.05);
+        }
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|text| text.contains(expected))),
+            "{reason}"
+        );
+        rt.update(|_, tx| tx.focus(hire::NAME, true));
+        key(&mut rt, Key::End);
+        type_text(&mut rt, " Finch");
+        rt.update(|_, tx| tx.focus(hire::PURPOSE, true));
+        type_text(&mut rt, "Keeps the site up.");
+        let held = form(&rt.state).unwrap();
+        let before_step = step(&rt.state);
+        let name = held.name_text().to_owned();
+        assert!(name.contains("Finch"));
+        assert_eq!(held.purpose_text(), "Keeps the site up.");
+        empty.set(false);
+        if let Some(page) = expect_page {
+            let rect = rect_of(&rt, "hire-empty-models-open").expect("settings button");
+            click(&mut rt, rect);
+            settle(&mut rt, 4);
+            assert_eq!(rt.state.view_of(FIRST).id, crate::views::place_key(page));
+            if reason == "switched_off" {
+                assert_eq!(
+                    *crate::panes::settings::shown_page(&rt.state, FIRST),
+                    alfonso_core::panes::settings::Page::Module(
+                        Op::RoutingSettingsPage.module().into()
+                    )
+                );
+            }
+            assert!(form(&rt.state).is_none());
+            rt.update(|s, tx| super::begin(s, "", tx));
+        } else {
+            assert!(rect_of(&rt, "hire-empty-models-open").is_none());
+            rt.frame(9.);
+            assert_eq!(sent(&calls, Op::RoutingHeadChoices).len(), 1);
+            rt.frame(1.1);
+        }
+        let field = || {
+            format!(
+                "new models available after {reason} (reads: {:?})",
+                sent(&calls, Op::RoutingHeadChoices)
+            )
+        };
+        for _ in 0..120 {
+            if rect_of(&rt, hire::MODEL).is_some() {
+                break;
+            }
+            rt.frame(0.05);
+        }
+        assert!(rect_of(&rt, hire::MODEL).is_some(), "{}", field(),);
+        let held = form(&rt.state).unwrap();
+        assert_eq!(step(&rt.state), before_step);
+        assert_eq!(held.name_text(), name);
+        assert_eq!(held.purpose_text(), "Keeps the site up.");
+        let rect = rect_of(&rt, hire::MODEL).unwrap();
+        click(&mut rt, rect);
+        settle(&mut rt, 3);
+        type_text(&mut rt, "second");
+        assert_eq!(
+            crate::dialog::choose_model::picked(&rt.state, FIRST).as_deref(),
+            Some("Example Second")
+        );
+        key(&mut rt, Key::Enter);
+        assert!(form(&rt.state).is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Example Second"))
+        );
+        assert!(writes(&calls).is_empty());
+    }
 }
 
 /// The New menu's Alfonso… opens the workspace step with nothing typed

@@ -33,7 +33,7 @@ use alfonso_core::wire::computers::{Candidate, Candidates};
 use rune::{Key, KeyEvent, Mods};
 
 use super::super::*;
-use super::{CARD, TEST_VM, answer, answers, cases, hit, open_from_the_bar};
+use super::{CARD, TEST_VM, allow_offered, answer, answers, cases, hit, open_from_the_bar};
 use crate::screen_tests::rect_of;
 
 /// The recorded fleet card under this test's card id, `edit`ed.
@@ -652,13 +652,9 @@ mod signed_allow {
         Check { asked, answer }
     }
 
-    fn allow_drawn(rt: &Runtime<App>) -> bool {
-        rect_of(rt, "option-1").is_some()
-    }
-
     fn opened_with_allow(w: &mut Paired) {
         open_from_the_bar(w);
-        w.until("Allow drawn", allow_drawn);
+        w.until("Allow drawn", allow_offered);
         let _ = crate::gate::take_authorized();
     }
 
@@ -792,14 +788,14 @@ mod signed_allow {
             "an answer went to this computer"
         );
         // Spent for good: nothing is offered or sent again.
-        assert!(!allow_drawn(&f.w.rt), "Allow offered again");
+        assert!(!allow_offered(&f.w.rt), "Allow offered again");
         assert!(rect_of(&f.w.rt, "option-2").is_none(), "Decline offered");
         for digit in ["1", "1", "2", "2"] {
             number_key(&mut f.w, digit);
         }
         reopen(&mut f.w);
         settled(&mut f.w);
-        assert!(!allow_drawn(&f.w.rt), "Allow offered in a fresh opening");
+        assert!(!allow_offered(&f.w.rt), "Allow offered in a fresh opening");
         for digit in ["1", "1", "2", "2"] {
             number_key(&mut f.w, digit);
         }
@@ -823,7 +819,7 @@ mod signed_allow {
         let check = check(&mut f.w);
         open_from_the_bar(&mut f.w);
         f.w.until("Decline drawn", |rt| rect_of(rt, "option-2").is_some());
-        assert!(!allow_drawn(&f.w.rt));
+        assert!(!allow_offered(&f.w.rt));
         number_key(&mut f.w, "1");
         number_key(&mut f.w, "1");
         settled(&mut f.w);
@@ -888,7 +884,7 @@ mod signed_allow {
                 rect_of(rt, "option-2").is_some()
             });
             settled(&mut f.w);
-            assert_eq!(allow_drawn(&f.w.rt), offered, "{why}");
+            assert_eq!(allow_offered(&f.w.rt), offered, "{why}");
             if offered {
                 press_and_approve(&mut f, &check);
                 f.w.until(&format!("{why}: the Allow sent"), |_| allows(&f.vm) == 1);
@@ -958,23 +954,27 @@ mod signed_allow {
         filed_at(vec![card], &[(F, Some(M))], served + ahead)
     }
 
-    /// With Test VM's clock ten minutes ahead, the card was filed in this
-    /// computer's future: Allow is offered as that computer would take it,
-    /// and what is signed keeps this computer's time. It goes when it ends
-    /// there.
+    /// Both the envelope and the duration it grants start on Test VM's clock.
     #[test]
-    fn an_allow_is_offered_by_the_clock_of_the_computer_ten_minutes_ahead() {
+    fn a_fleet_allow_uses_the_vault_clock_for_issuance_and_duration() {
         const TEN: i64 = 600_000;
         let _on = allow_for_tests();
-        let mut f = filed_apart(-TEN);
-        ready(&mut f.w);
-        let check = check(&mut f.w);
-        opened_with_allow(&mut f.w);
-        press_and_approve(&mut f, &check);
-        f.w.until("the signed Allow sent to Test VM", |_| allows(&f.vm) == 1);
-        let sent = f.vm.asked().into_iter().find(|asked| asked.write).unwrap();
-        let (_, envelope) = decoded(&sent.params["envelope_b64url"]);
-        assert_eq!(envelope["issued_at_ms"], created_at() + 60_000 - TEN);
+        for ahead in [-TEN, TEN] {
+            let mut f = filed_apart(ahead);
+            ready(&mut f.w);
+            let person = check(&mut f.w);
+            opened_with_allow(&mut f.w);
+            press_and_approve(&mut f, &person);
+            f.w.until("the signed Allow sent to Test VM", |_| allows(&f.vm) == 1);
+            let sent = f.vm.asked().into_iter().find(|asked| asked.write).unwrap();
+            let (_, envelope) = decoded(&sent.params["envelope_b64url"]);
+            let issued = envelope["issued_at_ms"].as_i64().unwrap();
+            assert!(
+                (issued - (created_at() + 60_000)).abs() < 1_000,
+                "{envelope}"
+            );
+            assert_eq!(envelope["grant_expires_at_ms"], issued + TEN);
+        }
 
         let mut f = filed_apart(-TEN);
         ready(&mut f.w);
@@ -985,13 +985,11 @@ mod signed_allow {
             s.test_clock.as_ref().unwrap().set(at);
             s.model.now = at;
         });
-        f.w.until("Allow gone at the end there", |rt| !allow_drawn(rt));
+        f.w.until("Allow gone at the end there", |rt| !allow_offered(rt));
     }
 
     /// With Test VM's clock ten minutes behind, this computer's is past the
-    /// card's end while the card still waits: it stays, and its Decline
-    /// goes. Its Allow would carry a time past the end, which the vault
-    /// there refuses, so none is offered.
+    /// card's end while the card still waits: it stays and its Decline goes.
     #[test]
     fn a_card_past_its_end_here_still_declines_on_the_computer_ten_minutes_behind() {
         let _on = allow_for_tests();
@@ -1000,7 +998,7 @@ mod signed_allow {
         ready(&mut f.w);
         open_from_the_bar(&mut f.w);
         f.w.until("Decline drawn", |rt| rect_of(rt, "option-2").is_some());
-        assert!(!allow_drawn(&f.w.rt), "an Allow that can't be issued");
+        assert!(allow_offered(&f.w.rt), "the vault can still take an Allow");
         answer(&mut f.w, 1);
         f.w.until("the decline sent to Test VM", |_| {
             answers(&f.vm) == [(CARD.to_owned(), "decline".to_owned())]
@@ -1084,7 +1082,7 @@ mod signed_allow {
         // A fresh review of the first filing, swapped while the person is
         // checked.
         ready_for_the_card(&mut f.w);
-        f.w.until("Allow drawn again", allow_drawn);
+        f.w.until("Allow drawn again", allow_offered);
         press_allow(&mut f);
         f.w.until("the check of the person", |_| check.asked() == 1);
         f.events.send(changed(&flat_host(), 3)).unwrap();
@@ -1097,7 +1095,7 @@ mod signed_allow {
         );
         // The twin, reviewed afresh, on the key nothing spent.
         ready_for_the_card(&mut f.w);
-        f.w.until("the twin's Allow", allow_drawn);
+        f.w.until("the twin's Allow", allow_offered);
         press_and_approve(&mut f, &check);
         f.w.until("the twin's Allow sent", |_| allows(&f.vm) == 1);
         let sent = f.vm.asked().into_iter().find(|asked| asked.write).unwrap();
@@ -1113,7 +1111,7 @@ mod signed_allow {
         f.w.until("the first filing back again", |rt| filing(rt) == original);
         ready_for_the_card(&mut f.w);
         settled(&mut f.w);
-        assert!(!allow_drawn(&f.w.rt), "a changed digest rearmed the key");
+        assert!(!allow_offered(&f.w.rt), "a changed digest rearmed the key");
         number_key(&mut f.w, "1");
         settled(&mut f.w);
         assert_eq!(allows(&f.vm), 1);
@@ -1230,7 +1228,7 @@ mod signed_allow {
                 ready_for_the_card(&mut f.w);
                 reopen(&mut f.w);
             }
-            f.w.until(&format!("{case:?}: Allow drawn afresh"), allow_drawn);
+            f.w.until(&format!("{case:?}: Allow drawn afresh"), allow_offered);
             press_and_approve(&mut f, &check);
             f.w.until(&format!("{case:?}: the fresh Allow sent"), |_| {
                 allows(&f.vm) == 1
@@ -1278,7 +1276,7 @@ mod signed_allow {
         // A millisecond before the deadline on the app's clock: issued,
         // then the deadline passes while the person is checked.
         clock(&mut f, deadline() - 1);
-        f.w.until("Allow still drawn", allow_drawn);
+        f.w.until("Allow still drawn", allow_offered);
         let drawn = drawn_now(&f);
         let _ = crate::gate::take_authorized();
         press_allow(&mut f);
@@ -1312,7 +1310,7 @@ mod signed_allow {
         opened_with_allow(&mut f.w);
         let before = drawn_now(&f);
         reopen(&mut f.w);
-        f.w.until("Allow drawn in the new opening", allow_drawn);
+        f.w.until("Allow drawn in the new opening", allow_offered);
         spent_without_digest(&press_drawn(&mut f, before), "the first opening's review");
         settled(&mut f.w);
         assert_eq!(check.asked(), 0);
@@ -1335,12 +1333,12 @@ mod signed_allow {
         reopen(&mut f.w);
         assert_ne!(opening_serial(&f.w.rt), pressed_in, "the same opening");
         assert!(
-            !allow_drawn(&f.w.rt),
+            !allow_offered(&f.w.rt),
             "Allow offered while the filing is held"
         );
         check.answer(CheckOutcome::Approved);
         f.w.until("Allow drawn again, or an answer sent", |rt| {
-            allow_drawn(rt) || !answers(&f.vm).is_empty()
+            allow_offered(rt) || !answers(&f.vm).is_empty()
         });
         assert!(
             answers(&f.vm).is_empty(),
@@ -1390,7 +1388,10 @@ mod signed_allow {
                 "the other window's hold was let go"
             );
         });
-        assert!(!allow_drawn(&f.w.rt), "Allow offered while held elsewhere");
+        assert!(
+            !allow_offered(&f.w.rt),
+            "Allow offered while held elsewhere"
+        );
     }
 
     /// Once its Allow was handed on, the filing never takes another: not
@@ -1420,7 +1421,7 @@ mod signed_allow {
             ready_for_the_card(&mut f.w);
             reopen(&mut f.w);
             settled(&mut f.w);
-            assert!(!allow_drawn(&f.w.rt), "{why}: Allow offered again");
+            assert!(!allow_offered(&f.w.rt), "{why}: Allow offered again");
             number_key(&mut f.w, "1");
             settled(&mut f.w);
             assert_eq!(allows(&f.vm), 1, "{why}");
@@ -1439,12 +1440,12 @@ mod signed_allow {
         });
         ready_for_the_card(&mut f.w);
         reopen(&mut f.w);
-        f.w.until("the later round's Allow", allow_drawn);
+        f.w.until("the later round's Allow", allow_offered);
         press_and_approve(&mut f, &check);
         f.w.until("the later round's Allow sent", |_| allows(&f.vm) == 2);
         reopen(&mut f.w);
         settled(&mut f.w);
-        assert!(!allow_drawn(&f.w.rt));
+        assert!(!allow_offered(&f.w.rt));
         assert_eq!(check.asked(), 2);
         no_vault_call(&f);
     }
@@ -1567,7 +1568,7 @@ mod signed_allow {
             let sent = writes(&f.vm);
             for _ in 0..2 {
                 settled(&mut f.w);
-                assert!(!allow_drawn(&f.w.rt), "{why}: Allow offered");
+                assert!(!allow_offered(&f.w.rt), "{why}: Allow offered");
                 assert!(
                     rect_of(&f.w.rt, "option-2").is_none(),
                     "{why}: Decline offered"
@@ -1686,10 +1687,9 @@ mod signed_allow {
 
         /// What a list declares while the app answers no fleet card, written
         /// out: such a list hides them.
-        const HIDING: [&str; 19] = [
+        const HIDING: [&str; 18] = [
             "option-group",
             "secret-use-approval",
-            "manifest-binding-approval",
             "sandbox-escape-approval",
             "vault-access-approval",
             "sandbox-escape-always",
@@ -1709,10 +1709,9 @@ mod signed_allow {
         ];
 
         /// What it declares while the app answers them, written out.
-        const DECLARING: [&str; 21] = [
+        const DECLARING: [&str; 20] = [
             "option-group",
             "secret-use-approval",
-            "manifest-binding-approval",
             "sandbox-escape-approval",
             "vault-access-approval",
             "sandbox-escape-always",
@@ -1929,7 +1928,7 @@ mod signed_allow {
             );
             opened_with_allow(&mut f.w);
             allowed(&mut f, &check);
-            f.w.until("Allow offered again", allow_drawn);
+            f.w.until("Allow offered again", allow_offered);
             assert!(still_listed(&f.w));
             // Nothing goes again by itself.
             settled(&mut f.w);
@@ -1964,7 +1963,7 @@ mod signed_allow {
             nothing_more(&mut f, "the row held before");
             f.events.send(changed(&record(|_| {}), 1)).unwrap();
             f.w.until("Decline offered", |rt| rect_of(rt, "option-2").is_some());
-            assert!(!allow_drawn(&f.w.rt), "Allow offered again");
+            assert!(!allow_offered(&f.w.rt), "Allow offered again");
             answer(&mut f.w, 1);
             f.w.until("the Decline sent", |_| writes(&f.vm) == 2);
             let decline =
@@ -2147,7 +2146,7 @@ mod signed_allow {
             settled(&mut f.w);
             assert_eq!(writes(&f.vm), 0, "an Allow went for this computer's card");
             assert!(test_paired_allow_drawn(&f.w.rt.state, first(&f.w.rt.state)).is_none());
-            assert!(!allow_drawn(&f.w.rt));
+            assert!(!allow_offered(&f.w.rt));
             // Handed on before this computer's list took the id.
             let (mut f, check) = ready_card();
             receipting(&mut f, |_| {});

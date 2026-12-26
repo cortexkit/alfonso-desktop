@@ -1,6 +1,8 @@
 //! Rules for introducing two of this computer's paired computers.
 
+use crate::computer_labels::Called;
 use crate::gate::Operation;
+use crate::phrases::and_list;
 use crate::wire::Op;
 use crate::wire::computers::introductions::{
     Failure, LinkReason, LinkState, MissingLink, Pair, WaitingFor,
@@ -12,18 +14,18 @@ use crate::wire::remote_pairing::{RemotePairing, Write};
 use super::actions::{AccessChange, AccessHold};
 use super::{Control, Switch, SwitchTone};
 
-/// Keep introductions off until the Computers page and pairing strip can show
-/// what was promised, what is waiting, and what the person is about to approve.
-pub const fn offered() -> bool {
-    cfg!(any(test, feature = "test-support"))
-}
-
+/// Whether this computer's Connected Devices can introduce two computers. The
+/// daemon connection whose module catalog says so is held for it
+/// (`Computers::introduction_epoch`); without one the page says nothing of
+/// introductions and offers no press.
 pub fn served(catalog: &subc_client_rs::CatalogList) -> bool {
     crate::panes::projects::removal::served::serves(catalog, Op::CallosumIntroduce)
 }
 
-fn enabled(held: &Computers) -> bool {
-    offered() && held.introduction_epoch.is_some()
+/// Whether the page says anything of introductions: it does while a
+/// connection is held for them.
+pub(super) fn enabled(held: &Computers) -> bool {
+    held.introduction_epoch.is_some()
 }
 
 /// The pair and state whose names and line stood beside Pair them at draw.
@@ -64,28 +66,35 @@ fn paired<'a>(inventory: &'a Inventory, id: &str) -> Option<&'a Device> {
     })
 }
 
-fn usable_name<'a>(name: Option<&'a str>, id: &str) -> Option<&'a str> {
-    let name = name?.trim();
-    (!name.is_empty() && name != id && !name.chars().any(char::is_control)).then_some(name)
+fn called(held: &Computers, id: &str) -> Option<String> {
+    held.names().label(id).map(str::to_owned)
 }
 
-pub(super) fn name<'a>(held: &'a Computers, device: &'a Device) -> Option<&'a str> {
-    let id = device.fingerprint.as_str();
-    let candidate = held
-        .read
-        .as_ref()
-        .and_then(|read| read.as_ref().ok())
-        .and_then(|list| list.devices.iter().find(|row| row.fingerprint == id));
-    usable_name(candidate.map(|row| row.name.as_str()), id)
-        .or_else(|| usable_name(device.name.as_deref(), id))
+/// Stands for the name of a computer that gave none.
+const UNNAMED: &str = "an unnamed computer";
+
+/// `words` with a capital letter where a computer without a name begins them.
+fn sentence(words: String) -> String {
+    match words.strip_prefix(UNNAMED) {
+        Some(rest) => format!("An{}{rest}", &UNNAMED[2..]),
+        None => words,
+    }
 }
 
-fn pair_names<'a>(held: &'a Computers, pair: &Pair) -> Option<(&'a str, &'a str)> {
+fn pair_names(held: &Computers, pair: &Pair) -> Option<(String, String)> {
     let inventory = held.inventory.as_ref()?;
-    Some((
-        name(held, paired(inventory, &pair.left)?).unwrap_or("an unnamed computer"),
-        name(held, paired(inventory, &pair.right)?).unwrap_or("an unnamed computer"),
-    ))
+    let left = called(held, &paired(inventory, &pair.left)?.fingerprint);
+    let right = called(held, &paired(inventory, &pair.right)?.fingerprint);
+    Some(match (left, right) {
+        (None, None) => {
+            let with_id = |id: &str| format!("{UNNAMED} \u{b7} {}", held.names().start_of(id));
+            (with_id(&pair.left), with_id(&pair.right))
+        }
+        (left, right) => (
+            left.unwrap_or_else(|| UNNAMED.into()),
+            right.unwrap_or_else(|| UNNAMED.into()),
+        ),
+    })
 }
 
 pub fn review(held: &Computers, pair: &Pair) -> Option<Review> {
@@ -104,8 +113,8 @@ pub fn review(held: &Computers, pair: &Pair) -> Option<Review> {
     Some(Review {
         pair: pair.clone(),
         status,
-        left: left.into(),
-        right: right.into(),
+        left,
+        right,
         epoch: held.introduction_epoch?,
     })
 }
@@ -124,18 +133,42 @@ pub fn failure_words(failure: &Failure, left: &str, right: &str) -> String {
         Failure::Unanswered => {
             "The answer didn't come back. Check the list before trying again.".into()
         }
-        Failure::BadRequest | Failure::Refused => format!("{left} and {right} couldn't be paired."),
+        Failure::BadRequest | Failure::Refused => {
+            sentence(format!("{left} and {right} couldn't be paired."))
+        }
     }
 }
 
 pub const PAIR_THEM: &str = "Pair them";
+/// The words on that button while its request is on its way.
+pub const PAIRING: &str = "Pairing…";
 pub const VERIFY: &str = "Verify it's you";
 pub const SHOW: &str = "Show";
+/// What a screen reader calls the lines about pairs.
+pub const LINES: &str = "Computers that aren't paired with each other";
+/// The pane key that presses the button Show, and once the lines are shown,
+/// the first line's button.
+pub const KEY: &str = "h";
+
+/// The button at the end of a line whose two computers can be paired.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Button {
+    pub label: &'static str,
+    /// What a screen reader says, so that one line's button can be told from
+    /// the next one's.
+    pub spoken: String,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row {
+    pub pair: Pair,
     pub words: String,
+    /// It stays while a request is on its way, but takes a press only where
+    /// `review` is there.
+    pub button: Option<Button>,
     pub review: Option<Review>,
+    /// Why the last press on this line didn't go through.
+    pub failure: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -145,19 +178,37 @@ pub enum Rows {
 }
 
 pub fn rows(held: &Computers, expanded: bool) -> Rows {
-    let rows: Vec<_> = held
+    let links = held
         .inventory
         .as_ref()
         .and_then(|inventory| inventory.missing_links.as_deref())
         .filter(|_| enabled(held))
-        .into_iter()
-        .flatten()
+        .unwrap_or_default();
+    let rows: Vec<_> = links
+        .iter()
         .filter_map(|link| {
             let pair = link.pair();
             let (left, right) = pair_names(held, &pair)?;
+            let alone = links.iter().filter(|other| other.pair() == pair).count() == 1;
+            let button = (retryable(link) && alone).then(|| {
+                let label = if held.introduction.sending.as_ref() == Some(&pair) {
+                    PAIRING
+                } else {
+                    PAIR_THEM
+                };
+                Button {
+                    label,
+                    spoken: format!("{label}: {left} and {right}"),
+                }
+            });
             Some(Row {
-                words: line(link, &pair, left, right),
+                words: sentence(line(link, &pair, &left, &right)),
                 review: review(held, &pair),
+                // Once the line says something else, such as that the two are
+                // being paired, the old reason no longer holds.
+                failure: button.as_ref().and_then(|_| failure(held, &pair)),
+                button,
+                pair,
             })
         })
         .collect();
@@ -216,32 +267,16 @@ fn line(link: &MissingLink, pair: &Pair, left: &str, right: &str) -> String {
     }
 }
 
-pub fn last_failure(held: &Computers) -> Option<String> {
-    let (_, [left, right], failure) = held
-        .introduction
-        .failed
-        .as_ref()
-        .filter(|_| enabled(held))?;
-    Some(failure_words(failure, left, right))
+/// Why the last press about `pair` didn't go through.
+fn failure(held: &Computers, pair: &Pair) -> Option<String> {
+    let (failed, [left, right], failure) = held.introduction.failed.as_ref()?;
+    (failed == pair).then(|| failure_words(failure, left, right))
 }
 
-fn named_id<'a>(held: &'a Computers, id: &str) -> Option<&'a str> {
-    if let Some(candidate) = held
-        .read
-        .as_ref()
-        .and_then(|read| read.as_ref().ok())
-        .and_then(|list| list.devices.iter().find(|row| row.fingerprint == id))
-        .and_then(|row| usable_name(Some(&row.name), id))
-    {
-        return Some(candidate);
-    }
-    let device = held
-        .inventory
-        .as_ref()?
-        .devices
-        .iter()
-        .find(|row| row.fingerprint == id && row.class == "computer")?;
-    usable_name(device.name.as_deref(), id)
+/// The computer `id` by the name the page knows, or else by `sent`, the name
+/// that came with the message about it.
+fn named_or(held: &Computers, id: &str, sent: Option<&str>) -> Option<String> {
+    held.names().or_sent(id, sent).map(Called::into_label)
 }
 
 pub fn paired_through(held: &Computers, device: &Device) -> Option<String> {
@@ -249,36 +284,56 @@ pub fn paired_through(held: &Computers, device: &Device) -> Option<String> {
         .introduced_by
         .as_ref()
         .filter(|_| enabled(held) && device.class == "computer")?;
-    let name = named_id(held, &by.fingerprint)
-        .or_else(|| usable_name(by.name.as_deref(), &by.fingerprint));
+    let name = named_or(held, &by.fingerprint, by.name.as_deref());
     Some(format!(
         "Paired through {}",
-        name.unwrap_or("another of your computers")
+        name.as_deref().unwrap_or("another of your computers")
     ))
 }
 
-fn list(names: &[&str]) -> String {
-    match names.split_last() {
-        Some((last, [])) => (*last).into(),
-        Some((last, first)) => format!("{} and {last}", first.join(", ")),
-        None => String::new(),
+/// For the computer `id`, called `name`, that has left the account: the
+/// computers that were paired here through it, which nothing unpairs.
+pub fn still_paired(held: &Computers, id: &str, name: &str) -> Option<String> {
+    let through = held
+        .inventory
+        .as_ref()
+        .filter(|_| enabled(held))?
+        .devices
+        .iter()
+        .filter(|row| {
+            let by = row.introduced_by.as_ref();
+            row.class == "computer"
+                && row.trust.as_deref() == Some("verified")
+                && row.fingerprint != id
+                && by.is_some_and(|by| by.fingerprint == id)
+        })
+        .map(|row| called(held, &row.fingerprint).unwrap_or_else(|| UNNAMED.into()))
+        .collect::<Vec<_>>();
+    if through.is_empty() {
+        return None;
     }
+    let gone = named_or(held, id, Some(name));
+    Some(format!(
+        "Paired here through {}, and still paired: {}.",
+        gone.as_deref().unwrap_or(UNNAMED),
+        through.join(", ")
+    ))
 }
 
-fn promised_name<'a>(held: &'a Computers, other: &'a AlsoPair) -> &'a str {
-    named_id(held, &other.fingerprint)
-        .or_else(|| usable_name(other.name.as_deref(), &other.fingerprint))
-        .unwrap_or("an unnamed computer")
+fn promised_name(held: &Computers, other: &AlsoPair) -> String {
+    named_or(held, &other.fingerprint, other.name.as_deref()).unwrap_or_else(|| UNNAMED.into())
 }
 
+/// The other computers that saying "They match" about the code of `session`
+/// allows to be paired, too.
 pub fn named(session: &Session) -> Option<&[AlsoPair]> {
-    offered()
-        .then_some(session.also_pairs.as_deref())
-        .flatten()
+    session
+        .also_pairs
+        .as_deref()
         .filter(|pairs| !pairs.is_empty())
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Confirmation {
     pub words: String,
     named: Option<Vec<AlsoPair>>,
@@ -289,9 +344,8 @@ pub fn confirmation(held: &Computers, session: &Session) -> Option<Confirmation>
     if !enabled(held) || !matches!(session.step, Step::Code { .. }) {
         return None;
     }
-    let peer = named_id(held, &session.fingerprint)
-        .or_else(|| usable_name(Some(&session.name), &session.fingerprint))
-        .unwrap_or("The other computer");
+    let peer = named_or(held, &session.fingerprint, Some(&session.name))
+        .unwrap_or_else(|| "The other computer".into());
     if let Some(promised) = named(session) {
         let names = promised
             .iter()
@@ -305,7 +359,7 @@ pub fn confirmation(held: &Computers, session: &Session) -> Option<Confirmation>
                 names.len() - 2
             )
         } else {
-            format!("{peer} is then also paired with {}.", list(&names))
+            format!("{peer} is then also paired with {}.", and_list(&names))
         };
         return Some(Confirmation {
             words,
@@ -345,9 +399,8 @@ pub fn after_pairing(held: &Computers, other: &str) -> Option<Progress> {
     }
     let follow = held.introduced_after_pairing.get(other)?;
     let inventory = held.inventory.as_ref();
-    let peer = named_id(held, other)
-        .or_else(|| usable_name(Some(&follow.peer_name), other))
-        .unwrap_or("The other computer");
+    let peer = named_or(held, other, Some(&follow.peer_name))
+        .unwrap_or_else(|| "The other computer".into());
     let mut offline = Vec::new();
     let words = if !follow.promised.is_empty() {
         let fresh = inventory.filter(|inventory| {
@@ -376,10 +429,10 @@ pub fn after_pairing(held: &Computers, other: &str) -> Option<Progress> {
                 None => finished.push(name),
                 Some(link) if link.state == LinkState::Waiting => match link.waiting_for {
                     Some(WaitingFor::Connection) => {
-                        waiting.push(name);
+                        waiting.push(name.clone());
                         if let Some(on) = link.on.as_deref().filter(|on| *on == other || *on == id)
                         {
-                            let name = if on == other { peer } else { name };
+                            let name = if on == other { &peer } else { &name };
                             let line = format!(
                                 "{name} isn't connected. It follows when it's back, within 30 days."
                             );
@@ -397,9 +450,9 @@ pub fn after_pairing(held: &Computers, other: &str) -> Option<Progress> {
             }
         }
         if !waiting.is_empty() {
-            format!("Pairing {peer} with {}, too…", list(&waiting))
+            format!("Pairing {peer} with {}, too…", and_list(&waiting))
         } else if !finished.is_empty() {
-            format!("{peer} is paired with {}, too.", list(&finished))
+            format!("{peer} is paired with {}, too.", and_list(&finished))
         } else {
             return None;
         }
@@ -416,12 +469,12 @@ pub fn after_pairing(held: &Computers, other: &str) -> Option<Progress> {
                         .as_ref()
                         .is_some_and(|by| by.fingerprint == other)
             })
-            .map(|row| name(held, row).unwrap_or("an unnamed computer"))
+            .map(|row| called(held, &row.fingerprint).unwrap_or_else(|| UNNAMED.into()))
             .collect();
         if observed.is_empty() {
             return None;
         }
-        format!("This computer is paired with {}, too.", list(&observed))
+        format!("This computer is paired with {}, too.", and_list(&observed))
     };
     Some(Progress { words, offline })
 }
@@ -439,9 +492,24 @@ fn may_add(device: &Device) -> bool {
         .is_some_and(|permission| permission.allows_computers())
 }
 
+/// Whether the row of the computer `id` has the switch for adding computers.
+pub(super) fn adds_computers(held: &Computers, id: &str) -> bool {
+    enabled(held)
+        && held
+            .inventory
+            .as_ref()
+            .is_some_and(|inventory| paired(inventory, id).is_some())
+}
+
 /// Comes after the phone and app switches. A service that doesn't list
 /// introductions can't accept the field this switch would change.
-pub fn computer_switch(held: &Computers, id: &str, first: usize, changing: bool) -> Option<Switch> {
+pub fn computer_switch(
+    held: &Computers,
+    id: &str,
+    first: usize,
+    changing: bool,
+    local: &str,
+) -> Option<Switch> {
     let device = paired(held.inventory.as_ref()?, id).filter(|_| enabled(held))?;
     let on = may_add(device);
     let (action, control) = if changing {
@@ -452,7 +520,7 @@ pub fn computer_switch(held: &Computers, id: &str, first: usize, changing: bool)
         ("Hold to turn on", Control::Hold)
     };
     Some(Switch {
-        label: ADD.into(),
+        label: format!("{ADD} to {local}"),
         status: if on { "On" } else { "Off" },
         tone: if on { SwitchTone::On } else { SwitchTone::Off },
         action,

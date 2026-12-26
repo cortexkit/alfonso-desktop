@@ -53,10 +53,13 @@ use crate::state::{App, WindowId};
 mod draw;
 pub(crate) mod remote;
 pub(crate) mod results;
+mod signed;
 pub(crate) mod update_all;
 
 #[cfg(test)]
 pub(crate) use draw::META;
+#[cfg(test)]
+pub(crate) use draw::allow_key;
 pub(crate) use draw::draw;
 #[cfg(test)]
 pub(crate) use draw::{
@@ -115,6 +118,7 @@ pub struct Opened {
     /// What the ticks in the review's lists of Fonsos sign, where those
     /// permissions count on several computers.
     pub(super) signs: Switched<Signs>,
+    lasting: signed::Lasting,
 }
 
 impl Opened {
@@ -143,17 +147,7 @@ impl Opened {
             drawn: None,
             computer: None,
             signs: Switched::default(),
-        }
-    }
-
-    /// Has what the ticks sign follow the ticks as they stand in the review
-    /// shown. Nothing prepares the sentences yet, so with a sample's ticks
-    /// changed the block goes on saying that they are being prepared.
-    fn signs_follow(&mut self) {
-        if let Some(signs) = self.signs.get_mut()
-            && let Some(shown) = self.dialog.reviewed()
-        {
-            signs.choose(&shown.review().review_id.to_string(), shown.picked());
+            lasting: Default::default(),
         }
     }
 
@@ -250,10 +244,17 @@ pub(crate) fn open_update(s: &mut App, pane: u64, control: String, choice: &Choi
 /// installed was interrupted (so a change may have been missed), hold no
 /// choice at all.
 pub(crate) fn update_current(s: &App, choice: &Choice) -> bool {
-    let held = &s.data.cloud_catalog;
     crate::source::catalog_reads::discovered_updates(s)
         .is_some_and(|offers| offers.revalidate(choice))
-        && !held.removals.out(&choice.package)
+        && update_fits(s, choice)
+}
+
+/// Whether `choice` fits what's installed here, as [`update_current`] needs
+/// too: no removal of the package is out, and the list of what's installed
+/// still selects the version it updates from, as a package of its kind.
+pub(super) fn update_fits(s: &App, choice: &Choice) -> bool {
+    let held = &s.data.cloud_catalog;
+    !held.removals.out(&choice.package)
         && selection(&choice.package, held.installed.as_ref())
             .selected()
             .is_some_and(|pin| {
@@ -308,6 +309,7 @@ fn open_release(
             drawn: None,
             computer: None,
             signs: Switched::default(),
+            lasting: Default::default(),
         })))
     });
     if landed.is_some_and(|landed| landed.window() == here) {
@@ -442,6 +444,7 @@ pub(crate) fn open_approval(
             drawn: None,
             computer,
             signs: Switched::default(),
+            lasting: Default::default(),
         })))
     };
     // From a saved result the review covers it, so closing the review
@@ -576,6 +579,7 @@ pub(crate) fn view_status(s: &mut App, pane: u64, control: String, key: &str, tx
             drawn: None,
             computer,
             signs: Switched::default(),
+            lasting: Default::default(),
         })))
     });
     if landed.is_some_and(|landed| landed.window() == here) {
@@ -676,10 +680,14 @@ pub(crate) fn shown(s: &App, opened: &Opened) -> (View, Option<Pending>, Drawn) 
         view.use_operator_prompt(s.data.operator_prompt());
     }
     // What Install would sign has to stand in the review first.
-    if opened.signs.get().is_some_and(Signs::waits)
+    let signing = signed::signing(s, opened);
+    if !signing.allows()
         && let Some(confirm) = &mut view.confirm
     {
         confirm.enabled = false;
+        if let Some(words) = signed::waiting(&signing) {
+            confirm.words = words.to_owned();
+        }
     }
     if view.saved.is_some()
         && crate::panes::sign_ins::connect_after_install_waits(s, &opened.dialog)
@@ -744,8 +752,10 @@ pub(crate) fn poll(s: &mut App, tx: &Tx) -> bool {
             .retain(|arrival| held.contains(&arrival.opening()));
     }
     let window = s.windows.id_of(tx.window_key());
+    reads::retire_picked(s, &held);
+    let signed = signed::poll(s, window, &held);
     let Some(opened) = opened(s, window) else {
-        return false;
+        return signed;
     };
     if remote::fingerprint(&opened.dialog).is_some() {
         return remote::poll(s, window);
@@ -771,7 +781,7 @@ pub(crate) fn poll(s: &mut App, tx: &Tx) -> bool {
         .take_arrivals(id, stamp.as_ref());
     let mut keys = outbox::new_id;
     let mut asks = Vec::new();
-    let mut changed = !arrivals.is_empty();
+    let mut changed = signed || !arrivals.is_empty();
     // Taken out of the window while the step runs, so what it shows can be
     // read against the whole app; put back before anything is sent.
     let Some(Dialog::CatalogReview(mut opened)) =
@@ -854,7 +864,7 @@ pub(crate) fn poll(s: &mut App, tx: &Tx) -> bool {
     if !local || dialog.attempt_key().is_some() {
         asks.extend(dialog.poll(attempts, &full, &mut keys));
     }
-    opened.signs_follow();
+    signed::follow(&mut opened);
     let origin = shown_origin(s, &opened.dialog);
     let shown_now = Now {
         origin: origin.as_ref(),
@@ -939,7 +949,7 @@ fn with_review_in<R>(
     let mut attempts =
         std::mem::take(&mut Shown::quiet(&mut s.data.cloud_catalog).reviews.attempts);
     let answer = act(s, &mut review, &mut attempts);
-    review.signs_follow();
+    signed::follow(&mut review);
     review.drawn = None;
     Shown::apply(&mut s.data.cloud_catalog, |held| {
         held.reviews.attempts = attempts;
@@ -949,6 +959,8 @@ fn with_review_in<R>(
         *dialog = Some(Dialog::CatalogReview(review));
         true
     });
+    // New ticks may call for a read, which the next poll sends.
+    s.wake_for_poll();
     Some(answer)
 }
 
@@ -982,6 +994,35 @@ fn now_parts(
     (connection, current, revision, catalog.installed.clone())
 }
 
+/// Makes the approval `drawn` drew for the opening `id` the one attempt that
+/// goes out, while core finds nothing it rested on changed and `allows` lets
+/// its operation through ([`rules::Opened::dispatch`]).
+fn approved(
+    s: &mut App,
+    window: WindowId,
+    id: u64,
+    drawn: &Drawn,
+    allows: impl FnOnce(&mut App, &alfonso_core::gate::Operation) -> bool,
+) -> Option<Result<rules::Sent, rules::Held>> {
+    let review = opened(s, window).filter(|review| review.opening_id() == id)?;
+    let origin = shown_origin(s, &review.dialog);
+    let (connection, current, revision, installed) = now_parts(s, &review.dialog);
+    with_review_in(s, window, id, |s, review, attempts| {
+        let now = Now {
+            origin: origin.as_ref(),
+            connection,
+            inventory: Inventory {
+                answer: installed.as_ref(),
+                current,
+                revision,
+            },
+        };
+        review
+            .dialog
+            .dispatch(drawn, &now, attempts, |operation| allows(s, operation))
+    })
+}
+
 /// Install (or Update), drawn as `drawn` for the opening `id`: sends exactly
 /// that approval, once, when core finds nothing it rested on changed and
 /// the input gate lets this press through. Anything else sends nothing, and
@@ -1000,9 +1041,11 @@ pub(crate) fn install_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) 
         tx.instant();
         return;
     };
-    // Permissions that count on several computers go only signed, and
-    // nothing here can sign one yet.
-    if review.signs.get().is_some_and(Signs::signs) {
+    // Permissions that count on several computers go only signed, and a
+    // picture's ticks sign nothing.
+    let signing = signed::signing(s, review);
+    let signs = matches!(signing, signed::Signing::Ready(_));
+    if !signing.allows() || matches!(signing, signed::Signing::Sample) {
         tx.instant();
         return;
     }
@@ -1044,8 +1087,8 @@ pub(crate) fn install_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) 
         tx.instant();
         return;
     }
-    let (connection, current, revision, installed) = now_parts(s, &review.dialog);
-    let sent = with_review(s, id, tx, |s, review, attempts| {
+    if signs {
+        let (connection, current, revision, installed) = now_parts(s, &review.dialog);
         let now = Now {
             origin: origin.as_ref(),
             connection,
@@ -1055,9 +1098,12 @@ pub(crate) fn install_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) 
                 revision,
             },
         };
-        review.dialog.dispatch(drawn, &now, attempts, |operation| {
-            s.allows_press(window, INSTALL, operation, press)
-        })
+        signed::pressed(s, window, id, drawn, &now, press);
+        tx.instant();
+        return;
+    }
+    let sent = approved(s, window, id, drawn, |s, operation| {
+        s.allows_press(window, INSTALL, operation, press)
     });
     match sent {
         Some(Ok(sent)) => match (pinned, origin) {
@@ -1226,9 +1272,23 @@ pub(super) fn pick(s: &mut App, id: u64, list: &str, option: &str, tx: &mut Tx) 
         return;
     }
     with_review(s, id, tx, |_, review, attempts| {
+        signed::toggle(review, |dialog| {
+            dialog.toggle_pick(list, option, attempts, &mut outbox::new_id)
+        })
+    });
+    tx.instant();
+}
+
+/// Allows the new access of the flow `package` in the review of the opening
+/// `id`, or takes that back. As with [`pick`], nothing is sent.
+pub(super) fn allow(s: &mut App, id: u64, package: &str, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    with_review(s, id, tx, |_, review, attempts| {
         review
             .dialog
-            .toggle_pick(list, option, attempts, &mut outbox::new_id)
+            .toggle_access(package, attempts, &mut outbox::new_id)
     });
     tx.instant();
 }
@@ -1240,7 +1300,7 @@ pub(super) fn signs_again(s: &mut App, id: u64, tx: &mut Tx) {
         return;
     }
     with_review(s, id, tx, |_, review, _| {
-        review.signs.get_mut().and_then(Signs::again)
+        signed::again(review);
     });
     tx.instant();
 }

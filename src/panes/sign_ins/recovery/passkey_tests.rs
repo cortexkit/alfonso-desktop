@@ -419,11 +419,17 @@ fn passkey_file_is_made_sealed_saved_and_shown_in_its_folder() {
     let folder = folder("saved");
     let chosen = "Spare copy – July.ckrec";
     let path = folder.join(chosen);
+    // An earlier file of that name is replaced whole, never emptied first: a
+    // second name for it still reads as it did.
+    let earlier = folder.join("earlier");
+    std::fs::write(&path, b"the earlier key").unwrap();
+    std::fs::hard_link(&path, &earlier).unwrap();
     rt.resolve_file_dialog(Some(path.clone())).unwrap();
     wait(&mut rt, "the file is saved", |rt| {
         shows(rt, words::SAVED_TITLE)
     });
     assert_eq!(std::fs::read(&path).unwrap(), vector_file());
+    assert_eq!(std::fs::read(&earlier).unwrap(), b"the earlier key");
     assert!(shows(&rt, chosen), "the saved file shows its chosen name");
     assert!(!shows(&rt, name), "the suggested name was replaced");
     let home = dirs::home_dir().map(|home| home.to_string_lossy().into_owned());

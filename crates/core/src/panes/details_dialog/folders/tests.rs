@@ -176,14 +176,20 @@ fn details_folders_each_refusal_has_plain_words() {
         ("add-root-missing-folder", "This folder couldn’t be found."),
         (
             "add-root-stale",
-            "What you confirmed has changed. Check it and try again.",
+            "Something changed in the meantime. Check it and try again.",
         ),
-        ("add_root-cancel", "Not confirmed, so nothing was changed."),
+        (
+            "add_root-cancel",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        ),
         (
             "add_root-cant-show",
-            "This computer can’t confirm that it is you, so nothing was changed.",
+            "This computer can’t ask you to verify it’s you, so nothing was changed.",
         ),
-        ("add_root-timeout", "Not confirmed, so nothing was changed."),
+        (
+            "add_root-timeout",
+            "Verifying it\u{2019}s you didn\u{2019}t complete, so nothing was changed.",
+        ),
         ("remove-last", "The project must keep at least one folder."),
     ] {
         let error =
