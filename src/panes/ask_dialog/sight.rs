@@ -387,6 +387,24 @@ pub(super) fn whole(s: &App, which: WindowId, opened: &Opened) -> bool {
     reading.measured() && reading.whole() && reading.content == now
 }
 
+/// For a test with a window that nothing draws: as if the person had read the
+/// card open in `which` to its end.
+#[cfg(test)]
+pub(crate) fn read_in(s: &App, which: WindowId) {
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        panic!("no card is open in that window");
+    };
+    let card = s.data.approvals.cards.get(&opened.id);
+    let content = content(s, which, opened, card, s.windows.number(which));
+    opened.sight.follow(content);
+    if let Some(reading) = &*opened.sight.reading.borrow() {
+        for part in [&reading.card, &reading.text] {
+            part.left.set(Some(0.));
+            part.whole.set(true);
+        }
+    }
+}
+
 /// Whether an answer that allows something has to wait in the window `which`
 /// for the rest of the approval card open there.
 pub(crate) fn unread(s: &App, which: WindowId) -> bool {

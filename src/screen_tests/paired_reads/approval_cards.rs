@@ -185,6 +185,7 @@ fn paired_refresh_a_waiter_renewal_is_not_a_new_command() {
         });
         ready_command(&mut w);
         open_from_the_bar(&mut w);
+        crate::screen_tests::read_card(&mut w.rt);
         hit(&mut w, if always { "option-2" } else { "option-1" }, 0.);
         let choice = if always {
             "always_programs"
@@ -343,6 +344,7 @@ fn paired_grants(presence: bool) {
         }
         assert!(rect_of(&w.rt, &format!("ask-option-{index}-check")).is_some());
         assert!(rect_of(&w.rt, &format!("ask-option-{}-check", index + 1)).is_none());
+        crate::screen_tests::read_card(&mut w.rt);
         if always {
             number_key(&mut w, "2");
         } else {
@@ -511,6 +513,7 @@ fn paired_command_confirmation_belongs_to_one_press_on_one_computer() {
             }));
         });
         open_from_the_bar(&mut w);
+        crate::screen_tests::read_card(&mut w.rt);
         // Keep the command round open while the test feeds the request
         // through its paired computer's watch. No system prompt is shown.
         let resume = vm.pause_reply("consent.answer");

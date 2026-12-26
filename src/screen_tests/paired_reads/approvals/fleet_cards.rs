@@ -2268,6 +2268,10 @@ mod signed_allow {
             });
             let b = f.w.rt.state.windows.id_of(Some("b"));
             settled(&mut f.w);
+            // Nothing draws the second window here, so nothing in it comes
+            // into sight by itself.
+            f.w.rt
+                .update(move |s, _| crate::panes::ask_dialog::sight::read_in(s, b));
             assert!(
                 test_paired_allow_review(&f.w.rt.state, b).is_none(),
                 "Allow offered in the second window while the first holds it"
