@@ -230,6 +230,24 @@ fn pointer_and_keyboard_edits_change_only_the_dialog() {
     assert_eq!(crate::gate::take_authorized(), []);
 }
 
+/// A press on Save takes the keyboard from the amount's field as it goes
+/// down. It must save all the same, not only at the second try.
+#[test]
+fn save_takes_the_first_press_after_an_amount_was_typed() {
+    let (mut rt, _) = listed();
+    open(&mut rt);
+    rt.update(|_, tx| crate::ui::focus(tx, cost_dialog::AMOUNT));
+    settle(&mut rt, 1);
+    key(&mut rt, Key::Backspace);
+    assert_eq!(dialog(&rt).unwrap().amount.text, "1.2");
+    assert_eq!(focused(&rt).as_deref(), Some(cost_dialog::AMOUNT));
+    rt.frame(1.);
+    let save = rect_of(&rt, cost_edit::SAVE).expect("Save is drawn");
+    crate::screen_tests::held_click(&mut rt, save);
+    assert_eq!(transport(&mut rt.state).saves.len(), 1, "the press saves");
+    crate::gate::take_authorized();
+}
+
 #[test]
 fn a_screen_readers_press_picks_a_choice_and_escape_closes_without_saving() {
     let (mut rt, _) = listed();

@@ -69,6 +69,27 @@ fn chat_spinner_ticks_without_rebuilding_the_chat_or_hiding_the_retry_deadline()
     assert!(retry.as_secs_f64() > 0.5 && retry.as_secs_f64() <= 1.);
 }
 
+/// Where no graphics card draws, nothing turns: only the countdown wakes the window.
+#[test]
+fn a_spinner_stands_still_where_the_processor_draws() {
+    let (mut rt, _clock, _, agent) = chat(true, 0);
+    rt.set_render_tier(Some(rune::RenderTier::SoftwareGpu));
+    // As when the window opens there: the tier is known before the chat is shown.
+    for shown in [Component::Board, Component::Chat] {
+        rt.update(|s, _| s.show_pane_alone(agent.clone(), shown));
+        settle(&mut rt, 4);
+        rt.frame(2.);
+        settle(&mut rt, 4);
+    }
+    assert!(
+        rt.elements().iter().any(|e| {
+            e.role == "progressbar" && e.path.contains("chat-2/") && e.visible[3] > 0.
+        })
+    );
+    let wake = rt.next_wake().expect("the countdown is still running");
+    assert!(wake.as_secs_f64() > 0.5, "the spinner turns: {wake:?}");
+}
+
 #[test]
 fn chat_retry_ticks_build_only_the_retry_line() {
     let (mut rt, clock, received, agent) = chat(true, 0);

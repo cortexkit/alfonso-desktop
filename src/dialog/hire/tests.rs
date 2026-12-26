@@ -1253,6 +1253,37 @@ fn hire_accepts_effort_and_speed_by_keyboard_alone() {
     assert_hire_with_options(&rt, &calls);
 }
 
+/// "Use this model" with nothing changed keeps the form's model and closes,
+/// as the button says, on Model Runner's list too.
+#[test]
+fn the_model_the_form_has_already_is_taken_without_another_choice() {
+    let (mut rt, calls) = window(&["hire-supervised-resumed"]);
+    for harness in 0..3 {
+        rt.update(move |s, tx| {
+            let opened = Opened::new(s, reef(), harness, None);
+            show(s, opened, tx);
+        });
+        settle(&mut rt, 4);
+        until(
+            &mut rt,
+            "the form's personas and models are read",
+            form_ready,
+        );
+        let before = picked_model(&rt);
+        assert!(before.is_some(), "harness {harness} starts on a model");
+        open_models_by_key(&mut rt);
+        rt.frame(1.);
+        // The search has the keyboard and gives it up as the button goes down.
+        assert_eq!(focused(&rt).as_deref(), Some(crate::dialog::model::SEARCH));
+        let used = rect_of(&rt, choose_model::USE).expect("Use this model is drawn");
+        crate::screen_tests::held_click(&mut rt, used);
+        assert!(!choosing_model(&rt), "harness {harness}: the picker closed");
+        assert_eq!(picked_model(&rt), before);
+        assert_eq!(focused(&rt).as_deref(), Some(MODEL));
+    }
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
 /// On Model Runner the dialog hides the models paid per use until its switch
 /// shows them. The form then holds a paid one, and the next time the switch
 /// starts on.

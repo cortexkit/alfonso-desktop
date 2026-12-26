@@ -581,7 +581,10 @@ fn keep_least_size(s: &mut App, tx: &mut Tx) {
     let told = [0, 1].map(|i| wanted[i].min(screen[i]));
     let was = s.windows.get(key).least_size.map(|least| least.told);
     s.windows.get_mut(key).least_size = Some(LeastSize { wanted, told });
-    if was != Some(told) {
+    // On Windows this would make the window higher with each page: the window
+    // is sized again as if it still had the system's title bar, which Alfonso
+    // draws itself. There it keeps the least size it opened with.
+    if was != Some(told) && !cfg!(windows) {
         tx.set_window_size_limits(Some((told[0], told[1])), None);
     }
 }

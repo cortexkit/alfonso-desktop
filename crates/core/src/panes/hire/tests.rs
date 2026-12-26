@@ -67,6 +67,33 @@ fn models(list: &[(&str, &str)]) -> Result<Choices, String> {
     crate::wire::head_model::choices(&serde_json::to_vec(&body).unwrap())
 }
 
+/// A key that was added on another page lets programs run models that had none
+/// before, also those that weren't picked when the person left.
+#[test]
+fn a_form_opened_again_reads_the_models_of_every_program_anew() {
+    let mut form = filled(Placement::Head {
+        project: "reef".into(),
+    });
+    let opencode = form.harness();
+    let runner = HARNESSES.iter().find(|one| **one != opencode).unwrap();
+    let pick = |form: &mut Form| {
+        form.pick_harness(HARNESSES.iter().position(|one| one == runner).unwrap())
+    };
+    form.start_models(runner);
+    form.finish_models(runner, models(&[]));
+
+    form.resume_models();
+    assert_eq!(form.models_due(), Some(opencode));
+    form.start_models(opencode);
+    form.finish_models(opencode, models(&[("openai", "gpt-6-astra")]));
+    pick(&mut form);
+    assert_eq!(
+        form.models_due(),
+        Some(*runner),
+        "an answer from before the key"
+    );
+}
+
 fn filled(placement: Placement) -> Form {
     let mut form = Form::new(reef(placement), 0, None);
     form.finish_personas(personas());

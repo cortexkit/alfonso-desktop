@@ -863,16 +863,14 @@ impl Form {
         self.lists[self.harness] = Listing::Queued;
     }
 
+    /// The form is opened again after the person left it for another page, such as
+    /// Sign-ins & keys. What they did there can change the models of every program,
+    /// so each list is read again once its program is picked.
     pub fn resume_models(&mut self) {
         self.started = None;
-        for list in &mut self.lists {
-            if *list == Listing::InFlight {
-                *list = Listing::Queued;
-            }
-        }
+        self.lists = Default::default();
         self.previews
             .retain(|_, preview| *preview != Preview::Reading);
-        self.reread_models();
     }
 
     pub fn empty_models(&self, computer: Option<&str>) -> Option<super::empty_models::Notice> {

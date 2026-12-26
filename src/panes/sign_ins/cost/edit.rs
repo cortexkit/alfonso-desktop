@@ -120,6 +120,8 @@ pub struct Opened {
     /// in the revision it was drawn for.
     pub(crate) revision: u64,
     pub(crate) save: RefCell<SaveButton>,
+    /// Which opening of the dialog this is, for Save's key.
+    pub(crate) opening: u64,
     /// Who charges for the key, when the dialog asks how a key that was just
     /// saved is paid rather than changes it. It then offers no default and
     /// no allowance, and nothing is picked at first.
@@ -316,6 +318,7 @@ fn make(
         token: created.token.clone(),
     });
     let opened = Opened {
+        opening: crate::dialog::next_opening(),
         return_focus,
         owner,
         key: key.to_owned(),

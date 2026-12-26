@@ -12,7 +12,6 @@ use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row, text, text_input};
 use super::edit::{self, Opened, Phase, Pick, SAVE, SaveButton};
 use crate::dialog::{BODY_TAB, Foot, FootAction, Frame, Ground, Head, foot_action};
 use crate::icons;
-use crate::shown::Shown;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Painted, Size, Weight};
 use crate::ui::icon;
@@ -287,8 +286,13 @@ fn save_button(s: &InWindow, opened: &Opened) -> FootAction {
             .cursor(Cursor::Default)
             .opacity(0.42),
     };
-    let opening = Shown::version(&s.window().dialog);
-    FootAction::fixed(control, width).for_review(opening, *revision, opened.epoch(), None, ready)
+    FootAction::fixed(control, width).for_review(
+        opened.opening,
+        *revision,
+        opened.epoch(),
+        None,
+        ready,
+    )
 }
 
 /// Words that wrap, set as the dialog's notes are.

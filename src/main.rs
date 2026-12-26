@@ -144,9 +144,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let s = &state::InWindow::new(s, window);
     s.saw_creature_scale(window, cx.env().scale);
+    // Without a graphics card, the processor draws every frame of a turning
+    // ring, at the size of the whole screen. In a virtual machine that took
+    // three of four cores for as long as a Fonso worked, and CortexKit's
+    // service didn't answer in time any more. So nothing moves there.
+    let by_processor = cx.render_tier().is_some_and(rune::RenderTier::is_software);
+    if by_processor {
+        cx.reduced_motion(true);
+    }
     // The status page's brain turns at once when the system asks for less
     // motion; only a draw can ask Rune for that setting.
-    panes::status_page::saw_reduced_motion(s, cx.system_reduced_motion());
+    panes::status_page::saw_reduced_motion(s, by_processor || cx.system_reduced_motion());
     // AppKit fixes the timing of native tooltips. Use Rune's system look so
     // chart tooltips can have the same timing on every platform.
     cx.help_look(rune::HelpLook::system(cx.env().system_dark));

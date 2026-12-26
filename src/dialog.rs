@@ -1188,6 +1188,16 @@ pub struct Chrome {
     pub focus_surface: bool,
 }
 
+/// A number for one opening of a dialog. A button takes no press that began
+/// on another dialog when its parent is keyed by this. The version of the
+/// window's dialog can't serve for that: it also grows when a field only gives
+/// the keyboard up, which a press on a button beside it makes it do, and the
+/// button is then gone before the pointer comes up.
+pub(crate) fn next_opening() -> u64 {
+    static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 impl App {
     /// The window whose open dialog `sent` recognises as the one that sent
     /// a request. Its reply goes back to that window wherever the keyboard

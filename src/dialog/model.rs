@@ -167,6 +167,8 @@ pub struct Opened {
 /// The search and the picks of one opening of the picker, and the main
 /// button it drew for them.
 pub struct Panel {
+    /// Which opening of the dialog this is, for the main button's key.
+    opening: u64,
     edit: TextEdit,
     pub(super) picker: Picker,
     change: RefCell<ChangeButton>,
@@ -295,6 +297,7 @@ pub(super) fn follow_link(s: &mut App, which: WindowId, tx: &mut Tx) {
 impl Panel {
     pub(super) fn new(picker: Picker) -> Self {
         Self {
+            opening: super::next_opening(),
             edit: TextEdit::new(""),
             picker,
             change: RefCell::default(),
@@ -1000,7 +1003,6 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
         if !enabled {
             *last = Weak::new();
         }
-        let opening = Shown::version(&s.window().dialog);
         foot.actions.push(
             // A change that can't be sent now is drawn greyed, as the
             // shared buttons draw a command that isn't ready.
@@ -1029,7 +1031,7 @@ pub(super) fn frame(s: &InWindow, panel: &Panel, around: Around) -> Frame {
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App, tx: &mut Tx| submit(s, tx, &drawn))
             })
-            .for_review(opening, *revision, None, None, enabled),
+            .for_review(panel.opening, *revision, None, None, enabled),
         );
     }
     Frame {

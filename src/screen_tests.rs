@@ -474,6 +474,19 @@ pub(crate) fn click(rt: &mut Runtime<App>, rect: [f32; 4]) {
     rt.frame(0.);
 }
 
+/// A click in the middle of `rect` as a person makes it: the button stays
+/// down for some frames, and what they draw anew mustn't take the control
+/// away under the pointer.
+pub(crate) fn held_click(rt: &mut Runtime<App>, rect: [f32; 4]) {
+    let (x, y) = (rect[0] + rect[2] / 2., rect[1] + rect[3] / 2.);
+    rt.pointer_move(x, y);
+    rt.frame(1. / 60.);
+    rt.pointer_down(x, y);
+    settle(rt, 5);
+    rt.pointer_up(x, y);
+    settle(rt, 4);
+}
+
 pub(crate) fn middle(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
     let (x, y) = (x + w / 2., y + h / 2.);
     rt.button_down(x, y, rune::PointerButton::Middle);
