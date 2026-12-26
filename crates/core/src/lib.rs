@@ -49,8 +49,8 @@ pub use alfonso_wire::{
     module_names, money, no_link, operator_review, paths, permission_card, permission_sign,
     permission_words, phrases, presence_approval, presence_system, quick_sessions, reader_timing,
     references, second_key, settings_card_approval, setup, sizes, spend_pause, spoken, stack,
-    times, tool_label, vault_access_view, vault_card_approval, vault_view, versions, visible_text,
-    voice, wire,
+    times, tool_label, typed_number, vault_access_view, vault_card_approval, vault_view, versions,
+    visible_text, voice, wire,
 };
 
 pub mod artifacts_list;

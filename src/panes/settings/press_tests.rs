@@ -1483,3 +1483,36 @@ fn settings_model_choice_sets_a_setting_and_edits_a_list_by_its_items_rule() {
     );
     assert!(!sent_a_change(&rt));
 }
+
+/// A long whole number goes in digit by digit, and a digit at its end comes
+/// off again, though the box writes commas between the digits on the way.
+#[test]
+fn a_long_whole_number_is_typed_and_shortened_key_by_key() {
+    let mut rt = live(
+        json!({"limit": {"type":"integer", "default":4}}),
+        json!({"limit":15_000}),
+    );
+    let field = value(&rt, "/limit");
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("15,000"));
+    type_over(&mut rt, &field, "2");
+    for shown in ["20", "200", "2,000", "20,000", "200,000", "2,000,000"] {
+        push(&mut rt, Key::Text("0".into()));
+        assert_eq!(text_of(&rt, &field).as_deref(), Some(shown));
+        let limit: i64 = shown.replace(',', "").parse().unwrap();
+        assert_eq!(
+            action_at(&rt, "/limit"),
+            Some(EditAction::Set(json!(limit)))
+        );
+    }
+    for shown in ["200,000", "20,000", "2,000", "200"] {
+        push(&mut rt, Key::Backspace);
+        assert_eq!(text_of(&rt, &field).as_deref(), Some(shown));
+    }
+    type_over(&mut rt, &field, "0,35");
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("0,35"));
+    assert_eq!(
+        action_at(&rt, "/limit"),
+        None,
+        "a decimal comma isn't dropped"
+    );
+}

@@ -664,6 +664,19 @@ fn settings_model_dialog_tokens_take_whole_numbers_within_their_bounds() {
     assert!(says(&rt, "5,000 to 2,000,000"));
     assert!(!says(&rt, "%"));
     push(&mut rt, Key::Down);
+    // A digit after the number it opened with, and one taken out of it: the
+    // commas it opened with don't stand in the way.
+    rt.update({
+        let field = field.clone();
+        move |_, tx| tx.focus(field, true)
+    });
+    settle(&mut rt, 2);
+    push(&mut rt, Key::End);
+    push(&mut rt, Key::Text("0".into()));
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("50000"));
+    push(&mut rt, Key::Backspace);
+    push(&mut rt, Key::Text("7".into()));
+    assert_eq!(text_of(&rt, &field).as_deref(), Some("50007"));
     type_over(&mut rt, &field, "5000.5");
     assert!(!enabled(&rt, models::SUBMIT));
     type_over(&mut rt, &field, "2,000,000");

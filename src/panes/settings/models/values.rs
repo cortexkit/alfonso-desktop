@@ -8,6 +8,7 @@
 use alfonso_core::panes::settings::editing::DraftForms;
 use alfonso_core::panes::settings::forms::Scalar;
 use alfonso_core::panes::settings::{self as rules, rows, words};
+use alfonso_core::typed_number;
 use alfonso_core::wire::settings::{Field, Level};
 use rune::{Cursor, El, Key, Mods, ScrollSpec, TextEdit, col, el, row, text_input};
 use serde_json::Value;
@@ -62,6 +63,8 @@ pub(super) struct Column {
     pub(super) given: Given,
     /// A number field's words, as typed.
     edit: TextEdit,
+    /// Those words before the edit that is under way.
+    before: String,
 }
 
 impl Column {
@@ -128,6 +131,7 @@ pub(super) fn columns(
                     start,
                     given: Given::Start,
                     edit: TextEdit::new(&text),
+                    before: text,
                 }
             })
             .collect(),
@@ -216,6 +220,21 @@ pub(super) fn scene_give(s: &mut App, window: WindowId, path: &str, value: Value
 /// leaves a column without a default unset, and keeps Add waiting for a
 /// column with one.
 fn typed(s: &mut App, window: WindowId, path: &str) {
+    if let Some(column) =
+        opened_mut(s, window).and_then(|opened| opened.columns.iter_mut().find(|c| c.path == path))
+    {
+        // The commas in the number the box opened with are the box's own. They
+        // go with the first edit, or the next digit would stand in a wrong
+        // group.
+        let edit = &mut column.edit;
+        if let Some(plain) = typed_number::without_box_commas(&column.before, &edit.text) {
+            let left = edit.text.get(..edit.focus).unwrap_or(&edit.text);
+            let caret = left.len() - left.matches(',').count();
+            edit.replace_text(plain);
+            edit.set_caret(caret);
+        }
+        column.before.clone_from(&edit.text);
+    }
     let Some(opened) = own(s, window) else {
         return;
     };

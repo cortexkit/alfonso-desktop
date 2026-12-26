@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::editing::Draft;
+use super::editing::{Draft, DraftForms, ListEdit};
 use crate::panes::settings::state::SettingsState;
 use crate::wire::settings::{
     DraftKey, EditAction, Level, Schema, ShowPair, decode_schema, decode_show, plan_request,
@@ -102,6 +102,51 @@ fn typing_a_decimal_number_key_by_key_keeps_the_point() {
     );
     assert!(form.type_value("/count", "5000"));
     assert_eq!(form.draft().typed_text("/count"), None, "digits regroup");
+}
+
+/// A whole number of any length can be typed key by key, and shortened from
+/// its end: the commas that the box writes between the digits are its own. One
+/// that the person types still isn't dropped.
+#[test]
+fn typing_a_long_whole_number_key_by_key_goes_past_the_boxs_own_commas() {
+    let (mut state, key) = everywhere(
+        json!({"count": {"type":"integer"}, "counts": {"type":"array", "items":{"type":"integer"}}}),
+        json!({"count":3, "counts":[3]}),
+        json!({}),
+    );
+    let mut form = state.draft_forms(&key).unwrap();
+    for (path, list) in [("/count", None), ("/counts/0", Some("/counts"))] {
+        let shown = |form: &DraftForms| {
+            form.draft()
+                .typed_text(path)
+                .map(str::to_owned)
+                .or_else(|| form.preview(path).map(|v| super::rows::number_text(&v)))
+                .unwrap_or_default()
+        };
+        let types = |form: &mut DraftForms, text: &str| match list {
+            Some(list) => form.list_edit(list, ListEdit::Type(0, text)),
+            None => form.type_value(path, text),
+        };
+        assert!(types(&mut form, "2"));
+        for wanted in ["20", "200", "2,000", "20,000", "200,000", "2,000,000"] {
+            let next = shown(&form) + "0";
+            assert!(types(&mut form, &next));
+            assert_eq!(shown(&form), wanted, "{path}");
+            assert_eq!(
+                form.preview(path),
+                super::editing::read_json(&wanted.replace(',', "")).ok()
+            );
+        }
+        for wanted in ["200,000", "20,000", "2,000", "200"] {
+            let mut next = shown(&form);
+            next.pop();
+            assert!(types(&mut form, &next));
+            assert_eq!(shown(&form), wanted, "{path}");
+        }
+        assert!(types(&mut form, "15000"));
+        assert!(types(&mut form, "0,35"));
+        assert_eq!(form.draft().typed_text(path), Some("0,35"), "{path}");
+    }
 }
 
 /// Emptying an optional text with no default takes its value out, as its

@@ -17,7 +17,7 @@ use super::{autonomy, forms, schedule, words};
 use crate::panes::autonomy_level;
 use crate::panes::spending::media::{self, record::Record as MediaRecord};
 use crate::panes::spending::{named_maps, settings as budgets};
-use crate::typed_number::{pointed, ungrouped, write_with_point};
+use crate::typed_number::{pointed, ungrouped, without_box_commas, write_with_point};
 
 /// Schema ownership of settings keyed by project in the user's file.
 pub mod personal;
@@ -1348,6 +1348,11 @@ impl DraftForms<'_> {
         {
             return false;
         }
+        let plain = allowed_field(self.schema, &self.key.level, path).and_then(|field| {
+            let typed = self.draft.typed_text(path);
+            without_commas_shown(field, typed, self.preview(path).as_ref(), text)
+        });
+        let text = plain.as_deref().unwrap_or(text);
         let typed = self
             .draft
             .type_at(self.schema, self.key, self.pair, path, text);
@@ -1480,6 +1485,8 @@ impl DraftForms<'_> {
             ListEdit::Type(i, text) if i < list.len() => {
                 let at = join(path, &i.to_string());
                 blank[i] = false;
+                let plain = without_commas_shown(item, typing[i].as_deref(), Some(&list[i]), text);
+                let text = plain.as_deref().unwrap_or(text);
                 typing[i] = match typed_value(item, text) {
                     Ok(value) => {
                         let keep = validate(item, &value, &at).is_some()
@@ -1833,6 +1840,25 @@ fn above_value(schema: &Schema, pair: &ShowPair, path: &str) -> Option<Value> {
 /// still takes its groups as it is typed.
 fn keeps_typing(value: &Value, text: &str) -> bool {
     ungrouped(text).is_none_or(|plain| plain != super::text_of(value))
+}
+
+/// `text` as typed into the box of a number, without the commas that the box
+/// itself had written between the digits. Before this edit the box showed
+/// `typed`, or else `value`. None where there are none, or where the person
+/// typed a comma.
+fn without_commas_shown(
+    field: &Field,
+    typed: Option<&str>,
+    value: Option<&Value>,
+    text: &str,
+) -> Option<String> {
+    if !matches!(field.kind, FieldKind::Integer | FieldKind::Number) {
+        return None;
+    }
+    let shown = typed
+        .map(str::to_owned)
+        .or_else(|| Some(super::rows::field_text(field, value?)))?;
+    without_box_commas(&shown, text)
 }
 
 /// Whether emptying a setting's box takes its value out instead of setting
