@@ -174,7 +174,9 @@ fn the_live_model_joins_board_details_and_approval_to_the_alfonso() {
     ))
     .unwrap();
     let details = details::details(&serde_json::to_vec(&details["reply"]).unwrap()).unwrap();
-    assert_eq!(data.details.apply(SAM.into(), Ok(details)), None);
+    // This recording names no model, so the details are read again for it.
+    let again = Some(std::time::Duration::from_secs(2));
+    assert_eq!(data.details.apply(SAM.into(), Ok(details)), again);
 
     let approval: Value = serde_json::from_str(include_str!(
         "../../fixtures/cerebellum-agent-permission-v1/worker-app-control-phone-get.json"

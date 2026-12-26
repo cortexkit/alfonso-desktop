@@ -451,6 +451,27 @@ fn the_calendar_card_has_no_grip_and_no_drag() {
 type Act = fn(&mut Runtime<App>);
 
 #[test]
+fn escape_in_the_window_that_opened_the_guide_closes_it_after_a_drag() {
+    let file = Installed::new("guide-escape", Program::Cerebellum);
+    let mut rt = crate::source::permission_setup::tests::window((1280., 800.));
+    crate::source::permission_setup::tests::on_page(&mut rt);
+    rt.update(|s, _| {
+        Shown::quiet(&mut s.permission_card).system = Some(Arc::new(Asked::default()));
+    });
+    let key = open_card(&mut rt, file.computer_use());
+    in_card(&mut rt, &key, |w| drag(w, 30.));
+    assert_eq!(offered(&rt).len(), 1);
+    assert!(held(&rt.state).is_some());
+    press(&mut rt, Key::Escape);
+    until(&mut rt, "the guide closing", |rt| cards(rt).is_empty());
+    assert!(held(&rt.state).is_none());
+    assert!(crate::panes::settings::computer_permissions::in_sight(
+        &rt.state,
+        rt.state.windows.first_id()
+    ));
+}
+
+#[test]
 fn escape_and_the_cross_close_the_card() {
     let file = Installed::new("close", Program::Cerebellum);
     let (mut rt, _) = app(None);

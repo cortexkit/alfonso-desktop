@@ -146,13 +146,10 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo build --locked --release -p alfonso-dock-tile --target ${{ matrix.target }}
 
-      # Alfonso Setup, a program to set CortexKit up from a window, is the same
-      # app with CortexKit's own `ck` beside it. A release doesn't offer it, so
-      # only a rehearsal packs it. This takes
-      # `ck` from the signed release index and checks its archive and bytes. The
-      # license texts in `ck`'s archive are written beside it.
+      # Only Setup carries ck, the program that installs CortexKit on a new
+      # computer. take-ck.py verifies the signed release list at
+      # cortexkit.io/releases/v1/index.json before fetching ck and its licenses.
       - name: Take the verified ck for Alfonso Setup
-        if: github.event_name != 'push'
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -160,6 +157,7 @@ jobs:
           name=ck
           if [[ "$PLATFORM" == windows-* ]]; then name=ck.exe; fi
           python script/first-install/take-ck.py "$PLATFORM" "target/setup-ck/$name"
+          test -s target/setup-ck/ck-THIRD-PARTY-NOTICES.md
 
       - name: Build the Linux page viewer
         if: runner.os == 'Linux'
@@ -209,10 +207,9 @@ jobs:
           floor=$(bash script/release/check-glibc.sh "$SOURCE")
           printf 'Highest %s glibc requirement: `GLIBC_%s`.\n' "$PLATFORM" "$floor" >> "$GITHUB_STEP_SUMMARY"
           bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist
+          bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist target/setup-ck/ck
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             printf '%s\n' "$floor" > "dist/glibc-$PLATFORM.txt"
-          else
-            bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist target/setup-ck/ck
           fi
 
       - name: Sign Alfonso.app, notarize it for a release, and package it
@@ -295,8 +292,8 @@ jobs:
             args+=(--skip-notarize --build-label "$RELEASE_BUILD_LABEL")
           fi
           script/release/macos-sign-notarize.sh "${args[@]}" "$SOURCE/alfonso-desktop"
+          script/release/macos-sign-notarize.sh "${args[@]}" --setup-ck target/setup-ck/ck "$SOURCE/alfonso-desktop"
           if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            script/release/macos-sign-notarize.sh "${args[@]}" --setup-ck target/setup-ck/ck "$SOURCE/alfonso-desktop"
             bash script/release/package-unix-archives.sh darwin arm64 "$SOURCE" dist
             bash script/release/package-unix-archives.sh darwin arm64 "$SOURCE" dist target/setup-ck/ck
           fi
@@ -311,7 +308,7 @@ jobs:
         if: runner.os == 'Windows'
         run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ matrix.target }}/release -DistDirectory dist -Arch ${{ matrix.arch }}
       - name: Package Alfonso Setup for Windows
-        if: runner.os == 'Windows' && github.event_name != 'push'
+        if: runner.os == 'Windows'
         run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ matrix.target }}/release -DistDirectory dist -Arch ${{ matrix.arch }} -SetupCk target/setup-ck/ck.exe
 
       # Writes the list again and compares it with the one inside the finished
@@ -329,7 +326,6 @@ jobs:
       # texts of the `ck` beside it are a file of their own, which this check
       # leaves alone.
       - name: Check the license texts inside the finished Alfonso Setup archive
-        if: github.event_name != 'push'
         uses: *third-party-notices
         with:
           mode: check
@@ -338,6 +334,9 @@ jobs:
           program-name: Alfonso
           msvc-runtime: ${{ matrix.msvc-runtime }}
           archive: dist/alfonso-setup-${{ matrix.platform }}.zip
+
+      - name: Verify the bootstrap program and its license texts inside Setup
+        run: python script/first-install/check-setup.py ${{ matrix.platform }} target/setup-ck dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -373,7 +372,7 @@ jobs:
           { echo '```'; cat dist/*.zip.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    name: Publish all five archives
+    name: Publish the installers and updates for all five systems
     if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref_name, 'rehearse/'))
     runs-on: ubuntu-24.04
     permissions:

@@ -8,7 +8,9 @@ and months: what each one is doing, what it needs from you, and your chats with 
 > **Alpha.** Alfonso is part of the CortexKit alpha, which is open to everybody. It works,
 > but expect rough edges and changes between versions.
 
-**Install:** it comes with CortexKit. On macOS and Linux:
+**First install:** download [Alfonso Setup](https://github.com/cortexkit/alfonso-desktop/releases/latest), extract the ZIP for your computer and open Alfonso Setup. The `alfonso-desktop` ZIPs are updates, not installers.
+
+**From a terminal:** on macOS and Linux:
 `curl -fsSL https://cortexkit.io/install | bash`. On Windows, in PowerShell:
 `irm https://cortexkit.io/install/win | iex`.
 

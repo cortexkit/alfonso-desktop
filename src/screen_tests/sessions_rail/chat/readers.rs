@@ -421,12 +421,15 @@ fn a_turn_that_ended_while_the_session_was_not_read_adds_no_read() {
     a.script.queue_list_again();
     a.script
         .queue_reply(Archive::ChatV2, "model-runner-02-details");
+    // The list that proves the row again waits until the test has looked.
+    let proves = a.hold_next("session.list");
     a.end_watch();
     rig.until("the name marked", |rig| identity(&rig.rt) != named);
     rig.settle();
     assert_eq!(names(&a), [""; 0]);
     assert!(drawn_text(&rig.rt, "Reasoning"), "the last copy went");
 
+    drop(proves);
     rig.until("the row proved again", |rig| identity(&rig.rt) == named);
     rig.until("the chat read again", |rig| {
         rig.rt.state.data.chat_now(&chat.listed()).is_some()

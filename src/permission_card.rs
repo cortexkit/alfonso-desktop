@@ -85,6 +85,9 @@ const DRAG_ICON_PIXELS: u32 = 2 * DRAG_ICON as u32;
 pub(crate) struct State {
     opening: Option<Opening>,
     card: Option<Card>,
+    /// Escape belongs to the window that asked for the guide, not another
+    /// window where the person happens to be editing settings.
+    owner: Option<crate::state::WindowId>,
     /// How many cards have opened, so that each window has a name of its own
     /// even while the one before it is still closing.
     opened: u64,
@@ -179,6 +182,8 @@ pub(crate) fn open(handoff: Handoff, s: &mut App, tx: &mut Tx) {
         return;
     };
     close(s);
+    let owner = s.windows.id_of(tx.window_key());
+    Shown::quiet(&mut s.permission_card).owner = Some(owner);
     let number = s.windows.number(tx.window_key());
     let home = Shown::peek(&s.window_place)
         .window_handle(number)
@@ -351,10 +356,10 @@ fn screen(display: &Display) -> Screen {
     }
 }
 
-/// The card's window: a borderless panel over other programs' windows that
-/// takes keys while the program under it stays in front. Its first click
-/// already acts, unlike the app's own windows', since the panel is often not
-/// the one with the keyboard.
+/// System Settings can ask for a password as soon as the drop lands. A
+/// non-activating panel can still take keys from that prompt on mouse-down,
+/// even if it opened without focus. The guide must never receive keyboard input.
+/// The page that opened it has Show in Finder and takes Escape itself.
 fn spec(key: String, title: &str, at: Option<(f64, f64)>) -> SharedWindowSpec<App> {
     let size = (rules::SIZE.0 as f32, rules::SIZE.1 as f32);
     let spec = SharedWindowSpec::new(key, title, size, view)
@@ -367,9 +372,10 @@ fn spec(key: String, title: &str, at: Option<(f64, f64)>) -> SharedWindowSpec<Ap
                 .min_size(size),
         )
         .min_size(size)
+        .open_inactive()
         .macos_window(
             MacWindowOptions::default()
-                .nonactivating_panel(true)
+                .pointer_panel()
                 .level(FLOATING)
                 .collection_behavior(SPACES)
                 .corner_radius(draw::RADIUS)
@@ -397,6 +403,14 @@ fn key_pressed(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     dismiss(s, tx);
+    true
+}
+
+pub(crate) fn escape_in_settings(s: &mut App, window: crate::state::WindowId) -> bool {
+    if Shown::peek(&s.permission_card).owner != Some(window) || open_for(s).is_none() {
+        return false;
+    }
+    close(s);
     true
 }
 

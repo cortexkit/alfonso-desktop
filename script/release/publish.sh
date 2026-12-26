@@ -4,7 +4,7 @@
 # anything is public: it makes the full draft, compares every file on it with
 # the one here, and deletes it again.
 #
-#   publish.sh v0.2.1 [--rehearse]     with GITHUB_REPOSITORY and GITHUB_SHA set
+#   publish.sh v0.2.2 [--rehearse]     with GITHUB_REPOSITORY and GITHUB_SHA set
 set -euo pipefail
 
 version=$1
@@ -12,12 +12,10 @@ rehearse=${2:-}
 scripts=$(cd "$(dirname "$0")" && pwd)
 repo=$GITHUB_REPOSITORY
 
-bash "$scripts/check-finished.sh" .
+checked=$(bash "$scripts/check-finished.sh" .)
 assets=()
-for platform in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
-    archive="alfonso-desktop-$platform.zip"
-    assets+=("$archive" "$archive.sha256")
-done
+while IFS= read -r file; do assets+=("$file"); done <<< "$checked"
+[[ ${#assets[@]} == 20 ]] || { echo 'Expected ten archives and their checksums' >&2; exit 1; }
 floor=$(sort -V glibc-linux-x64.txt glibc-linux-arm64.txt | tail -n 1)
 
 # What the version brings, written by hand, then what each system's files are.
@@ -39,8 +37,19 @@ cat >> notes.md <<END
 
 - macOS: Developer ID signed, notarized and stapled.
 - Linux: needs glibc $floor or newer, as in Ubuntu 22.04, Debian 12 and Red Hat Enterprise Linux 9, or later ones.
-- Windows: Alfonso, its PDF reader and its launcher are unsigned. CortexKit does not yet have a Windows code-signing certificate.
+- Windows: Alfonso and Alfonso Setup are unsigned. CortexKit does not yet have a Windows code-signing certificate.
 END
+
+compare_files() (
+    back=$(mktemp -d)
+    trap 'rm -rf -- "$back"' EXIT
+    gh release download "$1" --repo "$repo" --dir "$back"
+    [[ $(find "$back" -type f | wc -l) -eq ${#assets[@]} ]] || {
+        echo "The draft doesn't hold ${#assets[@]} files" >&2
+        exit 1
+    }
+    for file in "${assets[@]}"; do cmp "$file" "$back/$file"; done
+)
 
 if [[ "$rehearse" == --rehearse ]]; then
     # Under a name of its own, so that it can never be taken for the version.
@@ -53,13 +62,7 @@ if [[ "$rehearse" == --rehearse ]]; then
         echo "The rehearsal is no draft" >&2
         exit 1
     }
-    back=$(mktemp -d)
-    gh release download "$name" --repo "$repo" --dir "$back"
-    [[ $(find "$back" -type f | wc -l) -eq ${#assets[@]} ]] || {
-        echo "The draft doesn't hold ${#assets[@]} files" >&2
-        exit 1
-    }
-    for file in "${assets[@]}"; do cmp "$file" "$back/$file"; done
+    compare_files "$name"
     echo "Rehearsed: a draft of $version with ${#assets[@]} files, each the one that was tested. It is deleted again."
     exit 0
 fi
@@ -76,4 +79,5 @@ else
     gh release create "$version" "${assets[@]}" --repo "$repo" \
         --verify-tag --draft --title "Alfonso ${version#v}" --notes-file notes.md
 fi
+compare_files "$version"
 gh release edit "$version" --repo "$repo" --draft=false

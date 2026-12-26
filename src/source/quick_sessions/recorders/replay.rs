@@ -149,6 +149,13 @@ impl Replay {
         self.served.insert(name.to_owned(), answer);
     }
 
+    pub(super) fn serve_reply(&mut self, archive: Archive, sample: &str) {
+        let (request, reply) = archive.sample(sample);
+        assert!(!reply.error, "{sample} is a refusal");
+        let name = asked(method(&request), &request["params"]);
+        self.serve(&name, Box::new(move |_| reply.body.clone()));
+    }
+
     fn push(&mut self, request: &Value, reply: Reply) {
         self.replies
             .entry(asked(method(request), &request["params"]))

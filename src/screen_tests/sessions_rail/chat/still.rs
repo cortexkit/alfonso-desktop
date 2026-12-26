@@ -34,6 +34,11 @@ fn a_session_stays_as_it_is_while_its_watch_and_its_link_come_back() {
         let went = before.difference(&now).filter(|text| !marked(text));
         gone.extend(went.map(|text| format!("{what}: {text}")));
     };
+    // Proving that the session is still here opens its watch and reads its
+    // details again. The test service must answer each time, as a real one does.
+    a.script
+        .serve_reply(Archive::ChatV2, "model-runner-02-details");
+    a.script.serve_list();
     a.end_watch();
     a_while(&mut rig, &mut still, "the watch ends and opens again");
     rig.link("fa", None);

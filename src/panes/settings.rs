@@ -1769,6 +1769,13 @@ pub(crate) fn editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     else {
         return false;
     };
+    if ev.key == Key::Escape
+        && !tx.key_repeat()
+        && computer_permissions::in_sight(s, s.windows.id_of(tx.window_key()))
+        && crate::permission_card::escape_in_settings(s, s.windows.id_of(tx.window_key()))
+    {
+        return true;
+    }
     let Some(focused) = tx.focused().map(str::to_owned) else {
         return false;
     };

@@ -128,6 +128,8 @@ pub(crate) struct Script {
     replay: Mutex<Replay>,
     /// The chat whose list was queued last, for what its watch says next.
     list: Mutex<Option<Sample>>,
+    /// Whether that list answers every further watch, too ([`Self::serve_list`]).
+    serves_list: AtomicBool,
 }
 
 /// What a form reads of a computer beside its personas.
@@ -384,6 +386,21 @@ impl Script {
         self.queue_made_watch("session.chat_watch", vec![json!(nothing_new)]);
     }
 
+    /// Every further watch of that list goes on from what it told so far, however
+    /// often it is opened: a slow computer proves a session more than once after
+    /// its link is back, and opens the watch anew each time.
+    pub(crate) fn serve_list(&self) {
+        self.serves_list.store(true, Ordering::Relaxed);
+    }
+
+    fn list_again(&self, method: &str) -> Option<Vec<Value>> {
+        if method != "session.chat_watch" || !self.serves_list.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.queue_list_again();
+        self.replay.lock().unwrap().watched(method)
+    }
+
     /// Queue the refusal `body` (its `code`, `message` and `detail`) of the
     /// next request `name` ([`asked`]).
     pub(crate) fn queue_refused(&self, name: &str, body: Value) {
@@ -394,6 +411,12 @@ impl Script {
     /// what `answer` makes of its params.
     pub(crate) fn serve(&self, name: &str, answer: impl Fn(&Value) -> Value + Send + 'static) {
         self.replay.lock().unwrap().serve(name, Box::new(answer));
+    }
+
+    /// Answer each request of the recorded reply `sample` that nothing is
+    /// queued for with that reply.
+    pub(crate) fn serve_reply(&self, archive: Archive, sample: &str) {
+        self.replay.lock().unwrap().serve_reply(archive, sample);
     }
 
     fn response(&self, method: &str, params: &Value) -> Option<Reply> {
@@ -412,7 +435,8 @@ impl Script {
                 vec![opening_notice()]
             });
         }
-        self.replay.lock().unwrap().watched(method)
+        let queued = self.replay.lock().unwrap().watched(method);
+        queued.or_else(|| self.list_again(method))
     }
 }
 

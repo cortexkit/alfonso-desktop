@@ -13,8 +13,11 @@ cp "$real/publish.sh" "$real/check-finished.sh" "$work/script/release/"
 echo 'What it brings. See https://docs.cortexkit.io/alfonso' > "$work/.cortexkit/release-notes/v9.9.9.md"
 cd "$work/dist"
 for platform in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
-    echo "$platform" > "alfonso-desktop-$platform.zip"
-    shasum -a 256 "alfonso-desktop-$platform.zip" > "alfonso-desktop-$platform.zip.sha256"
+    for product in alfonso-desktop alfonso-setup; do
+        echo "$product $platform" > "$product-$platform.zip"
+        shasum -a 256 "$product-$platform.zip" > "$product-$platform.zip.sha256"
+    done
+    echo 1.2.3 > "setup-ck-$platform.txt"
 done
 echo 2.34 > glibc-linux-x64.txt
 echo 2.35 > glibc-linux-arm64.txt
@@ -31,7 +34,7 @@ case "$action" in
         mkdir "$RELEASES/$name"
         for one in "$@"; do case "$one" in alfonso-*) cp "$one" "$RELEASES/$name/" ;; esac; done
         case " $* " in *" --draft "*) touch "$RELEASES/$name.draft" ;; esac
-        [ -z "${SPOIL:-}" ] || echo spoilt > "$RELEASES/$name/alfonso-desktop-linux-x64.zip" ;;
+        [ -z "${SPOIL:-}" ] || echo spoilt > "$RELEASES/$name/$SPOIL" ;;
     view) test -d "$RELEASES/$name"; if [ -e "$RELEASES/$name.draft" ]; then echo true; else echo false; fi ;;
     download) for last; do :; done; cp "$RELEASES/$name/"* "$last/" ;;
     upload) for one in "$@"; do case "$one" in alfonso-*) cp "$one" "$RELEASES/$name/" ;; esac; done ;;
@@ -45,6 +48,21 @@ export RELEASES="$work/releases" PATH="$work/bin:$PATH" GITHUB_REPOSITORY=exampl
 publish() { bash "$work/script/release/publish.sh" "$@" > "$work/out" 2>&1; }
 fail() { echo "$1" >&2; cat "$work/out" >&2; exit 1; }
 
+# No draft for a missing installer, changed checksum or different versions of
+# the CortexKit command line tool in the five installers.
+setup=alfonso-setup-darwin-arm64.zip
+mv "$setup" aside
+if publish v9.9.9; then fail 'a missing installer passed'; fi
+mv aside "$setup"
+mv "$setup.sha256" aside
+echo bad > "$setup.sha256"
+if publish v9.9.9; then fail 'a changed installer checksum passed'; fi
+mv aside "$setup.sha256"
+echo 1.2.4 > setup-ck-linux-arm64.txt
+if publish v9.9.9; then fail 'different bootstrap versions passed'; fi
+echo 1.2.3 > setup-ck-linux-arm64.txt
+[[ ! -e "$RELEASES.log" ]] || fail 'an incomplete set reached GitHub'
+
 # A rehearsal, also before the docs are online: nothing is left, nothing was public.
 PAGE=404 publish v9.9.9 --rehearse || fail 'the rehearsal failed'
 grep -q 'https://docs.cortexkit.io/alfonso answers 404' "$work/out" || fail 'it did not name the missing page'
@@ -52,14 +70,17 @@ grep -q 'https://docs.cortexkit.io/alfonso answers 404' "$work/out" || fail 'it 
 ! grep -q -- '--draft=false' "$RELEASES.log" || fail 'the rehearsal published'
 
 # A file that arrives changed stops it, and the draft goes all the same.
-if SPOIL=1 publish v9.9.9 --rehearse; then fail 'a changed file passed'; fi
+if SPOIL=alfonso-desktop-linux-x64.zip publish v9.9.9 --rehearse; then fail 'a changed file passed'; fi
 [ -z "$(ls "$RELEASES")" ] || fail 'the failed rehearsal left something behind'
 
-# The version itself waits for its docs, then holds all ten files, public.
+# The version itself waits for its docs and a comparison of both products.
 if PAGE=404 publish v9.9.9; then fail 'it published before its docs were online'; fi
 [ -z "$(ls "$RELEASES")" ] || fail 'a refused version left something behind'
+if SPOIL="$setup" publish v9.9.9; then fail 'a changed installer was published'; fi
+[[ -f "$RELEASES/v9.9.9.draft" ]] || fail 'the damaged version was not kept private'
 publish v9.9.9 || fail 'publishing failed'
-[ "$(ls "$RELEASES/v9.9.9" | wc -l | tr -d ' ')" = 10 ] && [ ! -e "$RELEASES/v9.9.9.draft" ] || fail 'the version is not whole and public'
+[ "$(ls "$RELEASES/v9.9.9" | wc -l | tr -d ' ')" = 20 ] && [ ! -e "$RELEASES/v9.9.9.draft" ] || fail 'the version is not whole and public'
+for file in alfonso-*.zip alfonso-*.zip.sha256; do cmp "$file" "$RELEASES/v9.9.9/$file"; done
 grep -q 'needs glibc 2.35 or newer' notes.md || fail 'the text names the wrong glibc'
 if publish v9.9.9; then fail 'it overwrote a published version'; fi
 if publish v9.9.8; then fail 'a version without its text passed'; fi

@@ -125,9 +125,25 @@ PY
             shift 6
         fi
         printf 'notarytool %s\n' "$op" >> "$MOCK_CALLS"
+        # The first $1 requests of this kind get no answer from Apple.
+        dropped() {
+            local call asked=0
+            while read -r call; do
+                [[ "$call" != "notarytool $op" ]] || asked=$((asked + 1))
+            done < "$MOCK_CALLS"
+            [[ "$asked" -le "$1" ]] || return 0
+            echo 'Error: HTTPError(statusCode: nil, error: The request timed out.)' >&2
+            exit 1
+        }
         case "$op" in
             submit)
-                [[ "$input" == "$archive" && $# == 5 && "$*" == '--wait --timeout 40m --output-format json' ]] || unexpected
+                [[ "$input" == "$archive" && "$*" == '--output-format json' ]] || unexpected
+                dropped "$MOCK_NOTARY_SUBMITS_DROPPED"
+                printf '{"id":"%s","message":"Successfully uploaded file"}\n' "$MOCK_SUBMISSION_ID"
+                ;;
+            wait)
+                [[ "$input" == "$MOCK_SUBMISSION_ID" && "$*" == '--timeout 40m --output-format json' ]] || unexpected
+                dropped "$MOCK_NOTARY_WAITS_DROPPED"
                 printf '{"status":"%s","id":"%s"}\n' "$MOCK_NOTARY_RESULT" "$MOCK_SUBMISSION_ID"
                 exit "$MOCK_NOTARY_EXIT"
                 ;;
@@ -168,6 +184,7 @@ export MOCK_DOCK_ENTITLEMENTS=/dev/null
 export MOCK_PROJECT MOCK_SIGNING=no
 MOCK_PROJECT=$(cd "$scripts/../.." && pwd)
 export MOCK_AUTH=profile MOCK_NOTARY_RESULT=Accepted MOCK_NOTARY_EXIT=0
+export MOCK_NOTARY_SUBMITS_DROPPED=0 MOCK_NOTARY_WAITS_DROPPED=0
 export MOCK_SUBMISSION_ID=11111111-2222-4333-8444-555555555555
 
 source "$scripts/macos-sign-notarize.sh"
@@ -539,10 +556,26 @@ check_notary_cleanup() {
         fail 'Notarization left a temporary file or directory'
     fi
 }
-submit_calls=$'ditto -c\nxcrun notarytool\nnotarytool submit'
+# The waits between two requests are counted, not waited for.
+sleep() { printf 'sleep %s\n' "$1" >> "$MOCK_CALLS"; }
+upload=$'\nxcrun notarytool\nnotarytool submit'
+question=$'\nxcrun notarytool\nnotarytool wait'
+pause=$'\nsleep 30'
+submit_calls="ditto -c$upload$question"
 log_calls="$submit_calls"$'\nxcrun notarytool\nnotarytool log'
 run_case 'keychain profile, accepted' 0 '' "$submit_calls" submit_for_notarization "$MOCK_APP" 'mock profile'
 check_notary_cleanup
+MOCK_NOTARY_SUBMITS_DROPPED=1 MOCK_NOTARY_WAITS_DROPPED=2
+run_case 'dropped requests asked again, accepted' 0 '' \
+    "ditto -c$upload$pause$upload$question$pause$question$pause$question" \
+    submit_for_notarization "$MOCK_APP" 'mock profile'
+check_notary_cleanup
+MOCK_NOTARY_SUBMITS_DROPPED=3 MOCK_NOTARY_WAITS_DROPPED=0
+run_case 'an upload that never arrives' 1 'Apple did not take the notarization submission' \
+    "ditto -c$upload$pause$upload$pause$upload$pause" \
+    submit_for_notarization "$MOCK_APP" 'mock profile'
+check_notary_cleanup
+MOCK_NOTARY_SUBMITS_DROPPED=0
 MOCK_NOTARY_RESULT=Invalid
 run_case 'keychain profile, rejected with log' 1 'Notary fixture: rejected' "$log_calls" \
     submit_for_notarization "$MOCK_APP" 'mock profile'

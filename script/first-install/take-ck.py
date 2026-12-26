@@ -52,7 +52,8 @@ def main(target, destination):
     destination = pathlib.Path(destination)
     checks = archives()
     texts = destination.with_name('ck-' + checks.NOTICES)
-    for old in (destination, texts):
+    version = destination.with_name('ck-version.txt')
+    for old in (destination, texts, version):
         old.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
@@ -64,6 +65,7 @@ def main(target, destination):
         texts.write_bytes(notices)
     destination.write_bytes(binary)
     destination.chmod(0o755)
+    version.write_bytes((artifact['reports'] + '\n').encode('ascii'))
     print(f"{hashlib.sha256(binary).hexdigest()}  {destination} (ck {artifact['reports']}, {target})")
 
 

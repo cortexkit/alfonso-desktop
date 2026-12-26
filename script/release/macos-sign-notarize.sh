@@ -173,8 +173,29 @@ verify_signature() {
     printf '%s\n' "$cdhash"
 }
 
+# Prints the `id` or the `status` of what notarytool answered in the file $2,
+# or fails when the file holds no such answer, as after a dropped request.
+notary_answer() {
+    python3 - "$1" "$2" <<'PY'
+import json
+import sys
+import uuid
+
+field, path = sys.argv[1:]
+try:
+    with open(path) as answer:
+        value = json.load(answer)[field]
+    if field == "id":
+        print(uuid.UUID(value))
+    else:
+        print({"Accepted": "accepted"}.get(value, "refused"))
+except (AttributeError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+PY
+}
+
 submit_for_notarization() (
-    local app=$1 notary_profile=$2 work cleanup status=0 result outcome id
+    local app=$1 notary_profile=$2 work cleanup status=0 outcome='' id=''
     local -a credentials
     work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/alfonso-notary.XXXXXX")
     # Bash 3 can leave the function's local scope before running the EXIT trap.
@@ -196,32 +217,29 @@ submit_for_notarization() (
     unset APP_STORE_CONNECT_API_KEY
 
     ditto -c -k --keepParent "$app" "$work/Alfonso.zip"
-    xcrun notarytool submit "$work/Alfonso.zip" "${credentials[@]}" \
-        --wait --timeout 40m --output-format json > "$work/submission.json" || status=$?
-    result=$(python3 - "$work/submission.json" <<'PY'
-import json
-import sys
-import uuid
-
-try:
-    with open(sys.argv[1]) as submission:
-        result = json.load(submission)
-    status = "accepted" if result.get("status") == "Accepted" else "failed"
-    print(status, uuid.UUID(result["id"]))
-except (AttributeError, KeyError, TypeError, ValueError):
-    sys.exit(1)
-PY
-    ) || result=
-    IFS=' ' read -r outcome id <<< "$result"
+    # Apple's service sometimes drops one request. A submission it took stands
+    # all the same, so it is asked about again, not built and sent anew.
+    for _ in 1 2 3; do
+        xcrun notarytool submit "$work/Alfonso.zip" "${credentials[@]}" \
+            --output-format json > "$work/submission.json" || true
+        id=$(notary_answer id "$work/submission.json") && break
+        id=
+        sleep 30
+    done
+    [[ -n "$id" ]] || fail 'Apple did not take the notarization submission'
+    for _ in 1 2 3 4 5 6 7 8; do
+        status=0
+        xcrun notarytool wait "$id" "${credentials[@]}" --timeout 40m \
+            --output-format json > "$work/result.json" || status=$?
+        outcome=$(notary_answer status "$work/result.json") && break
+        outcome=
+        sleep 30
+    done
     if [[ "$status" == 0 && "$outcome" == accepted ]]; then
         return 0
     fi
-    if [[ -n "$id" ]]; then
-        xcrun notarytool log "$id" "${credentials[@]}" >&2 ||
-            echo 'Could not retrieve the notarization log' >&2
-    else
-        echo 'No submission ID available for a notarization log' >&2
-    fi
+    xcrun notarytool log "$id" "${credentials[@]}" >&2 ||
+        echo 'Could not retrieve the notarization log' >&2
     fail 'Apple did not accept the notarization submission'
 )
 

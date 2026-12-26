@@ -167,7 +167,8 @@ fn each_ico_reads_back_with_all_nine_sizes() {
         assert_eq!((read.width(), read.height()), (256, 256), "{icon:?}");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 9, 0], "{icon:?}");
         let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
-        for (entry, side) in ico[6..6 + 16 * sizes.len()].chunks_exact(16).zip(sizes) {
+        let entries = ico[6..6 + 16 * sizes.len()].as_chunks::<16>().0;
+        for (entry, side) in entries.iter().zip(sizes) {
             let field = |at| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
             let start = field(12);
             let end = start + field(8);

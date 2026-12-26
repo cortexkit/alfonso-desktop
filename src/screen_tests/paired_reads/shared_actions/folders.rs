@@ -52,7 +52,7 @@ fn walked(working: &str, matched: &str) -> Vec<u8> {
 
 /// The workshop's details of the Alfonso, in `project`, starting at `path`.
 fn details_reply(project: &str, path: Option<&str>) -> Vec<u8> {
-    let mut reply = json_of(DETAILS)["reply"].clone();
+    let mut reply = naming_a_model(json_of(DETAILS)["reply"].clone());
     reply["result"]["project"] = json!({"id": project, "name": "Atlas", "working_root": path});
     bytes(&reply)
 }

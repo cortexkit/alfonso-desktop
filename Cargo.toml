@@ -10,7 +10,7 @@
 # fork commit: Rune's own crates and its patched copies of winit, wgpu-hal and
 # the rest only compile together.
 name = "alfonso-desktop"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -183,7 +183,7 @@ chat-probe = []
 # browser and does nothing in a desktop build. `wayland-csd-frame`, the
 # frame Linux draws around a window on Wayland, comes on with
 # `wayland-csd-title`.
-rune = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625", default-features = false, features = [
+rune = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8", default-features = false, features = [
     "accessibility",
     "dbus",
     "embedded-fonts",
@@ -197,7 +197,7 @@ rune = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2
 # Rune's component library: Markdown, dialog, text area, scroll bars.
 # `syntax` colours code in Markdown and in a call's files; with the kit's
 # defaults off, `markdown` alone draws code in plain monospace.
-rune-kit = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625", default-features = false, features = ["markdown", "syntax", "mermaid"] }
+rune-kit = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8", default-features = false, features = ["markdown", "syntax", "mermaid"] }
 # The rules of a chat: what it holds, and the rows its list draws.
 alfonso-chat = { path = "crates/chat" }
 # The data layer: the daemon connection,
@@ -296,7 +296,7 @@ zbus = { version = "5", features = ["p2p"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 alfonso-page-view = { path = "crates/page-view", default-features = false }
-rune-notify = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625" }
+rune-notify = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
 # Lists the computer's microphones for the Input settings, and is the audio
 # library voice input records with. Linux is left out: voice messages can't
 # be recorded there yet.
@@ -342,7 +342,7 @@ windows = { version = "0.62", features = ["UI_Notifications"] }
 # Keeps the app startable on systems with an older glibc.
 alfonso-older-glibc = { path = "crates/older-glibc" }
 # A live Linux window must not load Vulkan layers or drivers from a user's home.
-rune = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625", default-features = false, features = ["linux-vulkan-direct"] }
+rune = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8", default-features = false, features = ["linux-vulkan-direct"] }
 alfonso-page-view-client = { path = "crates/page-view/client" }
 # The app's connections to the desktop's portal, which refuses the app itself.
 alfonso-bus-helper = { path = "crates/bus-helper" }
@@ -359,11 +359,11 @@ zbus = "5"
 # for each). Leaving one out either fails to compile (winit and sctk-adwaita
 # need each other) or silently loses a fix.
 [patch.crates-io]
-winit = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625" }
-sctk-adwaita = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625" }
-parley_engine = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625" }
-wgpu-hal = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625" }
-naga = { git = "https://github.com/cortexkit/rune.git", rev = "a1ab87a5b5ce28fd2a700e3fd083f17f9925b625" }
+winit = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
+sctk-adwaita = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
+parley_engine = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
+wgpu-hal = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
+naga = { git = "https://github.com/cortexkit/rune.git", rev = "2a3c31ebd85c71ff687808376c24ca7d047fdea8" }
 
 # Debug information as Rune's own workspace keeps it: line numbers for this crate, so a panic
 # still says where, and none for dependencies. Full debug information made the debug binary

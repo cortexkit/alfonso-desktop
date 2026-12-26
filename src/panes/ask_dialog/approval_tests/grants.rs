@@ -555,6 +555,9 @@ fn the_card_answer_waits_for_the_vault_and_each_lost_reply_retries_that_step_onl
     assert!(top_of(&rt, "Send the answer again").is_some());
     assert_eq!(log.borrow().sent.len(), 3, "the app retried on its own");
     read_on(&mut rt);
+    // The two different retry buttons can have the same centre on Windows.
+    // Give the second one a separate click, not the end of a double click.
+    rt.update(|s, _| s.gate_clock += 1.);
     hit(&mut rt, VAULT_RETRY, 0.);
     assert_eq!(
         vault_ops(&log),

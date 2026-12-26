@@ -99,6 +99,15 @@ pub(super) fn computer(agents: &[&str]) -> Arc<Recorder> {
     computer_with_home(agents, "remote")
 }
 
+/// The reply `details` with a model in it. The recordings name none, and
+/// details without one are read again a few times: in a slow test the second
+/// answer would undo what an earlier step changed.
+pub(super) fn naming_a_model(mut details: Value) -> Value {
+    details["result"]["runnerModule"] = "example-runner".into();
+    details["result"]["runnerHeadModel"] = json!({"provider": "example", "model": "example-model"});
+    details
+}
+
 /// The same, naming each home session after `name`.
 pub(super) fn computer_with_home(agents: &[&str], name: &str) -> Arc<Recorder> {
     let recorder = Recorder::new();
@@ -114,10 +123,12 @@ pub(super) fn computer_with_home(agents: &[&str], name: &str) -> Arc<Recorder> {
     let board = json!({"result": json_of(include_str!(
         "../../fixtures/board-versions-v2.1/state-agent.reply.json"
     ))});
-    let details = json_of(include_str!(
-        "../../fixtures/agent-details-v2/broca-work.json"
-    ))["reply"]
-        .clone();
+    let details = naming_a_model(
+        json_of(include_str!(
+            "../../fixtures/agent-details-v2/broca-work.json"
+        ))["reply"]
+            .clone(),
+    );
     let meta = json_of(include_str!(
         "../../fixtures/mc-app-read-samples-v18/meta.json"
     ))["response"]

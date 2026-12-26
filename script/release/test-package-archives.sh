@@ -144,7 +144,7 @@ refuse_ck() {
         exit 1
     fi
     grep -Fq "$reason" error
-    [[ ! -e refused/ck && ! -e "refused/$ck_notices" ]]
+    [[ ! -e refused/ck && ! -e "refused/$ck_notices" && ! -e refused/ck-version.txt ]]
 }
 # A ck taken before, and its license texts, must not stay behind when a later
 # one is refused.
@@ -183,6 +183,8 @@ for arch in x64 arm64; do
     GITHUB_EVENT_NAME=push bash "$scripts/package-unix-archives.sh" linux "$arch" "$source" dist "$ck"
     # The setup program and its ck, the license texts of each, and nothing else.
     check_archive "$archive" alfonso-setup ck "$notices" "$ck_notices"
+    python3 "$scripts/../first-install/check-setup.py" "linux-$arch" "${ck%/*}" dist
+    [[ $(<"dist/setup-ck-linux-$arch.txt") == 1.2.3 ]]
     diff -u <(printf -- '%s\n' '-rwxr-xr-x alfonso-setup' '-rwxr-xr-x ck' "-rw-r--r-- $notices" "-rw-r--r-- $ck_notices" | sort) \
         <(unzip -Z "dist/$archive" | awk '$1 ~ /^-/ { print $1, $NF }' | sort)
     unzip -oq "dist/$archive" -d linux-setup-check
@@ -194,6 +196,11 @@ for arch in x64 arm64; do
     # Packing Alfonso Setup leaves the regular archive beside it alone.
     diff -u <(printf '%s\n' "${linux_programs[@]}" "$notices" alfonso.png | sort) <(unzip -Z1 "dist/alfonso-desktop-linux-$arch.zip" | sort)
 done
+if python3 "$scripts/../first-install/check-setup.py" linux-arm64 'setup ck/linux-x64' dist 2> error; then
+    echo 'Verified a bootstrap for the wrong processor' >&2
+    exit 1
+fi
+grep -Fq 'ck differs from the verified download' error
 if bash "$scripts/package-unix-archives.sh" linux x64 "$source" incomplete 'missing ck' 2> error; then
     echo 'Packaged Alfonso Setup without its ck' >&2
     exit 1
@@ -339,6 +346,7 @@ for arch in x64 arm64; do
     GITHUB_EVENT_NAME=push pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" \
         -SourceDirectory "$source" -DistDirectory dist -Arch "$arch" -SetupCk "$ck"
     check_archive "$archive" 'Alfonso Setup.exe' ck.exe "$notices" "$ck_notices"
+    python3 "$scripts/../first-install/check-setup.py" "windows-$arch" "${ck%/*}" dist
     unzip -oq "dist/$archive" -d windows-setup-check
     cmp 'windows-setup-check/Alfonso Setup.exe' "$source/alfonso-desktop.exe"
     [[ "$(sha256 windows-setup-check/ck.exe)" == "$verified" ]]

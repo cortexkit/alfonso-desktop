@@ -163,6 +163,11 @@ fn only_a_program_known_to_serve_the_pair_is_ever_asked() {
         rig.ready_paired(B, &b);
         a.take_captured();
         b.take_captured();
+        // A watch that nothing answers is asked for again after a pause, which can
+        // pass at any point of this test.
+        let page = recorded_page(Runner::ModelRunner, |_| {});
+        a.script.queue_list(&page);
+        a.script.serve_list();
         click_row(&mut rig.rt, A, "qs_a");
         rig.settle();
         let asked = std::cell::RefCell::new(chat_requests(&a));
@@ -176,6 +181,7 @@ fn only_a_program_known_to_serve_the_pair_is_ever_asked() {
             });
         }
         assert!(chat_requests(&b).is_empty());
+        chat_requests(&a);
         click_row(&mut rig.rt, B, "qs_b");
         rig.settle();
         assert!(!chat_requests(&b).is_empty(), "the other computer's chat");
