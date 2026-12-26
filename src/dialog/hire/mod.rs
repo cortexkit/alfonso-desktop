@@ -44,7 +44,7 @@ use alfonso_core::panes::projects as places;
 use alfonso_core::wire::agent_configuration::{Configuration, NOT_INSTALLED};
 use alfonso_core::wire::agent_details::{PersonaChoice, PersonaSource, Request};
 use alfonso_core::wire::harness_switch::ModelRef;
-use alfonso_core::wire::head_model::Selection;
+use alfonso_core::wire::head_model::{EmptyReason, Selection};
 use alfonso_core::wire::hire::{Hired, Persona, Placement, Proposed};
 use alfonso_core::wire::import_run::NewAvatar;
 use alfonso_core::wire::outbox;
@@ -999,6 +999,11 @@ impl Opened {
         if self.program_before_models(s) {
             return None;
         }
+        if self.awaits_routing(s) {
+            use alfonso_core::panes::empty_models::notice;
+            let program = alfonso_core::model::harness_name(self.form.harness());
+            return Some(notice(&program, EmptyReason::ListPending, None));
+        }
         self.form.empty_models(self.is_paired().then(|| {
             self.computer_name()
                 .or_else(|| self.listed_computer(s))
@@ -1015,6 +1020,20 @@ impl Opened {
             && self.program_line(s).is_some()
     }
 
+    /// Whether the program became ready only just now, so that routing's answer
+    /// that no sign-in fits is still from before.
+    fn awaits_routing(&self, s: &App) -> bool {
+        let old = |list: &source::Choices| {
+            let reason = list.empty_reason.unwrap_or(EmptyReason::NoLoginFits);
+            list.models.is_empty() && reason == EmptyReason::NoLoginFits
+        };
+        let programs = &s.data.harness_programs.programs;
+        self.form.offers_listed().is_some_and(old)
+            && self
+                .program_here()
+                .is_some_and(|program| programs.just_ready(program, crate::gate::now(s)))
+    }
+
     fn model_settings(&self) -> bool {
         self.steps.is_some()
             && self.changed.is_none()
@@ -1027,12 +1046,16 @@ impl Opened {
         &mut self,
         harness: &str,
         result: Result<source::Choices, String>,
+        just_ready: bool,
         now: std::time::Instant,
         tx: &mut Tx,
     ) -> bool {
         use alfonso_core::panes::empty_models::RETRY;
         let changed = self.form.finish_models(harness, result);
-        if self.form.harness() == harness && self.form.pending_models() {
+        let empty = |list: &source::Choices| list.models.is_empty();
+        let waits = self.form.pending_models()
+            || just_ready && self.form.offers_listed().is_some_and(empty);
+        if self.form.harness() == harness && waits {
             self.model_retry = Some((harness.into(), now + RETRY));
             tx.wake_after(RETRY);
         }
@@ -2103,12 +2126,17 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if opened.stale(s).is_some() || matches!(opened.page, Page::Making(_)) {
         return drawn;
     }
+    let awaits = opened.awaits_routing(s);
+    let due = opened
+        .model_retry
+        .as_ref()
+        .filter(|(harness, _)| harness == opened.form.harness())
+        .map(|(_, due)| *due <= crate::gate::now(s));
     if matches!(opened.page, Page::Form)
         && opened.choosing.is_none()
-        && opened.form.pending_models()
-        && let Some((harness, due)) = &opened.model_retry
-        && harness == opened.form.harness()
-        && *due <= crate::gate::now(s)
+        && (opened.form.pending_models() || awaits)
+        // The list from before the installation is read again at once.
+        && due.unwrap_or(awaits)
     {
         let opened = opened_mut(s, which).expect("the form reading models");
         opened.model_retry = None;
@@ -2330,7 +2358,7 @@ fn paired_answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> b
             opened.sync_preview();
         }
         (PairedRead::Models(wanted), Answer::Models(harness, result)) if wanted == harness => {
-            return opened.finish_models(&harness, result, now, tx);
+            return opened.finish_models(&harness, result, false, now, tx);
         }
         (PairedRead::Preview(target), Answer::Preview(id, result)) if target.id == id => {
             let result = result.and_then(|read| {
@@ -2524,10 +2552,14 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
     {
         return false;
     }
+    let programs = &s.data.harness_programs.programs;
+    let just_ready = opened
+        .program_here()
+        .is_some_and(|program| programs.just_ready(program, now));
     let opened = held_opening_mut(s, which, &reply.opening).expect("the form receiving its answer");
     match answer {
         Answer::Models(harness, result) => {
-            opened.finish_models(&harness, result, now, tx);
+            opened.finish_models(&harness, result, just_ready, now, tx);
         }
         Answer::Preview(persona, result) => {
             opened.form.finish_preview(&persona, result);

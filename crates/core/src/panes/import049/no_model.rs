@@ -15,11 +15,11 @@ use super::{ChatRef, TRY_AGAIN, harness_words, runner_of};
 use crate::panes::{empty_models, harness_install as install};
 use crate::wire::head_model::EmptyReason;
 
-/// How long after a program became ready an empty list says nothing yet: its
-/// first start takes a moment, and routing asks it about every 90 seconds.
-/// Later the list is empty because no sign-in works with the program, such as
-/// a company gateway's key with OpenCode, and waiting doesn't help.
-pub const FRESH: Duration = Duration::from_secs(120);
+/// How long after a program became ready an empty list says nothing yet, also
+/// when routing says that no sign-in fits. Later the list is empty because
+/// none works with the program, such as a company gateway's key with OpenCode,
+/// and waiting doesn't help.
+pub const FRESH: Duration = crate::wire::harness_programs::NOT_LOOKED_AT;
 
 /// How long to wait before routing's empty list is read again while a page
 /// shows it: soon at first, since a program that was just installed or signed
@@ -77,10 +77,16 @@ fn why(harness: &str, models: &Models, stands: Stands) -> Why {
     {
         // Routing knows the sign-ins and not whether the program is there. Without
         // it no sign-in could help, so the program comes first.
-        return match program_of(harness).map(|program| (program, programs::offer(program, stands)))
-        {
+        let program = program_of(harness);
+        return match program.map(|program| (program, programs::offer(program, stands))) {
             Some((_, Some(Offer::Unread))) => Why::Reading,
             Some((program, Some(offer))) => Why::Program(program, offer),
+            // Its answer is still from before the installation.
+            Some((program, None))
+                if reason == EmptyReason::NoLoginFits && stands.fresh.contains(runs) =>
+            {
+                Why::Starting(program)
+            }
             _ => Why::Empty(reason),
         };
     }

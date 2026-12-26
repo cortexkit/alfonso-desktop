@@ -446,6 +446,39 @@ impl Kept {
     }
 }
 
+/// Only a program seen to become ready counts, for as long as routing may not
+/// have looked at it. One that was ready all along, or went away, doesn't.
+#[test]
+fn a_program_is_new_until_routing_has_looked_at_it() {
+    let mut kept = Kept::new(made_up!("status-installing"));
+    let new = |kept: &Kept| kept.programs.just_ready(CLAUDE_CODE, kept.now);
+    let read = |kept: &mut Kept, body| {
+        kept.programs.look();
+        kept.read(Ok(body));
+    };
+    assert!(!new(&kept));
+    read(&mut kept, made_up!("status-ready"));
+    assert!(new(&kept));
+    kept.pass(NOT_LOOKED_AT - Duration::from_secs(1));
+    read(&mut kept, made_up!("status-ready"));
+    assert!(new(&kept), "another read changes nothing");
+    kept.pass(Duration::from_secs(1));
+    assert!(!new(&kept));
+
+    read(&mut kept, made_up!("status-not-installed"));
+    read(&mut kept, made_up!("status-ready"));
+    assert!(new(&kept));
+    read(&mut kept, made_up!("status-not-installed"));
+    assert!(!new(&kept));
+
+    let mut first = Kept {
+        programs: Programs::default(),
+        now: Instant::now(),
+    };
+    read(&mut first, made_up!("status-ready"));
+    assert!(!new(&first), "nobody knows since when");
+}
+
 #[test]
 fn the_status_is_read_when_a_place_comes_into_sight_and_then_only_while_it_installs() {
     let mut kept = Kept::new(made_up!("status-not-installed"));

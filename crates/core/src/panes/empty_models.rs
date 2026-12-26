@@ -48,7 +48,7 @@ pub fn notice(program: &str, reason: EmptyReason, computer: Option<&str>) -> Not
     use EmptyReason::*;
     let (words, open) = match (reason, computer) {
         (ListPending, _) => (
-            format!("{} Its models show in a minute or two.", starting(program)),
+            format!("{} Its models show in a few minutes.", starting(program)),
             None,
         ),
         (NoLoginFits, None) => (
@@ -103,8 +103,8 @@ fn empty_model_words_distinguish_the_reason_and_the_computer() {
     for (reason, local, paired) in [
         (
             ListPending,
-            "Pi is still starting. Its models show in a minute or two.",
-            "Pi is still starting. Its models show in a minute or two.",
+            "Pi is still starting. Its models show in a few minutes.",
+            "Pi is still starting. Its models show in a few minutes.",
         ),
         (
             NoLoginFits,

@@ -216,7 +216,7 @@ fn empty_model_lists_in_quick_sessions_refresh_and_open_the_right_pages() {
     for (reason, words, page) in [
         (
             "list_pending",
-            "Model Runner is still starting. Its models show in a minute or two.",
+            "Model Runner is still starting. Its models show in a few minutes.",
             None,
         ),
         (

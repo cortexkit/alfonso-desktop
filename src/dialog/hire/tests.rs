@@ -1265,7 +1265,7 @@ fn a_missing_program_comes_before_routings_reason_for_no_models() {
     const READY: &[u8] = include_bytes!(
         "../../../fixtures/harness-install-made-up/status-opencode-ready.reply.json"
     );
-    let (mut rt, _) = window(&["hire-supervised-resumed"]);
+    let (mut rt, calls) = window(&["hire-supervised-resumed"]);
     let harness = alfonso_core::panes::hire::HARNESSES
         .iter()
         .position(|one| *one == "opencode2")
@@ -1279,7 +1279,7 @@ fn a_missing_program_comes_before_routings_reason_for_no_models() {
         let mut elements = rt.elements().into_iter();
         elements.any(|e| !e.exiting && e.text.is_some_and(|text| text.contains(words)))
     };
-    for (rows, missing) in [(MISSING, true), (READY, false)] {
+    for (rows, missing) in [(READY, false), (MISSING, true)] {
         rt.update(|s, _| {
             s.data.harness_programs.programs = Programs::shown(status(rows).unwrap());
             super::scenes::empty_models(s, EmptyReason::NoLoginFits);
@@ -1288,6 +1288,23 @@ fn a_missing_program_comes_before_routings_reason_for_no_models() {
         assert_eq!(says(&rt, "No sign-in or key here works"), !missing);
         assert_eq!(says(&rt, "which isn’t on this computer"), missing);
     }
+
+    // It is installed now. Routing's answer from before counts no longer: the
+    // form asks again by itself and has the models once routing lists them.
+    let reads = sent(&calls, Op::RoutingHeadChoices).len();
+    rt.update(|s, _| {
+        let now = crate::gate::now(s);
+        let programs = &mut s.data.harness_programs.programs;
+        programs.look_now();
+        let ticket = programs.next_read(true, now).expect("a read is due");
+        programs.read_answered(ticket, Ok(status(READY).unwrap()), now);
+        assert!(programs.just_ready("opencode", now));
+    });
+    until(&mut rt, "the models of the new program", |s| {
+        super::opened(s, crate::state::FIRST).is_some_and(|opened| opened.form.model().is_some())
+    });
+    assert!(sent(&calls, Op::RoutingHeadChoices).len() > reads);
+    assert!(!says(&rt, "No sign-in or key here works"));
 }
 
 /// "Use this model" with nothing changed keeps the form's model and closes,

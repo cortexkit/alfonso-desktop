@@ -212,7 +212,7 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
     }
     // Installed a moment ago, the program may not have started once yet.
     let fresh = BTreeSet::from(["opencode2"]);
-    let starting = "OpenCode 2 is still starting. Its models show in a minute or two.";
+    let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
     for models in [&empty, &Models::new()] {
         let (shown, missing) = shop_with(models, &ready, &fresh);
         assert!(
@@ -233,16 +233,20 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
 }
 
 #[test]
-fn empty_model_reasons_take_precedence_over_the_import_startup_guess() {
+fn a_new_program_waits_for_routings_look_unless_the_settings_leave_no_model() {
     use crate::panes::empty_models;
+    use crate::wire::head_model::EmptyReason;
     let ready = Programs::shown(rows("status-opencode-ready"));
     for (choices, open) in empty_models::examples() {
-        let reason = choices.empty_reason;
+        // "No sign-in fits" is what routing said before the program was there.
+        let reason = choices
+            .empty_reason
+            .filter(|reason| *reason != EmptyReason::NoLoginFits);
         let models = list(ModelList::read(choices, false));
         let (shown, _) = shop_with(&models, &ready, &BTreeSet::from(["opencode2"]));
         let expected = empty_models::notice(
             "OpenCode 2",
-            reason.unwrap_or(crate::wire::head_model::EmptyReason::ListPending),
+            reason.unwrap_or(EmptyReason::ListPending),
             None,
         );
         assert_eq!(shown[0].words, expected.words);

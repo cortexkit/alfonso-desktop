@@ -677,7 +677,7 @@ fn empty_model_lists_in_new_fonso_refresh_and_open_the_right_pages() {
         type_text(&mut rt, "web");
         key(&mut rt, Key::Enter);
         let expected = match reason {
-            "list_pending" => "Its models show in a minute or two.",
+            "list_pending" => "Its models show in a few minutes.",
             "no_login_fits" => "Add one, or sign in again.",
             _ => "Your model settings leave no model for",
         };

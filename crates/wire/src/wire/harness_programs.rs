@@ -435,7 +435,14 @@ pub struct Programs {
     answered: Option<Instant>,
     /// How many status reads were answered, well or not.
     answers: u64,
+    /// The programs a read saw become ready, and when.
+    became_ready: BTreeMap<String, Instant>,
 }
+
+/// How long routing can go on saying that no sign-in fits a program that has
+/// just become ready. It looks at every program each five minutes, and doesn't
+/// hear of a new one in between.
+pub const NOT_LOOKED_AT: Duration = Duration::from_secs(330);
 
 impl Programs {
     /// The rows as last read. None before a first read was answered.
@@ -475,6 +482,13 @@ impl Programs {
         self.trouble
             .get(harness)
             .map(|(write, trouble)| (*write, trouble))
+    }
+
+    /// Whether `harness` became ready so short a time ago that routing may not
+    /// have looked at it since ([`NOT_LOOKED_AT`]).
+    pub fn just_ready(&self, harness: &str, now: Instant) -> bool {
+        let at = self.became_ready.get(harness);
+        at.is_some_and(|at| now.saturating_duration_since(*at) < NOT_LOOKED_AT)
     }
 
     /// How many status reads were answered so far, well or not.
@@ -618,6 +632,14 @@ impl Programs {
         if let Ok(rows) = answer
             && self.rows.as_ref() != Some(&rows)
         {
+            for row in &rows {
+                let was = self.row(&row.harness).map(|row| row.state);
+                if row.state != State::Ready {
+                    self.became_ready.remove(&row.harness);
+                } else if was.is_some_and(|was| was != State::Ready) {
+                    self.became_ready.insert(row.harness.clone(), now);
+                }
+            }
             self.rows = Some(rows);
             changed = true;
         }

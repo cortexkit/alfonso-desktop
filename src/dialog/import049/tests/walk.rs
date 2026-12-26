@@ -189,7 +189,7 @@ fn a_missing_program_is_installed_from_the_page_and_its_models_come_by_themselve
         pass(&mut rt, 1.);
         status(&mut rt, Ok(beside_pi(OPENCODE_READY)));
         // Its first start takes a while, in which it offers nothing yet.
-        let starting = "OpenCode 2 is still starting. Its models show in a minute or two.";
+        let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
         assert_eq!(words_of(&rt, &no_model::key(0)).as_deref(), Some(starting));
         assert_eq!(foot(&rt).as_deref(), Some("OpenCode 2 is still starting."));
         let card = rect_of(&rt, "import049-alfonso-0").unwrap();
@@ -825,7 +825,7 @@ fn a_program_counts_as_starting_for_two_minutes() {
     });
     settle(&mut rt, 4);
     let words = |rt: &Runtime<App>| words_of(rt, &no_model::key(0)).unwrap();
-    let starting = "OpenCode 2 is still starting. Its models show in a minute or two.";
+    let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
     assert_eq!(words(&rt), starting);
     pass(&mut rt, 115.);
     assert_eq!(words(&rt), starting);
