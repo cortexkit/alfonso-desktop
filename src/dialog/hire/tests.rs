@@ -1253,6 +1253,43 @@ fn hire_accepts_effort_and_speed_by_keyboard_alone() {
     assert_hire_with_options(&rt, &calls);
 }
 
+/// Routing says that no sign-in fits also where the program isn't there. Only
+/// installing it helps then, so the form says that and not the other.
+#[test]
+fn a_missing_program_comes_before_routings_reason_for_no_models() {
+    use alfonso_core::wire::harness_programs::{Programs, status};
+    use alfonso_core::wire::head_model::EmptyReason;
+    const MISSING: &[u8] = include_bytes!(
+        "../../../fixtures/harness-install-made-up/status-opencode-missing.reply.json"
+    );
+    const READY: &[u8] = include_bytes!(
+        "../../../fixtures/harness-install-made-up/status-opencode-ready.reply.json"
+    );
+    let (mut rt, _) = window(&["hire-supervised-resumed"]);
+    let harness = alfonso_core::panes::hire::HARNESSES
+        .iter()
+        .position(|one| *one == "opencode2")
+        .expect("OpenCode 2 is offered");
+    rt.update(move |s, tx| {
+        let opened = Opened::new(s, reef(), harness, None);
+        show(s, opened, tx);
+    });
+    until(&mut rt, "the form's lists", form_ready);
+    let says = |rt: &Runtime<App>, words: &str| {
+        let mut elements = rt.elements().into_iter();
+        elements.any(|e| !e.exiting && e.text.is_some_and(|text| text.contains(words)))
+    };
+    for (rows, missing) in [(MISSING, true), (READY, false)] {
+        rt.update(|s, _| {
+            s.data.harness_programs.programs = Programs::shown(status(rows).unwrap());
+            super::scenes::empty_models(s, EmptyReason::NoLoginFits);
+        });
+        settle(&mut rt, 4);
+        assert_eq!(says(&rt, "No sign-in or key here works"), !missing);
+        assert_eq!(says(&rt, "which isn’t on this computer"), missing);
+    }
+}
+
 /// "Use this model" with nothing changed keeps the form's model and closes,
 /// as the button says, on Model Runner's list too.
 #[test]

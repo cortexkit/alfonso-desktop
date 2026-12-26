@@ -502,7 +502,6 @@ fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
             && let Some(mut notice) = models.empty_notice(harness, computer.as_deref())
         {
             if computer.is_none()
-                && models.no_empty_reason()
                 && let Some(program) = alfonso_core::panes::harness_install::hire_line(
                     &s.data.harness_programs.programs,
                     harness,

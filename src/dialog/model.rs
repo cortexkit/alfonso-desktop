@@ -888,7 +888,6 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let picker = &opened.panel.picker;
     let empty_models = picker.empty_models(harness, computer).map(|mut notice| {
         if computer.is_none()
-            && picker.no_empty_reason()
             && let Some(program) = alfonso_core::panes::harness_install::hire_line(
                 &s.data.harness_programs.programs,
                 harness,

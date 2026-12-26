@@ -1006,10 +1006,12 @@ impl Opened {
         }))
     }
 
+    /// Whether the missing program is why no model is offered, whatever reason
+    /// routing gives: it knows the sign-ins and not whether the program is there.
     fn program_before_models(&self, s: &App) -> bool {
         self.form
             .offers_listed()
-            .is_some_and(|list| list.models.is_empty() && list.empty_reason.is_none())
+            .is_some_and(|list| list.models.is_empty())
             && self.program_line(s).is_some()
     }
 

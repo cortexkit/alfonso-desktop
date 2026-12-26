@@ -1334,10 +1334,6 @@ impl Picker {
             if choices.empty_reason == Some(head_model::EmptyReason::ListPending))
     }
 
-    pub fn no_empty_reason(&self) -> bool {
-        matches!(&self.listed, Listed::Read(choices) if choices.empty_reason.is_none())
-    }
-
     fn choices(&self) -> Option<&Choices> {
         match &self.listed {
             Listed::Read(choices) if !choices.models.is_empty() => Some(choices),

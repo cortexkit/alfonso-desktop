@@ -75,7 +75,14 @@ fn why(harness: &str, models: &Models, stands: Stands) -> Why {
     if let Some(Listing::Read(list)) = list
         && let Some(reason) = list.empty_reason()
     {
-        return Why::Empty(reason);
+        // Routing knows the sign-ins and not whether the program is there. Without
+        // it no sign-in could help, so the program comes first.
+        return match program_of(harness).map(|program| (program, programs::offer(program, stands)))
+        {
+            Some((_, Some(Offer::Unread))) => Why::Reading,
+            Some((program, Some(offer))) => Why::Program(program, offer),
+            _ => Why::Empty(reason),
+        };
     }
     if !matches!(list, Some(Listing::Failed(_)))
         && stands.fresh.contains(runs)

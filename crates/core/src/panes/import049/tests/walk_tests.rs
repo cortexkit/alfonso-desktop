@@ -94,6 +94,15 @@ fn shop_with(
     )
 }
 
+/// An empty list with each reason that routing gives for one.
+fn reasons() -> Vec<Models> {
+    let examples = crate::panes::empty_models::examples().into_iter();
+    let given = examples.filter(|(choices, _)| choices.empty_reason.is_some());
+    given
+        .map(|(choices, _)| list(ModelList::read(choices, false)))
+        .collect()
+}
+
 #[test]
 fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
     let empty = list(ModelList::EMPTY);
@@ -171,15 +180,23 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
             Some("No model for Till yet."),
         ),
     ] {
-        let (shown, missing) = shop(models, &Programs::shown(rows(state)));
-        assert_eq!(shown.len(), 2, "{state}");
-        assert_eq!((shown[0].words.as_str(), &shown[0].act), (words, &act));
-        assert_eq!(
-            (shown[1].words.as_str(), &shown[1].act),
-            (other, &None),
-            "{state}: one offer for the page"
-        );
-        assert_eq!(missing.as_deref(), foot, "{state}");
+        // Routing's own reason for an empty list changes nothing while the
+        // program isn't there: a sign-in couldn't help then.
+        let reasons = match state {
+            "status-opencode-ready" => Vec::new(),
+            _ => reasons(),
+        };
+        for models in std::iter::once(models).chain(&reasons) {
+            let (shown, missing) = shop(models, &Programs::shown(rows(state)));
+            assert_eq!(shown.len(), 2, "{state}");
+            assert_eq!((shown[0].words.as_str(), &shown[0].act), (words, &act));
+            assert_eq!(
+                (shown[1].words.as_str(), &shown[1].act),
+                (other, &None),
+                "{state}: one offer for the page"
+            );
+            assert_eq!(missing.as_deref(), foot, "{state}");
+        }
     }
     // Nothing is claimed of a list or a program that wasn't read.
     let ready = Programs::shown(rows("status-opencode-ready"));
@@ -187,6 +204,7 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
         (&Models::new(), &ready),
         (&list(ModelList::InFlight), &ready),
         (&empty, &Programs::default()),
+        (&reasons()[0], &Programs::default()),
     ] {
         let (shown, missing) = shop(models, programs);
         assert!(shown.iter().all(|one| one.words == setup::READING_MODELS));

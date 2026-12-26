@@ -100,10 +100,6 @@ impl Models {
         self.offered.is_empty()
     }
 
-    pub(crate) fn no_empty_reason(&self) -> bool {
-        self.choices.empty_reason.is_none()
-    }
-
     pub(crate) fn empty_notice(
         &self,
         harness: &str,
