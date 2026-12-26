@@ -147,6 +147,39 @@ mod tests {
         assert_eq!(tone(&display(&closed, &stamp).unwrap()), Tone::Info);
     }
 
+    /// A `<` in a sentence or in the code itself makes the app read a growing
+    /// reply for display tags. The code stays readable while it does.
+    #[test]
+    fn a_code_block_keeps_its_words_while_the_reply_is_written() {
+        let stamp = current_stamp();
+        let code = "fn first(x: Option<u32>) -> bool {\n    x < Some(3)\n}";
+        let source = format!("Look:\n\n```rust\n{code}\n```\n\nIt holds while x < 3, too.\n");
+        let stream = Stream::default();
+        let mut views = 0;
+        for end in (0..=source.len()).filter(|end| source.is_char_boundary(*end)) {
+            let written = &source[..end];
+            let Some(view) = stream.show("message", written, &stamp) else {
+                continue;
+            };
+            let [Block::Prose(part)] = view.as_slice() else {
+                panic!("after {written:?}: {view:?}");
+            };
+            // Whole lines of code that were written, as a person reads them.
+            let lines = written
+                .lines()
+                .filter(|line| code.lines().any(|of| of == *line));
+            for line in lines {
+                assert!(part.source.contains(line), "after {written:?}: {view:?}");
+            }
+            views += 1;
+        }
+        assert!(views > 60, "{views} views");
+        assert!(
+            display(&source, &stamp).is_none(),
+            "the finished one has no tag"
+        );
+    }
+
     #[test]
     fn unstamped_examples_and_plain_markdown_never_need_an_adapted_view() {
         let mut stamp = current_stamp();

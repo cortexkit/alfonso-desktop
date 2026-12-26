@@ -207,6 +207,15 @@ pub fn display(source: &str, stamp: &RichUi) -> Option<Vec<Block>> {
     has_component(&revision.tree.blocks).then(|| blocks(&revision.tree.blocks))?
 }
 
+/// The words of `nodes` as they stand, without any mark.
+fn plain(nodes: &[Node]) -> String {
+    let words = nodes.iter().filter_map(|node| match node {
+        Node::Text(words) => Some(words.as_str()),
+        _ => None,
+    });
+    words.collect()
+}
+
 fn has_component(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Component { .. } => true,
@@ -374,7 +383,16 @@ impl Markdown {
                     .push_str(&format!("{fence}{pad}{code}{pad}{fence}"));
             }
             M::CodeBlock { language, text } => {
-                let code = text.as_str();
+                // While a reply is being written, the reader puts the block's
+                // words into its children and leaves its text empty.
+                let live: String;
+                let code = match text.as_str() {
+                    "" => {
+                        live = plain(children);
+                        &live
+                    }
+                    text => text,
+                };
                 let fence = fence(code, 3);
                 self.source.push_str(&format!(
                     "{fence}{}\n{}\n{fence}\n\n",
