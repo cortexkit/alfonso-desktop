@@ -13,7 +13,7 @@ use serde_json::json;
 use subc_client_rs::CallError;
 use tokio::sync::oneshot;
 
-use crate::panes::ask_dialog::approval_view::{SECRET_FIELD, VAULT_RETRY};
+use crate::panes::ask_dialog::approval_view::{CARD, SECRET_FIELD, VAULT_RETRY};
 
 fn grant_index(rt: &Runtime<App>) -> usize {
     opened(rt)
@@ -31,6 +31,15 @@ fn decline_index(rt: &Runtime<App>) -> usize {
         .iter()
         .position(|option| !option.grant)
         .unwrap()
+}
+
+/// Scrolls the card to its end, which has to have been in sight before a
+/// press allows anything. With Windows' typeface some cards are longer than the
+/// dialog.
+fn read_on(rt: &mut Runtime<App>) {
+    let [x, y, w, h] = rect_of(rt, CARD).expect("the card's body is drawn");
+    rt.wheel(x + w / 2., y + h / 2., -10_000.);
+    settle(rt, 3);
 }
 
 fn grant(rt: &mut Runtime<App>) {
@@ -520,6 +529,7 @@ fn the_card_answer_waits_for_the_vault_and_each_lost_reply_retries_that_step_onl
     let said = elements.iter().filter(|e| e.text.as_ref() == Some(&why));
     assert_eq!(said.count(), 1, "the reason stands once");
     assert!(top_of(&rt, "Try again").is_some());
+    read_on(&mut rt);
     hit(&mut rt, VAULT_RETRY, 0.);
     assert_eq!(
         vault_ops(&log),
@@ -544,6 +554,7 @@ fn the_card_answer_waits_for_the_vault_and_each_lost_reply_retries_that_step_onl
     }
     assert!(top_of(&rt, "Send the answer again").is_some());
     assert_eq!(log.borrow().sent.len(), 3, "the app retried on its own");
+    read_on(&mut rt);
     hit(&mut rt, VAULT_RETRY, 0.);
     assert_eq!(
         vault_ops(&log),

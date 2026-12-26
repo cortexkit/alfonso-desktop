@@ -37,6 +37,9 @@ pub(in crate::screen_tests) fn live_page(page: &'static str) -> (Runtime<App>, L
         // A minute that ends between two arrivals would build those pages too.
         let now = s.app_clock_ms();
         s.test_clock = Some(std::rc::Rc::new(std::cell::Cell::new(now)));
+        // A slow computer takes longer over these tests than a watch may stay
+        // silent before it's taken for lost.
+        s.data.pause_chat_list_clock();
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../fixtures/agent-identity-reads-v1/fleet-identity.json"
         ))

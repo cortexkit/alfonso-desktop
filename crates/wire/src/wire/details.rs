@@ -447,6 +447,9 @@ pub struct AgentDetails {
     next_read: u64,
     /// How many reads of each Alfonso's details failed in a row.
     failures: HashMap<String, u32>,
+    /// How many reads of each Fonso's details named no model
+    /// ([`Self::model_due`]).
+    without_model: HashMap<String, u32>,
     /// Work older than each Alfonso's first page, read as the person scrolls,
     /// by Alfonso and kind filter ([`Older`]).
     older: HashMap<(String, Option<String>), Older>,
@@ -517,6 +520,10 @@ enum Next {
     End,
 }
 
+/// How often a Fonso's details are read while they name no model: over the four
+/// minutes in which its program surely has one, or nobody runs it.
+const MODEL_READS: u32 = 9;
+
 /// What tells one piece of work from another: Prefrontal names work by kind
 /// and id.
 fn name(work: &Work) -> (&str, &str) {
@@ -575,6 +582,7 @@ impl AgentDetails {
     /// timeline and closed asks belong to the Fonso and stay on screen.
     pub fn leave_chat(&mut self, agent: &str) -> bool {
         self.forget(agent);
+        self.without_model.remove(agent);
         let Some(row) = self.by_agent.get_mut(agent) else {
             return false;
         };
@@ -588,10 +596,28 @@ impl AgentDetails {
         old != (None, None, None, None, None)
     }
 
+    /// How long to wait before the details are read again for `agent`'s model,
+    /// which a read just named or didn't.
+    ///
+    /// A new Fonso is in the list before its program has a model, and nothing
+    /// in its row changes when it gets one. One that no program of ours runs
+    /// never has any, so after [`MODEL_READS`] nothing is asked for this.
+    fn model_due(&mut self, agent: &str, named: bool) -> Option<Duration> {
+        if named {
+            self.without_model.remove(agent);
+            return None;
+        }
+        let reads = self.without_model.entry(agent.to_owned()).or_insert(0);
+        *reads = reads.saturating_add(1);
+        let doublings = (*reads - 1).min(5);
+        (*reads < MODEL_READS).then(|| Duration::from_secs((2 << doublings).min(60)))
+    }
+
     /// Applies a read of `agent`'s details. After a failure it returns how
     /// long to wait before letting them be asked for again ([`Self::forget`]),
     /// or `None` when Prefrontal may still be running the read, which waits for
-    /// the Alfonso's next change instead. What was read before stays.
+    /// the Alfonso's next change instead. What was read before stays. A read
+    /// that names no model is asked for again as well ([`Self::model_due`]).
     pub fn apply(
         &mut self,
         agent: String,
@@ -630,8 +656,9 @@ impl AgentDetails {
                 }
                 self.failed.remove(&agent);
                 self.failures.remove(&agent);
+                let again = self.model_due(&agent, read.head.is_some());
                 self.by_agent.insert(agent, read);
-                None
+                again
             }
             Err((reason, running)) => {
                 crate::log_line!("details: {agent}: {reason}");
@@ -674,6 +701,7 @@ impl AgentDetails {
         self.failed.remove(agent);
         self.asked.remove(agent);
         self.failures.remove(agent);
+        self.without_model.remove(agent);
         self.older.retain(|(owner, _), _| owner != agent);
         self.older_asks.remove(agent);
         self.workers_let_go.remove(agent);
@@ -1649,6 +1677,63 @@ mod tests {
             assert_eq!(all.older("b", kind), Some(page));
         }
         assert_eq!(all.older_asks("b"), Some(&other_asks));
+    }
+
+    /// A Fonso is listed before its program has a model, and its row in the
+    /// fleet stays as it is when it gets one.
+    #[test]
+    fn a_new_fonsos_details_are_read_again_until_they_name_its_model() {
+        let page = |model: bool| {
+            let mut reply = serde_json::json!({ "work": [], "statusHistory": [] });
+            if model {
+                reply["runnerModule"] = "example-runner".into();
+                reply["runnerHeadModel"] = serde_json::json!({
+                    "provider": "example", "model": "example-model"
+                });
+            }
+            let body = serde_json::json!({ "result": reply });
+            details(&serde_json::to_vec(&body).unwrap()).map_err(|reason| (reason, false))
+        };
+        let mut all = AgentDetails::default();
+        let mut read = |model: bool| {
+            let (id, _) = all.ask("a", 5).expect("asked for again at the same change");
+            assert!(all.current_read("a", id));
+            let again = all.apply("a".into(), page(model));
+            assert!(!all.wants("a", 5), "not before the pause");
+            if again.is_some() {
+                all.forget("a");
+            }
+            (
+                again.map(|pause| pause.as_secs()),
+                all.by_agent["a"].head.is_some(),
+            )
+        };
+        assert_eq!(read(false), (Some(2), false));
+        assert_eq!(read(false), (Some(4), false));
+        assert_eq!(read(true), (None, true));
+
+        // Nobody runs this one, so its details never name a model.
+        let mut pauses = Vec::new();
+        for _ in 0..MODEL_READS {
+            all.ask("b", 5).expect("asked for again at the same change");
+            let Some(pause) = all.apply("b".into(), page(false)) else {
+                break;
+            };
+            pauses.push(pause.as_secs());
+            all.forget("b");
+        }
+        assert_eq!(pauses, [2, 4, 8, 16, 32, 60, 60, 60]);
+        assert!(!all.wants("b", 5));
+        // Its next change reads it once, as before.
+        all.ask("b", 6).unwrap();
+        assert_eq!(all.apply("b".into(), page(false)), None);
+        // Another chat may well have one.
+        all.leave_chat("b");
+        all.ask("b", 6).unwrap();
+        assert_eq!(
+            all.apply("b".into(), page(false)),
+            Some(Duration::from_secs(2))
+        );
     }
 
     /// Letting go of a list's older pages leaves its first page and reads on

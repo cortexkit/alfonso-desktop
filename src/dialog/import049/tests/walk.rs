@@ -814,10 +814,11 @@ fn try_again_without_a_connection_says_so_and_the_run_is_read_anew_after_it() {
     assert_eq!(sent_of(&sent, Op::CoreImportRetry).len(), 1);
 }
 
-/// Two minutes after a program became ready, an empty list no longer counts
-/// as one that is still to be filled, and the sign-ins are offered.
+/// Once routing has surely looked at a program that became ready, an empty list
+/// no longer counts as one that is still to be filled, and the sign-ins are
+/// offered.
 #[test]
-fn a_program_counts_as_starting_for_two_minutes() {
+fn a_program_counts_as_starting_until_routing_has_looked_at_it() {
     let (mut rt, _, _) = walk(Stage::Project(0), NONE, OPENCODE_FAILED, empty());
     rt.update(|s, _| {
         s.data.harness_programs.programs =
@@ -827,7 +828,8 @@ fn a_program_counts_as_starting_for_two_minutes() {
     let words = |rt: &Runtime<App>| words_of(rt, &no_model::key(0)).unwrap();
     let starting = "OpenCode 2 is still starting. Its models show in a few minutes.";
     assert_eq!(words(&rt), starting);
-    pass(&mut rt, 115.);
+    let looked = alfonso_core::wire::harness_programs::NOT_LOOKED_AT.as_secs_f64();
+    pass(&mut rt, looked - 5.);
     assert_eq!(words(&rt), starting);
     pass(&mut rt, 5.);
     assert!(words(&rt).starts_with("No sign-in or key here works with OpenCode 2."));

@@ -1301,7 +1301,9 @@ fn a_missing_program_comes_before_routings_reason_for_no_models() {
         assert!(programs.just_ready("opencode", now));
     });
     until(&mut rt, "the models of the new program", |s| {
-        super::opened(s, crate::state::FIRST).is_some_and(|opened| opened.form.model().is_some())
+        let opened = super::opened(s, crate::state::FIRST).expect("the form");
+        let listed = opened.form.offers_listed();
+        listed.is_some_and(|list| !list.models.is_empty())
     });
     assert!(sent(&calls, Op::RoutingHeadChoices).len() > reads);
     assert!(!says(&rt, "No sign-in or key here works"));
