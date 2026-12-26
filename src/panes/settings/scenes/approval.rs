@@ -322,8 +322,8 @@ fn settings() -> Vec<Value> {
     ]
 }
 
-/// Long words wherever a name or a value goes, and enough settings that only
-/// those near sight are built.
+/// Long words wherever a name or a value goes, and enough settings at their
+/// defaults that only the rows near sight are built.
 fn long() -> Vec<Value> {
     let set = |module: &str, path: &str, value| row(module, path, Value::Null, value);
     let mut rows = vec![
@@ -342,7 +342,14 @@ fn long() -> Vec<Value> {
             ),
         ),
     ];
-    rows.extend((0..200).map(|at| set("aft", &format!("/limits/tool_{at:03}"), json!(at * 10))));
+    rows.extend((0..200).map(|at| {
+        let mut row = set("aft", &format!("/limits/tool_{at:03}"), json!(at * 10));
+        // The first review names what has its default as well.
+        if at >= 6 {
+            row["new_source"] = json!("default");
+        }
+        row
+    }));
     rows
 }
 

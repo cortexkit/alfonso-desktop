@@ -231,6 +231,7 @@ fn the_review_of_turning_on_lists_settings_and_programs() {
         .unwrap();
     let ReviewBody::Approves {
         settings,
+        defaults,
         releases,
         programs,
     } = view.body
@@ -238,6 +239,7 @@ fn the_review_of_turning_on_lists_settings_and_programs() {
         panic!("the list of what counts as approved");
     };
     assert_eq!(releases, None, "the recorded plan doesn't say");
+    assert_eq!(defaults, []);
     let rows: Vec<_> = settings
         .iter()
         .flat_map(|group| {
@@ -268,6 +270,37 @@ fn the_review_of_turning_on_lists_settings_and_programs() {
             choice: "Turn on".into()
         })
     );
+}
+
+/// The first review names every setting that has a value (issue #50). Those at
+/// their defaults aren't listed as differing from them, but counted as approved
+/// all the same.
+#[test]
+fn the_review_of_turning_on_keeps_the_defaults_apart() {
+    let mut page = page("status-unstamped.json");
+    let Some(Request::Plan { review, .. }) = page.open(Turn::On) else {
+        panic!("the review asks for its plan");
+    };
+    let mut reply = read("config-stamp-v1", "stamp.json")["reply"].clone();
+    let fields = &mut reply["view"]["plan"]["changeset"]["fields"];
+    let fields = fields.as_array_mut().unwrap();
+    let all = fields.len();
+    fields[0]["new_source"] = json!("default");
+    let default = fields[0]["path"].clone();
+    let plan = decode_plan(&bytes(&reply)).unwrap();
+    page.planned(review, planned(Ok(plan)));
+    let ReviewBody::Approves {
+        settings, defaults, ..
+    } = view(&page).body
+    else {
+        panic!("the list of what counts as approved");
+    };
+    let paths = |groups: &[ApprovedGroup]| -> Vec<String> {
+        let rows = groups.iter().flat_map(|group| &group.rows);
+        rows.map(|row| row.path.clone()).collect()
+    };
+    assert_eq!(paths(&settings).len(), all - 1);
+    assert_eq!(paths(&defaults), [default.as_str().unwrap()]);
 }
 
 #[test]

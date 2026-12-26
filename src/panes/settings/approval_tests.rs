@@ -19,6 +19,7 @@ use crate::panes::settings::approval_page::{
 };
 use crate::panes::settings::approval_review as review;
 use crate::panes::settings::fields::notes as row_notes;
+use crate::shown::Shown;
 use crate::source::settings_approval::{take_answer, take_planned, take_read};
 
 const ON_KEY: Mods = Mods {
@@ -219,6 +220,28 @@ fn settings_approval_declined_leaves_the_review_open() {
         "Verifying it\u{2019}s you didn\u{2019}t complete. Nothing was changed."
     ));
     assert_eq!(applies(&rt).len(), 1, "nothing goes again by itself");
+}
+
+/// The button is pressed at the end of a long list. How the press went stands
+/// over the list, so the list goes there (issue #51).
+#[test]
+fn settings_approval_refused_from_the_lists_end_shows_why() {
+    let mut rt = approval_window("settings-approval-turn-on-long");
+    let top = |rt: &Runtime<App>| rect_of(rt, "settings-approval-body").unwrap()[1];
+    let start = top(&rt);
+    rt.wheel(864., 540., -3_000.);
+    settle(&mut rt, 30);
+    assert!(top(&rt) < start - 1_000., "the list is at its end");
+    rt.update(|s, _| {
+        let page = &mut Shown::quiet(&mut s.data.settings_approval).page;
+        let operation = page.operation().expect("the press");
+        page.send(&operation).expect("the call");
+        let refused = Answer::Failed("Only a person can do this.".into());
+        take_answer(&mut s.data, &operation.target, refused);
+    });
+    wait_for(&mut rt, |rt| shows(rt, review::TROUBLE));
+    settle(&mut rt, 90);
+    assert!((top(&rt) - start).abs() < 24., "it is at its start again");
 }
 
 #[test]

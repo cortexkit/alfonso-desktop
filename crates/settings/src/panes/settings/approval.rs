@@ -92,6 +92,10 @@ pub fn review_about(turn: Turn) -> &'static str {
 
 pub const SETTINGS_HEADING: &str = "Settings that differ from their defaults";
 pub const NO_SETTINGS: &str = "No setting differs from its default.";
+/// Over the other settings, at the review's end. Before anything was approved,
+/// the plan names every setting that has a value.
+pub const DEFAULTS_HEADING: &str = "Settings at their defaults";
+pub const DEFAULTS_ABOUT: &str = "These values count as approved, too.";
 pub const PROGRAMS_HEADING: &str = "Programs";
 pub const CHANGES_HEADING: &str = "These changes then count at once:";
 pub const NO_CHANGES: &str = "Nothing changes in your settings.";
@@ -233,6 +237,8 @@ struct Review {
     notice: Option<&'static str>,
     /// How the last press went, when it changed nothing.
     trouble: Option<Trouble>,
+    /// The trouble is new, and the list may be scrolled away from it.
+    trouble_unseen: bool,
     /// The person closed the dialog while the press was out: the review is
     /// kept until the answer, and shows again when it is opened.
     closed: bool,
@@ -484,6 +490,7 @@ impl Approval {
             shows: Shows::Reading,
             notice: None,
             trouble: None,
+            trouble_unseen: false,
             closed: false,
         });
         Some(Request::Plan { review: id, turn })
@@ -664,6 +671,7 @@ impl Approval {
                     words: DECLINED.into(),
                     fault: false,
                 });
+                review.trouble_unseen = true;
                 None
             }
             Answer::Failed(why) => {
@@ -671,9 +679,23 @@ impl Approval {
                     words: why,
                     fault: true,
                 });
+                review.trouble_unseen = true;
                 None
             }
             Answer::Done | Answer::Lost => None,
+        }
+    }
+
+    /// Whether how the last press went is news that has to be scrolled to.
+    pub fn trouble_unseen(&self) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|review| review.trouble_unseen)
+    }
+
+    pub fn trouble_shown(&mut self) {
+        if let Some(review) = &mut self.review {
+            review.trouble_unseen = false;
         }
     }
 
@@ -852,8 +874,17 @@ impl Approval {
                 view.body = match turn {
                     Turn::On => {
                         let (releases, programs) = approved_programs(plan, state, names);
+                        let listed = |defaults| {
+                            let at_default = |field: &&ChangedField| {
+                                field.new_source.as_deref() == Some("default")
+                            };
+                            let fields =
+                                fields.iter().filter(|field| at_default(field) == defaults);
+                            approved_settings(fields, state, names, project_name)
+                        };
                         ReviewBody::Approves {
-                            settings: approved_settings(&fields, state, names, project_name),
+                            settings: listed(false),
+                            defaults: listed(true),
                             releases,
                             programs,
                         }
@@ -951,7 +982,10 @@ pub enum ReviewBody {
     Unreadable(Vec<String>),
     /// What counts as approved once it is on.
     Approves {
+        /// The settings that differ from their defaults.
         settings: Vec<ApprovedGroup>,
+        /// The settings that have their defaults.
+        defaults: Vec<ApprovedGroup>,
         /// The one line for all programs from CortexKit releases.
         releases: Option<String>,
         /// Every other program, by name.
@@ -961,7 +995,7 @@ pub enum ReviewBody {
     Changes(Vec<Group>),
 }
 
-/// One module's settings that differ from their defaults.
+/// Settings of one module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovedGroup {
     pub module_id: String,
@@ -1019,8 +1053,8 @@ fn signer_line(signer: &Signer) -> Option<SignerLine> {
     Some(SignerLine { words, warns })
 }
 
-fn approved_settings(
-    fields: &[ChangedField],
+fn approved_settings<'a>(
+    fields: impl Iterator<Item = &'a ChangedField>,
     state: &SettingsState,
     names: &ModuleNames,
     project_name: &dyn Fn(&str) -> Option<String>,

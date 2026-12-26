@@ -248,14 +248,23 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             Shown::quiet(&mut s.settings_approval).send(s.live.as_ref(), request);
         }
     }
-    if !Shown::peek(&s.data.settings_approval).page.review_open()
-        && matches!(
-            Shown::peek(&s.windows.get(tx.window_key()).dialog),
-            Some(crate::dialog::Dialog::SettingsApproval(_))
-        )
-    {
-        crate::dialog::close(s, tx);
-        changed = true;
+    if matches!(
+        Shown::peek(&s.windows.get(tx.window_key()).dialog),
+        Some(crate::dialog::Dialog::SettingsApproval(_))
+    ) {
+        let page = &Shown::peek(&s.data.settings_approval).page;
+        let (open, news) = (page.review_open(), page.trouble_unseen());
+        if !open {
+            crate::dialog::close(s, tx);
+            changed = true;
+        } else if news {
+            // The button is in the foot, so the person can have pressed it from
+            // anywhere in the list.
+            Shown::quiet(&mut s.data.settings_approval)
+                .page
+                .trouble_shown();
+            tx.scroll_into_view(crate::panes::settings::approval_review::TROUBLE);
+        }
     }
     changed
 }

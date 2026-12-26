@@ -1,7 +1,7 @@
 //! The review of turning settings protection on or off for this computer, over
 //! Settings. Turning it on lists what counts as approved from then on: the
-//! settings that differ from their defaults, and the programs. Turning it
-//! off lists what changes by that. Its one write passes the input gate, for
+//! settings that differ from their defaults, the programs, and last the settings
+//! at their defaults. Turning it off lists what changes by that. Its one write passes the input gate, for
 //! exactly the plan it lists (`source::settings_approval::press`).
 
 use std::borrow::Cow;
@@ -192,11 +192,17 @@ fn body(s: &InWindow, view: &ReviewView) -> El {
             })),
         ReviewBody::Approves {
             settings,
+            defaults,
             releases,
             programs,
         } => column
             .child(words(rules::review_about(view.turn), p.ink_2))
-            .child(approves(s, settings, releases.as_deref(), programs)),
+            .child(approves(
+                s,
+                [settings, defaults],
+                releases.as_deref(),
+                programs,
+            )),
         ReviewBody::Changes(groups) => {
             let column = column.child(words(rules::review_about(view.turn), p.ink_2));
             if groups.is_empty() {
@@ -238,7 +244,11 @@ fn heading(value: &str, p: &Palette) -> El {
 enum Line {
     Heading(&'static str),
     None(&'static str),
-    Module(ApprovedGroup),
+    Module {
+        group: ApprovedGroup,
+        /// Whether its settings at their defaults follow.
+        defaults: bool,
+    },
     Setting {
         module: String,
         setting: ApprovedSetting,
@@ -258,7 +268,10 @@ impl Line {
     fn key(&self) -> String {
         match self {
             Self::Heading(words) | Self::None(words) => format!("settings-approval-line-{words}"),
-            Self::Module(group) => format!("settings-approval-module-{}", group.module_id),
+            Self::Module { group, defaults } => {
+                let part = if *defaults { "defaults" } else { "module" };
+                format!("settings-approval-{part}-{}", group.module_id)
+            }
             Self::Setting {
                 module, setting, ..
             } => format!(
@@ -281,7 +294,7 @@ impl Line {
 
 fn approves(
     s: &App,
-    settings: &[ApprovedGroup],
+    [settings, defaults]: [&[ApprovedGroup]; 2],
     releases: Option<&str>,
     programs: &[ApprovedProgram],
 ) -> El {
@@ -289,24 +302,25 @@ fn approves(
     if settings.is_empty() {
         lines.push(Line::None(rules::NO_SETTINGS));
     }
-    for group in settings {
-        lines.push(Line::Module(ApprovedGroup {
-            rows: Vec::new(),
-            ..group.clone()
-        }));
-        let n = group.rows.len();
-        lines.extend(
-            group
-                .rows
-                .iter()
-                .enumerate()
-                .map(|(at, setting)| Line::Setting {
-                    module: group.module_id.clone(),
-                    setting: setting.clone(),
-                    edge: Edge::at(at, n),
-                }),
-        );
-    }
+    let listed = |lines: &mut Vec<Line>, groups: &[ApprovedGroup], defaults| {
+        for group in groups {
+            lines.push(Line::Module {
+                group: ApprovedGroup {
+                    rows: Vec::new(),
+                    ..group.clone()
+                },
+                defaults,
+            });
+            let n = group.rows.len();
+            let rows = group.rows.iter().enumerate();
+            lines.extend(rows.map(|(at, setting)| Line::Setting {
+                module: group.module_id.clone(),
+                setting: setting.clone(),
+                edge: Edge::at(at, n),
+            }));
+        }
+    };
+    listed(&mut lines, settings, false);
     let before = usize::from(releases.is_some());
     let n = before + programs.len();
     if n > 0 {
@@ -324,6 +338,11 @@ fn approves(
                     edge: Edge::at(before + at, n),
                 }),
         );
+    }
+    if !defaults.is_empty() {
+        lines.push(Line::Heading(rules::DEFAULTS_HEADING));
+        lines.push(Line::None(rules::DEFAULTS_ABOUT));
+        listed(&mut lines, defaults, true);
     }
     let list = col().key("settings-approval-list").w_full().min_w(0.);
     let first = |at: usize| at == 0;
@@ -353,7 +372,7 @@ fn draw_line(p: &Palette, line: &Line, first: bool) -> El {
             .pb(S4)
             .child(heading(value, p)),
         Line::None(value) => block.child(words(*value, p.ink_2)),
-        Line::Module(group) => block
+        Line::Module { group, .. } => block
             .pt(S8)
             .pb(S6)
             .child(named(p, &group.name, &group.icon)),
