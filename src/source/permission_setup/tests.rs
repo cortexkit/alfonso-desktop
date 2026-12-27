@@ -21,7 +21,7 @@ pub(crate) fn window(size: (f32, f32)) -> Runtime<App> {
             modules: 5,
             ready: 5,
         };
-        s.data.permission_setup.macos = 27;
+        s.data.permission_setup.macos = (27, 0);
         let reads = &mut s.data.permission_setup_reads;
         reads.test_macos = Some(true);
         reads.calls = Some(Vec::new());

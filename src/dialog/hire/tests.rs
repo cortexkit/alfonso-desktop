@@ -235,6 +235,152 @@ pub(super) fn fill(rt: &mut Runtime<App>, place: Place, name: &str, key: fn() ->
 }
 
 #[test]
+fn a_restart_restores_an_editable_hire_without_sending_the_form() {
+    use crate::drafts::DraftsFile;
+    let dir = crate::approvals_under_way::folder::Folder::new("hire-restart");
+    let registry = |s: &mut App| {
+        s.data.fleet.replace(Vec::new());
+        let listing = json!({"result":{"workspaces":[],"projects":[{
+            "projectId":"project-reef","name":"reef","workspaceId":"wk-coast",
+            "roots":["/work/hire-app/project"],"rootRecords":[{"root":"/work/hire-app/project","approval":{"state":"approved"}}]
+        }]}});
+        s.data.projects.registry = Some(
+            alfonso_core::wire::projects::listing(&serde_json::to_vec(&listing).unwrap()).unwrap(),
+        );
+        *s.drafts = DraftsFile::open(Some(dir.path()));
+    };
+    let (mut rt, calls) = window(&["hire-supervised-resumed"]);
+    rt.update(|s, _| registry(s));
+    let place = project_place(&rt.state, "project-reef").unwrap();
+    fill(&mut rt, place, "Ada", || "unused".into());
+    let choices = opened(&rt.state, crate::state::FIRST)
+        .unwrap()
+        .form
+        .choices_for_restart();
+    let asked = crate::module_health::recovery::restarted::tests::restart(&mut rt);
+    assert!(rect_of(&rt, HIRE).is_none());
+    assert!(rect_of(&rt, restart::SAVE).is_some());
+    assert_eq!(asked.count(), 0);
+    if let Some(path) = std::env::var_os("ALFONSO_RESTART_PICTURE") {
+        let mut renderer = crate::screen_tests::gpu::Pictures::sized(1400, 1000);
+        renderer.capture(&mut rt);
+        rune::render::write_png(
+            std::path::Path::new(&path),
+            1400,
+            1000,
+            &renderer.capture(&mut rt),
+        )
+        .unwrap();
+    }
+    press(&mut rt, restart::SAVE);
+    until(&mut rt, "draft saved before reopening", |_| {
+        asked.count() == 1
+    });
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+    drop(rt);
+    let (mut next, calls) = window(&["hire-supervised-resumed"]);
+    next.update(|s, _| registry(s));
+    until(&mut next, "draft restored with current choices", form_ready);
+    let restored = opened(&next.state, crate::state::FIRST).unwrap();
+    assert_eq!(restored.name.text, "Ada");
+    assert_eq!(
+        restored.purpose.text,
+        "Triage new GitHub issues for this project."
+    );
+    assert_eq!(restored.form.choices_for_restart(), choices);
+    assert!(restored.stale(&next.state).is_none());
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+    assert!(next.state.drafts.get(crate::drafts::HIRE_DRAFT).is_none());
+}
+
+#[test]
+fn a_restart_without_a_draft_store_never_closes_the_form() {
+    let (mut rt, calls) = window(&["hire-supervised-resumed"]);
+    fill(&mut rt, reef(), "hiree", || "unused".into());
+    let asked = crate::module_health::recovery::restarted::tests::restart(&mut rt);
+    press(&mut rt, restart::SAVE);
+    let form = opened(&rt.state, crate::state::FIRST).unwrap();
+    assert_eq!(form.name.text, "hiree");
+    assert!(form.restart.failed);
+    assert_eq!(asked.count(), 0);
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
+#[test]
+fn a_restart_by_keyboard_does_not_hire_into_a_changed_project() {
+    use crate::drafts::DraftsFile;
+    let dir = crate::approvals_under_way::folder::Folder::new("hire-restart-changed");
+    let (mut rt, calls) = window(&[]);
+    rt.update(|s, _| *s.drafts = DraftsFile::open(Some(dir.path())));
+    fill(&mut rt, reef(), "Ada", || "unused".into());
+    let asked = crate::module_health::recovery::restarted::tests::restart(&mut rt);
+    rt.update(|_, tx| tx.focus(restart::SAVE, true));
+    settle(&mut rt, 2);
+    key(&mut rt, rune::Key::Enter);
+    until(&mut rt, "one restart after saving", |_| asked.count() == 1);
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+    drop(rt);
+
+    let (mut next, calls) = window(&[]);
+    next.update(|s, _| {
+        s.data.fleet.replace(Vec::new());
+        s.data.projects.registry = None;
+        s.data.projects.failed = false;
+        *s.drafts = DraftsFile::open(Some(dir.path()));
+    });
+    settle(&mut next, 3);
+    assert!(restart::waiting(&next.state));
+    assert!(opened(&next.state, crate::state::FIRST).is_none());
+    next.update(|s, _| {
+        let listing = json!({"result":{"workspaces":[],"projects":[]}});
+        s.data.projects.registry = Some(
+            alfonso_core::wire::projects::listing(&serde_json::to_vec(&listing).unwrap()).unwrap(),
+        );
+    });
+    until(&mut next, "the preserved form", |s| {
+        opened(s, crate::state::FIRST).is_some()
+    });
+    settle(&mut next, 3);
+    assert!(rect_of(&next, "hire-stale").is_some());
+    let form = opened(&next.state, crate::state::FIRST).unwrap();
+    assert_eq!(form.name.text, "Ada");
+    assert_eq!(
+        form.purpose.text,
+        "Triage new GitHub issues for this project."
+    );
+    assert!(form.stale(&next.state).is_some());
+    if rect_of(&next, HIRE).is_some() {
+        press(&mut next, HIRE);
+    }
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
+#[test]
+fn a_restart_never_takes_a_covered_form_as_permission_to_discard_it() {
+    let (mut rt, calls) = window(&[]);
+    fill(&mut rt, reef(), "Ada", || "unused".into());
+    let asked = crate::module_health::recovery::restarted::tests::restart(&mut rt);
+    let first = rt.state.windows.first_id();
+    assert!(crate::unfinished::only_form(&rt.state, first));
+    rt.update(|s, _| {
+        let other = Opened::new(s, reef(), 0, None);
+        s.windows
+            .first_mut()
+            .covered_dialogs
+            .push((Dialog::Hire(Box::new(other)), None));
+    });
+    settle(&mut rt, 2);
+    assert!(!crate::unfinished::only_form(&rt.state, first));
+    press(&mut rt, restart::SAVE);
+    assert_eq!(asked.count(), 0);
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST).unwrap().name.text,
+        "Ada"
+    );
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
+}
+
+#[test]
 fn the_form_hires_with_one_press_and_sends_exactly_the_sampled_request() {
     let (mut rt, calls) = window(&["hire-supervised-resumed"]);
     fill(&mut rt, reef(), "hiree", || "hiree".into());

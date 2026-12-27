@@ -157,6 +157,66 @@ fn without_an_answer_from_ck_the_page_and_its_button_stand() {
 }
 
 #[test]
+fn an_unfinished_first_check_does_not_disable_the_next_restart_check() {
+    let mut script = ready();
+    script.describe = unfinished();
+    let daemon = Daemon::start(script);
+    let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
+    assert!(!desk.rt.state.data.recognised);
+    desk.restarts(&daemon);
+    frames_until(
+        &mut desk.rt,
+        "a restart check or an unchecked catalog",
+        |s| {
+            *s.data.link == Link::Recovery(Recovery::Installed)
+                || daemon
+                    .held()
+                    .asked()
+                    .get(1)
+                    .is_some_and(|ops| ops.contains(&CATALOG))
+        },
+    );
+    assert_eq!(
+        *desk.rt.state.data.link,
+        Link::Recovery(Recovery::Installed)
+    );
+    assert!(
+        !desk.rt.state.data.recognised,
+        "a timeout is not recognition"
+    );
+    desk.the_page_stands("no confirmed recognition");
+    assert_eq!(asked.count(), 0);
+    assert!(daemon.held().requests(OPEN).is_empty());
+}
+
+#[test]
+fn a_late_positive_check_starts_the_minute_and_preserves_a_form_on_restart() {
+    let mut script = knows_it();
+    script.at_first = vec![unfinished(); LOOKED_AT_MOST].into();
+    let daemon = Daemon::start(script);
+    let (mut desk, asked) = Desk::working(&daemon, None, 0.);
+    frames_until(
+        &mut desk.rt,
+        "recognition after the workspace opened",
+        |s| s.data.recognised,
+    );
+    desk.rt.frame(MINUTE);
+    desk.rt
+        .update(|s, _| crate::dialog::new_room::open(s, crate::state::FIRST));
+    desk.passes();
+    desk.restarts(&daemon);
+    desk.refused();
+    desk.passes();
+    assert!(stands(&desk.rt.state));
+    assert!(desk.rt.state.windows.first().dialog.is_some());
+    assert_eq!(asked.count(), 0);
+    desk.rt.update(crate::dialog::close);
+    pass(&mut desk.rt, 6.);
+    desk.asks_ck(&asked);
+    assert_eq!(asked.count(), 1);
+}
+
+#[test]
 fn a_copy_recognised_for_less_than_a_minute_gets_the_page() {
     let daemon = Daemon::start(knows_it());
     let (mut desk, asked) = Desk::working(&daemon, None, MINUTE - 1.);
@@ -263,34 +323,51 @@ fn answers_that_fail_decide_nothing() {
     }
 }
 
-/// A service that has just started may still be looking at this copy. It is
-/// asked until it has looked, and nothing shows meanwhile. If it never
-/// finishes, the workspace stays.
+/// A pending check must let the catalog open after the initial requests.
+/// Only the later, definitive answer can send the app to the restart page.
 #[test]
 fn a_service_still_looking_after_its_restart_is_asked_until_it_has_looked() {
     let daemon = Daemon::start(knows_it());
     let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
-    daemon.held().script.describe = unfinished();
-    daemon.end_connections();
-    desk.follows(2);
-    daemon.wait_for("every look", |held| {
-        held.requests(DESCRIBE).len() == 1 + LOOKED_AT_MOST
-    });
-    for _ in 0..200 {
-        pass(&mut desk.rt, 0.);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(desk.rt.state.data.link.is_connected());
+    daemon.held().script.at_first = vec![unfinished(); LOOKED_AT_MOST].into();
+    desk.restarts(&daemon);
+    desk.refused();
+    let held = daemon.held();
+    let requests = held.asked();
+    let second = &requests[1];
+    let catalog = second
+        .iter()
+        .position(|op| *op == CATALOG)
+        .expect("the workspace stayed open");
     assert_eq!(
-        daemon.held().requests(DESCRIBE).len(),
-        1 + LOOKED_AT_MOST,
-        "it was asked for a second round"
+        second[..catalog]
+            .iter()
+            .filter(|op| **op == DESCRIBE)
+            .count(),
+        LOOKED_AT_MOST
     );
-    assert!(daemon.held().requests(LAUNCH).is_empty());
+    assert!(!second[..catalog].contains(&LAUNCH));
+    assert_eq!(
+        second[catalog..]
+            .iter()
+            .filter(|op| **op == DESCRIBE)
+            .count(),
+        1
+    );
+    assert_eq!(held.requests(LAUNCH).len(), 1);
+    drop(held);
+    desk.asks_ck(&asked);
+    assert_eq!(asked.count(), 1);
+}
 
+#[test]
+fn a_check_that_finishes_before_the_catalog_recovers_immediately() {
+    let daemon = Daemon::start(knows_it());
+    let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
     daemon.held().script.at_first = vec![unfinished(); 3].into();
     desk.restarts(&daemon);
     desk.refused();
+    assert!(!daemon.held().asked()[1].contains(&CATALOG));
     desk.asks_ck(&asked);
 }
 

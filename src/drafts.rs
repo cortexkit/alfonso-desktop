@@ -14,6 +14,8 @@ use rune::{TextEdit, Tx};
 use crate::shared_clock::Now;
 use crate::snapshot_writer::{Queued, Saves};
 
+pub(crate) const HIRE_DRAFT: &str = "restart/hire";
+
 /// A reopened field continues writing after its last character.
 pub(crate) fn words(text: &str) -> TextEdit {
     let mut edit = TextEdit::new(text);
@@ -30,6 +32,9 @@ pub(crate) struct DraftsFile {
     /// queues, which its quit waits for.
     pub(crate) saves: Saves,
     held: Drafts,
+    /// Only a draft read at startup can bring back the Hire form. A save in
+    /// progress must never open a second form in this process.
+    pub(crate) resume_hire: bool,
     changed: bool,
     /// The change waiting to be saved must be saved at once, not after a
     /// pause: it is a post or a message on its way, which a restart must
@@ -63,7 +68,10 @@ impl DraftsFile {
         let (store, read) = Store::open(config);
         let file = store.file();
         match read {
-            Ok(held) => opened.held = held,
+            Ok(held) => {
+                opened.resume_hire = held.messages.contains_key(HIRE_DRAFT);
+                opened.held = held;
+            }
             Err(error) => {
                 let message = format!(
                     "{} could not be read ({error}); no drafts kept",
@@ -83,6 +91,12 @@ impl DraftsFile {
 
     pub(crate) fn get(&self, key: &str) -> Option<&Draft> {
         self.held.messages.get(key)
+    }
+
+    pub(crate) fn keep_hire(&mut self, text: String) -> Option<Queued> {
+        self.set_text(HIRE_DRAFT, text);
+        self.flush_pending(false);
+        self.queued()
     }
 
     pub(crate) fn notes(&self, key: &str) -> Option<&Notes> {

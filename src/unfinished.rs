@@ -10,7 +10,7 @@ use crate::panes::settings as settings_page;
 use crate::source::quick_sessions;
 use crate::source::update::Driver;
 use crate::state::window::WindowState;
-use crate::state::{App, Which};
+use crate::state::{App, Which, WindowId};
 use crate::views::Component;
 
 /// Everything unfinished, in the order it is named.
@@ -81,10 +81,22 @@ fn files(s: &App) -> bool {
 /// reply or note that is still being written, a memory's unsaved change, or
 /// what a phone may do, changed and not saved.
 fn form(s: &App) -> bool {
+    form_except(s, None)
+}
+
+/// A press to keep one form cannot consent to discarding any other form,
+/// including a covered one in this window.
+pub(crate) fn only_form(s: &App, which: WindowId) -> bool {
+    list(s) == [Unfinished::Form] && !form_except(s, Some(which))
+}
+
+fn form_except(s: &App, except: Option<WindowId>) -> bool {
     let in_a_window = |window: &WindowState| {
+        let skip = except.is_some_and(|id| std::ptr::eq(window, s.windows.get(id)));
         window
             .dialog
             .iter()
+            .skip(usize::from(skip))
             .chain(window.covered_dialogs.iter().map(|(under, _)| under))
             .any(|dialog| dialog.is_form() || dialog.holds_words())
             || window.hire_away.is_some()

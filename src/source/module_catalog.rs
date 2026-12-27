@@ -284,36 +284,43 @@ pub(super) async fn follow(
     epoch: u64,
     catalog: CatalogList,
     readiness: operator_local::Readiness,
-    again: Option<connection::Again>,
+    mut again: Option<connection::Again>,
 ) {
     let reports = Arc::new(AtomicU64::new(0));
     let local_reviews = operator_local::start(out.clone(), readiness);
     let mut active = Some(epoch);
     let mut opening = Some(catalog);
     // Set once the connection has come back: what to ask of it first.
-    let mut returned = None;
+    let mut returned = false;
     loop {
         // A drop cancels even a pending list read or retry pause. All changes
         // go through this task, so no old watch can publish after a new one.
         let state = if let Some(epoch) = active {
-            let asks = async {
-                if let Some(again) = &returned {
-                    let again: &connection::Again = again;
-                    again.ask(&consumer, &out, epoch).await;
-                }
-            };
             let follows = async {
-                tokio::join!(
-                    asks,
-                    observe(
-                        &consumer,
-                        &out,
-                        epoch,
-                        &reports,
-                        &local_reviews,
-                        opening.take()
-                    ),
-                )
+                // A replacement connection may belong to a copy
+                // that can do nothing but reopen the installed app.
+                if returned
+                    && let Some(again) = &mut again
+                    && !again.may_follow(&consumer, &out, epoch).await
+                {
+                    return;
+                }
+                let watch = observe(
+                    &consumer,
+                    &out,
+                    epoch,
+                    &reports,
+                    &local_reviews,
+                    opening.take(),
+                );
+                tokio::pin!(watch);
+                if let Some(again) = &again {
+                    tokio::select! {
+                        _ = &mut watch => return,
+                        follow = again.finish(&consumer, &out, epoch) => if !follow { return; }
+                    }
+                }
+                watch.await;
             };
             tokio::select! {
                 biased;
@@ -336,7 +343,7 @@ pub(super) async fn follow(
         if let Some(again) = &again {
             again.changed();
         }
-        returned = again.clone();
+        returned = true;
         let asks = again.is_some();
         if !out.change(move |data| {
             apply_app_confirm_advertisement(data, None);

@@ -30,6 +30,7 @@ pub mod follow;
 mod persona;
 pub mod picks;
 pub mod proposal;
+pub mod restart;
 pub mod start;
 
 pub use persona::{COMPOSED_NOT_YET, MadeOf, PROPOSED_CATALOG, PersonaAt, Preview, SEE};
@@ -335,6 +336,8 @@ pub struct Form {
     /// The persona picked before the form went to another computer, which
     /// stays picked when that computer lists the very same one.
     kept_persona: Option<(String, PersonaSource)>,
+    /// A draft must never select the default in place of a removed persona.
+    restoring_persona: bool,
     harness: usize,
     /// The harness the form started on, until the person picks one.
     started: Option<usize>,
@@ -375,6 +378,7 @@ impl Form {
             personas: Reading::Queued,
             persona: None,
             kept_persona: None,
+            restoring_persona: false,
             harness: harness.min(HARNESSES.len() - 1),
             started: Some(harness.min(HARNESSES.len() - 1)),
             lists: Default::default(),
@@ -395,6 +399,7 @@ impl Form {
     /// picked is remembered, and the harness and model start again from
     /// `harness` and `model`, as when a form opens.
     fn restart(&mut self, harness: usize, model: Option<ModelRef>) {
+        self.restoring_persona = false;
         if let Some(choice) = self.persona() {
             self.kept_persona = Some((choice.persona.id.clone(), choice.persona.source.clone()));
         }
@@ -495,6 +500,14 @@ impl Form {
                 choice.persona.id == *id && choice.persona.source == *source
             })
         };
+        if std::mem::take(&mut self.restoring_persona) {
+            self.persona = read
+                .choices
+                .iter()
+                .position(|choice| same(choice) && hireable_persona(choice))
+                .map(PersonaAt::Choice);
+            return;
+        }
         self.persona = read
             .choices
             .iter()

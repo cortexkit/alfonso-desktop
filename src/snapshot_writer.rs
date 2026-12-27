@@ -184,6 +184,13 @@ pub(crate) struct Queued {
 }
 
 impl Queued {
+    /// A handoff to another copy of Alfonso requires a successful save, not
+    /// just an answer from the writer. Waiting must not block the window.
+    pub(crate) fn saved(&self) -> Option<bool> {
+        let slot = self.shared.slot.lock().unwrap();
+        (slot.answered >= self.upto).then_some(!slot.failed)
+    }
+
     /// Blocks until the disk has answered for them, whether it took them or
     /// not, or until `deadline`. Returns whether it has answered.
     fn wait_until(&self, deadline: Instant) -> bool {

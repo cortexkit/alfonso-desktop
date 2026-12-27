@@ -62,7 +62,7 @@ pub const PURPOSE_MAX: usize = 500;
 pub const REPLY_MAX: usize = 2_000;
 
 /// Where a hire works and whom it reports to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Placement {
     /// The head of a project that has none; it reports to the person.
     Head { project: String },

@@ -3,8 +3,8 @@
 //!
 //! A program CortexKit installs on a Mac can need a permission that only the
 //! person can give, in one of the lists under Privacy & Security in System
-//! Settings. The app opens that list and puts the card beside it: the
-//! program's file to drag into the list, and two short lines on what to do.
+//! Settings. The card beside the window names the verified program and
+//! describes how to find it in that version of System Settings.
 //!
 //! Every place here is in points with the origin at the top left of the
 //! screen that has the menu bar, x to the right and y down. That is how macOS
@@ -16,6 +16,47 @@ use crate::wire::permission_setup::takes_file;
 
 /// How large the card is, its border included.
 pub const SIZE: (f64, f64) = (318., 194.);
+
+/// A list that lets the person pick a file need not accept a dropped file.
+/// Keep the visible instructions, spoken instructions and drag in agreement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guide {
+    List,
+    Control,
+}
+
+impl Guide {
+    pub fn for_mac(permission: PermissionSetupPermission, version: (i64, i64)) -> Self {
+        use PermissionSetupPermission as P;
+        match permission {
+            P::Accessibility if version >= (27, 3) => Self::Control,
+            _ => Self::List,
+        }
+    }
+
+    pub fn draggable(self, permission: PermissionSetupPermission) -> bool {
+        self == Self::List && takes_file(permission)
+    }
+
+    pub fn size(self) -> (f64, f64) {
+        match self {
+            Self::List => SIZE,
+            Self::Control => (SIZE.0, 362.),
+        }
+    }
+
+    pub fn steps(self) -> &'static [&'static str] {
+        match self {
+            Self::List => &[],
+            Self::Control => &[
+                "If the app isn’t listed, press +. Look under Recently Requested or use Choose App…",
+                "Choose Apps limits control to those apps. Computer Use needs to know when you take over in any app.",
+                "Override System Protections gives the app control of your Mac and access to all your data.",
+                "Review all five warnings. Confirm only if you agree. You can cancel and leave Computer Use off.",
+            ],
+        }
+    }
+}
 
 /// The two questions the card answers, each at the start of its own line.
 pub const LISTED: &str = "Listed?";
@@ -61,8 +102,8 @@ pub fn when_missing(
 }
 
 /// What a screen reader says for the program's tile.
-pub fn tile_label(name: &str, permission: PermissionSetupPermission) -> String {
-    if takes_file(permission) {
+pub fn tile_label(name: &str, permission: PermissionSetupPermission, guide: Guide) -> String {
+    if guide.draggable(permission) {
         format!("{name}. Drag into the list, or press to show in Finder.")
     } else {
         format!("{name}. Press to show in Finder.")
@@ -196,8 +237,13 @@ const INSET: f64 = 8.;
 ///
 /// With no such window it stands at the left edge of the screen at `home` in
 /// `screens`, the one the app is on. `None` only when there is no screen.
-pub fn place(settings: Option<Rect>, screens: &[Screen], home: usize) -> Option<(f64, f64)> {
-    let (width, height) = SIZE;
+pub fn place(
+    settings: Option<Rect>,
+    screens: &[Screen],
+    home: usize,
+    guide: Guide,
+) -> Option<(f64, f64)> {
+    let (width, height) = guide.size();
     let shown = settings.and_then(|frame| {
         let (screen, shared) = screens
             .iter()
@@ -276,7 +322,7 @@ mod tests {
     #[test]
     fn a_drag_is_named_only_where_the_list_takes_a_file() {
         for row in PERMISSION_SETUP_MACOS_ROWS {
-            let label = tile_label(row.program.as_str(), row.permission);
+            let label = tile_label(row.program.as_str(), row.permission, Guide::List);
             let missing = when_missing(row.feature, row.permission, false);
             assert!(label.starts_with(row.program.as_str()), "{label}");
             assert!(label.ends_with("to show in Finder."), "{label}");
@@ -288,6 +334,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_new_mac_control_list_is_not_a_drop_target() {
+        let permission = P::Accessibility;
+        let guide = Guide::Control;
+        assert_eq!(Guide::for_mac(permission, (27, 2)), Guide::List);
+        for version in [(27, 3), (28, 0)] {
+            assert_eq!(Guide::for_mac(permission, version), guide);
+        }
+        assert!(!guide.draggable(permission));
+        assert_eq!(
+            tile_label("Helper", permission, guide),
+            "Helper. Press to show in Finder."
+        );
+        assert!(!guide.steps().is_empty());
+        let display = screen(0., 0., 1024., 486.);
+        let (_, y) = super::place(
+            Some(Rect::new(200., 100., 720., 480.)),
+            &[display],
+            0,
+            guide,
+        )
+        .unwrap();
+        assert!(y >= display.room.y && y + guide.size().1 <= display.room.bottom());
+        for other in [P::ScreenRecording, P::FullDiskAccess] {
+            assert_eq!(Guide::for_mac(other, (27, 3)), Guide::List);
+        }
+    }
+
+    fn place(settings: Option<Rect>, screens: &[Screen], home: usize) -> Option<(f64, f64)> {
+        super::place(settings, screens, home, Guide::List)
     }
 
     /// Written out whole, so that a slip in the table can't also be in the

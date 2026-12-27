@@ -130,7 +130,7 @@ pub fn unplaced<'a>(list: &'a Listing, id: &str) -> Option<&'a str> {
 }
 
 /// The workspace the new Alfonso goes into.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Space {
     /// A workspace the registry lists.
     Listed {
@@ -164,7 +164,7 @@ impl Space {
 }
 
 /// Where in the workspace the new Alfonso goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Spot {
     /// A project the registry lists.
     Project { id: String, name: String },

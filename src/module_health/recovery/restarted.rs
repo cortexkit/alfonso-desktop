@@ -107,6 +107,21 @@ pub(crate) fn stands(s: &App) -> bool {
     matches!(&*s.data.link, Link::Recovery(Recovery::Installed)) && waits(&s.restarted)
 }
 
+/// A saved form can leave only after the writer confirmed that exact draft.
+/// Unlike the general restart button it never discards another window's work.
+pub(crate) fn after_draft(s: &mut App, window: crate::state::WindowId) -> bool {
+    if !stands(s)
+        || s.restarted.pressed
+        || super::reopen::leaving(s)
+        || !crate::unfinished::only_form(s, window)
+    {
+        return false;
+    }
+    s.close_dialog(window);
+    for_a_press(s);
+    true
+}
+
 /// Whether nothing holds this copy up any more, so that no window has to keep
 /// anything in reach and the page says that Alfonso opens again. What the
 /// person picked in the command list may still open a form.

@@ -70,6 +70,7 @@ pub(crate) mod faces;
 mod follow_tests;
 #[cfg(all(test, tests_in = "dialogs"))]
 mod persona_tests;
+mod restart;
 pub(crate) mod scenes;
 #[cfg(all(test, tests_in = "dialogs"))]
 mod start_tests;
@@ -156,6 +157,7 @@ pub struct Opened {
     /// How a press is checked and followed, for every hire but a new one on
     /// this computer, which goes at once.
     dispatch: Option<Box<Dispatch>>,
+    restart: restart::State,
     model_retry: Option<(String, std::time::Instant)>,
 }
 
@@ -347,6 +349,7 @@ impl Opened {
             there: None,
             computer_set: false,
             dispatch: None,
+            restart: restart::State::default(),
             model_retry: None,
         }
     }
@@ -416,6 +419,9 @@ impl Opened {
     }
 
     pub(crate) fn stale(&self, s: &App) -> Option<&'static str> {
+        if let Some(reason) = self.restart.unavailable {
+            return Some(reason);
+        }
         let changed = self.changed.as_ref()?;
         if !changed.review.link_current(&s.data)
             || changed.review.at.place == WritePlace::Here
@@ -595,6 +601,9 @@ fn project_folders(s: &App, id: &str) -> Folders {
 /// project's folders, which the Projects place's read then fetches: also one
 /// that says they can't be read, for as long as no list was read at all.
 pub(crate) fn wants_registry(s: &App) -> bool {
+    if restart::waiting(s) {
+        return true;
+    }
     let none = s.data.projects.registry.is_none();
     s.windows.iter().any(|window| {
         let covered = window.covered_dialogs.iter().map(|(dialog, _)| dialog);
@@ -1092,6 +1101,9 @@ impl Opened {
     }
 
     fn dispatch_facts(&self, s: &App, retry: bool) -> Option<(Operation, DispatchFacts)> {
+        if restart::required(s) {
+            return None;
+        }
         let dispatch = self.dispatch.as_ref()?;
         if self.stale(s).is_some()
             || self.checking()
@@ -1283,6 +1295,9 @@ fn dispatch(s: &mut App, facts: DispatchFacts, retry: bool, tx: &mut Tx) {
 /// makes the workspace or project the hire goes into, when it is new: the
 /// operation it authorises names those writes and the hire, in order.
 fn hire(s: &mut App, tx: &mut Tx) {
+    if restart::required(s) {
+        return;
+    }
     let Some(opened) = editable(s, tx.window_key()) else {
         return;
     };
@@ -1334,6 +1349,9 @@ fn hire(s: &mut App, tx: &mut Tx) {
 
 /// Try again sends what got no answer, or failed at a step, unchanged.
 fn retry(s: &mut App, tx: &mut Tx) {
+    if restart::required(s) {
+        return;
+    }
     let Some(Page::Making(making)) = editable(s, tx.window_key())
         .filter(|opened| opened.dispatch.is_none())
         .map(|opened| &opened.page)
@@ -2006,6 +2024,9 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The app's primary modifier: Command on macOS, Control elsewhere.
     let chord = ev.key == Key::Enter && ev.mods.cmd && !ev.mods.alt && !ev.mods.shift;
     if chord && matches!(opened.page, Page::Form) {
+        if restart::required(s) {
+            return true;
+        }
         if !tx.key_repeat() {
             if let Some(dispatch) = &opened.dispatch {
                 if let Some(control) = dispatch_control(s, opened, false)
@@ -2101,6 +2122,9 @@ fn end_follows(s: &mut App) {
 /// takes the avatar's picture once drawn.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
+    if restart::poll(s, which, tx) {
+        return true;
+    }
     let review_changed =
         maintain_changed(s, which) | elsewhere::maintain(s, which) | follow_start(s, which, tx);
     if elsewhere::show_hired(s, which, tx) {

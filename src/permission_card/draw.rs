@@ -2,13 +2,13 @@
 //! corner.
 
 use alfonso_core::permission_card as rules;
-use alfonso_core::wire::permission_setup::takes_file;
 use rune::{Cx, El, Icon, TextStyle, col, el, icon, row, text};
 
 use super::{Card, dismiss, offer, pressing, show_in_finder};
 use crate::icons;
 use crate::palette::PermissionCard as Colours;
 use crate::state::App;
+use crate::ui::scale::{S6, S10};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD};
 
 /// The keys of the card's two controls and of what stands in place of the
@@ -101,14 +101,14 @@ pub(super) fn card(card: &Card, cx: &mut Cx<App>) -> El {
     cx.focus_ring(RING, RING, colours.accent);
     let handoff = &card.handoff;
     let title = rules::title(handoff.feature);
-    let missing = rules::when_missing(handoff.feature, handoff.permission, handoff.is_app());
     let question = |words, base| line(words, LINE, SEMIBOLD, LEFT, base).color(colours.accent);
     let answer = |words: &str, base| {
         line(words, LINE, REGULAR, ANSWERS_LEFT, base)
             .max_w(RIGHT - ANSWERS_LEFT)
             .color(colours.ink)
     };
-    el().key("permission-card")
+    let body = el()
+        .key("permission-card")
         .w_full()
         .h_full()
         .fill(colours.sheet)
@@ -127,8 +127,39 @@ pub(super) fn card(card: &Card, cx: &mut Cx<App>) -> El {
             changed(&colours)
         } else {
             tile(card, &colours)
-        })
-        .child(question(rules::LISTED, LISTED_BASE))
+        });
+    if card.guide != rules::Guide::List {
+        let body = if card.changed {
+            body
+        } else {
+            let steps = col().w(rules::SIZE.0 as f32 - 2. * LEFT).gap(S10).children(
+                card.guide.steps().iter().enumerate().map(|(index, step)| {
+                    row()
+                        .w_full()
+                        .gap(S6)
+                        .items_start()
+                        .child(
+                            text(format!("{}.", index + 1))
+                                .font(TextStyle::new(LINE, SEMIBOLD).lh(SENTENCE_LINE))
+                                .color(colours.accent)
+                                .w(16.),
+                        )
+                        .child(
+                            text(*step)
+                                .font(TextStyle::new(LINE, REGULAR).lh(SENTENCE_LINE))
+                                .color(colours.ink)
+                                .grow(1.)
+                                .min_w(0.)
+                                .wrap(),
+                        )
+                }),
+            );
+            body.child(at(steps, (LEFT, 112.)))
+        };
+        return body.child(close(&colours));
+    }
+    let missing = rules::when_missing(handoff.feature, handoff.permission, handoff.is_app());
+    body.child(question(rules::LISTED, LISTED_BASE))
         .child(answer(rules::TURN_ON, LISTED_BASE))
         // A program that changed has no file to drag any more.
         .children((!card.changed).then(|| question(rules::MISSING, MISSING_BASE)))
@@ -167,14 +198,18 @@ fn tile(card: &Card, colours: &Colours) -> El {
         .border(EDGE, colours.tile_edge)
         .border_layout()
         .role("button")
-        .label(rules::tile_label(handoff.name(), handoff.permission))
+        .label(rules::tile_label(
+            handoff.name(),
+            handoff.permission,
+            card.guide,
+        ))
         .help(rules::tile_help(handoff.name()))
         .focusable(true)
         .on_pressing_change(pressing)
         .on_press(show_in_finder)
         .child(at(picture.a11y_hidden(), within(ICON_AT)))
         .child(name);
-    let tile = if takes_file(handoff.permission) {
+    let tile = if card.guide.draggable(handoff.permission) {
         let dots = (0..2).flat_map(|x| (0..3).map(move |y| (x as f32, y as f32)));
         tile.drag_out(offer)
             .drag_threshold(DRAG_STARTS)

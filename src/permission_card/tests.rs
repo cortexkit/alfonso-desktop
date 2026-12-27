@@ -294,6 +294,49 @@ fn a_press_opens_the_list_and_places_each_part_of_the_card() {
     });
 }
 
+#[test]
+fn the_new_mac_guide_keeps_finder_but_never_offers_a_drop() {
+    let feature = Feature::ComputerUse;
+    let permission = Permission::Accessibility;
+    let program = Program::Cerebellum;
+    let expected = rules::Guide::Control;
+    let file = Installed::in_an_app("new-lists", program);
+    let (mut rt, asked) = app(None);
+    rt.update(|s, _| s.data.permission_setup.show_version((27, 3)));
+    let key = open_card(&mut rt, file.handoff(feature, permission, program));
+    in_card(&mut rt, &key, |w| {
+        let tile = control(w, TILE);
+        assert!(!tile.drag_out);
+        assert_eq!(
+            tile.label.as_deref(),
+            Some("Computer Helper. Press to show in Finder.")
+        );
+        assert!(!says(w, "Drag the app into the list."));
+        let [_, _, width, height] = control(w, "permission-card").rect;
+        assert_eq!(
+            (width, height),
+            (expected.size().0 as f32, expected.size().1 as f32)
+        );
+        for step in expected.steps() {
+            let part = w
+                .elements()
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some(*step) && !e.exiting)
+                .expect("step is visible");
+            let [x, y, w, h] = part.rect;
+            assert!(
+                x > 0. && y > 100. && w > 0. && h > 0. && x + w < width && y + h < height,
+                "{step}: {:?}",
+                part.rect
+            );
+        }
+        tab_to(w, TILE);
+        press(w, Key::Enter);
+    });
+    assert!(offered(&rt).is_empty());
+    assert_eq!(revealed(&asked), [file.1.join("Computer Helper.app")]);
+}
+
 /// The card doesn't wait for ever for a window that never comes.
 #[test]
 fn the_card_opens_after_about_a_second_without_a_settings_window() {

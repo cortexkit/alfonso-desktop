@@ -45,10 +45,22 @@ pub(crate) struct Held {
     waiting: bool,
     pub(crate) hints: Hints,
     /// This Mac's macOS, by whose names the page calls the permissions.
-    macos: i64,
+    macos: (i64, i64),
 }
 
 impl Held {
+    pub(crate) fn guide(
+        &self,
+        permission: subc_client_rs::PermissionSetupPermission,
+    ) -> alfonso_core::permission_card::Guide {
+        alfonso_core::permission_card::Guide::for_mac(permission, self.macos)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn show_version(&mut self, version: (i64, i64)) {
+        self.macos = version;
+    }
+
     /// The page's rows, or why it has none. None before the first answer.
     pub(crate) fn rows(&self) -> Option<Result<Vec<rules::Row>, Gone>> {
         Some(match self.found.as_ref()? {
@@ -86,7 +98,7 @@ impl Held {
     /// test, which have neither.
     pub(crate) fn hold(&mut self, found: Result<Reading, Gone>, macos: i64) {
         self.found = Some(found);
-        self.macos = macos;
+        self.macos = (macos, 0);
     }
 
     /// Stands in for a press on `feature`'s first permission that got no
@@ -260,8 +272,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let before = crate::shown::write_stamp();
-    if Shown::peek(&s.data.permission_setup).macos == 0
-        && let Some(macos) = macos_major()
+    if Shown::peek(&s.data.permission_setup).macos == (0, 0)
+        && let Some(macos) = macos_version()
     {
         // Nothing is drawn by it before the first answer.
         Shown::quiet(&mut s.data.permission_setup).macos = macos;
@@ -666,16 +678,19 @@ pub(crate) fn close_hint(s: &mut App, feature: rules::Feature) {
     change(s, |held| held.hints.close(feature));
 }
 
-/// The first number of this Mac's macOS version, which decides what System
+/// The major and minor versions of macOS decide what System
 /// Settings calls each permission.
 #[cfg(all(target_os = "macos", not(test)))]
-fn macos_major() -> Option<i64> {
+fn macos_version() -> Option<(i64, i64)> {
     let version = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
-    i64::try_from(version.majorVersion).ok()
+    Some((
+        i64::try_from(version.majorVersion).ok()?,
+        i64::try_from(version.minorVersion).ok()?,
+    ))
 }
 
 /// A test names the version itself, so it draws the same on every system.
 #[cfg(any(not(target_os = "macos"), test))]
-fn macos_major() -> Option<i64> {
+fn macos_version() -> Option<(i64, i64)> {
     None
 }

@@ -403,7 +403,7 @@ pub(crate) fn folder_spot(folder: String) -> Spot {
 
 /// Where the hire form for `spot` in `space` hires into, and what the
 /// press on Hire must make first.
-fn place(s: &App, space: &Space, spot: &Spot) -> Option<(Place, Option<PlaceWrites>)> {
+pub(crate) fn place(s: &App, space: &Space, spot: &Spot) -> Option<(Place, Option<PlaceWrites>)> {
     match (spot, space) {
         (Spot::Project { id, .. }, _) => Some((hire::project_place(s, id)?, None)),
         (Spot::WorkspaceHead, Space::Listed { id, .. }) => Some((hire::cto_place(s, id)?, None)),

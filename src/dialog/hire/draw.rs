@@ -1107,6 +1107,23 @@ fn dispatch_button(
 }
 
 fn form_foot(s: &InWindow, opened: &Opened) -> Foot {
+    if super::restart::required(s) {
+        use super::restart;
+        let mut foot = Foot::new([(&["Tab"][..], rules::NEXT_HINT)]);
+        let (note, enabled) = restart::offer(s, opened);
+        foot.note = Some(note.into());
+        foot.note_wraps = true;
+        let opening = opened.opening().to_owned();
+        foot.actions = vec![button(
+            s,
+            restart::SAVE,
+            "Save draft and reopen Alfonso",
+            Weight::Primary,
+            enabled,
+            move |s, tx| restart::save(s, tx, &opening),
+        )];
+        return foot;
+    }
     let hints: [Hint; 2] = [(&["Tab"], rules::NEXT_HINT), (HIRE_KEYS, rules::HIRE_HINT)];
     let mut foot = Foot::new(hints);
     foot.cancel = true;

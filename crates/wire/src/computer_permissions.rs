@@ -120,13 +120,14 @@ impl Feature {
     }
 }
 
-/// The name macOS `major` uses for `permission` in System Settings.
-pub fn permission_name(permission: PermissionSetupPermission, major: i64) -> &'static str {
+/// The name macOS `version` uses for `permission` in System Settings.
+pub fn permission_name(permission: PermissionSetupPermission, version: (i64, i64)) -> &'static str {
     use PermissionSetupPermission as P;
     match permission {
-        P::Accessibility if major >= 27 => "Device Control and Data Access",
+        P::Accessibility if version >= (27, 3) => "System & App Protection Override",
+        P::Accessibility if version >= (27, 0) => "Device Control and Data Access",
         P::Accessibility => "Accessibility",
-        P::ScreenRecording if major >= 15 => "Screen & System Audio Recording",
+        P::ScreenRecording if version >= (15, 0) => "Screen & System Audio Recording",
         P::ScreenRecording => "Screen Recording",
         P::InputMonitoring => "Input Monitoring",
         P::Calendars => "Calendars",
@@ -329,16 +330,16 @@ pub struct Presses {
     pub failed: Option<VerifiedRow>,
 }
 
-/// The page's rows for what `reading` holds, on macOS `major`. A feature
+/// The page's rows for what `reading` holds, on macOS `version`. A feature
 /// that isn't served has no row.
-pub fn rows(reading: &Reading, presses: &Presses, major: i64) -> Vec<Row> {
+pub fn rows(reading: &Reading, presses: &Presses, version: (i64, i64)) -> Vec<Row> {
     Feature::ALL
         .into_iter()
-        .filter_map(|feature| row(feature, reading, presses, major))
+        .filter_map(|feature| row(feature, reading, presses, version))
         .collect()
 }
 
-fn row(feature: Feature, reading: &Reading, presses: &Presses, major: i64) -> Option<Row> {
+fn row(feature: Feature, reading: &Reading, presses: &Presses, version: (i64, i64)) -> Option<Row> {
     // Mail and Messages come as two rows about one permission, and while a
     // module is replaced two of its processes can list the same one.
     let mut permissions: Vec<(PermissionSetupPermission, Vec<Source>)> = Vec::new();
@@ -377,7 +378,7 @@ fn row(feature: Feature, reading: &Reading, presses: &Presses, major: i64) -> Op
     }
     let lines: Vec<Line> = permissions
         .into_iter()
-        .map(|(permission, sources)| line(permission, sources, presses, major))
+        .map(|(permission, sources)| line(permission, sources, presses, version))
         .collect();
     let states: Vec<State> = lines.iter().map(|line| line.state).collect();
     let state = State::of_all(&states);
@@ -406,7 +407,7 @@ fn line(
     permission: PermissionSetupPermission,
     sources: Vec<Source>,
     presses: &Presses,
-    major: i64,
+    version: (i64, i64),
 ) -> Line {
     let states: Vec<State> = sources.iter().map(|source| source.state).collect();
     let state = State::of_all(&states);
@@ -418,8 +419,10 @@ fn line(
         .and_then(|source| source.verified);
     Line {
         permission,
-        name: permission_name(permission, major),
-        sentence: sentence(permission),
+        name: permission_name(permission, version),
+        sentence: if crate::permission_card::Guide::for_mac(permission, version) == crate::permission_card::Guide::Control {
+            "Computer Use needs control of the whole Mac so it can stop when you take over. This also gives the app access to all your data."
+        } else { sentence(permission) },
         state,
         note: match state {
             State::AfterRestart => Some(
@@ -434,8 +437,13 @@ fn line(
             )),
             _ => None,
         },
-        finder: (press.is_some() && takes_file(permission))
-            .then(|| format!("Or press + in that list and choose {program}.")),
+        finder: (press.is_some() && takes_file(permission)).then(|| {
+            if crate::permission_card::Guide::for_mac(permission, version) == crate::permission_card::Guide::Control {
+                "Press + and look under Recently Requested. If the app isn’t listed, use Choose App…".to_owned()
+            } else {
+                format!("Or press + in that list and choose {program}.")
+            }
+        }),
         failed: press.is_some() && press == presses.failed,
         press,
     }

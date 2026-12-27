@@ -1,5 +1,5 @@
 //! Named scenes of the card alone, for pictures: the main window draws the
-//! card instead of the app. Draw them at the card's own size, 318x194.
+//! card instead of the app. Draw each at the size of its guide.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -17,6 +17,15 @@ use crate::state::App;
 use crate::state::window::MAIN;
 
 pub(crate) const SCENES: &[Scene] = &[
+    ("permission-card-control-273", |s| {
+        show_mac(
+            s,
+            Feature::ComputerUse,
+            Permission::Accessibility,
+            false,
+            (27, 3),
+        )
+    }),
     ("permission-card-computer-use", |s| {
         show(s, Feature::ComputerUse, Permission::Accessibility, false)
     }),
@@ -36,6 +45,16 @@ pub(crate) const SCENES: &[Scene] = &[
 ];
 
 fn show(s: &mut App, feature: Feature, permission: Permission, changed: bool) {
+    show_mac(s, feature, permission, changed, (27, 2));
+}
+
+fn show_mac(
+    s: &mut App,
+    feature: Feature,
+    permission: Permission,
+    changed: bool,
+    version: (i64, i64),
+) {
     let program = match permission {
         Permission::Calendars | Permission::Reminders | Permission::Contacts => {
             Program::CerebellumPim
@@ -47,7 +66,12 @@ fn show(s: &mut App, feature: Feature, permission: Permission, changed: bool) {
     let reply = PermissionSetupResolveReply::new(
         PermissionSetupInstallId::new("sample").expect("a plain id"),
         program,
-        PathBuf::from(format!("/sample/{}", program.as_str())),
+        if version >= (27, 3) {
+            PathBuf::from("/sample/Browser and Computer Use.app/Contents/MacOS")
+                .join(program.as_str())
+        } else {
+            PathBuf::from("/sample").join(program.as_str())
+        },
         "0".repeat(64),
         PermissionSetupFileIdentity {
             device: 0,
@@ -61,6 +85,7 @@ fn show(s: &mut App, feature: Feature, permission: Permission, changed: bool) {
     .expect("a well-formed reply");
     s.permission_card.card = Some(Card {
         key: MAIN.into(),
+        guide: super::rules::Guide::for_mac(permission, version),
         handoff: Handoff {
             feature,
             permission,

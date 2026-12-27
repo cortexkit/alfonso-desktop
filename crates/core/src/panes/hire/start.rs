@@ -370,6 +370,10 @@ pub(super) struct Start {
 }
 
 impl Start {
+    pub(super) fn picked_folder(&self) -> Option<String> {
+        self.picked.clone()
+    }
+
     /// The choice a form opens with: the folder a proposal froze, or else
     /// the project's first folder once `folders` lists one.
     pub(super) fn new(frozen: Option<&str>, folders: &Folders) -> Self {
@@ -1700,6 +1704,34 @@ mod paired_tests {
             );
             assert_eq!(form.model().unwrap().model, expected);
         }
+    }
+
+    #[test]
+    fn a_reopened_paired_hire_keeps_the_chosen_path_but_not_its_old_approval() {
+        let mut form = new_hire();
+        form.go_there(Some("ubuntu"), 0, None);
+        answered(&mut form, &[("@x/first", "1.0.0", true)], &[MODEL]);
+        let mut project = json!({"projectId":"project-reef","name":"Reef",
+            "roots":["/srv/reef","/srv/site"],"rootRecords":[
+                {"root":"/srv/reef","approval":{"state":"approved"}},
+                {"root":"/srv/site","approval":{"state":"approved"}}]});
+        reply(&mut form, &json!({}), project.clone());
+        assert!(form.open_folders().is_some() && form.choose_folder(1));
+        let draft = form.choices_for_restart();
+        let mut reopened = new_hire();
+        reopened.go_there(Some("ubuntu"), 0, None);
+        assert!(reopened.resume_choices(draft));
+        answered(&mut reopened, &[("@x/first", "1.0.0", true)], &[MODEL]);
+        no_key(&reopened);
+        reply(&mut reopened, &json!({}), project.clone());
+        assert_eq!(request(&reopened).params()["start_folder"], "/srv/site");
+        project["rootRecords"][1]["approval"]["state"] = json!("unapproved");
+        reply(&mut reopened, &json!({}), project);
+        no_key(&reopened);
+        assert_eq!(
+            reopened.paired_folder_row().unwrap().value,
+            Some("/srv/site")
+        );
     }
 
     #[test]

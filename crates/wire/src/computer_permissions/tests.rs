@@ -58,7 +58,7 @@ fn checked(rows: &[Sample<'_>]) -> Reading {
 
 /// The one row of a page about `rows`, on macOS 27.
 fn only(rows: &[Sample<'_>]) -> Row {
-    let mut page = super::rows(&checked(rows), &Presses::default(), 27);
+    let mut page = super::rows(&checked(rows), &Presses::default(), (27, 0));
     assert_eq!(page.len(), 1);
     page.remove(0)
 }
@@ -284,7 +284,7 @@ fn before_a_check_answers_no_state_is_claimed() {
         ("mail", "full-disk-access", false, None),
     ];
     let reading = checked(&sample).without_states();
-    let rows = super::rows(&reading, &Presses::default(), 27);
+    let rows = super::rows(&reading, &Presses::default(), (27, 0));
     let said: Vec<_> = rows.iter().map(|row| row.words.as_str()).collect();
     assert_eq!(
         said,
@@ -306,7 +306,7 @@ fn the_rows_keep_the_pages_order_and_leave_out_what_is_not_served() {
             ("computer-use", "accessibility", true, unknown()),
         ]),
         &Presses::default(),
-        27,
+        (27, 0),
     );
     let names: Vec<_> = page.iter().map(|row| row.feature.name()).collect();
     assert_eq!(names, ["Computer Use", "Contacts", "Mail and Messages"]);
@@ -347,7 +347,7 @@ fn two_processes_of_one_program_must_agree() {
             })
             .collect();
         let reading = Reading::checked(inventory.clone(), answers);
-        super::rows(&reading, &Presses::default(), 27).remove(0)
+        super::rows(&reading, &Presses::default(), (27, 0)).remove(0)
     };
     assert_eq!(page(["granted", "granted"]).words, "Allowed");
     for states in [["granted", "denied"], ["denied", "granted"]] {
@@ -366,19 +366,19 @@ fn a_press_that_did_nothing_shows_where_it_was_made() {
         ("computer-use", "accessibility", true, state("denied")),
         ("computer-use", "screen-recording", true, state("denied")),
     ]);
-    let page = super::rows(&reading, &Presses::default(), 27);
+    let page = super::rows(&reading, &Presses::default(), (27, 0));
     let pressed = page[0].lines[1].press.clone().unwrap();
     let failed = Presses {
         failed: Some(pressed.clone()),
         ..Presses::default()
     };
-    let lines = super::rows(&reading, &failed, 27).remove(0).lines;
+    let lines = super::rows(&reading, &failed, (27, 0)).remove(0).lines;
     assert_eq!([lines[0].failed, lines[1].failed], [false, true]);
     let unverified = Presses {
         unverified: vec![pressed],
         ..Presses::default()
     };
-    let lines = super::rows(&reading, &unverified, 27).remove(0).lines;
+    let lines = super::rows(&reading, &unverified, (27, 0)).remove(0).lines;
     assert_eq!(
         [lines[0].state, lines[1].state],
         [State::Off, State::CantBeSetUp]
@@ -387,12 +387,47 @@ fn a_press_that_did_nothing_shows_where_it_was_made() {
 
 #[test]
 fn the_names_are_the_ones_this_macos_uses() {
-    let names = |permission| [14, 15, 26, 27, 28].map(|major| permission_name(permission, major));
-    let (old, new) = ("Accessibility", "Device Control and Data Access");
-    assert_eq!(names(P::Accessibility), [old, old, old, new, new]);
+    let names = |permission| {
+        [
+            (14, 0),
+            (15, 0),
+            (26, 6),
+            (27, 0),
+            (27, 2),
+            (27, 3),
+            (28, 0),
+        ]
+        .map(|version| permission_name(permission, version))
+    };
+    let (old, middle, new) = (
+        "Accessibility",
+        "Device Control and Data Access",
+        "System & App Protection Override",
+    );
+    assert_eq!(
+        names(P::Accessibility),
+        [old, old, old, middle, middle, new, new]
+    );
     let (old, new) = ("Screen Recording", "Screen & System Audio Recording");
-    assert_eq!(names(P::ScreenRecording), [old, new, new, new, new]);
-    assert_eq!(names(P::FullDiskAccess), ["Full Disk Access"; 5]);
+    assert_eq!(
+        names(P::ScreenRecording),
+        [old, new, new, new, new, new, new]
+    );
+    assert_eq!(names(P::FullDiskAccess), ["Full Disk Access"; 7]);
+}
+
+#[test]
+fn computer_use_points_to_the_new_chooser_only_from_27_3() {
+    let reading = checked(&[("computer-use", "accessibility", true, state("denied"))]);
+    for (version, changed) in [((27, 2), false), ((27, 3), true), ((28, 0), true)] {
+        let rows = super::rows(&reading, &Presses::default(), version);
+        let line = &rows[0].lines[0];
+        assert_eq!(
+            line.finder.as_ref().unwrap().contains("Recently Requested"),
+            changed
+        );
+        assert_eq!(line.sentence.contains("all your data"), changed);
+    }
 }
 
 fn words(hints: &Hints) -> Vec<String> {

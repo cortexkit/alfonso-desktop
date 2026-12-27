@@ -1,10 +1,9 @@
 //! The small card that stands beside System Settings while the person gives
 //! one of CortexKit's programs a permission there.
 //!
-//! macOS lets only the person give these permissions: they turn a program on
-//! in a list of System Settings, or drag its file into that list first.
-//! [`open`] opens the right list and then puts the card beside it, with the
-//! program's file to drag. What the card says and where it stands is in
+//! Only the person can give these permissions. [`open`] opens System Settings
+//! and puts the guide for that version of macOS beside it. Only a list that
+//! accepts a drop gets a draggable file. The words and placement are in
 //! `alfonso_core::permission_card`; how it is drawn is in `draw.rs`, and what
 //! it asks of macOS in `mac.rs`.
 //!
@@ -20,7 +19,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use alfonso_core::permission_card::{self as rules, Rect, Screen};
-use alfonso_core::wire::permission_setup::{Handoff, takes_file};
+use alfonso_core::wire::permission_setup::Handoff;
 use rune::{
     ColorScheme, Cx, Display, DragImage, DragItem, DragOperation, El, Key, KeyEvent, LiveRegion,
     MacWindowOptions, Pixels, SharedWindowSpec, Tx, WindowHandle, WindowOptions, el,
@@ -111,6 +110,7 @@ pub(crate) struct Card {
     /// The name of the card's window.
     key: String,
     handoff: Handoff,
+    guide: rules::Guide,
     icon: Option<Pixels>,
     drag_icon: Option<DragImage>,
     /// The file at the path is no longer the one that was checked, so the
@@ -306,7 +306,8 @@ fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
         .or_else(|| displays.iter().position(|display| display.primary))
         .unwrap_or(0);
     let screens: Vec<Screen> = displays.iter().map(screen).collect();
-    let at = rules::place(settings, &screens, home);
+    let guide = Shown::peek(&s.data.permission_setup).guide(handoff.permission);
+    let at = rules::place(settings, &screens, home, guide);
     let state = Shown::quiet(&mut s.permission_card);
     let system = state.system();
     state.opened += 1;
@@ -320,12 +321,21 @@ fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
     // (`palette/fence.rs`) takes every call written `rgba(` for a colour.
     let picture = DragImage::rgba;
     let card = Card {
+        guide,
         icon: icon(ICON_PIXELS).map(|(side, rgba)| Pixels::from_rgba(side, side, rgba)),
-        drag_icon: icon(DRAG_ICON_PIXELS)
+        drag_icon: guide
+            .draggable(handoff.permission)
+            .then(|| icon(DRAG_ICON_PIXELS))
+            .flatten()
             .and_then(|(side, rgba)| picture(side, side, &rgba))
             .map(|image| image.size(DRAG_ICON, DRAG_ICON)),
         changed: file.is_none(),
-        window: Some(tx.open_shared_window(spec(key.clone(), rules::title(handoff.feature), at))),
+        window: Some(tx.open_shared_window(spec(
+            key.clone(),
+            rules::title(handoff.feature),
+            at,
+            guide,
+        ))),
         key,
         handoff,
         dragged: Cell::new(false),
@@ -360,8 +370,14 @@ fn screen(display: &Display) -> Screen {
 /// non-activating panel can still take keys from that prompt on mouse-down,
 /// even if it opened without focus. The guide must never receive keyboard input.
 /// The page that opened it has Show in Finder and takes Escape itself.
-fn spec(key: String, title: &str, at: Option<(f64, f64)>) -> SharedWindowSpec<App> {
-    let size = (rules::SIZE.0 as f32, rules::SIZE.1 as f32);
+fn spec(
+    key: String,
+    title: &str,
+    at: Option<(f64, f64)>,
+    guide: rules::Guide,
+) -> SharedWindowSpec<App> {
+    let (width, height) = guide.size();
+    let size = (width as f32, height as f32);
     let spec = SharedWindowSpec::new(key, title, size, view)
         .options(
             WindowOptions::default()
@@ -432,7 +448,7 @@ fn held(s: &App) -> Option<&Card> {
 fn offer(s: &App) -> Option<DragItem> {
     let card = held(s)?;
     card.dragged.set(true);
-    if looks_only(s) || !takes_file(card.handoff.permission) {
+    if looks_only(s) || !card.guide.draggable(card.handoff.permission) {
         return None;
     }
     let Some(path) = card.handoff.file.path_now() else {

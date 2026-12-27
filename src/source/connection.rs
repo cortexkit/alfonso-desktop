@@ -362,20 +362,16 @@ fn offers(connection: &AppTrustConnection, facts: &ConnectionFacts) -> bool {
     connection.offers_app_trust() && connection.facts() == facts
 }
 
-/// Asks again, over a connection that came back, whether Subconscious still
-/// recognises this copy, for one that was recognised before. Only the answer
-/// that it doesn't, and that the installed copy can open, changes anything.
-/// The caller gives up as soon as it hears of a drop, and one that nobody has
-/// reported yet ends this as well: the next return asks afresh.
-async fn asked_again(consumer: &SubcConsumer, platform: Platform, epoch: u64) -> bool {
+/// A new connection can have a different answer. A drop cancels this check,
+/// even if the client notices it before the caller does.
+async fn asked_again(consumer: &SubcConsumer, platform: Platform, epoch: u64) -> Option<Asked> {
     for asked in 1..=ASKED_AT_MOST {
         let same = |cut_off: bool| !cut_off && consumer.current_epoch() == epoch;
         match ask(consumer, platform, same).await {
-            Ok(asked) if asked.verdict == Verdict::Recovery(Recovery::Installed) => return true,
-            // It has been asked for long enough already.
-            Ok(asked) if !asked.checked.finished => break,
-            Ok(asked) if asked.checked.settled => return false,
-            _ if !same(false) => return false,
+            Ok(answer) if !answer.checked.finished || answer.checked.settled => {
+                return Some(answer);
+            }
+            _ if !same(false) => return None,
             _ => {}
         }
         if asked < ASKED_AT_MOST {
@@ -385,39 +381,77 @@ async fn asked_again(consumer: &SubcConsumer, platform: Platform, epoch: u64) ->
     alfonso_core::log_line!(
         "Subconscious came back, and whether it still recognises this copy couldn't be learned"
     );
-    false
+    None
 }
 
-/// Whether a connection that came back is asked again, for a copy that was
-/// recognised as it first connected. macOS knows a copy by its signature,
-/// which no restart of the service changes.
-#[derive(Clone)]
+/// On Windows and Linux an unfinished check can still identify this process
+/// after the workspace opens. Don't mistake the end of the startup wait for
+/// a decision to skip recognition on all later connections.
 pub(super) struct Again {
     platform: Platform,
     slot: Arc<Slot>,
+    unfinished: bool,
 }
 
 impl Again {
-    pub(super) fn of(recognised: bool, platform: Platform, slot: &Arc<Slot>) -> Option<Self> {
-        (recognised && platform == Platform::WindowsOrLinux).then(|| Self {
-            platform,
-            slot: slot.clone(),
+    pub(super) fn of(first: &Checked, platform: Platform, slot: &Arc<Slot>) -> Option<Self> {
+        (platform == Platform::WindowsOrLinux && (first.recognised || !first.finished)).then(|| {
+            Self {
+                platform,
+                slot: slot.clone(),
+                unfinished: !first.finished,
+            }
         })
     }
 
     /// The connection dropped or came back. From the drop on, messages wait
-    /// until [`Self::ask`] has answered: the client can be connected again
+    /// until [`Self::may_follow`] has answered: the client can be connected again
     /// before anything here hears of it.
     pub(super) fn changed(&self) {
         self.slot.asking.store(true, Ordering::Release);
     }
 
-    /// Asks over the connection numbered `epoch`, and tells the window.
-    pub(super) async fn ask(&self, consumer: &SubcConsumer, out: &Out, epoch: u64) {
+    /// Only a definite refusal stops the catalog. A short drop or an
+    /// inconclusive check must not strand the app without a catalog.
+    pub(super) async fn may_follow(
+        &mut self,
+        consumer: &SubcConsumer,
+        out: &Out,
+        epoch: u64,
+    ) -> bool {
         if self.slot.refused.load(Ordering::Acquire) {
-            return;
+            return false;
         }
-        let refused = asked_again(consumer, self.platform, epoch).await;
+        let answer = asked_again(consumer, self.platform, epoch).await;
+        self.unfinished = answer.as_ref().is_some_and(|a| !a.checked.finished);
+        self.report(out, answer.as_ref(), true)
+    }
+
+    /// Finish an outstanding check alongside the catalog watch. A drop cancels
+    /// both. Once there is a definite answer only another connection can change it.
+    pub(super) async fn finish(&self, consumer: &SubcConsumer, out: &Out, epoch: u64) -> bool {
+        if !self.unfinished {
+            return true;
+        }
+        let same = |cut_off: bool| !cut_off && consumer.current_epoch() == epoch;
+        let mut pause = Duration::from_secs(3);
+        loop {
+            tokio::time::sleep(pause).await;
+            if !same(false) {
+                return false;
+            }
+            match ask_once(consumer, self.platform, &same).await {
+                Ok(answer) if answer.checked.finished && answer.checked.settled => {
+                    return self.report(out, Some(&answer), false);
+                }
+                _ => pause = (pause * 2).min(Duration::from_secs(60)),
+            }
+        }
+    }
+
+    fn report(&self, out: &Out, answer: Option<&Asked>, resumed: bool) -> bool {
+        let refused = answer.is_some_and(|a| a.verdict == Verdict::Recovery(Recovery::Installed));
+        let recognised = answer.is_some_and(|a| a.checked.recognised);
         if refused {
             alfonso_core::log_line!(
                 "CortexKit restarted and no longer recognises this copy of Alfonso"
@@ -429,9 +463,13 @@ impl Again {
             if refused {
                 data.apply_link_answer(Link::Recovery(Recovery::Installed));
             } else {
-                messages_go(data);
+                data.recognised |= recognised;
+                if resumed {
+                    messages_go(data);
+                }
             }
         });
+        !refused
     }
 }
 

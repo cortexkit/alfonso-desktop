@@ -170,7 +170,7 @@ pub(super) fn undecided(s: &App, opened: &Opened) -> bool {
 
 /// The link the paired computer `fingerprint` is reached over now, while it
 /// can take a hire.
-fn link(s: &App, fingerprint: &str) -> Option<WritePlace> {
+pub(super) fn link(s: &App, fingerprint: &str) -> Option<WritePlace> {
     (reach(s, fingerprint) == Reach::Ready).then(|| WritePlace::Paired {
         fingerprint: fingerprint.to_owned(),
         number: s

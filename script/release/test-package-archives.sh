@@ -219,13 +219,15 @@ if python3 "$scripts/../first-install/check-setup.py" linux-arm64 'setup ck/linu
     exit 1
 fi
 grep -Fq 'ck differs from the verified download' error
-printf '0.25.50\n' > 'setup ck/linux-x64/ck-version.txt'
-if python3 "$scripts/../first-install/check-setup.py" linux-x64 'setup ck/linux-x64' dist 2> error; then
-    echo 'Accepted a ck that rejects archives with license texts' >&2
-    exit 1
-fi
-grep -Fq 'requires ck 0.25.51' error
-printf '0.25.51\n' > 'setup ck/linux-x64/ck-version.txt'
+for old in 0.25.50 0.25.51 0.25.52; do
+    printf '%s\n' "$old" > 'setup ck/linux-x64/ck-version.txt'
+    if python3 "$scripts/../first-install/check-setup.py" linux-x64 'setup ck/linux-x64' dist 2> error; then
+        echo "Accepted ck $old for first installation" >&2
+        exit 1
+    fi
+    grep -Fq 'requires ck 0.25.53' error
+done
+printf '0.25.53\n' > 'setup ck/linux-x64/ck-version.txt'
 python3 "$scripts/../first-install/check-setup.py" linux-x64 'setup ck/linux-x64' dist
 mv "$source/alfonso-desktop-bus" bus-aside
 if bash "$scripts/package-unix-archives.sh" linux x64 "$source" incomplete 'setup ck/linux-x64/ck' 2> error; then

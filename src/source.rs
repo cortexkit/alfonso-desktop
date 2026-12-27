@@ -2703,10 +2703,9 @@ async fn connect(
         Ok(Linked {
             opened,
             catalog,
-            recognised,
-            unrecognised,
+            checked,
         }) => {
-            if let Some(report) = unrecognised {
+            if let Some(report) = checked.unrecognised {
                 alfonso_core::log_line!(
                     "Subconscious did not confirm this copy of Alfonso: {report}"
                 );
@@ -2723,7 +2722,7 @@ async fn connect(
             let _ = slot.set(consumer.clone());
             // Before the first request to a module.
             connection::watch_refusals(&consumer, &out);
-            if recognised {
+            if checked.recognised {
                 out.change(|data| data.recognised = true);
             }
             tokio::spawn(module_catalog::follow(
@@ -2733,7 +2732,7 @@ async fn connect(
                 epoch,
                 catalog,
                 readiness,
-                connection::Again::of(recognised, platform, &slot),
+                connection::Again::of(&checked, platform, &slot),
             ));
             follow(consumer, &out);
             Link::Connected { modules, ready }
@@ -2757,10 +2756,7 @@ fn apply_app_confirm_advertisement(data: &mut Data, advertised: Option<bool>) {
 struct Linked {
     opened: connection::Opened,
     catalog: CatalogList,
-    recognised: bool,
-    /// For the log: what Subconscious reported, unless it recognised this
-    /// copy of Alfonso.
-    unrecognised: Option<&'static str>,
+    checked: connection::Checked,
 }
 
 /// One try: the connection and its catalog, or the link the try ends with,
@@ -2796,8 +2792,7 @@ async fn link(
     Ok(Linked {
         opened,
         catalog,
-        recognised: checked.recognised,
-        unrecognised: checked.unrecognised,
+        checked,
     })
 }
 
