@@ -555,9 +555,14 @@ fn the_card_answer_waits_for_the_vault_and_each_lost_reply_retries_that_step_onl
     assert!(top_of(&rt, "Send the answer again").is_some());
     assert_eq!(log.borrow().sent.len(), 3, "the app retried on its own");
     read_on(&mut rt);
-    // The two different retry buttons can have the same centre on Windows.
-    // Give the second one a separate click, not the end of a double click.
-    rt.update(|s, _| s.gate_clock += 1.);
+    // Both retry buttons can have the same centre. Advance the window clock:
+    // the next frame replaces the gate's time before it delivers the click.
+    let before = rt.state.gate_clock;
+    for _ in 0..12 {
+        rt.frame(0.05);
+    }
+    assert!(rt.state.gate_clock - before > 0.5);
+    assert_eq!(log.borrow().sent.len(), 3, "the app retried while waiting");
     hit(&mut rt, VAULT_RETRY, 0.);
     assert_eq!(
         vault_ops(&log),

@@ -199,14 +199,14 @@ for arch in x64 arm64; do
     verified=$(sha256 "$ck")
     # A tag build packs a ck whose license texts came with it.
     GITHUB_EVENT_NAME=push bash "$scripts/package-unix-archives.sh" linux "$arch" "$source" dist "$ck"
-    # The setup program and its ck, the license texts of each, and nothing else.
-    check_archive "$archive" alfonso-setup ck "$notices" "$ck_notices"
+    check_archive "$archive" alfonso-setup alfonso-desktop-bus ck "$notices" "$ck_notices"
     python3 "$scripts/../first-install/check-setup.py" "linux-$arch" "${ck%/*}" dist
     [[ $(<"dist/setup-ck-linux-$arch.txt") == 1.2.3 ]]
-    diff -u <(printf -- '%s\n' '-rwxr-xr-x alfonso-setup' '-rwxr-xr-x ck' "-rw-r--r-- $notices" "-rw-r--r-- $ck_notices" | sort) \
+    diff -u <(printf -- '%s\n' '-rwxr-xr-x alfonso-setup' '-rwxr-xr-x alfonso-desktop-bus' '-rwxr-xr-x ck' "-rw-r--r-- $notices" "-rw-r--r-- $ck_notices" | sort) \
         <(unzip -Z "dist/$archive" | awk '$1 ~ /^-/ { print $1, $NF }' | sort)
     unzip -oq "dist/$archive" -d linux-setup-check
     cmp linux-setup-check/alfonso-setup "$source/alfonso-desktop"
+    cmp linux-setup-check/alfonso-desktop-bus "$source/alfonso-desktop-bus"
     [[ "$(sha256 linux-setup-check/ck)" == "$verified" ]]
     [[ "$(cat linux-setup-check/ck)" == "signed ck for linux-$arch" ]]
     cmp "linux-setup-check/$notices" "$source/$notices"
@@ -219,6 +219,22 @@ if python3 "$scripts/../first-install/check-setup.py" linux-arm64 'setup ck/linu
     exit 1
 fi
 grep -Fq 'ck differs from the verified download' error
+printf '0.25.50\n' > 'setup ck/linux-x64/ck-version.txt'
+if python3 "$scripts/../first-install/check-setup.py" linux-x64 'setup ck/linux-x64' dist 2> error; then
+    echo 'Accepted a ck that rejects archives with license texts' >&2
+    exit 1
+fi
+grep -Fq 'requires ck 0.25.51' error
+printf '0.25.51\n' > 'setup ck/linux-x64/ck-version.txt'
+python3 "$scripts/../first-install/check-setup.py" linux-x64 'setup ck/linux-x64' dist
+mv "$source/alfonso-desktop-bus" bus-aside
+if bash "$scripts/package-unix-archives.sh" linux x64 "$source" incomplete 'setup ck/linux-x64/ck' 2> error; then
+    echo 'Packaged Alfonso Setup without its desktop bus helper' >&2
+    exit 1
+fi
+grep -Fq 'Missing release executable: build output/alfonso-desktop-bus' error
+mv bus-aside "$source/alfonso-desktop-bus"
+[[ ! -e incomplete ]]
 if bash "$scripts/package-unix-archives.sh" linux x64 "$source" incomplete 'missing ck' 2> error; then
     echo 'Packaged Alfonso Setup without its ck' >&2
     exit 1
@@ -241,7 +257,7 @@ grep -Fxq "A tag build of Alfonso Setup needs the license texts of its ck: setup
 [[ ! -e incomplete ]]
 GITHUB_EVENT_NAME=workflow_dispatch bash "$scripts/package-unix-archives.sh" linux x64 "$source" dist "$ck" 2> error
 diff -u <(echo "Alfonso Setup is packed without the license texts of its ck: setup ck/linux-x64/$ck_notices") error
-check_archive alfonso-setup-linux-x64.zip alfonso-setup ck "$notices"
+check_archive alfonso-setup-linux-x64.zip alfonso-setup alfonso-desktop-bus ck "$notices"
 echo 'Passed: both Alfonso Setup archives for Linux, ck unchanged, missing ck, ck with and without license texts'
 
 [[ $(bash "$scripts/check-glibc.sh" "$source" 2> floor) == 2.27 ]]

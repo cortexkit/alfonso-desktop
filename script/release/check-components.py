@@ -43,6 +43,7 @@ NONE = None
 # entry, and `updated` below says how.
 FILES = {
     "./assets/icon/*": NONE,
+    "./assets/windows/Alfonso.manifest": NONE,
     # A picture of the app's own window for the README; no program carries it.
     "./assets/readme/focus.png": NONE,
     "./assets/fonts/source_serif.ttf": "Source Serif 4",

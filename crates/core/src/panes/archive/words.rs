@@ -391,6 +391,20 @@ pub fn refusal_words_with_prompt(
     first
 }
 
+pub fn delete_result_words(
+    error: &Error,
+    facts: &Facts<'_>,
+    prompt: Option<&crate::wire::settings::lifecycle::OperatorPrompt>,
+) -> String {
+    match error {
+        Error::Refused(r) => refusal_words_with_prompt(r, facts, prompt),
+        _ if error.may_have_landed() => {
+            "Couldn’t tell whether the file was deleted. Check the archive list.".into()
+        }
+        _ => "Couldn’t send the request. The file wasn’t deleted.".into(),
+    }
+}
+
 pub fn transfer_error_words(error: &Error, facts: &Facts<'_>) -> String {
     match error {
         Error::Refused(refusal)

@@ -221,38 +221,112 @@ fn restore_locked_file_stays_unnamed_until_the_password_opens_it() {
 #[test]
 fn archived_unspent_delete_requires_a_full_hold_and_never_retries_refusal() {
     let (mut rt, seeds, calls) = window(true);
-    let pane = select(&mut rt, &seeds.account);
+    hold_delete(&mut rt, &seeds, &calls, rules::FILE_IN_USE);
+}
+
+#[test]
+fn archived_spent_delete_still_requires_the_hold_and_respects_the_identity_check() {
+    let (mut rt, seeds, calls) = window(true);
+    let seen = calls.clone();
+    rt.update(|s, _| {
+        let state = &mut *s.data.archive_fleet;
+        let file = &mut state.listing.as_mut().unwrap().archives[0];
+        assert_eq!(file.archive_id, seeds.account);
+        file.spent = true;
+        let mut original = state.calls.take().unwrap();
+        state.calls = Some(Box::new(move |op, params| {
+            if op != Op::ArchiveDelete {
+                return original(op, params);
+            }
+            seen.borrow_mut().push(op);
+            Ok(json!({"code":"operator_declined"}).to_string().into_bytes())
+        }));
+    });
+    settle(&mut rt, 3);
+    hold_delete(
+        &mut rt,
+        &seeds,
+        &calls,
+        "You declined, so nothing was changed.",
+    );
+    assert!(
+        rt.state
+            .data
+            .archive_fleet
+            .listing
+            .as_ref()
+            .unwrap()
+            .archives[0]
+            .spent
+    );
+}
+
+#[test]
+fn a_lost_archive_delete_reply_reads_the_list_instead_of_deleting_twice() {
+    let (mut rt, seeds, calls) = window(true);
+    let sent = calls.clone();
+    let file = seeds.account.clone();
+    rt.update(|s, _| {
+        let state = &mut *s.data.archive_fleet;
+        let mut original = state.calls.take().unwrap();
+        state.calls = Some(Box::new(move |op, params| {
+            if op != Op::ArchiveDelete {
+                return original(op, params);
+            }
+            assert_eq!(params, json!({"archiveId": file}));
+            sent.borrow_mut().push(op);
+            Err(subc_client_rs::CallError::OutcomeUnknown(
+                "lost reply".into(),
+            ))
+        }));
+    });
+    hold_delete(
+        &mut rt,
+        &seeds,
+        &calls,
+        "Couldn’t tell whether the file was deleted. Check the archive list.",
+    );
+    let calls = calls.borrow();
+    let delete = calls
+        .iter()
+        .position(|op| *op == Op::ArchiveDelete)
+        .unwrap();
+    assert_eq!(&calls[delete..], &[Op::ArchiveDelete, Op::ArchiveList]);
+}
+
+fn hold_delete(rt: &mut Runtime<App>, seeds: &Seeds, calls: &Sent, words: &str) {
+    let pane = select(rt, &seeds.account);
     let key = crate::panes::fleet::archived::delete_key(pane, &seeds.account);
-    press(&mut rt, &key);
+    press(rt, &key);
     assert_eq!(
-        seen(&calls, Op::ArchiveDelete),
+        seen(calls, Op::ArchiveDelete),
         0,
-        "a single press cannot delete an unspent file"
+        "a single press cannot delete an archive"
     );
     rt.frame(0.7);
-    let [x, y, w, h] = rect_of(&rt, &key).unwrap();
+    let [x, y, w, h] = rect_of(rt, &key).unwrap();
     let (x, y) = (x + w / 2., y + h / 2.);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.frame(0.);
     rt.frame(1.4);
     assert_eq!(
-        seen(&calls, Op::ArchiveDelete),
+        seen(calls, Op::ArchiveDelete),
         0,
         "the authorization is not usable before 1.5 seconds"
     );
     rt.frame(0.12);
     rt.frame(0.08);
     rt.pointer_up(x, y);
-    settle(&mut rt, 4);
-    assert_eq!(seen(&calls, Op::ArchiveDelete), 1);
-    assert!(text(&rt, rules::FILE_IN_USE));
+    settle(rt, 4);
+    assert_eq!(seen(calls, Op::ArchiveDelete), 1);
+    assert!(text(rt, words));
     rt.frame(5.);
-    settle(&mut rt, 4);
+    settle(rt, 4);
     assert_eq!(
-        seen(&calls, Op::ArchiveDelete),
+        seen(calls, Op::ArchiveDelete),
         1,
-        "an in-use refusal cannot resend a write"
+        "a refused or unanswered delete cannot resend a write"
     );
 }
 

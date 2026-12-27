@@ -259,9 +259,8 @@ pub fn can_come_back_on(targets: &Targets) -> impl Iterator<Item = &Target> {
     targets.targets.iter().filter(|target| target.can_take)
 }
 
-pub fn delete_hold(file: &File) -> Option<Duration> {
-    (!file.spent).then_some(crate::hold::DURATION)
-}
+/// A file already used for a restore is still a file the person may need.
+pub const DELETE_HOLD: Duration = crate::hold::DURATION;
 
 #[cfg(test)]
 mod tests;

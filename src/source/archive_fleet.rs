@@ -766,6 +766,13 @@ fn deleted(data: &mut Data, file: &str, result: Result<wire::Deleted, Error>) {
             refresh(data);
         }
         Err(error) => {
+            // A missing reply is not a refusal. Ask for the file list again,
+            // never for another deletion.
+            if error.may_have_landed()
+                || matches!(&error, Error::Refused(r) if r.code == "archive_not_found")
+            {
+                refresh(data);
+            }
             data.archive_fleet
                 .deletes
                 .insert(file.into(), Write::Failed(error));

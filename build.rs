@@ -103,15 +103,21 @@ fn windows_resources(manifest: &Path) {
     }
     let icon = manifest.join("assets/icon/Alfonso.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
+    // The same executable ships as Alfonso Setup.exe. Without an explicit
+    // level Windows can treat that name as a request to install as an admin,
+    // which would put CortexKit in the wrong user's account.
+    let level = manifest.join("assets/windows/Alfonso.manifest");
+    println!("cargo:rerun-if-changed={}", level.display());
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon(icon.to_str().expect("the repository path is UTF-8"))
+        .set_manifest_file(level.to_str().expect("the repository path is UTF-8"))
         .set("ProductName", "Alfonso")
         .set("FileDescription", "Alfonso")
         .set("CompanyName", "CortexKit");
     resource
         .compile()
-        .expect("Windows icon and version resource");
+        .expect("Windows icon, manifest and version resource");
 }
 
 fn sign_in_marks(manifest: &Path, out: &Path) {

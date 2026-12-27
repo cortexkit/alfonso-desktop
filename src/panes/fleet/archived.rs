@@ -414,7 +414,7 @@ fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
     }
     if let Some(file) = file.filter(|_| reached) {
         tile = tile.child(actions(s, pane, id, card.agent.as_deref(), w));
-        if rules::delete_hold(file).is_some() {
+        if !file.spent {
             let warning = if file.locked || card.name.is_none() {
                 rules::DELETE_UNNAMED_WARNING.into()
             } else {
@@ -424,10 +424,14 @@ fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
         }
         tile = tile.child(delete_button(s, pane, file));
         if let Some(source::Write::Failed(error)) = s.data.archive_fleet.deletes.get(id) {
-            let line = match error {
-                wire::Error::Refused(r) if r.code == "archive_in_use" => rules::FILE_IN_USE,
-                _ => rules::REFUSED,
+            let facts = rules::Facts {
+                name,
+                computer: s.data.this_label().unwrap_or("This computer"),
+                source_computer: None,
+                holder_name: None,
+                modules: &[],
             };
+            let line = rules::delete_result_words(error, &facts, s.data.operator_prompt());
             tile = tile.child(words(s, line, p.danger).role("status"));
         } else if let Some(copy) = s.data.archive_fleet.copies.get(id) {
             let line = match copy {
@@ -596,7 +600,7 @@ pub(crate) fn delete_hold(
     {
         return None;
     }
-    rules::delete_hold(deletable(s, which, pane, file)?)
+    deletable(s, which, pane, file).map(|_| rules::DELETE_HOLD)
 }
 
 fn deletable<'a>(s: &'a App, which: impl Which, pane: u64, file: &str) -> Option<&'a wire::File> {
@@ -641,17 +645,6 @@ fn delete_button(s: &InWindow, pane: u64, file: &wire::File) -> El {
     .shrink()
     .focusable(enabled)
     .disabled(!enabled);
-    if rules::delete_hold(file).is_none() {
-        return button.on_press(move |s: &mut App, tx: &mut Tx| {
-            if deletable(s, tx.window_key(), pane, &id)
-                .is_some_and(|file| rules::delete_hold(file).is_none())
-                && s.allows(&key, &wire::delete_operation(&id), tx)
-            {
-                source::delete(s, id.clone());
-                tx.instant();
-            }
-        });
-    }
     let progress =
         s.windows.get(window).holds.progress(&key).or_else(|| {
             (s.data.archive_fleet.delete_preview.as_ref() == Some(&id)).then_some(0.55)

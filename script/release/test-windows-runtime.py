@@ -13,6 +13,7 @@ import unittest
 CHECK = Path(__file__).with_name("check-windows-runtime.py").resolve()
 ROOT = CHECK.parents[2]
 ICON = (ROOT / "assets/icon/Alfonso.ico").read_bytes()
+MANIFEST = (ROOT / "assets/windows/Alfonso.manifest").read_bytes()
 BINARIES = ("alfonso-desktop.exe", "alfonso-launcher.exe", "alfonso-desktop-pdf.exe")
 
 
@@ -77,8 +78,8 @@ def version_bytes(version, metadata=None):
     return version_node("VS_VERSION_INFO", fixed, [string_file, var_file])
 
 
-def resource_section(icon, version, metadata):
-    """Lay out RT_ICON, RT_GROUP_ICON and RT_VERSION as a real PE resource tree."""
+def resource_section(icon, version, metadata, manifest):
+    """Lay out the application's resources as a real PE resource tree."""
     count, = struct.unpack_from("<H", icon, 4)
     group = bytearray(icon[:6])
     images = {}
@@ -93,6 +94,8 @@ def resource_section(icon, version, metadata):
         14: {1: {0: bytes(group)}},
         16: {1: {0: version_bytes(version, metadata)}},
     }
+    if manifest is not None:
+        tree[24] = {1: {0: manifest}}
     blob = bytearray()
 
     def align():
@@ -125,8 +128,8 @@ def resource_section(icon, version, metadata):
 
 
 def executable(arch, normal=b"KERNEL32.dll", delay=b"VERSION.dll", resources=True,
-               version="0.1.0", icon=None, metadata=None):
-    resource = resource_section(ICON if icon is None else icon, version, metadata) if resources else b""
+               version="0.1.0", icon=None, metadata=None, manifest=MANIFEST):
+    resource = resource_section(ICON if icon is None else icon, version, metadata, manifest) if resources else b""
     resource_raw = (len(resource) + 0x1FF) & ~0x1FF if resource else 0
     data = bytearray(0x800 + resource_raw)
 
@@ -213,6 +216,23 @@ class RuntimeCheck(unittest.TestCase):
         self.write_binaries("x64", normal=None, delay=None)
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_setup_requires_the_signed_in_users_execution_level(self):
+        for arch in ("x64", "arm64"):
+            self.write_binaries(arch)
+            for manifest, why in [
+                (None, "missing application manifest 1"),
+                (b"<", "invalid application manifest"),
+                (MANIFEST.replace(b'asInvoker', b'requireAdministrator'), "must run asInvoker"),
+                (MANIFEST.replace(b'false', b'true'), "must run asInvoker"),
+                (MANIFEST.replace(b'asm.v3', b'asm.v1'), "must run asInvoker"),
+            ]:
+                with self.subTest(arch=arch, why=why):
+                    app = BINARIES[0]
+                    (self.source / app).write_bytes(executable(arch, version=VERSIONS[app], manifest=manifest))
+                    result = self.run_check(arch)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertIn(why, result.stderr)
 
     def test_requires_all_three_programs(self):
         for binary in BINARIES:

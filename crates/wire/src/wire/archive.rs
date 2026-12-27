@@ -105,7 +105,15 @@ async fn call<T: DeserializeOwned>(
     op: Op,
     params: &impl serde::Serialize,
 ) -> Result<T, Error> {
-    reply(conn.call(op, params, call_options()).await)
+    reply(conn.call(op, params, options(op)).await)
+}
+
+fn options(op: Op) -> subc_client_rs::CallOptions {
+    // The operator prompt can still be open after a normal read times out.
+    match op {
+        Op::ArchiveDelete => super::confirmation_options(),
+        _ => call_options(),
+    }
 }
 
 fn operation(op: Op, target: &str, choice: &str) -> Operation {

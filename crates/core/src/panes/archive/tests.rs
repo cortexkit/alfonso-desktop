@@ -30,6 +30,33 @@ fn archive_work_groups_count_the_unreported_tail_without_naming_work() {
         ]
     );
 }
+#[test]
+fn archive_delete_distinguishes_a_refusal_from_a_lost_answer() {
+    for (code, expected) in [
+        ("operator_declined", "You declined"),
+        ("operator_presence_unavailable", "couldn’t ask"),
+        ("operator_approval_stale", "Something changed"),
+        ("archive_in_use", FILE_IN_USE),
+    ] {
+        let error = Error::Refused(Refusal {
+            code: code.into(),
+            detail: None,
+        });
+        let words = delete_result_words(&error, &facts(), None);
+        assert!(words.contains(expected), "{code}: {words}");
+    }
+    for error in [
+        Error::UnreadableReply,
+        Error::Unanswered { maybe_sent: true },
+    ] {
+        assert!(delete_result_words(&error, &facts(), None).contains("Couldn’t tell"));
+    }
+    assert!(
+        delete_result_words(&Error::Unanswered { maybe_sent: false }, &facts(), None)
+            .contains("wasn’t deleted")
+    );
+}
+
 fn facts() -> Facts<'static> {
     Facts {
         name: "Clio",
@@ -291,7 +318,7 @@ fn archive_before_press_uses_answered_work_protection_and_both_passwords() {
 }
 
 #[test]
-fn archived_group_joins_by_id_and_only_spent_files_skip_the_hold() {
+fn archived_group_joins_by_id_and_keeps_each_files_restore_state() {
     let listing: Listing = body(&serde_json::to_vec(&json!({"protection":"password","archives":[
         {"archiveId":"linked","createdAt":0,"size":2,"protection":"password","locked":true,"spent":false,"reason":"password"},
         {"archiveId":"unlinked","createdAt":0,"size":3,"protection":"password","locked":true,"spent":true,"reason":"password"},
@@ -319,13 +346,11 @@ fn archived_group_joins_by_id_and_only_spent_files_skip_the_hold() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].location.unwrap().agent_id, "Casey");
     assert!(!rows[0].needs_password_to_name());
-    assert_eq!(
-        delete_hold(rows[0].files[0].file),
-        Some(Duration::from_millis(1500))
-    );
+    assert!(!rows[0].files[0].file.spent);
+    assert_eq!(DELETE_HOLD, Duration::from_millis(1500));
     assert!(rows[1].has_no_file());
     assert!(rows[2].needs_password_to_name());
-    assert_eq!(delete_hold(rows[2].files[0].file), None);
+    assert!(rows[2].files[0].file.spent);
     assert!(
         !archived_group(
             &places,

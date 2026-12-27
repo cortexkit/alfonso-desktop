@@ -7,6 +7,13 @@ use super::*;
 mod follow;
 mod paired;
 
+#[test]
+fn deleting_an_archive_waits_for_the_person_without_delaying_list_reads() {
+    assert_eq!(options(Op::ArchiveDelete).timeout.as_secs(), 300);
+    assert_eq!(options(Op::ArchiveList).timeout, call_options().timeout);
+    assert_eq!(options(Op::ArchiveTicket).timeout, call_options().timeout);
+}
+
 fn root(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures")

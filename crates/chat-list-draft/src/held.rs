@@ -500,7 +500,7 @@ impl Held {
             };
             let entries = &self.entries;
             self.wanted
-                .retain(|id, rev| *rev > answer.as_of || entries.get(id).is_none_or(&stays));
+                .retain(|id, rev| *rev > answer.as_of || entries.get(id).is_none_or(stays));
             self.entries.retain(stays);
             self.spanned = next_look();
             match answer.view {

@@ -42,7 +42,8 @@ fi
 case "$os-$arch" in
     linux-arm64|linux-x64)
         if [[ -n "$setup_ck" ]]; then
-            files=("$source/alfonso-desktop" "$setup_ck")
+            # Setup also reads the desktop's appearance and text size.
+            files=("$source/alfonso-desktop" "$source/alfonso-desktop-bus" "$setup_ck")
         else
             files=("$source/alfonso-desktop" "$source/alfonso-launcher" "$source/alfonso-desktop-bus" "$source/alfonso-desktop-page-view" "$source/alfonso-desktop-pdf")
         fi
@@ -65,7 +66,7 @@ case "$os-$arch" in
             cp -- "$source/alfonso-desktop" "$staging/alfonso-setup"
             cp -- "$setup_ck" "$staging/ck"
             chmod 0755 "$staging/alfonso-setup" "$staging/ck"
-            files=("$staging/alfonso-setup" "$staging/ck")
+            files=("$staging/alfonso-setup" "$source/alfonso-desktop-bus" "$staging/ck")
             if [[ -n "$ck_notices" ]]; then files+=("$ck_notices"); fi
         else
             cp -- "$picture" "$staging/alfonso.png"

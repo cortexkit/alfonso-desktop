@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check Windows executables' runtime imports, app icon and version resources."""
+"""Check Windows executables' runtime imports, privileges, icon and version resources."""
 
 import argparse
 from pathlib import Path, PureWindowsPath
 import re
 import struct
 import sys
+import xml.etree.ElementTree as ET
 
 
 MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
@@ -19,6 +20,7 @@ ICON = ROOT / "assets/icon/Alfonso.ico"
 RT_ICON = 3
 RT_GROUP_ICON = 14
 RT_VERSION = 16
+RT_MANIFEST = 24
 RESOURCE_DIRECTORY = 2
 HIGH_BIT = 0x80000000
 OFFSET_MASK = 0x7FFFFFFF
@@ -296,6 +298,22 @@ def check_resources(image, expected_icon, version):
         require(properties.get(key) == expected, f"version property {key} is {properties.get(key)!r}, expected {expected!r}")
 
 
+def check_execution_level(image):
+    # Windows reads the process manifest from resource 1, not from a file
+    # beside the executable or from an arbitrary string in the binary.
+    data = image.resource_data(image.resource_root(), RT_MANIFEST, 1, "application manifest 1")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as error:
+        raise ImageError(f"invalid application manifest: {error}") from error
+    require(root.tag == "{urn:schemas-microsoft-com:asm.v1}assembly" and root.get("manifestVersion") == "1.0",
+            "invalid application manifest root")
+    levels = root.findall("trustInfo/security/requestedPrivileges/requestedExecutionLevel",
+                          {"": "urn:schemas-microsoft-com:asm.v3"})
+    require(len(levels) == 1 and levels[0].get("level") == "asInvoker" and levels[0].get("uiAccess") == "false",
+            "Alfonso and Alfonso Setup must run asInvoker with uiAccess disabled")
+
+
 def manifest_version(manifest):
     text = manifest.read_text(encoding="utf-8")
     package = re.search(r"(?ms)^\[package\][ \t]*\n(.*?)(?=^\[|\Z)", text)
@@ -321,6 +339,8 @@ def check(path, arch, version=None):
         raise ImageError("unexpected dynamic MSVC runtime dependencies: " + ", ".join(unexpected))
     if version is not None:
         check_resources(image, ICON.read_bytes(), version)
+    if path.name == "alfonso-desktop.exe":
+        check_execution_level(image)
 
 
 def main():
