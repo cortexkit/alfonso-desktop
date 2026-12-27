@@ -1435,7 +1435,7 @@ mod tests {
                 "model": "claude-opus-5-5", "occurred_at_ms": if step == "a" { 1_794_146_386_462u64 } else { 1_794_146_389_649 },
                 "output": 195, "prompt": if step == "a" { 305_812u64 } else { 312_358 },
                 "prompt_dropped": false, "provider": "anthropic", "reasoning": 0,
-                "retention": 1.0, "session": "ses_ff62ce462ffe6w3gKG1wPcHK6N",
+                "retention": 1.0, "session": "ses_example_call_view",
                 "source": source, "step_ref": format!("msg_{step}"), "verdict": verdict
             })
         };

@@ -391,16 +391,28 @@ mod tests {
 
     #[test]
     fn session_facts_leave_unreported_counts_unknown() {
-        // An Alfonso on Broca whose provider reports no reasoning tokens.
-        let read = facts(fixture!("phone-commands-v1/01-details-broca.json").as_bytes()).unwrap();
+        // The command examples omit usage. Exercise partial counts on
+        // the same reply shape without recording anyone's actual usage.
+        let with_counts = |raw: &str, usage: Value| {
+            let mut sample: Value = serde_json::from_str(raw).unwrap();
+            sample["result"]["usage"] = usage;
+            facts(&serde_json::to_vec(&sample).unwrap()).unwrap()
+        };
+        let read = with_counts(
+            fixture!("phone-commands-v4/01-details-broca.json"),
+            serde_json::json!({"output_tokens": 240, "steps": 3}),
+        );
         let usage = read.usage.unwrap();
         assert_eq!(usage.reasoning, None, "no step reported reasoning");
-        assert_eq!(usage.output, Some(1533558));
-        assert_eq!(usage.steps, Some(2764));
+        assert_eq!(usage.output, Some(240));
+        assert_eq!(usage.steps, Some(3));
         // An Alfonso on Pi runs with no variant.
-        let pi = facts(fixture!("phone-commands-v1/03-details-pi.json").as_bytes()).unwrap();
+        let pi = with_counts(
+            fixture!("phone-commands-v4/03-details-pi.json"),
+            serde_json::json!({"unreported_steps": 2}),
+        );
         assert_eq!(pi.model.unwrap().variant, None);
-        assert_eq!(pi.usage.unwrap().unreported_steps, Some(144));
+        assert_eq!(pi.usage.unwrap().unreported_steps, Some(2));
         // Before a session has counts, the reply has no usage; a count that
         // isn't a whole number reads as unknown rather than failing the rest.
         let early = facts(br#"{"result":{"model":{"model":"m","provider":""},"usage":{"input_tokens":-1,"steps":2}}}"#).unwrap();

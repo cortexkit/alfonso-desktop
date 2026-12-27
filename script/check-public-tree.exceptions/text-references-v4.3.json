@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/text-references-v4.3/cases.json",
+    "category": "execution-id",
+    "sha256": "b4a46fe73be4106ab404b549ad1a5138523195c7d2ac716297175810822a20a8",
+    "reason": "Chat Views' link grammar tests use invented ask and work item targets, including deliberately malformed variants."
+  },
+  {
+    "path": "fixtures/text-references-v4.3/cases.json",
+    "category": "host",
+    "sha256": "b4a46fe73be4106ab404b549ad1a5138523195c7d2ac716297175810822a20a8",
+    "reason": "Chat Views' literal x.dev URLs test links, code and mentions that must stay plain. The tests never open them."
+  }
+]

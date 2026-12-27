@@ -13,21 +13,21 @@ use crate::composer_mentions::{self, BoxAt};
 use crate::state::App;
 
 pub(super) const DETAILS: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v2/02-details-opencode2.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/02-details-opencode2.json");
 pub(super) const LIST: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v3/01-list-opencode2.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/14-list-opencode2.json");
 pub(super) const FLUSH: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v2/06-preview-flush.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/06-preview-flush.json");
 pub(super) const UNAVAILABLE: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v1/06-preview-flush.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/13-preview-flush-unavailable.json");
 pub(super) const STATUS: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v2/07-preview-status.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/07-preview-status.json");
 pub(super) const AFT: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v3/03-preview-aft-status-opencode2.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/16-preview-aft-status-opencode2.json");
 pub(super) const WRAPUP: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v3/06-preview-wrapup-opencode2.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/19-preview-wrapup-opencode2.json");
 pub(super) const DONE: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v2/11-run-flush-scheduled.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/11-run-flush-scheduled.json");
 
 pub(crate) enum Scene {
     Slash,

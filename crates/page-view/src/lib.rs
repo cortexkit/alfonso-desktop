@@ -241,9 +241,11 @@ const ANY: &str = "^[a-z][a-z0-9+.-]*://([^/@]*@)?";
 /// The hosts a page with network may not load from: this computer, private,
 /// link-local and shared addresses, `.local` names and IPv6 literals. The
 /// engines write every IPv4 address in dotted decimal before the rules see it.
+/// A final DNS root dot does not change the host. Match the complete name
+/// before the port or path, not a prefix of a public name.
 const LOCAL: &[&str] = &[
-    "localhost[:/]",
-    "[^/]*\\.localhost[:/]",
+    "localhost\\.?[:/]",
+    "[^/]*\\.localhost\\.?[:/]",
     "127\\.",
     "0\\.",
     "10\\.",
@@ -257,7 +259,7 @@ const LOCAL: &[&str] = &[
     "100\\.1[01][0-9]\\.",
     "100\\.12[0-7]\\.",
     "\\[",
-    "[^/]*\\.local[:/]",
+    "[^/]*\\.local\\.?[:/]",
 ];
 
 /// The content rules for a page, in the rule language WKWebView and
@@ -392,7 +394,10 @@ mod tests {
     const LOCAL_LOADS: &[&str] = &[
         "http://localhost/",
         "http://localhost:8080/x",
+        "https://localhost./",
+        "http://localhost.:8080/x",
         "ws://api.localhost/",
+        "ws://api.localhost./",
         "http://127.0.0.1:9999/",
         "http://user:pass@127.0.0.1/",
         "http://0.0.0.0/",
@@ -405,6 +410,7 @@ mod tests {
         "http://100.127.0.1/",
         "http://[::1]/",
         "http://printer.local/",
+        "http://printer.local./",
         "HTTP://LOCALHOST/",
     ];
     const WEB_LOADS: &[&str] = &[
@@ -415,6 +421,7 @@ mod tests {
         "http://100.63.0.1/",
         "http://100.128.0.1/",
         "https://localhost.example.com/",
+        "https://localhost.example.com./",
     ];
 
     #[test]

@@ -2,6 +2,24 @@
 set -euo pipefail
 
 scripts=$(cd "$(dirname "$0")" && pwd)
+# take-ck builds and runs a host tool, even for an Arm64 package. Git Bash
+# supplies a different link.exe, and a cross compiler targets the wrong CPU.
+python3 - "$scripts/../../.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+workflow = Path(sys.argv[1]).read_text()
+steps = re.split(r'^      - ', workflow, flags=re.M)
+verify, = [i for i, step in enumerate(steps) if 'python script/first-install/take-ck.py ' in step]
+msvc, = [i for i, step in enumerate(steps) if step.startswith('uses: ilammy/msvc-dev-cmd@')]
+if verify >= msvc or re.search(r'^\s*shell:', steps[verify], re.M):
+    sys.exit('Build the Setup verifier in the native shell before choosing the Windows target')
+# Windows process variables ignore case. In Bash the MSVC variable Platform
+# can leave $PLATFORM empty, so pass the target name directly.
+if 'take-ck.py ${{ matrix.platform }} ' not in steps[verify]:
+    sys.exit('Pass the platform from the matrix directly to the Setup verifier')
+PY
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 cd "$fixture"

@@ -76,8 +76,8 @@ pub(crate) fn id_links_scene(s: &mut App) {
     let Happening::Post { text, .. } = &mut event.what else {
         panic!("the last sample event is a post")
     };
-    *text = "The map is in ask_1c9bc2164e7a3b05 and `ask_0123456789abcdef`, \
-        the file in art_0123456789abcdef and the count in wi_43c49510."
+    *text = "The map is in ask_1234abcd4e7a3b05 and `ask_0123456789abcdef`, \
+        the file in art_0123456789abcdef and the count in wi_1234abcd."
         .into();
 }
 

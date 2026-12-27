@@ -147,7 +147,7 @@ fn a_run_held_on_a_tool_result_is_stopped_as_occipital_recorded() {
         |raw: &str| -> Value { serde_json::from_str::<Value>(raw).unwrap()["result"].clone() };
     let details =
         |raw: &str| -> LastRun { serde_json::from_value(body(raw)["lastRun"].clone()).unwrap() };
-    let held_run = details(fixture!("phone-reader-stop-held-v1/60-held-details.json"));
+    let held_run = details(fixture!("phone-reader-stop-held-v2/60-held-details.json"));
     assert_eq!(
         (held_run.state.as_str(), held_run.reason.as_deref()),
         ("paused", Some("tool_held"))
@@ -155,17 +155,22 @@ fn a_run_held_on_a_tool_result_is_stopped_as_occipital_recorded() {
     assert_eq!(held_run.ending(0, crate::clock::Zone::Local), None);
     let request = body(&format!(
         "{{\"result\": {}}}",
-        fixture!("phone-reader-stop-held-v1/61-held-stop.request.json")
+        fixture!("phone-reader-stop-held-v2/61-held-stop.request.json")
     ));
     let text = |key: &str| request[key].as_str().unwrap().to_string();
     let key: Key = (text("harness"), text("session"));
     assert_eq!(text("runId"), held_run.run_id);
+    let after = details(fixture!(
+        "phone-reader-stop-held-v2/62-held-details-after.json"
+    ));
+    assert_eq!(after.state, "active");
+    assert_ne!(after.run_id, held_run.run_id);
     assert_eq!(
         stop_params(&key, &text("runId"), &text("clientRequestId")),
         request
     );
     assert_eq!(
-        stop_outcome(Ok(fixture!("phone-reader-stop-held-v1/61-held-stop.json")
+        stop_outcome(Ok(fixture!("phone-reader-stop-held-v2/61-held-stop.json")
             .as_bytes()
             .to_vec())),
         Ok(Stopped::Stopped)

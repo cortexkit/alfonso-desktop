@@ -4,8 +4,8 @@ use crate::{attachments::Staged, clock::Zone, wire::SnapshotEvent};
 use std::sync::Arc;
 use subc_client_rs::CallError;
 
-const MOVING: &[u8] = fixture_bytes!("phone-reader-send-moved-v1/01-send-moving.json");
-const MOVED: &[u8] = fixture_bytes!("phone-reader-send-moved-v1/02-send-moved-here.json");
+const MOVING: &[u8] = fixture_bytes!("phone-reader-send-moved-v2/01-send-moving.json");
+const MOVED: &[u8] = fixture_bytes!("phone-reader-send-moved-v2/02-send-moved-here.json");
 const ARCHIVED: &[u8] = fixture_bytes!("phone-reader-archived-v1/03-send-archived.json");
 /// A runner refusing the send while its harness switches, before and after
 /// the new host started, and once the chat has left the session. Occipital

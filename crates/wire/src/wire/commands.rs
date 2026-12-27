@@ -1027,14 +1027,8 @@ mod tests {
 
     use super::*;
 
-    /// Occipital's two tagged recordings of the commands calls it passes on
-    /// to Magic Context, each a request file beside its reply. v1 was taken
-    /// against Magic Context's first build. It also holds the same calls made
-    /// from the phone through Callosum (the `phone-*` files) and a flush
-    /// preview that can't run because every queued drop is still in recent
-    /// work. v2 was taken against the build whose preview versions leave out
-    /// token counts. The desktop's own calls are tested against both.
-    const SETS: [&str; 2] = ["phone-commands-v1", "phone-commands-v2"];
+    /// The same set includes available and unavailable flush previews.
+    const SET: &str = "phone-commands-v4";
 
     fn sample_in(set: &str, name: &str) -> Vec<u8> {
         std::fs::read(
@@ -1046,13 +1040,8 @@ mod tests {
         .unwrap()
     }
 
-    /// The phone's calls (`phone-*`) were recorded only into v1.
-    fn phone(set: &str, stem: &str) -> bool {
-        set == SETS[0] || !stem.starts_with("phone-")
-    }
-
     fn sample(name: &str) -> Vec<u8> {
-        sample_in(SETS[0], name)
+        sample_in(SET, name)
     }
 
     fn value_in(set: &str, name: &str) -> Value {
@@ -1103,180 +1092,152 @@ mod tests {
 
     #[test]
     fn tagged_desktop_requests_and_subjects_are_verbatim() {
-        for set in SETS {
-            for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"] {
-                let request = value_in(set, &format!("{stem}.request.json"));
-                let p = &request["params"];
-                assert_request(
-                    set,
-                    Op::OccipitalSessionDetails,
-                    &details_request(
-                        p["session"].as_str().unwrap(),
-                        p["harness"].as_str().unwrap(),
-                    ),
-                    &format!("{stem}.request.json"),
-                );
-                let triple = decode_subject(&sample_in(set, &format!("{stem}.json")))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(
-                    serde_json::to_value(triple).unwrap(),
-                    value_in(set, &format!("{stem}.json"))["result"]["subject"]
-                );
-            }
+        let set = SET;
+        for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"] {
+            let request = value_in(set, &format!("{stem}.request.json"));
+            let p = &request["params"];
             assert_request(
                 set,
-                Op::OccipitalCommandsList,
-                &ListRequest::new(subject()),
-                "05-list-opencode2.request.json",
+                Op::OccipitalSessionDetails,
+                &details_request(
+                    p["session"].as_str().unwrap(),
+                    p["harness"].as_str().unwrap(),
+                ),
+                &format!("{stem}.request.json"),
             );
-            assert_request(
-                set,
-                Op::OccipitalCommandsPreview,
-                &params(),
-                "06-preview-flush.request.json",
-            );
-            let unknown = AppPreviewRequest::new(
-                "no-such-module",
-                "flush",
-                subject(),
-                serde_json::Map::new(),
-            );
-            assert_request(
-                set,
-                Op::OccipitalCommandsPreview,
-                &unknown,
-                "09-unknown-module.request.json",
-            );
-            let stale = value_in(set, "08-run-flush-stale.request.json");
-            let run = AppRunRequest::new(
-                params(),
-                stale["params"]["preview_version"].as_str().unwrap(),
-                stale["params"]["request_id"].as_str().unwrap(),
-            );
-            assert_request(
-                set,
-                Op::OccipitalCommandsRun,
-                &run,
-                "08-run-flush-stale.request.json",
-            );
-            let preview: Preview =
-                decode(&sample_in(set, "10-preview-flush-available.json")).unwrap();
-            let scheduled = value_in(set, "11-run-flush-scheduled.request.json");
-            let triple = scheduled["params"]["subject"].clone();
-            let p = AppPreviewRequest::new(
-                "magic-context",
-                "flush",
-                serde_json::from_value(triple).unwrap(),
-                serde_json::Map::new(),
-            );
-            let run = AppRunRequest::new(
-                p,
-                preview.version,
-                scheduled["params"]["request_id"].as_str().unwrap(),
-            );
-            assert_request(
-                set,
-                Op::OccipitalCommandsRun,
-                &run,
-                "11-run-flush-scheduled.request.json",
-            );
-            assert_request(
-                set,
-                Op::OccipitalCommandsRun,
-                &run,
-                "12-run-flush-repeat.request.json",
+            let triple = decode_subject(&sample_in(set, &format!("{stem}.json")))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(triple).unwrap(),
+                value_in(set, &format!("{stem}.json"))["result"]["subject"]
             );
         }
+        assert_request(
+            set,
+            Op::OccipitalCommandsList,
+            &ListRequest::new(subject()),
+            "05-list-opencode2.request.json",
+        );
+        assert_request(
+            set,
+            Op::OccipitalCommandsPreview,
+            &params(),
+            "06-preview-flush.request.json",
+        );
+        let unknown =
+            AppPreviewRequest::new("no-such-module", "flush", subject(), serde_json::Map::new());
+        assert_request(
+            set,
+            Op::OccipitalCommandsPreview,
+            &unknown,
+            "09-unknown-module.request.json",
+        );
+        let stale = value_in(set, "08-run-flush-stale.request.json");
+        let run = AppRunRequest::new(
+            params(),
+            stale["params"]["preview_version"].as_str().unwrap(),
+            stale["params"]["request_id"].as_str().unwrap(),
+        );
+        assert_request(
+            set,
+            Op::OccipitalCommandsRun,
+            &run,
+            "08-run-flush-stale.request.json",
+        );
+        let preview: Preview = decode(&sample_in(set, "10-preview-flush-available.json")).unwrap();
+        let scheduled = value_in(set, "11-run-flush-scheduled.request.json");
+        let triple = scheduled["params"]["subject"].clone();
+        let p = AppPreviewRequest::new(
+            "magic-context",
+            "flush",
+            serde_json::from_value(triple).unwrap(),
+            serde_json::Map::new(),
+        );
+        let run = AppRunRequest::new(
+            p,
+            preview.version,
+            scheduled["params"]["request_id"].as_str().unwrap(),
+        );
+        assert_request(
+            set,
+            Op::OccipitalCommandsRun,
+            &run,
+            "11-run-flush-scheduled.request.json",
+        );
+        assert_request(
+            set,
+            Op::OccipitalCommandsRun,
+            &run,
+            "12-run-flush-repeat.request.json",
+        );
     }
 
     #[test]
     fn every_tagged_reply_decodes_in_its_live_envelope() {
-        for set in SETS {
-            for stem in [
-                "01-details-broca",
-                "02-details-opencode2",
-                "03-details-pi",
-                "phone-01-details",
-            ]
-            .into_iter()
-            .filter(|stem| phone(set, stem))
-            {
-                assert!(
-                    decode_subject(&sample_in(set, &format!("{stem}.json")))
-                        .unwrap()
-                        .is_some()
-                );
-            }
-            for (stem, code) in [
-                ("04-details-opencode1", "invalid_request"),
-                ("09-unknown-module", "unknown_command"),
-            ] {
-                assert_eq!(
-                    decode::<Value>(&sample_in(set, &format!("{stem}.json")))
-                        .unwrap_err()
-                        .code(),
-                    Some(code)
-                );
-            }
-            for stem in ["05-list-opencode2", "phone-02-list"]
-                .into_iter()
-                .filter(|stem| phone(set, stem))
-            {
-                assert_eq!(
-                    decode::<ListReply>(&sample_in(set, &format!("{stem}.json")))
-                        .unwrap()
-                        .commands
-                        .len(),
-                    2
-                );
-            }
-            for stem in [
-                "06-preview-flush",
-                "07-preview-status",
-                "10-preview-flush-available",
-                "phone-03-preview-flush",
-                "phone-04-preview-status",
-            ]
-            .into_iter()
-            .filter(|stem| phone(set, stem))
-            {
-                let preview: Preview = decode(&sample_in(set, &format!("{stem}.json"))).unwrap();
-                assert!(!preview.version.is_empty());
-            }
-            for (stem, outcome) in [
-                ("08-run-flush-stale", "preview_stale"),
-                ("11-run-flush-scheduled", "scheduled"),
-                ("12-run-flush-repeat", "scheduled"),
-            ] {
-                assert_eq!(
-                    decode::<RunReply>(&sample_in(set, &format!("{stem}.json")))
-                        .unwrap()
-                        .outcome,
-                    outcome
-                );
-            }
-            assert_eq!(
-                sample_in(set, "11-run-flush-scheduled.json"),
-                sample_in(set, "12-run-flush-repeat.json")
+        let set = SET;
+        for stem in ["01-details-broca", "02-details-opencode2", "03-details-pi"] {
+            assert!(
+                decode_subject(&sample_in(set, &format!("{stem}.json")))
+                    .unwrap()
+                    .is_some()
             );
-            assert_eq!(decode_subject(br#"{"result":{"usage":{}}}"#).unwrap(), None);
-            assert!(matches!(
-                decode::<Preview>(br#"{"version":"bare","available":true}"#),
-                Err(Failure::Invalid(_))
-            ));
         }
+        for (stem, code) in [
+            ("04-details-opencode1", "invalid_request"),
+            ("09-unknown-module", "unknown_command"),
+        ] {
+            assert_eq!(
+                decode::<Value>(&sample_in(set, &format!("{stem}.json")))
+                    .unwrap_err()
+                    .code(),
+                Some(code)
+            );
+        }
+        let list: ListReply = decode(&sample("05-list-opencode2.json")).unwrap();
+        assert_eq!(list.commands.len(), 2);
+        let blocked: Preview = decode(&sample("13-preview-flush-unavailable.json")).unwrap();
+        assert!(!blocked.available);
+        assert_eq!(blocked.reason.as_deref(), Some("queued_in_recent_tail"));
+        for stem in [
+            "06-preview-flush",
+            "07-preview-status",
+            "10-preview-flush-available",
+        ] {
+            let preview: Preview = decode(&sample_in(set, &format!("{stem}.json"))).unwrap();
+            assert!(!preview.version.is_empty());
+        }
+        for (stem, outcome) in [
+            ("08-run-flush-stale", "preview_stale"),
+            ("11-run-flush-scheduled", "scheduled"),
+            ("12-run-flush-repeat", "scheduled"),
+        ] {
+            assert_eq!(
+                decode::<RunReply>(&sample_in(set, &format!("{stem}.json")))
+                    .unwrap()
+                    .outcome,
+                outcome
+            );
+        }
+        assert_eq!(
+            sample_in(set, "11-run-flush-scheduled.json"),
+            sample_in(set, "12-run-flush-repeat.json")
+        );
+        assert_eq!(decode_subject(br#"{"result":{"usage":{}}}"#).unwrap(), None);
+        assert!(matches!(
+            decode::<Preview>(br#"{"version":"bare","available":true}"#),
+            Err(Failure::Invalid(_))
+        ));
     }
 
-    /// Occipital's third recording: AFT's status on an OpenCode 2 and a Broca
+    /// The commands with settings: AFT's status on an OpenCode 2 and a Broca
     /// chat, and Magic Context's Summarize history (`wrapup`), the first
     /// command with a setting. Its request carries the setting the person
     /// chose, and each command's list entry names the setting the sheet asks
     /// for. The two "not here" answers read in the app's own words.
     #[test]
-    fn third_recording_reads_settings_and_not_here_answers() {
-        const SET: &str = "phone-commands-v3";
-        for stem in ["01-list-opencode2", "02-list-broca"] {
+    fn commands_read_settings_and_not_here_answers() {
+        for stem in ["14-list-opencode2", "15-list-broca"] {
             let list = decode_list(&sample_in(SET, &format!("{stem}.json"))).unwrap();
             let ids: Vec<_> = list
                 .commands
@@ -1312,19 +1273,19 @@ mod tests {
             assert_eq!(confirmation(&list.commands[0].command), Confirmation::NoRun);
         }
         // The preview request carries the setting exactly as recorded.
-        let request = value_in(SET, "06-preview-wrapup-opencode2.request.json");
+        let request = value_in(SET, "19-preview-wrapup-opencode2.request.json");
         let params: AppPreviewRequest = serde_json::from_value(request["params"].clone()).unwrap();
         assert_eq!(params.args.get("messages_to_keep"), Some(&json!(20)));
         assert_request(
             SET,
             Op::OccipitalCommandsPreview,
             &params,
-            "06-preview-wrapup-opencode2.request.json",
+            "19-preview-wrapup-opencode2.request.json",
         );
         for stem in [
-            "03-preview-aft-status-opencode2",
-            "04-preview-aft-status-broca",
-            "06-preview-wrapup-opencode2",
+            "16-preview-aft-status-opencode2",
+            "17-preview-aft-status-broca",
+            "19-preview-wrapup-opencode2",
         ] {
             let preview: Preview = decode(&sample_in(SET, &format!("{stem}.json"))).unwrap();
             assert!(preview.available, "{stem}");
@@ -1335,11 +1296,11 @@ mod tests {
         }
         for (stem, words) in [
             (
-                "05-preview-aft-status-not-bound",
+                "18-preview-aft-status-not-bound",
                 "This chat has no project for it to read.",
             ),
             (
-                "07-preview-wrapup-not-managed",
+                "20-preview-wrapup-not-managed",
                 "Not managed for this chat.",
             ),
         ] {
@@ -1369,7 +1330,7 @@ mod tests {
     /// asked; and a value not of its kind is caught here, never sent.
     #[test]
     fn settings_send_only_what_differs_from_the_defaults() {
-        let list = decode_list(&sample_in("phone-commands-v3", "01-list-opencode2.json")).unwrap();
+        let list = decode_list(&sample_in(SET, "14-list-opencode2.json")).unwrap();
         let wrapup = &list.commands[3].command.args;
         let opened: Vec<_> = wrapup.iter().map(given_default).collect();
         assert_eq!(opened, [Given::Typed("20".into())]);

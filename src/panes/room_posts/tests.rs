@@ -881,7 +881,7 @@ fn kept_rows_room_with_a_caret() {
 fn room_post_ask_id_links_open_the_ask_they_name() {
     use crate::screen_tests::click;
     use alfonso_core::wire::rooms::Happening;
-    const BARE: &str = "ask_1c9bc2164e7a3b05";
+    const BARE: &str = "ask_1234abcd4e7a3b05";
     const CODE: &str = "ask_0123456789abcdef";
     const MISSING: &str = "ask_0000000000000000";
     let mut rt = window_of((900., 700.));

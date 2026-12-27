@@ -4,7 +4,7 @@
 
 use super::*;
 
-const SESSION: &str = "ses_ff62ce462ffe6w3gKG1wPcHK6N";
+const SESSION: &str = "ses_example_call_view";
 const MESSAGE: &str = "msg_Example000000000000000002";
 const CALL: &str = "toolu_Example0000000000COUNTIN";
 const COUNTING: &str = "bash-000000000000001c";

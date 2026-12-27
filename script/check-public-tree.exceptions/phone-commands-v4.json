@@ -1,0 +1,98 @@
+[
+  {
+    "path": "fixtures/phone-commands-v4/01-details-broca.json",
+    "category": "execution-id",
+    "sha256": "111ba0675267004273d6347ffb983b1f6cb8691943b03d52f5953bb682c45caf",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/02-details-opencode2.json",
+    "category": "execution-id",
+    "sha256": "849a1d4414dc716eb67d95af135fe2a94ece24bfd08c9158289b3abf146ce3c7",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/02-details-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "2fb75095a9094ddb379c3bd7e0eabda83a81a4071141a5eed79b8bd0ac31df62",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/04-details-opencode1.request.json",
+    "category": "execution-id",
+    "sha256": "8f5cf2386b65eaf827ce14161b08c8fad4747a247178f911d97e4e32bb26ddde",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/05-list-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "6b3a4768a9e0b4542c4ea8726b13bc6c8c02e2c2ce0f7cd6fb76598611aff35f",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/06-preview-flush.request.json",
+    "category": "execution-id",
+    "sha256": "be00eb1b7a97cb75fc21296fd6137f1980641f9c2e082e772c872b8f697a852f",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/07-preview-status.request.json",
+    "category": "execution-id",
+    "sha256": "0ba4a958da6ef1b676fa3a84d7a3ac3775fb6d7ce66214b43dd6ee24cf32232e",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/08-run-flush-stale.request.json",
+    "category": "execution-id",
+    "sha256": "346509775690d2665649b3873482aada512790770f204836cc9d4d758622acb0",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/09-unknown-module.request.json",
+    "category": "execution-id",
+    "sha256": "d4cbae44e79535bf0996eed1d26d885fd3e06b08457ed97e0ea6cab4ecea94de",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/10-preview-flush-available.request.json",
+    "category": "execution-id",
+    "sha256": "a639fa0897f26ed855f9873a6746d33705f56e56a7a1148d9a7028e1e8663c20",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/11-run-flush-scheduled.request.json",
+    "category": "execution-id",
+    "sha256": "a1d0ddd6c42dd35d3bb1bebf08bdf9f0f5be180d38298d96609309ae796b0347",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/12-run-flush-repeat.request.json",
+    "category": "execution-id",
+    "sha256": "a1d0ddd6c42dd35d3bb1bebf08bdf9f0f5be180d38298d96609309ae796b0347",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/13-preview-flush-unavailable.request.json",
+    "category": "execution-id",
+    "sha256": "be00eb1b7a97cb75fc21296fd6137f1980641f9c2e082e772c872b8f697a852f",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/14-list-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "2a8a5a70e2bd7d687b893f06ab3483ac88c6e3cdca59e9737c8fb9055b22aca9",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/16-preview-aft-status-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "ca56c91dd8b67a38a4fc2c71966e9f704af518d5e44ff5b8cc214c44dfbca753",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  },
+  {
+    "path": "fixtures/phone-commands-v4/19-preview-wrapup-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "1c37c79ff1d98c56005c4cd393bd69f81c32ccdb6d2dd0874207af97a6f366ea",
+    "reason": "Chat Views' phone-commands-v4 recordings use zero-padded, invented Broca and OpenCode session and run IDs."
+  }
+]

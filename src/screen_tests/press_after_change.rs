@@ -175,7 +175,7 @@ fn moving_send_waits_visibly_and_is_taken_once_without_another_press() {
     wait_for(&mut rt, |rt| sends(rt) == 1);
     let first = rt.state.chat_sends.as_ref().unwrap()[0].clone();
     let refused = serde_json::from_slice(include_bytes!(
-        "../../fixtures/phone-reader-send-moved-v1/01-send-moving.json"
+        "../../fixtures/phone-reader-send-moved-v2/01-send-moving.json"
     ))
     .unwrap();
     let line = format!(

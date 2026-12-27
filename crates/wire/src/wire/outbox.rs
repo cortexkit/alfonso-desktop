@@ -3106,7 +3106,7 @@ mod tests {
     }
 
     /// A send refused because the Alfonso is moving to another computer
-    /// (`phone-reader-send-moved-v1`) keeps its id until the move ends:
+    /// (`phone-reader-send-moved-v2`) keeps its id until the move ends:
     /// Occipital took none of it. One refused because the Alfonso now lives on another computer,
     /// whether Occipital or the runner says so, with or without the new
     /// computer's id, can never be taken here: it offers no Try again.
@@ -3117,7 +3117,7 @@ mod tests {
         };
         let moving = || {
             refused(fixture_bytes!(
-                "phone-reader-send-moved-v1/01-send-moving.json"
+                "phone-reader-send-moved-v2/01-send-moving.json"
             ))
         };
         assert_eq!(outcome(moving()), SendState::Moving);
@@ -3134,9 +3134,9 @@ mod tests {
         );
         assert_eq!(outbox.sent[0].state, SendState::Sending);
         for body in [
-            &fixture_bytes!("phone-reader-send-moved-v1/02-send-moved-here.json")[..],
-            &fixture_bytes!("phone-reader-send-moved-v1/03-send-runner-moved.json")[..],
-            &fixture_bytes!("phone-reader-send-moved-v1/04-send-runner-moved-no-holder.json")[..],
+            &fixture_bytes!("phone-reader-send-moved-v2/02-send-moved-here.json")[..],
+            &fixture_bytes!("phone-reader-send-moved-v2/03-send-runner-moved.json")[..],
+            &fixture_bytes!("phone-reader-send-moved-v2/04-send-runner-moved-no-holder.json")[..],
         ] {
             assert_eq!(outcome(refused(body)), SendState::Elsewhere);
             let mut outbox = Outbox::default();

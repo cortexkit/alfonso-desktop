@@ -15,7 +15,7 @@ fn recorded() -> (Commands, Key, Subject) {
     let chat = ("opencode2".to_owned(), "recorded".to_owned());
     let now = Instant::now();
     let session = commands::decode_subject(include_bytes!(
-        "../../../../../fixtures/phone-commands-v2/02-details-opencode2.json"
+        "../../../../../fixtures/phone-commands-v4/02-details-opencode2.json"
     ))
     .unwrap()
     .unwrap();
@@ -28,7 +28,7 @@ fn recorded() -> (Commands, Key, Subject) {
     all.apply_list(
         &list,
         commands::decode_list(include_bytes!(
-            "../../../../../fixtures/phone-commands-v2/05-list-opencode2.json"
+            "../../../../../fixtures/phone-commands-v4/05-list-opencode2.json"
         )),
         now,
     );
@@ -61,7 +61,7 @@ fn filtering_keeps_module_order_and_the_reached_command_wraps() {
 #[test]
 fn slash_aliases_find_commands_and_only_an_exact_id_accepts_an_argument() {
     let listed = commands::decode_list(include_bytes!(
-        "../../../../../fixtures/phone-commands-v3/01-list-opencode2.json"
+        "../../../../../fixtures/phone-commands-v4/14-list-opencode2.json"
     ))
     .unwrap()
     .commands;
@@ -191,7 +191,7 @@ fn a_row_shows_its_summary_then_the_first_fact_and_figure() {
     all.apply_preview(
         &read,
         commands::decode(include_bytes!(
-            "../../../../../fixtures/phone-commands-v2/06-preview-flush.json"
+            "../../../../../fixtures/phone-commands-v4/06-preview-flush.json"
         )),
     );
     let row = slash_row(&all, &listed, Some(&params));
@@ -290,7 +290,7 @@ fn a_hold_names_the_exact_operation_without_an_attempt_id() {
     all.apply_preview(
         &read,
         commands::decode(include_bytes!(
-            "../../../../../fixtures/phone-commands-v2/06-preview-flush.json"
+            "../../../../../fixtures/phone-commands-v4/06-preview-flush.json"
         )),
     );
     let captured = operation(&all, &params).unwrap();
@@ -314,7 +314,7 @@ fn the_preview_keeps_the_last_figures_faded_until_the_changed_settings_settle() 
     let read = all.preview_request(&base, now).unwrap();
     all.begin_preview(&read, now);
     let preview: Preview = commands::decode(include_bytes!(
-        "../../../../../fixtures/phone-commands-v2/06-preview-flush.json"
+        "../../../../../fixtures/phone-commands-v4/06-preview-flush.json"
     ))
     .unwrap();
     all.apply_preview(&read, Ok(preview.clone()));
@@ -383,7 +383,7 @@ fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
         RunControl::None
     ));
     let status: Preview = commands::decode(include_bytes!(
-        "../../../../../fixtures/phone-commands-v2/07-preview-status.json"
+        "../../../../../fixtures/phone-commands-v4/07-preview-status.json"
     ))
     .unwrap();
     let table = table_words(status.table.as_ref().unwrap());
@@ -413,7 +413,7 @@ fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
         "This changed since you saw it. Check the new numbers and run it again."
     );
     let reply = commands::decode(include_bytes!(
-        "../../../../../fixtures/phone-commands-v2/11-run-flush-scheduled.json"
+        "../../../../../fixtures/phone-commands-v4/11-run-flush-scheduled.json"
     ))
     .unwrap();
     let answered = AttemptState::Answered(reply);

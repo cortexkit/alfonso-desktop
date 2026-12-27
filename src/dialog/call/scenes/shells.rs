@@ -310,7 +310,7 @@ fn encoded(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("recorded shell frame serializes")
 }
 
-const COUNT_SESSION: &str = "ses_ff62ce462ffe6w3gKG1wPcHK6N";
+const COUNT_SESSION: &str = "ses_example_call_view";
 const COUNT_MESSAGE: &str = "msg_Example000000000000000002";
 const COUNT_CALL: &str = "toolu_Example0000000000COUNTIN";
 const COUNT_TASK: &str = "bash-000000000000001c";

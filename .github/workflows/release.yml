@@ -35,12 +35,14 @@ jobs:
         include:
           - platform: darwin-arm64
             runner: macos-15
+            ck-notices: 'Alfonso Setup.app/Contents/Helpers/ck=Alfonso Setup.app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md'
             target: aarch64-apple-darwin
             programs: |
               Cargo.toml
               crates/pdf-renderer/Cargo.toml
               crates/dock-tile/Cargo.toml
           - platform: linux-x64
+            ck-notices: ck=ck-THIRD-PARTY-NOTICES.md
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             arch: x64
@@ -51,11 +53,13 @@ jobs:
               crates/bus-helper/Cargo.toml
               crates/launcher/Cargo.toml
           - platform: linux-arm64
+            ck-notices: ck=ck-THIRD-PARTY-NOTICES.md
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             arch: arm64
             programs: *linux-programs
           - platform: windows-x64
+            ck-notices: ck.exe=ck-THIRD-PARTY-NOTICES.md
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             arch: x64
@@ -68,6 +72,7 @@ jobs:
           # The x64 hosted image already has MSVC's ARM64 cross-toolchain,
           # so Windows packaging does not depend on access to ARM runners.
           - platform: windows-arm64
+            ck-notices: ck.exe=ck-THIRD-PARTY-NOTICES.md
             runner: windows-latest
             target: aarch64-pc-windows-msvc
             arch: arm64
@@ -106,6 +111,14 @@ jobs:
       - name: Check that every bundled font, picture and data file has its license listed
         if: matrix.platform == 'linux-x64'
         run: python script/release/check-components.py
+      # take-ck.py builds a Rust program to verify the signed release list.
+      # It must run on the build host, before selecting the Windows Arm target
+      # and outside Git Bash, which puts its link.exe ahead of Visual Studio's.
+      - name: Take the verified ck for Alfonso Setup
+        run: python script/first-install/take-ck.py ${{ matrix.platform }} target/setup-ck/${{ runner.os == 'Windows' && 'ck.exe' || 'ck' }}
+      - name: Require the license texts that came with ck
+        shell: bash
+        run: test -s target/setup-ck/ck-THIRD-PARTY-NOTICES.md
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         if: runner.os == 'Windows'
         with:
@@ -146,19 +159,6 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo build --locked --release -p alfonso-dock-tile --target ${{ matrix.target }}
 
-      # Only Setup carries ck, the program that installs CortexKit on a new
-      # computer. take-ck.py verifies the signed release list at
-      # cortexkit.io/releases/v1/index.json before fetching ck and its licenses.
-      - name: Take the verified ck for Alfonso Setup
-        shell: bash
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          name=ck
-          if [[ "$PLATFORM" == windows-* ]]; then name=ck.exe; fi
-          python script/first-install/take-ck.py "$PLATFORM" "target/setup-ck/$name"
-          test -s target/setup-ck/ck-THIRD-PARTY-NOTICES.md
-
       - name: Build the Linux page viewer
         if: runner.os == 'Linux'
         run: cargo build --locked --release -p alfonso-page-view --bin alfonso-desktop-page-view --target ${{ matrix.target }}
@@ -183,7 +183,7 @@ jobs:
       - name: List the license texts of everything in the archive
         # The commit this step is pinned to is written only here; the check
         # below repeats it by name.
-        uses: &third-party-notices cortexkit/commons/.github/actions/third-party-notices@2821cae466d14a7bd470215ab79b33406ec1bfd3
+        uses: &third-party-notices cortexkit/commons/.github/actions/third-party-notices@164f6d9bd1c8b29c5d293070fd24827498bf643e
         with:
           manifest-paths: ${{ matrix.programs }}
           target: ${{ matrix.target }}
@@ -205,7 +205,7 @@ jobs:
           SOURCE: target/${{ matrix.target }}/release
         run: |
           floor=$(bash script/release/check-glibc.sh "$SOURCE")
-          printf 'Highest %s glibc requirement: `GLIBC_%s`.\n' "$PLATFORM" "$floor" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Highest %s glibc requirement: %s.\n' "$PLATFORM" "GLIBC_$floor" >> "$GITHUB_STEP_SUMMARY"
           bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist
           bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist target/setup-ck/ck
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -322,9 +322,9 @@ jobs:
           program-name: Alfonso
           msvc-runtime: ${{ matrix.msvc-runtime }}
           archive: dist/alfonso-desktop-${{ matrix.platform }}.zip
-      # Alfonso Setup's program is the app's, so it carries the app's list. The
-      # texts of the `ck` beside it are a file of their own, which this check
-      # leaves alone.
+      # The Linux ck was linked with Zig and carries its own license texts.
+      # Check that file against ck, not against Alfonso's system linker.
+      # The next step compares both with the signed release's originals.
       - name: Check the license texts inside the finished Alfonso Setup archive
         uses: *third-party-notices
         with:
@@ -334,6 +334,7 @@ jobs:
           program-name: Alfonso
           msvc-runtime: ${{ matrix.msvc-runtime }}
           archive: dist/alfonso-setup-${{ matrix.platform }}.zip
+          programs-with-own-notices: ${{ matrix.ck-notices }}
 
       - name: Verify the bootstrap program and its license texts inside Setup
         run: python script/first-install/check-setup.py ${{ matrix.platform }} target/setup-ck dist
@@ -414,4 +415,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REHEARSE: ${{ github.ref_type == 'branch' && '--rehearse' || '' }}
         working-directory: dist
-        run: bash ../script/release/publish.sh "$VERSION" $REHEARSE
+        run: bash ../script/release/publish.sh "$VERSION" "$REHEARSE"

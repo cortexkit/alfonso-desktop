@@ -32,10 +32,10 @@ const NOTICE: &str =
     include_str!("../../../fixtures/mc-app-read-samples-v33/watch-summarizer-change.json");
 
 const DETAILS: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v2/02-details-opencode2.json");
-const LIST: &[u8] = include_bytes!("../../../fixtures/phone-commands-v3/01-list-opencode2.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/02-details-opencode2.json");
+const LIST: &[u8] = include_bytes!("../../../fixtures/phone-commands-v4/14-list-opencode2.json");
 const WRAPUP: &[u8] =
-    include_bytes!("../../../fixtures/phone-commands-v3/06-preview-wrapup-opencode2.json");
+    include_bytes!("../../../fixtures/phone-commands-v4/19-preview-wrapup-opencode2.json");
 /// Magic Context's acceptance of a run. No sample pins what a "Summarize
 /// history" run answers besides its outcome, so this one carries no facts.
 const SCHEDULED: &[u8] = br#"{"result":{"outcome":"scheduled"}}"#;

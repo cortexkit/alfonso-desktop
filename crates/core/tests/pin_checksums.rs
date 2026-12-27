@@ -12,6 +12,39 @@ struct Pin {
 
 const PINS: &[Pin] = &[
     Pin {
+        dir: "phone-reader-send-moved-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "616d9e2e3f40550038c7ba8b57439ba487350d70724d1a1e8299fc58961419a9",
+        )],
+        archived: &[(
+            "README.md",
+            "158c96537074eeaab57a20217c6eb7155526c0174104cbee087ff8d53405eb2c",
+        )],
+    },
+    Pin {
+        dir: "phone-commands-v4",
+        manifests: &[(
+            "SHA256SUMS",
+            "8f42d95436d6ec2c5277bc84a2377e8ea276c99ecadf06e4a550a6c12a610e12",
+        )],
+        archived: &[(
+            "README.md",
+            "01edde82ef33837f69380aac32f32884325f41d70e592e4927d2a44ccbe43d55",
+        )],
+    },
+    Pin {
+        dir: "phone-reader-stop-held-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "d70b9b14bab1a38662eac829cc3525fea8e5d3f0245dac2e58f5a6a9b3515145",
+        )],
+        archived: &[(
+            "README.md",
+            "3126f7bc513fb810fdabb9a61abbd5a9a6dd2d1e3609ee1c43bba21f8b48520b",
+        )],
+    },
+    Pin {
         // What `ck stack` prints: how CortexKit stands, a start, and what a setup
         // left undone.
         dir: "ck-stack-v1",
@@ -1130,7 +1163,7 @@ const PINS: &[Pin] = &[
         dir: "persona-authoring-v1.1",
         manifests: &[(
             "SHA256SUMS",
-            "16540091cc3d61fdc4f11c316882334ccf71e5d4ee2846e183afd494c851da94",
+            "b02adc169f14166692f3128b1b9a89c917fef9014c6ca47265decded318b6ea3",
         )],
         archived: &[(
             "README.md",
@@ -1141,7 +1174,7 @@ const PINS: &[Pin] = &[
         dir: "persona-authoring-v1.2",
         manifests: &[(
             "SHA256SUMS",
-            "3a0d2549f997eac07a581bcfd331f8045e0f89eeec445e8e5bbe152020c31066",
+            "9616c2ca603def4665c1ac16323aa8c94454d7315d26c8e1c08f1c05e2a4bcf7",
         )],
         archived: &[(
             "README.md",
@@ -1154,7 +1187,7 @@ const PINS: &[Pin] = &[
         dir: "persona-installed-run-1222",
         manifests: &[(
             "SHA256SUMS",
-            "723d87487b8288def413c5addba7d267dea31af7a77f4952e218e9c87e049e50",
+            "18fd3e796e07b8be93f4b519dbaa475c7458426df401f38003c7e073ddd9c54d",
         )],
         archived: &[],
     },
@@ -1308,10 +1341,10 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "text-references-v4.1",
+        dir: "text-references-v4.3",
         manifests: &[(
             "SHA256SUMS",
-            "ef83034f96a22fe079aa531f90ceee2ecd0b1bf1356d2eaf7ebedbf9a11446a8",
+            "d0720ecc04bea1510af2085501dcf72b9ebfeea10f51392d14590d74509d828e",
         )],
         archived: &[],
     },
@@ -2491,7 +2524,7 @@ const PINS: &[Pin] = &[
         dir: "persona-authoring-v1",
         manifests: &[(
             "SHA256SUMS",
-            "0c1faf793e8f8994d6d38a84dda17e9f93eedd796d023c00699b088985ed0e09",
+            "04e35ff0c040029582ed597df24c4c41e8dea6255696046cd100b3e62547df10",
         )],
         archived: &[(
             "README.md",

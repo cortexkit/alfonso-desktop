@@ -12,7 +12,7 @@ use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
 
 const SLASH: &str = "chat-slash-list";
 const STATUS_TABLE: &str = "command-table";
-const STALE: &[u8] = include_bytes!("../../../fixtures/phone-commands-v2/08-run-flush-stale.json");
+const STALE: &[u8] = include_bytes!("../../../fixtures/phone-commands-v4/08-run-flush-stale.json");
 
 #[derive(Clone, Copy)]
 enum Answer {

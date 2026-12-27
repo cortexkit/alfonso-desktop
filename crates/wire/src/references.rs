@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(read.project, None);
     }
 
-    /// Every case of the tagged `text-references-v4.1` set: the shared rules
+    /// Every case of the `text-references-v4.3` set: the shared rules
     /// find exactly the expected references and mentions in the project as
     /// Prefrontal serves it, and `linked` wraps exactly those, leaving every
     /// other byte alone: a reference as a link to its page, an ask, artifact
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn mentions_follow_the_shared_rules_and_link_only_their_words() {
         let cases: Vec<Value> =
-            serde_json::from_str(fixture!("text-references-v4.1/cases.json")).unwrap();
+            serde_json::from_str(fixture!("text-references-v4.3/cases.json")).unwrap();
         assert!(cases.len() >= 38, "the tagged set has 38 cases");
         assert_eq!(occipital_refs::RULES_VERSION, 4);
         for case in &cases {
@@ -355,17 +355,17 @@ mod tests {
     #[test]
     fn minted_ids_link_to_what_they_name() {
         assert_eq!(
-            linked("Answer ask_1c9bc2164e7a3b05.", None),
-            "Answer [ask_1c9bc2164e7a3b05](ask_1c9bc2164e7a3b05)."
+            linked("Answer ask_1234abcd4e7a3b05.", None),
+            "Answer [ask_1234abcd4e7a3b05](ask_1234abcd4e7a3b05)."
         );
         assert_eq!(
             linked("See art_0123456789abcdef.", None),
             "See [art_0123456789abcdef](art_0123456789abcdef)."
         );
         assert_eq!(
-            linked("Open `ask_1c9bc2164e7a3b05` or ``wi_43c49510``.", None),
-            "Open [`ask_1c9bc2164e7a3b05`](ask_1c9bc2164e7a3b05) \
-             or [``wi_43c49510``](wi_43c49510)."
+            linked("Open `ask_1234abcd4e7a3b05` or ``wi_1234abcd``.", None),
+            "Open [`ask_1234abcd4e7a3b05`](ask_1234abcd4e7a3b05) \
+             or [``wi_1234abcd``](wi_1234abcd)."
         );
         // A post naming nothing linkable stays as written.
         assert_eq!(
