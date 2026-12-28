@@ -578,8 +578,12 @@ fn a_scripted_window_does_not_corroborate_its_visible_grant() {
         install_local(s, &daemon);
         report(s, daemon.consumer.current_epoch());
     });
-    w.rt.frame(0.);
-    let baseline = daemon.asked(LOCAL);
+    // Startup asks about this computer’s key even in a look-only window.
+    // One frame can queue that read without the service having seen it.
+    w.until("the startup key status reply", |s| {
+        keys(s).test_local_answers() == 1
+    });
+    local_transcript(&daemon, 1, &[]);
     assert!(w.state().run().looks_only() && !w.state().run().has_real_window());
     show(&mut w, None, vec![original.clone()], &original.id);
     w.open(&original.id);
@@ -595,7 +599,7 @@ fn a_scripted_window_does_not_corroborate_its_visible_grant() {
     });
     assert_no_answer_controls(&mut w);
     assert!(observation(w.state(), None, &original.id).is_none());
-    local_transcript(&daemon, baseline, &[]);
+    local_transcript(&daemon, 1, &[]);
 }
 
 #[test]

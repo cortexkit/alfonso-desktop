@@ -308,6 +308,39 @@ pub fn thing(entry: &Entry, words: Option<&str>, setting: &Setting, outside: &dy
     made
 }
 
+/// A thumbnail proves that the chat knows a file, not that this computer
+/// can attach it. Sending the caption alone would withdraw the original.
+/// Read the raw parts: the display decoder skips parts it doesn't recognize.
+pub fn retry_text(entry: &Entry) -> Result<&str, &'static str> {
+    const INCOMPLETE: &str = "This computer can’t verify the complete message.";
+    let parts = entry
+        .content
+        .get("parts")
+        .and_then(Value::as_array)
+        .ok_or(INCOMPLETE)?;
+    if parts.iter().any(|part| part["type"] == "file") {
+        return Err(
+            "This computer doesn’t have the original files. Use the device you sent them from.",
+        );
+    }
+    let text = entry
+        .text()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(INCOMPLETE)?;
+    if entry
+        .content
+        .get("length")
+        .is_some_and(|len| len.as_u64() != Some(text.len() as u64))
+    {
+        return Err(INCOMPLETE);
+    }
+    match parts.as_slice() {
+        [] => Ok(text),
+        [part] if part["type"] == "text" && part["text"] == text => Ok(text),
+        _ => Err(INCOMPLETE),
+    }
+}
+
 /// An entry on its way to become a thing.
 struct One<'a> {
     entry: &'a Entry,
@@ -553,22 +586,27 @@ impl One<'_> {
         // Whoever sent it, a message that was refused can be taken back from
         // here, so that its row doesn't stay for as long as the chat does.
         let is_over = self.entry.state == State::Refused || here.not_deleted.is_some();
-        // Its words can be sent once more, too. Its files were only on the device
-        // that sent it. One that couldn't be deleted may stand here because its
-        // words went again already.
-        let has_words = self
-            .entry
-            .text()
-            .is_some_and(|text| !text.trim().is_empty());
-        let goes_again =
-            self.entry.state == State::Refused && here.not_deleted.is_none() && has_words;
-        if self.setting.takes_back && !is_sent_here && goes_again {
+        let comes_back = self.setting.takes_back && !is_sent_here;
+        let goes_again = comes_back
+            && self.entry.state == State::Refused
+            && here.not_deleted.is_none()
+            && match retry_text(self.entry) {
+                Ok(_) => true,
+                Err(why) => {
+                    sending.reason = Some(match sending.reason {
+                        Some(reason) => format!("{reason} {why}"),
+                        None => why.to_owned(),
+                    });
+                    false
+                }
+            };
+        if goes_again {
             sending.actions.push(Action {
                 label: "Send again".into(),
                 does: Some(items::Does::TryAgain),
             });
         }
-        if self.setting.takes_back && !is_sent_here && is_over {
+        if comes_back && is_over {
             sending.actions.push(Action {
                 label: "Delete".into(),
                 does: Some(items::Does::Delete),

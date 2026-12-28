@@ -401,6 +401,30 @@ fn a_message_stands_as_the_app_that_sent_it_says() {
     assert_eq!(does(&refused), [items::Does::Delete]);
 }
 
+#[test]
+fn a_text_retry_requires_the_complete_message_not_just_a_preview() {
+    use crate::list::thing::retry_text;
+    let mut message = in_state(waiting("p", "Olá"), State::Refused);
+    assert_eq!(retry_text(&message), Ok("Olá"));
+    message.content.insert("length".into(), 4.into());
+    assert_eq!(retry_text(&message), Ok("Olá"));
+    for parts in [
+        json!([{"type":"text","text":"Olá"},{"type":"file"}]),
+        json!([{"type":"file","mime":"application/pdf"}]),
+        json!([{"type":"unknown"}]),
+        json!([{"type":"text","text":"Different"}]),
+        json!(null),
+    ] {
+        message.content.insert("parts".into(), parts);
+        assert!(retry_text(&message).is_err());
+    }
+    message.content.remove("parts");
+    assert!(retry_text(&message).is_err());
+    message.content.insert("parts".into(), json!([]));
+    message.content.insert("length".into(), 40.into());
+    assert!(retry_text(&message).is_err());
+}
+
 /// The app has the picture that the person sends. While the message waits, its
 /// entry knows only the picture's name, and drawn from that the picture would go
 /// and come back. Once the Fonso has the message, its entry names the picture.

@@ -88,15 +88,6 @@ pub enum Others {
     Answer,
 }
 
-/// Whether the app shows the page. Off while it isn't finished: the views
-/// then stand empty, as before.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests.
-fn offered() -> bool {
-    OFFERED || cfg!(any(test, feature = "test-support"))
-}
-
 /// Whether the page stands in place of the views, and as which. `place` is
 /// where a Fonso lives, once Entorhinal has said; one whose place isn't known
 /// counts as active. `hired` is a Fonso just hired that the list of Fonsos
@@ -109,8 +100,7 @@ pub fn page<'a>(
     place: impl Fn(&str) -> Option<&'a Place>,
     hired: Option<&str>,
 ) -> Option<Page> {
-    let known = offered()
-        && source == Source::Live
+    let known = source == Source::Live
         && link.is_connected()
         && fleet.read
         && fleet.failed.is_none()

@@ -273,8 +273,10 @@ fn refused_words<'a>(data: &'a Data, chat: &Key, id: &str) -> Option<&'a str> {
         return None;
     }
     let entry = data.chat_list(chat)?.held().entry(id)?;
-    let words = entry.text().filter(|_| entry.state == State::Refused)?;
-    (!words.trim().is_empty()).then_some(words)
+    if entry.state != State::Refused || data.outbox.get(id).is_some() {
+        return None;
+    }
+    alfonso_chat::list::thing::retry_text(entry).ok()
 }
 
 /// One press on Send now: the waiting message exactly as it stood, moved
@@ -840,8 +842,8 @@ impl App {
 
     /// Send again on message `id`, which the chat of `agent` has as refused and which
     /// this app doesn't hold: another device sent it, or the drafts file is gone.
-    /// Its words go as a new message, and the refused one is taken back. Its files
-    /// don't go: only the device that sent it had them.
+    /// Only complete text can go this way. A file needs the original message,
+    /// which the device showing the retry might not have.
     pub(super) fn send_words_again(
         &mut self,
         pane: u64,

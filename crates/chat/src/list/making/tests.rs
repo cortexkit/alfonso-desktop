@@ -362,7 +362,7 @@ pub(in crate::list) fn entry(id: &str, kind: Kind, at: u32, content: Value) -> E
 }
 
 pub(in crate::list) fn waiting(id: &str, text: &str) -> Entry {
-    let mut entry = entry(id, Kind::Person, 0, json!({"text": text}));
+    let mut entry = entry(id, Kind::Person, 0, json!({"text": text, "parts": []}));
     entry.place = format!("~{id}");
     let queued = json!({"acceptedAtMs": NOON, "state": "queued"});
     if let Value::Object(queued) = queued {

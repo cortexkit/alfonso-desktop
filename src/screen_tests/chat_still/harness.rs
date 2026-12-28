@@ -174,7 +174,136 @@ fn a_refused_message_that_the_new_list_has_a_second_later_goes_along_too() {
     stands_in_the_new_chat(&played);
 }
 
-/// It was sent from the phone, or by a copy of the app that lost its file.
+fn remote_message(level: Level, content: Value) -> Played {
+    let (opened, _) = recorded("anthropic");
+    let mut played = Played::new(&opened, level);
+    let mut update = news(&opened);
+    update.entries[0].content = content.as_object().unwrap().clone();
+    played.rt.update(|s, _| s.chat_sends = Some(Vec::new()));
+    played.hears(&update);
+    played.rests();
+    played.rt.update(|s, _| {
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+    });
+    played
+}
+
+fn refused_photo() -> Value {
+    json!({
+        "state": "unsent", "reason": "error", "runnerCode": "account_limit_exhausted",
+        "text": WORDS, "parts": [{"type": "file", "filename": "pixel.jpg", "mime": "image/jpeg",
+            "attachment_id": "00000000000000000000000000000001", "byteCount": 629,
+            "sha256": "6ed4511bd5ede484a9bc65addb98f9c276c3950310642e6237358ee96c328a50"}]
+    })
+}
+
+#[test]
+fn a_refused_phone_picture_never_offers_to_send_or_edit_only_its_caption() {
+    for level in Level::ALL {
+        let mut played = remote_message(level, refused_photo());
+        let rt = &played.rt;
+        assert_eq!(times(rt, WORDS), 1);
+        if rect_of(rt, &format!("sent-retry-{ID}")).is_some() {
+            presses(&mut played, "retry");
+        }
+        let rt = &played.rt;
+        assert!(
+            rt.state.chat_sends.as_ref().unwrap().is_empty(),
+            "retry sent a caption without its picture"
+        );
+        assert!(rt.state.chat_send_operations.is_empty());
+        for action in ["retry", "edit"] {
+            assert!(rect_of(rt, &format!("sent-{action}-{ID}")).is_none());
+        }
+        assert_eq!(
+            times(rt, "This computer doesn’t have the original files."),
+            1
+        );
+        assert!(rect_of(rt, &format!("sent-delete-{ID}")).is_some());
+        presses(&mut played, "delete");
+        assert_eq!(
+            played.rt.state.chat_send_operations,
+            [take_back_operation(&played.chat.1, ID)]
+        );
+    }
+}
+
+/// A press can be checked while a more complete chat entry arrives. The
+/// original chat entry stays put even if the computer confirms the earlier press.
+#[test]
+fn a_stale_retry_cannot_withdraw_a_refused_phone_picture() {
+    use crate::source::screen_reader::Recorder;
+    use alfonso_core::wire::Link;
+    use rune::accesskit::Action;
+    use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
+
+    for action in ["retry"] {
+        for gains_file in [false, true] {
+            let (mut played, opened) = with_refused(Level::Work, false);
+            played.rests();
+            played.rt.update(|s, _| {
+                *s.data.link = Link::Connected {
+                    modules: 2,
+                    ready: 2,
+                };
+                s.data.sign_ins_transport_epoch = Some(8);
+                s.screen_reader.recorded = Some(Recorder::new(8));
+            });
+            let key = format!("sent-{action}-{ID}");
+            assert!(played.rt.accessibility_action(&key, Action::Click, None));
+            played.rt.frame(0.);
+            let recorded = played.rt.state.screen_reader.recorded.as_ref().unwrap();
+            assert_eq!(recorded.asks.len(), 1, "one confirmation for {action}");
+            assert!(played.rt.state.chat_send_operations.is_empty());
+
+            if gains_file {
+                let mut update = news(&opened);
+                update.after = Some(update.as_of);
+                update.as_of += 1;
+                update.entries[0].rev = update.as_of;
+                update.entries[0].content = refused_photo().as_object().unwrap().clone();
+                played.hears(&update);
+            }
+            let rt = &mut played.rt;
+            let now = crate::gate::now(&rt.state);
+            let recorded = rt.state.screen_reader.recorded.as_mut().unwrap();
+            let waited = recorded.asks[0].answer(Outcome::Confirmed { window_ms: 0 }, now);
+            settle(rt, 5);
+            let sent = rt.state.chat_sends.as_ref().unwrap();
+            if gains_file {
+                assert!(
+                    rt.state.chat_send_operations.is_empty(),
+                    "stale {action} took the picture back"
+                );
+                assert!(sent.is_empty());
+                assert!(rt.state.data.outbox.sent.is_empty());
+                assert_eq!(times(rt, WORDS), 1);
+            } else {
+                assert!(waited);
+                assert_eq!(rt.state.chat_send_operations.len(), 1, "confirmed {action}");
+                assert_eq!(sent.len(), usize::from(action == "retry"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_complete_phone_text_with_an_empty_file_list_can_still_be_sent_once() {
+    let mut played = remote_message(
+        Level::Work,
+        json!({"text":WORDS,"state":"unsent","reason":"error","parts":[]}),
+    );
+    presses(&mut played, "retry");
+    let state = &played.rt.state;
+    let [went] = state.chat_sends.as_deref().unwrap() else {
+        panic!("expected one retry")
+    };
+    assert_eq!(went.text, WORDS);
+    assert!(went.files.is_empty());
+    assert_eq!(state.chat_send_operations.len(), 1);
+}
+
+/// A complete text-only message sent from the phone.
 #[test]
 fn a_refused_message_of_another_device_is_sent_again_with_its_words_alone() {
     let (mut played, _) = with_refused(Level::Work, false);
