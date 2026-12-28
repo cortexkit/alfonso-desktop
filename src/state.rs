@@ -408,6 +408,7 @@ impl App {
             palette,
             kit,
             appearance,
+            first_appearance,
             input,
             voice,
             frame,

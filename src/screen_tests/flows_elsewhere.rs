@@ -88,6 +88,10 @@ fn workshop() -> Arc<Recorder> {
 
 /// The Flows page, with this computer's own list held and `links` paired.
 fn page(links: &[(&str, &str, Option<&Arc<Recorder>>)]) -> Paired {
+    starting_on("Flows", links)
+}
+
+fn starting_on(first: &'static str, links: &[(&str, &str, Option<&Arc<Recorder>>)]) -> Paired {
     let paired: Vec<(&str, &str)> = links.iter().map(|(id, member, _)| (*id, *member)).collect();
     let links: Vec<_> = links
         .iter()
@@ -108,7 +112,7 @@ fn page(links: &[(&str, &str, Option<&Arc<Recorder>>)]) -> Paired {
         });
         let own = overview("enabled", &["pause", "uninstall"]);
         s.data.flows.apply_list(None, flows::overview(&own));
-        s.show_view_keyed("Flows");
+        s.show_view_keyed(first);
     });
     w.rt.window_focus(true);
     w.rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
@@ -398,17 +402,18 @@ fn each_reason_for_missing_flows_has_its_own_line() {
 #[test]
 fn another_computer_is_read_only_while_a_page_shows_its_flows() {
     let workshop = workshop();
-    let mut w = page(&[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))]);
-    w.rt.update(|s, _| s.show_view_keyed("Rooms"));
+    // Connecting draws the first frame. Starting on Flows would already
+    // request its watch, which can reach the recorder after switching to Rooms.
+    let mut w = starting_on("Rooms", &[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))]);
     let about_flows = |workshop: &Recorder| {
         let asked = workshop.asked().into_iter();
         asked
             .filter(|asked| asked.method.starts_with("flow."))
             .count()
     };
-    let before = about_flows(&workshop);
+    assert_eq!(about_flows(&workshop), 0);
     w.idle();
-    assert_eq!(about_flows(&workshop), before);
+    assert_eq!(about_flows(&workshop), 0);
     w.rt.update(|s, _| s.show_view_keyed("Flows"));
     w.until("the other computer's rows", |rt| {
         find(rt, &row(rt, Some(WORKSHOP), ID)).is_some()
