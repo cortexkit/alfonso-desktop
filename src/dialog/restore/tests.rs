@@ -179,6 +179,118 @@ fn restore_starts_once_on_the_bring_back_press() {
 }
 
 #[test]
+fn a_lost_restore_reply_is_never_a_refusal_or_another_start() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    let seen_calls = calls.clone();
+    let attempts = Rc::new(RefCell::new(Vec::new()));
+    let log = attempts.clone();
+    rt.update(|s, _| {
+        let state = &mut *s.data.archive_fleet;
+        let mut fallback = state.calls.take().unwrap();
+        state.calls = Some(Box::new(move |op, params| {
+            if op != Op::AgentRestore {
+                return fallback(op, params);
+            }
+            seen_calls.borrow_mut().push(op);
+            log.borrow_mut().push(params);
+            Err(subc_client_rs::CallError::OutcomeUnknown(
+                "lost restore reply".into(),
+            ))
+        }));
+    });
+    let lists = seen(&calls, Op::ArchiveList);
+    press(&mut rt, START);
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
+    assert!(!text(&rt, rules::REFUSED));
+    assert!(!text(&rt, rules::TRY_AGAIN));
+    assert!(text(
+        &rt,
+        "Alfonso couldn’t confirm whether the restore started. Check Fleet before trying again."
+    ));
+    assert!(rect_of(&rt, START).is_none());
+    assert!(seen(&calls, Op::ArchiveList) > lists);
+    settle(&mut rt, 6);
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
+    press(&mut rt, CLOSE);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
+    assert!(text(&rt, rules::TRY_AGAIN));
+    press(&mut rt, START);
+    let attempts = attempts.borrow();
+    assert_eq!(attempts.len(), 2);
+    assert!(
+        attempts[0]["request_key"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    assert_eq!(attempts[0], attempts[1]);
+}
+
+#[test]
+fn a_used_file_after_a_lost_reply_is_not_proof_of_activation() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    let seen_calls = calls.clone();
+    rt.update(|s, _| {
+        let state = &mut *s.data.archive_fleet;
+        let mut fallback = state.calls.take().unwrap();
+        state.calls = Some(Box::new(move |op, params| match op {
+            Op::ArchiveList => {
+                let mut listing: Value = serde_json::from_slice(&fallback(op, params)?).unwrap();
+                listing["result"]["archives"][0]["spent"] = json!(true);
+                Ok(serde_json::to_vec(&listing).unwrap())
+            }
+            Op::AgentRestore => {
+                seen_calls.borrow_mut().push(op);
+                Ok(json!({"code":"storage_error"}).to_string().into_bytes())
+            }
+            _ => fallback(op, params),
+        }));
+    });
+    press(&mut rt, START);
+    assert!(text(&rt, rules::RESTORE_ACCEPTED));
+    assert!(!text(&rt, rules::REFUSED));
+    assert!(rect_of(&rt, START).is_none());
+    assert!(rect_of(&rt, CLOSE).is_some());
+    assert!(!can_start(
+        &rt.state,
+        &rt.state.data.archive_fleet.restores[&seeds.account]
+    ));
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
+}
+
+#[test]
+fn an_explicitly_declined_restore_can_still_start_with_a_new_press() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    let sent = calls.clone();
+    rt.update(|s, _| {
+        let state = &mut *s.data.archive_fleet;
+        let mut fallback = state.calls.take().unwrap();
+        let mut first = true;
+        state.calls = Some(Box::new(move |op, params| {
+            if op == Op::AgentRestore && std::mem::take(&mut first) {
+                sent.borrow_mut().push(op);
+                return Ok(json!({"code":"operator_declined"}).to_string().into_bytes());
+            }
+            fallback(op, params)
+        }));
+    });
+    press(&mut rt, START);
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
+    assert!(text(&rt, "You declined, so nothing was changed."));
+    assert!(!text(&rt, rules::RESTORE_UNCONFIRMED));
+    rt.frame(1.);
+    press(&mut rt, START);
+    assert_eq!(seen(&calls, Op::AgentRestore), 2);
+    assert_eq!(seen(&calls, Op::AgentRestoreStatus), 1);
+}
+
+#[test]
 fn restore_locked_file_stays_unnamed_until_the_password_opens_it() {
     let (mut rt, seeds, calls) = window(false);
     let pane = select(&mut rt, &seeds.password);

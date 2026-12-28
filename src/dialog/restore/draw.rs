@@ -15,7 +15,7 @@ use crate::icons;
 use crate::panes::{LINE_HEIGHT, fleet::archived::date};
 use crate::source::archive_fleet::{Import, Track};
 use crate::state::InWindow;
-use crate::ui::scale::{CONTROL_LARGE, RADIUS_CONTROL, S4, S8, S10, S12, S16};
+use crate::ui::scale::{BODY, CONTROL_LARGE, RADIUS_CONTROL, S4, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, avatar, icon};
 
 const WIDTH: f32 = 600.;
@@ -141,7 +141,10 @@ fn error_note(s: &InWindow, error: &Error, facts: &Facts<'_>) -> El {
         Error::Refused(refusal) => {
             rules::refusal_words_with_prompt(refusal, facts, s.data.operator_prompt())
         }
-        _ => rules::REFUSED.into(),
+        Error::Unanswered { maybe_sent: false } => {
+            alfonso_core::panes::details_dialog::NOT_SENT.into()
+        }
+        _ => alfonso_core::panes::details_dialog::UNANSWERED.into(),
     };
     crate::ui::refusal_text(&note, !s.windows.get(s.id()).gate.looks_only(), |text| {
         words(text, 13., s.palette.danger)
@@ -220,6 +223,28 @@ fn file_frame(s: &InWindow, opened: &Opened, restore: &Restore) -> Frame {
             body,
             foot,
         );
+    }
+    if matches!(
+        restore.start,
+        RestoreStart::CheckFleet(_) | RestoreStart::Unanswered(_)
+    ) {
+        // A used file shows that a restore was accepted, not that the Fonso has started.
+        let used = source::local_file(s, &restore.file.archive_id).is_some_and(|file| file.spent);
+        if used || matches!(restore.start, RestoreStart::CheckFleet(_)) {
+            let note = if used {
+                rules::RESTORE_ACCEPTED
+            } else {
+                rules::RESTORE_UNCONFIRMED
+            };
+            return frame(
+                s,
+                rules::bring_back_title(name),
+                Some(rules::archive_age(Some(&when), origin.as_deref())),
+                agent,
+                body().child(words(note, BODY.size, s.palette.ink).role("status")),
+                foot(s, rules::CLOSE),
+            );
+        }
     }
     if matches!(restore.start, RestoreStart::Sending { .. }) {
         let words = Progress::new(Kind::Restore, String::new(), String::new()).words(&facts);
@@ -427,12 +452,13 @@ fn confirm(
                     .and(target_reason)
                     .map(|line| words(line, 13., p.ink_2)),
             )
-            .children(
-                restore
-                    .error
-                    .as_ref()
-                    .map(|error| error_note(s, error, facts)),
-            );
+            .children(restore.error.as_ref().map(|error| {
+                if matches!(restore.start, RestoreStart::Unanswered(_)) {
+                    words(rules::RESTORE_UNCONFIRMED, BODY.size, p.ink_2)
+                } else {
+                    error_note(s, error, facts)
+                }
+            }));
         let label = if matches!(restore.start, RestoreStart::Unanswered(_)) {
             rules::TRY_AGAIN.into()
         } else {

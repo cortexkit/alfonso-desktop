@@ -286,8 +286,16 @@ pub struct Summary {
 /// sentence and `retry`.
 pub const BAD_COMMAND: &str = "bad_command";
 
+/// Bytes received by the small installer before it starts the full setup.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Download {
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    Download(Download),
     Start(Start),
     Plan(Plan),
     Part(PartUpdate),
@@ -336,6 +344,7 @@ pub fn decode_line(bytes: &[u8]) -> Line {
 
 pub(crate) fn event(kind: String, mut fields: Fields) -> serde_json::Result<Event> {
     Ok(match kind.as_str() {
+        "download" => Event::Download(fields.decode()?),
         "start" => Event::Start(fields.decode()?),
         "plan" => Event::Plan(fields.decode()?),
         "part" => Event::Part(part(fields)?),

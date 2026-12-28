@@ -62,16 +62,17 @@ fn show_mac(
         Permission::FullDiskAccess => Program::CerebellumFda,
         _ => Program::Cerebellum,
     };
-    // No file is there, and a scene offers none.
+    // The reply names a Mac file even when Windows draws the scene.
+    // Path::join would put a backslash before the program on Windows.
+    let folder = if version >= (27, 3) {
+        "/sample/Browser and Computer Use.app/Contents/MacOS"
+    } else {
+        "/sample"
+    };
     let reply = PermissionSetupResolveReply::new(
         PermissionSetupInstallId::new("sample").expect("a plain id"),
         program,
-        if version >= (27, 3) {
-            PathBuf::from("/sample/Browser and Computer Use.app/Contents/MacOS")
-                .join(program.as_str())
-        } else {
-            PathBuf::from("/sample").join(program.as_str())
-        },
+        PathBuf::from(format!("{folder}/{}", program.as_str())),
         "0".repeat(64),
         PermissionSetupFileIdentity {
             device: 0,

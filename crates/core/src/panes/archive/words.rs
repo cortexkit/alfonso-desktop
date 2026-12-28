@@ -68,6 +68,10 @@ pub const FILE_IN_USE: &str =
     "This file is in use by an archive or a bring-back. Try again when that ends.";
 pub const DELETE_UNNAMED_WARNING: &str = "This may be the only copy. Deleting it can’t be undone.";
 pub const REFUSED: &str = "This was refused, and nothing was changed.";
+pub const RESTORE_UNCONFIRMED: &str =
+    "Alfonso couldn’t confirm whether the restore started. Check Fleet before trying again.";
+pub const RESTORE_ACCEPTED: &str =
+    "This file has already been used for a restore. Check Fleet for the Fonso.";
 pub const CANCEL: &str = "Cancel";
 pub const CLOSE: &str = "Close";
 pub const BACK: &str = "Back";

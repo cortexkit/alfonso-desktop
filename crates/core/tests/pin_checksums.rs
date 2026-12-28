@@ -12,6 +12,14 @@ struct Pin {
 
 const PINS: &[Pin] = &[
     Pin {
+        dir: "first-download-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "579d0b973e19240040ca4c8252afc5eda810ba8c2581e73e4e2bb90e648e0044",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "phone-reader-send-moved-v2",
         manifests: &[(
             "SHA256SUMS",

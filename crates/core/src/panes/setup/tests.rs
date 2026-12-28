@@ -11,6 +11,62 @@ fn replay(stdout: &str, lines: usize) -> SetupState {
 }
 
 const FULL: &str = fixture!("ck-setup-stream-v1/full-install.jsonl");
+const FIRST_DOWNLOAD: &str = fixture!("first-download-v1/bootstrap-download-progress.jsonl");
+
+#[test]
+fn first_download_restarts_at_zero_and_leaves_the_new_setup_at_sequence_one() {
+    let mut state = SetupState::default();
+    let mut lines = FIRST_DOWNLOAD.lines();
+    for (bytes, percent) in [
+        (0, 0),
+        (4194304, 24),
+        (0, 0),
+        (9437184, 54),
+        (17461376, 100),
+    ] {
+        let line = lines.next().unwrap();
+        assert!(state.apply(decode_line(line.as_bytes())));
+        assert_eq!(state.last_seq(), 0);
+        assert_eq!(step(&state, None), Step::Starting);
+        let (words, fraction) = first_download(&state).unwrap();
+        assert_eq!(
+            words,
+            format!(
+                "Downloading CortexKit: {percent}% ({} of {})",
+                size(bytes),
+                size(17461376)
+            )
+        );
+        assert_eq!(fraction, bytes as f32 / 17461376.);
+        assert!(!state.apply(decode_line(line.as_bytes())));
+    }
+    assert!(state.apply(decode_line(lines.next().unwrap().as_bytes())));
+    assert!(lines.next().is_none());
+    assert_eq!(state.last_seq(), 1);
+    assert_eq!(state.run.health.sequence_mismatches, 0);
+    assert!(state.start.is_some());
+    assert!(first_download(&state).is_none());
+}
+
+#[test]
+fn first_download_never_replaces_a_question_or_claims_a_failed_install_finished() {
+    let record = FIRST_DOWNLOAD.lines().nth(1).unwrap();
+    let mut asking = replay(FULL, 3);
+    let open = asking.open().unwrap().clone();
+    assert!(!asking.apply(decode_line(record.as_bytes())));
+    assert_eq!(asking.open(), Some(&open));
+    assert!(!asking.confirmed());
+    let mut dropped = replay(FIRST_DOWNLOAD, 5);
+    dropped.process_ended(Some(1));
+    assert_eq!(step(&dropped, None), Step::NoResult);
+    assert!(first_download(&dropped).is_none());
+    assert!(!dropped.apply(decode_line(record.as_bytes())));
+    let mut state = replay(FIRST_DOWNLOAD, 2);
+    assert!(state.apply(decode_line(br#"{"schema":"ck.setup.event/v1","type":"download","seq":0,"done_bytes":1,"total_bytes":0}"#)));
+    assert!(first_download(&state).is_none());
+    assert!(!state.apply(decode_line(br#"{"schema":"ck.setup.event/v1","type":"download","seq":0,"done_bytes":4,"total_bytes":3}"#)));
+    assert!(first_download(&state).is_none());
+}
 const SEARCH_UNAVAILABLE: &str = fixture!("ck-setup-stream-v1/search-unavailable.jsonl");
 
 #[test]

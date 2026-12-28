@@ -274,7 +274,7 @@ pub(super) fn parts(s: &App, opened: &Opened, state: &SetupState) -> El {
         .w(PARTS)
         .h_full()
         .min_h(0.)
-        .fill(p.sheet_2)
+        .fill(p.recessed)
         .border_sides([0., 1., 0., 0.], p.rule)
         .border_layout()
         // The heading stays put above the list, which scrolls under it,
@@ -485,7 +485,18 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
         _ => column.children(rules::title(step).map(|value| title(p, &value))),
     };
     column = match step {
-        Step::Starting | Step::Stopping | Step::NothingChanged => column,
+        Step::Starting => match rules::first_download(state) {
+            Some((line, fraction)) => column
+                .child(
+                    words(&line, SAYS, REGULAR, p.ink_2)
+                        .key("setup-first-download")
+                        .role("status")
+                        .label(line),
+                )
+                .child(bar(p, fraction, S6)),
+            None => column,
+        },
+        Step::Stopping | Step::NothingChanged => column,
         Step::Plan { plan, question } => {
             let version = state
                 .start

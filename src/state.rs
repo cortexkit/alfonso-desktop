@@ -201,6 +201,8 @@ pub struct App {
     /// Rune's kit in the palette's colours, for the kit's parts.
     pub kit: Shown<Kit>,
     pub(crate) appearance: Shown<alfonso_core::appearance::Appearance>,
+    /// Rune first reports the system appearance when the window mounts.
+    pub(crate) first_appearance: Shown<bool>,
     appearance_path: Option<std::path::PathBuf>,
     /// What each key that sends from a chat's message box does while a
     /// reply runs, and the microphone voice input records from.
@@ -660,6 +662,8 @@ impl App {
         let now = clock.now();
         let saves = crate::snapshot_writer::Saves::default();
         window_file.last_step.wait_for(saves.clone());
+        // Check before opening the views file, which may set aside an unreadable file.
+        let first_appearance = appearance::starts_with_system(run, config);
         // A picture run changes the page it shows in memory only.
         let (mut views_file, saved) =
             views::ViewsFile::open(config, looks_only || run.draws_pictures());
@@ -719,6 +723,7 @@ impl App {
             kit: kit.into(),
             palette: palette.into(),
             appearance: appearance.into(),
+            first_appearance: first_appearance.into(),
             appearance_path,
             input: input.into(),
             input_path,

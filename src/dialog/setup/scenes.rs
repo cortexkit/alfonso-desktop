@@ -531,6 +531,11 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("setup-program-no-app", |s| {
         program(s, alfonso_core::stack::Here::Unknown, false)
     }),
+    ("setup-program-downloading", |s| {
+        let recording =
+            include_str!("../../../fixtures/first-download-v1/bootstrap-download-progress.jsonl");
+        program_run(s, Entry::RunAgain, stream(recording, 4, None));
+    }),
     ("setup-program-done", program_done),
     ("setup-program-open", |s| {
         program_open(s, Default::default())

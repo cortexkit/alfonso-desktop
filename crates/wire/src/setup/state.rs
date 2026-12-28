@@ -62,6 +62,7 @@ impl Open {
 #[derive(Debug, Default)]
 pub struct SetupState {
     pub run: Run<Outcome>,
+    pub download: Option<super::Download>,
     pub start: Option<Start>,
     pub plan: Option<Plan>,
     pub parts: Vec<Part>,
@@ -103,6 +104,19 @@ impl SetupState {
     /// Applies one stdout line. Returns whether anything the sheet shows
     /// changed.
     pub fn apply(&mut self, line: Line) -> bool {
+        if let Ok(line) = &line
+            && let Event::Download(progress) = line.event
+        {
+            // These lines all have sequence zero. They don't advance the
+            // numbered stream or answer a question in the installer it starts.
+            self.run.health.lines += 1;
+            if line.seq != 0 || !self.running() || self.last_seq() != 0 || self.start.is_some() {
+                return false;
+            }
+            let next = (progress.total_bytes > 0 && progress.done_bytes <= progress.total_bytes)
+                .then_some(progress);
+            return std::mem::replace(&mut self.download, next) != next;
+        }
         let Some(event) = self.run.observe_with(line, |event| match event {
             Event::Error(error) => Some(error),
             _ => None,
@@ -113,7 +127,7 @@ impl SetupState {
         // refused input line means it has gone on past it.
         let refused =
             matches!(&event, Event::Error(error) if error.code.as_deref() == Some(BAD_COMMAND));
-        let mut changed = false;
+        let mut changed = self.download.take().is_some();
         if !refused
             && !matches!(event, Event::Unknown { .. })
             && let Some(open) = self.open.take()
@@ -295,13 +309,14 @@ impl SetupState {
                 self.run.end(exit_code, outcome);
                 true
             }
-            Event::Unknown { .. } => false,
+            Event::Download(_) | Event::Unknown { .. } => false,
         };
         changed
     }
 
     /// Call once the process has ended and its last stdout line is applied.
     pub fn process_ended(&mut self, exit_code: Option<i32>) -> bool {
+        self.download = None;
         let before = self.run.completion.clone();
         self.run.process_ended(exit_code);
         if !matches!(self.run.completion, Completion::Ended { .. }) {
@@ -402,6 +417,7 @@ fn is_plan_question(open: &Open) -> bool {
 fn goes_on_from_plan(event: &Event) -> bool {
     match event {
         Event::NothingChanged { .. }
+        | Event::Download(_)
         | Event::Stopping
         | Event::Error(_)
         | Event::End { .. }

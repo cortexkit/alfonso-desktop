@@ -274,7 +274,7 @@ pub async fn start_archive_with_password(
         request_key,
         password,
         |password| archive_ticket(conn, password),
-        |op, params| async move { conn.call(op, &params, super::call_options()).await },
+        |op, params| async move { conn.call(op, &params, super::options(op)).await },
     )
     .await
 }

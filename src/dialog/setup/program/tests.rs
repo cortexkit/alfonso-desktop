@@ -153,6 +153,31 @@ fn the_regular_apps_keys_open_nothing() {
 }
 
 #[test]
+fn the_download_is_visible_from_welcome_until_the_installer_takes_over() {
+    let download =
+        include_str!("../../../../fixtures/first-download-v1/bootstrap-download-progress.jsonl");
+    for (lines, percent) in [(2, Some(24)), (3, Some(0)), (5, Some(100)), (6, None)] {
+        let mut rt = start(Here::NotSetUp);
+        rt.update(|s, _| {
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+            s.setup_recording = Some(Recording::Stream {
+                stdout: download,
+                lines,
+                exit: None,
+            });
+        });
+        tap(&mut rt, SET_UP_BUTTON);
+        assert!(rect_of(&rt, "setup-window-body").is_some());
+        let visible = rect_of(&rt, "setup-first-download").is_some();
+        assert_eq!(visible, percent.is_some(), "after line {lines}");
+        if let Some(percent) = percent {
+            assert!(shows(&rt, &format!("Downloading CortexKit: {percent}% (")));
+        }
+        assert!(!shows(&rt, setup::DONE));
+    }
+}
+
+#[test]
 fn setup_runs_the_packed_ck_and_its_last_page_closes_the_program() {
     let mut rt = start(Here::NotSetUp);
     rt.update(|s, _| {

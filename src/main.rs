@@ -142,6 +142,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let Some(window) = s.windows.id(cx.window_key()) else {
         return rune::el();
     };
+    if *s.first_appearance {
+        let dark = cx.system_dark();
+        return rune::el()
+            .key("initial-appearance")
+            .on_mount(move |s: &mut App, tx| s.start_appearance(dark, tx));
+    }
     let s = &state::InWindow::new(s, window);
     s.saw_creature_scale(window, cx.env().scale);
     // Without a graphics card, the processor draws every frame of a turning
@@ -157,7 +163,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     panes::status_page::saw_reduced_motion(s, by_processor || cx.system_reduced_motion());
     // AppKit fixes the timing of native tooltips. Use Rune's system look so
     // chart tooltips can have the same timing on every platform.
-    cx.help_look(rune::HelpLook::system(cx.env().system_dark));
+    cx.help_look(rune::HelpLook::system(s.palette.sheet_is_dark()));
     // The pointer turns to the hand over everything a press acts on: Rune
     // gives it to every element with a press handler that names no cursor
     // of its own, and keeps the arrow on a disabled one, so no control has

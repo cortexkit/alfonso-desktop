@@ -435,6 +435,7 @@ fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
     if !s.windows.has(tx.window_key()) {
         return woken;
     }
+    s.native_appearance(tx);
     #[cfg(test)]
     {
         // Rune has advanced this frame's clock but has not delivered its input yet.

@@ -9,6 +9,27 @@ use super::{App, Options};
 use crate::instance::Run;
 use crate::palette::{Palette, Theme};
 
+/// Older installations did not write appearance.json until a person changed
+/// something. Keep their Light default if Alfonso has already saved a window
+/// or pages. An unreadable file is not evidence of a fresh installation.
+pub(super) fn starts_with_system(run: Run, config: Option<&Path>) -> bool {
+    if run.uses_sample_data() || run.draws_pictures() || run.looks_only() {
+        return false;
+    }
+    if run.is_setup() {
+        return true;
+    }
+    config.is_some_and(|dir| {
+        [
+            alfonso_core::appearance::FILE,
+            alfonso_core::placement::FILE_NAME,
+            "views.json",
+        ]
+        .into_iter()
+        .all(|name| matches!(dir.join(name).try_exists(), Ok(false)))
+    })
+}
+
 pub(super) fn initial(options: &Options, path: Option<&Path>, real_window: bool) -> Appearance {
     if options.sample {
         #[cfg(feature = "tooling")]
@@ -47,6 +68,38 @@ pub(super) fn show_icon(run: Run, appearance: &Appearance) {
 }
 
 impl App {
+    /// Mount handlers finish before the first paint. Save either choice,
+    /// including Light, so later system changes cannot override it. Setup
+    /// has no settings path and never writes the regular app's preferences.
+    pub(crate) fn start_appearance(&mut self, dark: bool, tx: &mut rune::Tx) {
+        if !*self.first_appearance {
+            return;
+        }
+        *self.first_appearance = false;
+        if dark {
+            self.pick_theme(ThemeChoice::Dark);
+        } else {
+            self.save_appearance(&self.appearance);
+        }
+        self.native_appearance(tx);
+    }
+
+    pub(crate) fn native_appearance(&mut self, tx: &mut rune::Tx) {
+        if *self.first_appearance || !self.run.has_real_window() {
+            return;
+        }
+        let dark = self.appearance.theme == ThemeChoice::Dark;
+        let applied = &mut self.windows.get_mut(tx.window_key()).native_dark;
+        if *applied != Some(dark) {
+            *applied = Some(dark);
+            tx.set_color_scheme(if dark {
+                rune::ColorScheme::Dark
+            } else {
+                rune::ColorScheme::Light
+            });
+        }
+    }
+
     /// Apply an appearance choice to both drawing systems before saving it.
     pub(crate) fn pick_accent(&mut self, accent: Accent) {
         self.pick_appearance(Appearance {
@@ -219,6 +272,65 @@ mod tests {
     impl Drop for SettingsFolder {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn first_appearance_uses_the_system_once_before_painting_and_keeps_later_choices() {
+        for dark in [true, false] {
+            let folder = SettingsFolder::new(if dark { "first-dark" } else { "first-light" });
+            let file = folder.path().join(FILE);
+            let config = folder.path().to_owned();
+            let mut rt = crate::app()
+                .init(move || App::with_config(Options::default(), Some(&config), false))
+                .headless_runtime((1200., 800.), rune::Env::new(dark, 1.));
+            rt.frame(0.);
+            let first = if dark {
+                ThemeChoice::Dark
+            } else {
+                ThemeChoice::Light
+            };
+            assert_eq!(rt.state.appearance.theme, first);
+            assert_eq!(rt.state.palette.sheet_is_dark(), dark);
+            assert_eq!(rt.state.kit.c.bg_deep, rt.state.palette.paper);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.rect == [0., 0., 1200., 800.] && e.fill == rt.state.palette.paper)
+            );
+            assert!(file.is_file());
+            assert_eq!(Appearance::read(&file).theme, first);
+            rt.set_system_dark(!dark);
+            rt.frame(0.);
+            assert_eq!(rt.state.appearance.theme, first);
+            rt.update(|s, _| s.pick_theme(ThemeChoice::Warm));
+            rt.frame(0.);
+            drop(rt);
+            let next = App::with_config(Options::default(), Some(folder.path()), false);
+            assert!(!*next.first_appearance);
+            assert_eq!(next.appearance.theme, ThemeChoice::Warm);
+        }
+    }
+
+    #[test]
+    fn first_appearance_distinguishes_setup_upgrades_and_look_only_runs() {
+        let run = Run::classify(false, false, false, true, false);
+        let dir = SettingsFolder::new("first-appearance");
+        assert!(starts_with_system(run.with_setup(true), None));
+        assert!(starts_with_system(run, Some(dir.path())));
+        for other in [
+            Run::classify(true, false, false, true, false),
+            Run::classify(false, true, false, true, false),
+            Run::classify(false, false, false, true, true),
+            run.with_pictures(true),
+        ] {
+            assert!(!starts_with_system(other, Some(dir.path())));
+        }
+        for name in [FILE, "views.json", alfonso_core::placement::FILE_NAME] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"unreadable").unwrap();
+            assert!(!starts_with_system(run, Some(dir.path())), "{name}");
+            std::fs::remove_file(path).unwrap();
         }
     }
 

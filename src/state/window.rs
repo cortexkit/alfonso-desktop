@@ -375,6 +375,7 @@ impl Windows {
 // | WindowState::status_page_sight | Read only by the status page's poll, which works out the daemon reads the window needs; no view draws it. |
 // | WindowState::recovery_words | A new recovery key's words, kept out of every cell so no change tracking holds them; they come and go only with a step of the dialog's own cell, which redraws them. |
 // | WindowState::least_size | Read and written only by the window's own poll, which tells the system the least size it keeps the window at; no view draws it. |
+// | WindowState::native_dark | Tracks only which appearance the window has requested for its native controls. Views read the shared palette. |
 // | WindowState::analytics_switches | Read only when the window's place is worked out for its history; no view draws it, and every switch also changes the shared tab, which redraws. |
 // | WindowState::departures | Read only by the computer check's poll and press, which compare it with the count at the press; no view draws it. |
 // | WindowState::hovered_link | Read only by the press that opens a menu, which offers the commands of the link under it; no view draws it. |
@@ -583,6 +584,7 @@ pub struct WindowState {
     /// the window at, and the size it worked that out from before the
     /// screen's room capped it. Read and written only by that poll.
     pub(crate) least_size: Option<LeastSize>,
+    pub(crate) native_dark: Option<bool>,
     /// How many times this window switched the Analytics tab itself, which
     /// its history counts as steps.
     pub(crate) analytics_switches: u64,
@@ -707,6 +709,7 @@ impl WindowState {
             sign_ins_due: false,
             recovery_words: None,
             least_size: None,
+            native_dark: None,
             analytics_switches: 0,
             departures: 0,
             hovered_link: None,

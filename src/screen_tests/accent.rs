@@ -276,6 +276,14 @@ fn appearance_picks_by_pointer_and_pane_keys_in_the_next_frame() {
     super::click(&mut rt, ink_chip);
     assert_eq!(rt.state.palette.accent, Accent::Ink);
 
+    let dark = bounds(&rt, "Dark");
+    super::click(&mut rt, dark);
+    assert!(rt.state.palette.sheet_is_dark());
+    assert_eq!(rt.state.kit.c.bg_deep, rt.state.palette.paper);
+    let light = bounds(&rt, "Light");
+    super::click(&mut rt, light);
+    assert!(!rt.state.palette.sheet_is_dark());
+
     let nav = rt
         .elements()
         .into_iter()
@@ -382,7 +390,10 @@ fn appearance_tab_visits_both_groups_and_the_input_dropdowns_before_moving_to_th
         .iter()
         .find(|(_, node)| node.role() == Role::RadioGroup && node.label() == Some("Theme"))
         .expect("Theme radio group");
-    assert_eq!(theme.size_of_set(), Some(2));
+    assert_eq!(
+        theme.size_of_set(),
+        Some(alfonso_core::panes::settings::THEMES.len())
+    );
     let (_, warm) = tree
         .nodes
         .iter()
@@ -393,6 +404,19 @@ fn appearance_tab_visits_both_groups_and_the_input_dropdowns_before_moving_to_th
     assert_eq!(warm.label(), Some("Warm"));
     assert_eq!(warm.position_in_set(), Some(1)); // AccessKit uses a zero-based position.
     assert_eq!(warm.toggled(), Some(Toggled::True));
+
+    super::press_key(&mut rt, Key::Right);
+    focused(&rt, "Dark");
+    assert_eq!(rt.state.appearance.theme, ThemeChoice::Dark);
+    assert!(rt.state.palette.sheet_is_dark());
+    let tree = rt.accessibility_tree();
+    let (_, dark) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(dark.role(), Role::RadioButton);
+    assert_eq!(dark.label(), Some("Dark"));
+    assert_eq!(dark.position_in_set(), Some(2));
+    assert_eq!(dark.toggled(), Some(Toggled::True));
+    super::press_key(&mut rt, Key::Left);
+    focused(&rt, "Warm");
 
     super::press_key(&mut rt, Key::Left);
     focused(&rt, "Light");
@@ -433,6 +457,18 @@ fn narrow_appearance_puts_the_chips_below_the_words_without_clipping() {
     let mut rt = window_of((760., 700.));
     show(&mut rt, "settings-appearance", Accent::Violet);
     let elements = rt.elements();
+    let themes = elements
+        .iter()
+        .filter(|el| el.role == "radio" && el.path.contains("/theme-choices/"))
+        .collect::<Vec<_>>();
+    assert_eq!(themes.len(), 3);
+    for theme in themes {
+        assert!(
+            theme.visible[2] >= theme.rect[2] - 1. && theme.visible[3] >= theme.rect[3] - 1.,
+            "theme {:?} clipped",
+            theme.label
+        );
+    }
     let words = elements
         .iter()
         .find(|el| el.text.as_deref() == Some(alfonso_core::panes::settings::ACCENT_DESCRIPTION))

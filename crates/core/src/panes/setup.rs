@@ -164,6 +164,22 @@ pub fn part_line(part: &Part, under_way: bool) -> String {
     }
 }
 
+/// Setup downloads the installer before it can list the components. This
+/// progress belongs to that download alone, not to the installation plan.
+pub fn first_download(state: &SetupState) -> Option<(String, f32)> {
+    let download = state.download?;
+    let (done, total) = (download.done_bytes, download.total_bytes);
+    let percent = (u128::from(done) * 100).checked_div(u128::from(total))?;
+    Some((
+        format!(
+            "Downloading CortexKit: {percent}% ({} of {})",
+            size(done),
+            size(total)
+        ),
+        done as f32 / total as f32,
+    ))
+}
+
 /// How far a part's bytes have come, from 0 to 1, while they move and both
 /// counts are known.
 pub fn part_progress(part: &Part) -> Option<f32> {

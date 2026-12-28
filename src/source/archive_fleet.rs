@@ -68,7 +68,13 @@ pub(crate) struct Restore {
 
 pub(crate) enum RestoreStart {
     Ready,
-    Sending { key: String, was_uncertain: bool },
+    Sending {
+        key: String,
+        was_uncertain: bool,
+    },
+    /// An unanswered start must not put another start button back under
+    /// the pointer. Keep the key for an explicit retry from Fleet.
+    CheckFleet(String),
     Unanswered(String),
     Tracking(Box<Track>),
 }
@@ -175,6 +181,10 @@ pub(crate) fn leave(s: &mut App, file: &str) {
         };
         if let Some(task) = restore.target_task.take() {
             task.abort();
+        }
+        if let RestoreStart::CheckFleet(key) = &restore.start {
+            restore.start = RestoreStart::Unanswered(key.clone());
+            return true;
         }
         if matches!(restore.start, RestoreStart::Ready) {
             state.restores.remove(file);
@@ -519,6 +529,7 @@ fn started(
     if answer.as_ref().is_err_and(Error::cannot_ask) {
         data.operator_prompt_after_refusal(true);
     }
+    let mut check_file = false;
     edit_restore(data, file, |restore| {
         let RestoreStart::Sending {
             key: id,
@@ -536,15 +547,17 @@ fn started(
                 RestoreStart::Tracking(Box::new(Track::new(started.cut_id, agent.to_owned())))
             }
             Err(error) => {
-                let uncertain =
-                    error.may_have_landed() || (*was_uncertain && error == archive::disconnected());
+                let uncertain = error.may_have_landed()
+                    || matches!(&error, Error::Refused(r) if r.code == "storage_error")
+                    || (*was_uncertain && error == archive::disconnected());
                 if matches!(&error, Error::Refused(refusal) if alfonso_core::panes::archive::asks_for_password_again(refusal))
                 {
                     restore.forget_ticket();
                 }
                 restore.error = Some(error);
                 if uncertain {
-                    RestoreStart::Unanswered(key.into())
+                    check_file = true;
+                    RestoreStart::CheckFleet(key.into())
                 } else {
                     RestoreStart::Ready
                 }
@@ -552,6 +565,9 @@ fn started(
         };
         true
     });
+    if check_file {
+        refresh(data);
+    }
 }
 
 pub(crate) fn cancel(s: &mut App, file: String) {

@@ -97,6 +97,8 @@ mod dialog_widths;
 mod doctor_offers;
 #[cfg(tests_in = "screens_windows")]
 mod drafts;
+#[cfg(tests_in = "screens")]
+mod drawn_contrast;
 #[cfg(tests_in = "screens_chat")]
 mod fallback_round;
 mod field_rings;
@@ -411,7 +413,7 @@ pub(crate) fn recessed(rt: &Runtime<App>, id: u64) -> bool {
         .into_iter()
         .find(|element| element.key.as_deref() == Some(&pane_key(id)) && !element.exiting)
         .expect("the pane is drawn");
-    sheet.fill == rt.state.palette.sheet_2
+    sheet.fill == rt.state.palette.recessed
 }
 
 /// How far down the window the words `words` are drawn, if they are.

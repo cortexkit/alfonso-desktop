@@ -35,6 +35,7 @@ pub enum Theme {
     #[default]
     Light,
     Warm,
+    Dark,
 }
 
 impl Theme {
@@ -43,6 +44,7 @@ impl Theme {
         match word {
             "light" => Some(Self::Light),
             "warm" => Some(Self::Warm),
+            "dark" => Some(Self::Dark),
             _ => None,
         }
     }
@@ -231,7 +233,11 @@ mod tests {
             ("blue", Accent::Blue),
             ("violet", Accent::Violet),
         ] {
-            for (theme_word, theme) in [("light", Theme::Light), ("warm", Theme::Warm)] {
+            for (theme_word, theme) in [
+                ("light", Theme::Light),
+                ("warm", Theme::Warm),
+                ("dark", Theme::Dark),
+            ] {
                 let bytes =
                     format!(r#"{{"theme":"{theme_word}","accent":"{word}","icon":"automatic"}}"#);
                 let expected = Appearance {

@@ -420,7 +420,7 @@ pub const SETUP_ENTRIES: [crate::setup::inputs::Entry; 2] = [
     crate::setup::inputs::Entry::RunAgain,
 ];
 pub const THEME_LABEL: &str = "Theme";
-pub const THEMES: [Theme; 2] = [Theme::Light, Theme::Warm];
+pub const THEMES: [Theme; 3] = [Theme::Light, Theme::Warm, Theme::Dark];
 pub const ACCENT_LABEL: &str = "Accent";
 pub const ACCENT_DESCRIPTION: &str =
     "The color of what is picked, of the keyboard's ring and of links.";
@@ -431,6 +431,7 @@ pub fn theme_name(theme: Theme) -> &'static str {
     match theme {
         Theme::Light => "Light",
         Theme::Warm => "Warm",
+        Theme::Dark => "Dark",
     }
 }
 
@@ -510,7 +511,7 @@ mod appearance_tests {
         };
         assert_eq!(step_nav(&pages, &project, -1), Page::Updates);
         assert_eq!(step_nav(&pages, &project, 1), Page::Appearance);
-        assert_eq!(THEMES.map(theme_name), ["Light", "Warm"]);
+        assert_eq!(THEMES.map(theme_name), ["Light", "Warm", "Dark"]);
         assert_eq!(ACCENTS.map(accent_name), ["Ink", "Blue", "Violet"]);
         assert_eq!(accent_key(Accent::Ink, Key::Right), Some(Accent::Blue));
         assert_eq!(accent_key(Accent::Blue, Key::Right), Some(Accent::Violet));

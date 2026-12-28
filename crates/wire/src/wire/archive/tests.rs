@@ -8,6 +8,26 @@ mod follow;
 mod paired;
 
 #[test]
+fn a_restore_waits_for_the_password_prompt_not_the_read_deadline() {
+    assert_eq!(
+        options(Op::AgentArchive).timeout,
+        crate::wire::confirmation_options().timeout
+    );
+    assert_eq!(
+        options(Op::AgentArchiveStatus).timeout,
+        call_options().timeout
+    );
+    assert_eq!(
+        options(Op::AgentRestore).timeout,
+        crate::wire::confirmation_options().timeout
+    );
+    assert_eq!(
+        options(Op::AgentRestoreStatus).timeout,
+        call_options().timeout
+    );
+}
+
+#[test]
 fn deleting_an_archive_waits_for_the_person_without_delaying_list_reads() {
     assert_eq!(options(Op::ArchiveDelete).timeout.as_secs(), 300);
     assert_eq!(options(Op::ArchiveList).timeout, call_options().timeout);

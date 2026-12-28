@@ -22,6 +22,10 @@ The app decides once at start (`Run` in `src/instance.rs`) and carries the answe
 
 The release scripts pack it beside the app, with a `ck` that `script/first-install/take-ck.py` took from the signed release index. That `ck` keeps its own signature.
 
+## Window appearance
+
+Alfonso Setup uses the system’s light or dark appearance. On first launch the regular app takes that preference from Rune before painting and saves it in `appearance.json`. A previous installation with saved windows or views but no appearance file keeps Light. After that, **Settings → Appearance & input** sets Light, Warm or Dark for all windows, independently of the system. The app does not recolor a PDF or a Fonso’s own HTML page.
+
 ## The picked icon color
 
 `appearance.json` keeps the Settings pick. Only the regular app's own live window applies it through Rune, before opening the first window and at each pick.

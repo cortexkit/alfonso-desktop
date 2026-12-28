@@ -96,8 +96,8 @@ fn line(words: &str, size: f32, weight: f32, left: f32, base: f32) -> El {
     at(words, (left, top))
 }
 
-pub(super) fn card(card: &Card, cx: &mut Cx<App>) -> El {
-    let colours = Colours::colours();
+pub(super) fn card(card: &Card, cx: &mut Cx<App>, palette: &crate::palette::Palette) -> El {
+    let colours = Colours::colours(palette);
     cx.focus_ring(RING, RING, colours.accent);
     let handoff = &card.handoff;
     let title = rules::title(handoff.feature);

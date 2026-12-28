@@ -335,6 +335,7 @@ fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
             rules::title(handoff.feature),
             at,
             guide,
+            s.palette.sheet_is_dark(),
         ))),
         key,
         handoff,
@@ -375,6 +376,7 @@ fn spec(
     title: &str,
     at: Option<(f64, f64)>,
     guide: rules::Guide,
+    dark: bool,
 ) -> SharedWindowSpec<App> {
     let (width, height) = guide.size();
     let size = (width as f32, height as f32);
@@ -398,7 +400,11 @@ fn spec(
                 .corner_curve_circular()
                 .shadow(true),
         )
-        .color_scheme(ColorScheme::Light)
+        .color_scheme(if dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        })
         .on_key(key_pressed)
         .on_close(closed);
     match at {
@@ -534,5 +540,5 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// one only in a named scene.
 pub(crate) fn drawn_in(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let card = s.permission_card.card.as_ref()?;
-    (cx.window_key().unwrap_or(MAIN) == card.key).then(|| draw::card(card, cx))
+    (cx.window_key().unwrap_or(MAIN) == card.key).then(|| draw::card(card, cx, &s.palette))
 }

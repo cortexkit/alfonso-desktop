@@ -198,6 +198,7 @@ fn password_needed(restore: &Restore) -> bool {
 
 fn old(s: &App, restore: &Restore) -> bool {
     restore.file.spent
+        || source::local_file(s, &restore.file.archive_id).is_some_and(|file| file.spent)
         || matches!(&restore.error, Some(Error::Refused(r)) if r.code == "archive_superseded")
         || restore
             .label
